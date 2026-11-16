@@ -122,4 +122,10 @@ mod tests {
             assert!(ObjectId::parse(&bad).is_err(), "{bad:?} should be rejected");
         }
     }
+
+    #[test]
+    fn debug_shows_the_manifest_form() {
+        let id = ObjectId::of(b"x");
+        assert_eq!(format!("{id:?}"), id.to_string());
+    }
 }

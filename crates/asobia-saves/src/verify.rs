@@ -183,4 +183,13 @@ mod tests {
             }]
         );
     }
+
+    #[test]
+    fn a_report_with_problems_is_not_clean() {
+        let report = VerifyReport {
+            problems: vec![Problem::ObjectMissing(ObjectId::of(b"x"))],
+            ..VerifyReport::default()
+        };
+        assert!(!report.is_clean());
+    }
 }

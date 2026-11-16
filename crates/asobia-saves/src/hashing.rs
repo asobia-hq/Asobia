@@ -117,3 +117,26 @@ fn remember(slot: &mut Option<io::Error>, e: io::Error) -> io::Error {
     }
     io::Error::new(kind, "see the remembered error")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remember_keeps_the_first_real_error_and_skips_interrupted() {
+        let mut slot = None;
+        let stand_in = remember(&mut slot, io::Error::from(io::ErrorKind::Interrupted));
+        assert_eq!(stand_in.kind(), io::ErrorKind::Interrupted);
+        assert!(slot.is_none(), "Interrupted is retried, not kept");
+
+        remember(
+            &mut slot,
+            io::Error::new(io::ErrorKind::PermissionDenied, "first"),
+        );
+        remember(&mut slot, io::Error::new(io::ErrorKind::NotFound, "second"));
+        assert_eq!(
+            slot.map(|e| e.kind()),
+            Some(io::ErrorKind::PermissionDenied)
+        );
+    }
+}

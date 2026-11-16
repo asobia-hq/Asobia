@@ -74,4 +74,17 @@ mod tests {
         vault.write_device(&device).unwrap();
         vault.write_device(&device).unwrap();
     }
+
+    #[test]
+    fn a_device_is_written_and_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open_or_create(dir.path()).unwrap();
+        let device = DeviceInfo {
+            id: Uuid::from_u128(7),
+            name: "Laptop".into(),
+        };
+        vault.write_device(&device).unwrap();
+        let path = Path::new(DEVICES).join(format!("{}.json", device.id));
+        assert_eq!(vault.read_json::<DeviceInfo>(&path), Some(device));
+    }
 }

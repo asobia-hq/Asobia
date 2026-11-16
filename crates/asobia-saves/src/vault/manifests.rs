@@ -186,4 +186,35 @@ mod tests {
             Err(SavesError::BadManifest { .. })
         ));
     }
+
+    #[test]
+    fn listing_ignores_folders_and_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open_or_create(dir.path()).unwrap();
+        vault.put_object(&mut &b"save one"[..]).unwrap();
+        let manifest_ref = vault.write_manifest(&sample_manifest()).unwrap();
+        let game_dir = dir.path().join("snapshots").join("steam-1245620");
+        std::fs::create_dir(game_dir.join("folder.json")).unwrap();
+        std::fs::write(game_dir.join("notes.txt"), b"x").unwrap();
+        assert_eq!(vault.list_manifests().unwrap(), vec![manifest_ref]);
+    }
+
+    /// Errors name the file by its path inside the vault.
+    #[test]
+    fn errors_name_the_file_inside_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open_or_create(dir.path()).unwrap();
+        vault.put_object(&mut &b"save one"[..]).unwrap();
+        let manifest = sample_manifest();
+        vault.write_manifest(&manifest).unwrap();
+        match vault.write_manifest(&manifest) {
+            Err(SavesError::AlreadyExists(path)) => {
+                assert_eq!(
+                    path,
+                    format!("snapshots/steam-1245620/{}", manifest.file_name())
+                );
+            }
+            other => panic!("expected AlreadyExists, got {other:?}"),
+        }
+    }
 }

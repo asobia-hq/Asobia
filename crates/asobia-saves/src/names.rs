@@ -404,4 +404,29 @@ mod tests {
             prop_assert_eq!(path.as_str(), text.as_str());
         }
     }
+
+    #[test]
+    fn token_text_and_safe_characters_are_kept() {
+        let token = RootToken::new("my_root-2").unwrap();
+        assert_eq!(token.as_str(), "my_root-2");
+        assert_eq!(
+            token.folder_name(),
+            "my_root-2",
+            "'_' and '-' are not escaped"
+        );
+        assert_eq!(GameKey::new("steam-1").unwrap().as_str(), "steam-1");
+    }
+
+    #[test]
+    fn whole_path_length_is_limited() {
+        let part = "a".repeat(200);
+        let ok = vec![part.as_str(); 20].join("/"); // 20 * 200 + 19 = 4019 bytes
+        assert!(RelPath::new(ok.clone()).is_ok());
+        let too_long = format!("{ok}/{}", "b".repeat(77)); // 4096 + 1 bytes
+        assert_eq!(too_long.len(), 4097);
+        assert!(RelPath::new(too_long).is_err());
+        let exactly = format!("{ok}/{}", "b".repeat(76));
+        assert_eq!(exactly.len(), 4096);
+        assert!(RelPath::new(exactly).is_ok());
+    }
 }

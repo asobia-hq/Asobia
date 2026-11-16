@@ -167,3 +167,31 @@ impl Fs for StdFs {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_dir_treats_only_a_missing_folder_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(StdFs.list_dir(&dir.path().join("missing")).unwrap(), vec![]);
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(
+            StdFs.list_dir(&file).is_err(),
+            "a file is not an empty folder"
+        );
+    }
+
+    #[test]
+    fn a_second_lock_on_the_same_file_would_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let held = StdFs.lock_exclusive(&path).unwrap();
+        let err = StdFs.lock_exclusive(&path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        drop(held);
+        StdFs.lock_exclusive(&path).unwrap();
+    }
+}

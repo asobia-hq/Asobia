@@ -65,3 +65,24 @@ only as durable as NTFS makes it; a real folder flush is planned for
   path must go through `RelPath::under`, never through string joining.
 - The save engine touches the disk only through its `Fs` trait.
   `cargo xtask check-deps` enforces this.
+
+## Mutation testing
+
+`cargo mutants -p asobia-saves` changes the code in small ways and checks
+that some test fails. Last run (17.11.2026): of 129 working mutants, 113
+make a test fail, 6 make the tests hang (also a catch), and 1 more is
+caught by a test added after the run: 120 of 129 (93 %). The nine that
+survive, and why that is accepted:
+
+- `fsync` of a file or folder replaced by "do nothing", and the Windows
+  "cannot open a folder" branch of the folder sync: no test can see
+  durability without pulling the power.
+- The `.`/`..` check in `RelPath`: those names also end in a dot, which a
+  later rule rejects, so the mutant changes only the error message.
+- `flush` of the hashing writer: `read_object` never flushes its output.
+- Three error classifications that need the OS to return a rare error
+  (a lock error other than "would block", a marker that appears between
+  check and rename, an object that exists but cannot be opened) and the
+  move of an object that fails its check right after being written.
+  Covering them needs a file system that fails with chosen error kinds;
+  that test helper is worth adding when restore is written.

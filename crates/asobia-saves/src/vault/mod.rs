@@ -557,4 +557,74 @@ mod tests {
         Vault::open(dir.path()).unwrap();
         assert!(!draft.exists());
     }
+
+    #[test]
+    fn the_vault_has_a_real_id_and_shows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open_or_create(dir.path()).unwrap();
+        assert!(!vault.id().is_nil());
+        assert!(format!("{vault:?}").contains(&vault.id().to_string()));
+    }
+
+    #[test]
+    fn refuses_an_unknown_compression() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Vault::open_or_create(dir.path()).unwrap());
+        let marker = dir.path().join("VAULT");
+        let text = std::fs::read_to_string(&marker)
+            .unwrap()
+            .replace("\"zstd\"", "\"lz4\"");
+        std::fs::write(&marker, text).unwrap();
+        assert!(matches!(
+            Vault::open(dir.path()),
+            Err(SavesError::BadMarker(_))
+        ));
+    }
+
+    /// What may and may not sit in a folder before it becomes a vault.
+    #[test]
+    fn leftovers_of_an_interrupted_create_are_told_from_foreign_files() {
+        let accepted = |setup: &dyn Fn(&Path)| {
+            let dir = tempfile::tempdir().unwrap();
+            setup(dir.path());
+            Vault::open_or_create(dir.path()).is_ok()
+        };
+        // A leftover lock file is fine.
+        assert!(accepted(&|d| {
+            std::fs::create_dir_all(d.join("locks")).unwrap();
+            std::fs::write(d.join("locks").join("vault.lock"), b"").unwrap();
+        }));
+        // A file named like a layout folder is not.
+        assert!(!accepted(
+            &|d| std::fs::write(d.join("objects"), b"x").unwrap()
+        ));
+        // Any other file in locks/ is not.
+        assert!(!accepted(&|d| {
+            std::fs::create_dir_all(d.join("locks")).unwrap();
+            std::fs::write(d.join("locks").join("other.txt"), b"x").unwrap();
+        }));
+        // A lock-file name outside locks/ is not.
+        assert!(!accepted(&|d| {
+            std::fs::create_dir_all(d.join("tmp")).unwrap();
+            std::fs::write(d.join("tmp").join("vault.lock"), b"x").unwrap();
+        }));
+        // A draft-like name outside tmp/ is not.
+        assert!(!accepted(&|d| {
+            std::fs::create_dir_all(d.join("objects")).unwrap();
+            std::fs::write(
+                d.join("objects").join(format!("{}.part", Uuid::now_v7())),
+                b"x",
+            )
+            .unwrap();
+        }));
+        // An empty folder that is not part of the layout is not.
+        assert!(!accepted(
+            &|d| std::fs::create_dir_all(d.join("photos")).unwrap()
+        ));
+        // A folder inside tmp/ is not.
+        assert!(!accepted(&|d| std::fs::create_dir_all(
+            d.join("tmp").join("sub")
+        )
+        .unwrap()));
+    }
 }
