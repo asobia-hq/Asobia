@@ -1,14 +1,7 @@
-//! Ядро Asobia.
+//! Core services of Asobia: the game library, the launch pipeline, play
+//! sessions, jobs and the event bus.
 //!
-//! Правила, на которых держится структура:
-//!
-//! - ядро не знает про Tauri, WebView и JSON-команды;
-//! - внешние источники (Steam) и ручные записи приводятся к одной модели [`model::Game`];
-//! - файлы чужих клиентов только читаются;
-//! - ничего в путях игр не удаляется без предварительного снимка.
+//! The core sees providers, storage and the OS only through traits. It never
+//! depends on `asobia-store`, `asobia-platform` or any `asobia-provider-*`.
 
-pub mod error;
-pub mod model;
-
-pub use error::{CoreError, Result};
-pub use model::{Game, GameId, Source, SourceId};
+#![forbid(unsafe_code)]

@@ -15,3 +15,6 @@ dist/
 
 # Local runs
 *.log
+
+# cxx-qt writes an absolute build path here
+.qmlls.ini

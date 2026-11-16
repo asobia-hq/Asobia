@@ -1,14 +1,44 @@
 [workspace]
 resolver = "3"
-members = ["crates/asobia-core"]
+members = [
+    "crates/asobia-api",
+    "crates/asobia-core",
+    "crates/asobia-store",
+    "crates/asobia-platform",
+    "crates/asobia-saves",
+    "crates/asobia-provider-steam",
+    "crates/asobia-provider-manual",
+    "crates/asobia-cli",
+    "xtask",
+]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
+publish = false
 
 [workspace.dependencies]
+asobia-api = { path = "crates/asobia-api" }
 asobia-core = { path = "crates/asobia-core" }
-serde = { version = "1", features = ["derive"] }
-thiserror = "2"
+asobia-store = { path = "crates/asobia-store" }
+asobia-platform = { path = "crates/asobia-platform" }
+asobia-saves = { path = "crates/asobia-saves" }
+asobia-provider-steam = { path = "crates/asobia-provider-steam" }
+asobia-provider-manual = { path = "crates/asobia-provider-manual" }
+
+# Every rule here is also an agent rule in the plan. Do not weaken a lint to
+# make code pass; fix the code or use #[expect(..., reason = "...")].
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

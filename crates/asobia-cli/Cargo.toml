@@ -1,0 +1,24 @@
+[package]
+name = "asobia-cli"
+description = "Asobia command line. In v0.1 it runs the core in-process, without the daemon."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "asobia"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+asobia-api.workspace = true
+asobia-core.workspace = true
+asobia-store.workspace = true
+asobia-platform.workspace = true
+asobia-saves.workspace = true
+asobia-provider-steam.workspace = true
+asobia-provider-manual.workspace = true
