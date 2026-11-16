@@ -1,0 +1,67 @@
+# Save engine invariants
+
+These are the promises the save engine (`crates/asobia-saves`) keeps. Each
+one is a test, and the code is written to make the test pass, not the other
+way round. If a change needs to break an invariant, the change is wrong.
+
+The last column names the tests that check the invariant today. "Planned"
+means the code that needs it does not exist yet.
+
+| # | Invariant | Tests |
+|---|---|---|
+| 1 | Taking a snapshot never changes the game's files. | planned (walker) |
+| 2 | An object written to the vault never changes. | `vault::objects::tests::stored_objects_never_change` |
+| 3 | A restore starts only after a complete `pre_restore` snapshot. | planned (restore) |
+| 4 | After a restore, the files on disk equal the snapshot manifest byte for byte. | planned (restore) |
+| 5 | After "undo restore", the files equal the state before the restore. | planned (restore) |
+| 6 | A crash at any point leaves either the old or the new state, and the vault stays readable. | `crash_tests::*` (create, snapshot, export) |
+| 7 | Garbage collection never deletes an object referenced by a manifest, and never deletes anything without the quarantine. | planned (GC) |
+| 8 | Retention never touches pinned snapshots, recent `pre_restore` snapshots or the only snapshot of a game. | planned (retention) |
+| 9 | No operation writes outside the resolved save roots and the vault (and the export folder the user picked). | `names::tests::accepted_paths_stay_inside_the_base` (proptest), `export::tests::*` |
+| 10 | An incomplete snapshot is always marked incomplete. | `writer::tests::a_skipped_failure_makes_it_incomplete`, `writer::tests::a_failed_add_makes_it_incomplete`, `manifest::tests::complete_with_a_failed_file_is_rejected` |
+| 11 | The database can be rebuilt from the vault without losing snapshots. | planned (reindex) |
+| 12 | Nothing is ever written into a store client's folder. | planned (walker, restore) |
+
+Not numbered, but kept just as strictly:
+
+- The vault never deletes a file it did not create. Only drafts named
+  `<uuid>.part` are deleted (`vault::tests::a_users_tmp_folder_is_not_a_half_made_vault`,
+  `vault::tests::only_draft_names_are_cleared_from_tmp`).
+- A damaged object is never reused by a new snapshot
+  (`vault::objects::tests::storing_again_heals_a_damaged_object`).
+- One bad file costs that file, not the snapshot: a name that clashes on
+  Windows or an unreadable file is left out and the snapshot says it is
+  incomplete (`writer::tests::a_case_clash_costs_one_file_not_the_snapshot`).
+- Writing outside the vault never renames over an existing file
+  (export; restore will follow the same rule).
+- A damaged object never reaches a final file name outside the vault
+  (`export::tests::a_damaged_object_never_reaches_its_final_name`).
+
+## What "crash" means in the tests
+
+The crash tests stop the vault after its N-th file system operation, for
+every N, and then reopen the vault with the real file system. This models
+the process being killed. It does not model a power cut that reorders
+writes inside the disk cache. For that the vault syncs every file before
+renaming it and syncs the folder after the rename. On Windows the folder
+sync is not possible through the standard library, so there a rename is
+only as durable as NTFS makes it; a real folder flush is planned for
+`asobia-platform`.
+
+## Rules that follow from the invariants
+
+- The vault only ever creates files. The only things it deletes are its
+  own drafts. The only things it replaces are damaged objects, by an
+  intact copy of the same content (same hash), and labels (game passports,
+  device names). An object found damaged right after writing is moved to
+  `damaged/`, not deleted.
+- A file becomes visible under its final name only by a rename, after its
+  content is complete and synced. Outside the vault (export, and later
+  restore) the content is also checked against its hash before the rename.
+- Objects are written before the manifest that references them. A manifest
+  therefore never points at a missing object, even after a crash.
+- Paths inside manifests are relative and checked (see
+  `docs/spec/vault-format.md`). Code that turns a manifest path into a real
+  path must go through `RelPath::under`, never through string joining.
+- The save engine touches the disk only through its `Fs` trait.
+  `cargo xtask check-deps` enforces this.

@@ -1,7 +1,7 @@
 //! Repository automation for Asobia. Run as `cargo xtask <command>`.
 //!
 //! Commands:
-//! - `check-deps`: dependency rules between workspace crates (plan, section 4);
+//! - `check-deps`: dependency rules between workspace crates (see `deps.rs`);
 //! - `hygiene`: anonymity and text checks on tracked files and commit metadata;
 //! - `hygiene --history`: the same, plus every patch in the whole history
 //!   (run before the first push).

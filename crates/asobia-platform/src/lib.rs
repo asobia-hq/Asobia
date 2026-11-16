@@ -3,3 +3,6 @@
 //!
 //! This is the only crate allowed to use `windows`/`windows-sys` and
 //! OS-specific `cfg` attributes.
+//!
+//! Unlike the other crates, this one does not forbid `unsafe`: calling the
+//! Windows API needs it. Every `unsafe` block must say why it is sound.

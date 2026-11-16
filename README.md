@@ -167,6 +167,13 @@ Asobia is developed with the help of AI coding assistants. We're saying it here,
 
 The project is still taking shape, so the most useful contributions right now are ideas, use cases and stories like "I lost my save in game X because...". Open an issue.
 
+If you want to read the code, start here:
+
+- `crates/asobia-saves/src/lib.rs`: a map of the save engine;
+- `docs/spec/vault-format.md`: how snapshots are stored on disk;
+- `docs/spec/saves-invariants.md`: the promises the save engine keeps, and the tests behind each one;
+- `cargo xtask check-deps` and `cargo xtask hygiene`: the rules every change must pass.
+
 Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in Asobia is dual-licensed as below, without any additional terms or conditions.
 
 ## Credits

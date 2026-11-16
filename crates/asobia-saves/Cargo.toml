@@ -11,4 +11,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-asobia-api.workspace = true
+blake3.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

@@ -28,8 +28,23 @@ asobia-saves = { path = "crates/asobia-saves" }
 asobia-provider-steam = { path = "crates/asobia-provider-steam" }
 asobia-provider-manual = { path = "crates/asobia-provider-manual" }
 
-# Every rule here is also an agent rule in the plan. Do not weaken a lint to
-# make code pass; fix the code or use #[expect(..., reason = "...")].
+# External crates. Versions live here only; crates write `name.workspace = true`.
+# Licenses are checked by `cargo deny check` (allowlist in deny.toml).
+blake3 = "1.8.7"                                                          # CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception
+jiff = { version = "1.0.0", default-features = false, features = ["std", "serde"] }  # Unlicense OR MIT
+serde = { version = "1.0.229", features = ["derive"] }                    # MIT OR Apache-2.0
+serde_json = "1.0.154"                                                    # MIT OR Apache-2.0
+thiserror = "2.0.21"                                                      # MIT OR Apache-2.0
+uuid = { version = "1.29.2", features = ["v7", "serde"] }                 # Apache-2.0 OR MIT
+zstd = "0.14.4"                                                           # MIT (bundled C zstd: BSD-3-Clause)
+
+# Test-only crates.
+proptest = "1.12.0"                                                       # MIT OR Apache-2.0
+tempfile = "3.27.0"                                                       # MIT OR Apache-2.0
+
+# Do not weaken a lint to make code pass. Fix the code, or, when the lint is
+# really wrong for one spot, write #[expect(lint, reason = "why")] there.
+# Bare #[allow] is denied on purpose: every exception carries its reason.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"

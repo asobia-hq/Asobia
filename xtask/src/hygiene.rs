@@ -1,4 +1,5 @@
-//! Anonymity and text hygiene (engineering plan, section 9).
+//! Anonymity and text hygiene: nothing that identifies the maintainer gets
+//! into tracked files or commit metadata.
 //!
 //! What is checked:
 //! - tracked files: absolute user paths, local forbidden words, em dashes in
@@ -22,7 +23,9 @@ use crate::Violation;
 /// in the whole history before publishing (see the pre-publish checklist).
 const IDENTITY_EMAILS: &[&str] = &["dev@asobia.invalid"];
 
-/// Kept out of the tree checks until it is removed from history (D19).
+/// UI experiments from before the stack was chosen. They contain local
+/// paths and are removed from the whole history before the repository is
+/// published, so the tree checks skip them until then.
 const SKIPPED_DIR: &str = "experiments/";
 
 pub fn run(history: bool) -> Result<Vec<Violation>, String> {
@@ -50,7 +53,7 @@ pub fn run(history: bool) -> Result<Vec<Violation>, String> {
     }
     if skipped > 0 {
         eprintln!(
-            "note: {skipped} file(s) under {SKIPPED_DIR} not checked (removed before publishing, D19)"
+            "note: {skipped} file(s) under {SKIPPED_DIR} not checked (removed from history before publishing)"
         );
     }
 

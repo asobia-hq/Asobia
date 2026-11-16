@@ -1,9 +1,17 @@
 //! Dependency rules between workspace crates.
 //!
-//! The rules come from the architecture plan: the core sees only traits,
-//! providers see only the API, OS code lives only in `asobia-platform`.
+//! The rules keep the layers apart: the core sees providers, storage and
+//! the OS only through traits; providers see only `asobia-api`; OS-specific
+//! code lives only in `asobia-platform`; SQLite only in `asobia-store`.
 //! A new workspace crate without a rule here is itself a violation, so the
 //! table cannot silently fall behind.
+//!
+//! One more rule lives here because it is about layers too: the save engine
+//! touches the disk only through its `Fs` trait, so `std::fs` may appear in
+//! `asobia-saves` only in `fs.rs` and in test code. Test code means the
+//! test-only files listed in `SAVES_FS_FILES` and everything after the
+//! first `#[cfg(test)]` line of a file (tests sit at the bottom by
+//! convention).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -60,6 +68,11 @@ const OS_CFG_NEEDLES: &[&str] = &[
     "target_family",
 ];
 
+const SAVES: &str = "asobia-saves";
+
+/// Files of `asobia-saves` that may use `std::fs` directly.
+const SAVES_FS_FILES: &[&str] = &["src/fs.rs", "src/test_support.rs", "src/crash_tests.rs"];
+
 /// A workspace crate as the checks see it.
 #[derive(Debug, Clone)]
 pub struct Crate {
@@ -77,8 +90,42 @@ pub fn run() -> Result<Vec<Violation>, String> {
             continue;
         }
         violations.extend(check_os_cfg(krate)?);
+        if krate.name == SAVES {
+            violations.extend(check_saves_fs(krate)?);
+        }
     }
     Ok(violations)
+}
+
+fn check_saves_fs(krate: &Crate) -> Result<Vec<Violation>, String> {
+    let mut out = Vec::new();
+    for file in rust_files(&krate.dir)? {
+        let rel = file.strip_prefix(&krate.dir).unwrap_or(&file);
+        let rel = rel.display().to_string().replace('\\', "/");
+        if SAVES_FS_FILES.contains(&rel.as_str()) {
+            continue;
+        }
+        let text =
+            std::fs::read_to_string(&file).map_err(|e| format!("read {}: {e}", file.display()))?;
+        out.extend(find_direct_fs(&krate.name, &rel, &text));
+    }
+    Ok(out)
+}
+
+/// Finds `std::fs` before the first `#[cfg(test)]`. Pure, unit-tested.
+pub fn find_direct_fs(krate: &str, file: &str, text: &str) -> Vec<Violation> {
+    let needle = ["std", "::", "fs"].concat();
+    text.lines()
+        .take_while(|line| line.trim() != "#[cfg(test)]")
+        .enumerate()
+        .filter(|(_, line)| line.split("//").next().unwrap_or("").contains(&needle))
+        .map(|(i, _)| {
+            Violation::new(
+                format!("{krate}/{file}:{}", i + 1),
+                "the save engine uses the disk only through its Fs trait (fs.rs)",
+            )
+        })
+        .collect()
 }
 
 fn load_workspace() -> Result<Vec<Crate>, String> {
@@ -263,6 +310,19 @@ mod tests {
         let v = check_graph(&ws);
         assert_eq!(v.len(), 1);
         assert!(v[0].message.contains("no dependency rule"));
+    }
+
+    #[test]
+    fn direct_fs_is_found_outside_tests_only() {
+        let text = "use std::fs::File;
+// std::fs in a comment
+fn a() {}
+#[cfg(test)]
+mod tests { use std::fs; }
+";
+        let v = find_direct_fs("asobia-saves", "src/vault/mod.rs", text);
+        let places: Vec<_> = v.iter().map(|v| v.place.as_str()).collect();
+        assert_eq!(places, ["asobia-saves/src/vault/mod.rs:1"]);
     }
 
     #[test]
