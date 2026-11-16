@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 10 100 100" width="16" height="16">
+  <title>Asobia</title>
+  <defs>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="120" height="120">
+      <rect width="120" height="120" fill="#fff"/>
+      <path transform="translate(60 60) translate(2 1) scale(.76)" d="M-26 32 L-26 -26 Q-26 -34 -17.2 -29.2 L27.2 -4.8 Q36 0 27.2 4.8 L-6 23.1 Q-13 26.9 -13 18.9 L-13 -3.9 Q-13 -11.9 -5.9 -8.1 L7 -1" fill="none" stroke="#000" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <path d="M102.13 49.15 A12 12 0 0 1 102.13 70.85 A6 6 0 0 0 99.25 78.77 A12 12 0 0 1 85.30 95.39 A6 6 0 0 0 78.00 99.61 A12 12 0 0 1 56.63 103.38 A6 6 0 0 0 48.33 101.91 A12 12 0 0 1 29.54 91.07 A6 6 0 0 0 24.12 84.60 A12 12 0 0 1 16.70 64.22 A6 6 0 0 0 16.70 55.78 A12 12 0 0 1 24.12 35.40 A6 6 0 0 0 29.54 28.93 A12 12 0 0 1 48.33 18.09 A6 6 0 0 0 56.63 16.62 A12 12 0 0 1 78.00 20.39 A6 6 0 0 0 85.30 24.61 A12 12 0 0 1 99.25 41.23 A6 6 0 0 0 102.13 49.15 Z" fill="currentColor" mask="url(#cut)"/>
+</svg>
