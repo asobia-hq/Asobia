@@ -1,0 +1,17 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Qt / CMake builds
+build/
+*.qmlc
+*.jsc
+CMakeLists.txt.user
+
+# Node (only in experiments)
+node_modules/
+dist/
+.vite/
+
+# Local runs
+*.log

@@ -1,0 +1,13 @@
+[package]
+name = "asobia-core"
+description = "Ядро Asobia: библиотека, запуск, снимки сейвов. Без Tauri."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+uuid = { version = "1", features = ["v4"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate"] }
