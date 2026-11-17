@@ -211,3 +211,283 @@ fn a_crash_while_snapshotting_a_scan_keeps_old_and_new_consistent() {
     }
     panic!("the snapshot never finished within {MAX_STEPS} steps");
 }
+
+// ----- retention and garbage collection (invariants 7 and 8) -----------------
+//
+// Same idea, one more step: after each crash the vault must not only open
+// and verify, it must also finish the job when the operation is run again
+// with the real file system, and end exactly where one uninterrupted run
+// ends. Every step starts from a copy of one prepared vault.
+
+mod shrinking {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use crate::manifest::SnapshotKind;
+    use crate::object_id::ObjectId;
+    use crate::retention::RetentionPolicy;
+    use crate::test_support::{CrashingFs, at, copy_tree, files_under, snapshot_at};
+    use crate::vault::Vault;
+
+    use super::{MAX_STEPS, check_after_crash};
+
+    /// The device the test snapshots come from (see `new_snapshot`).
+    const DEVICE: uuid::Uuid = uuid::Uuid::from_u128(0xd1a9);
+    /// The prepared vault's first GC makes a batch at T0, its second run
+    /// at T1 dates the batch as first seen, and at LATER it is due.
+    const T0: &str = "2026-11-01T12:00:00Z";
+    const T1: &str = "2026-11-02T12:00:00Z";
+    const LATER: &str = "2026-11-09T12:00:00Z";
+
+    /// Objects in `objects/` and in the quarantine, by id.
+    fn objects(dir: &Path) -> (BTreeSet<ObjectId>, BTreeSet<ObjectId>) {
+        let vault = Vault::open(dir).unwrap();
+        let stored = vault
+            .objects_in(Path::new(""))
+            .unwrap()
+            .into_iter()
+            .collect();
+        let mut trashed = BTreeSet::new();
+        for batch in std::fs::read_dir(dir.join("trash")).into_iter().flatten() {
+            let batch = Path::new("trash").join(batch.unwrap().file_name());
+            trashed.extend(vault.objects_in(&batch).unwrap());
+        }
+        (stored, trashed)
+    }
+
+    /// The one quarantine batch of a prepared vault.
+    fn only_batch(template: &Path) -> std::ffi::OsString {
+        let mut batches: Vec<_> = std::fs::read_dir(template.join("trash"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(batches.len(), 1);
+        batches.remove(0)
+    }
+
+    /// Whether a GC run did all its work: deleting from an expired batch
+    /// is best effort (a file that cannot be deleted now stays for the
+    /// next run), so `Ok` alone does not say the batch is gone.
+    fn gc_finished(
+        vault: &mut Vault<CrashingFs>,
+        deleted: usize,
+        batch: &std::ffi::OsString,
+    ) -> bool {
+        let done = vault
+            .collect_garbage(at(LATER), DEVICE)
+            .is_ok_and(|report| report.deleted_from_trash == deleted);
+        done && !vault.dir().join("trash").join(batch).exists()
+    }
+
+    /// Runs `operation` on a copy of `template` with the file system dying
+    /// after every possible step, and hands each crashed vault to `check`.
+    /// `operation` says whether it did all its work. Returns how many crash
+    /// points there were.
+    fn crash_everywhere(
+        template: &Path,
+        operation: impl Fn(&mut Vault<CrashingFs>) -> bool,
+        check: impl Fn(&Path, usize),
+    ) -> usize {
+        for step in 0..MAX_STEPS {
+            let dir = tempfile::tempdir().unwrap();
+            copy_tree(template, dir.path());
+            let finished = Vault::open_with(CrashingFs::new(step), dir.path())
+                .is_ok_and(|mut vault| operation(&mut vault));
+            check(dir.path(), step);
+            if finished {
+                return step;
+            }
+        }
+        panic!("the operation never finished within {MAX_STEPS} steps");
+    }
+
+    /// Garbage collection that sweeps, and empties an expired batch which
+    /// also holds a copy of an object a later snapshot stored again.
+    #[test]
+    fn a_crash_during_gc_never_loses_an_object_in_use() {
+        let template = tempfile::tempdir().unwrap();
+        let (kept, swept, expired) = {
+            let mut vault = Vault::open_or_create(template.path()).unwrap();
+            snapshot_at(
+                &vault,
+                T0,
+                SnapshotKind::PreLaunch,
+                &[("a", b"in use a"), ("b", b"in use b")],
+            );
+            let again = vault.put_object(&mut &b"stored again"[..]).unwrap().id;
+            let gone = vault.put_object(&mut &b"gone for good"[..]).unwrap().id;
+            vault.collect_garbage(at(T0), DEVICE).unwrap(); // both into the quarantine
+            vault.collect_garbage(at(T1), DEVICE).unwrap(); // first seen
+            snapshot_at(
+                &vault,
+                "2026-11-02T00:00:00Z",
+                SnapshotKind::PostExit,
+                &[("c", b"stored again")],
+            );
+            let late1 = vault.put_object(&mut &b"unused later 1"[..]).unwrap().id;
+            let late2 = vault.put_object(&mut &b"unused later 2"[..]).unwrap().id;
+            let kept =
+                BTreeSet::from([ObjectId::of(b"in use a"), ObjectId::of(b"in use b"), again]);
+            (kept, BTreeSet::from([late1, late2]), gone)
+        };
+        let manifests = files_under(&template.path().join("snapshots"));
+        let expired_batch = only_batch(template.path());
+
+        let steps = crash_everywhere(
+            template.path(),
+            |vault| gc_finished(vault, 2, &expired_batch),
+            |dir, step| {
+                check_after_crash(dir, step);
+                assert_eq!(
+                    files_under(&dir.join("snapshots")),
+                    manifests,
+                    "step {step}"
+                );
+                // Run it again with the real file system: it must finish
+                // and end where one clean run ends.
+                Vault::open(dir)
+                    .unwrap()
+                    .collect_garbage(at(LATER), DEVICE)
+                    .unwrap_or_else(|e| panic!("step {step}: GC after the crash: {e}"));
+                let (stored, trashed) = objects(dir);
+                assert_eq!(stored, kept, "step {step}");
+                assert_eq!(trashed, swept, "step {step}");
+                assert!(!trashed.contains(&expired), "step {step}");
+                check_after_crash(dir, step);
+            },
+        );
+        assert!(steps > 20, "finished after only {steps} steps");
+        eprintln!("gc crash test: {steps} crash points checked");
+    }
+
+    /// Garbage collection that has to bring objects back from an expired
+    /// batch, because their manifest was put back by hand.
+    #[test]
+    fn a_crash_while_rescuing_never_loses_the_rescued_objects() {
+        let template = tempfile::tempdir().unwrap();
+        let needed = BTreeSet::from([ObjectId::of(b"rescue a"), ObjectId::of(b"rescue b")]);
+        {
+            let mut vault = Vault::open_or_create(template.path()).unwrap();
+            let snapshot = snapshot_at(
+                &vault,
+                T0,
+                SnapshotKind::PreLaunch,
+                &[("a", b"rescue a"), ("b", b"rescue b")],
+            );
+            vault.put_object(&mut &b"really unused"[..]).unwrap();
+            let manifest = template.path().join(snapshot.vault_path());
+            let aside = template.path().join("aside.json");
+            std::fs::rename(&manifest, &aside).unwrap();
+            vault.collect_garbage(at(T0), DEVICE).unwrap();
+            vault.collect_garbage(at(T1), DEVICE).unwrap(); // first seen
+            std::fs::rename(&aside, &manifest).unwrap();
+        }
+        let expired_batch = only_batch(template.path());
+
+        let steps = crash_everywhere(
+            template.path(),
+            |vault| gc_finished(vault, 1, &expired_batch),
+            |dir, step| {
+                // Not clean yet (the objects may still be in the
+                // quarantine), but every needed object is somewhere.
+                let (stored, trashed) = objects(dir);
+                for id in &needed {
+                    assert!(
+                        stored.contains(id) || trashed.contains(id),
+                        "step {step}: {id} is gone"
+                    );
+                }
+                Vault::open(dir)
+                    .unwrap()
+                    .collect_garbage(at(LATER), DEVICE)
+                    .unwrap_or_else(|e| panic!("step {step}: GC after the crash: {e}"));
+                let (stored, trashed) = objects(dir);
+                assert_eq!(stored, needed, "step {step}");
+                assert!(trashed.is_empty(), "step {step}: {trashed:?}");
+                check_after_crash(dir, step);
+            },
+        );
+        assert!(steps > 10, "finished after only {steps} steps");
+        eprintln!("gc rescue crash test: {steps} crash points checked");
+    }
+
+    /// Retention that drops eight of twelve snapshots, one of the kept ones
+    /// pinned.
+    #[test]
+    fn a_crash_during_retention_never_drops_a_kept_snapshot() {
+        let template = tempfile::tempdir().unwrap();
+        let policy = RetentionPolicy {
+            keep_last: 3,
+            daily_days: 0,
+            weekly_weeks: 0,
+            pre_restore_days: 0,
+            keep_pre_restore: 0,
+        };
+        let now = at("2026-11-20T00:00:00Z");
+        let (all, kept) = {
+            let vault = Vault::open_or_create(template.path()).unwrap();
+            let mut all = Vec::new();
+            for day in 1..=12 {
+                let time = format!("2026-11-{day:02}T08:00:00Z");
+                let content = format!("day {day}");
+                all.push(snapshot_at(
+                    &vault,
+                    &time,
+                    SnapshotKind::PreLaunch,
+                    &[("shared", b"same every day"), ("slot", content.as_bytes())],
+                ));
+            }
+            vault.pin(&all[0], now).unwrap();
+            let plan = vault.plan_retention(&policy, now).unwrap();
+            let kept: Vec<_> = plan.keep.into_iter().map(|(r, _)| r).collect();
+            assert_eq!(kept.len(), 4);
+            assert_eq!(plan.drop.len(), 8);
+            (all, kept)
+        };
+
+        let names = |refs: &[crate::vault::ManifestRef]| -> BTreeSet<String> {
+            refs.iter().map(|r| r.file_name.clone()).collect()
+        };
+        let trashed_names = |dir: &Path| -> BTreeSet<String> {
+            files_under(&dir.join("trash"))
+                .into_iter()
+                .filter(|p| p.contains("/snapshots/"))
+                .map(|p| p.rsplit('/').next().unwrap().to_string())
+                .collect()
+        };
+
+        let steps = crash_everywhere(
+            template.path(),
+            // A crash while reading makes retention skip the game (it
+            // cannot read a manifest) and still return `Ok`; that run did
+            // not do its work.
+            |vault| {
+                vault
+                    .apply_retention(&policy, now)
+                    .is_ok_and(|plan| plan.skipped_games.is_empty())
+            },
+            |dir, step| {
+                check_after_crash(dir, step);
+                let present = names(&Vault::open(dir).unwrap().list_manifests().unwrap());
+                assert!(
+                    names(&kept).is_subset(&present),
+                    "step {step}: a kept one moved"
+                );
+                // Nothing is lost: every snapshot is in place or quarantined.
+                let mut everywhere = present.clone();
+                everywhere.extend(trashed_names(dir));
+                assert_eq!(everywhere, names(&all), "step {step}");
+
+                Vault::open(dir)
+                    .unwrap()
+                    .apply_retention(&policy, now)
+                    .unwrap_or_else(|e| panic!("step {step}: retention after the crash: {e}"));
+                let present = names(&Vault::open(dir).unwrap().list_manifests().unwrap());
+                assert_eq!(present, names(&kept), "step {step}");
+                check_after_crash(dir, step);
+            },
+        );
+        assert!(steps > 20, "finished after only {steps} steps");
+        eprintln!("retention crash test: {steps} crash points checked");
+    }
+}

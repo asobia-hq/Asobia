@@ -96,6 +96,12 @@ pub enum SavesError {
     #[error("reading the ludusavi manifest failed")]
     LudusaviRead(#[source] io::Error),
 
+    // ----- pins, retention and garbage collection ---------------------------------
+    /// The snapshot is not in the vault, or the name given is not a
+    /// manifest file name.
+    #[error("snapshot {0} is not in the vault")]
+    SnapshotNotFound(String),
+
     // ----- the disk ----------------------------------------------------------------
     #[error("{op} failed on {path}")]
     Io {

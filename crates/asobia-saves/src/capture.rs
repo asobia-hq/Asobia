@@ -292,6 +292,9 @@ mod tests {
         fn canonical(&self, path: &Path) -> io::Result<PathBuf> {
             StdFs.canonical(path)
         }
+        fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+            StdFs.remove_empty_dir(path)
+        }
     }
 
     /// A game folder (as `<home>`) and a vault next to it.

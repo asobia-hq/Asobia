@@ -2,14 +2,15 @@
 //!
 //! An object is one file's content, zstd-compressed, named by the BLAKE3
 //! hash of the uncompressed content. The same content is stored once.
-//! Objects are never changed and never deleted here (garbage collection,
-//! later, is the only thing allowed to remove them).
+//! Objects are never changed and never deleted here. Only garbage
+//! collection removes them, and only through the quarantine (`gc.rs`).
 
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 use uuid::Uuid;
 
-use super::{DAMAGED, Vault, shown_path};
+use super::{DAMAGED, OBJECTS, Vault, shown_path};
 use crate::error::SavesError;
 use crate::fs::Fs;
 use crate::hashing::{HashingReader, HashingWriter, NoteErrors};
@@ -103,13 +104,23 @@ impl<F: Fs> Vault<F> {
     /// must never see bad data writes into a draft and keeps it only if
     /// this returns `Ok` (see `export.rs`).
     pub fn read_object(&self, id: ObjectId, out: &mut dyn Write) -> Result<u64, SavesError> {
-        let path = id.vault_path();
-        let file = match self.fs().open(&self.dir().join(&path)) {
+        self.read_object_at(&id.vault_path(), id, out)
+    }
+
+    /// Like [`Vault::read_object`], for a copy of object `id` stored at
+    /// `path` (relative to the vault), such as a copy in the quarantine.
+    pub(crate) fn read_object_at(
+        &self,
+        path: &Path,
+        id: ObjectId,
+        out: &mut dyn Write,
+    ) -> Result<u64, SavesError> {
+        let file = match self.fs().open(&self.dir().join(path)) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(SavesError::ObjectMissing(id));
             }
-            Err(e) => return Err(SavesError::io("open", shown_path(&path))(e)),
+            Err(e) => return Err(SavesError::io("open", shown_path(path))(e)),
         };
         // Reading the object file (disk problem), decompressing (damaged
         // object) and writing to `out` can each fail. The adapters remember
@@ -119,7 +130,7 @@ impl<F: Fs> Vault<F> {
         let copied = zstd::Decoder::new(&mut disk)
             .and_then(|mut decoder| io::copy(&mut decoder, &mut hashing));
         if let Some(e) = disk.error.take() {
-            return Err(SavesError::io("read", shown_path(&path))(e));
+            return Err(SavesError::io("read", shown_path(path))(e));
         }
         if let Some(e) = hashing.error.take() {
             return Err(SavesError::OutputWrite(e));
@@ -150,6 +161,47 @@ impl<F: Fs> Vault<F> {
             .rename(&self.dir().join(&from), &self.dir().join(&to))
             .map_err(SavesError::io("move damaged object", shown_path(&from)))
     }
+}
+
+// ----- added for garbage collection: listing stored objects ---------------
+
+impl<F: Fs> Vault<F> {
+    /// Every object stored under `root` (relative to the vault; empty for
+    /// the vault itself, `trash/<batch>` for a quarantine batch), found by
+    /// listing `<root>/objects/`. A file counts only when its folder and
+    /// name together are exactly an object path (`<2 hex>/<62 hex>`);
+    /// anything else is not ours and is left out. A link among the
+    /// `<2 hex>` folders is not a folder ([`crate::fs::DirItem::is_dir`])
+    /// and is never entered. `<root>/objects` itself is listed as given;
+    /// the quarantine checks that it is a real folder before calling this.
+    pub(crate) fn objects_in(&self, root: &Path) -> Result<Vec<ObjectId>, SavesError> {
+        let base = root.join(OBJECTS);
+        let list = |path: &Path| {
+            self.fs()
+                .list_dir(&self.dir().join(path))
+                .map_err(SavesError::io("list", shown_path(path)))
+        };
+        let mut found = Vec::new();
+        for folder in list(&base)?.into_iter().filter(|i| i.is_dir) {
+            let files = list(&base.join(&folder.name))?;
+            found.extend(
+                files
+                    .into_iter()
+                    .filter(|i| !i.is_dir)
+                    .filter_map(|i| object_at(&folder.name, &i.name)),
+            );
+        }
+        Ok(found)
+    }
+}
+
+/// The object whose path is `<folder>/<file>` under `objects/`, if these
+/// names are exactly that. The round trip through [`ObjectId::vault_path`]
+/// rules out every other spelling.
+fn object_at(folder: &str, file: &str) -> Option<ObjectId> {
+    let id = ObjectId::parse(&format!("b3:{folder}{file}")).ok()?;
+    let expected = Path::new(OBJECTS).join(folder).join(file);
+    (id.vault_path() == expected).then_some(id)
 }
 
 /// Compresses `content` into `out` while hashing it.
@@ -275,6 +327,27 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn only_exact_object_paths_are_listed() {
+        let (dir, vault) = new_vault();
+        let id = put(&vault, b"listed");
+        let hex = id.to_hex();
+        let objects = dir.path().join("objects");
+        // Near misses: wrong split, extra text, not hex, a folder. (No
+        // upper-case copy: on Windows it would be the real file.)
+        let fakes = [
+            objects.join(&hex[..3]).join(&hex[3..]),
+            objects.join(&hex[..2]).join(format!("{}.part", &hex[2..])),
+            objects.join("zz").join(&hex[2..]),
+        ];
+        for fake in &fakes {
+            std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+            std::fs::write(fake, b"x").unwrap();
+        }
+        std::fs::create_dir_all(objects.join(&hex[..2]).join("sub")).unwrap();
+        assert_eq!(vault.objects_in(Path::new("")).unwrap(), vec![id]);
     }
 
     #[test]

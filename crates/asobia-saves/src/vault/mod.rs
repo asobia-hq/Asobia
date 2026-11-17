@@ -1,6 +1,7 @@
 //! The vault: where snapshots live on disk.
 //!
-//! The vault only ever adds files. Every file is first written as a draft in
+//! The vault only ever adds files, except through the quarantine
+//! (`trash.rs`). Every file is first written as a draft in
 //! `tmp/`, synced, and only then renamed to its final name. So a file under
 //! its final name is always complete, and a crash leaves at most drafts,
 //! which are cleared the next time the vault is opened.
@@ -14,9 +15,11 @@
 //! | `objects.rs` | storing and reading file contents |
 //! | `manifests.rs` | writing, listing and reading snapshot manifests |
 //! | `passports.rs` | game passports and device names |
+//! | `pins.rs` | pins: snapshots retention must never drop |
+//! | `trash.rs` | the quarantine where removed files wait 7 days |
 //!
-//! Features built on top of the vault (`writer`, `export`, `verify`, and
-//! later restore and garbage collection) live in their own modules at the
+//! Features built on top of the vault (`writer`, `export`, `verify`,
+//! `retention`, `gc`, and later restore) live in their own modules at the
 //! crate root and follow the same pattern.
 //!
 //! One process uses a vault at a time: opening it takes an exclusive lock
@@ -28,6 +31,9 @@
 mod manifests;
 mod objects;
 mod passports;
+// Added for retention and garbage collection.
+mod pins;
+mod trash;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -38,6 +44,8 @@ use uuid::Uuid;
 pub use manifests::ManifestRef;
 pub use objects::StoredObject;
 pub use passports::DeviceInfo;
+pub use trash::QUARANTINE_DAYS;
+pub(crate) use trash::{TRASH, TrashBatch};
 
 use crate::error::SavesError;
 use crate::fs::{Fs, NewFile, StdFs};
@@ -47,9 +55,9 @@ pub const VAULT_FORMAT: u32 = 1;
 
 const MARKER: &str = "VAULT";
 const OBJECTS: &str = "objects";
-const SNAPSHOTS: &str = "snapshots";
+pub(crate) const SNAPSHOTS: &str = "snapshots";
 const GAMES: &str = "games";
-const DEVICES: &str = "devices";
+pub(crate) const DEVICES: &str = "devices";
 const DRAFTS: &str = "tmp";
 const DAMAGED: &str = "damaged";
 const LOCKS: &str = "locks";
@@ -74,6 +82,10 @@ pub struct Vault<F: Fs = StdFs> {
     id: Uuid,
     /// Held for the life of the value; released on drop.
     _lock: F::Lock,
+    /// Quarantine batches made through this value since the last garbage
+    /// collection. GC does not date them as "first seen" in the same run
+    /// that made them (see `trash.rs`).
+    fresh_batches: std::collections::BTreeSet<String>,
 }
 
 impl<F: Fs> std::fmt::Debug for Vault<F> {
@@ -170,6 +182,7 @@ impl<F: Fs> Vault<F> {
             fs,
             id: marker.vault,
             _lock: lock,
+            fresh_batches: Default::default(),
         };
         vault.clear_drafts();
         Ok(vault)
@@ -412,7 +425,7 @@ fn is_empty_or_unfinished_vault<F: Fs>(fs: &F, dir: &Path) -> Result<bool, Saves
 }
 
 /// A path relative to the vault, as text with `/`, for error messages.
-fn shown_path(path: &Path) -> String {
+pub(crate) fn shown_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 

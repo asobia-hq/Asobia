@@ -182,6 +182,29 @@ impl SnapshotManifest {
         )
     }
 
+    // ----- added for garbage collection --------------------------------------
+
+    /// Whether `name` has the shape [`SnapshotManifest::file_name`] gives:
+    /// `<YYYYMMDDTHHMMSSZ>-<uuid>-<uuid>.json`. The quarantine deletes only
+    /// files with such names, so it never deletes a file the vault did not
+    /// write.
+    pub(crate) fn is_file_name(name: &str) -> bool {
+        let Some(stem) = name.strip_suffix(".json") else {
+            return false;
+        };
+        let Some((time, ids)) = stem.split_once('-') else {
+            return false;
+        };
+        // A uuid is 36 characters, so the device and snapshot ids split at
+        // the 37th.
+        let (device, snapshot) = (ids.get(..36), ids.get(36..));
+        let ids_ok = matches!((device, snapshot), (Some(d), Some(s))
+            if s.len() == 37
+                && Uuid::try_parse(d).is_ok()
+                && s.strip_prefix('-').is_some_and(|s| Uuid::try_parse(s).is_ok()));
+        ids_ok && jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", time).is_ok()
+    }
+
     /// Every object the manifest points at, each once.
     pub fn objects(&self) -> BTreeSet<ObjectId> {
         self.entries.iter().map(|e| e.object).collect()
@@ -301,6 +324,23 @@ mod tests {
         assert_eq!(back, m);
         assert!(text.contains("\"created_at\": \"2026-11-16T18:02:55Z\""));
         assert!(text.contains("\"kind\": \"pre_launch\""));
+    }
+
+    #[test]
+    fn only_names_the_writer_makes_count_as_manifest_names() {
+        let name = sample_manifest().file_name();
+        assert!(SnapshotManifest::is_file_name(&name));
+        let simple = Uuid::from_u128(1).simple().to_string();
+        for odd in [
+            "notes.json".to_string(),
+            name.replace(".json", ".txt"),
+            name.replace(".json", ".sync-conflict-1.json"),
+            name.replacen('T', "X", 1),
+            format!("20261116T180255Z-{}-{simple}.json", Uuid::from_u128(2)),
+            format!("20261116T180255Z-{simple}-{}.json", Uuid::from_u128(2)),
+        ] {
+            assert!(!SnapshotManifest::is_file_name(&odd), "{odd}");
+        }
     }
 
     #[test]
