@@ -83,6 +83,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "asobia-rpc"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "asobia-saves"
 version = "0.1.0"
 dependencies = [

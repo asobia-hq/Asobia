@@ -1,0 +1,81 @@
+//! Events the daemon pushes: `job.progress` and `game.state`.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::GameId;
+use super::jobs::JobId;
+use super::library::PlayState;
+use crate::error::RpcError;
+use crate::method::Event;
+
+pub struct JobProgressEvent;
+
+impl Event for JobProgressEvent {
+    const NAME: &'static str = "job.progress";
+    type Payload = JobProgress;
+}
+
+pub struct GameStateEvent;
+
+impl Event for GameStateEvent {
+    const NAME: &'static str = "game.state";
+    type Payload = GameStateChanged;
+}
+
+/// Where a job is. Sent when it starts, now and then while it runs (at most
+/// a few times a second), and once at the end.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobProgress {
+    pub job: JobId,
+    /// The method that started it, such as `saves.snapshot`.
+    pub operation: String,
+    #[serde(default)]
+    pub game: Option<GameId>,
+    pub state: JobState,
+    /// Units done so far (files for save jobs).
+    #[serde(default)]
+    pub done: u64,
+    /// Units in all, when known.
+    #[serde(default)]
+    pub total: Option<u64>,
+    /// Only with state `done`. Per operation:
+    /// `saves.snapshot` gives `{"snapshot": SnapshotSummary}` (or
+    /// `{"snapshot": null}` when nothing changed since the last one);
+    /// `saves.restore` and `saves.undo` give `{"undo": SnapshotId}`.
+    #[serde(default)]
+    pub result: Option<Value>,
+    /// Only with state `failed`.
+    #[serde(default)]
+    pub error: Option<RpcError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+    #[serde(other)]
+    Unknown,
+}
+
+impl JobState {
+    /// True for the last event of a job.
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameStateChanged {
+    pub game: GameId,
+    pub state: PlayState,
+    /// The play session, while there is one.
+    #[serde(default)]
+    pub session: Option<String>,
+    pub since: Timestamp,
+}

@@ -6,6 +6,7 @@ members = [
     "crates/asobia-store",
     "crates/asobia-platform",
     "crates/asobia-saves",
+    "crates/asobia-rpc",
     "crates/asobia-provider-steam",
     "crates/asobia-provider-manual",
     "crates/asobia-cli",
@@ -25,6 +26,7 @@ asobia-core = { path = "crates/asobia-core" }
 asobia-store = { path = "crates/asobia-store" }
 asobia-platform = { path = "crates/asobia-platform" }
 asobia-saves = { path = "crates/asobia-saves" }
+asobia-rpc = { path = "crates/asobia-rpc" }
 asobia-provider-steam = { path = "crates/asobia-provider-steam" }
 asobia-provider-manual = { path = "crates/asobia-provider-manual" }
 
