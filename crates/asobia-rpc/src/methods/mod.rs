@@ -14,7 +14,7 @@
 //! | Method | Params | Result |
 //! |---|---|---|
 //! | `core.hello` | [`handshake::HelloParams`] | [`handshake::HelloResult`] |
-//! | `library.list` | [`NoParams`](crate::NoParams) | [`library::LibraryListResult`] |
+//! | `library.list` | [`library::LibraryListParams`] | [`library::LibraryListResult`] (paged) |
 //! | `game.get` | [`GameRef`] | [`library::GameDetails`] |
 //! | `saves.list` | [`GameRef`] | [`saves::SavesListResult`] |
 //! | `saves.snapshot` | [`saves::SnapshotParams`] | [`jobs::JobTicket`] |

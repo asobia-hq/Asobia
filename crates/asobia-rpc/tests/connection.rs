@@ -15,15 +15,16 @@ use asobia_rpc::codec::Limits;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::events::{JobProgress, JobProgressEvent, JobState};
 use asobia_rpc::methods::jobs::{JobId, JobTicket};
-use asobia_rpc::methods::library::{GameDetails, GameGet, LibraryList, LibraryListResult};
+use asobia_rpc::methods::library::{
+    GameDetails, GameGet, LibraryList, LibraryListParams, LibraryListResult,
+};
 use asobia_rpc::methods::saves::{SavesSnapshot, SnapshotParams};
 use asobia_rpc::methods::{GameId, GameRef};
 use std::io::Write;
 
 use asobia_rpc::transport::{FrameSink, FrameSource, MemoryTransport, PipeWriter, pipe};
 use asobia_rpc::{
-    CallError, Client, NoParams, Router, RpcError, Server, ServerInfo, StreamTransport, Transport,
-    loopback,
+    CallError, Client, Router, RpcError, Server, ServerInfo, StreamTransport, Transport, loopback,
 };
 use serde_json::{Value, json};
 
@@ -92,6 +93,7 @@ fn library_router() -> Router {
         Ok(LibraryListResult {
             games: vec![],
             state_seq: 41,
+            next_cursor: None,
         })
     })
 }
@@ -103,7 +105,9 @@ fn hello_then_call_round_trip() {
     assert_eq!(hello.server.name, "test-daemon");
     assert_eq!(hello.protocol.major, 1);
     assert_eq!(hello.features, ["saves"]);
-    let list = client.call::<LibraryList>(&NoParams {}).unwrap();
+    let list = client
+        .call::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
     assert_eq!(list.state_seq, 41);
     assert!(events.try_iter().next().is_none());
 }
@@ -111,7 +115,9 @@ fn hello_then_call_round_trip() {
 #[test]
 fn calls_before_hello_are_refused() {
     let (client, _events) = Client::new(serve(library_router(), Limits::default())).unwrap();
-    let err = client.call::<LibraryList>(&NoParams {}).unwrap_err();
+    let err = client
+        .call::<LibraryList>(&LibraryListParams::default())
+        .unwrap_err();
     assert_eq!(rpc_kind(err), "protocol.hello_required");
     client.hello("test", "0").unwrap();
     assert_eq!(
@@ -233,6 +239,7 @@ fn answers_may_come_out_of_order() {
             Ok(LibraryListResult {
                 games: vec![],
                 state_seq: 7,
+                next_cursor: None,
             })
         });
     let (client, _events) = greeted_client(router);
@@ -242,7 +249,9 @@ fn answers_may_come_out_of_order() {
             game: GameId("g".into()),
         })
         .unwrap();
-    let fast = client.start::<LibraryList>(&NoParams {}).unwrap();
+    let fast = client
+        .start::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
     assert_eq!(fast.wait(WAIT).unwrap().state_seq, 7);
     release_tx.send(()).unwrap();
     assert_eq!(
@@ -286,8 +295,12 @@ fn the_client_matches_answers_sent_in_reverse_order() {
             },
         )
         .unwrap();
-    let first = client.start::<LibraryList>(&NoParams {}).unwrap();
-    let second = client.start::<LibraryList>(&NoParams {}).unwrap();
+    let first = client
+        .start::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
+    let second = client
+        .start::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
     let first_id: i128 = match first.id() {
         asobia_rpc::RequestId::Number(n) => *n,
         other => panic!("{other:?}"),
@@ -378,7 +391,9 @@ fn a_handler_that_stops_on_cancel_answers_cancelled() {
         Err(RpcError::cancelled())
     });
     let (client, _events) = greeted_client(router);
-    let call = client.start::<LibraryList>(&NoParams {}).unwrap();
+    let call = client
+        .start::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
     started.wait();
     call.cancel();
     assert_eq!(rpc_kind(call.wait(WAIT).unwrap_err()), "rpc.cancelled");
@@ -400,7 +415,9 @@ fn a_timed_out_call_is_cancelled_on_the_server() {
         Err(RpcError::cancelled())
     });
     let (client, _events) = greeted_client(router);
-    let call = client.start::<LibraryList>(&NoParams {}).unwrap();
+    let call = client
+        .start::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
     let err = call.wait(Duration::from_millis(50)).unwrap_err();
     assert!(matches!(err, CallError::Timeout(_)));
     // The worker really saw the cancel the timeout sent.
@@ -423,6 +440,7 @@ fn too_many_running_requests_get_busy() {
         Ok(LibraryListResult {
             games: vec![],
             state_seq: 0,
+            next_cursor: None,
         })
     });
     let limits = Limits {
@@ -431,8 +449,12 @@ fn too_many_running_requests_get_busy() {
     };
     let (client, _events) = Client::new(serve(router, limits)).unwrap();
     client.hello("test", "0").unwrap();
-    let first = client.start::<LibraryList>(&NoParams {}).unwrap();
-    let err = client.call::<LibraryList>(&NoParams {}).unwrap_err();
+    let first = client
+        .start::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
+    let err = client
+        .call::<LibraryList>(&LibraryListParams::default())
+        .unwrap_err();
     match err {
         CallError::Rpc(e) => {
             assert_eq!(e.kind, "protocol.busy");
@@ -452,6 +474,7 @@ fn a_panicking_handler_answers_internal_and_the_server_lives_on() {
             Ok(LibraryListResult {
                 games: vec![],
                 state_seq: 3,
+                next_cursor: None,
             })
         });
     let (client, _events) = greeted_client(router);
@@ -462,7 +485,10 @@ fn a_panicking_handler_answers_internal_and_the_server_lives_on() {
         .unwrap_err();
     assert_eq!(rpc_kind(err), "rpc.internal");
     assert_eq!(
-        client.call::<LibraryList>(&NoParams {}).unwrap().state_seq,
+        client
+            .call::<LibraryList>(&LibraryListParams::default())
+            .unwrap()
+            .state_seq,
         3
     );
 }
@@ -471,12 +497,14 @@ fn a_panicking_handler_answers_internal_and_the_server_lives_on() {
 fn a_closed_connection_wakes_waiters_and_refuses_new_calls() {
     let (server_side, client_side) = loopback(Limits::default());
     let (client, events) = Client::new(client_side).unwrap();
-    let call = client.start::<LibraryList>(&NoParams {}).unwrap();
+    let call = client
+        .start::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
     drop(server_side);
     assert!(matches!(call.wait(WAIT), Err(CallError::Disconnected)));
     assert!(client.is_closed());
     assert!(matches!(
-        client.call::<LibraryList>(&NoParams {}),
+        client.call::<LibraryList>(&LibraryListParams::default()),
         Err(CallError::Disconnected)
     ));
     assert!(events.recv_timeout(WAIT).is_err());
@@ -493,6 +521,8 @@ fn a_server_answer_with_the_wrong_shape_is_a_decode_error() {
             .unwrap();
     });
     let (client, _events) = Client::new(client_side).unwrap();
-    let err = client.call::<LibraryList>(&NoParams {}).unwrap_err();
+    let err = client
+        .call::<LibraryList>(&LibraryListParams::default())
+        .unwrap_err();
     assert!(matches!(err, CallError::Decode(_)), "{err:?}");
 }

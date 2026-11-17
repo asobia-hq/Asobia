@@ -12,7 +12,7 @@ use asobia_rpc::codec::{FrameError, Limits};
 use asobia_rpc::methods::GameId;
 use asobia_rpc::methods::events::{GameStateChanged, GameStateEvent};
 use asobia_rpc::methods::jobs::{JobId, JobTicket};
-use asobia_rpc::methods::library::{LibraryList, LibraryListResult, PlayState};
+use asobia_rpc::methods::library::{LibraryList, LibraryListParams, LibraryListResult, PlayState};
 use asobia_rpc::methods::saves::{SavesSnapshot, SnapshotParams};
 use asobia_rpc::{
     CallError, Client, FrameSink, FrameSource, Method, NoParams, Router, RpcError, Server,
@@ -41,6 +41,7 @@ fn lib_router() -> Router {
         Ok(LibraryListResult {
             games: vec![],
             state_seq: ctx.events().state_seq(),
+            next_cursor: None,
         })
     })
 }
@@ -156,6 +157,7 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
             title: "t".into(),
             sort_title: "t".into(),
             provider: "p".into(),
+            provider_name: None,
             installed: true,
             playtime_s: 0,
             last_played: None,
@@ -166,6 +168,7 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
         Ok(LibraryListResult {
             games: vec![game],
             state_seq: 1,
+            next_cursor: None,
         })
     });
     let (server_side, client_side) = loopback(limits);
@@ -177,7 +180,7 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
     let (client, _events) = Client::new(client_side).unwrap();
     client.hello("x", "0").unwrap();
     match client
-        .start::<LibraryList>(&NoParams {})
+        .start::<LibraryList>(&LibraryListParams::default())
         .unwrap()
         .wait(WAIT)
     {
@@ -236,17 +239,20 @@ fn f4_close_fails_pending_calls_at_once() {
         Ok(LibraryListResult {
             games: vec![],
             state_seq: 0,
+            next_cursor: None,
         })
     });
     let (client, _events) = client_for(router);
-    let call = client.start::<LibraryList>(&NoParams {}).unwrap();
+    let call = client
+        .start::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
     let start = Instant::now();
     client.close();
     assert!(matches!(call.wait(WAIT), Err(CallError::Disconnected)));
     assert!(start.elapsed() < Duration::from_secs(1));
     assert!(client.is_closed());
     assert!(matches!(
-        client.call::<LibraryList>(&NoParams {}),
+        client.call::<LibraryList>(&LibraryListParams::default()),
         Err(CallError::Disconnected)
     ));
 }
@@ -349,7 +355,9 @@ fn f5_a_client_that_ignores_events_still_gets_answers() {
         .unwrap();
     }
     // The reader thread is not stuck on the full event queue.
-    let list = client.call::<LibraryList>(&NoParams {}).unwrap();
+    let list = client
+        .call::<LibraryList>(&LibraryListParams::default())
+        .unwrap();
     assert_eq!(list.state_seq, 500);
     let kept: Vec<u64> = events
         .try_iter()
@@ -382,6 +390,7 @@ fn f6_a_hang_up_cancels_running_handlers() {
         Ok(LibraryListResult {
             games: vec![],
             state_seq: 0,
+            next_cursor: None,
         })
     });
     let (mut src, mut sink, handle) = serve_raw(router, Limits::default());
@@ -408,6 +417,7 @@ fn f6_run_returns_even_when_a_handler_ignores_the_cancel() {
         Ok(LibraryListResult {
             games: vec![],
             state_seq: 0,
+            next_cursor: None,
         })
     });
     let (mut src, mut sink, handle) = serve_raw(router, Limits::default());
@@ -477,7 +487,7 @@ fn f10_an_error_with_id_null_fails_the_waiting_calls_at_once() {
     });
     let (client, _events) = Client::new(client_side).unwrap();
     let start = Instant::now();
-    match client.call::<LibraryList>(&NoParams {}) {
+    match client.call::<LibraryList>(&LibraryListParams::default()) {
         Err(CallError::Rpc(e)) => assert_eq!(e.kind, "protocol.frame_too_large"),
         other => panic!("{other:?}"),
     }
@@ -495,6 +505,7 @@ fn a_running_id_is_refused_as_duplicate() {
         Ok(LibraryListResult {
             games: vec![],
             state_seq: 0,
+            next_cursor: None,
         })
     });
     let (mut src, mut sink, _handle) = serve_raw(router, Limits::default());
@@ -515,7 +526,9 @@ fn a_running_id_is_refused_as_duplicate() {
 fn ids_leave_the_running_set_so_many_sequential_calls_work() {
     let (client, _events) = client_for(lib_router());
     for _ in 0..200 {
-        client.call::<LibraryList>(&NoParams {}).unwrap();
+        client
+            .call::<LibraryList>(&LibraryListParams::default())
+            .unwrap();
     }
 }
 
@@ -546,6 +559,7 @@ fn the_in_flight_limit_holds_under_a_burst() {
         Ok(LibraryListResult {
             games: vec![],
             state_seq: 0,
+            next_cursor: None,
         })
     });
     let (mut src, mut sink, _handle) = serve_raw(router, Limits::default());

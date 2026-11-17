@@ -5,14 +5,29 @@ use serde::{Deserialize, Serialize};
 
 use super::saves::SnapshotSummary;
 use super::{GameId, GameRef};
-use crate::method::{Method, NoParams};
+use crate::method::Method;
 
+/// The library, one page at a time. A page holds at most
+/// [`LIBRARY_PAGE_MAX`] games; `next_cursor` asks for the next page.
 pub struct LibraryList;
 
 impl Method for LibraryList {
     const NAME: &'static str = "library.list";
-    type Params = NoParams;
+    type Params = LibraryListParams;
     type Result = LibraryListResult;
+}
+
+/// The most games one `library.list` page holds, whatever `limit` asks.
+pub const LIBRARY_PAGE_MAX: u32 = 2000;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryListParams {
+    /// From a previous page's `next_cursor`; `None` for the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Games per page, at most [`LIBRARY_PAGE_MAX`] (also the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
 pub struct GameGet;
@@ -25,10 +40,17 @@ impl Method for GameGet {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LibraryListResult {
-    /// Every game, in no particular order: the window sorts and filters.
+    /// The games of this page, in no particular order: the window sorts
+    /// and filters.
     pub games: Vec<GameSummary>,
-    /// The event number this list was taken at (see `EventEnvelope`).
+    /// The event number the list was taken at (see `EventEnvelope`). All
+    /// pages of one listing carry the same value.
     pub state_seq: u64,
+    /// Opaque; pass it back for the next page. `None` on the last page.
+    /// When the library changed since the first page, the next page is
+    /// refused with `library.cursor_expired`: list again from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// One game as the library grid shows it.
@@ -41,6 +63,10 @@ pub struct GameSummary {
     pub sort_title: String,
     /// Where the game comes from: `steam`, `manual`, later plugin ids.
     pub provider: String,
+    /// The provider as people call it (`Steam`, a plugin's own name), for a
+    /// provider the window does not know. Plain text, never markup.
+    #[serde(default)]
+    pub provider_name: Option<String>,
     pub installed: bool,
     /// Seconds played, as far as Asobia knows.
     #[serde(default)]

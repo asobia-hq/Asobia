@@ -75,6 +75,8 @@ pub mod codes {
     pub const RESULT_TOO_LARGE: Code = code(1007, "protocol.result_too_large", false);
     /// No game with this id in the library.
     pub const UNKNOWN_GAME: Code = code(1101, "library.unknown_game", false);
+    /// The library changed since the first page of a listing; list again.
+    pub const CURSOR_EXPIRED: Code = code(1102, "library.cursor_expired", false);
     /// No running job with this id (finished jobs are forgotten).
     pub const UNKNOWN_JOB: Code = code(1201, "jobs.unknown_job", false);
 
@@ -107,6 +109,7 @@ pub mod codes {
         HELLO_REPEATED,
         RESULT_TOO_LARGE,
         UNKNOWN_GAME,
+        CURSOR_EXPIRED,
         UNKNOWN_JOB,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,

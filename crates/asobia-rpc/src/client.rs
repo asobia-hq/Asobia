@@ -11,13 +11,13 @@
 //! reader thread never keeps the writing side alive.
 //!
 //! ```
-//! use asobia_rpc::methods::library::LibraryList;
-//! use asobia_rpc::{Client, Limits, NoParams, Router, Server, ServerInfo, loopback};
+//! use asobia_rpc::methods::library::{LibraryList, LibraryListParams};
+//! use asobia_rpc::{Client, Limits, Router, Server, ServerInfo, loopback};
 //!
 //! let (server_side, client_side) = loopback(Limits::default());
 //! let router = Router::new().method::<LibraryList, _>(|_, ctx| {
 //!     let state_seq = ctx.events().state_seq();
-//!     Ok(asobia_rpc::methods::library::LibraryListResult { games: vec![], state_seq })
+//!     Ok(asobia_rpc::methods::library::LibraryListResult { games: vec![], state_seq, next_cursor: None })
 //! });
 //! let info = ServerInfo { name: "test".into(), version: "0".into(), features: vec![] };
 //! let connection = Server::new(router, info).connection(server_side);
@@ -25,7 +25,7 @@
 //!
 //! let (client, _events) = Client::new(client_side).unwrap();
 //! client.hello("doc-test", "0.0.0").unwrap();
-//! let list = client.call::<LibraryList>(&NoParams {}).unwrap();
+//! let list = client.call::<LibraryList>(&LibraryListParams::default()).unwrap();
 //! assert!(list.games.is_empty());
 //! ```
 

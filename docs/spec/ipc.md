@@ -229,6 +229,7 @@ Every failed call answers with this error object:
 | 1006 | `protocol.hello_repeated` | no | a second hello |
 | 1007 | `protocol.result_too_large` | no | the answer would be over the limit (`params.limit`) |
 | 1101 | `library.unknown_game` | no | no such game |
+| 1102 | `library.cursor_expired` | no | the library changed since the first page; list again from the start |
 | 1201 | `jobs.unknown_job` | no | no running job with this id |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
@@ -279,7 +280,7 @@ client does not know read as `unknown`.
 | Method | Params | Result | Errors besides the protocol's |
 |---|---|---|---|
 | `core.hello` | `HelloParams` | `HelloResult` | `protocol.version_mismatch` |
-| `library.list` | `{}` | `{games: GameSummary[], state_seq: u64}` | |
+| `library.list` | `{cursor?: string, limit?: u32}` | `{games: GameSummary[], state_seq: u64, next_cursor?: string}` (one page) | `library.cursor_expired` |
 | `game.get` | `{game: GameId}` | `GameDetails` | `library.unknown_game` |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` | `{game: GameId, label?: string}` | `{job: JobId}` | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths` |
@@ -299,6 +300,7 @@ type GameSummary = {
   title: string,               // as shown
   sort_title: string,          // lower case, no leading article, no TM marks
   provider: string,            // "steam", "manual", later plugin ids
+  provider_name?: string,      // as people call it, for providers the window does not know (plain text)
   installed: bool,
   playtime_s: u64,             // seconds played as far as Asobia knows (0: never)
   last_played?: Time,
@@ -331,6 +333,14 @@ type RestorePlan = {
 type PlannedChange = { root: string, path: string, action: "replace" | "add" | "remove" }
 type Notice = { kind: string, params: object }   // same rules as error params
 ```
+
+**Paging.** `library.list` answers one page of at most 2000 games
+(`limit` may ask for fewer). `next_cursor` is opaque; the client passes it
+back as `cursor` until a page comes without one. All pages of one listing
+carry the same `state_seq`. If the library changed since the first page,
+the next page is refused with `library.cursor_expired` and the client lists
+again from the start. Libraries of tens of thousands of games are expected;
+pages keep every answer far below the frame limit.
 
 A restore is always two calls, so the user sees what changes before saying
 yes: `saves.restore.plan`, then `saves.restore` with the plan's token. The
