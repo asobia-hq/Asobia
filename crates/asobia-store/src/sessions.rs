@@ -77,8 +77,14 @@ impl Playtime {
     }
 }
 
+/// The most one session can count: 31 days. A heartbeat that says more is
+/// a bug or a broken clock, and is capped so that one session cannot swamp
+/// a game's playtime.
+pub const MAX_SESSION_SECONDS: u64 = 31 * 24 * 60 * 60;
+
 impl Writer<'_> {
-    /// Opens a session. A game has at most one open session.
+    /// Opens a session. A game has at most one open session, and a session
+    /// id is used once.
     pub fn start_session(
         &self,
         id: Uuid,
@@ -88,6 +94,9 @@ impl Writer<'_> {
         at: Timestamp,
     ) -> Result<()> {
         self.require_game(game)?;
+        if self.reader().session(id)?.is_some() {
+            return Err(StoreError::Duplicate { what: "session" });
+        }
         if self.reader().open_session_of_game(game)?.is_some() {
             return Err(StoreError::invalid(
                 "session",
@@ -110,20 +119,23 @@ impl Writer<'_> {
     }
 
     /// The heartbeat of an open session: when it was last seen running and
-    /// how long it has really run so far.
+    /// how long it has really run so far. Both only grow: a clock set back
+    /// (an NTP fix, a dead battery) leaves the later time, and a smaller
+    /// count leaves the larger one. The count is capped at
+    /// [`MAX_SESSION_SECONDS`].
     pub fn touch_session(&self, id: Uuid, at: Timestamp, played_s: u64) -> Result<()> {
         self.update_open_session(
-            "UPDATE play_session SET last_seen_at = ?2, played_s = ?3
+            "UPDATE play_session
+             SET last_seen_at = max(last_seen_at, ?2), played_s = max(played_s, ?3)
              WHERE id = ?1 AND ended_at IS NULL",
-            params![
-                id.to_string(),
-                time_to_db(at)?,
-                count_to_db("played", played_s)?
-            ],
+            params![id.to_string(), time_to_db(at)?, capped(played_s)?],
         )
     }
 
-    /// Closes an open session.
+    /// Closes an open session at `at`. An end before the session's start
+    /// is refused; an end before the last heartbeat (the clock was set
+    /// back) ends it at the heartbeat. The count is kept as for
+    /// [`Writer::touch_session`].
     pub fn end_session(
         &self,
         id: Uuid,
@@ -131,15 +143,28 @@ impl Writer<'_> {
         played_s: u64,
         reason: EndReason,
     ) -> Result<()> {
-        let at = time_to_db(at)?;
+        let open = self
+            .reader()
+            .session(id)?
+            .filter(|s| s.ended_at.is_none())
+            .ok_or(StoreError::NotFound {
+                what: "open session",
+            })?;
+        if at < open.started_at {
+            return Err(StoreError::invalid(
+                "session end",
+                "before the session started",
+            ));
+        }
         self.update_open_session(
-            "UPDATE play_session SET last_seen_at = max(last_seen_at, ?2), ended_at = ?2,
-                 played_s = ?3, end_reason = ?4
+            "UPDATE play_session
+             SET ended_at = max(last_seen_at, ?2), last_seen_at = max(last_seen_at, ?2),
+                 played_s = max(played_s, ?3), end_reason = ?4
              WHERE id = ?1 AND ended_at IS NULL",
             params![
                 id.to_string(),
-                at,
-                count_to_db("played", played_s)?,
+                time_to_db(at)?,
+                capped(played_s)?,
                 word_to_db("end reason", &reason)?,
             ],
         )
@@ -157,8 +182,12 @@ impl Writer<'_> {
     }
 
     /// Records the store's own playtime count for one game and account
-    /// (minutes, as providers report it, stored as seconds). The account
-    /// must be stored already.
+    /// (minutes, as providers report it, stored as seconds).
+    ///
+    /// The count belongs to one copy row: the account's own copy of the
+    /// game if there is one, otherwise the copy without an account (Steam
+    /// installs). So a store app attached to two cards counts on one of
+    /// them only. The account and the copy must be stored already.
     pub fn put_playtime_import(
         &self,
         provider: &ProviderId,
@@ -169,6 +198,7 @@ impl Writer<'_> {
         if self.reader().account(provider, &record.account)?.is_none() {
             return Err(StoreError::NotFound { what: "account" });
         }
+        let copy = self.copy_for_playtime(provider, record)?;
         let seconds = record
             .minutes
             .checked_mul(60)
@@ -183,22 +213,35 @@ impl Writer<'_> {
             })
             .transpose()?;
         self.conn().execute(
-            "INSERT INTO playtime_import (provider, account, external_id, seconds,
+            "INSERT INTO playtime_import (provider, account, external_id, copy_id, seconds,
                  last_played_at, imported_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (provider, account, external_id) DO UPDATE SET
-                 seconds = excluded.seconds, last_played_at = excluded.last_played_at,
-                 imported_at = excluded.imported_at",
+                 copy_id = excluded.copy_id, seconds = excluded.seconds,
+                 last_played_at = excluded.last_played_at, imported_at = excluded.imported_at",
             params![
                 provider.0,
                 record.account.0,
                 record.external_id.0,
+                copy.0,
                 count_to_db("playtime", seconds)?,
                 opt_time_to_db(last_played)?,
                 time_to_db(imported_at)?,
             ],
         )?;
         Ok(())
+    }
+
+    fn copy_for_playtime(&self, provider: &ProviderId, record: &PlaytimeRecord) -> Result<CopyId> {
+        let reader = self.reader();
+        let own = reader.find_copy(provider, Some(&record.account), &record.external_id)?;
+        let shared = || reader.find_copy(provider, None, &record.external_id);
+        match own {
+            Some(copy) => Ok(copy.id),
+            None => shared()?
+                .map(|copy| copy.id)
+                .ok_or(StoreError::NotFound { what: "copy" }),
+        }
     }
 
     fn update_open_session(&self, sql: &str, params: impl rusqlite::Params) -> Result<()> {
@@ -209,6 +252,11 @@ impl Writer<'_> {
             _ => Ok(()),
         }
     }
+}
+
+/// A session count as stored: at most [`MAX_SESSION_SECONDS`].
+fn capped(played_s: u64) -> Result<i64> {
+    count_to_db("played", played_s.min(MAX_SESSION_SECONDS))
 }
 
 const COLUMNS: &str =
@@ -281,28 +329,43 @@ impl Reader<'_> {
     }
 
     /// The playtime of a game: its own sessions and what the stores count
-    /// for its copies (matched by provider and external id, over all
-    /// accounts).
+    /// for the game's copies (each store count belongs to one copy).
     pub fn playtime(&self, game: &GameKey) -> Result<Playtime> {
-        let (own, own_last): (i64, Option<i64>) = self.conn().query_row(
-            "SELECT ifnull(sum(played_s), 0), max(last_seen_at)
-             FROM play_session WHERE game_key = ?1",
-            [game.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+        // Summed here with saturation rather than by SQLite, whose sum()
+        // fails with "integer overflow" and would make the game's playtime
+        // unreadable.
+        let own = self.counts(
+            "SELECT played_s, last_seen_at FROM play_session WHERE game_key = ?1",
+            game,
         )?;
-        let (imported, imported_last): (i64, Option<i64>) = self.conn().query_row(
-            "SELECT ifnull(sum(seconds), 0), max(last_played_at) FROM playtime_import
-             WHERE (provider, external_id) IN
-                 (SELECT provider, external_id FROM game_copy WHERE game_key = ?1)",
-            [game.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+        let imported = self.counts(
+            "SELECT seconds, last_played_at FROM playtime_import
+             WHERE copy_id IN (SELECT id FROM game_copy WHERE game_key = ?1)",
+            game,
         )?;
-        let last = own_last.max(imported_last);
         Ok(Playtime {
-            own_seconds: count_from_db(TABLE, own)?,
-            imported_seconds: count_from_db("playtime_import", imported)?,
-            last_played_at: opt_time_from_db(TABLE, last)?,
+            own_seconds: own.0,
+            imported_seconds: imported.0,
+            last_played_at: own.1.max(imported.1),
         })
+    }
+
+    /// The saturating sum of the first column and the latest time of the
+    /// second, over the rows of `sql` for `game`.
+    fn counts(&self, sql: &str, game: &GameKey) -> Result<(u64, Option<Timestamp>)> {
+        let mut stmt = self.conn().prepare(sql)?;
+        let rows = stmt
+            .query_map([game.as_str()], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut sum = 0u64;
+        let mut last = None;
+        for (seconds, at) in rows {
+            sum = sum.saturating_add(count_from_db(TABLE, seconds)?);
+            last = last.max(opt_time_from_db(TABLE, at)?);
+        }
+        Ok((sum, last))
     }
 
     /// The store's count for one account and game, in seconds.

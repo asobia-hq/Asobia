@@ -171,6 +171,21 @@ impl StoreError {
         )
     }
 
+    /// The error is about one item (a value the store cannot keep, a row
+    /// that breaks a constraint), not about the database as a whole. Bulk
+    /// operations (sync, import) skip such an item and go on; any other
+    /// error stops them.
+    pub(crate) fn is_item_error(&self) -> bool {
+        match self {
+            StoreError::Invalid { .. } | StoreError::BadRow { .. } => true,
+            StoreError::Sqlite(e) => matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation)
+            ),
+            _ => false,
+        }
+    }
+
     pub(crate) fn invalid(what: &'static str, reason: impl Into<String>) -> Self {
         StoreError::Invalid {
             what,

@@ -66,9 +66,17 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Deletes an account and its imported playtime. Refused (a foreign
-    /// key error) while a copy belongs to it.
+    /// Deletes an account and its imported playtime. Refused with
+    /// `AccountInUse` while a copy belongs to it.
     pub fn delete_account(&self, provider: &ProviderId, id: &AccountId) -> Result<()> {
+        let copies: i64 = self.conn().query_row(
+            "SELECT count(*) FROM game_copy WHERE provider = ?1 AND account = ?2",
+            [&provider.0, &id.0],
+            |r| r.get(0),
+        )?;
+        if copies > 0 {
+            return Err(StoreError::AccountInUse);
+        }
         let n = self.conn().execute(
             "DELETE FROM account WHERE provider = ?1 AND external_id = ?2",
             [&provider.0, &id.0],

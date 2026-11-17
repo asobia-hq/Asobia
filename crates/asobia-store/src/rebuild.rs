@@ -5,24 +5,31 @@
 //! check at start-up that picks up manifests written just before a crash:
 //!
 //! ```text
-//! caller's thread:  VaultIndex::read(&vault)   every manifest and pin
-//! writer thread:    Writer::sync_snapshot_index  rows made equal to it
+//! any thread:     Reader::snapshot_generation     where the index is now
+//!                 VaultIndex::read(&vault)        every manifest and pin
+//! writer thread:  Writer::sync_snapshot_index     rows made equal to it
 //! ```
 //!
 //! Reading happens outside the write transaction, so the vault (which is
 //! not `Send`) never has to travel to the writer thread, and the write lock
-//! is held only for the short update.
+//! is held only for the short update. The price: snapshots may be recorded
+//! while the vault is read. A row written after the reading began (its
+//! generation is newer) is never removed or changed by that sync.
+//!
+//! A sync never fails because of one manifest. Each one that cannot be
+//! read or stored is reported in the problems and skipped; a manifest that
+//! is there but unreadable keeps its row.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use asobia_saves::{Fs, GameInfo, ManifestRef, Vault};
+use asobia_saves::{Fs, GameInfo, GameKey, ManifestRef, SavesError, SnapshotManifest, Vault};
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::access::{Reader, Writer};
-use crate::codec::uuid_from_db;
+use crate::codec::{time_to_db, uuid_from_db};
 use crate::error::Result;
-use crate::snapshots::SnapshotRow;
+use crate::snapshots::{IndexGeneration, SnapshotRow};
 use crate::store::Store;
 
 const VAULT_ID: &str = "vault_id";
@@ -31,18 +38,44 @@ const VAULT_ID: &str = "vault_id";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultIndex {
     pub vault_id: Uuid,
-    /// Each game that has a snapshot, as its newest manifest names it.
+    /// Each game that has an indexable snapshot, as its newest manifest
+    /// names it.
     pub games: Vec<GameInfo>,
-    /// One row per readable manifest.
+    /// One row per manifest that can be indexed.
     pub snapshots: Vec<SnapshotRow>,
-    /// Manifests that could not be read or failed their check, as paths
-    /// relative to the vault (`snapshots/<game>/<file>`). They stay in the
-    /// vault untouched and are not indexed.
-    pub unreadable: Vec<String>,
+    /// Manifests that are in the vault but could not be read this time
+    /// (another program holds the file, it is damaged, the game's pins
+    /// could not be read). Their rows are kept.
+    pub unreadable: Vec<ManifestRef>,
+    /// Everything that was not indexed, and why.
+    pub problems: Vec<IndexProblem>,
+}
+
+/// A manifest a sync did not index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexProblem {
+    pub manifest: ManifestRef,
+    pub kind: ProblemKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProblemKind {
+    /// The manifest is there but could not be read or failed its check.
+    Unreadable,
+    /// The game's pins could not be read, so none of its manifests was.
+    PinsUnreadable,
+    /// Its time is outside what the index can store (before 1677, after
+    /// 2262).
+    TimeOutOfRange,
+    /// Another manifest has the same snapshot id; that one (`kept`, a file
+    /// name) is indexed. The older one wins, so the choice never changes.
+    DuplicateId { kept: String },
+    /// The index refused the row; `error` is the store error's key.
+    NotStored { error: &'static str },
 }
 
 /// What a sync changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncReport {
     /// The index described another vault (or none) before.
     pub vault_changed: bool,
@@ -50,106 +83,240 @@ pub struct SyncReport {
     pub added: u64,
     pub updated: u64,
     pub removed: u64,
+    /// Rows kept because their manifest is there but unreadable.
+    pub kept_unreadable: u64,
+    /// Rows left alone because they were written after the vault was read.
+    pub kept_newer: u64,
+    /// Manifests the index refused (in addition to the read problems in
+    /// [`VaultIndex::problems`]).
+    pub problems: Vec<IndexProblem>,
+}
+
+/// A manifest read from the vault, before duplicates are settled.
+struct Candidate {
+    manifest_ref: ManifestRef,
+    manifest: SnapshotManifest,
+    pinned: bool,
 }
 
 impl VaultIndex {
-    /// Reads every manifest and pin of the vault. A manifest that cannot
-    /// be read is listed in `unreadable`; a vault that cannot be listed at
-    /// all is an error.
+    /// Reads every manifest and pin of the vault. A manifest that cannot be
+    /// read is reported; only a vault that cannot be listed at all is an
+    /// error.
     pub fn read<F: Fs>(vault: &Vault<F>) -> Result<VaultIndex> {
-        let mut snapshots = Vec::new();
-        let mut unreadable = Vec::new();
-        let mut newest: BTreeMap<String, (Timestamp, GameInfo)> = BTreeMap::new();
-        let refs = vault.list_manifests()?;
-        let mut pins_by_game = BTreeMap::new();
-        for manifest_ref in refs {
-            let manifest = match vault.read_manifest(&manifest_ref) {
-                Ok(manifest) => manifest,
-                Err(_) => {
-                    unreadable.push(shown(&manifest_ref));
-                    continue;
-                }
-            };
-            if !pins_by_game.contains_key(&manifest_ref.game) {
-                let pins = vault.pinned_snapshots(&manifest_ref.game)?;
-                pins_by_game.insert(manifest_ref.game.clone(), pins);
-            }
-            let pinned = pins_by_game
-                .get(&manifest_ref.game)
-                .is_some_and(|pins: &BTreeSet<String>| pins.contains(&manifest_ref.file_name));
-            let key = manifest.game.key.as_str().to_owned();
-            if newest
-                .get(&key)
-                .is_none_or(|(at, _)| manifest.created_at >= *at)
-            {
-                newest.insert(key, (manifest.created_at, manifest.game.clone()));
-            }
-            snapshots.push(SnapshotRow::from_manifest(&manifest, pinned));
-        }
-        Ok(VaultIndex {
+        let mut index = VaultIndex {
             vault_id: vault.id(),
-            games: newest.into_values().map(|(_, info)| info).collect(),
-            snapshots,
-            unreadable,
-        })
+            games: Vec::new(),
+            snapshots: Vec::new(),
+            unreadable: Vec::new(),
+            problems: Vec::new(),
+        };
+        let mut by_game: BTreeMap<GameKey, Vec<ManifestRef>> = BTreeMap::new();
+        for manifest_ref in vault.list_manifests()? {
+            by_game
+                .entry(manifest_ref.game.clone())
+                .or_default()
+                .push(manifest_ref);
+        }
+        let mut candidates = Vec::new();
+        for (game, refs) in by_game {
+            index.read_game(vault, &game, refs, &mut candidates);
+        }
+        index.settle(candidates);
+        Ok(index)
+    }
+
+    fn read_game<F: Fs>(
+        &mut self,
+        vault: &Vault<F>,
+        game: &GameKey,
+        refs: Vec<ManifestRef>,
+        candidates: &mut Vec<Candidate>,
+    ) {
+        let pins = match vault.pinned_snapshots(game) {
+            Ok(pins) => pins,
+            Err(_) => {
+                // Without pins the rows would lose them: keep this game's
+                // rows as they are until the pins can be read.
+                for manifest_ref in refs {
+                    self.unreadable(manifest_ref, ProblemKind::PinsUnreadable);
+                }
+                return;
+            }
+        };
+        for manifest_ref in refs {
+            match vault.read_manifest(&manifest_ref) {
+                Ok(manifest) => candidates.push(Candidate {
+                    pinned: pins.contains(&manifest_ref.file_name),
+                    manifest_ref,
+                    manifest,
+                }),
+                // Deleted between listing and reading: as if not listed.
+                Err(e) if is_gone(&e) => {}
+                Err(_) => self.unreadable(manifest_ref, ProblemKind::Unreadable),
+            }
+        }
+    }
+
+    fn unreadable(&mut self, manifest: ManifestRef, kind: ProblemKind) {
+        self.unreadable.push(manifest.clone());
+        self.problems.push(IndexProblem { manifest, kind });
+    }
+
+    /// Drops what cannot be stored, settles duplicate ids, and collects
+    /// rows and games.
+    fn settle(&mut self, mut candidates: Vec<Candidate>) {
+        // Per id, the oldest manifest first (then the smaller name), so the
+        // same one wins on every sync.
+        candidates.sort_by(|a, b| {
+            (
+                a.manifest.id,
+                a.manifest.created_at,
+                &a.manifest_ref.file_name,
+            )
+                .cmp(&(
+                    b.manifest.id,
+                    b.manifest.created_at,
+                    &b.manifest_ref.file_name,
+                ))
+        });
+        let mut newest: BTreeMap<GameKey, (Timestamp, GameInfo)> = BTreeMap::new();
+        let mut kept: Option<(Uuid, String)> = None;
+        for c in candidates {
+            if time_to_db(c.manifest.created_at).is_err() {
+                self.problems.push(IndexProblem {
+                    manifest: c.manifest_ref,
+                    kind: ProblemKind::TimeOutOfRange,
+                });
+                continue;
+            }
+            if let Some((id, file_name)) = &kept
+                && *id == c.manifest.id
+            {
+                self.problems.push(IndexProblem {
+                    manifest: c.manifest_ref,
+                    kind: ProblemKind::DuplicateId {
+                        kept: file_name.clone(),
+                    },
+                });
+                continue;
+            }
+            kept = Some((c.manifest.id, c.manifest_ref.file_name.clone()));
+            let game = &c.manifest.game;
+            if newest
+                .get(&game.key)
+                .is_none_or(|(at, _)| c.manifest.created_at >= *at)
+            {
+                newest.insert(game.key.clone(), (c.manifest.created_at, game.clone()));
+            }
+            self.snapshots
+                .push(SnapshotRow::from_manifest(&c.manifest, c.pinned));
+        }
+        self.snapshots.sort_by(|a, b| {
+            (&a.game, a.created_at, &a.file_name).cmp(&(&b.game, b.created_at, &b.file_name))
+        });
+        self.games = newest.into_values().map(|(_, info)| info).collect();
     }
 }
 
-fn shown(manifest_ref: &ManifestRef) -> String {
-    manifest_ref
-        .vault_path()
-        .to_string_lossy()
-        .replace('\\', "/")
+/// The manifest file is not there any more (it was deleted or moved to
+/// the quarantine after the vault was listed).
+fn is_gone(e: &SavesError) -> bool {
+    matches!(e, SavesError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
 }
 
 impl Writer<'_> {
-    /// Makes the snapshot index equal to `index`: adds missing game rows
-    /// and snapshot rows, updates rows whose manifest or pin changed, and
-    /// deletes rows whose manifest is gone. See `docs/spec/store.md`,
-    /// "Rebuild and sync from the vault".
-    pub fn sync_snapshot_index(&self, index: &VaultIndex, now: Timestamp) -> Result<SyncReport> {
+    /// Makes the snapshot index equal to `index`, which was read after the
+    /// index was at generation `since`. See `docs/spec/store.md`, "Rebuild
+    /// and sync from the vault".
+    pub fn sync_snapshot_index(
+        &self,
+        index: &VaultIndex,
+        since: IndexGeneration,
+        now: Timestamp,
+    ) -> Result<SyncReport> {
         let mut report = SyncReport::default();
-        if self.reader().indexed_vault()? != Some(index.vault_id) {
-            // Rows of another vault describe nothing in this one.
-            self.conn().execute("DELETE FROM snapshot", [])?;
-            report.vault_changed = true;
+        match self.reader().indexed_vault()? {
+            Some(id) if id == index.vault_id => {}
+            Some(_) => {
+                // Rows of another vault describe nothing in this one.
+                self.conn().execute("DELETE FROM snapshot", [])?;
+                report.vault_changed = true;
+            }
+            None => report.vault_changed = true,
         }
         for game in &index.games {
-            if self.ensure_vault_game(game, now)? {
+            // A game that cannot be stored shows up below: each of its
+            // snapshots is refused and reported.
+            if let Ok(true) = self.attempt(|| self.ensure_vault_game(game, now))? {
                 report.games_added += 1;
             }
         }
-
-        let mut old: BTreeMap<Uuid, SnapshotRow> = self
+        let generation = self.next_generation()?;
+        let mut old: BTreeMap<Uuid, (SnapshotRow, IndexGeneration)> = self
             .reader()
-            .all_snapshots()?
+            .snapshot_rows_with_generation()?
             .into_iter()
-            .map(|row| (row.id, row))
+            .map(|(row, g)| (row.id, (row, g)))
             .collect();
         for row in &index.snapshots {
-            match old.remove(&row.id) {
-                Some(existing) if existing.same_in_vault(row) => {}
-                Some(_) => {
-                    self.put_snapshot_row(row)?;
-                    report.updated += 1;
-                }
-                None => {
-                    self.put_snapshot_row(row)?;
-                    report.added += 1;
-                }
+            self.sync_row(row, old.remove(&row.id), since, generation, &mut report)?;
+        }
+        let unreadable: BTreeSet<&ManifestRef> = index.unreadable.iter().collect();
+        for (id, (row, g)) in old {
+            if g > since {
+                report.kept_newer += 1;
+            } else if unreadable.contains(&row.manifest_ref()) {
+                self.mark_snapshot_unreadable(id, now)?;
+                report.kept_unreadable += 1;
+            } else {
+                self.forget_snapshot(id)?;
+                report.removed += 1;
             }
         }
-        for gone in old.into_keys() {
-            self.forget_snapshot(gone)?;
-            report.removed += 1;
-        }
-        self.set_meta(VAULT_ID, &index.vault_id.to_string())?;
+        self.set_indexed_vault(index.vault_id)?;
         Ok(report)
+    }
+
+    fn sync_row(
+        &self,
+        row: &SnapshotRow,
+        existing: Option<(SnapshotRow, IndexGeneration)>,
+        since: IndexGeneration,
+        generation: IndexGeneration,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        let is_new = match existing {
+            // Written after the vault was read: it knows more.
+            Some((_, g)) if g > since => {
+                report.kept_newer += 1;
+                return Ok(());
+            }
+            Some((old, _)) if old.same_in_vault(row) && old.unreadable_at.is_none() => {
+                return Ok(());
+            }
+            Some(_) => false,
+            None => true,
+        };
+        match self.attempt(|| self.put_snapshot_row(row, generation))? {
+            Ok(()) if is_new => report.added += 1,
+            Ok(()) => report.updated += 1,
+            Err(e) => report.problems.push(IndexProblem {
+                manifest: row.manifest_ref(),
+                kind: ProblemKind::NotStored { error: e.key() },
+            }),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_indexed_vault(&self, vault: Uuid) -> Result<()> {
+        self.set_meta(VAULT_ID, &vault.to_string())
     }
 }
 
 impl Reader<'_> {
-    /// The vault the snapshot rows describe, if a sync ever ran.
+    /// The vault the snapshot rows describe, if a sync or a recorded
+    /// snapshot ever named one.
     pub fn indexed_vault(&self) -> Result<Option<Uuid>> {
         self.meta(VAULT_ID)?
             .map(|text| uuid_from_db("meta", &text))
@@ -158,16 +325,18 @@ impl Reader<'_> {
 }
 
 impl Store {
-    /// Reads the vault on this thread, then syncs the index with it in one
-    /// write transaction.
+    /// Notes where the index is, reads the vault on this thread, then syncs
+    /// the index with it in one write transaction. Snapshots recorded
+    /// meanwhile are safe.
     pub fn sync_with_vault<F: Fs>(
         &self,
         vault: &Vault<F>,
         now: Timestamp,
     ) -> Result<(SyncReport, VaultIndex)> {
+        let since = self.read(|r| r.snapshot_generation())?;
         let index = VaultIndex::read(vault)?;
         let shared = index.clone();
-        let report = self.write(move |w| w.sync_snapshot_index(&shared, now))?;
+        let report = self.write(move |w| w.sync_snapshot_index(&shared, since, now))?;
         Ok((report, index))
     }
 }

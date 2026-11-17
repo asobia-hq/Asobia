@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use asobia_api::{AccountId, CopyRecord, ExternalId, InstallState, PlaytimeRecord, ProviderId};
 use asobia_saves::{Exclusion, SaveRule, SnapshotKind};
 use asobia_store::{
-    CopyId, EndReason, Game, Playtime, RestoreRecord, RestoreState, SaveConfig, SessionOrigin,
-    SnapshotRow, StoreError,
+    CopyId, EndReason, Game, MAX_SESSION_SECONDS, Playtime, RestoreRecord, RestoreState,
+    SaveConfig, SessionOrigin, SnapshotRow, StoreError,
 };
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -267,16 +267,19 @@ fn an_account_a_copy_uses_cannot_be_deleted_and_its_playtime_goes_with_it() {
     let mut owned = bare_copy("1");
     owned.account = Some(AccountId("111".into()));
     s.write(move |w| w.put_copy(&key("steam-1"), &steam(), &owned, now()));
-    assert!(
-        s.store
-            .write(|w| w.delete_account(&steam(), &AccountId("111".into())))
-            .is_err()
-    );
+    let err = s
+        .store
+        .write(|w| w.delete_account(&steam(), &AccountId("111".into())))
+        .err()
+        .unwrap();
+    assert!(matches!(err, StoreError::AccountInUse), "{err}");
     assert!(
         s.read(|r| r.account(&steam(), &AccountId("111".into())))
             .is_some()
     );
 
+    // Account 222 played the shared install of app 1.
+    s.write(|w| w.put_copy(&key("steam-1"), &steam(), &bare_copy("1"), now()));
     let record = PlaytimeRecord {
         account: AccountId("222".into()),
         external_id: ExternalId("1".into()),
@@ -284,9 +287,20 @@ fn an_account_a_copy_uses_cannot_be_deleted_and_its_playtime_goes_with_it() {
         last_played_unix: None,
     };
     s.write(move |w| w.put_playtime_import(&steam(), &record, now()));
+    let stored = s.read(|r| r.imported_playtime(&steam(), &AccountId("222".into()), "1"));
+    assert_eq!(stored, Some(600));
     s.write(|w| w.delete_account(&steam(), &AccountId("222".into())));
     let left = s.read(|r| r.imported_playtime(&steam(), &AccountId("222".into()), "1"));
     assert_eq!(left, None);
+    let err = s
+        .store
+        .write(|w| w.delete_account(&steam(), &AccountId("222".into())))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, StoreError::NotFound { what: "account" }),
+        "{err}"
+    );
 }
 
 // ----- save rules -------------------------------------------------------------
@@ -349,7 +363,7 @@ fn a_recorded_snapshot_reads_back_as_its_manifest_says() {
         &["c.sav"],
     );
     let stored = manifest.clone();
-    s.write(move |w| w.record_snapshot(&stored, now()));
+    v.record(&s, &stored);
 
     let row = s.read(|r| r.snapshot(manifest.id)).unwrap();
     assert_eq!(row, SnapshotRow::from_manifest(&manifest, false));
@@ -366,7 +380,7 @@ fn a_recorded_snapshot_reads_back_as_its_manifest_says() {
 
     // Recording again changes nothing.
     let again = manifest.clone();
-    s.write(move |w| w.record_snapshot(&again, now()));
+    v.record(&s, &again);
     assert_eq!(s.read(|r| r.all_snapshots()).len(), 1);
 }
 
@@ -390,7 +404,7 @@ fn pins_verification_and_forgetting_change_one_row() {
         &[],
     );
     for m in [older.clone(), newer.clone()] {
-        s.write(move |w| w.record_snapshot(&m, now()));
+        v.record(&s, &m);
     }
     let id = older.id;
     s.write(move |w| w.set_snapshot_pinned(id, true));
@@ -428,7 +442,7 @@ fn a_game_with_snapshots_cannot_be_deleted_but_one_without_can() {
         &[("a", b"1")],
         &[],
     );
-    s.write(move |w| w.record_snapshot(&manifest, now()));
+    v.record(&s, &manifest);
     let err = s
         .store
         .write(|w| w.delete_game(&key("steam-1")))
@@ -774,4 +788,166 @@ proptest! {
         let id: CopyId = s.write(move |w| w.put_copy(&key("steam-1"), &steam(), &stored, now()));
         prop_assert_eq!(s.read(move |r| r.copy(id)).unwrap().record, record);
     }
+}
+
+// ----- sessions under a clock that jumps ------------------------------------------
+
+#[test]
+fn a_clock_set_back_never_moves_a_session_backwards() {
+    let s = TempStore::new();
+    add_game(&s, "local-x");
+    let id = Uuid::now_v7();
+    s.write(move |w| {
+        w.start_session(
+            id,
+            &key("local-x"),
+            None,
+            SessionOrigin::Asobia,
+            at("2026-11-18T12:00:00Z"),
+        )
+    });
+    s.write(move |w| w.touch_session(id, at("2026-11-18T13:00:00Z"), 3600));
+    // The clock jumps back half an hour (an NTP fix) and the count is late.
+    s.write(move |w| w.touch_session(id, at("2026-11-18T12:30:00Z"), 1800));
+    let session = s.read(move |r| r.session(id)).unwrap();
+    assert_eq!(session.last_seen_at, at("2026-11-18T13:00:00Z"));
+    assert_eq!(session.played_s, 3600);
+
+    // An end before the start is refused with a typed error.
+    let err = s
+        .store
+        .write(move |w| w.end_session(id, at("2026-11-18T11:00:00Z"), 3600, EndReason::Exited))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(
+            err,
+            StoreError::Invalid {
+                what: "session end",
+                ..
+            }
+        ),
+        "{err}"
+    );
+    // An end before the last heartbeat ends at the heartbeat.
+    s.write(move |w| w.end_session(id, at("2026-11-18T12:10:00Z"), 10, EndReason::Exited));
+    let session = s.read(move |r| r.session(id)).unwrap();
+    assert_eq!(session.ended_at, Some(at("2026-11-18T13:00:00Z")));
+    assert_eq!(session.last_seen_at, at("2026-11-18T13:00:00Z"));
+    assert_eq!(session.played_s, 3600);
+}
+
+#[test]
+fn a_session_id_is_used_once() {
+    let s = TempStore::new();
+    add_game(&s, "local-x");
+    let id = Uuid::now_v7();
+    s.write(move |w| w.start_session(id, &key("local-x"), None, SessionOrigin::Asobia, now()));
+    s.write(move |w| w.end_session(id, now(), 1, EndReason::Exited));
+    let err = s
+        .store
+        .write(move |w| w.start_session(id, &key("local-x"), None, SessionOrigin::Asobia, now()))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, StoreError::Duplicate { what: "session" }),
+        "{err}"
+    );
+    assert_eq!(err.code(), 1118);
+}
+
+#[test]
+fn a_huge_count_is_capped_and_never_breaks_the_playtime() {
+    let s = TempStore::new();
+    add_game(&s, "local-x");
+    for hour in 0..3 {
+        let id = Uuid::now_v7();
+        let t = now() + jiff::SignedDuration::from_hours(hour);
+        s.write(move |w| {
+            w.start_session(id, &key("local-x"), None, SessionOrigin::Asobia, t)?;
+            w.end_session(id, t, u64::MAX, EndReason::Exited)
+        });
+    }
+    let playtime = s.read(|r| r.playtime(&key("local-x")));
+    assert_eq!(playtime.own_seconds, 3 * MAX_SESSION_SECONDS);
+    let sessions = s.read(|r| r.sessions_of_game(&key("local-x")));
+    assert!(sessions.iter().all(|x| x.played_s == MAX_SESSION_SECONDS));
+}
+
+#[test]
+fn sessions_of_a_game_are_its_own_in_order() {
+    let s = TempStore::new();
+    add_game(&s, "local-a");
+    add_game(&s, "local-b");
+    let mut mine = Vec::new();
+    for (i, game) in ["local-a", "local-b", "local-a"].into_iter().enumerate() {
+        let id = Uuid::now_v7();
+        let t = now() + jiff::SignedDuration::from_hours(i as i64);
+        s.write(move |w| {
+            w.start_session(id, &key(game), None, SessionOrigin::Asobia, t)?;
+            w.end_session(id, t, 1, EndReason::Exited)
+        });
+        if game == "local-a" {
+            mine.push(id);
+        }
+    }
+    let ids: Vec<Uuid> = s
+        .read(|r| r.sessions_of_game(&key("local-a")))
+        .into_iter()
+        .map(|x| x.id)
+        .collect();
+    assert_eq!(ids, mine);
+}
+
+#[test]
+fn a_store_count_belongs_to_one_card_even_if_the_app_is_on_two() {
+    // The same Steam app attached to two cards: the account's own copy on
+    // one, the shared install on the other.
+    let s = TempStore::new();
+    add_game(&s, "local-a");
+    add_game(&s, "local-b");
+    s.write(|w| w.put_account(&steam(), &account("1"), now()));
+    let mut owned = installed_copy("10");
+    owned.account = Some(AccountId("1".into()));
+    s.write(move |w| w.put_copy(&key("local-a"), &steam(), &owned, now()));
+    s.write(|w| w.put_copy(&key("local-b"), &steam(), &installed_copy("10"), now()));
+    let record = PlaytimeRecord {
+        account: AccountId("1".into()),
+        external_id: ExternalId("10".into()),
+        minutes: 60,
+        last_played_unix: None,
+    };
+    s.write(move |w| w.put_playtime_import(&steam(), &record, now()));
+    let a = s.read(|r| r.playtime(&key("local-a"))).imported_seconds;
+    let b = s.read(|r| r.playtime(&key("local-b"))).imported_seconds;
+    assert_eq!((a, b), (3600, 0));
+    assert_eq!(
+        s.read(|r| r.imported_playtime(&steam(), &AccountId("1".into()), "10")),
+        Some(3600)
+    );
+    assert_eq!(
+        s.read(|r| r.imported_playtime(&steam(), &AccountId("1".into()), "11")),
+        None
+    );
+}
+
+#[test]
+fn a_store_count_without_a_copy_is_refused() {
+    let s = TempStore::new();
+    s.write(|w| w.put_account(&steam(), &account("1"), now()));
+    let record = PlaytimeRecord {
+        account: AccountId("1".into()),
+        external_id: ExternalId("10".into()),
+        minutes: 1,
+        last_played_unix: None,
+    };
+    let err = s
+        .store
+        .write(move |w| w.put_playtime_import(&steam(), &record, now()))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, StoreError::NotFound { what: "copy" }),
+        "{err}"
+    );
 }

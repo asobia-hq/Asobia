@@ -5,7 +5,8 @@
 
 INSERT OR REPLACE INTO meta (key, value) VALUES
     ('created_by', 'asobia 0.1.0'),
-    ('vault_id', '0193a5e2-7c1d-7000-8000-000000000001');
+    ('vault_id', '0193a5e2-7c1d-7000-8000-000000000001'),
+    ('snapshot_generation', '1');
 
 INSERT INTO game (key, title, sort_title, title_by_user, favorite, hidden, added_at) VALUES
     ('steam-1245620', 'ELDEN RING', 'elden ring', 0, 1, 0, 1763316000000000000),
@@ -40,20 +41,20 @@ INSERT INTO save_rule (game_key, kind, position, text) VALUES
 
 INSERT INTO snapshot (id, game_key, file_name, device, created_at, kind, session, parent,
                       label, complete, file_count, bytes, failed_count, pinned,
-                      context_json, verified_at) VALUES
+                      context_json, verified_at, unreadable_at, recorded_gen) VALUES
     ('0193a5e2-7c1d-7000-8000-000000000100', 'steam-1245620',
      '20261116T180255Z-0193a5e2-7c1d-7000-8000-00000000d1a9-0193a5e2-7c1d-7000-8000-000000000100.json',
      '0193a5e2-7c1d-7000-8000-00000000d1a9', 1763316175000000000, 'pre_launch',
      '0193a5e2-7c1d-7000-8000-000000000200', NULL, NULL, 1, 2, 28967900, 0, 1,
-     '{"provider":"steam"}', 1763316175000000000);
+     '{"provider":"steam"}', 1763316175000000000, NULL, 1);
 
 INSERT INTO play_session (id, game_key, copy_id, origin, started_at, last_seen_at, ended_at,
                           played_s, end_reason) VALUES
     ('0193a5e2-7c1d-7000-8000-000000000200', 'steam-1245620', 1, 'asobia',
      1763316180000000000, 1763319780000000000, 1763319780000000000, 3600, 'exited');
 
-INSERT INTO playtime_import (provider, account, external_id, seconds, last_played_at, imported_at) VALUES
-    ('steam', '123456789', '1245620', 7200, 1763000000000000000, 1763316000000000000);
+INSERT INTO playtime_import (provider, account, external_id, copy_id, seconds, last_played_at, imported_at) VALUES
+    ('steam', '123456789', '1245620', 1, 7200, 1763000000000000000, 1763316000000000000);
 
 INSERT INTO restore_op (pre_restore, game_key, target, state, at) VALUES
     ('0193a5e2-7c1d-7000-8000-000000000300', 'steam-1245620',

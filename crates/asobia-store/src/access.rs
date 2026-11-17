@@ -94,6 +94,28 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// Runs `f` as one item of a bulk operation: inside a savepoint, so an
+    /// item that fails leaves nothing behind. Returns `Ok(Err(..))` for an
+    /// error about the item alone (the caller reports it and goes on), and
+    /// `Err(..)` for an error about the database (the caller stops).
+    pub(crate) fn attempt<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<Result<T>> {
+        self.conn.execute_batch("SAVEPOINT item")?;
+        match f() {
+            Ok(value) => {
+                self.conn.execute_batch("RELEASE item")?;
+                Ok(Ok(value))
+            }
+            Err(e) => {
+                self.conn.execute_batch("ROLLBACK TO item; RELEASE item")?;
+                if e.is_item_error() {
+                    Ok(Err(e))
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
     /// Fails with `NotFound` unless the game row exists, so that callers
     /// get a typed error instead of a foreign key failure.
     pub(crate) fn require_game(&self, key: &GameKey) -> Result<()> {

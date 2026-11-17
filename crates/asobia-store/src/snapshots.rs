@@ -4,6 +4,11 @@
 //! [`SnapshotRow::from_manifest`]. The normal path ([`Writer::record_snapshot`],
 //! right after the manifest is written) and the rebuild (`rebuild.rs`) both
 //! use it, so a rebuild gives exactly the rows the normal path wrote.
+//!
+//! Every write to a row stamps it with a new generation number
+//! (`meta.snapshot_generation`). A sync remembers the generation from
+//! before it read the vault and never removes or changes a row stamped
+//! later: that row knows more than the sync's reading of the vault.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +26,7 @@ use crate::error::{Result, StoreError};
 use crate::games::Game;
 
 const TABLE: &str = "snapshot";
+const GENERATION: &str = "snapshot_generation";
 
 /// One snapshot, as the index knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +55,15 @@ pub struct SnapshotRow {
     /// The last time a check found the saves equal to this snapshot.
     /// Database only: a rebuild cannot bring it back.
     pub verified_at: Option<Timestamp>,
+    /// Since when a sync has found the manifest there but unreadable
+    /// (locked by another program, damaged). Database only.
+    pub unreadable_at: Option<Timestamp>,
 }
+
+/// Where the index was before a sync started reading the vault. Rows
+/// written after it are newer than that reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct IndexGeneration(pub(crate) i64);
 
 impl SnapshotRow {
     /// The row for a manifest. The only place a manifest becomes a row.
@@ -78,6 +92,7 @@ impl SnapshotRow {
             pinned,
             context: manifest.context.clone(),
             verified_at: None,
+            unreadable_at: None,
         }
     }
 
@@ -90,36 +105,50 @@ impl SnapshotRow {
     }
 
     /// Whether two rows say the same about the vault: equal in everything
-    /// but the database-only `verified_at`.
+    /// but what only the database knows.
     pub(crate) fn same_in_vault(&self, other: &SnapshotRow) -> bool {
-        SnapshotRow {
+        let vault_part = |row: &SnapshotRow| SnapshotRow {
             verified_at: None,
-            ..self.clone()
-        } == SnapshotRow {
-            verified_at: None,
-            ..other.clone()
-        }
+            unreadable_at: None,
+            ..row.clone()
+        };
+        vault_part(self) == vault_part(other)
     }
 }
 
 impl Writer<'_> {
-    /// Indexes a snapshot that was just written to the vault. The game row
-    /// is added if missing (as the manifest names the game). Recording the
-    /// same manifest twice changes nothing.
-    pub fn record_snapshot(&self, manifest: &SnapshotManifest, now: Timestamp) -> Result<()> {
+    /// Indexes a snapshot that was just written to `vault`. The game row is
+    /// added if missing (as the manifest names it). Recording the same
+    /// manifest twice changes nothing.
+    ///
+    /// Refused with `OtherVault` if the index mirrors another vault; the
+    /// first snapshot recorded into an empty index ties it to `vault`.
+    pub fn record_snapshot(
+        &self,
+        vault: Uuid,
+        manifest: &SnapshotManifest,
+        now: Timestamp,
+    ) -> Result<()> {
+        match self.reader().indexed_vault()? {
+            Some(indexed) if indexed != vault => return Err(StoreError::OtherVault),
+            Some(_) => {}
+            None => self.set_indexed_vault(vault)?,
+        }
         self.ensure_vault_game(&manifest.game, now)?;
         let pinned = self
             .reader()
             .snapshot(manifest.id)?
             .is_some_and(|r| r.pinned);
-        self.put_snapshot_row(&SnapshotRow::from_manifest(manifest, pinned))
+        let generation = self.next_generation()?;
+        self.put_snapshot_row(&SnapshotRow::from_manifest(manifest, pinned), generation)
     }
 
     /// Mirrors a pin or unpin made in the vault.
     pub fn set_snapshot_pinned(&self, id: Uuid, pinned: bool) -> Result<()> {
+        let generation = self.next_generation()?;
         self.update_one(
-            "UPDATE snapshot SET pinned = ?2 WHERE id = ?1",
-            params![id.to_string(), pinned],
+            "UPDATE snapshot SET pinned = ?2, recorded_gen = ?3 WHERE id = ?1",
+            params![id.to_string(), pinned, generation.0],
         )
     }
 
@@ -145,14 +174,27 @@ impl Writer<'_> {
         self.add_game_if_missing(&Game::from_vault(info, now))
     }
 
-    /// Inserts the row, or updates every column the vault decides
-    /// (`verified_at` is kept).
-    pub(crate) fn put_snapshot_row(&self, row: &SnapshotRow) -> Result<()> {
+    /// A new generation number for the rows about to be written.
+    pub(crate) fn next_generation(&self) -> Result<IndexGeneration> {
+        let next = self.reader().snapshot_generation()?.0 + 1;
+        self.set_meta(GENERATION, &next.to_string())?;
+        Ok(IndexGeneration(next))
+    }
+
+    /// Inserts the row, or updates every column the vault decides.
+    /// `verified_at` is kept; `unreadable_at` is cleared (the manifest was
+    /// just read).
+    pub(crate) fn put_snapshot_row(
+        &self,
+        row: &SnapshotRow,
+        generation: IndexGeneration,
+    ) -> Result<()> {
         self.conn().execute(
             "INSERT INTO snapshot (id, game_key, file_name, device, created_at, kind, session,
                  parent, label, complete, file_count, bytes, failed_count, pinned,
-                 context_json, verified_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                 context_json, verified_at, unreadable_at, recorded_gen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                 NULL, ?17)
              ON CONFLICT (id) DO UPDATE SET
                  game_key = excluded.game_key, file_name = excluded.file_name,
                  device = excluded.device, created_at = excluded.created_at,
@@ -160,7 +202,8 @@ impl Writer<'_> {
                  label = excluded.label, complete = excluded.complete,
                  file_count = excluded.file_count, bytes = excluded.bytes,
                  failed_count = excluded.failed_count, pinned = excluded.pinned,
-                 context_json = excluded.context_json",
+                 context_json = excluded.context_json, unreadable_at = NULL,
+                 recorded_gen = excluded.recorded_gen",
             params![
                 row.id.to_string(),
                 row.game.as_str(),
@@ -178,7 +221,18 @@ impl Writer<'_> {
                 row.pinned,
                 json_to_db("context", &row.context)?,
                 opt_time_to_db(row.verified_at)?,
+                generation.0,
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Notes that the row's manifest is there but could not be read. The
+    /// first time is kept.
+    pub(crate) fn mark_snapshot_unreadable(&self, id: Uuid, now: Timestamp) -> Result<()> {
+        self.conn().execute(
+            "UPDATE snapshot SET unreadable_at = ifnull(unreadable_at, ?2) WHERE id = ?1",
+            params![id.to_string(), time_to_db(now)?],
         )?;
         Ok(())
     }
@@ -192,7 +246,8 @@ impl Writer<'_> {
 }
 
 const COLUMNS: &str = "id, game_key, file_name, device, created_at, kind, session, parent,
-    label, complete, file_count, bytes, failed_count, pinned, context_json, verified_at";
+    label, complete, file_count, bytes, failed_count, pinned, context_json, verified_at,
+    unreadable_at, recorded_gen";
 
 struct RawSnapshot {
     id: String,
@@ -211,6 +266,8 @@ struct RawSnapshot {
     pinned: bool,
     context_json: String,
     verified_at: Option<i64>,
+    unreadable_at: Option<i64>,
+    recorded_gen: i64,
 }
 
 impl RawSnapshot {
@@ -232,11 +289,14 @@ impl RawSnapshot {
             pinned: row.get(13)?,
             context_json: row.get(14)?,
             verified_at: row.get(15)?,
+            unreadable_at: row.get(16)?,
+            recorded_gen: row.get(17)?,
         })
     }
 
-    fn into_row(self) -> Result<SnapshotRow> {
-        Ok(SnapshotRow {
+    fn into_row(self) -> Result<(SnapshotRow, IndexGeneration)> {
+        let generation = IndexGeneration(self.recorded_gen);
+        let row = SnapshotRow {
             id: uuid_from_db(TABLE, &self.id)?,
             game: GameKey::new(self.game_key).map_err(|e| StoreError::bad_row(TABLE, e))?,
             file_name: self.file_name,
@@ -253,7 +313,9 @@ impl RawSnapshot {
             pinned: self.pinned,
             context: json_from_db(TABLE, &self.context_json)?,
             verified_at: opt_time_from_db(TABLE, self.verified_at)?,
-        })
+            unreadable_at: opt_time_from_db(TABLE, self.unreadable_at)?,
+        };
+        Ok((row, generation))
     }
 }
 
@@ -266,7 +328,7 @@ impl Reader<'_> {
                 RawSnapshot::from_row,
             )
             .optional()?
-            .map(RawSnapshot::into_row)
+            .map(|raw| raw.into_row().map(|(row, _)| row))
             .transpose()
     }
 
@@ -285,17 +347,48 @@ impl Reader<'_> {
         self.snapshot_rows("", [])
     }
 
+    /// The generation of the last write to the snapshot index. Take it
+    /// before reading the vault for a sync.
+    pub fn snapshot_generation(&self) -> Result<IndexGeneration> {
+        let value = self.meta(GENERATION)?.unwrap_or_else(|| "0".into());
+        value
+            .parse()
+            .map(IndexGeneration)
+            .map_err(|_| StoreError::bad_row("meta", "snapshot generation is not a number"))
+    }
+
+    /// Every row with the generation that last wrote it.
+    pub(crate) fn snapshot_rows_with_generation(
+        &self,
+    ) -> Result<Vec<(SnapshotRow, IndexGeneration)>> {
+        self.raw_snapshots("", [])?
+            .into_iter()
+            .map(RawSnapshot::into_row)
+            .collect()
+    }
+
     fn snapshot_rows(
         &self,
         filter: &str,
         params: impl rusqlite::Params,
     ) -> Result<Vec<SnapshotRow>> {
+        self.raw_snapshots(filter, params)?
+            .into_iter()
+            .map(|raw| raw.into_row().map(|(row, _)| row))
+            .collect()
+    }
+
+    fn raw_snapshots(
+        &self,
+        filter: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<RawSnapshot>> {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {COLUMNS} FROM snapshot {filter} ORDER BY game_key, created_at, file_name"
         ))?;
         let raws = stmt
             .query_map(params, RawSnapshot::from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        raws.into_iter().map(RawSnapshot::into_row).collect()
+        Ok(raws)
     }
 }

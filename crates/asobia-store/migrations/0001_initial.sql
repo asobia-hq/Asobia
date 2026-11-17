@@ -135,6 +135,13 @@ CREATE TABLE snapshot (
     -- The last time a check found the saves equal to this snapshot.
     -- Database only: lost on rebuild.
     verified_at  INTEGER,
+    -- Since when a sync found the manifest there but could not read it
+    -- (locked, damaged). The row is kept meanwhile. Database only.
+    unreadable_at INTEGER,
+    -- Which write last touched the row, from meta.snapshot_generation. A
+    -- sync never removes or changes a row touched after it began reading
+    -- the vault.
+    recorded_gen INTEGER NOT NULL DEFAULT 0 CHECK (recorded_gen >= 0),
     UNIQUE (game_key, file_name)
 ) STRICT;
 
@@ -158,16 +165,21 @@ CREATE INDEX play_session_by_game ON play_session (game_key, started_at);
 CREATE UNIQUE INDEX play_session_one_open ON play_session (game_key) WHERE ended_at IS NULL;
 
 -- The store's own playtime count, per account (Steam: localconfig.vdf).
+-- Each count belongs to one copy row, so a store app attached to two
+-- cards is counted on one of them only.
 CREATE TABLE playtime_import (
     provider       TEXT NOT NULL,
     account        TEXT NOT NULL,
     external_id    TEXT NOT NULL CHECK (external_id <> ''),
+    copy_id        INTEGER NOT NULL REFERENCES game_copy (id) ON DELETE CASCADE,
     seconds        INTEGER NOT NULL CHECK (seconds >= 0),
     last_played_at INTEGER,
     imported_at    INTEGER NOT NULL,
     PRIMARY KEY (provider, account, external_id),
     FOREIGN KEY (provider, account) REFERENCES account (provider, external_id) ON DELETE CASCADE
 ) STRICT;
+
+CREATE INDEX playtime_import_by_copy ON playtime_import (copy_id);
 
 -- Restores that were started, so undo knows which ones really ran.
 -- target and pre_restore are snapshot ids, plain on purpose (retention

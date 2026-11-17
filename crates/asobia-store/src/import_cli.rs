@@ -65,14 +65,20 @@ struct RestoresFile {
 }
 
 /// What an import did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportReport {
     pub games_added: u64,
-    /// Games whose save rules were set from the file.
+    /// Games whose save rules came from the file (they had none).
     pub rules_set: u64,
+    /// Games that already had save rules; those were left as they are.
+    pub rules_kept: u64,
+    /// Restore records added, or moved forward (started to done or failed).
     pub restores_imported: u64,
     /// Records of another vault, or of a game without a row.
     pub restores_skipped: u64,
+    /// Games the store refused (a rule it cannot parse, for example). Only
+    /// their keys: a rule may hold a folder with the user's name.
+    pub games_skipped: Vec<GameKey>,
 }
 
 impl CliData {
@@ -114,16 +120,34 @@ fn read_file<T: DeserializeOwned>(dir: &Path, file: &'static str) -> Result<Opti
             });
         }
     };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| StoreError::invalid(file, e.to_string()))
+    // Only where, never serde's text: it quotes the bad value, and a game
+    // key or rule there can be a folder with the user's name.
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+        StoreError::invalid(
+            file,
+            format!("not readable at line {} column {}", e.line(), e.column()),
+        )
+    })
 }
 
 impl CliGame {
-    fn save_config(&self, key: &GameKey) -> Result<SaveConfig> {
-        let bad = |e: asobia_saves::RuleError| {
-            StoreError::invalid("save rule", format!("game {key}: {e}"))
+    fn card(&self, key: &GameKey, now: Timestamp) -> Game {
+        // An empty title (`--title ""` was once accepted) falls back to
+        // the key, as for the vault's games.
+        let title = if self.title.trim().is_empty() {
+            key.as_str().to_owned()
+        } else {
+            self.title.clone()
         };
+        Game {
+            title_by_user: true,
+            ..Game::new(key.clone(), title, now)
+        }
+    }
+
+    fn save_config(&self) -> Result<SaveConfig> {
+        // The rule's own text is not repeated: it may hold a folder.
+        let bad = |_| StoreError::invalid("save rule", "not a rule the save engine accepts");
         Ok(SaveConfig {
             rules: self
                 .rules
@@ -141,13 +165,24 @@ impl CliGame {
     }
 }
 
+/// How far a restore got. A record only ever moves forward.
+fn progress(state: RestoreState) -> u8 {
+    match state {
+        RestoreState::Started => 0,
+        RestoreState::Done | RestoreState::Failed => 1,
+    }
+}
+
 impl Writer<'_> {
-    /// Writes the command line's games and restore records. Sync the
-    /// snapshot index first, so the games of the vault have rows.
+    /// Writes what the command line's files have and the database lacks.
+    /// Sync the snapshot index first, so the games of the vault have rows.
     ///
-    /// A game gets a row if it has none (its title counts as typed by the
-    /// user); its rules and exclusions replace the game's save rules.
-    /// Restore records of `vault` are imported; others are skipped.
+    /// Nothing the database already knows is overwritten, so the import can
+    /// run at every start: a game gets a row only if it has none (its title
+    /// counts as typed by the user), and its rules only if it has none; a
+    /// restore record is added, or moved forward from `started`, never
+    /// back. A game the store refuses is skipped and named in the report.
+    /// Restore records of other vaults are skipped.
     pub fn import_cli_data(
         &self,
         data: &CliData,
@@ -156,30 +191,52 @@ impl Writer<'_> {
     ) -> Result<ImportReport> {
         let mut report = ImportReport::default();
         for (key, game) in &data.games {
-            let card = Game {
-                title_by_user: true,
-                ..Game::new(key.clone(), game.title.clone(), now)
-            };
-            if self.add_game_if_missing(&card)? {
-                report.games_added += 1;
+            match self.attempt(|| self.import_game(key, game, now))? {
+                Ok((added, rules_set)) => {
+                    report.games_added += u64::from(added);
+                    if rules_set {
+                        report.rules_set += 1;
+                    } else {
+                        report.rules_kept += 1;
+                    }
+                }
+                Err(_) => report.games_skipped.push(key.clone()),
             }
-            self.set_save_config(key, &game.save_config(key)?, now)?;
-            report.rules_set += 1;
         }
         for restore in &data.restores {
             if restore.vault != vault || !self.reader().has_game(&restore.game)? {
                 report.restores_skipped += 1;
-                continue;
+            } else if self.import_restore(restore)? {
+                report.restores_imported += 1;
             }
-            self.put_restore(&RestoreRecord {
-                game: restore.game.clone(),
-                target: restore.target,
-                pre_restore: restore.pre_restore,
-                state: restore.state,
-                at: restore.at,
-            })?;
-            report.restores_imported += 1;
         }
         Ok(report)
+    }
+
+    /// Returns whether the game row and its rules were added.
+    fn import_game(&self, key: &GameKey, game: &CliGame, now: Timestamp) -> Result<(bool, bool)> {
+        let added = self.add_game_if_missing(&game.card(key, now))?;
+        if self.reader().save_config(key)?.is_some() {
+            return Ok((added, false));
+        }
+        self.set_save_config(key, &game.save_config()?, now)?;
+        Ok((added, true))
+    }
+
+    /// Returns whether the record was added or moved forward.
+    fn import_restore(&self, restore: &CliRestore) -> Result<bool> {
+        if let Some(known) = self.reader().restore(restore.pre_restore)?
+            && progress(known.state) >= progress(restore.state)
+        {
+            return Ok(false);
+        }
+        self.put_restore(&RestoreRecord {
+            game: restore.game.clone(),
+            target: restore.target,
+            pre_restore: restore.pre_restore,
+            state: restore.state,
+            at: restore.at,
+        })?;
+        Ok(true)
     }
 }

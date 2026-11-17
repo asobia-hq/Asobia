@@ -10,6 +10,7 @@
 
 mod concurrency;
 mod crash;
+mod errors;
 mod import_cli;
 mod rebuild;
 mod repositories;

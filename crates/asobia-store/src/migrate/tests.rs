@@ -18,7 +18,7 @@ const FIXTURES: &[(i64, &str)] = &[(1, include_str!("../../migrations/fixtures/v
 /// after it shipped: change the schema with a new migration instead.
 const PINNED: &[(i64, &str)] = &[(
     1,
-    "74c9d8e19c29131efb4c468a69f76ac5f57965b79d8661d0f59d32e11bfa9f11",
+    "2a2211b5273daee7b793b8a1e10676dfa75c575f714c6ffd8fe582dc52669b09",
 )];
 
 fn temp_db() -> (TempDir, PathBuf) {

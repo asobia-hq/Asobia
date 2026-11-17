@@ -64,8 +64,10 @@ Code: `crates/asobia-store` (start at `src/lib.rs`). The vault:
    point at; it is kept for as long as the copy's row exists, and a copy
    that disappears from a scan keeps its row (marked `removed_at`).
 4. **One vault per index.** `meta.vault_id` names the vault the snapshot
-   rows describe. Syncing with a different vault replaces every snapshot
-   row.
+   rows describe. The first recorded snapshot or sync sets it;
+   `record_snapshot` refuses a snapshot of another vault
+   (`store.other_vault`), and syncing with another vault replaces every
+   snapshot row.
 5. **Only whole transactions.** Every write runs in one transaction; a
    crash leaves the database as it was before or after a write, never in
    between.
@@ -78,7 +80,41 @@ Code: `crates/asobia-store` (start at `src/lib.rs`). The vault:
 8. **Time is UTC.** Every time is stored as whole nanoseconds since
    1970-01-01 UTC (`INTEGER`), the same precision a manifest's
    `created_at` has, so a rebuilt row is equal to the original. Columns
-   that hold a time end in `_at`.
+   that hold a time end in `_at`. That covers the years 1677 to 2262; a
+   manifest outside them is reported and not indexed.
+9. **One bad item never blocks the rest.** A sync and an import handle each
+   manifest or game on its own (a savepoint each): one the store cannot
+   keep is reported and skipped, and everything else goes in.
+
+## Opening a file
+
+`Store::open` touches nothing before it knows the file is an Asobia
+database, or empty:
+
+1. Open the connection and set the per-connection settings (none of them
+   is written to the file).
+2. In one read transaction, read `user_version`, `application_id` and the
+   number of schema objects. One transaction, so a file another process is
+   creating right now is seen before or after its migration, never
+   halfway.
+3. Decide:
+
+   | The file | Result |
+   |---|---|
+   | version 0, no schema objects, application id 0 or ours (new, or zero bytes) | ours: it is created |
+   | version 0 with tables, or another application id | `store.not_asobia`, file unchanged |
+   | version above 0 with another application id | `store.not_asobia`, file unchanged |
+   | not SQLite at all (SQLite says "not a database": a text file, a broken header) | `store.not_asobia`, file unchanged |
+   | ours, newer than this build | `store.newer_schema`, file unchanged |
+   | ours, damaged behind a good header | `store.sqlite` (whatever SQLite says) |
+
+4. Only then turn on WAL, copy the file if it must be migrated, and
+   migrate.
+
+While another process holds the file (it is creating or migrating it),
+the busy errors of steps 1 to 4 are retried with growing pauses (5 ms up
+to 200 ms) for up to the busy timeout, 5 s. Several processes opening a
+new file at once all succeed, and exactly one of them migrates it.
 
 ## Schema version 1
 
@@ -87,8 +123,9 @@ the `snake_case` words the contract types use in JSON.
 
 ```text
 meta(key PRIMARY KEY, value)
-  vault_id     the vault the snapshot index mirrors
-  created_by   the Asobia version that created the file
+  vault_id             the vault the snapshot index mirrors
+  created_by           the Asobia version that created the file
+  snapshot_generation  the number of the last write to the snapshot index
 
 game(key PRIMARY KEY,                 -- the vault game key
      title, sort_title, title_by_user, favorite, hidden, added_at)
@@ -114,7 +151,9 @@ save_rule(game_key -> save_config, kind (rule | exclusion), position, text)
 snapshot(id PRIMARY KEY,               -- the manifest id
          game_key -> game, file_name, device, created_at, kind,
          session, parent, label, complete, file_count, bytes,
-         failed_count, pinned, context_json, verified_at)
+         failed_count, pinned, context_json,
+         verified_at, unreadable_at,   -- database only
+         recorded_gen)                 -- which write last touched the row
      UNIQUE (game_key, file_name)
 
 play_session(id PRIMARY KEY, game_key -> game, copy_id -> game_copy,
@@ -122,7 +161,8 @@ play_session(id PRIMARY KEY, game_key -> game, copy_id -> game_copy,
              ended_at, played_s, end_reason)
      at most one open session (ended_at NULL) per game
 
-playtime_import(provider, account, external_id, seconds, last_played_at, imported_at)
+playtime_import(provider, account, external_id, copy_id -> game_copy,
+                seconds, last_played_at, imported_at)
      PRIMARY KEY (provider, account, external_id); (provider, account) -> account
 
 restore_op(pre_restore PRIMARY KEY, game_key -> game, target, state, at)
@@ -136,8 +176,8 @@ What deleting a row does:
 |---|---|
 | a game with snapshot rows | refused (`store.game_has_snapshots`) |
 | a game without snapshot rows | its ext ids, copies, save rules, sessions and restore records go too |
-| a copy | sessions keep their row, `copy_id` becomes empty |
-| an account that a copy uses | refused; its playtime imports go with it otherwise |
+| a copy | sessions keep their row, `copy_id` becomes empty; its store playtime counts go |
+| an account that a copy uses | refused (`store.account_in_use`); its playtime counts go with it otherwise |
 
 Some columns of the plan's sketch are left out until code needs them:
 `provider` (health and scan times), `dedupe_key`, covers and metadata,
@@ -153,59 +193,103 @@ of the contract types in `asobia-api` cannot make old rows unreadable.
 Only the list of local pictures and the store user ids are JSON (their
 order and shape are the contract's own).
 
-Playtime shown for a game is `max(own, imported)`, never the sum (plan,
-section 8.4): the store counts the same launches we do. `own` is the sum
-of `played_s` of the game's sessions; `imported` is the sum over the
-accounts of the store's own count for the game's copies.
+## Sessions and playtime
+
+- A session is opened once per id (`store.duplicate` for an id that was
+  used) and a game has at most one open session.
+- Times only move forward. A heartbeat or an end with an earlier time
+  than the last heartbeat (the clock was set back: an NTP fix, a dead
+  CMOS battery) keeps the later time; `ended_at` is never before
+  `last_seen_at`. An end before the session's start is refused with
+  `store.invalid`, not a constraint failure.
+- `played_s` never shrinks, and one session counts at most 31 days
+  (`MAX_SESSION_SECONDS`). A bigger value is a bug or a broken clock; it
+  is capped, so that one session cannot swamp a game's playtime.
+- Playtime shown for a game is `max(own, imported)`, never the sum (plan,
+  section 8.4): the store counts the same launches we do. `own` is the sum
+  of `played_s` of the game's sessions; `imported` is the sum of the
+  store's counts that belong to the game's copies. Both sums saturate
+  instead of failing.
+- Each store count belongs to **one copy row**: the account's own copy of
+  the app if there is one, otherwise the copy without an account (a Steam
+  install). So an app attached to two cards (a copy moved by the user,
+  plus a rescan) is counted on one card only. A count for an app without a
+  copy row is refused (`store.not_found`): scan first.
 
 ## What a deleted database loses
 
 A rebuild brings back, from the vault alone:
 
 - every snapshot row (from the manifests) and its pin (from `pins/`);
-- a game row for each game that has a snapshot: its key, its title and
-  external ids as the newest manifest of that game names them.
+- a game row for each game that has a snapshot: its key, and its title and
+  external ids as the newest manifest of that game names them (the key as
+  the title if the manifest's is empty).
 
 It cannot bring back:
 
 | Lost | Comes back how |
 |---|---|
 | games without snapshots | the next provider scan (manual games: added again by hand) |
+| when a game was added (`added_at` becomes the rebuild time) | not at all |
 | titles the user changed, favourites, hidden games | not at all |
-| copies and accounts | the next provider scan |
-| save rules the user wrote, the confirmed ludusavi match | not at all (manual rules are re-entered) |
+| copies, their numbers and when they were first seen; accounts | the next provider scan (with new copy numbers) |
+| which copy a session was played on | not at all |
+| save rules the user wrote, the ludusavi match and its confirmation | not at all (manual rules are re-entered, the match is made again) |
 | play sessions, own playtime | not at all; the store's imported playtime comes back with the next scan |
 | restore records: what `undo` takes back | not at all; any snapshot can still be restored by name |
-| `verified_at` of snapshots | the next snapshot check |
+| `verified_at` and `unreadable_at` of snapshots | the next snapshot check, the next sync |
 | settings | not at all (defaults) |
+| `meta.created_by` | set again to the version that rebuilt it |
 
 The device id is not in the database and is not lost.
 
 ## Rebuild and sync from the vault
 
 One function does both the rebuild after a lost database and the check at
-start-up (`VaultIndex::read` then `Writer::sync_snapshot_index`):
+start-up (`Store::sync_with_vault`, which runs the three steps below):
 
-1. Read every manifest of the vault (`Vault::list_manifests`,
-   `Vault::read_manifest`) and every pin (`Vault::pinned_snapshots`).
-   A manifest that cannot be read or fails its check is reported and not
-   indexed; it stays in the vault untouched.
-2. In one write transaction:
+1. **Remember where the index is:** `Reader::snapshot_generation`. Every
+   write to a snapshot row (record, pin, sync) stamps the row with a new
+   generation number.
+2. **Read the vault** on the caller's thread, outside any write lock
+   (`VaultIndex::read`): every manifest (`Vault::list_manifests`,
+   `Vault::read_manifest`) and every game's pins
+   (`Vault::pinned_snapshots`). Per manifest:
+
+   | Found | Then |
+   |---|---|
+   | read and checked | a row for it |
+   | gone between listing and reading | as if never listed |
+   | there, but unreadable (locked by another program, damaged, fails its check) | reported; its row is **kept** with its `verified_at`, and `unreadable_at` is set |
+   | its game's pins cannot be read | the same, for every manifest of that game |
+   | a time outside 1677 to 2262 | reported, not indexed |
+   | the same snapshot id as another manifest | the older one (then the smaller file name) is indexed, the other reported; the choice is the same on every sync |
+
+3. **Write**, in one transaction (`Writer::sync_snapshot_index`):
    1. if `meta.vault_id` names another vault, drop all snapshot rows;
    2. add a game row for each game key that has none (title and external
       ids from its newest manifest); existing game rows keep their title
       and get missing external ids;
-   3. add a row for each manifest without one, update rows whose manifest
-      or pin changed (`verified_at` is kept), and delete rows whose
-      manifest is gone;
-   4. set `meta.vault_id`.
+   3. add a row for each manifest without one, and update rows whose
+      manifest or pin changed (`verified_at` is kept, `unreadable_at`
+      cleared). A row the index refuses is reported and skipped;
+   4. delete rows whose manifest is gone, keep (and mark) rows whose
+      manifest is unreadable;
+   5. **never touch a row with a generation newer than step 1**: it was
+      written while the vault was being read and knows more than the
+      reading;
+   6. set `meta.vault_id`.
+
+Accepted on purpose: a snapshot that retention drops (manifest to the
+quarantine, row forgotten) while a sync is reading the vault comes back
+as a row from that sync's stale reading, pointing at a manifest that is
+gone. The next sync removes it. Telling it apart would need a record of
+forgotten rows; a restore of it fails with "snapshot not found", which
+loses nothing.
 
 A snapshot taken normally is indexed with the same code (`record_snapshot`
 turns the manifest into the same row), so a rebuild produces exactly the
 rows the normal path wrote. A test checks that.
-
-Reading the vault happens on the caller's thread, writing on the writer
-thread; the vault does not need to be `Send`.
 
 The store depends on `asobia-saves` for this: the snapshot index is a
 projection of the manifest, and keeping the projection next to the schema
@@ -218,17 +302,22 @@ does not know about the database.
   Any thread sends it a closure (`Store::write`); the closure runs inside
   one `BEGIN IMMEDIATE` transaction, which commits if it returns `Ok` and
   rolls back if it returns an error or panics. A panic does not kill the
-  writer thread.
+  writer thread. `Store::write` called from inside a write closure fails
+  with `store.nested_write` instead of waiting for itself.
 - **A few readers.** `Store::read` borrows a read-only connection from a
   small pool (or opens one) and runs the closure inside one read
   transaction, so it sees a single consistent state. Readers never wait
   for the writer.
-- **Settings of every connection:** `journal_mode=WAL` (kept in the file),
-  `foreign_keys=ON`, `synchronous=NORMAL`, `busy_timeout` of 5 s (another
-  process, such as the command line, may hold the write lock for a
-  moment). Readers also set `query_only=ON`.
+- **Settings of every connection:** `foreign_keys=ON`,
+  `synchronous=NORMAL`, `busy_timeout` of 5 s (another process, such as
+  the command line, may hold the write lock for a moment). Readers also
+  set `query_only=ON`. `journal_mode=WAL` is kept in the file and set
+  once the file is known to be ours.
 - `Store` is a cheap clone (`Arc`) and is `Send + Sync`. The calls block;
   an async caller wraps them in its blocking pool.
+- `Store::close` closes the file for every clone (the write in progress
+  finishes first); later calls fail with `store.closed`. Dropping the last
+  clone does the same.
 - Another process may open the same file: SQLite's own locks keep it
   correct, and `busy_timeout` makes the second writer wait instead of
   failing at once.
@@ -238,20 +327,30 @@ does not know about the database.
 - **Forward only.** Each migration is a numbered SQL file in
   `crates/asobia-store/migrations/` (`0001_initial.sql`), compiled into the
   binary. A migration that shipped is never edited; a test pins the hash
-  of each one.
+  of each one. (Migration 1 has not shipped yet; until the first release
+  it may still change, and its pin with it.)
 - **Version in `PRAGMA user_version`**, plus `PRAGMA application_id` =
   `0x41534F42` ("ASOB"), so a file that is not ours is refused instead of
-  being "migrated".
-- On open: a file whose version is newer than the code knows is refused
-  (`store.newer_schema`); nothing is changed. A file with version 0 must
-  be empty.
+  being "migrated" (see "Opening a file").
 - **Before migrating a non-empty file**, a copy is made next to it with
-  `VACUUM INTO`: `asobia.db.v<old>-<UTC time>.bak`. Copies are kept; they
-  are small and migrations are rare.
+  `VACUUM INTO`, first under a draft name (`...bak-draft`), renamed to
+  `asobia.db.v<old>-<UTC time to the nanosecond>Z.bak` when complete. The
+  names sort by age; the newest 3 copies of each old version are kept and
+  older ones deleted (best effort). A draft left by a crash is not cleaned
+  up.
 - Each migration runs in its own `BEGIN IMMEDIATE` transaction together
   with the new `user_version`, after checking again that the version is
   still the one it starts from (another process may have migrated
-  meanwhile). A failing migration leaves the file at the previous version.
+  meanwhile; then the step is skipped). A failing migration leaves the
+  file at the previous version.
+- **A migration that rebuilds a table** (create the new table, copy, drop
+  the old one, rename: SQLite's way to change a column) is marked
+  `rebuilds_tables`. It runs with foreign keys off (set outside the
+  transaction, where SQLite allows it), so dropping the old table cannot
+  cascade into its children; inside the transaction,
+  `PRAGMA foreign_key_check` must find nothing before commit, or the
+  migration rolls back (`store.migration_broke_keys`). Foreign keys are
+  switched back on whatever happened.
 - **Old files must keep working:** `migrations/fixtures/v<N>.sql` holds
   data in the shape of version N. A test builds each one with migrations
   1..N, opens it with the current code, and checks that it migrates and
@@ -293,25 +392,55 @@ checkpointed by SQLite automatically at 1000 pages.
 Before the database existed, the command line kept `games.json` (titles
 and save rules) and `restores.json` (restores that ran) in the data
 folder (`docs/cli.md`). `CliData::read` reads both, and
-`Writer::import_cli_data` writes them into the database:
+`Writer::import_cli_data` writes them into the database. Sync the
+snapshot index first, so the games of the vault exist.
 
-- each game becomes a game row if it has none (its title counts as typed
-  by the user), and its rules and exclusions replace the game's save
-  rules;
-- each restore record of this vault becomes a `restore_op` row; records of
-  other vaults, and of games without a row, are counted and skipped (sync
-  the snapshot index first, so the games of the vault exist).
+The import only adds what the database lacks, so it can run at every
+start without undoing anything done in the app:
 
-The files are not changed or deleted; the import can run again and gives
-the same result. `device.json` stays where it is (see "What it never
-holds").
+- a game gets a row only if it has none (its title counts as typed by the
+  user; an empty title becomes the game key);
+- its rules and exclusions are taken only if the game has no save rules
+  yet: rules edited in the app are never overwritten;
+- a restore record of this vault is added if missing, or moved forward
+  from `started` to `done` or `failed`, never back; records of other
+  vaults, and of games without a row, are counted and skipped;
+- a game the store refuses (a rule the save engine does not accept) is
+  skipped as a whole and named in the report by its key only.
+
+Errors and reports never quote the files' values (a rule or a key there
+can hold a folder with the user's name): a file that cannot be read gives
+only the line and column.
+
+The files are not changed or deleted. `device.json` stays where it is
+(see "What it never holds").
 
 ## Error codes
 
 Errors leave the store as `StoreError`, with a stable key and a number in
-the 11xx range (1xxx is the core): `store.sqlite` 1101, `store.newer_schema`
-1102, `store.not_asobia` 1103, `store.migration` 1104, `store.backup` 1105,
-`store.setup` 1106, `store.not_found` 1107, `store.invalid` 1108,
-`store.bad_row` 1109, `store.game_has_snapshots` 1110,
-`store.writer_gone` 1111, `store.writer_panicked` 1112, `store.io` 1113,
-`store.vault` 1114. Messages never contain a path.
+the 11xx range (1xxx is the core). Messages never contain a path. A test
+checks this table against the code.
+
+| Code | Key | When |
+|---|---|---|
+| 1101 | `store.sqlite` | SQLite failed (full disk, a broken file) |
+| 1102 | `store.newer_schema` | the file was made by a newer Asobia |
+| 1103 | `store.not_asobia` | the file is not an Asobia database |
+| 1104 | `store.migration` | a migration failed; the file keeps its version |
+| 1105 | `store.backup` | the copy before migrating could not be made |
+| 1106 | `store.setup` | the file cannot be opened or set up |
+| 1107 | `store.not_found` | the row a call names does not exist |
+| 1108 | `store.invalid` | a value breaks a rule of the store |
+| 1109 | `store.bad_row` | a row does not read back as its type |
+| 1110 | `store.game_has_snapshots` | deleting a game whose snapshots are in the vault |
+| 1111 | `store.writer_gone` | the writer thread stopped unexpectedly |
+| 1112 | `store.writer_panicked` | a write closure panicked and was rolled back |
+| 1113 | `store.io` | reading a file next to the database failed |
+| 1114 | `store.vault` | the vault could not be listed at all |
+| 1115 | `store.nested_write` | `Store::write` from inside a write closure |
+| 1116 | `store.closed` | the store was closed |
+| 1117 | `store.account_in_use` | deleting an account that copies belong to |
+| 1118 | `store.duplicate` | a session id that was already used |
+| 1119 | `store.other_vault` | recording a snapshot of another vault |
+| 1120 | `store.migration_broke_keys` | a table rebuild would break foreign keys |
+

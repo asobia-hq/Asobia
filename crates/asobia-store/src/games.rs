@@ -43,11 +43,18 @@ impl Game {
         }
     }
 
-    /// A card for a game the vault knows, as its manifest names it.
+    /// A card for a game the vault knows, as its manifest names it. A
+    /// manifest without a usable title (empty or blank) gives the card its
+    /// game key as the title: the snapshot still counts.
     pub fn from_vault(info: &GameInfo, added_at: Timestamp) -> Game {
+        let title = if info.title.trim().is_empty() {
+            info.key.as_str().to_owned()
+        } else {
+            info.title.clone()
+        };
         Game {
             ext: info.ext.clone(),
-            ..Game::new(info.key.clone(), info.title.clone(), added_at)
+            ..Game::new(info.key.clone(), title, added_at)
         }
     }
 }

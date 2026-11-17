@@ -2,8 +2,10 @@
 //! `docs/spec/store.md`): a rebuilt index equals the one the normal path
 //! wrote, and a sync repairs any drift.
 
-use asobia_saves::{GameKey, SnapshotKind, SnapshotManifest};
-use asobia_store::{Game, SnapshotRow, SyncReport, VaultIndex};
+use asobia_saves::{GameKey, ManifestRef, SnapshotKind, SnapshotManifest};
+use asobia_store::{
+    Game, IndexProblem, ProblemKind, SnapshotRow, StoreError, SyncReport, VaultIndex,
+};
 
 use crate::support::*;
 
@@ -51,8 +53,7 @@ fn vault_with_history(s: &TempStore) -> (TempVault, Vec<SnapshotManifest>) {
                 &[("save.sav", content.as_bytes())],
                 busy,
             );
-            let stored = manifest.clone();
-            s.write(move |w| w.record_snapshot(&stored, now()));
+            v.record(s, &manifest);
             manifests.push(manifest);
         }
     }
@@ -80,8 +81,7 @@ fn a_rebuilt_index_equals_the_one_the_normal_path_wrote() {
             vault_changed: true,
             games_added: 2,
             added: 6,
-            updated: 0,
-            removed: 0,
+            ..SyncReport::default()
         }
     );
     assert_eq!(index_of(&rebuilt), expected);
@@ -105,7 +105,7 @@ fn a_sync_repairs_a_drifted_index_and_keeps_what_only_the_database_knows() {
     s.write(move |w| w.forget_snapshot(lost));
     let mut stray = manifests[2].clone();
     stray.id = uuid::Uuid::now_v7();
-    s.write(move |w| w.record_snapshot(&stray, now()));
+    v.record(&s, &stray);
     let pinned = manifests[0].id;
     s.write(move |w| w.set_snapshot_pinned(pinned, false));
     let verified = manifests[3].id;
@@ -153,7 +153,18 @@ fn an_unreadable_manifest_is_reported_and_left_in_the_vault() {
     std::fs::write(&broken, b"{ not json").unwrap();
 
     let (report, index) = s.store.sync_with_vault(&v.vault, now()).unwrap();
-    assert_eq!(index.unreadable, ["snapshots/local-mygame/broken.json"]);
+    let broken_ref = ManifestRef {
+        game: key("local-mygame"),
+        file_name: "broken.json".into(),
+    };
+    assert_eq!(index.unreadable, std::slice::from_ref(&broken_ref));
+    assert_eq!(
+        index.problems,
+        [IndexProblem {
+            manifest: broken_ref,
+            kind: ProblemKind::Unreadable
+        }]
+    );
     assert_eq!(report, SyncReport::default());
     assert_eq!(s.read(|r| r.all_snapshots()).len(), manifests.len());
     assert!(broken.exists());
@@ -202,4 +213,348 @@ fn reading_the_vault_takes_titles_from_the_newest_manifest() {
     assert_eq!(index.games.len(), 1);
     assert_eq!(index.games[0].title, "New Title");
     assert_eq!(index.snapshots.len(), 2);
+}
+
+// ----- one manifest never blocks the rest -------------------------------------
+
+#[test]
+fn a_manifest_without_a_title_is_indexed_under_its_key() {
+    let v = TempVault::new();
+    v.snapshot(
+        &game_info("steam-1", "Good"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"1")],
+        &[],
+    );
+    v.snapshot(
+        &game_info("local-x", ""),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"2")],
+        &[],
+    );
+    v.snapshot(
+        &game_info("local-y", "   "),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"3")],
+        &[],
+    );
+    let s = TempStore::new();
+    let (report, index) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert!(index.problems.is_empty() && report.problems.is_empty());
+    assert_eq!(report.added, 3);
+    assert_eq!(
+        s.read(|r| r.game(&key("local-x"))).unwrap().title,
+        "local-x"
+    );
+    assert_eq!(
+        s.read(|r| r.game(&key("local-y"))).unwrap().title,
+        "local-y"
+    );
+}
+
+#[test]
+fn a_manifest_from_after_2262_is_reported_and_the_rest_is_indexed() {
+    let v = TempVault::new();
+    v.snapshot(
+        &game_info("steam-1", "Good"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"1")],
+        &[],
+    );
+    let future = v.snapshot(
+        &game_info("steam-2", "Future"),
+        at("2300-01-01T00:00:00Z"),
+        SnapshotKind::Manual,
+        &[("a", b"2")],
+        &[],
+    );
+    let s = TempStore::new();
+    let (report, index) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert_eq!(report.added, 1);
+    assert_eq!(
+        index.problems,
+        [IndexProblem {
+            manifest: SnapshotRow::from_manifest(&future, false).manifest_ref(),
+            kind: ProblemKind::TimeOutOfRange,
+        }]
+    );
+    // No game card for a game whose only snapshot cannot be indexed.
+    assert!(!s.read(|r| r.has_game(&key("steam-2"))));
+}
+
+// ----- a sync never undoes a snapshot recorded while it read -------------------
+
+#[test]
+fn a_snapshot_recorded_while_the_vault_was_read_survives_the_sync() {
+    let v = TempVault::new();
+    let game = game_info("steam-1", "Good");
+    v.snapshot(&game, now(), SnapshotKind::Manual, &[("a", b"1")], &[]);
+    let s = TempStore::new();
+    s.store.sync_with_vault(&v.vault, now()).unwrap();
+
+    // A sync starts: where the index is, then the vault...
+    let since = s.read(|r| r.snapshot_generation());
+    let stale = VaultIndex::read(&v.vault).unwrap();
+    // ...meanwhile a snapshot is taken and indexed, and an older one is
+    // pinned...
+    let fresh = v.snapshot(
+        &game,
+        at("2026-11-18T12:05:00Z"),
+        SnapshotKind::PreLaunch,
+        &[("a", b"2")],
+        &[],
+    );
+    v.record(&s, &fresh);
+    let first = stale.snapshots[0].id;
+    v.vault
+        .pin(&stale.snapshots[0].manifest_ref(), now())
+        .unwrap();
+    s.write(move |w| w.set_snapshot_pinned(first, true));
+    // ...and the sync writes what it read.
+    let report = s.write(move |w| w.sync_snapshot_index(&stale, since, now()));
+    assert_eq!(report.removed, 0);
+    assert_eq!(report.kept_newer, 2);
+    let fresh_id = fresh.id;
+    assert!(s.read(move |r| r.snapshot(fresh_id)).is_some());
+    assert!(s.read(move |r| r.snapshot(first)).unwrap().pinned);
+
+    // The next sync sees both in the vault and changes nothing.
+    let (report, _) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert_eq!(report, SyncReport::default());
+}
+
+#[test]
+fn a_snapshot_dropped_while_the_vault_was_read_comes_back_once_then_goes() {
+    // Accepted on purpose (docs/spec/store.md): the sync cannot tell a row
+    // retention just forgot from one the index lost. The next sync drops
+    // it again, because its manifest is gone.
+    let v = TempVault::new();
+    let game = game_info("steam-1", "Good");
+    let dropped = v.snapshot(&game, now(), SnapshotKind::Manual, &[("a", b"1")], &[]);
+    v.snapshot(
+        &game,
+        at("2026-11-18T13:00:00Z"),
+        SnapshotKind::Manual,
+        &[("a", b"2")],
+        &[],
+    );
+    let s = TempStore::new();
+    s.store.sync_with_vault(&v.vault, now()).unwrap();
+
+    let since = s.read(|r| r.snapshot_generation());
+    let stale = VaultIndex::read(&v.vault).unwrap();
+    let manifest = v.dir.path().join("vault").join(
+        SnapshotRow::from_manifest(&dropped, false)
+            .manifest_ref()
+            .vault_path(),
+    );
+    std::fs::remove_file(manifest).unwrap();
+    let id = dropped.id;
+    s.write(move |w| w.forget_snapshot(id));
+    s.write(move |w| w.sync_snapshot_index(&stale, since, now()));
+    assert!(
+        s.read(move |r| r.snapshot(id)).is_some(),
+        "re-added by the stale sync"
+    );
+
+    let (report, _) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert_eq!(report.removed, 1);
+    assert!(s.read(move |r| r.snapshot(id)).is_none());
+}
+
+// ----- a manifest that is there but unreadable is not a deletion ---------------
+
+#[test]
+fn an_unreadable_manifest_keeps_its_row_and_only_a_missing_one_loses_it() {
+    let v = TempVault::new();
+    let game = game_info("steam-1", "Good");
+    let m = v.snapshot(&game, now(), SnapshotKind::Manual, &[("a", b"1")], &[]);
+    let s = TempStore::new();
+    s.store.sync_with_vault(&v.vault, now()).unwrap();
+    let id = m.id;
+    s.write(move |w| w.set_snapshot_verified(id, now()));
+
+    // Damaged for a while (a sync tool writing it, a disk error). A file
+    // another program holds open fails the same way.
+    let path = v.dir.path().join("vault").join(
+        SnapshotRow::from_manifest(&m, false)
+            .manifest_ref()
+            .vault_path(),
+    );
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{ half written").unwrap();
+    let later = at("2026-11-18T14:00:00Z");
+    let (report, index) = s.store.sync_with_vault(&v.vault, later).unwrap();
+    assert_eq!((report.removed, report.kept_unreadable), (0, 1));
+    assert_eq!(index.unreadable.len(), 1);
+    let row = s.read(move |r| r.snapshot(id)).unwrap();
+    assert_eq!(row.verified_at, Some(now()));
+    assert_eq!(row.unreadable_at, Some(later));
+
+    // Readable again: the mark goes, the verified time stays.
+    std::fs::write(&path, good).unwrap();
+    s.store.sync_with_vault(&v.vault, now()).unwrap();
+    let row = s.read(move |r| r.snapshot(id)).unwrap();
+    assert_eq!((row.verified_at, row.unreadable_at), (Some(now()), None));
+
+    // Really gone: the row goes.
+    std::fs::remove_file(&path).unwrap();
+    let (report, _) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert_eq!(report.removed, 1);
+    assert!(s.read(move |r| r.snapshot(id)).is_none());
+}
+
+#[test]
+fn a_game_whose_pins_cannot_be_read_keeps_its_rows_and_others_sync() {
+    let v = TempVault::new();
+    let one = v.snapshot(
+        &game_info("steam-1", "One"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"1")],
+        &[],
+    );
+    let s = TempStore::new();
+    s.store.sync_with_vault(&v.vault, now()).unwrap();
+    // pins/steam-1 is a file where a folder should be.
+    let pins = v.dir.path().join("vault/pins");
+    std::fs::create_dir_all(&pins).unwrap();
+    std::fs::write(pins.join("steam-1"), b"not a folder").unwrap();
+    let two = v.snapshot(
+        &game_info("steam-2", "Two"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"2")],
+        &[],
+    );
+
+    let (report, index) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert_eq!(
+        (report.added, report.removed, report.kept_unreadable),
+        (1, 0, 1)
+    );
+    assert_eq!(index.problems.len(), 1);
+    assert_eq!(index.problems[0].kind, ProblemKind::PinsUnreadable);
+    let (one, two) = (one.id, two.id);
+    assert!(s.read(move |r| r.snapshot(one)).is_some());
+    assert!(s.read(move |r| r.snapshot(two)).is_some());
+}
+
+// ----- two manifests with one id -----------------------------------------------
+
+#[test]
+fn two_manifests_with_one_id_index_the_older_and_stay_still() {
+    let v = TempVault::new();
+    let m = v.snapshot(
+        &game_info("steam-1", "Good"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"1")],
+        &[],
+    );
+    // A copy with the same id but another time, as a sync tool or a hand
+    // edit could leave.
+    let vault_dir = v.dir.path().join("vault");
+    let original = vault_dir.join(
+        SnapshotRow::from_manifest(&m, false)
+            .manifest_ref()
+            .vault_path(),
+    );
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&original).unwrap()).unwrap();
+    json["created_at"] = serde_json::Value::String("2026-11-18T13:00:00Z".into());
+    let mut copy = m.clone();
+    copy.created_at = at("2026-11-18T13:00:00Z");
+    let copy_ref = SnapshotRow::from_manifest(&copy, false).manifest_ref();
+    std::fs::write(
+        vault_dir.join(copy_ref.vault_path()),
+        serde_json::to_vec(&json).unwrap(),
+    )
+    .unwrap();
+
+    let s = TempStore::new();
+    for round in 0..3 {
+        let (report, index) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+        assert_eq!(
+            index.problems,
+            [IndexProblem {
+                manifest: copy_ref.clone(),
+                kind: ProblemKind::DuplicateId {
+                    kept: m.file_name()
+                },
+            }],
+            "round {round}"
+        );
+        let changes = (report.added, report.updated, report.removed);
+        assert_eq!(
+            changes,
+            if round == 0 { (1, 0, 0) } else { (0, 0, 0) },
+            "round {round}"
+        );
+    }
+    let id = m.id;
+    assert_eq!(
+        s.read(move |r| r.snapshot(id)).unwrap().file_name,
+        m.file_name()
+    );
+}
+
+// ----- one index, one vault ------------------------------------------------------
+
+#[test]
+fn a_snapshot_of_another_vault_is_refused() {
+    let s = TempStore::new();
+    let first = TempVault::new();
+    let m = first.snapshot(
+        &game_info("steam-1", "One"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"1")],
+        &[],
+    );
+    first.record(&s, &m);
+    assert_eq!(s.read(|r| r.indexed_vault()), Some(first.vault.id()));
+
+    let second = TempVault::new();
+    let other = second.snapshot(
+        &game_info("steam-1", "One"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"2")],
+        &[],
+    );
+    let vault = second.vault.id();
+    let err = s
+        .store
+        .write(move |w| w.record_snapshot(vault, &other, now()))
+        .err()
+        .unwrap();
+    assert!(matches!(err, StoreError::OtherVault), "{err}");
+    assert_eq!(err.code(), 1119);
+}
+
+#[test]
+fn rows_recorded_before_the_first_sync_keep_their_verified_time() {
+    let s = TempStore::new();
+    let v = TempVault::new();
+    let m = v.snapshot(
+        &game_info("steam-1", "One"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"1")],
+        &[],
+    );
+    v.record(&s, &m);
+    let id = m.id;
+    s.write(move |w| w.set_snapshot_verified(id, now()));
+    let (report, _) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert_eq!((report.added, report.removed), (0, 0));
+    assert_eq!(
+        s.read(move |r| r.snapshot(id)).unwrap().verified_at,
+        Some(now())
+    );
 }

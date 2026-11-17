@@ -48,8 +48,13 @@ pub fn add(setup: &Setup, args: &Args, key: &str) -> Outcome {
     for exclusion in args.values("--exclude") {
         games::parse_exclusion(exclusion)?;
     }
+    let title = args.value("--title").unwrap_or(key.as_str());
+    if title.trim().is_empty() {
+        // An empty title would also be refused by the game library later.
+        return Err(Fail::Usage("--title must not be empty".into()));
+    }
     let entry = GameEntry {
-        title: args.value("--title").unwrap_or(key.as_str()).to_owned(),
+        title: title.to_owned(),
         rules: rules.into_iter().map(str::to_owned).collect(),
         exclusions: args
             .values("--exclude")

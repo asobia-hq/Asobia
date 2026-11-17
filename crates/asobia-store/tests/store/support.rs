@@ -158,6 +158,13 @@ impl TempVault {
         TempVault { vault, dir }
     }
 
+    /// Indexes a snapshot of this vault the normal way.
+    pub fn record(&self, s: &TempStore, manifest: &SnapshotManifest) {
+        let vault = self.vault.id();
+        let manifest = manifest.clone();
+        s.write(move |w| w.record_snapshot(vault, &manifest, now()));
+    }
+
     /// Takes a real snapshot of `files` (name, content). `busy` names
     /// files recorded as skipped because another program held them.
     pub fn snapshot(
