@@ -1,0 +1,311 @@
+//! The Linux side: everything comes from `/proc`, no system calls of our
+//! own. A process group stands in for the Windows Job Object.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::time::{Duration, SystemTime};
+
+use super::{LaunchSpec, ListedProcess, ProcessError, ProcessInfo};
+
+/// Clock ticks per second in `/proc/<pid>/stat`. The kernel fixes this
+/// "USER_HZ" at 100 on every architecture Asobia targets; reading it
+/// properly would need `sysconf` and with it a C library binding.
+const TICKS_PER_SECOND: u64 = 100;
+
+/// The kernel marks its own threads with this flag (`PF_KTHREAD`). They
+/// have no program file and are never games, so the lists skip them.
+const KERNEL_THREAD_FLAG: u64 = 0x0020_0000;
+
+/// The fields of `/proc/<pid>/stat` this module uses.
+struct Stat {
+    /// The kernel's short name of the program, cut to 15 bytes. Bytes, not
+    /// text: the cut can split a UTF-8 character.
+    short_name: Vec<u8>,
+    state: u8,
+    parent_pid: u32,
+    group: u32,
+    flags: u64,
+    start_ticks: u64,
+}
+
+impl Stat {
+    /// A zombie (exited, waiting for its parent to read the exit code) or
+    /// a process being torn down.
+    fn has_exited(&self) -> bool {
+        matches!(self.state, b'Z' | b'X' | b'x')
+    }
+
+    /// A user process that has not exited: what the lists show.
+    fn is_listed(&self) -> bool {
+        self.flags & KERNEL_THREAD_FLAG == 0 && !self.has_exited()
+    }
+}
+
+/// The pids of the processes [`list`] would show, without reading their
+/// program files. Zombies are left out here too: a game that exited but
+/// was not reaped yet must not look alive until the next full list.
+pub(super) fn pids() -> io::Result<Vec<u32>> {
+    Ok(listed_stats()?.into_iter().map(|(pid, _)| pid).collect())
+}
+
+/// All user processes that have not exited, with their program files. A
+/// process that exits while being read is skipped.
+pub(super) fn list() -> io::Result<Vec<ListedProcess>> {
+    let boot = boot_time();
+    let listed = listed_stats()?
+        .into_iter()
+        .map(|(pid, stat)| ListedProcess {
+            pid,
+            parent_pid: stat.parent_pid,
+            name: OsString::from_vec(stat.short_name),
+            // Read here and not in `details`: a process that runs another
+            // program with `exec` keeps pid, parent, start time and often
+            // its short name; only the program file shows the change.
+            image: program_file(pid),
+            started: boot.and_then(|boot| {
+                boot.checked_add(Duration::from_millis(
+                    stat.start_ticks * 1000 / TICKS_PER_SECOND,
+                ))
+            }),
+        })
+        .collect();
+    Ok(listed)
+}
+
+/// The list already holds everything but the owner.
+pub(super) fn details(listed: &ListedProcess) -> ProcessInfo {
+    let exe_name = listed
+        .image
+        .as_deref()
+        .and_then(Path::file_name)
+        .map_or_else(|| listed.name.clone(), OsString::from);
+    ProcessInfo {
+        pid: listed.pid,
+        parent_pid: listed.parent_pid,
+        exe_name,
+        image: listed.image.clone(),
+        started: listed.started,
+        session: owner_of(&format!("/proc/{}", listed.pid)),
+    }
+}
+
+/// Every `/proc` entry tells its owner, so `details` always knows it and
+/// there is nothing to fill in afterwards.
+pub(super) fn sessions() -> Option<HashMap<u32, u32>> {
+    Some(HashMap::new())
+}
+
+/// The user id of this process.
+pub(super) fn current_session() -> Option<u32> {
+    owner_of("/proc/self")
+}
+
+/// The user who owns a `/proc` entry: the process's effective user.
+fn owner_of(proc_dir: &str) -> Option<u32> {
+    fs::metadata(proc_dir).ok().map(|meta| meta.uid())
+}
+
+/// Where `/proc/<pid>/exe` points. The kernel fills that link in; reading
+/// where it points is not following it. For processes of other users the
+/// kernel refuses, and the path stays unknown.
+fn program_file(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .map(strip_deleted_mark)
+}
+
+/// When the program file was replaced or removed while the process runs
+/// (a game updated in the background), the kernel adds " (deleted)" to
+/// the path. The process still runs from that folder.
+fn strip_deleted_mark(path: PathBuf) -> PathBuf {
+    const MARK: &[u8] = b" (deleted)";
+    let bytes = path.into_os_string().into_vec();
+    match bytes.strip_suffix(MARK) {
+        Some(stripped) => PathBuf::from(OsString::from_vec(stripped.to_vec())),
+        None => PathBuf::from(OsString::from_vec(bytes)),
+    }
+}
+
+/// A process tree we started: a new process group led by the first
+/// process. Children stay in the group unless they leave it on purpose
+/// (`setsid`, `setpgid`); daemons do that, games almost never.
+///
+/// Nothing kills the group when Asobia exits: the game keeps running.
+pub(super) struct Tree {
+    group: u32,
+}
+
+pub(super) fn spawn_tracked(spec: &LaunchSpec) -> Result<(Child, Tree), ProcessError> {
+    let child = spec
+        .to_command()?
+        .process_group(0)
+        .spawn()
+        .map_err(ProcessError::Spawn)?;
+    let group = child.id();
+    Ok((child, Tree { group }))
+}
+
+/// Linux has no jobs that end their processes when the launcher exits.
+pub(super) fn outer_job_kills_games() -> bool {
+    false
+}
+
+impl Tree {
+    /// The pids of the group that are alive now. Reaps the first process
+    /// if it has exited, so that it does not linger as a zombie.
+    pub(super) fn live_pids(&self, root: &mut Child) -> Result<Vec<u32>, ProcessError> {
+        // Errors here only mean the child was already reaped.
+        let _ = root.try_wait();
+        let stats = listed_stats().map_err(ProcessError::Query)?;
+        Ok(stats
+            .into_iter()
+            .filter(|(_, stat)| stat.group == self.group)
+            .map(|(pid, _)| pid)
+            .collect())
+    }
+
+    pub(super) fn outer_job_kills_game(&self) -> bool {
+        false
+    }
+
+    /// Ends every process of the group. Only for tests: they clean up the
+    /// harmless children they started when an assertion fails.
+    #[cfg(test)]
+    pub(super) fn terminate(&self) {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", self.group)])
+            .status();
+    }
+}
+
+/// Every user process that has not exited, with its stat line.
+fn listed_stats() -> io::Result<Vec<(u32, Stat)>> {
+    let mut out = Vec::with_capacity(512);
+    for entry in fs::read_dir("/proc")? {
+        let Ok(entry) = entry else { continue };
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let Some(stat) = read_stat(pid) else { continue };
+        if stat.is_listed() {
+            out.push((pid, stat));
+        }
+    }
+    Ok(out)
+}
+
+fn read_stat(pid: u32) -> Option<Stat> {
+    parse_stat(&fs::read(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// Parses `/proc/<pid>/stat`: `pid (name) state ppid pgrp ...`. The name
+/// may hold spaces, parentheses and broken UTF-8, so it is taken as bytes
+/// between the first `(` and the last `)`, and the fields after it are
+/// found from there.
+fn parse_stat(bytes: &[u8]) -> Option<Stat> {
+    let open = bytes.iter().position(|&b| b == b'(')?;
+    let close = bytes.iter().rposition(|&b| b == b')')?;
+    let short_name = bytes.get(open + 1..close)?.to_vec();
+    let rest = std::str::from_utf8(bytes.get(close + 1..)?).ok()?;
+    let rest: Vec<&str> = rest.split_whitespace().collect();
+    // `rest[0]` is field 3 of the man page (state), so field N is at N - 3.
+    let field = |n: usize| rest.get(n - 3).copied();
+    Some(Stat {
+        short_name,
+        state: *field(3)?.as_bytes().first()?,
+        parent_pid: field(4)?.parse().ok()?,
+        group: field(5)?.parse().ok()?,
+        flags: field(9)?.parse().ok()?,
+        start_ticks: field(22)?.parse().ok()?,
+    })
+}
+
+/// When the computer booted: the `btime` line of `/proc/stat`.
+fn boot_time() -> Option<SystemTime> {
+    let text = fs::read_to_string("/proc/stat").ok()?;
+    let seconds: u64 = text
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REST: &[u8] = b" S 100 4242 4242 0 -1 4194560 0 0 0 0 1 2 0 0 20 0 3 0 123456 0 0";
+
+    fn line(name: &[u8]) -> Vec<u8> {
+        let mut out = b"4242 (".to_vec();
+        out.extend_from_slice(name);
+        out.push(b')');
+        out.extend_from_slice(REST);
+        out
+    }
+
+    #[test]
+    fn stat_with_spaces_and_parentheses_in_the_name_parses() {
+        let stat = parse_stat(&line(b"my (odd) game"));
+        let stat = stat.as_ref();
+        assert_eq!(
+            stat.map(|s| s.short_name.as_slice()),
+            Some(&b"my (odd) game"[..])
+        );
+        assert_eq!(stat.map(|s| s.state), Some(b'S'));
+        assert_eq!(stat.map(|s| s.parent_pid), Some(100));
+        assert_eq!(stat.map(|s| s.group), Some(4242));
+        assert_eq!(stat.map(|s| s.flags), Some(4_194_560));
+        assert_eq!(stat.map(|s| s.start_ticks), Some(123_456));
+    }
+
+    #[test]
+    fn a_name_cut_inside_a_utf8_character_still_parses() {
+        // "игра" cut after the first byte of its second letter.
+        let cut = &"игра".as_bytes()[..3];
+        assert!(std::str::from_utf8(cut).is_err());
+        let stat = parse_stat(&line(cut));
+        assert_eq!(stat.map(|s| s.short_name), Some(cut.to_vec()));
+    }
+
+    #[test]
+    fn a_cut_stat_line_is_refused() {
+        assert!(parse_stat(b"4242 (game) S 100").is_none());
+        assert!(parse_stat(b"").is_none());
+    }
+
+    #[test]
+    fn zombies_and_kernel_threads_are_not_listed() {
+        let stat = |state: &str, flags: u64| {
+            let text = format!("1 (x) {state} 0 1 1 0 -1 {flags} 0 0 0 0 0 0 0 0 0 0 1 0 5 0 0");
+            parse_stat(text.as_bytes())
+        };
+        assert!(stat("S", 0).is_some_and(|s| s.is_listed()));
+        assert!(stat("Z", 0).is_some_and(|s| !s.is_listed()));
+        assert!(stat("X", 0).is_some_and(|s| !s.is_listed()));
+        assert!(stat("S", KERNEL_THREAD_FLAG).is_some_and(|s| !s.is_listed()));
+    }
+
+    #[test]
+    fn the_deleted_mark_is_removed() {
+        let path = PathBuf::from("/games/x/game (deleted)");
+        assert_eq!(strip_deleted_mark(path), PathBuf::from("/games/x/game"));
+        let plain = PathBuf::from("/games/x/game");
+        assert_eq!(strip_deleted_mark(plain.clone()), plain);
+    }
+
+    #[test]
+    fn this_computer_has_a_boot_time_and_this_process_an_owner() {
+        assert!(boot_time().is_some());
+        assert!(current_session().is_some());
+    }
+}

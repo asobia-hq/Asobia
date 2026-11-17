@@ -45,6 +45,11 @@ fn rule_for(krate: &str) -> Option<Allowed> {
         "asobia-store" => Allowed::Only(&[API, "asobia-core", SAVES]),
         "asobia-platform" => Allowed::Only(&[API]),
         "asobia-saves" => Allowed::Only(&[API]),
+        // The wire protocol is shared by the daemon, the window and later
+        // plugins in other languages, so it must stay a thin leaf: no
+        // engine, no storage, no OS code. `asobia-api` is allowed for the
+        // day shared contract types move there; today it uses none.
+        "asobia-rpc" => Allowed::Only(&[API]),
         "asobia-cli" => Allowed::Any,
         "xtask" => Allowed::Only(&[]),
         _ => return None,
@@ -283,12 +288,23 @@ mod tests {
                 &["asobia-core", "asobia-store", "asobia-provider-steam"],
             ),
             krate("xtask", &["cargo_metadata"]),
+            krate("asobia-rpc", &["serde", "serde_json"]),
         ]
     }
 
     #[test]
     fn the_planned_graph_passes() {
         assert_eq!(check_graph(&full_workspace()), vec![]);
+    }
+
+    #[test]
+    fn rpc_stays_a_leaf() {
+        let mut ws = full_workspace();
+        let rpc = ws.len() - 1;
+        ws[rpc].deps.push("asobia-saves".into());
+        let v = check_graph(&ws);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].message.contains("asobia-saves"));
     }
 
     #[test]

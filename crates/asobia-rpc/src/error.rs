@@ -1,0 +1,318 @@
+//! The error a failed call answers with.
+//!
+//! On the wire it is the JSON-RPC error object with Asobia's `data`:
+//!
+//! ```json
+//! {"code": 2002, "message": "saves.plan_changed",
+//!  "data": {"kind": "saves.plan_changed", "retryable": false, "params": {}}}
+//! ```
+//!
+//! `kind` is a stable machine key. It is also the key the window translates;
+//! the daemon never sends text for people. `message` repeats `kind`, so a
+//! generic JSON-RPC tool still shows something useful.
+//!
+//! **No absolute paths in `params`, ever.** They carry the user's name and
+//! end up in logs and bug reports. A path is a placeholder root plus a
+//! relative path (`{"root": "winAppData", "path": "Game/slot1.sav"}`).
+//! For the same reason the built-in errors below never echo raw input back.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// One entry of the error code table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Code {
+    pub code: i64,
+    pub kind: &'static str,
+    /// The default of [`RpcError::retryable`] for this code.
+    pub retryable: bool,
+}
+
+const fn code(code: i64, kind: &'static str, retryable: bool) -> Code {
+    Code {
+        code,
+        kind,
+        retryable,
+    }
+}
+
+/// Error codes, their kinds and whether they are retryable. This is the one
+/// table: `docs/spec/ipc.md` shows the same rows, and a test compares them.
+/// Ranges: negative numbers are JSON-RPC's own; 1xxx protocol and core,
+/// 2xxx saves, 3xxx launch, 4xxx providers, 5xxx plugins. A code never
+/// changes meaning once released.
+pub mod codes {
+    use super::{Code, code};
+
+    // ----- JSON-RPC 2.0 -------------------------------------------------------
+    /// The line is not JSON or not UTF-8.
+    pub const PARSE_ERROR: Code = code(-32700, "rpc.parse_error", false);
+    /// Valid JSON, but not a valid message (no `jsonrpc: "2.0"`, a batch, ...).
+    pub const INVALID_REQUEST: Code = code(-32600, "rpc.invalid_request", false);
+    pub const METHOD_NOT_FOUND: Code = code(-32601, "rpc.method_not_found", false);
+    /// `params` does not have the shape the method expects.
+    pub const INVALID_PARAMS: Code = code(-32602, "rpc.invalid_params", false);
+    /// A bug or a broken invariant on the server.
+    pub const INTERNAL: Code = code(-32603, "rpc.internal", false);
+    /// The handler stopped because the caller cancelled (`rpc.cancel`);
+    /// same number as in LSP.
+    pub const CANCELLED: Code = code(-32800, "rpc.cancelled", false);
+
+    // ----- 1xxx: protocol and core --------------------------------------------
+    /// A request came before `core.hello`.
+    pub const HELLO_REQUIRED: Code = code(1001, "protocol.hello_required", false);
+    /// The two sides speak different major versions.
+    pub const VERSION_MISMATCH: Code = code(1002, "protocol.version_mismatch", false);
+    /// A line was longer than the limit; it was dropped unread.
+    pub const FRAME_TOO_LARGE: Code = code(1003, "protocol.frame_too_large", false);
+    /// Too many requests of this connection are running.
+    pub const BUSY: Code = code(1004, "protocol.busy", true);
+    /// The id is already used by a request that is still running.
+    pub const DUPLICATE_ID: Code = code(1005, "protocol.duplicate_id", false);
+    /// `core.hello` was sent twice on one connection.
+    pub const HELLO_REPEATED: Code = code(1006, "protocol.hello_repeated", false);
+    /// The answer would be longer than the frame limit; it was not sent.
+    pub const RESULT_TOO_LARGE: Code = code(1007, "protocol.result_too_large", false);
+    /// No game with this id in the library.
+    pub const UNKNOWN_GAME: Code = code(1101, "library.unknown_game", false);
+    /// The library changed since the first page of a listing; list again.
+    pub const CURSOR_EXPIRED: Code = code(1102, "library.cursor_expired", false);
+    /// No running job with this id (finished jobs are forgotten).
+    pub const UNKNOWN_JOB: Code = code(1201, "jobs.unknown_job", false);
+
+    // ----- 2xxx: saves --------------------------------------------------------
+    pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
+    /// The files changed since `saves.restore.plan`; plan again.
+    pub const PLAN_CHANGED: Code = code(2002, "saves.plan_changed", false);
+    /// No restore of this game that ran and can be taken back.
+    pub const NOTHING_TO_UNDO: Code = code(2003, "saves.nothing_to_undo", false);
+    /// The game is running; snapshots and restores wait until it exits.
+    pub const GAME_RUNNING: Code = code(2004, "saves.game_running", false);
+    /// Another save operation of this game is running.
+    pub const GAME_BUSY: Code = code(2005, "saves.game_busy", true);
+    /// The save engine does not know where this game keeps its saves.
+    pub const UNKNOWN_PATHS: Code = code(2006, "saves.unknown_paths", false);
+
+    /// Every code above, in table order.
+    pub const ALL: &[Code] = &[
+        PARSE_ERROR,
+        INVALID_REQUEST,
+        METHOD_NOT_FOUND,
+        INVALID_PARAMS,
+        INTERNAL,
+        CANCELLED,
+        HELLO_REQUIRED,
+        VERSION_MISMATCH,
+        FRAME_TOO_LARGE,
+        BUSY,
+        DUPLICATE_ID,
+        HELLO_REPEATED,
+        RESULT_TOO_LARGE,
+        UNKNOWN_GAME,
+        CURSOR_EXPIRED,
+        UNKNOWN_JOB,
+        UNKNOWN_SNAPSHOT,
+        PLAN_CHANGED,
+        NOTHING_TO_UNDO,
+        GAME_RUNNING,
+        GAME_BUSY,
+        UNKNOWN_PATHS,
+    ];
+}
+
+/// A failed call, as Rust code sees it. Serializes to and from the JSON-RPC
+/// error object (see the module docs).
+#[derive(Debug, Clone, PartialEq, thiserror::Error, Serialize, Deserialize)]
+#[serde(into = "ErrorObject", from = "ErrorObject")]
+#[error("{kind} (code {code})")]
+pub struct RpcError {
+    pub code: i64,
+    /// Stable machine key, such as `saves.plan_changed`.
+    pub kind: String,
+    /// True when the same call may succeed if simply sent again later.
+    pub retryable: bool,
+    /// Values for the translated message. Never absolute paths.
+    pub params: Map<String, Value>,
+}
+
+impl RpcError {
+    /// An error from the [`codes`] table, retryable as the table says, no
+    /// params.
+    pub fn new(code: Code) -> Self {
+        Self {
+            code: code.code,
+            kind: code.kind.to_string(),
+            retryable: code.retryable,
+            params: Map::new(),
+        }
+    }
+
+    /// Adds one value for the translated message.
+    pub fn with(mut self, name: &str, value: impl Into<Value>) -> Self {
+        self.params.insert(name.to_string(), value.into());
+        self
+    }
+
+    /// Unknown method. The name is echoed only when it looks like a method
+    /// name, so a hostile or broken peer cannot make us log arbitrary text.
+    pub fn method_not_found(method: &str) -> Self {
+        let err = Self::new(codes::METHOD_NOT_FOUND);
+        if looks_like_method_name(method) {
+            err.with("method", method)
+        } else {
+            err
+        }
+    }
+
+    pub fn internal() -> Self {
+        Self::new(codes::INTERNAL)
+    }
+
+    pub fn cancelled() -> Self {
+        Self::new(codes::CANCELLED)
+    }
+}
+
+/// `a-z`, `A-Z`, `0-9`, `.` and `_`, 1 to 64 characters.
+pub fn looks_like_method_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+}
+
+/// The JSON-RPC error object exactly as it travels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErrorObject {
+    pub code: i64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<ErrorData>,
+}
+
+/// Asobia's `data` member of the error object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErrorData {
+    pub kind: String,
+    #[serde(default)]
+    pub retryable: bool,
+    #[serde(default)]
+    pub params: Map<String, Value>,
+}
+
+impl From<RpcError> for ErrorObject {
+    fn from(err: RpcError) -> Self {
+        Self {
+            code: err.code,
+            message: err.kind.clone(),
+            data: Some(ErrorData {
+                kind: err.kind,
+                retryable: err.retryable,
+                params: err.params,
+            }),
+        }
+    }
+}
+
+impl From<ErrorObject> for RpcError {
+    /// A peer that sends no `data` still gives a usable error: its
+    /// `message` becomes the kind.
+    fn from(obj: ErrorObject) -> Self {
+        match obj.data {
+            Some(data) => Self {
+                code: obj.code,
+                kind: data.kind,
+                retryable: data.retryable,
+                params: data.params,
+            },
+            None => Self {
+                code: obj.code,
+                kind: obj.message,
+                retryable: false,
+                params: Map::new(),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wire_shape_repeats_kind_as_message() {
+        // GAME_BUSY is retryable by the table, without saying so here.
+        let err = RpcError::new(codes::GAME_BUSY).with("game", "local-x");
+        let wire = serde_json::to_value(&err).unwrap();
+        assert_eq!(
+            wire,
+            json!({"code": 2005, "message": "saves.game_busy",
+                   "data": {"kind": "saves.game_busy", "retryable": true, "params": {"game": "local-x"}}})
+        );
+        let back: RpcError = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, err);
+    }
+
+    #[test]
+    fn foreign_error_without_data_is_still_readable() {
+        let err: RpcError =
+            serde_json::from_value(json!({"code": -32000, "message": "oops"})).unwrap();
+        assert_eq!(err.kind, "oops");
+        assert!(!err.retryable);
+    }
+
+    #[test]
+    fn method_name_is_echoed_only_when_it_looks_like_one() {
+        assert_eq!(
+            RpcError::method_not_found("library.lst").params["method"],
+            "library.lst"
+        );
+        let hostile = ["C:", "\\", "x"].concat();
+        assert!(RpcError::method_not_found(&hostile).params.is_empty());
+        assert!(
+            RpcError::method_not_found(&"a".repeat(65))
+                .params
+                .is_empty()
+        );
+    }
+
+    /// The error table of `docs/spec/ipc.md` and [`codes::ALL`] are the same
+    /// rows: code, kind and retryable, in the same order.
+    #[test]
+    fn the_spec_table_matches_the_code_table() {
+        let spec = include_str!("../../../docs/spec/ipc.md");
+        let rows: Vec<(i64, String, bool)> = spec
+            .lines()
+            .filter_map(|line| {
+                let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+                // | code | `kind` | retryable | meaning |
+                let code = cells.get(1)?.parse::<i64>().ok()?;
+                let kind = cells.get(2)?.trim_matches('`').to_string();
+                let retryable = match *cells.get(3)? {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return None,
+                };
+                Some((code, kind, retryable))
+            })
+            .collect();
+        let table: Vec<(i64, String, bool)> = codes::ALL
+            .iter()
+            .map(|c| (c.code, c.kind.to_string(), c.retryable))
+            .collect();
+        assert_eq!(rows, table);
+    }
+
+    #[test]
+    fn codes_and_kinds_are_unique() {
+        let mut codes: Vec<i64> = codes::ALL.iter().map(|c| c.code).collect();
+        let mut kinds: Vec<&str> = codes::ALL.iter().map(|c| c.kind).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(codes.len(), codes::ALL.len());
+        assert_eq!(kinds.len(), codes::ALL.len());
+    }
+}

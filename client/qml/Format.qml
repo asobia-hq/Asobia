@@ -1,0 +1,108 @@
+pragma Singleton
+import QtQuick
+
+// Numbers and dates as people read them. Every word goes through qsTrId (translations in
+// i18n/), plural forms through %n; numbers and dates follow the locale.
+QtObject {
+    // "1 game", "3 games" (the count next to the Library headline).
+    function games(n) {
+        //% "%n game(s)"
+        return qsTrId("library.count", n)
+    }
+
+    // Seconds played as "45 min", "2.5 h", "61 h"; "" for never.
+    function playtime(seconds) {
+        if (!seconds || seconds <= 0)
+            return ""
+        const minutes = Math.round(seconds / 60)
+        if (minutes < 60)
+            //% "%1 min"
+            return qsTrId("format.minutes").arg(minutes)
+        const hours = seconds / 3600
+        const text = hours < 10 ? Number(hours).toLocaleString(Qt.locale(), "f", 1)
+                                : Number(Math.round(hours)).toLocaleString(Qt.locale(), "f", 0)
+        //% "%1 h"
+        return qsTrId("format.hours").arg(text)
+    }
+
+    // Unix seconds as "Today", "Yesterday", "3 days ago" or a date; "" for never.
+    function lastPlayed(seconds) {
+        if (!seconds || seconds <= 0)
+            return ""
+        const d = new Date(seconds * 1000)
+        const now = new Date()
+        const day = 24 * 3600 * 1000
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+        if (d.getTime() >= start)
+            //% "Today"
+            return qsTrId("format.today")
+        if (d.getTime() >= start - day)
+            //% "Yesterday"
+            return qsTrId("format.yesterday")
+        const days = Math.floor((start - d.getTime()) / day) + 1
+        if (days < 7)
+            //% "%n day(s) ago"
+            return qsTrId("format.days_ago", days)
+        return d.getFullYear() === now.getFullYear()
+               ? d.toLocaleDateString(Qt.locale(), "d MMMM")
+               : d.toLocaleDateString(Qt.locale(), "d MMMM yyyy")
+    }
+
+    // The protection state of a game's saves, in words (the state is never colour only).
+    function protection(state) {
+        switch (state) {
+        //% "Saves protected"
+        case "protected": return qsTrId("protection.protected")
+        //% "Unsaved changes"
+        case "stale": return qsTrId("protection.stale")
+        //% "Partly protected"
+        case "partial": return qsTrId("protection.partial")
+        //% "Save location unknown"
+        case "unknown_paths": return qsTrId("protection.unknown_paths")
+        //% "No saves yet"
+        case "no_saves": return qsTrId("protection.no_saves")
+        //% "Needs confirmation"
+        case "needs_confirm": return qsTrId("protection.needs_confirm")
+        //% "Protection error"
+        case "error": return qsTrId("protection.error")
+        //% "Protection off"
+        case "off": return qsTrId("protection.off")
+        //% "Protection state unknown"
+        default: return qsTrId("protection.unknown")
+        }
+    }
+
+    // Where a game comes from: words for the providers the window knows, else the daemon's
+    // own name for it (plain text), else its id.
+    function provider(id, name) {
+        if (id === "manual")
+            //% "Added by hand"
+            return qsTrId("provider.manual")
+        if (id === "steam")
+            return "Steam"
+        return name || id
+    }
+
+    // An error kind (a machine key from the daemon or the link) in words. Never shows the
+    // key itself: unknown kinds get a general sentence.
+    function errorKind(kind) {
+        switch (kind) {
+        //% "The Asobia service is not running."
+        case "link.connect_failed": return qsTrId("error.connect_failed")
+        //% "The Asobia service did not answer in time."
+        case "link.timeout": return qsTrId("error.timeout")
+        //% "The connection to the Asobia service was lost."
+        case "link.disconnected": return qsTrId("error.disconnected")
+        //% "The Asobia service and this window are different versions. Restart Asobia."
+        case "protocol.version_mismatch": return qsTrId("error.version_mismatch")
+        //% "The Asobia service is busy. Try again in a moment."
+        case "protocol.busy": return qsTrId("error.busy")
+        //% "Something went wrong inside the Asobia service."
+        case "rpc.internal": return qsTrId("error.internal")
+        //% "The Asobia service sent something this window does not understand."
+        case "link.protocol": return qsTrId("error.protocol")
+        //% "Something went wrong."
+        default: return qsTrId("error.unknown")
+        }
+    }
+}

@@ -70,6 +70,8 @@ name = "asobia-platform"
 version = "0.1.0"
 dependencies = [
  "asobia-api",
+ "tempfile",
+ "thiserror",
  "windows-sys",
 ]
 
@@ -86,6 +88,17 @@ version = "0.1.0"
 dependencies = [
  "asobia-api",
  "proptest",
+]
+
+[[package]]
+name = "asobia-rpc"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

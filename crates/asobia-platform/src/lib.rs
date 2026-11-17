@@ -8,5 +8,6 @@
 //! Windows API needs it. Every `unsafe` block must say why it is sound.
 
 pub mod known_folders;
+pub mod processes;
 
 pub use known_folders::{KnownFolders, asobia_data_dir, known_folders};
