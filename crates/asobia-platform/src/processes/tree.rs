@@ -122,8 +122,8 @@ impl TrackedTree {
         let _ = self.root.wait();
     }
 
-    /// The tree's OS part. Only for tests.
-    #[cfg(test)]
+    /// The tree's OS part. Only for the Windows tests of the job.
+    #[cfg(all(test, windows))]
     pub(super) fn os_tree(&self) -> &os::Tree {
         &self.tree
     }
