@@ -12,21 +12,27 @@ there. The types may move to `asobia-api` once the core uses them.
 
 | Piece | What it answers | How |
 |---|---|---|
-| `ProcessPoller` | Which processes run now: pid, parent pid, exe name, image path, start time | Windows: bare pid list each poll, Toolhelp list when it changed, `OpenProcess` with the least access for new pids only. Linux: `/proc` |
+| `ProcessPoller` | Which processes run now: pid, parent pid, exe name, image path, start time, session | Windows: bare pid list each poll, Toolhelp list when it changed, `OpenProcess` with the least access for new pids only. Linux: `/proc` |
 | `InstallDirMatcher` | Which of them belong to a game, by install folder | Lexical match of the image path, part by part |
-| `TrackedTree` | Whether a process we started, or anything it started, still runs | Windows: Job Object. Linux: process group |
+| `TrackedTree` | Which processes we started, or anything they started, still run | Windows: Job Object. Linux: process group |
 | `ExitDetector` | Running, exiting or exited | A grace period over the poll answers |
 
 ## Words
 
-- **Running.** At least one matching process exists. "Matching" means:
-  for a game we started, any process of its `TrackedTree`; for a game
-  started by someone else, any process whose image lies inside one of the
-  game's install folders (`InstallDirMatcher`).
-- **Exited.** No matching process for the whole grace period. The default
-  is 4 s (`ExitDetector::DEFAULT_GRACE`); the core may choose 3 to 5 s.
+- **Game process.** A process whose image lies inside one of the game's
+  install folders and whose exe name is not on the exclude list
+  (`InstallDirMatcher`), or a hidden process matched by name (below).
+- **Running.** At least one game process is alive. For a game we started,
+  only the game processes of its tree count
+  (`TrackedTree::live_count_matching`), not the whole tree: a game can
+  start Steam (`SteamAPI_RestartAppIfNecessary`), a crash handler or a
+  tray helper that outlives it for hours. The core ends the session when
+  no game process is alive, not when the tree is empty. For a game
+  started by someone else, any game process counts.
+- **Exited.** No game process for the whole grace period. The default is
+  4 s (`ExitDetector::DEFAULT_GRACE`); the core may choose 3 to 5 s.
   Exited is final for the session: a later sighting starts a new session.
-- **Not seen yet.** No matching process has appeared yet. This is not an
+- **Not seen yet.** No game process has appeared yet. This is not an
   exit. The core decides how long to wait (a store client may show an
   update or a dialog first).
 - A process is named by **pid and start time** together. A pid alone can
@@ -39,15 +45,22 @@ there. The types may move to `asobia-api` once the core uses them.
 ## Rules of the folder match
 
 - The image path is compared as the OS reports it. Links are never
-  followed, not on the image and not on the folder.
+  followed, not on the image and not on the folder. When Windows starts a
+  game through a junction, it reports the target path; pass the folder in
+  both forms if the library may name it through a link. 8.3 short names
+  are not handled and not tested.
 - The comparison is part by part: `C:\Fallout` does not match
   `C:\Fallout 2\Fallout2.exe`, and the folder itself is not a program in
   it.
-- Windows: letters compare without case (letter by letter, like NTFS),
-  `\` and `/` both separate, `\\?\` prefixes are ignored. Linux: exact
-  bytes, only `/` separates.
-- A folder that is not absolute, or is the root of a drive, matches
-  nothing.
+- Windows: `\` and `/` both separate; `\\?\C:\x`, `\\.\C:\x` and `C:\x`
+  are the same folder, and so are `\\?\UNC\server\share\x` and
+  `\\server\share\x`. Letters compare without case, letter by letter.
+  This is close to NTFS but not its exact table: a few letters NTFS keeps
+  apart compare equal here (dotless `ı` and `I`, long `ſ` and `S`). The
+  match can only get wider by this, never miss a game. Linux: exact bytes,
+  only `/` separates.
+- A folder that is not absolute (`Games\x`, `C:Games\x`), or is the root
+  of a drive or share, matches nothing.
 - Exe names on the caller's exclude list never count (crash reporters,
   redistributable installers). The list belongs to the core.
 
@@ -55,15 +68,18 @@ there. The types may move to `asobia-api` once the core uses them.
 
 ### Processes whose image path cannot be read
 
-The OS refuses to tell the image path (and the start time) of processes of
-other users, of the system and of elevated processes. On the measured PC
-this was about a third of all processes, almost all of them services (see
-spike S6). Their exe name is still known.
+Windows refuses to tell the image path and the start time of processes
+of other users, of the system and of elevated processes. On the measured
+PC this was about 40 % of all processes, almost all of them services (see
+spike S6). Their exe name and session are still known.
 
 - A game running elevated (the user set "run as administrator", or an
   anti-cheat demands it) shows up only by exe name.
 - `InstallDirMatcher::or_by_name_when_hidden` takes the exe names found in
-  the install folder. Such a process matches with `MatchedBy::ExeNameOnly`.
+  the install folder. A hidden process matches with
+  `MatchedBy::ExeNameOnly` only if it runs in the user's own session
+  (Windows: the login session; Linux: the user id). A service or another
+  user running a program of the same name never matches.
 - The core should treat a name-only match as "probably running": good
   enough to keep a session open and to wait before the "after" snapshot,
   not good enough for the guard to start a session on its own when two
@@ -78,11 +94,18 @@ exits within seconds.
   the Job Object holds every process the stub starts, so the stub exiting
   changes nothing. `root_exited()` tells the core that it happened.
 - If the stub hands over to another program that is not its child (asks a
-  store client or a service to start the game), the tree empties. If that
-  happens within seconds of the start, the core should switch to the
-  install-folder match, as planned in the architecture (8.3).
+  store client or a service to start the game), the tree has no game
+  process left. If that happens within seconds of the start, the core
+  should switch to the install-folder match, as planned in the
+  architecture (8.3).
+- A child may leave the job on purpose (`CREATE_BREAKAWAY_FROM_JOB`, used
+  by some updaters and launchers): the job allows it, so such programs do
+  not fail. That child is no longer in the tree; the folder match still
+  sees it.
 - On Linux, a child that calls `setsid` leaves the process group. Same
   fallback.
+- On Linux, a start script that `exec`s the game keeps its pid. The
+  poller notices the new program file at the next full list.
 
 ### Games that restart themselves
 
@@ -98,12 +121,19 @@ session and starts a new one; that costs an extra snapshot, not data.
   exe. The install-folder match does not see such games yet; matching the
   command line is future work.
 
-### Pid reuse
+### Programs that ask for administrator rights
+
+A program whose manifest demands administrator rights cannot be started
+by a tracked start: it fails with `ProcessError::NeedsElevation`. The core
+may offer a plain start with elevation instead and follow the game by its
+install folder (where its path will be hidden, so by name).
+
+### Pid reuse and exited processes
 
 The poller reads details only for processes it has not seen. A process
 counts as "seen" when pid, parent pid and exe name match the last full
-list (on Linux also the start time). While the bare pid list does not
-change, the poller answers from memory.
+list (on Linux also the start time and the program file). While the bare
+pid list does not change, the poller answers from memory.
 
 - If a game exits and the OS gives its pid to a new process before the
   next poll, the pid list may look unchanged. The next full list, at most
@@ -112,43 +142,71 @@ change, the poller answers from memory.
 - If the new process even has the same exe name and parent, the old start
   time stays. Very rare, and the answer "something from this folder runs"
   is still right for as long as that process runs.
+- An exited process that its parent has not reaped yet (a Linux zombie)
+  counts as gone at once, in the bare list too.
+- A process whose details could not be read is read again at each full
+  list: it may have refused only while it was starting.
 
 ## Ownership: what Asobia may and may not do
 
 - Closing Asobia, dropping a `TrackedTree` or Asobia crashing never ends
-  the game. The Job Object is created without
+  the game through the tree. The Job Object is created without
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; the Linux process group gets no
   signal.
-- The job sets no limits, priorities or affinity. It only counts. Touching
-  a running game risks its anti-cheat.
+- The job has one limit, `JOB_OBJECT_LIMIT_BREAKAWAY_OK`, and sets no
+  priorities or affinity. It only counts. Touching a running game risks
+  its anti-cheat.
 - On Windows the first process is created suspended, put into the job and
-  only then resumed, so it cannot start a child that escapes the job. If
-  it cannot be put into a job, it is ended before it ran and `spawn`
-  fails; the core can start it plainly and use the folder match.
-- If the daemon itself runs inside a job that kills its processes when
-  closed (some terminals and IDEs do this), the game inherits that outer
-  job too. The daemon is started detached by the client, so this should
-  not happen in normal use; it is not handled.
+  only then resumed, so it cannot start a child that escapes the job. The
+  resume must find the thread suspended exactly once. If the process
+  cannot be put into the job or resumed, it is ended before it ran and
+  `spawn` fails; the core can start it plainly and use the folder match.
+- `TrackedTree::spawn` starts a copy of the caller's `Command`
+  (program, arguments, environment changes, working folder) and leaves the
+  caller's `Command` as it was, so that plain start works. Not copied,
+  because `Command` does not tell: `env_clear`, standard streams, Windows
+  creation flags.
+- The game's standard input, output and error are closed (connected to
+  nothing): a game must not hold the daemon's pipes. Capturing a game's
+  output, if ever needed, will be a separate call.
+- **The job Asobia runs in.** Some terminals, IDEs and app containers run
+  their programs in a job that kills them all when it closes; a game
+  started from there would inherit it and die with Asobia. Before each
+  tracked start Asobia looks at its own job:
+  - not in a job, or the job lets children out silently: nothing to do;
+  - the job allows breakaway: the game is started with
+    `CREATE_BREAKAWAY_FROM_JOB`, so it leaves that job (if a job further
+    up refuses, the start is retried without it);
+  - the job forbids breakaway and kills on close: the game is started
+    anyway and `TrackedTree::outer_job_kills_game()` says so. The core
+    should warn the user. Asobia does not try to escape such a job.
+  The daemon is normally started detached by the client, outside such
+  jobs. Only the nearest job can be asked; a job further up that kills on
+  close is not seen.
 - Asobia ends only processes it started, and only on the user's request.
 
 ## Cost and polling
 
-The poller pays three prices, from cheap to dear:
+The poller pays these prices, from cheap to dear:
 
 1. The bare pid list (`EnumProcesses`, about 0.03 to 0.1 ms on the
    measured PC). Taken on every poll.
 2. The full list with parents and exe names (Toolhelp, about 10 ms on the
    measured PC; it walks every thread of the system). Taken only when the
-   pid list changed, and at least every 15 s
+   pid list changed against the last full list, and at least every 15 s
    (`FULL_LIST_AT_LEAST_EVERY`), so a reused pid is noticed.
-3. Opening a process for its image path and start time. Only for
-   processes not seen before.
+3. Opening a process for its image path, start time and session. Only for
+   processes not seen before, and again for those that could not be read.
+4. The session of hidden processes (`WTSEnumerateProcessesW`, about 5 ms).
+   Only when a new hidden process appears.
+
+On Linux every list reads `/proc/<pid>/stat` of every process (to leave
+out zombies) and the full list also reads each program link.
 
 Polling every 2 s while a game runs and every 5 s while the guard waits
 stays well under one percent of one core even on a busy PC (numbers in
 spike S6). A `TrackedTree` answer costs one call
-(`QueryInformationJobObject`) and needs no process list at all on
-Windows.
+(`QueryInformationJobObject`) on Windows.
 
 A possible later saving, not built: hold handles to the found game
 processes and wait on them, listing again only when they all exit.
