@@ -8,6 +8,7 @@ use std::io;
 
 use crate::names::InvalidName;
 use crate::object_id::ObjectId;
+use crate::restore::{KeptFile, Refusal};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SavesError {
@@ -82,6 +83,44 @@ pub enum SavesError {
 
     #[error("the export folder is inside the vault")]
     ExportInsideVault,
+
+    // ----- restore (restore/) ------------------------------------------------------
+    /// Refused before anything was changed. The reason says why.
+    #[error("restore refused: {0}")]
+    RestoreRefused(#[from] Refusal),
+
+    /// A restore journal is still in the vault: call
+    /// `Vault::recover_restores` first.
+    #[error("an unfinished restore must be recovered first")]
+    RestorePending,
+
+    /// After the swap (or while staging), a file did not match the
+    /// snapshot. The restore is rolled back: right away, or by
+    /// `Vault::recover_restores` if that failed too. The path is
+    /// `<root>/<path>`.
+    #[error("{0} did not match the snapshot; the restore was rolled back")]
+    RestoreMismatch(String),
+
+    /// A restore failed and was rolled back, but the rollback had to keep
+    /// files (their place was taken in the meantime): they are listed.
+    #[error("{cause}; the rollback kept {} file(s) aside", .kept.len())]
+    RestoreRolledBack {
+        cause: Box<SavesError>,
+        kept: Vec<KeptFile>,
+    },
+
+    #[error("restore journal {op} is unreadable: {reason}")]
+    BadJournal { op: String, reason: String },
+
+    /// `abandon_restore` was given a restore that has no pending journal.
+    #[error("no unfinished restore {0} for this game")]
+    RestoreNotFound(String),
+
+    /// An unfinished restore's work folder is not in the folder the
+    /// placeholder stands for now (the folder may have moved). Nothing was
+    /// touched; the journal stays.
+    #[error("the work folder of restore {op} is missing from <{root}>")]
+    WorkFolderMissing { op: String, root: String },
 
     // ----- the ludusavi manifest ----------------------------------------------------
     /// The manifest is not YAML or does not have the manifest's shape. The

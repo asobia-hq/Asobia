@@ -491,3 +491,98 @@ mod shrinking {
         eprintln!("retention crash test: {steps} crash points checked");
     }
 }
+
+// ----- restore (restore/) ------------------------------------------------
+//
+// The same idea for restore, where the stakes are the user's live save
+// files: after a crash at any point and a recovery with the real file
+// system, the game folder holds exactly the state before the restore or
+// exactly the snapshot (invariant 6), and no work file is left. The crash
+// can also fall between the two halves of a move (hard link, then unlink).
+
+use crate::restore::tests::{Fixture, NOW, Ready, THEN, as_map, first_step_with, progress};
+
+/// Recovers with the real file system, as at the next start, and checks
+/// what a crash may leave. Returns the files of the game folder.
+fn recover_and_check(fx: &Fixture, step: usize) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let vault = Vault::open(fx.vault_dir.path())
+        .unwrap_or_else(|e| panic!("step {step}: vault does not open: {e}"));
+    for recovered in vault.recover_restores(&fx.places).unwrap() {
+        if let Err(e) = &recovered.outcome {
+            panic!("step {step}: recovery failed: {e}");
+        }
+        assert!(recovered.kept.is_empty(), "step {step}: {recovered:?}");
+    }
+    assert!(vault.pending_restores().unwrap().is_empty(), "step {step}");
+    assert!(vault.verify().unwrap().is_clean(), "step {step}");
+    assert!(
+        fx.work_folders().is_empty(),
+        "step {step}: work folder left"
+    );
+    let files = fx.files();
+    assert!(
+        files == as_map(NOW) || files == as_map(THEN),
+        "step {step}: half restored: {:?}",
+        files.keys().collect::<Vec<_>>()
+    );
+    files
+}
+
+#[test]
+fn a_crash_while_restoring_leaves_the_old_or_the_new_state() {
+    let template = Ready::new();
+    for step in 0..MAX_STEPS {
+        let ready = template.copy();
+        let finished = ready.crashed_restore(step);
+        // Past the commit a crash leaves the clean-up undone while the
+        // restore still says Ok; only a restore that left no journal ran
+        // to its very end.
+        let to_the_end = finished && ready.fx.vault().pending_restores().unwrap().is_empty();
+        let files = recover_and_check(&ready.fx, step);
+        if finished {
+            assert_eq!(files, as_map(THEN), "step {step}: Ok but not restored");
+        }
+        if to_the_end {
+            assert!(
+                step > 50,
+                "finished after only {step} steps; is the crashing fs wired in?"
+            );
+            eprintln!("restore crash test: {step} crash points checked");
+            return;
+        }
+    }
+    panic!("the restore never finished within {MAX_STEPS} steps");
+}
+
+/// A crash in the middle of the swap, then a crash at every point of the
+/// recovery itself: the next recovery still rolls everything back.
+#[test]
+fn a_crash_while_recovering_still_rolls_back() {
+    let template = Ready::new();
+    // The crash points in the middle of the swap form one range.
+    let first = first_step_with(&template, 2);
+    let after = first_step_with(&template, 3);
+    assert!(after - first > 3, "too few swap points: {first}..{after}");
+    // The middle of the swap and its very end: every point of the
+    // recovery itself is what this test is about.
+    for restore_step in [(first + after) / 2, after - 1] {
+        assert_eq!(progress(&template, restore_step), 2);
+        for recover_step in 0..MAX_STEPS {
+            let ready = template.copy();
+            let fx = &ready.fx;
+            ready.crashed_restore(restore_step);
+            let recovered = Vault::open_with(CrashingFs::new(recover_step), fx.vault_dir.path())
+                .and_then(|vault| vault.recover_restores(&fx.places));
+            let settled = recovered.is_ok_and(|all| all.iter().all(|r| r.outcome.is_ok()));
+            let files = recover_and_check(fx, recover_step);
+            assert_eq!(
+                files,
+                as_map(NOW),
+                "restore step {restore_step}, recovery step {recover_step}: not rolled back"
+            );
+            if settled {
+                break;
+            }
+        }
+    }
+}

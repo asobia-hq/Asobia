@@ -24,8 +24,8 @@ use uuid::Uuid;
 use crate::error::SavesError;
 use crate::fs::Fs;
 use crate::manifest::{
-    Entry, FileKeys, GameInfo, MANIFEST_FORMAT, RootInfo, SkipReason, Skipped, SnapshotKind,
-    SnapshotManifest, check_roots,
+    CoveredRule, Entry, FileKeys, GameInfo, MANIFEST_FORMAT, RootInfo, SkipReason, Skipped,
+    SnapshotKind, SnapshotManifest, check_roots,
 };
 use crate::names::{RelPath, RootToken};
 use crate::object_id::ObjectId;
@@ -65,6 +65,9 @@ pub struct SnapshotWriter<'v, F: Fs> {
     /// recorded as skipped (it was refused, or could not be recorded). The
     /// snapshot is then incomplete.
     lost_any: bool,
+    /// What the scan behind this snapshot covered (rules, exclusions);
+    /// set by `capture_scan`.
+    coverage: Option<(Vec<CoveredRule>, Vec<String>)>,
 }
 
 impl<F: Fs> Vault<F> {
@@ -79,6 +82,7 @@ impl<F: Fs> Vault<F> {
             skipped: Vec::new(),
             keys: FileKeys::default(),
             lost_any: false,
+            coverage: None,
         })
     }
 }
@@ -146,6 +150,7 @@ impl<F: Fs> SnapshotWriter<'_, F> {
     pub fn finish(self) -> Result<SnapshotManifest, SavesError> {
         let complete = !self.lost_any && !self.skipped.iter().any(|s| s.reason.is_failure());
         let info = self.info;
+        let (rules, exclusions) = self.coverage.unzip();
         let manifest = SnapshotManifest {
             format: MANIFEST_FORMAT,
             id: Uuid::now_v7(),
@@ -161,6 +166,8 @@ impl<F: Fs> SnapshotWriter<'_, F> {
             entries: self.entries,
             skipped: self.skipped,
             complete,
+            rules,
+            exclusions,
         };
         self.vault.write_manifest(&manifest)?;
         let _ = self.vault.write_game_passport(&manifest.game);
@@ -224,6 +231,11 @@ impl<F: Fs> SnapshotWriter<'_, F> {
     /// recorded as skipped.
     pub(crate) fn mark_lost(&mut self) {
         self.lost_any = true;
+    }
+
+    /// Records what the scan behind this snapshot covered.
+    pub(crate) fn set_coverage(&mut self, rules: Vec<CoveredRule>, exclusions: Vec<String>) {
+        self.coverage = Some((rules, exclusions));
     }
 }
 

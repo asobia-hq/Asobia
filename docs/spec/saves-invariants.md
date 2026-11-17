@@ -11,16 +11,16 @@ means the code that needs it does not exist yet.
 |---|---|---|
 | 1 | Taking a snapshot never changes the game's files. | `capture::tests::a_snapshot_reads_the_game_files_and_changes_nothing` |
 | 2 | An object written to the vault never changes. | `vault::objects::tests::stored_objects_never_change` |
-| 3 | A restore starts only after a complete `pre_restore` snapshot. | planned (restore) |
-| 4 | After a restore, the files on disk equal the snapshot manifest byte for byte. | planned (restore) |
-| 5 | After "undo restore", the files equal the state before the restore. | planned (restore) |
-| 6 | A crash at any point leaves either the old or the new state, and the vault stays readable. | `crash_tests::*` (create, snapshot, snapshot of a scan, export), `crash_tests::shrinking::*` (garbage collection, rescue from the quarantine, retention) |
+| 3 | A restore starts only after a complete `pre_restore` snapshot. | `restore::tests::restore_needs_a_complete_pre_restore_of_the_same_game`, `restore::tests::a_file_changed_since_the_pre_restore_is_refused`, `restore::tests::a_file_outside_the_scan_is_never_replaced_without_a_backup`, `restore::tests::a_damaged_backup_is_refused` |
+| 4 | After a restore, the files on disk equal the snapshot manifest byte for byte. | `restore::tests::restore_puts_the_snapshot_back_and_undo_takes_it_back`, `restore::tests::a_result_that_does_not_match_is_rolled_back` |
+| 5 | After "undo restore", the files equal the state before the restore. | `restore::tests::restore_puts_the_snapshot_back_and_undo_takes_it_back`, `restore::tests::a_name_in_other_letters_comes_back_as_it_was`, `restore::tests::finding_8_an_excluded_snapshot_file_is_not_restored_so_undo_can_take_it_back`, `restore::tests::finding_6_a_stuck_journal_blocks_only_its_game_and_can_be_abandoned` |
+| 6 | A crash at any point leaves either the old or the new state, and the vault stays readable. | `crash_tests::*` (create, snapshot, snapshot of a scan, export, restore, recovery of a restore), `crash_tests::shrinking::*` (garbage collection, rescue from the quarantine, retention) |
 | 7 | Garbage collection never deletes an object referenced by a manifest, and never deletes anything without the quarantine. Exactly: in a vault one device uses, an object that any `*.json` in any folder of `snapshots/` uses, or that a pinned manifest in the quarantine uses, is never deleted unless `objects/` holds a copy checked intact; a manifest with a pin is never deleted; nothing is deleted before both its batch name and this device's own "first seen" marker are 7 days old. In a vault that shows more than one device nothing is deleted at all. Emptying a vault shared by several devices is deferred to the sync design (`docs/spec/retention-and-gc.md`, "Several devices"). | `gc::tests::*` (among them `a_snapshot_written_right_before_gc_keeps_its_objects`, `a_manifest_added_during_gc_keeps_its_objects`, `an_unreadable_manifest_stops_gc_before_anything_moves`), `vault::trash::tests::an_object_still_needed_is_never_deleted`, `crash_tests::shrinking::a_crash_during_gc_never_loses_an_object_in_use`, `crash_tests::shrinking::a_crash_while_rescuing_never_loses_the_rescued_objects`, and the red team regression tests below; no snapshot can be written during GC: the `compile_fail` doc test on `Vault::collect_garbage` |
 | 8 | Retention never touches pinned snapshots, recent `pre_restore` snapshots (by age, and the newest few whatever their age), snapshots dated in the future or the only snapshot of a game. | `retention::tests::retention_keeps_what_it_promises` (proptest, also the policy's counts), `retention::tests::retention_is_idempotent` (proptest), `retention::tests::a_game_with_an_unreadable_manifest_is_skipped`, `crash_tests::shrinking::a_crash_during_retention_never_drops_a_kept_snapshot` |
-| 9 | No operation writes outside the resolved save roots and the vault (and the export folder the user picked). | `names::tests::accepted_paths_stay_inside_the_base` (proptest), `placeholders::tests::folder_rule_folder_round_trips` (proptest), `export::tests::*` |
+| 9 | No operation writes outside the resolved save roots and the vault (and the export folder the user picked). | `names::tests::accepted_paths_stay_inside_the_base` (proptest), `placeholders::tests::folder_rule_folder_round_trips` (proptest), `export::tests::*`, `restore::tests::a_link_on_the_way_is_refused_before_any_change`, `restore::tests::a_link_where_a_file_goes_is_never_replaced`, `restore::tests::nothing_is_restored_into_the_vault`, `restore::tests::recovery_refuses_a_root_that_moved` |
 | 10 | An incomplete snapshot is always marked incomplete. | `writer::tests::a_skipped_failure_makes_it_incomplete`, `writer::tests::a_failed_add_makes_it_incomplete`, `manifest::tests::complete_with_a_failed_file_is_rejected`, `capture::tests::*` (busy, changing, vanished files) |
 | 11 | The database can be rebuilt from the vault without losing snapshots. | planned (reindex) |
-| 12 | Nothing is ever written into a store client's folder. | the scan and the snapshot only read (invariant 1); restore planned |
+| 12 | Nothing is ever written into a store client's folder. | the scan and the snapshot only read (invariant 1); restore refuses `<root>`, `<winDir>` and known client folders under other placeholders: `restore::tests::store_and_system_folders_and_odd_roots_are_refused`, `restore::tests::finding_4_store_client_folders_are_refused_whatever_the_placeholder` |
 
 Not numbered, but kept just as strictly:
 
@@ -31,7 +31,8 @@ Not numbered, but kept just as strictly:
   the exact manifest name pattern and "first seen" markers
   (`vault::trash::tests::emptying_leaves_foreign_files_and_folders_alone`,
   `vault::trash::tests::emptying_deletes_only_manifest_names_the_vault_writes`,
-  `gc::tests::foreign_files_in_objects_are_left_alone`).
+  `gc::tests::foreign_files_in_objects_are_left_alone`), and a restore's
+  own journal when it is finished.
 - The quarantine never follows a link, at any level from `trash/` down
   (`vault::trash::tests::emptying_never_follows_a_link_at_any_level`,
   `vault::trash::tests::a_trash_folder_that_is_a_link_is_not_walked`,
@@ -44,6 +45,28 @@ Not numbered, but kept just as strictly:
 - Retention leaves a game alone when it cannot read all of its manifests
   and pins (`retention::tests::a_game_with_an_unreadable_manifest_is_skipped`,
   `retention::tests::a_game_whose_pins_cannot_be_read_is_skipped`).
+- Restore deletes a user's file only after a checked restore, and only
+  when its content hashes to an intact object of the `pre_restore`
+  snapshot. Anything it cannot prove or put back is kept and reported
+  (`restore::tests::a_file_that_cannot_go_back_is_kept_and_reported`).
+- Restore never touches a file the snapshot skipped, a file of a root the
+  snapshot did not look at, or a file of the vault
+  (`restore::tests::skipped_paths_and_other_roots_are_left_alone`,
+  `restore::tests::the_vault_inside_a_save_folder_is_left_alone`).
+- Restore removes a current file only when the target snapshot is
+  complete and its recorded rules cover the file; a snapshot without
+  recorded rules removes nothing
+  (`restore::tests::finding_1_a_snapshot_that_lost_a_root_removes_nothing`,
+  `restore::tests::finding_1_files_outside_the_snapshots_rules_are_never_removed`,
+  `restore::tests::finding_1_a_snapshot_without_rules_removes_nothing`).
+- After a restore says `committed`, the user's old files are deleted only
+  when the disk shows the restore in place and this vault holds their
+  content (`restore::tests::finding_2_committed_recovery_checks_the_disk_not_the_journal`,
+  `restore::tests::finding_2_an_old_file_is_kept_when_this_vault_lacks_its_object`).
+- A journal whose work folder cannot be found is never deleted
+  (`restore::tests::finding_7_a_journal_whose_work_folder_is_missing_is_never_deleted`).
+- No snapshot of a game is taken while its restore is unfinished
+  (`restore::tests::finding_5_drafts_sit_next_to_their_targets_and_are_never_scanned`).
 - A damaged object is never reused by a new snapshot
   (`vault::objects::tests::storing_again_heals_a_damaged_object`).
 - One bad file costs that file, not the snapshot: a name that clashes on
@@ -66,8 +89,11 @@ Not numbered, but kept just as strictly:
   folder the computer has but cannot find, or no applicable rule at all
   (`scan::tests::a_missing_or_unavailable_root_is_lost`,
   `scan::tests::a_scan_where_no_rule_applies_is_not_complete`).
-- Writing outside the vault never renames over an existing file
-  (export; restore will follow the same rule).
+- Writing outside the vault never renames over an existing file. Restore
+  moves by hard link and unlink, which cannot replace even a file written
+  at that moment (`fs::tests::finding_3_move_no_replace_moves_but_never_replaces`,
+  `restore::tests::finding_3_a_move_never_replaces_a_file_written_in_between`);
+  where there are no hard links, and in export, it is check-then-rename.
 - A damaged object never reaches a final file name outside the vault
   (`export::tests::a_damaged_object_never_reaches_its_final_name`).
 
@@ -105,7 +131,8 @@ only as durable as NTFS makes it; a real folder flush is planned for
 ## Rules that follow from the invariants
 
 - The vault only ever creates files. The only things it deletes are its
-  own drafts, pins on unpin, and quarantine entries whose 7 days are over.
+  own drafts, pins on unpin, finished restore journals, and quarantine
+  entries whose 7 days are over.
   Retention and garbage collection never delete on the spot: they move
   manifests and objects into `trash/`
   (`docs/spec/retention-and-gc.md`). The only things it replaces are
@@ -117,8 +144,8 @@ only as durable as NTFS makes it; a real folder flush is planned for
   while a snapshot is being written in the same process. Other processes
   are kept out by the vault lock.
 - A file becomes visible under its final name only by a rename, after its
-  content is complete and synced. Outside the vault (export, and later
-  restore) the content is also checked against its hash before the rename.
+  content is complete and synced. Outside the vault (export and restore)
+  the content is also checked against its hash before the rename.
 - Objects are written before the manifest that references them. A manifest
   therefore never points at a missing object, even after a crash.
 - Paths inside manifests are relative and checked (see
@@ -178,3 +205,20 @@ gets there. The two the run found:
 Tip: set `PROPTEST_MAX_SHRINK_ITERS=16` for mutation runs. A mutant that
 breaks a property test otherwise spends minutes shrinking the failing
 case.
+
+Fourth run (17.11.2026), on the code added for restore only (`--in-diff`,
+on its own branch, so it is numbered "third" there):
+157 mutants, 25 of them do not compile. Of the 132 working ones, 113 made
+a test fail and 5 made the tests hang (a restore that is always refused
+sends the crash loops to their limit; the crash tests now try a plain
+restore first and fail fast). 14 survived. Tests were added for 13 of them
+(a journal under another restore's name, a file that cannot be looked at,
+a name the computer's rule joins but the disk keeps apart, a rollback that
+cannot remove a folder, a stranger's file in a work folder, a file next to
+a skipped folder, an empty folder the user already had); a second run over
+those functions, and the last one applied by hand, showed them caught:
+131 of 132. The one that survives:
+
+- `live_of` in `restore/work.rs` replaced by an empty path: it only
+  chooses which folders get synced after the swap. No test can see
+  durability without pulling the power (as with `fsync` above).

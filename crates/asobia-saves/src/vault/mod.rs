@@ -1,7 +1,7 @@
 //! The vault: where snapshots live on disk.
 //!
 //! The vault only ever adds files, except through the quarantine
-//! (`trash.rs`). Every file is first written as a draft in
+//! (`trash.rs`) and finished restore journals (`journals.rs`). Every file is first written as a draft in
 //! `tmp/`, synced, and only then renamed to its final name. So a file under
 //! its final name is always complete, and a crash leaves at most drafts,
 //! which are cleared the next time the vault is opened.
@@ -17,9 +17,10 @@
 //! | `passports.rs` | game passports and device names |
 //! | `pins.rs` | pins: snapshots retention must never drop |
 //! | `trash.rs` | the quarantine where removed files wait 7 days |
+//! | `journals.rs` | restore journals (the restore itself is `crate::restore`) |
 //!
 //! Features built on top of the vault (`writer`, `export`, `verify`,
-//! `retention`, `gc`, and later restore) live in their own modules at the
+//! `restore`, `retention`, `gc`) live in their own modules at the
 //! crate root and follow the same pattern.
 //!
 //! One process uses a vault at a time: opening it takes an exclusive lock
@@ -28,6 +29,7 @@
 //!
 //! What lives where is described in `docs/spec/vault-format.md`.
 
+mod journals;
 mod manifests;
 mod objects;
 mod passports;
@@ -62,7 +64,11 @@ const DRAFTS: &str = "tmp";
 const DAMAGED: &str = "damaged";
 const LOCKS: &str = "locks";
 const LOCK_FILE: &str = "vault.lock";
-const LAYOUT: [&str; 7] = [OBJECTS, SNAPSHOTS, GAMES, DEVICES, DRAFTS, DAMAGED, LOCKS];
+/// Journals of restores that are not finished (see `journals.rs`).
+const RESTORES: &str = "restores";
+const LAYOUT: [&str; 8] = [
+    OBJECTS, SNAPSHOTS, GAMES, DEVICES, DRAFTS, DAMAGED, LOCKS, RESTORES,
+];
 const DRAFT_SUFFIX: &str = ".part";
 
 /// Contents of the `VAULT` marker file.

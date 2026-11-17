@@ -24,6 +24,8 @@ vault/
   locks/vault.lock             held by the one process that has the vault open
   pins/<game key>/<name>.json  a pin: retention never drops that snapshot
   trash/<batch>/...            the quarantine: what retention and GC took out, kept 7 days
+  restores/<game key>/<op id>.json
+                               journal of a restore that is not finished
 ```
 
 `pins/` and `trash/` are created when first needed, so a vault without them
@@ -101,7 +103,12 @@ a sync tool) is reported as invalid, not trusted.
   "skipped": [
     {"root": "winAppData", "path": "EldenRing/steam_autocloud.vdf", "reason": "excluded"}
   ],
-  "complete": true
+  "complete": true,
+  "rules": [
+    {"rule": "<winAppData>/EldenRing", "patterns": ["<winAppData>/EldenRing"]},
+    {"rule": "<home>/<storeUserId>/saves", "patterns": []}
+  ],
+  "exclusions": ["**/steam_autocloud.vdf"]
 }
 ```
 
@@ -117,6 +124,17 @@ a sync tool) is reported as invalid, not trusted.
 | `entries` | the files in the snapshot. `path` is relative to its root and uses `/`. `mtime_ns` may be `null` when the time is unknown |
 | `skipped` | files that were seen but not stored, with a reason (below) |
 | `complete` | `false` if anything that should have been stored was not |
+| `rules` | optional: the rules the scan used. `rule` as written; `patterns` the rule with its value placeholders filled in, one per combination of values, empty if the rule did not resolve. Missing in snapshots written file by file and in snapshots older than this field |
+| `exclusions` | optional: the exclusions the scan used, as written |
+
+`rules` and `exclusions` say what the snapshot *covered*: a restore
+removes a current file only when a pattern covers it and no exclusion
+does (`restore.md`, "What a snapshot covered"). A pattern holds values
+(a store account id, and with `<osUserName>` the user's name, which is in
+the paths anyway), never an absolute path. Readers check that every
+`rule` and `pattern` is a valid rule, that patterns have no value
+placeholders left, start with the same folder placeholder as their rule
+and use a declared root, and that every exclusion is valid.
 
 Skip reasons:
 
@@ -163,6 +181,21 @@ Rules a writer must follow, and a reader may rely on:
   reader does not know is read as "unknown" and never written back. New
   optional fields and new enum values can be added to format 1; anything
   else needs format 2.
+
+### Restore journals
+
+`restores/<game key>/<op id>.json` exists only while a restore of save files is
+under way, or was cut short. It lists every step of the restore and how
+far it got, so the next start can roll it back or finish it. It holds no
+absolute paths: roots in placeholder form, paths relative. The format,
+the states and the recovery rules are in `restore.md`. A reader that only
+wants snapshots can ignore this folder; a vault that has a journal here
+may have save folders in a half-restored state until Asobia recovers it.
+
+Files in `restores/<game key>/` not named `<uuid>.json` are ignored; a
+journal given up by `Vault::abandon_restore` is renamed to
+`<op id>.abandoned.json` and kept for a human. A vault from
+before this folder existed gets it the next time it is opened.
 
 ### Game passports and devices
 

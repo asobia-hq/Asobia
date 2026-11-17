@@ -7,15 +7,16 @@
 //!
 //! The trait is deliberately small: create, write, sync, rename, read,
 //! list, lock, and delete a file, plus two read-only calls for scanning
-//! save folders ([`Fs::list_save_dir`], [`Fs::metadata`]). There is no "write a
-//! whole file in place" and no "delete a folder with its content": the
-//! engine never needs them, and not having them makes some mistakes
-//! impossible. Only an empty folder can be deleted
-//! ([`Fs::remove_empty_dir`], for tidying the quarantine).
+//! save folders ([`Fs::list_save_dir`], [`Fs::metadata`]), plus a move
+//! that never replaces ([`Fs::move_no_replace`], for restore). There is no
+//! "write a whole file in place" and no "delete a folder with its content":
+//! the engine never needs them, and not having them makes some mistakes
+//! impossible. Only an empty folder can be deleted ([`Fs::remove_empty_dir`],
+//! for tidying the quarantine and restore's own folders).
 //!
-//! Every disk access of this crate goes through here, including the ones
-//! still to come (restore). `cargo xtask check-deps` fails if `std::fs`
-//! shows up anywhere else in the crate outside tests.
+//! Every disk access of this crate goes through here. `cargo xtask
+//! check-deps` fails if `std::fs` shows up anywhere else in the crate
+//! outside tests.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -72,6 +73,18 @@ pub struct SaveDirItem {
     /// records such names as unsupported instead of dropping them.
     pub name: OsString,
     pub meta: EntryMeta,
+}
+
+/// How [`Fs::move_no_replace`] moved a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moved {
+    /// A hard link under the new name, then the old name removed. A file
+    /// that appeared at the destination in the meantime is never replaced.
+    Linked,
+    /// Checked that the destination is free, then renamed: the file system
+    /// has no hard links (FAT, exFAT) or the file is read-only. A file that
+    /// appears between the check and the rename would be replaced.
+    Renamed,
 }
 
 /// File system operations the save engine is allowed to use.
@@ -137,13 +150,26 @@ pub trait Fs {
         )
     }
 
-    // ----- added for garbage collection (the quarantine) ---------------------
+    // ----- added for garbage collection and restore ---------------------------
 
-    /// Deletes a folder that is empty, and fails if it is not. Used to
-    /// tidy the folders of an emptied quarantine batch. It cannot delete
-    /// content: a folder that still holds anything (say, a file someone
-    /// else put there) stays.
+    /// Deletes a folder that is empty, and fails if it is not. It cannot
+    /// delete content: a folder that still holds anything (say, a file
+    /// someone else put there) stays. Garbage collection uses it to tidy
+    /// the folders of an emptied quarantine batch. Restore uses it only for
+    /// folders it made itself: its work folders, and folders it created for
+    /// a restored file and takes back in a rollback. (Both features added
+    /// this call on their own; it is one call now.)
     fn remove_empty_dir(&self, path: &Path) -> io::Result<()>;
+
+    // ----- added for restore (restore/) ----------------------------------------
+
+    /// Moves a file to `to`, never replacing anything there: fails with
+    /// [`io::ErrorKind::AlreadyExists`] if any entry is at `to`, a dangling
+    /// link too. [`Fs::rename`] replaces on Windows, and "check, then
+    /// rename" loses a file written in between; this does not, except
+    /// where it has to fall back (see [`Moved::Renamed`]). A crash in the
+    /// middle can leave both names on the same file.
+    fn move_no_replace(&self, from: &Path, to: &Path) -> io::Result<Moved>;
 }
 
 /// Turns `std` metadata into [`EntryMeta`]. The metadata must come from a
@@ -302,6 +328,29 @@ impl Fs for StdFs {
         fs::remove_dir(path)
     }
 
+    /// `hard_link` fails if `to` exists, on every OS, so the new name can
+    /// never land on another file. A read-only file is renamed instead:
+    /// Windows cannot remove the old name of a read-only file, which would
+    /// leave the move half done.
+    fn move_no_replace(&self, from: &Path, to: &Path) -> io::Result<Moved> {
+        if !fs::symlink_metadata(from)?.permissions().readonly() {
+            match fs::hard_link(from, to) {
+                Ok(()) => return fs::remove_file(from).map(|()| Moved::Linked),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+                // No hard links on this file system (FAT, exFAT), or not
+                // allowed here: fall back below.
+                Err(_) => {}
+            }
+        }
+        match fs::symlink_metadata(to) {
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::rename(from, to).map(|()| Moved::Renamed)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     // `is_busy` keeps the default. On Windows a file opened without
     // sharing fails with ERROR_SHARING_VIOLATION, which `std` reports as
     // an uncategorized error; telling it apart needs the Windows error
@@ -391,6 +440,76 @@ mod tests {
         std::fs::create_dir(&empty).unwrap();
         StdFs.remove_empty_dir(&empty).unwrap();
         assert!(!empty.exists());
+    }
+
+    #[test]
+    fn remove_empty_dir_keeps_a_folder_with_a_save_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let full = dir.path().join("full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("keep.sav"), b"x").unwrap();
+        assert!(
+            StdFs.remove_empty_dir(&full).is_err(),
+            "a folder with a file stays"
+        );
+        assert!(full.join("keep.sav").exists());
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        StdFs.remove_empty_dir(&empty).unwrap();
+        assert!(!empty.exists());
+    }
+
+    #[test]
+    fn finding_3_move_no_replace_moves_but_never_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::write(&from, b"mine").unwrap();
+        assert_eq!(StdFs.move_no_replace(&from, &to).unwrap(), Moved::Linked);
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"mine");
+
+        std::fs::write(&from, b"new").unwrap();
+        let err = StdFs.move_no_replace(&from, &to).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&to).unwrap(), b"mine", "never replaced");
+        assert_eq!(std::fs::read(&from).unwrap(), b"new", "nothing lost");
+    }
+
+    /// Found by review: `exists` follows links, so a dangling link looked
+    /// like a free place.
+    #[test]
+    fn finding_8_a_dangling_link_is_not_a_free_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let link = dir.path().join("link");
+        crate::test_support::link_folder(&gone, &link);
+        std::fs::remove_dir(&gone).unwrap();
+        let from = dir.path().join("from");
+        std::fs::write(&from, b"mine").unwrap();
+        let err = StdFs.move_no_replace(&from, &link).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(from.exists());
+    }
+
+    #[test]
+    fn a_read_only_file_is_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::write(&from, b"mine").unwrap();
+        let mut permissions = std::fs::metadata(&from).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&from, permissions).unwrap();
+        assert_eq!(StdFs.move_no_replace(&from, &to).unwrap(), Moved::Renamed);
+        assert!(!from.exists());
+        let mut permissions = std::fs::metadata(&to).unwrap().permissions();
+        assert!(permissions.readonly());
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "the test only makes its own file deletable again"
+        )]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&to, permissions).unwrap();
     }
 
     #[test]

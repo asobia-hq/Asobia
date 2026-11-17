@@ -1,6 +1,6 @@
 //! The save engine: finding save files, keeping snapshots of them in the
-//! vault, and letting old snapshots go safely (retention and garbage
-//! collection). Restore comes next.
+//! vault, putting a snapshot back (restore), and letting old snapshots go
+//! safely (retention and garbage collection).
 //!
 //! Invariants and tests come first here, code second. The invariants are
 //! listed in `docs/spec/saves-invariants.md`, the on-disk format in
@@ -15,6 +15,11 @@
 //! SaveRule + Placeholders (real folders from asobia-platform)
 //!     --scan-->  ScanReport (files, skips, warnings; nothing read yet)
 //!     --Vault::capture_scan-->  SnapshotManifest in the vault
+//!
+//! And back (`docs/spec/restore.md`):
+//! a fresh ScanReport + the snapshot  --Vault::plan_restore-->  RestorePlan
+//! the same ScanReport  --capture_scan (kind pre_restore)-->  undo snapshot
+//! snapshot + undo snapshot  --Vault::restore-->  files back on disk
 //!
 //! Inside `scan`, each rule is first expanded by its placeholders into a
 //! real folder and a name pattern (`RootPattern`), then walked.
@@ -36,6 +41,7 @@
 //! | [`vault`] | the vault itself: opening, objects, manifests, passports, pins, the quarantine |
 //! | [`writer`] | builds one snapshot: files first, manifest last |
 //! | [`export`] | lays a snapshot out as plain folders |
+//! | [`restore`] | puts a snapshot back into the save folders, with a journal; undo and crash recovery |
 //! | [`verify`] | checks that every manifest and object is intact |
 //! | [`retention`] | which old snapshots to drop (pure), and dropping them into the quarantine |
 //! | [`gc`] | moves objects no manifest uses into the quarantine; empties due batches (one-device vaults only) |
@@ -50,8 +56,7 @@
 //! # How features are added
 //!
 //! Each feature is its own module with its own `impl Vault` block, the way
-//! `writer`, `export`, `verify`, `retention` and `gc` are. The next one is
-//! restore (see the invariants).
+//! `writer`, `export`, `verify`, `restore`, `retention` and `gc` are.
 //!
 //! # How the vault shrinks
 //!
@@ -88,6 +93,7 @@ pub mod manifest;
 pub mod names;
 pub mod object_id;
 pub mod placeholders;
+pub mod restore;
 pub mod retention;
 pub mod rules;
 pub mod scan;
@@ -104,17 +110,21 @@ mod test_support;
 pub use capture::ReadOptions;
 pub use error::SavesError;
 pub use export::ExportSummary;
-pub use fs::{Fs, StdFs};
+pub use fs::{Fs, Moved, StdFs};
 pub use gc::{GcReport, TrashEmptying};
 // Only the ludusavi manifest itself: its parts (`Tag`, `Store`, `Os`...)
 // have short names that read well only as `ludusavi::Store`.
 pub use ludusavi::LudusaviManifest;
 pub use manifest::{
-    Entry, GameInfo, RootInfo, SkipReason, Skipped, SnapshotKind, SnapshotManifest,
+    CoveredRule, Entry, GameInfo, RootInfo, SkipReason, Skipped, SnapshotKind, SnapshotManifest,
 };
 pub use names::{GameKey, InvalidName, NameCase, RelPath, RootToken};
 pub use object_id::ObjectId;
 pub use placeholders::{BadValue, NotAbsolute, Placeholders, Unresolved};
+pub use restore::{
+    Abandoned, KeptFile, LeftAlone, PendingRestore, PlannedFile, Recovered, Refusal, RestorePlan,
+    RestoreSummary, Settled,
+};
 pub use retention::{
     KeepReason, RetentionPlan, RetentionPolicy, SkippedGame, SnapshotFacts, Verdict,
 };
