@@ -1,0 +1,290 @@
+pragma Singleton
+import QtQuick
+
+// Material 3 Expressive tokens for a desktop launcher.
+//
+// Colour: every role comes from a dynamic scheme that Rust computes from a game's cover
+// (material-color-utilities, see the client's src/scheme.rs). Switching game or light/dark never jumps:
+// the old and the new scheme are blended in Oklab on an M3 "effects" spring (critically damped,
+// no overshoot), so the whole UI re-tints in about a third of a second and can be interrupted
+// at any moment (the blend restarts from the colours currently on screen).
+QtObject {
+    id: theme
+
+    // ------------------------------------------------------------------ colour roles
+    // Same order as ROLES in the client's src/scheme.rs. M3 calls the content colours "onPrimary",
+    // "onSurface" and so on; QML reads a property named on<Upper>... as a signal handler (the
+    // values silently came out black), so here they are "contentPrimary", "contentSurface", ...
+    readonly property var roleNames: [
+        "primary", "contentPrimary", "primaryContainer", "contentPrimaryContainer",
+        "secondary", "contentSecondary", "secondaryContainer", "contentSecondaryContainer",
+        "tertiary", "contentTertiary", "tertiaryContainer", "contentTertiaryContainer",
+        "error", "contentError", "errorContainer", "contentErrorContainer",
+        "surface", "contentSurface", "surfaceVariant", "contentSurfaceVariant",
+        "surfaceDim", "surfaceBright", "surfaceContainerLowest", "surfaceContainerLow",
+        "surfaceContainer", "surfaceContainerHigh", "surfaceContainerHighest",
+        "outline", "outlineVariant", "inverseSurface", "inverseOnSurface", "inversePrimary",
+        "scrim", "shadow", "primaryFixed", "primaryFixedDim", "surfaceTint"
+    ]
+    readonly property int roleCount: 37
+
+    property bool dark: true
+    property string sourceColor: "#1e50a2"
+    // True while the user drives the UI with the keyboard: focus rings are shown only then
+    // (the shell sets it on key presses and clears it on pointer movement).
+    property bool keyboard: false
+    // The packed scheme currently targeted (dark + light), see setScheme().
+    property var _schemeDark: []
+    property var _schemeLight: []
+    // Endpoints of the running blend, as Oklab triples, and the target as hex strings.
+    property var _fromLab: []
+    property var _toLab: []
+    property var _toHex: []
+    property bool _ready: false
+
+    // Effects-slow token, written out: a Spring's own default would look the tokens up here.
+    property Spring tint: Spring {
+        stiffness: 800
+        dampingRatio: 1.0
+        epsilon: 0.002
+        target: 1
+    }
+    readonly property real _t: tint.value
+
+    function _role(i) {
+        if (!_ready)
+            return "#000000"
+        if (_t >= 0.9995 || _fromLab.length === 0)
+            return _toHex[i]
+        const a = _fromLab[i], b = _toLab[i], t = _t
+        return _fromOklab(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+    }
+
+    readonly property color primary: _role(0)
+    readonly property color contentPrimary: _role(1)
+    readonly property color primaryContainer: _role(2)
+    readonly property color contentPrimaryContainer: _role(3)
+    readonly property color secondary: _role(4)
+    readonly property color contentSecondary: _role(5)
+    readonly property color secondaryContainer: _role(6)
+    readonly property color contentSecondaryContainer: _role(7)
+    readonly property color tertiary: _role(8)
+    readonly property color contentTertiary: _role(9)
+    readonly property color tertiaryContainer: _role(10)
+    readonly property color contentTertiaryContainer: _role(11)
+    readonly property color error: _role(12)
+    readonly property color contentError: _role(13)
+    readonly property color errorContainer: _role(14)
+    readonly property color contentErrorContainer: _role(15)
+    readonly property color surface: _role(16)
+    readonly property color contentSurface: _role(17)
+    readonly property color surfaceVariant: _role(18)
+    readonly property color contentSurfaceVariant: _role(19)
+    readonly property color surfaceDim: _role(20)
+    readonly property color surfaceBright: _role(21)
+    readonly property color surfaceContainerLowest: _role(22)
+    readonly property color surfaceContainerLow: _role(23)
+    readonly property color surfaceContainer: _role(24)
+    readonly property color surfaceContainerHigh: _role(25)
+    readonly property color surfaceContainerHighest: _role(26)
+    readonly property color outline: _role(27)
+    readonly property color outlineVariant: _role(28)
+    readonly property color inverseSurface: _role(29)
+    readonly property color inverseOnSurface: _role(30)
+    readonly property color inversePrimary: _role(31)
+    readonly property color scrim: _role(32)
+    readonly property color shadow: _role(33)
+    readonly property color primaryFixed: _role(34)
+    readonly property color primaryFixedDim: _role(35)
+    readonly property color surfaceTint: _role(36)
+
+    // packed: "#source,<37 dark roles>,<37 light roles>" from Backend.requestScheme().
+    function setScheme(packed, animate) {
+        if (!packed)
+            return false
+        const parts = packed.split(",")
+        if (parts.length < 1 + 2 * roleCount)
+            return false
+        sourceColor = parts[0]
+        _schemeDark = parts.slice(1, 1 + roleCount)
+        _schemeLight = parts.slice(1 + roleCount, 1 + 2 * roleCount)
+        _retarget(animate)
+        return true
+    }
+    function setDark(d, animate) {
+        if (d === dark)
+            return
+        dark = d
+        _retarget(animate)
+    }
+    function _retarget(animate) {
+        const hex = dark ? _schemeDark : _schemeLight
+        if (hex.length !== roleCount)
+            return
+        if (_toHex.length === hex.length && _toHex.every((h, i) => h === hex[i]))
+            return
+        if (animate && _ready) {
+            // Restart from what is on screen right now: an interrupted blend never jumps.
+            const t = _t
+            const from = []
+            for (let i = 0; i < roleCount; i++) {
+                const a = _fromLab.length ? _fromLab[i] : _toLab[i]
+                const b = _toLab[i]
+                from.push(t >= 0.9995 ? b : [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t])
+            }
+            _fromLab = from
+            _toLab = hex.map(h => _toOklab(h))
+            _toHex = hex
+            tint.value = 0
+            tint.velocity = 0
+            tint.kick()
+        } else {
+            _toLab = hex.map(h => _toOklab(h))
+            _fromLab = []
+            _toHex = hex
+            tint.snap()
+            _ready = true
+        }
+    }
+
+    // Oklab (Björn Ottosson): perceptually even blends, hue shifts without a grey middle.
+    function _lin(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
+    function _gam(c) {
+        const v = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055
+        return Math.min(1, Math.max(0, v))
+    }
+    function _toOklab(hex) {
+        const n = parseInt(hex.substring(1), 16)
+        const r = _lin(((n >> 16) & 255) / 255), g = _lin(((n >> 8) & 255) / 255), b = _lin((n & 255) / 255)
+        const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+        const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+        const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+        return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s]
+    }
+    function _fromOklab(L, A, B) {
+        const l = Math.pow(L + 0.3963377774 * A + 0.2158037573 * B, 3)
+        const m = Math.pow(L - 0.1055613458 * A - 0.0638541728 * B, 3)
+        const s = Math.pow(L - 0.0894841775 * A - 1.2914855480 * B, 3)
+        return Qt.rgba(_gam(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+                       _gam(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+                       _gam(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s), 1)
+    }
+
+    function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+    // A state layer composited over a container (for places where a separate layer item is overkill).
+    function over(base, layer, a) {
+        return Qt.rgba(base.r + (layer.r - base.r) * a, base.g + (layer.g - base.g) * a, base.b + (layer.b - base.b) * a, 1)
+    }
+
+    // ------------------------------------------------------------------ state layers
+    readonly property real stateHover: 0.08
+    readonly property real stateFocus: 0.10
+    readonly property real statePressed: 0.10
+    readonly property real stateDragged: 0.16
+
+    // ------------------------------------------------------------------ shape scale (dp = px)
+    readonly property real cornerNone: 0
+    readonly property real cornerExtraSmall: 4
+    readonly property real cornerSmall: 8
+    readonly property real cornerMedium: 12
+    readonly property real cornerLarge: 16
+    readonly property real cornerLargeIncreased: 20
+    readonly property real cornerExtraLarge: 28
+    readonly property real cornerExtraLargeIncreased: 32
+    readonly property real cornerExtraExtraLarge: 48
+
+    // ------------------------------------------------------------------ motion
+    // Jetpack Compose MotionScheme.expressive() tokens: [stiffness, damping ratio].
+    // Spatial springs move and resize things (may overshoot); effects springs drive colour and
+    // opacity (critically damped).
+    readonly property var springs: ({
+        spatialFast: [800, 0.6],
+        spatialDefault: [380, 0.8],
+        spatialSlow: [200, 0.8],
+        effectsFast: [3800, 1.0],
+        effectsDefault: [1600, 1.0],
+        effectsSlow: [800, 1.0],
+        // Loading indicator morph (Compose LoadingIndicator).
+        loadingMorph: [200, 0.6]
+    })
+
+    // ------------------------------------------------------------------ type
+    // Roboto Flex (variable, OFL) for everything; Material Symbols Rounded (static outline and
+    // filled instances) for icons.
+    readonly property string flex: "Roboto Flex"
+    readonly property string symbols: "Material Symbols Rounded"
+    readonly property string symbolsFilled: "Material Symbols Rounded Filled"
+    // The fonts are compiled into the kit and load with the theme, so every screen that uses
+    // the kit has them.
+    readonly property FontLoader _flexFont: FontLoader {
+        source: "qrc:/qt/qml/Asobia/Kit/assets/fonts/RobotoFlex.ttf"
+    }
+    readonly property FontLoader _symbolsFont: FontLoader {
+        source: "qrc:/qt/qml/Asobia/Kit/assets/fonts/MaterialSymbolsRounded.ttf"
+    }
+    readonly property FontLoader _symbolsFilledFont: FontLoader {
+        source: "qrc:/qt/qml/Asobia/Kit/assets/fonts/MaterialSymbolsRoundedFilled.ttf"
+    }
+    readonly property bool fontsReady: _flexFont.status === FontLoader.Ready
+                                       && _symbolsFont.status === FontLoader.Ready
+                                       && _symbolsFilledFont.status === FontLoader.Ready
+    // [size, line height, tracking, weight, emphasized weight]
+    readonly property var typeScale: ({
+        displayLarge: [57, 64, -0.25, 400, 500],
+        displayMedium: [45, 52, 0, 400, 500],
+        displaySmall: [36, 44, 0, 400, 500],
+        headlineLarge: [32, 40, 0, 400, 500],
+        headlineMedium: [28, 36, 0, 400, 500],
+        headlineSmall: [24, 32, 0, 400, 500],
+        titleLarge: [22, 28, 0, 400, 500],
+        titleMedium: [16, 24, 0.15, 500, 700],
+        titleSmall: [14, 20, 0.1, 500, 700],
+        bodyLarge: [16, 24, 0.5, 400, 500],
+        bodyMedium: [14, 20, 0.25, 400, 500],
+        bodySmall: [12, 16, 0.4, 400, 500],
+        labelLarge: [14, 20, 0.1, 500, 700],
+        labelMedium: [12, 16, 0.5, 500, 700],
+        labelSmall: [11, 16, 0.5, 500, 700]
+    })
+    // Expressive sizes outside the M3 scale (the prototype's approved look).
+    readonly property real pageTitleSize: 44           // "Library" headline
+    readonly property real gameTitleMinSize: 40        // game page title, small windows
+    readonly property real gameTitleMaxSize: 76        // game page title, large windows
+    readonly property real fallbackTitleMinSize: 18    // title on a generated cover
+    readonly property real brandGlyphSize: 19          // the 遊 mark in the rail
+
+    // ------------------------------------------------------------------ icons (glyph px)
+    readonly property real iconExtraSmall: 18
+    readonly property real iconSmall: 20
+    readonly property real iconMedium: 24
+    readonly property real iconLarge: 28
+    readonly property real iconExtraLarge: 32
+    readonly property real iconDisplay: 64
+    readonly property real iconPlay: 26                // quick play on a game card
+
+    // ------------------------------------------------------------------ extra corners
+    readonly property real cornerCardActive: 24        // a hovered or focused game card
+    readonly property real cornerHairline: 2           // the scroll indicator
+
+    // ------------------------------------------------------------------ timing (ms)
+    // Waits and dwells, not motion: motion is always a Spring.
+    readonly property int tooltipDelay: 600
+    readonly property int snackbarDuration: 3200
+    readonly property int tintDwell: 140               // hover before the window re-tints
+    readonly property int entranceWindow: 650          // cards entering in a wave
+    readonly property int entranceRowDelay: 55         // the wave: delay per row ...
+    readonly property int entranceColumnDelay: 22      // ... and per column
+    readonly property int entranceMaxDelay: 420
+    readonly property int reflowWindow: 900            // cards gliding after a filter change
+    readonly property int loadingMorphInterval: 650
+    readonly property int loadingSpinPeriod: 4666      // one full turn of the loading indicator
+    readonly property int loadingGrace: 300            // before a loading indicator shows at all
+
+    // ------------------------------------------------------------------ generated covers
+    // A two-tone field in the game's own hue (0..1), for games without cover art.
+    function fallbackTop(hue) { return Qt.hsla(hue, 0.38, dark ? 0.30 : 0.80, 1) }
+    function fallbackBottom(hue) { return Qt.hsla((hue + 0.06) % 1, 0.45, dark ? 0.14 : 0.66, 1) }
+    readonly property color fallbackText: dark ? "#f4f0ea" : "#1a1714"
+}
