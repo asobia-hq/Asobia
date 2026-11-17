@@ -264,7 +264,7 @@ How retention and GC decide: `docs/spec/retention-and-gc.md`.
 2. The manifest: write into `tmp/`, `fsync`, rename into `snapshots/`.
 3. The game passport, best effort (a failure there does not fail the
    snapshot).
-4. Only then the database row (outside the vault).
+4. Only then the database row (outside the vault; see `store.md`).
 
 A crash leaves at most unused objects (garbage collection removes them) or
 a manifest without a database row (the start-up check picks it up). It

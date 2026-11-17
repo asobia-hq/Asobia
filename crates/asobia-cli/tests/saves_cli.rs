@@ -239,6 +239,25 @@ fn snapshot_restore_undo_verify_export_and_gc() {
 }
 
 #[test]
+fn an_empty_title_is_refused() {
+    let s = Sandbox::new();
+    for title in ["", "   "] {
+        let out = s.run(&[
+            "saves",
+            "add",
+            GAME,
+            "--title",
+            title,
+            "--rule",
+            "<winAppData>/MyGame",
+        ]);
+        out.expect_code(2);
+        assert!(out.stderr().contains("--title"), "{}", out.stderr());
+    }
+    assert!(!s.data().join("games.json").exists());
+}
+
+#[test]
 fn restore_without_a_terminal_needs_yes() {
     let s = Sandbox::new();
     s.write("a.sav", "old");
