@@ -14,7 +14,8 @@ come from `asobia-platform` (`known_folders.rs`).
 1. **Rule.** A text pattern that starts with a placeholder:
    `<winAppData>/EldenRing`, `<base>/saves/*.sav`,
    `<root>/userdata/<storeUserId>/1245620/remote`. The syntax follows the
-   ludusavi manifest, so its rules can be used as they are.
+   ludusavi manifest, so almost all of its paths can be used as they are
+   (the differences are listed under "Paths from the ludusavi manifest").
 2. **Expansion.** The placeholders get real values on this computer, for
    this game. The first placeholder becomes the snapshot's *root*; the rest
    of the rule becomes a pattern relative to it.
@@ -174,6 +175,33 @@ makes the snapshot incomplete: it applies, and nothing of it was looked
 at. A rule whose placeholder this computer or game does not have is
 normal and does not.
 
+## Paths from the ludusavi manifest
+
+Module `ludusavi` reads the manifest (bytes the caller downloaded; the
+data is never part of the repository or a release). Each file path goes
+through `SaveRule::parse` unchanged. A path it refuses is kept with the
+reason, never dropped, so a game whose paths are all refused shows up as
+"paths unknown" and not as "nothing to back up". Registry keys are kept
+and counted, not read.
+
+Where our rules and ludusavi's paths differ (counts from the manifest of
+November 2026, about 45 000 file paths):
+
+- **Absolute paths** (`C:/Games/x`, `/usr/share/x`): ludusavi accepts
+  them, we refuse them (about 100). A rule must start with a placeholder,
+  so a snapshot never records a path with a user name in it.
+- **`.` and `..` parts** (`<winAppData>/../LocalLow/Game`): ludusavi
+  resolves them, we refuse them (about 25).
+- **Text glued to a placeholder** (`<winLocalAppData>Low/Game`): ludusavi
+  replaces the placeholder as text, so this one works there by accident;
+  we refuse it (about 30).
+- **`[...]`**: ludusavi's glob reads it as a character class (`[0-3]`),
+  we read it as plain characters. Most of these paths are notes written
+  into the path (`[profile name]`) that match nothing either way; a few are
+  real folder names with brackets, which only our reading matches.
+- **`<storeUserId>`**: ludusavi puts `*` there; we fill in the real
+  account ids, and a rule with no known id is unresolved.
+
 ## Reading the files
 
 For each file the scan found, in order:
@@ -209,7 +237,8 @@ reading, writing and deleting, so a running game is not disturbed.
 - On Windows, a file another program opened without sharing is reported as
   `read_error`, not `busy`: telling the two apart needs the Windows error
   code, which belongs in `asobia-platform` as well.
-- Registry rules (`<regHkcu>`) are read from the manifest later, not here.
+- Registry keys from the manifest are recognised and counted, not read or
+  restored yet.
 - A link to a save folder is reported, not followed. Following links whose
   target is a known safe place (another drive the user picked) is a later
   feature.

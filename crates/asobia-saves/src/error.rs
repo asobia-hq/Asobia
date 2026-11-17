@@ -83,6 +83,15 @@ pub enum SavesError {
     #[error("the export folder is inside the vault")]
     ExportInsideVault,
 
+    // ----- the ludusavi manifest ----------------------------------------------------
+    /// The manifest is not YAML or does not have the manifest's shape. The
+    /// text says where (line and column) and what was expected.
+    #[error("the ludusavi manifest is invalid: {0}")]
+    BadLudusavi(String),
+
+    #[error("the ludusavi manifest is larger than {limit} bytes")]
+    LudusaviTooLarge { limit: usize },
+
     // ----- the disk ----------------------------------------------------------------
     #[error("{op} failed on {path}")]
     Io {
