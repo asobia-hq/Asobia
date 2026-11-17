@@ -3,23 +3,65 @@
 //! error and after a crash, so the two can never drift apart.
 //!
 //! The steps and the rules for deleting are in `docs/spec/restore.md`,
-//! "The steps of `restore`", "Rollback" and "What is deleted, and when".
+//! "Where the work happens", "The steps of `restore`", "Rollback" and
+//! "What is deleted, and when".
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use uuid::Uuid;
+
 use super::journal::{Journal, State, Step};
-use super::{KeptFile, Settled, hash_file, kind_of, shown, under_root};
+use super::{KeptFile, Settled, WORK_PREFIX, hash_file, kind_of, shown, under_root};
 use crate::error::SavesError;
-use crate::fs::{EntryKind, Fs, NewFile};
-use crate::manifest::SnapshotManifest;
+use crate::fs::{EntryKind, Fs, Moved, NewFile};
+use crate::manifest::Entry;
 use crate::names::{RelPath, RootToken};
 use crate::object_id::ObjectId;
 use crate::vault::Vault;
 
-const STAGE: &str = "stage";
+/// The folder inside a work folder that holds the user's moved files.
 const OLD: &str = "old";
+
+/// `~asobia-restore-<op>`: the work folder in each root folder.
+fn work_name(op: Uuid) -> String {
+    format!("{WORK_PREFIX}{op}")
+}
+
+/// `~asobia-restore-<op>-<n>.part`: the draft of step `n`, next to its
+/// target. A fixed-length name, so a long file name does not push it over
+/// the 255-byte limit.
+fn draft_name(op: Uuid, n: usize) -> String {
+    format!("{WORK_PREFIX}{op}-{n}.part")
+}
+
+/// The folder part of a relative path, as `<root>/...` text.
+fn shown_folder_of(root: &RootToken, rel: &RelPath) -> String {
+    match rel.as_str().rsplit_once('/') {
+        Some((folder, _)) => format!("<{root}>/{folder}"),
+        None => format!("<{root}>"),
+    }
+}
+
+/// Where the leftovers of a restore may be, from its journal alone: the
+/// work folders and the drafts, as `<root>/...` text. For a restore that
+/// is given up (`Vault::abandon_restore`); nothing is looked at.
+pub(crate) fn leftover_places(journal: &Journal) -> Vec<String> {
+    let mut places: Vec<String> = journal
+        .roots
+        .keys()
+        .map(|root| format!("<{root}>/{}", work_name(journal.op)))
+        .collect();
+    for (n, step) in journal.steps.iter().enumerate() {
+        if let Step::Replace { root, path, .. } | Step::Add { root, path, .. } = step {
+            let folder = shown_folder_of(root, path);
+            places.push(format!("{folder}/{}", draft_name(journal.op, n)));
+        }
+    }
+    places
+}
 
 /// One restore, with its journal and the folders of its roots.
 pub(crate) struct Op<'v, F: Fs> {
@@ -28,6 +70,8 @@ pub(crate) struct Op<'v, F: Fs> {
     /// The folder of every root the restore touches or checks. Absolute,
     /// so `Op` has no `Debug`.
     dirs: BTreeMap<RootToken, PathBuf>,
+    /// Moves that had to fall back to check-then-rename.
+    unguarded: Cell<usize>,
 }
 
 impl<'v, F: Fs> Op<'v, F> {
@@ -40,11 +84,18 @@ impl<'v, F: Fs> Op<'v, F> {
             vault,
             journal,
             dirs,
+            unguarded: Cell::new(0),
         }
     }
 
     fn fs(&self) -> &F {
         self.vault.fs()
+    }
+
+    /// How many moves had no protection against a file appearing at the
+    /// destination (see [`Moved::Renamed`]).
+    pub(crate) fn unguarded_moves(&self) -> usize {
+        self.unguarded.get()
     }
 
     // ----- where things are ---------------------------------------------
@@ -64,23 +115,40 @@ impl<'v, F: Fs> Op<'v, F> {
         under_root(self.root_dir(root)?, root, rel)
     }
 
-    /// `~asobia-restore-<op>`, right in the root folder: the same volume
-    /// as every target, so every move is a rename.
-    fn work_name(&self) -> String {
-        format!("~asobia-restore-{}", self.journal.op)
-    }
-
     fn work_dir(&self, root: &RootToken) -> Result<PathBuf, SavesError> {
-        Ok(self.root_dir(root)?.join(self.work_name()))
+        Ok(self.root_dir(root)?.join(work_name(self.journal.op)))
     }
 
-    /// `stage/<n>` or `old/<n>` of step `n`.
-    fn work_file(&self, root: &RootToken, folder: &str, n: usize) -> Result<PathBuf, SavesError> {
-        Ok(self.work_dir(root)?.join(folder).join(n.to_string()))
+    /// `old/<n>`: where step `n` puts the user's current file.
+    fn old_file(&self, root: &RootToken, n: usize) -> Result<PathBuf, SavesError> {
+        Ok(self.work_dir(root)?.join(OLD).join(n.to_string()))
     }
 
-    fn shown_work_file(&self, folder: &str, n: usize) -> String {
-        format!("{}/{folder}/{n}", self.work_name())
+    /// The draft of step `n`, in the folder of its target `path`, so that
+    /// it gets that folder's permissions.
+    fn draft(&self, root: &RootToken, path: &RelPath, n: usize) -> Result<PathBuf, SavesError> {
+        let target = self.live(root, path)?;
+        Ok(target.with_file_name(draft_name(self.journal.op, n)))
+    }
+
+    /// The draft of step `n`, if the step has one.
+    fn draft_of(&self, n: usize, step: &Step) -> Result<Option<PathBuf>, SavesError> {
+        match step {
+            Step::Replace { root, path, .. } | Step::Add { root, path, .. } => {
+                self.draft(root, path, n).map(Some)
+            }
+            Step::MakeDir { .. } | Step::Remove { .. } => Ok(None),
+        }
+    }
+
+    /// A path of this restore as `<root>/...`, for errors and results.
+    fn shown_path(&self, path: &Path) -> String {
+        for (root, dir) in &self.dirs {
+            if let Ok(rest) = path.strip_prefix(dir) {
+                return format!("<{root}>/{}", rest.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        "a restore path".into()
     }
 
     // ----- the journal ----------------------------------------------------
@@ -90,75 +158,86 @@ impl<'v, F: Fs> Op<'v, F> {
     pub(crate) fn save(&mut self, state: State) -> Result<(), SavesError> {
         let mut next = self.journal.clone();
         next.state = state;
-        self.vault.write_restore_journal(next.op, &next)?;
+        self.vault
+            .write_restore_journal(&next.game, next.op, &next)?;
         self.journal = next;
         Ok(())
     }
 
     /// Deletes the journal of a settled restore.
     pub(crate) fn forget(&self) -> Result<(), SavesError> {
-        self.vault.remove_restore_journal(self.journal.op)
+        self.vault
+            .remove_restore_journal(&self.journal.game, self.journal.op)
     }
 
     // ----- forward --------------------------------------------------------
 
     /// From a journal in state `staging` to `committed`: work folders,
-    /// staging, swap, check. On `Err`, call [`Op::settle`] to roll back.
-    pub(crate) fn run(&mut self, target: &SnapshotManifest) -> Result<(), SavesError> {
+    /// folders, drafts, swap, check. `checked` are the snapshot files that
+    /// must be on disk afterwards. On `Err`, call [`Op::settle`] to roll
+    /// back.
+    pub(crate) fn run(&mut self, checked: &[Entry]) -> Result<(), SavesError> {
         self.make_work_folders()?;
+        self.make_folders()?;
         self.stage()?;
         self.save(State::Swapping)?;
         self.swap()?;
-        self.check(target)?;
+        self.check(checked)?;
         self.save(State::Committed)
     }
 
     fn make_work_folders(&self) -> Result<(), SavesError> {
         for root in self.journal.roots.keys() {
             let work = self.work_dir(root)?;
-            let shown_work = format!("<{root}>/{}", self.work_name());
-            if self
-                .fs()
-                .exists(&work)
-                .map_err(SavesError::io("check", shown_work.clone()))?
-            {
+            let shown_work = self.shown_path(&work);
+            if kind_of(self.fs(), &work, &shown_work)?.is_some() {
                 return Err(SavesError::AlreadyExists(shown_work));
             }
-            for folder in [STAGE, OLD] {
+            self.fs()
+                .create_dir_all(&work.join(OLD))
+                .map_err(SavesError::io("create folder", shown_work))?;
+        }
+        Ok(())
+    }
+
+    /// Makes the folders of the `make_dir` steps, parents first. Drafts go
+    /// next to their targets, so the folders must be there before staging.
+    fn make_folders(&self) -> Result<(), SavesError> {
+        for step in &self.journal.steps {
+            if let Step::MakeDir { root, path } = step {
                 self.fs()
-                    .create_dir_all(&work.join(folder))
-                    .map_err(SavesError::io("create folder", shown_work.clone()))?;
+                    .create_dir_all(&self.live(root, path)?)
+                    .map_err(SavesError::io("create folder", shown(root, path)))?;
             }
         }
         Ok(())
     }
 
-    /// Lays out every new file from the vault into `stage/<n>`, synced,
-    /// and reads it back to check its hash.
+    /// Lays out every new file from the vault into its draft, synced, and
+    /// reads it back to check its hash.
     fn stage(&self) -> Result<(), SavesError> {
         for (n, step) in self.journal.steps.iter().enumerate() {
-            if let Some(new) = step.new_object() {
-                self.stage_one(step.root(), n, new)?;
+            if let (Some(draft), Some(new)) = (self.draft_of(n, step)?, step.new_object()) {
+                self.stage_one(&draft, new)?;
             }
         }
         Ok(())
     }
 
-    fn stage_one(&self, root: &RootToken, n: usize, new: ObjectId) -> Result<(), SavesError> {
-        let path = self.work_file(root, STAGE, n)?;
-        let shown_file = self.shown_work_file(STAGE, n);
+    fn stage_one(&self, draft: &Path, new: ObjectId) -> Result<(), SavesError> {
+        let shown_draft = self.shown_path(draft);
         let mut file = self
             .fs()
-            .create_new(&path)
-            .map_err(SavesError::io("create", shown_file.clone()))?;
+            .create_new(draft)
+            .map_err(SavesError::io("create", shown_draft.clone()))?;
         let written = self.vault.read_object(new, &mut file).and_then(|_| {
             file.sync()
-                .map_err(SavesError::io("sync", shown_file.clone()))
+                .map_err(SavesError::io("sync", shown_draft.clone()))
         });
-        drop(file); // Windows cannot rename a file that is still open
+        drop(file); // Windows cannot move a file that is still open
         written?;
-        if hash_file(self.fs(), &path, &shown_file)? != new {
-            return Err(SavesError::RestoreMismatch(shown_file));
+        if hash_file(self.fs(), draft, &shown_draft)? != new {
+            return Err(SavesError::RestoreMismatch(shown_draft));
         }
         Ok(())
     }
@@ -168,29 +247,25 @@ impl<'v, F: Fs> Op<'v, F> {
         let mut touched = BTreeSet::new();
         for (n, step) in self.journal.steps.iter().enumerate() {
             match step {
-                Step::MakeDir { root, path } => {
-                    self.fs()
-                        .create_dir_all(&self.live(root, path)?)
-                        .map_err(SavesError::io("create folder", shown(root, path)))?;
-                }
+                Step::MakeDir { .. } => continue, // made while staging
                 Step::Remove { root, live, .. } => {
-                    self.move_file(&self.live(root, live)?, &self.work_file(root, OLD, n)?)?;
+                    self.move_file(&self.live(root, live)?, &self.old_file(root, n)?)?;
                 }
                 Step::Replace {
                     root, live, path, ..
                 } => {
-                    self.move_file(&self.live(root, live)?, &self.work_file(root, OLD, n)?)?;
-                    self.move_file(&self.work_file(root, STAGE, n)?, &self.live(root, path)?)?;
+                    self.move_file(&self.live(root, live)?, &self.old_file(root, n)?)?;
+                    self.move_file(&self.draft(root, path, n)?, &self.live(root, path)?)?;
                 }
                 Step::Add { root, path, .. } => {
-                    self.move_file(&self.work_file(root, STAGE, n)?, &self.live(root, path)?)?;
+                    self.move_file(&self.draft(root, path, n)?, &self.live(root, path)?)?;
                 }
             }
             if let Some(parent) = self.live_of(step)?.parent() {
                 touched.insert(parent.to_path_buf());
             }
         }
-        // Make the renames durable before the journal says "committed".
+        // Make the moves durable before the journal says "committed".
         // Best effort, like every folder sync in the vault.
         for folder in touched {
             let _ = self.fs().sync_dir(&folder);
@@ -208,50 +283,41 @@ impl<'v, F: Fs> Op<'v, F> {
         }
     }
 
-    /// Renames a file, but never over another one: the destination is
-    /// checked to be free right before.
+    /// Moves a file, never over another one (see [`Fs::move_no_replace`]).
     fn move_file(&self, from: &Path, to: &Path) -> Result<(), SavesError> {
         let shown_to = self.shown_path(to);
-        if self
-            .fs()
-            .exists(to)
-            .map_err(SavesError::io("check", shown_to.clone()))?
-        {
-            return Err(SavesError::AlreadyExists(shown_to));
-        }
-        self.fs()
-            .rename(from, to)
-            .map_err(SavesError::io("move", shown_to))
-    }
-
-    /// A path of this restore as `<root>/...`, for errors.
-    fn shown_path(&self, path: &Path) -> String {
-        for (root, dir) in &self.dirs {
-            if let Ok(rest) = path.strip_prefix(dir) {
-                return format!("<{root}>/{}", rest.to_string_lossy().replace('\\', "/"));
+        match self.fs().move_no_replace(from, to) {
+            Ok(moved) => {
+                self.count(moved);
+                Ok(())
             }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Err(SavesError::AlreadyExists(shown_to))
+            }
+            Err(e) => Err(SavesError::io("move", shown_to)(e)),
         }
-        "a restore path".into()
     }
 
-    /// Invariant 4: every snapshot file is in place with its content, and
-    /// every removed file is gone.
-    fn check(&self, target: &SnapshotManifest) -> Result<(), SavesError> {
-        for entry in &target.entries {
-            let shown_path = shown(&entry.root, &entry.path);
-            let path = self.live(&entry.root, &entry.path)?;
-            let right = kind_of(self.fs(), &path, &shown_path)? == Some(EntryKind::File)
-                && hash_file(self.fs(), &path, &shown_path)? == entry.object;
-            if !right {
-                return Err(SavesError::RestoreMismatch(shown_path));
+    fn count(&self, moved: Moved) {
+        if moved == Moved::Renamed {
+            self.unguarded.set(self.unguarded.get() + 1);
+        }
+    }
+
+    /// Invariant 4: every snapshot file the plan restores or found
+    /// unchanged is in place with its content, and every removed file is
+    /// gone.
+    fn check(&self, checked: &[Entry]) -> Result<(), SavesError> {
+        for entry in checked {
+            if !self.holds(&self.live(&entry.root, &entry.path)?, entry.object)? {
+                return Err(SavesError::RestoreMismatch(shown(&entry.root, &entry.path)));
             }
         }
         for step in &self.journal.steps {
-            if let Step::Remove { root, live, .. } = step {
-                let shown_path = shown(root, live);
-                if kind_of(self.fs(), &self.live(root, live)?, &shown_path)?.is_some() {
-                    return Err(SavesError::RestoreMismatch(shown_path));
-                }
+            if let Step::Remove { root, live, .. } = step
+                && self.is_there(&self.live(root, live)?)?
+            {
+                return Err(SavesError::RestoreMismatch(shown(root, live)));
             }
         }
         Ok(())
@@ -265,35 +331,75 @@ impl<'v, F: Fs> Op<'v, F> {
     /// journal; [`Op::forget`] does, once this returned `Ok`.
     pub(crate) fn settle(&mut self) -> Result<(Settled, Vec<KeptFile>), SavesError> {
         let settled = match self.journal.state {
-            State::Staging => Settled::Cleared,
+            State::Staging => {
+                self.delete_drafts()?;
+                self.undo_made_folders()?;
+                Settled::Cleared
+            }
             State::Swapping => {
                 self.check_work_folders_are_there()?;
+                self.delete_drafts()?;
                 self.undo()?;
                 self.save(State::RolledBack)?;
                 Settled::RolledBack
             }
-            State::RolledBack => Settled::RolledBack,
+            State::RolledBack => {
+                self.check_work_folders_are_there()?;
+                self.delete_drafts()?;
+                Settled::RolledBack
+            }
             State::Committed => {
+                self.check_work_folders_are_there()?;
                 self.delete_proven_old_files()?;
                 Settled::Finished
             }
+            State::Cleared => Settled::CleanedUp,
         };
-        Ok((settled, self.clear_work_folders()?))
+        let kept = self.kept_files()?;
+        if self.journal.state != State::Cleared {
+            self.save(State::Cleared)?;
+        }
+        self.remove_empty_work_folders()?;
+        Ok((settled, kept))
     }
 
-    /// While swapping, every work folder exists: they are made before the
-    /// journal says `swapping`, and cleared only after it says
-    /// `rolled_back` or `committed`. A missing one means the placeholder
-    /// now points elsewhere: moving files there would be moving them in
-    /// the wrong folder.
+    /// Every root with steps has its work folder from before `swapping`
+    /// until after `cleared`. A missing one means the placeholder points
+    /// elsewhere now, or someone deleted the folder: touching anything
+    /// could move files in the wrong place or lose kept ones.
     fn check_work_folders_are_there(&self) -> Result<(), SavesError> {
         for root in self.journal.roots.keys() {
-            let shown_work = format!("<{root}>/{}", self.work_name());
-            if kind_of(self.fs(), &self.work_dir(root)?, &shown_work)? != Some(EntryKind::Dir) {
+            let work = self.work_dir(root)?;
+            if kind_of(self.fs(), &work, &self.shown_path(&work))? != Some(EntryKind::Dir) {
                 return Err(SavesError::WorkFolderMissing {
                     op: self.journal.op.to_string(),
                     root: root.to_string(),
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes every draft of this restore that is still there. Drafts are
+    /// made by this restore and are copies of vault objects. Never called
+    /// after `committed`: a draft then means a lost move (see
+    /// [`Op::kept_files`]).
+    fn delete_drafts(&self) -> Result<(), SavesError> {
+        for (n, step) in self.journal.steps.iter().enumerate() {
+            if let Some(draft) = self.draft_of(n, step)?
+                && self.is_there(&draft)?
+            {
+                self.delete(&draft)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes the folders the restore made, children first, where empty.
+    fn undo_made_folders(&self) -> Result<(), SavesError> {
+        for step in self.journal.steps.iter().rev() {
+            if let Step::MakeDir { root, path } = step {
+                self.remove_made_dir(root, path)?;
             }
         }
         Ok(())
@@ -311,10 +417,9 @@ impl<'v, F: Fs> Op<'v, F> {
         match step {
             Step::MakeDir { root, path } => self.remove_made_dir(root, path),
             Step::Add { root, path, new } => {
-                let staged = self.work_file(root, STAGE, n)?;
+                // The restored file: its content is a vault object.
                 let placed = self.live(root, path)?;
-                // Moved into place already, and still our content.
-                if !self.is_there(&staged)? && self.holds(&placed, *new)? {
+                if self.holds(&placed, *new)? {
                     self.delete(&placed)?;
                 }
                 Ok(())
@@ -323,38 +428,48 @@ impl<'v, F: Fs> Op<'v, F> {
                 root,
                 live,
                 path,
+                old,
                 new,
-                ..
             } => {
-                let old = self.work_file(root, OLD, n)?;
-                if !self.is_there(&old)? {
+                let moved = self.old_file(root, n)?;
+                if !self.is_there(&moved)? {
                     return Ok(()); // the live file was never moved
                 }
                 let placed = self.live(root, path)?;
                 if self.holds(&placed, *new)? {
                     self.delete(&placed)?;
                 }
-                self.put_back(&old, &self.live(root, live)?)
+                self.put_back(&moved, &self.live(root, live)?, *old)
             }
-            Step::Remove { root, live, .. } => {
-                let old = self.work_file(root, OLD, n)?;
-                if !self.is_there(&old)? {
+            Step::Remove { root, live, old } => {
+                let moved = self.old_file(root, n)?;
+                if !self.is_there(&moved)? {
                     return Ok(());
                 }
-                self.put_back(&old, &self.live(root, live)?)
+                self.put_back(&moved, &self.live(root, live)?, *old)
             }
         }
     }
 
-    /// Moves `old/<n>` back, if its place is free. If not (something wrote
-    /// there in the meantime), it stays in `old/` and is reported as kept.
-    fn put_back(&self, old: &Path, live: &Path) -> Result<(), SavesError> {
-        if self.is_there(live)? {
-            return Ok(());
+    /// Moves `old/<n>` back to the live path. If the live path is taken by
+    /// a file with the same content (a crash between the link and the
+    /// unlink of the move out), `old/<n>` is only a second name and goes.
+    /// If it is taken by anything else, `old/<n>` stays and is reported as
+    /// kept.
+    fn put_back(&self, moved: &Path, live: &Path, old: ObjectId) -> Result<(), SavesError> {
+        match self.fs().move_no_replace(moved, live) {
+            Ok(how) => {
+                self.count(how);
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if self.holds(live, old)? {
+                    self.delete(moved)?;
+                }
+                Ok(())
+            }
+            Err(e) => Err(SavesError::io("move back", self.shown_path(live))(e)),
         }
-        self.fs()
-            .rename(old, live)
-            .map_err(SavesError::io("move back", self.shown_path(live)))
     }
 
     /// Removes a folder the restore made, if it is still an empty folder.
@@ -372,50 +487,72 @@ impl<'v, F: Fs> Op<'v, F> {
         }
     }
 
-    /// After commit: deletes each `old/<n>` whose content still hashes to
-    /// the object the undo snapshot holds. Anything else stays (kept).
+    /// After `committed`: deletes `old/<n>` only with proof that nothing is
+    /// lost: the live side of the step is as the restore left it (the
+    /// journal alone is not trusted: on Windows a lost rename can survive a
+    /// power cut), this vault holds the `old` object intact, and the file
+    /// hashes to it. On any doubt it stays (kept).
     fn delete_proven_old_files(&self) -> Result<(), SavesError> {
         for (n, step) in self.journal.steps.iter().enumerate() {
-            let Some((_, old)) = step.old_file() else {
-                continue;
+            let (root, live_is_right, old) = match step {
+                Step::Replace {
+                    root,
+                    path,
+                    old,
+                    new,
+                    ..
+                } => (root, self.holds(&self.live(root, path)?, *new)?, *old),
+                Step::Remove { root, live, old } => {
+                    (root, !self.is_there(&self.live(root, live)?)?, *old)
+                }
+                Step::MakeDir { .. } | Step::Add { .. } => continue,
             };
-            let path = self.work_file(step.root(), OLD, n)?;
-            if self.holds(&path, old)? {
-                self.delete(&path)?;
+            let moved = self.old_file(root, n)?;
+            if live_is_right
+                && self.is_there(&moved)?
+                && self.vault.check_object(old).is_ok()
+                && self.holds(&moved, old)?
+            {
+                self.delete(&moved)?;
             }
         }
         Ok(())
     }
 
-    /// Deletes the staged files (all made by this restore) and the empty
-    /// work folders. Files left in `old/` are reported as kept, and their
-    /// work folder stays.
-    fn clear_work_folders(&self) -> Result<Vec<KeptFile>, SavesError> {
+    /// The files of this restore that are still in its work places: files
+    /// in `old/` (not put back, or not proven), and drafts (only after
+    /// `committed`, where they mean a lost move). They stay, and are
+    /// reported.
+    fn kept_files(&self) -> Result<Vec<KeptFile>, SavesError> {
         let mut kept = Vec::new();
         for root in self.journal.roots.keys() {
-            let work = self.work_dir(root)?;
-            if !self.is_there(&work)? {
-                continue; // never made, or cleared before a crash
-            }
-            let stage = work.join(STAGE);
-            for n in self.step_files(&stage)? {
-                self.delete(&stage.join(n.to_string()))?;
-            }
-            self.remove_empty_dir(&stage)?;
-            let old = work.join(OLD);
-            let left = self.step_files(&old)?;
-            if left.is_empty() {
-                self.remove_empty_dir(&old)?;
-                self.remove_empty_dir(&work)?;
-            }
-            for n in left {
+            let old = self.work_dir(root)?.join(OLD);
+            for n in self.step_files(&old)? {
                 if let Some((live, _)) = self.journal.steps.get(n).and_then(Step::old_file) {
                     kept.push(KeptFile {
                         root: root.clone(),
                         path: live.clone(),
-                        work_file: self.shown_work_file(OLD, n),
+                        work_file: format!("{}/{OLD}/{n}", work_name(self.journal.op)),
                     });
                 }
+            }
+        }
+        for (n, step) in self.journal.steps.iter().enumerate() {
+            let (Some(draft), Step::Replace { root, path, .. } | Step::Add { root, path, .. }) =
+                (self.draft_of(n, step)?, step)
+            else {
+                continue;
+            };
+            if self.is_there(&draft)? {
+                let folder = path.as_str().rsplit_once('/').map(|(folder, _)| folder);
+                kept.push(KeptFile {
+                    root: root.clone(),
+                    path: path.clone(),
+                    work_file: match folder {
+                        Some(folder) => format!("{folder}/{}", draft_name(self.journal.op, n)),
+                        None => draft_name(self.journal.op, n),
+                    },
+                });
             }
         }
         Ok(kept)
@@ -436,7 +573,18 @@ impl<'v, F: Fs> Op<'v, F> {
             .collect())
     }
 
-    /// Removes a work folder if it is there and empty.
+    /// Removes the work folders that are empty. One with kept files (or
+    /// anything not ours) stays.
+    fn remove_empty_work_folders(&self) -> Result<(), SavesError> {
+        for root in self.journal.roots.keys() {
+            let work = self.work_dir(root)?;
+            self.remove_empty_dir(&work.join(OLD))?;
+            self.remove_empty_dir(&work)?;
+        }
+        Ok(())
+    }
+
+    /// Removes a folder if it is there and empty.
     fn remove_empty_dir(&self, dir: &Path) -> Result<(), SavesError> {
         match self.fs().remove_dir(dir) {
             Ok(()) => Ok(()),
@@ -448,10 +596,10 @@ impl<'v, F: Fs> Op<'v, F> {
 
     // ----- small disk questions -----------------------------------------
 
+    /// Whether anything is at `path`, links not followed: a dangling link
+    /// counts.
     fn is_there(&self, path: &Path) -> Result<bool, SavesError> {
-        self.fs()
-            .exists(path)
-            .map_err(SavesError::io("check", self.shown_path(path)))
+        Ok(kind_of(self.fs(), path, &self.shown_path(path))?.is_some())
     }
 
     /// Whether `path` is a plain file whose content hashes to `object`.

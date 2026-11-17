@@ -95,18 +95,19 @@ mod test_support;
 pub use capture::ReadOptions;
 pub use error::SavesError;
 pub use export::ExportSummary;
-pub use fs::{Fs, StdFs};
+pub use fs::{Fs, Moved, StdFs};
 // Only the ludusavi manifest itself: its parts (`Tag`, `Store`, `Os`...)
 // have short names that read well only as `ludusavi::Store`.
 pub use ludusavi::LudusaviManifest;
 pub use manifest::{
-    Entry, GameInfo, RootInfo, SkipReason, Skipped, SnapshotKind, SnapshotManifest,
+    CoveredRule, Entry, GameInfo, RootInfo, SkipReason, Skipped, SnapshotKind, SnapshotManifest,
 };
 pub use names::{GameKey, InvalidName, NameCase, RelPath, RootToken};
 pub use object_id::ObjectId;
 pub use placeholders::{BadValue, NotAbsolute, Placeholders, Unresolved};
 pub use restore::{
-    KeptFile, LeftAlone, PlannedFile, Recovered, Refusal, RestorePlan, RestoreSummary, Settled,
+    Abandoned, KeptFile, LeftAlone, PendingRestore, PlannedFile, Recovered, Refusal, RestorePlan,
+    RestoreSummary, Settled,
 };
 pub use rules::{Anchor, Exclusion, RuleError, SaveRule, Var};
 pub use scan::{FoundFile, Lost, ScanOptions, ScanReport, ScanWarning, UnresolvedRule, scan};

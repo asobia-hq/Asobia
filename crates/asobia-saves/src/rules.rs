@@ -184,6 +184,14 @@ impl SaveRule {
     pub(crate) fn parts(&self) -> &[RulePart] {
         &self.parts
     }
+
+    /// Whether a value placeholder (`<storeUserId>`) is left in the rule.
+    pub(crate) fn has_values(&self) -> bool {
+        self.parts.iter().any(|part| match part {
+            RulePart::AnyDepth => false,
+            RulePart::Name(pieces) => pieces.iter().any(|p| matches!(p, RulePiece::Value(_))),
+        })
+    }
 }
 
 impl fmt::Display for SaveRule {

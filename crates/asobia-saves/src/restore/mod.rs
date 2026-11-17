@@ -11,9 +11,10 @@
 //!     ──> capture_scan(kind pre_restore) ──> restore
 //!
 //! restore:  refusals, plan, pre_restore checks       (nothing changed yet)
-//!           journal "staging"  ──> stage/<n> files, hash-checked
-//!           journal "swapping" ──> live file to old/<n>, stage/<n> into place
-//!           check every file   ──> journal "committed" ──> clean up
+//!           journal "staging"   ──> folders, drafts next to targets, hash-checked
+//!           journal "swapping"  ──> live file to old/<n>, draft into place
+//!           check every file    ──> journal "committed"
+//!           check again, delete what is proven ──> journal "cleared" ──> done
 //! ```
 //!
 //! | File | What it does |
@@ -24,7 +25,8 @@
 //! | `work.rs` | carries the steps out, checks them, and settles a journal (finish or roll back) |
 //!
 //! Undo is a restore of the `pre_restore` snapshot. After a crash,
-//! [`Vault::recover_restores`] settles every journal left in the vault.
+//! [`Vault::recover_restores`] settles every journal left in the vault;
+//! [`Vault::abandon_restore`] gives one up that cannot be settled.
 
 mod journal;
 mod plan;
@@ -44,7 +46,7 @@ pub use plan::{LeftAlone, PlannedFile, RestorePlan};
 use crate::error::SavesError;
 use crate::fs::{EntryKind, Fs};
 use crate::manifest::RootInfo;
-use crate::names::{RelPath, RootToken};
+use crate::names::{GameKey, RelPath, RootToken};
 use crate::object_id::ObjectId;
 use crate::placeholders::Placeholders;
 use crate::rules::Anchor;
@@ -52,6 +54,10 @@ use crate::scan::ScanReport;
 use crate::vault::{ManifestRef, Vault};
 use journal::{JOURNAL_FORMAT, Journal, State};
 use work::Op;
+
+/// The start of the name of every work file and folder of a restore. The
+/// scan passes over such names, so they never end up in a snapshot.
+pub(crate) const WORK_PREFIX: &str = "~asobia-restore-";
 
 /// Why a restore was refused. Always before anything was changed. Paths
 /// are shown as `<root>/<path>`, never absolute.
@@ -78,6 +84,10 @@ pub enum Refusal {
     /// `<root>` (a store client's library) or `<winDir>` (invariant 12).
     #[error("root <{0}> is a store client's or the system's folder")]
     ProtectedRoot(String),
+    /// A path inside a folder that belongs to a store client, such as
+    /// Steam's `userdata` or Xbox's `wgs` (invariant 12).
+    #[error("{0} is inside a store client's folder")]
+    StoreClientFolder(String),
     #[error("the folder of root <{0}> is not known on this computer")]
     RootUnknown(String),
     /// Missing, a link, or a file.
@@ -104,14 +114,14 @@ pub enum Refusal {
 }
 
 /// A file restore moved aside and could not give back or prove to be in
-/// the vault. It stays in the work folder for a human; nothing deletes it.
+/// the vault. It stays where it is for a human; nothing deletes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptFile {
     pub root: RootToken,
-    /// Where the file was.
+    /// The save file it belongs to.
     pub path: RelPath,
     /// Where it is now, relative to the root folder
-    /// (`~asobia-restore-<op>/old/<n>`).
+    /// (`~asobia-restore-<op>/old/<n>`, or a draft next to `path`).
     pub work_file: String,
 }
 
@@ -124,14 +134,20 @@ pub struct RestoreSummary {
     pub added: usize,
     pub removed: usize,
     pub unchanged: usize,
+    /// Snapshot files not put back: the current scan does not cover them.
+    pub not_restored: usize,
     pub kept: Vec<KeptFile>,
-    /// `false` if the files are restored but the clean-up of work folders
+    /// Moves that had to fall back to check-then-rename, where a file
+    /// written at that moment would have been replaced (a file system
+    /// without hard links, or a read-only file).
+    pub unguarded_moves: usize,
+    /// `false` if the files are restored but the clean-up of work files
     /// did not finish. The journal then stays, and
     /// [`Vault::recover_restores`] finishes the clean-up.
     pub cleaned_up: bool,
 }
 
-/// How recovery settled one journal.
+/// How a journal was settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Settled {
     /// The restore had not touched live files yet; its work was cleared.
@@ -140,14 +156,38 @@ pub enum Settled {
     RolledBack,
     /// The restore was done; its clean-up was finished.
     Finished,
+    /// Only the removal of empty work folders was left.
+    CleanedUp,
 }
 
-/// One journal [`Vault::recover_restores`] settled.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One journal [`Vault::recover_restores`] looked at.
+#[derive(Debug)]
 pub struct Recovered {
+    pub game: GameKey,
     pub op: Uuid,
-    pub settled: Settled,
+    /// How it was settled, or why it could not be. A journal that could
+    /// not be settled stays; [`Vault::abandon_restore`] gives it up.
+    pub outcome: Result<Settled, SavesError>,
     pub kept: Vec<KeptFile>,
+}
+
+/// A restore whose journal is still in the vault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRestore {
+    pub game: GameKey,
+    pub op: Uuid,
+}
+
+/// What [`Vault::abandon_restore`] left behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Abandoned {
+    pub game: GameKey,
+    pub op: Uuid,
+    /// The snapshot that undoes the restore, if the journal could be read.
+    pub pre_restore: Option<Uuid>,
+    /// Where leftovers may be, as `<root>/...`: work folders and drafts.
+    /// Read from the journal; nothing was looked at or touched.
+    pub leftovers: Vec<String>,
 }
 
 impl<F: Fs> Vault<F> {
@@ -173,9 +213,10 @@ impl<F: Fs> Vault<F> {
     /// `current` with that kind right before. Restoring `pre_restore`
     /// later undoes this restore (invariant 5).
     ///
-    /// On `Ok`, the files on disk equal the snapshot (invariant 4). On
-    /// `Err`, they are as they were: put back already, or by
-    /// [`Vault::recover_restores`] if the putting back failed too.
+    /// On `Ok`, the files on disk equal the snapshot (invariant 4), except
+    /// the files listed as not restored. On `Err`, they are as they were:
+    /// put back already, or by [`Vault::recover_restores`] if the putting
+    /// back failed too.
     pub fn restore(
         &self,
         target: &ManifestRef,
@@ -183,7 +224,7 @@ impl<F: Fs> Vault<F> {
         current: &ScanReport,
         places: &Placeholders,
     ) -> Result<RestoreSummary, SavesError> {
-        if !self.restore_journals()?.is_empty() {
+        if !self.restore_journals_of(&target.game)?.is_empty() {
             return Err(SavesError::RestorePending);
         }
         let target = self.read_manifest(target)?;
@@ -198,7 +239,9 @@ impl<F: Fs> Vault<F> {
             added: plan.shown.add.len(),
             removed: plan.shown.remove.len(),
             unchanged: plan.shown.unchanged.len(),
+            not_restored: plan.shown.not_restored.len(),
             kept: Vec::new(),
+            unguarded_moves: 0,
             cleaned_up: true,
         };
         if plan.steps.is_empty() {
@@ -221,17 +264,13 @@ impl<F: Fs> Vault<F> {
             steps: plan.steps,
         };
         let mut op = Op::new(self, journal, plan.roots);
-        // Before anything is made, so that recovery knows of every work
-        // folder that may exist.
+        // Before anything is made, so that recovery knows of everything
+        // that may exist.
         op.save(State::Staging)?;
-        if let Err(err) = op.run(&target) {
-            // Puts everything back. If that fails too (the disk is gone),
-            // the journal stays and recovery finishes it.
-            if op.settle().is_ok() {
-                let _ = op.forget();
-            }
-            return Err(err);
+        if let Err(err) = op.run(&plan.checked) {
+            return Err(Self::roll_back_after(&mut op, err));
         }
+        summary.unguarded_moves = op.unguarded_moves();
         match op.settle() {
             Ok((_, kept)) => {
                 summary.kept = kept;
@@ -242,10 +281,35 @@ impl<F: Fs> Vault<F> {
         Ok(summary)
     }
 
-    /// The ids of restores whose journal is still in the vault. While there
-    /// is one, [`Vault::restore`] refuses to start.
-    pub fn pending_restores(&self) -> Result<Vec<Uuid>, SavesError> {
-        self.restore_journals()
+    /// Rolls a failed restore back right away and says what happened. If
+    /// the rollback fails too (the disk is gone), the journal stays and
+    /// recovery finishes it; the first error is what counts.
+    fn roll_back_after(op: &mut Op<'_, F>, err: SavesError) -> SavesError {
+        match op.settle() {
+            Ok((_, kept)) => {
+                let _ = op.forget();
+                if kept.is_empty() {
+                    err
+                } else {
+                    SavesError::RestoreRolledBack {
+                        cause: Box::new(err),
+                        kept,
+                    }
+                }
+            }
+            Err(_) => err,
+        }
+    }
+
+    /// The restores whose journal is still in the vault. While a game has
+    /// one, [`Vault::restore`] and [`Vault::capture_scan`] refuse that
+    /// game.
+    pub fn pending_restores(&self) -> Result<Vec<PendingRestore>, SavesError> {
+        Ok(self
+            .restore_journals()?
+            .into_iter()
+            .map(|(game, op)| PendingRestore { game, op })
+            .collect())
     }
 
     /// Settles every unfinished restore: rolls back one that crashed in
@@ -254,32 +318,72 @@ impl<F: Fs> Vault<F> {
     /// files. It needs the placeholders because journals hold no absolute
     /// paths.
     ///
-    /// Stops at the first journal it cannot settle and leaves that journal
-    /// (and the ones after it) in place.
+    /// Each journal gets its own [`Recovered`]; one that cannot be settled
+    /// stays, blocks only its own game, and does not stop the others.
     pub fn recover_restores(&self, places: &Placeholders) -> Result<Vec<Recovered>, SavesError> {
         let mut recovered = Vec::new();
-        for op_id in self.restore_journals()? {
-            let journal: Journal = self.read_restore_journal(op_id)?;
-            if journal.format != JOURNAL_FORMAT || journal.op != op_id {
-                return Err(SavesError::BadJournal {
-                    op: op_id.to_string(),
-                    reason: format!("format {} or id does not match", journal.format),
-                });
-            }
-            let mut dirs = BTreeMap::new();
-            for (root, info) in &journal.roots {
-                dirs.insert(root.clone(), resolve_root(places, root, info)?);
-            }
-            let mut op = Op::new(self, journal, dirs);
-            let (settled, kept) = op.settle()?;
-            op.forget()?;
+        for (game, op) in self.restore_journals()? {
+            let (outcome, kept) = match self.recover_one(&game, op, places) {
+                Ok((settled, kept)) => (Ok(settled), kept),
+                Err(err) => (Err(err), Vec::new()),
+            };
             recovered.push(Recovered {
-                op: op_id,
-                settled,
+                game,
+                op,
+                outcome,
                 kept,
             });
         }
         Ok(recovered)
+    }
+
+    fn recover_one(
+        &self,
+        game: &GameKey,
+        op_id: Uuid,
+        places: &Placeholders,
+    ) -> Result<(Settled, Vec<KeptFile>), SavesError> {
+        let journal: Journal = self.read_restore_journal(game, op_id)?;
+        if journal.format != JOURNAL_FORMAT || journal.op != op_id || journal.game != *game {
+            return Err(SavesError::BadJournal {
+                op: op_id.to_string(),
+                reason: format!(
+                    "format {}, or its id or game does not match its file",
+                    journal.format
+                ),
+            });
+        }
+        let mut dirs = BTreeMap::new();
+        for (root, info) in &journal.roots {
+            dirs.insert(root.clone(), resolve_root(places, root, info)?);
+        }
+        let mut op = Op::new(self, journal, dirs);
+        let settled = op.settle()?;
+        op.forget()?;
+        Ok(settled)
+    }
+
+    /// Gives up an unfinished restore that cannot be settled (its work
+    /// folder was deleted, its journal is unreadable). Changes no save
+    /// file and deletes nothing: work folders and drafts stay where they
+    /// are, and the journal is renamed to `<op>.abandoned.json`, so it no
+    /// longer blocks the game. The result says which snapshot undoes the
+    /// restore and where leftovers may be.
+    pub fn abandon_restore(&self, game: &GameKey, op: Uuid) -> Result<Abandoned, SavesError> {
+        if !self.restore_journals_of(game)?.contains(&op) {
+            return Err(SavesError::RestoreNotFound(op.to_string()));
+        }
+        let journal = self.read_restore_journal::<Journal>(game, op).ok();
+        self.mark_restore_abandoned(game, op)?;
+        Ok(Abandoned {
+            game: game.clone(),
+            op,
+            pre_restore: journal.as_ref().map(|j| j.pre_restore),
+            leftovers: journal
+                .as_ref()
+                .map(work::leftover_places)
+                .unwrap_or_default(),
+        })
     }
 }
 

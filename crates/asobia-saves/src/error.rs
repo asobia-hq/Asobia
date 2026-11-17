@@ -8,7 +8,7 @@ use std::io;
 
 use crate::names::InvalidName;
 use crate::object_id::ObjectId;
-use crate::restore::Refusal;
+use crate::restore::{KeptFile, Refusal};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SavesError {
@@ -101,8 +101,20 @@ pub enum SavesError {
     #[error("{0} did not match the snapshot; the restore was rolled back")]
     RestoreMismatch(String),
 
+    /// A restore failed and was rolled back, but the rollback had to keep
+    /// files (their place was taken in the meantime): they are listed.
+    #[error("{cause}; the rollback kept {} file(s) aside", .kept.len())]
+    RestoreRolledBack {
+        cause: Box<SavesError>,
+        kept: Vec<KeptFile>,
+    },
+
     #[error("restore journal {op} is unreadable: {reason}")]
     BadJournal { op: String, reason: String },
+
+    /// `abandon_restore` was given a restore that has no pending journal.
+    #[error("no unfinished restore {0} for this game")]
+    RestoreNotFound(String),
 
     /// An unfinished restore's work folder is not in the folder the
     /// placeholder stands for now (the folder may have moved). Nothing was

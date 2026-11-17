@@ -32,6 +32,11 @@ pub(crate) enum State {
     RolledBack,
     /// The result was checked and is final. Only clean-up is left.
     Committed,
+    /// Every file to delete is deleted; only the empty work folders are
+    /// left to remove. Written before they are removed, so that in the
+    /// states above a missing work folder always means "moved or deleted
+    /// by someone else".
+    Cleared,
 }
 
 /// One change to the live files. Its position in the journal (`n`) names

@@ -288,6 +288,33 @@ impl fmt::Debug for Placeholders {
     }
 }
 
+// ----- added for restore: a pattern as rule text ------------------------
+
+impl RootPattern {
+    /// The pattern as a rule with only its folder placeholder left
+    /// (`<root>/userdata/111/remote`), for the `rules` field of a manifest.
+    /// Values are plain names, so the text reads back as the same pattern.
+    pub(crate) fn text(&self) -> String {
+        let mut text = format!("<{}>", self.root);
+        for part in &self.parts {
+            text.push('/');
+            match part {
+                GlobPart::AnyDepth => text.push_str("**"),
+                GlobPart::Name(pieces) => {
+                    for piece in pieces {
+                        match piece {
+                            GlobPiece::Text(plain) => text.push_str(plain),
+                            GlobPiece::AnyRun => text.push('*'),
+                            GlobPiece::AnyChar => text.push('?'),
+                        }
+                    }
+                }
+            }
+        }
+        text
+    }
+}
+
 impl fmt::Debug for RootPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RootPattern")

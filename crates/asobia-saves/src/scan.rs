@@ -16,9 +16,10 @@ use std::path::{Path, PathBuf};
 
 use crate::fs::{EntryKind, Fs, SaveDirItem};
 use crate::glob::{GlobPart, GlobPiece, Progress, path_matches};
-use crate::manifest::{RootInfo, SkipReason, Skipped};
+use crate::manifest::{CoveredRule, RootInfo, SkipReason, Skipped};
 use crate::names::{NameCase, RelPath, RootToken, display_name, name_problem};
 use crate::placeholders::{Placeholders, RootPattern, Unresolved};
+use crate::restore::WORK_PREFIX;
 use crate::rules::{Exclusion, SaveRule};
 
 /// How many folders deep the scan goes below a root. Saves are never this
@@ -149,6 +150,12 @@ pub struct ScanReport {
     /// The scan hit [`ScanOptions::max_files`] and did not finish. Such a
     /// report cannot become a snapshot.
     pub stopped_early: bool,
+    /// Every rule of the scan and the patterns it became (none if it did
+    /// not resolve). With `exclusions`, this is what the scan covered; a
+    /// snapshot keeps it, and restore relies on it.
+    pub rules: Vec<CoveredRule>,
+    /// The exclusions the scan used.
+    pub exclusions: Vec<Exclusion>,
 }
 
 impl ScanReport {
@@ -181,12 +188,20 @@ pub fn scan<F: Fs>(
             .map(|dir| case.path_parts(dir))
             .collect(),
         seen: BTreeSet::new(),
-        report: ScanReport::default(),
+        report: ScanReport {
+            exclusions: options.exclusions.clone(),
+            ..ScanReport::default()
+        },
     };
     for rule in rules {
+        let mut covered = CoveredRule {
+            rule: rule.as_str().to_owned(),
+            patterns: Vec::new(),
+        };
         match places.expand(rule) {
             Ok(patterns) => {
                 for pattern in patterns {
+                    covered.patterns.push(pattern.text());
                     walk.walk_pattern(&pattern);
                 }
             }
@@ -195,6 +210,7 @@ pub fn scan<F: Fs>(
                 reason,
             }),
         }
+        walk.report.rules.push(covered);
     }
     let mut report = walk.report;
     if !rules.is_empty() && report.unresolved.len() == rules.len() {
@@ -298,6 +314,10 @@ impl<F: Fs> Walk<'_, F> {
                 return;
             }
             let name = item.name.to_string_lossy();
+            // A restore's own drafts and work folders, never saves.
+            if name.starts_with(WORK_PREFIX) {
+                continue;
+            }
             let next = progress.step(pattern, &name, self.case);
             if !next.is_dead() {
                 let named = progress.names_outright(pattern, &name, self.case);
@@ -804,6 +824,9 @@ mod tests {
             unsupported()
         }
         fn remove_dir(&self, _: &Path) -> io::Result<()> {
+            unsupported()
+        }
+        fn move_no_replace(&self, _: &Path, _: &Path) -> io::Result<crate::fs::Moved> {
             unsupported()
         }
     }

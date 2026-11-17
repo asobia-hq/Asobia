@@ -72,7 +72,10 @@ impl<F: Fs> Vault<F> {
     /// The report should be fresh: files created after the scan are not
     /// in it. Scan right before capturing.
     ///
-    /// A report that stopped early is refused: it would miss files.
+    /// A report that stopped early is refused: it would miss files. So is a
+    /// snapshot of a game whose restore is unfinished (see
+    /// [`Vault::recover_restores`]). The manifest records the report's
+    /// rules and exclusions: what the snapshot covered.
     pub fn capture_scan(
         &self,
         mut info: NewSnapshot,
@@ -82,9 +85,21 @@ impl<F: Fs> Vault<F> {
         if report.stopped_early {
             return Err(SavesError::ScanStoppedEarly);
         }
+        // A half-restored game is not a state to keep: recover first.
+        if !self.restore_journals_of(&info.game.key)?.is_empty() {
+            return Err(SavesError::RestorePending);
+        }
         info.roots
             .extend(report.roots.iter().map(|(k, v)| (k.clone(), v.clone())));
         let mut writer = self.begin_snapshot(info)?;
+        writer.set_coverage(
+            report.rules.clone(),
+            report
+                .exclusions
+                .iter()
+                .map(|e| e.as_str().to_owned())
+                .collect(),
+        );
         let missed_rules = report.unresolved.iter().any(|u| u.reason.is_failure());
         if !report.lost.is_empty() || missed_rules {
             writer.mark_lost();
@@ -294,6 +309,9 @@ mod tests {
         }
         fn remove_dir(&self, path: &Path) -> io::Result<()> {
             StdFs.remove_dir(path)
+        }
+        fn move_no_replace(&self, from: &Path, to: &Path) -> io::Result<crate::fs::Moved> {
+            StdFs.move_no_replace(from, to)
         }
     }
 

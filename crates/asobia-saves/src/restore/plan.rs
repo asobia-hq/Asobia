@@ -2,8 +2,8 @@
 //! reason to refuse, worked out before anything is touched. Making a plan
 //! only lists folders, looks at entries and reads files.
 //!
-//! The rules are in `docs/spec/restore.md`, "The plan" and "What is
-//! refused".
+//! The rules are in `docs/spec/restore.md`, "What a snapshot covered",
+//! "The plan" and "What is refused".
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -14,11 +14,30 @@ use super::journal::Step;
 use super::{Refusal, hash_file, kind_of, resolve_root, shown, under_root};
 use crate::error::SavesError;
 use crate::fs::{EntryKind, Fs};
-use crate::manifest::{Entry, SnapshotKind, SnapshotManifest};
+use crate::glob::path_matches;
+use crate::manifest::{CoveredRule, Entry, SnapshotKind, SnapshotManifest};
 use crate::names::{NameCase, RelPath, RootToken};
-use crate::placeholders::Placeholders;
+use crate::placeholders::{Placeholders, RootPattern};
+use crate::rules::{Anchor, Exclusion, SaveRule};
 use crate::scan::{FoundFile, ScanReport};
 use crate::vault::Vault;
+
+/// Folders that belong to a store client, by the placeholder they are
+/// under (invariant 12). Restore never writes or removes anything inside
+/// them, whichever placeholder a path comes through. The table in
+/// `docs/spec/restore.md` explains each.
+const CLIENT_FOLDERS: &[(Anchor, &str)] = &[
+    (Anchor::WinLocalAppData, "Packages/*/SystemAppData/wgs"),
+    (Anchor::WinLocalAppData, "EpicGamesLauncher"),
+    (Anchor::Home, ".steam/steam/userdata"),
+    (Anchor::Home, ".steam/root/userdata"),
+    (Anchor::Home, ".local/share/Steam/userdata"),
+    (
+        Anchor::Home,
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam/userdata",
+    ),
+    (Anchor::XdgData, "Steam/userdata"),
+];
 
 /// One file in a plan, as the user sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +52,13 @@ pub struct PlannedFile {
 /// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftAlone {
+    /// The snapshot is not complete: it may have lost a root or missed
+    /// files, so a restore of it removes nothing.
+    SnapshotIncomplete,
+    /// No pattern of the snapshot covers the file: a rule added or widened
+    /// since, a rule that did not resolve then, or a snapshot that does
+    /// not record its rules.
+    NotCovered,
     /// Its root is not one the snapshot looked at.
     RootNotInSnapshot,
     /// The snapshot recorded this path (or a folder above it) as skipped,
@@ -54,6 +80,10 @@ pub struct RestorePlan {
     pub remove: Vec<PlannedFile>,
     pub unchanged: Vec<PlannedFile>,
     pub left_alone: Vec<(PlannedFile, LeftAlone)>,
+    /// Snapshot files the current scan does not cover (excluded now, or no
+    /// current rule reaches them). They are not put back: undo could not
+    /// take them away again.
+    pub not_restored: Vec<PlannedFile>,
 }
 
 /// A plan with what the restore itself needs. It holds absolute folders,
@@ -64,6 +94,9 @@ pub(crate) struct Plan {
     pub(crate) roots: BTreeMap<RootToken, PathBuf>,
     /// In order: folders (parents first), removes, replaces, adds.
     pub(crate) steps: Vec<Step>,
+    /// The snapshot files that must be on disk afterwards: the ones added,
+    /// replaced or found unchanged.
+    pub(crate) checked: Vec<Entry>,
 }
 
 /// The undo snapshot must be a complete `pre_restore` of the same game
@@ -96,7 +129,7 @@ impl<F: Fs> Vault<F> {
         if !current.looks_complete() {
             return Err(Refusal::ScanIncomplete.into());
         }
-        let mut planner = Planner::new(self, target, places.case());
+        let mut planner = Planner::new(self, target, current, places);
         for (root, info) in &target.roots {
             let dir = resolve_root(places, root, info)?;
             planner.add_root(root, dir)?;
@@ -146,12 +179,107 @@ impl<F: Fs> Vault<F> {
     }
 }
 
-/// A root folder and where it really is.
+/// What a scan covered: its patterns, rooted at placeholders, and its
+/// exclusions. A path is covered when a pattern matches it (or a folder
+/// above it) and no exclusion does, the way the scan walks.
+struct Coverage {
+    patterns: Vec<RootPattern>,
+    exclusions: Vec<Exclusion>,
+}
+
+impl Coverage {
+    /// From recorded rules. A pattern this computer cannot place (its
+    /// folder is unknown here) covers nothing: less coverage only ever
+    /// means fewer changes.
+    fn new(rules: &[CoveredRule], exclusions: Vec<Exclusion>, places: &Placeholders) -> Self {
+        let patterns = rules
+            .iter()
+            .flat_map(|rule| &rule.patterns)
+            .filter_map(|text| SaveRule::parse(text).ok())
+            .filter_map(|rule| places.expand(&rule).ok())
+            .flatten()
+            .collect();
+        Self {
+            patterns,
+            exclusions,
+        }
+    }
+
+    /// Covers nothing: a snapshot that does not record its rules.
+    fn nothing() -> Self {
+        Self {
+            patterns: Vec::new(),
+            exclusions: Vec::new(),
+        }
+    }
+
+    /// What a snapshot covered, from its manifest.
+    fn of_snapshot(target: &SnapshotManifest, places: &Placeholders) -> Self {
+        let Some(rules) = &target.rules else {
+            return Self::nothing();
+        };
+        let exclusions = target
+            .exclusions
+            .iter()
+            .flatten()
+            .filter_map(|text| Exclusion::parse(text).ok())
+            .collect();
+        Self::new(rules, exclusions, places)
+    }
+
+    fn covers(&self, root: &RootToken, rel: &RelPath, case: NameCase) -> bool {
+        let parts: Vec<&str> = rel.parts().collect();
+        let matched = self
+            .patterns
+            .iter()
+            .any(|pattern| pattern.root == *root && path_matches(&pattern.parts, &parts, case));
+        matched
+            && !self
+                .exclusions
+                .iter()
+                .any(|exclusion| path_matches(exclusion.parts(), &parts, case))
+    }
+}
+
+/// The client folders of [`CLIENT_FOLDERS`] on this computer: each as the
+/// real folder of its placeholder (path parts, ignoring case) and the
+/// pattern below it.
+struct ClientFolders(Vec<(Vec<String>, Exclusion)>);
+
+impl ClientFolders {
+    fn new(places: &Placeholders) -> Self {
+        let folders = CLIENT_FOLDERS
+            .iter()
+            .filter_map(|(anchor, pattern)| {
+                let dir = places.folder(*anchor)?;
+                let pattern = Exclusion::parse(pattern).ok()?;
+                Some((NameCase::Insensitive.path_parts(dir), pattern))
+            })
+            .collect();
+        Self(folders)
+    }
+
+    /// Whether a real path (path parts, ignoring case) is inside a client
+    /// folder.
+    fn contain(&self, place: &[String]) -> bool {
+        self.0.iter().any(|(dir, pattern)| {
+            place.strip_prefix(dir.as_slice()).is_some_and(|rest| {
+                let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+                path_matches(pattern.parts(), &rest, NameCase::Insensitive)
+            })
+        })
+    }
+}
+
+/// A root folder and where it is.
 struct Root {
     dir: PathBuf,
     /// The real place of the folder (links and short names resolved),
     /// as path parts ignoring case, to compare with the vault's place.
     place: Vec<String>,
+    /// The folder as given, as path parts ignoring case, to compare with
+    /// the client folders (which are given the same way).
+    given: Vec<String>,
 }
 
 /// A folder on the way to a target file: there already, or to be made.
@@ -166,6 +294,12 @@ struct Planner<'a, F: Fs> {
     vault: &'a Vault<F>,
     target: &'a SnapshotManifest,
     case: NameCase,
+    /// What the target snapshot covered: only those files are removed.
+    target_covers: Coverage,
+    /// What the current scan covers: only those snapshot files are put
+    /// back, so that undo can take them away again.
+    current_covers: Coverage,
+    clients: ClientFolders,
     /// Where the vault really is, as path parts ignoring case.
     vault_place: Vec<String>,
     roots: BTreeMap<RootToken, Root>,
@@ -178,15 +312,24 @@ struct Planner<'a, F: Fs> {
     removes: Vec<Step>,
     replaces: Vec<Step>,
     adds: Vec<Step>,
+    checked: Vec<Entry>,
     shown: RestorePlan,
 }
 
 impl<'a, F: Fs> Planner<'a, F> {
-    fn new(vault: &'a Vault<F>, target: &'a SnapshotManifest, case: NameCase) -> Self {
+    fn new(
+        vault: &'a Vault<F>,
+        target: &'a SnapshotManifest,
+        current: &ScanReport,
+        places: &Placeholders,
+    ) -> Self {
         let mut planner = Self {
             vault,
             target,
-            case,
+            case: places.case(),
+            target_covers: Coverage::of_snapshot(target, places),
+            current_covers: Coverage::new(&current.rules, current.exclusions.clone(), places),
+            clients: ClientFolders::new(places),
             vault_place: Vec::new(),
             roots: BTreeMap::new(),
             folders: BTreeMap::new(),
@@ -195,6 +338,7 @@ impl<'a, F: Fs> Planner<'a, F> {
             removes: Vec::new(),
             replaces: Vec::new(),
             adds: Vec::new(),
+            checked: Vec::new(),
             shown: RestorePlan {
                 snapshot: target.id,
                 snapshot_complete: target.complete,
@@ -203,6 +347,7 @@ impl<'a, F: Fs> Planner<'a, F> {
                 remove: Vec::new(),
                 unchanged: Vec::new(),
                 left_alone: Vec::new(),
+                not_restored: Vec::new(),
             },
         };
         planner.vault_place = planner.place_of(vault.dir());
@@ -221,10 +366,9 @@ impl<'a, F: Fs> Planner<'a, F> {
         NameCase::Insensitive.path_parts(real.as_deref().unwrap_or(path))
     }
 
-    /// The real place of a path inside a root. No link is on the way (that
-    /// is checked), so it is the root's place plus the names.
-    fn place_in(&self, root: &Root, rel: &RelPath) -> Vec<String> {
-        let mut place = root.place.clone();
+    /// `base` with the names of `rel` added, ignoring case.
+    fn with_names(base: &[String], rel: &RelPath) -> Vec<String> {
+        let mut place = base.to_vec();
         place.extend(rel.parts().map(|part| NameCase::Insensitive.key(part)));
         place
     }
@@ -240,6 +384,19 @@ impl<'a, F: Fs> Planner<'a, F> {
             .ok_or_else(|| SavesError::UnknownRoot(root.to_string()))
     }
 
+    /// Refuses a path inside the vault or inside a store client's folder:
+    /// nothing is ever written to or removed from either.
+    fn refuse_protected(&self, root: &RootToken, rel: &RelPath) -> Result<(), SavesError> {
+        let found = self.root(root)?;
+        if Self::with_names(&found.place, rel).starts_with(&self.vault_place) {
+            return Err(Refusal::InsideVault(shown(root, rel)).into());
+        }
+        if self.clients.contain(&Self::with_names(&found.given, rel)) {
+            return Err(Refusal::StoreClientFolder(shown(root, rel)).into());
+        }
+        Ok(())
+    }
+
     /// Checks a root folder: a plain folder, not inside the vault.
     fn add_root(&mut self, root: &RootToken, dir: PathBuf) -> Result<(), SavesError> {
         let shown_root = format!("<{root}>");
@@ -250,7 +407,8 @@ impl<'a, F: Fs> Planner<'a, F> {
         if place.starts_with(&self.vault_place) {
             return Err(Refusal::InsideVault(shown_root).into());
         }
-        self.roots.insert(root.clone(), Root { dir, place });
+        let given = NameCase::Insensitive.path_parts(&dir);
+        self.roots.insert(root.clone(), Root { dir, place, given });
         Ok(())
     }
 
@@ -287,13 +445,27 @@ impl<'a, F: Fs> Planner<'a, F> {
         entry: &Entry,
         found: Option<&'f FoundFile>,
     ) -> Result<Option<&'f FoundFile>, SavesError> {
-        let shown_path = shown(&entry.root, &entry.path);
-        let root = self.root(&entry.root)?;
-        let dest = under_root(&root.dir, &entry.root, &entry.path)?;
-        let place = self.place_in(root, &entry.path);
-        if place.starts_with(&self.vault_place) {
-            return Err(Refusal::InsideVault(shown_path).into());
+        let file = PlannedFile {
+            root: entry.root.clone(),
+            path: entry.path.clone(),
+            size: entry.size,
+        };
+        if !self
+            .current_covers
+            .covers(&entry.root, &entry.path, self.case)
+        {
+            self.shown.not_restored.push(file);
+            return Ok(found);
         }
+        let shown_path = shown(&entry.root, &entry.path);
+        self.refuse_protected(&entry.root, &entry.path)?;
+        let (dest, place) = {
+            let root = self.root(&entry.root)?;
+            (
+                under_root(&root.dir, &entry.root, &entry.path)?,
+                Self::with_names(&root.place, &entry.path),
+            )
+        };
         if !self.taken.insert(place) {
             return Err(Refusal::SameFileTwice(shown_path).into());
         }
@@ -301,11 +473,6 @@ impl<'a, F: Fs> Planner<'a, F> {
         let (found, other_file) = match found {
             Some(f) if f.path != entry.path && !self.same_file(&dest, &f.real) => (None, Some(f)),
             found => (found, None),
-        };
-        let file = PlannedFile {
-            root: entry.root.clone(),
-            path: entry.path.clone(),
-            size: entry.size,
         };
         match kind_of(self.fs(), &dest, &shown_path)? {
             None => {
@@ -319,25 +486,28 @@ impl<'a, F: Fs> Planner<'a, F> {
             Some(EntryKind::File) => {
                 let now = hash_file(self.fs(), &dest, &shown_path)?;
                 if now == entry.object {
+                    // Not touched, so it keeps the name it has, also where
+                    // that differs from the snapshot's in letter case.
                     self.shown.unchanged.push(file);
-                    return Ok(other_file);
+                } else {
+                    // The name as it is on disk, when the scan saw the
+                    // file. A file the scan did not report keeps the
+                    // snapshot's name; the undo check will refuse it unless
+                    // the undo snapshot holds it anyway.
+                    let live = found.map_or_else(|| entry.path.clone(), |f| f.path.clone());
+                    self.replaces.push(Step::Replace {
+                        root: entry.root.clone(),
+                        live,
+                        path: entry.path.clone(),
+                        old: now,
+                        new: entry.object,
+                    });
+                    self.shown.replace.push(file);
                 }
-                // The name as it is on disk, when the scan saw the file.
-                // A file the scan did not report keeps the snapshot's name;
-                // the undo check will refuse it unless the undo snapshot
-                // holds it anyway.
-                let live = found.map_or_else(|| entry.path.clone(), |f| f.path.clone());
-                self.replaces.push(Step::Replace {
-                    root: entry.root.clone(),
-                    live,
-                    path: entry.path.clone(),
-                    old: now,
-                    new: entry.object,
-                });
-                self.shown.replace.push(file);
             }
             Some(_) => return Err(Refusal::TargetNotAFile(shown_path).into()),
         }
+        self.checked.push(entry.clone());
         Ok(other_file)
     }
 
@@ -397,26 +567,31 @@ impl<'a, F: Fs> Planner<'a, F> {
         Ok(found)
     }
 
-    /// Plans a current file the snapshot does not hold: removed, unless it
-    /// is to be left alone.
+    /// Plans a current file the snapshot does not hold: removed only when
+    /// the snapshot is complete and covered it; otherwise left alone.
     fn plan_leftover(&mut self, file: &FoundFile) -> Result<(), SavesError> {
-        if self.under_a_skip(&file.root, &file.path) {
-            self.left_alone(file, LeftAlone::SkippedInSnapshot);
-            return Ok(());
-        }
-        let (path, inside_vault) = {
+        let inside_vault = {
             let root = self.root(&file.root)?;
-            let place = self.place_in(root, &file.path);
-            (
-                under_root(&root.dir, &file.root, &file.path)?,
-                place.starts_with(&self.vault_place),
-            )
+            Self::with_names(&root.place, &file.path).starts_with(&self.vault_place)
         };
-        if inside_vault {
-            self.left_alone(file, LeftAlone::InsideVault);
+        let why = if inside_vault {
+            Some(LeftAlone::InsideVault)
+        } else if !self.target.complete {
+            Some(LeftAlone::SnapshotIncomplete)
+        } else if self.under_a_skip(&file.root, &file.path) {
+            Some(LeftAlone::SkippedInSnapshot)
+        } else if !self.target_covers.covers(&file.root, &file.path, self.case) {
+            Some(LeftAlone::NotCovered)
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            self.left_alone(file, why);
             return Ok(());
         }
+        self.refuse_protected(&file.root, &file.path)?;
         let shown_path = shown(&file.root, &file.path);
+        let path = under_root(&self.root(&file.root)?.dir, &file.root, &file.path)?;
         match kind_of(self.fs(), &path, &shown_path)? {
             None => {} // gone since the scan: nothing to remove
             Some(EntryKind::File) => {
@@ -475,6 +650,7 @@ impl<'a, F: Fs> Planner<'a, F> {
                 .map(|(token, root)| (token, root.dir))
                 .collect(),
             steps,
+            checked: self.checked,
         }
     }
 }

@@ -15,10 +15,10 @@ pub(crate) use super::journal::State;
 use super::journal::{JOURNAL_FORMAT, Journal, Step};
 use super::*;
 use crate::capture::ReadOptions;
-use crate::fs::{DirItem, EntryMeta, SaveDirItem, StdFs};
+use crate::fs::{DirItem, EntryMeta, Moved, SaveDirItem, StdFs};
 use crate::manifest::{SkipReason, SnapshotKind, SnapshotManifest};
 use crate::names::NameCase;
-use crate::rules::SaveRule;
+use crate::rules::{Exclusion, SaveRule};
 use crate::scan::{ScanOptions, scan};
 use crate::test_support::{CrashingFs, link_folder, new_snapshot};
 use crate::writer::NewSnapshot;
@@ -112,8 +112,19 @@ impl Fixture {
     }
 
     pub(crate) fn scan_rule(&self, rule: &str) -> ScanReport {
-        let rules = [SaveRule::parse(rule).unwrap()];
-        scan(&StdFs, &self.places, &rules, &ScanOptions::default())
+        self.scan_with(&[rule], &[])
+    }
+
+    pub(crate) fn scan_with(&self, rules: &[&str], exclusions: &[&str]) -> ScanReport {
+        let rules: Vec<_> = rules.iter().map(|r| SaveRule::parse(r).unwrap()).collect();
+        let options = ScanOptions {
+            exclusions: exclusions
+                .iter()
+                .map(|e| Exclusion::parse(e).unwrap())
+                .collect(),
+            ..ScanOptions::default()
+        };
+        scan(&StdFs, &self.places, &rules, &options)
     }
 
     pub(crate) fn scan(&self) -> ScanReport {
@@ -413,18 +424,20 @@ fn a_file_changed_since_the_pre_restore_is_refused() {
     assert_eq!(fx.files(), before);
 }
 
-/// A file the scan did not see (excluded now) but the restore would
-/// replace is not in the undo snapshot either: refused.
+/// Snapshot files the current scan does not cover are not put back, and
+/// whatever is at their place now stays: the undo snapshot does not hold
+/// it, and undo could not take a restored file away again.
 #[test]
-fn a_file_outside_the_scan_is_never_replaced_without_a_backup() {
+fn a_file_outside_the_scan_is_not_restored() {
     let fx = Fixture::new();
     let target = then_and_now(&fx);
     let report = fx.scan_rule("<home>/Game/same.sav");
     let pre = fx.snapshot(&report, SnapshotKind::PreRestore);
-    assert_eq!(
-        refusal(fx.vault().restore(&target, &pre, &report, &fx.places)),
-        Refusal::NotInPreRestore("<home>/Game/a.sav".into())
-    );
+    let summary = fx
+        .vault()
+        .restore(&target, &pre, &report, &fx.places)
+        .unwrap();
+    assert_eq!((summary.not_restored, summary.unchanged), (3, 1));
     assert_eq!(fx.files(), as_map(NOW));
 }
 
@@ -467,8 +480,17 @@ fn a_link_on_the_way_is_refused_before_any_change() {
     let target = then_and_now(&fx);
     let elsewhere = tempfile::tempdir().unwrap();
     link_folder(elsewhere.path(), &fx.path("Game/sub"));
-    // A rule that does not walk into `sub`, so the scan is complete.
-    let report = fx.scan_rule("<home>/Game/*.sav");
+    // Rules that reach `sub` only through a wildcard with more rule to
+    // come: the scan passes the link over and is complete, and the
+    // snapshot's files in `sub` are still covered.
+    let report = fx.scan_with(
+        &[
+            "<home>/Game/*.sav",
+            "<home>/Game/*/b.sav",
+            "<home>/Game/*/*/c.sav",
+        ],
+        &[],
+    );
     let pre = fx.snapshot(&report, SnapshotKind::PreRestore);
     let before = fx.files();
     assert_eq!(
@@ -517,8 +539,11 @@ fn a_link_where_a_file_goes_is_never_replaced() {
     fx.set_files(&[("Game/x.sav", b"x")]);
     let elsewhere = tempfile::tempdir().unwrap();
     link_folder(elsewhere.path(), &fx.path("Game/a.sav"));
-    // A rule that does not name the link, so the scan is complete.
-    let report = fx.scan_rule("<home>/Game/x.sav");
+    // Any rule that reaches the link makes the scan record it and refuse;
+    // so this plays a link that appeared after the scan: the report says
+    // `<home>/Game` was covered, without having met the link.
+    let mut report = fx.scan_rule("<home>/Game/x.sav");
+    report.rules[0].patterns = vec!["<home>/Game".into()];
     assert_eq!(
         refusal(fx.vault().plan_restore(&target, &report, &fx.places)),
         Refusal::TargetNotAFile("<home>/Game/a.sav".into())
@@ -679,6 +704,163 @@ fn the_vault_inside_a_save_folder_is_left_alone() {
 #[test]
 fn skipped_paths_and_other_roots_are_left_alone() {
     let fx = Fixture::new();
+    fx.set_files(&[("Game/a.sav", b"then"), ("Game/logs/old.log", b"log")]);
+    let target = fx.snapshot(
+        &fx.scan_with(&["<home>/Game"], &["Game/logs"]),
+        SnapshotKind::Manual,
+    );
+    fx.set_files(&[
+        ("Game/a.sav", b"now"),
+        ("Game/logs/today.log", b"log"),
+        ("Game/logs.sav", b"not under the skipped folder"),
+    ]);
+    let other = tempfile::tempdir().unwrap();
+    fs::write(other.path().join("other.sav"), b"other").unwrap();
+    let mut places = fx.places.clone();
+    places
+        .set_folder(Anchor::WinAppData, other.path().to_path_buf())
+        .unwrap();
+    let rules = [
+        SaveRule::parse("<home>/Game").unwrap(),
+        SaveRule::parse("<winAppData>").unwrap(),
+    ];
+    let report = scan(&StdFs, &places, &rules, &ScanOptions::default());
+    let plan = fx.vault().plan_restore(&target, &report, &places).unwrap();
+    let alone: Vec<_> = plan
+        .left_alone
+        .iter()
+        .map(|(f, why)| (f.path.as_str(), *why))
+        .collect();
+    assert_eq!(
+        alone,
+        [
+            ("other.sav", LeftAlone::RootNotInSnapshot),
+            ("Game/logs/today.log", LeftAlone::SkippedInSnapshot),
+        ]
+    );
+    assert_eq!(names(&plan.remove), ["Game/logs.sav"]);
+    assert!(plan.snapshot_complete);
+}
+
+// ----- finding 1: never remove what the snapshot did not look at ---------
+
+/// A snapshot that lost a root (the folder was missing when it was taken)
+/// declares that root with no files. Every file there now must not count
+/// as "not in the snapshot": an incomplete snapshot removes nothing.
+#[test]
+fn finding_1_a_snapshot_that_lost_a_root_removes_nothing() {
+    let fx = Fixture::new();
+    let mut places = fx.places.clone();
+    places
+        .set_folder(Anchor::WinAppData, fx.path("AppData"))
+        .unwrap();
+    let rules = [
+        SaveRule::parse("<home>/Game").unwrap(),
+        SaveRule::parse("<winAppData>/Saves").unwrap(),
+    ];
+    fx.set_files(THEN);
+    let lost = scan(&StdFs, &places, &rules, &ScanOptions::default());
+    assert!(!lost.lost.is_empty(), "the AppData folder is not there yet");
+    let info = NewSnapshot {
+        kind: SnapshotKind::Manual,
+        roots: BTreeMap::new(),
+        ..new_snapshot()
+    };
+    let quick = ReadOptions {
+        attempts: 1,
+        pause: Duration::ZERO,
+    };
+    let manifest = fx.vault().capture_scan(info, &lost, &quick).unwrap();
+    assert!(!manifest.complete);
+    let target = manifest_ref(&manifest);
+
+    fx.set_files(NOW);
+    fx.write("AppData/Saves/s.sav", b"a save the snapshot never saw");
+    let report = scan(&StdFs, &places, &rules, &ScanOptions::default());
+    let pre = fx.snapshot(&report, SnapshotKind::PreRestore);
+    let plan = fx.vault().plan_restore(&target, &report, &places).unwrap();
+    assert!(plan.remove.is_empty(), "{:?}", plan.remove);
+    let alone: Vec<_> = plan
+        .left_alone
+        .iter()
+        .map(|(f, why)| (f.path.as_str(), *why))
+        .collect();
+    assert!(alone.contains(&("Saves/s.sav", LeftAlone::SnapshotIncomplete)));
+    assert!(alone.contains(&("Game/extra.sav", LeftAlone::SnapshotIncomplete)));
+
+    fx.vault().restore(&target, &pre, &report, &places).unwrap();
+    let files = fx.files();
+    assert_eq!(
+        files["AppData/Saves/s.sav"],
+        b"a save the snapshot never saw"
+    );
+    assert_eq!(files["Game/extra.sav"], b"extra, now");
+    assert_eq!(files["Game/a.sav"], b"a, then", "the rest is restored");
+}
+
+/// Removal is limited to what the snapshot's rules covered: not a rule
+/// widened since, not a rule that did not resolve then.
+#[test]
+fn finding_1_files_outside_the_snapshots_rules_are_never_removed() {
+    let fx = Fixture::new();
+    fx.set_files(&[("Game/a.sav", b"then")]);
+    let then = fx.scan_with(&["<home>/Game/*.sav", "<home>/<storeUserId>/saves"], &[]);
+    let target = fx.snapshot(&then, SnapshotKind::Manual);
+    let manifest = fx.vault().read_manifest(&target).unwrap();
+    let recorded: Vec<_> = manifest
+        .rules
+        .iter()
+        .flatten()
+        .map(|r| (r.rule.as_str(), r.patterns.clone()))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            ("<home>/Game/*.sav", vec!["<home>/Game/*.sav".to_owned()]),
+            ("<home>/<storeUserId>/saves", vec![]),
+        ],
+        "the manifest records what the scan covered"
+    );
+
+    fx.set_files(&[
+        ("Game/a.sav", b"now"),
+        ("Game/b.sav", b"covered, so removed"),
+        ("Game/notes.txt", b"only the wider rule now takes it"),
+    ]);
+    fx.write("u1/saves/x.sav", b"the account had no value then");
+    let mut places = fx.places.clone();
+    places
+        .add_value(crate::rules::Var::StoreUserId, "u1")
+        .unwrap();
+    let rules = [
+        SaveRule::parse("<home>/Game").unwrap(),
+        SaveRule::parse("<home>/<storeUserId>/saves").unwrap(),
+    ];
+    let report = scan(&StdFs, &places, &rules, &ScanOptions::default());
+    let pre = fx.snapshot(&report, SnapshotKind::PreRestore);
+    let plan = fx.vault().plan_restore(&target, &report, &places).unwrap();
+    assert_eq!(names(&plan.remove), ["Game/b.sav"]);
+    let alone: Vec<_> = plan
+        .left_alone
+        .iter()
+        .map(|(f, why)| (f.path.as_str(), *why))
+        .collect();
+    assert_eq!(
+        alone,
+        [
+            ("Game/notes.txt", LeftAlone::NotCovered),
+            ("u1/saves/x.sav", LeftAlone::NotCovered),
+        ]
+    );
+    fx.vault().restore(&target, &pre, &report, &places).unwrap();
+    assert_eq!(fx.files().len(), 3, "a.sav, notes.txt and x.sav");
+}
+
+/// A snapshot written file by file records no rules: it covers nothing,
+/// so its restore never removes.
+#[test]
+fn finding_1_a_snapshot_without_rules_removes_nothing() {
+    let fx = Fixture::new();
     let vault = fx.vault();
     let home = RootToken::new("home").unwrap();
     let info = NewSnapshot {
@@ -699,58 +881,48 @@ fn skipped_paths_and_other_roots_are_left_alone() {
             None,
         )
         .unwrap();
-    writer
-        .skip(
-            &home,
-            RelPath::new("Game/busy.sav").unwrap(),
-            SkipReason::Busy,
-        )
-        .unwrap();
-    writer
-        .skip(
-            &home,
-            RelPath::new("Game/logs").unwrap(),
-            SkipReason::Excluded,
-        )
-        .unwrap();
     let target = manifest_ref(&writer.finish().unwrap());
-
-    fx.set_files(&[
-        ("Game/a.sav", b"now"),
-        ("Game/busy.sav", b"busy"),
-        ("Game/logs/today.log", b"log"),
-        ("Game/logs.sav", b"not under the skipped folder"),
-    ]);
-    let other = tempfile::tempdir().unwrap();
-    fs::write(other.path().join("other.sav"), b"other").unwrap();
-    let mut places = fx.places.clone();
-    places
-        .set_folder(Anchor::WinAppData, other.path().to_path_buf())
+    drop(vault);
+    fx.set_files(&[("Game/a.sav", b"now"), ("Game/extra.sav", b"extra")]);
+    let plan = fx
+        .vault()
+        .plan_restore(&target, &fx.scan(), &fx.places)
         .unwrap();
-    let rules = [
-        SaveRule::parse("<home>/Game").unwrap(),
-        SaveRule::parse("<winAppData>").unwrap(),
-    ];
-    let report = scan(&StdFs, &places, &rules, &ScanOptions::default());
-    let plan = vault.plan_restore(&target, &report, &places).unwrap();
-    let alone: Vec<_> = plan
-        .left_alone
-        .iter()
-        .map(|(f, why)| (f.path.as_str(), *why))
-        .collect();
+    assert!(plan.remove.is_empty());
     assert_eq!(
-        alone,
-        [
-            ("other.sav", LeftAlone::RootNotInSnapshot),
-            ("Game/busy.sav", LeftAlone::SkippedInSnapshot),
-            ("Game/logs/today.log", LeftAlone::SkippedInSnapshot),
-        ]
+        plan.left_alone,
+        [(
+            PlannedFile {
+                root: home,
+                path: RelPath::new("Game/extra.sav").unwrap(),
+                size: 5
+            },
+            LeftAlone::NotCovered
+        )]
     );
-    assert_eq!(names(&plan.remove), ["Game/logs.sav"]);
-    assert!(!plan.snapshot_complete);
 }
 
-// ----- the check after the swap, and recovery --------------------------------
+/// The recorded patterns are checked when a manifest is read.
+#[test]
+fn finding_1_a_pattern_that_does_not_fit_its_rule_is_rejected() {
+    let fx = Fixture::new();
+    fx.set_files(THEN);
+    let target = fx.snapshot(&fx.scan(), SnapshotKind::Manual);
+    let manifest = fx.vault().read_manifest(&target).unwrap();
+    for bad in ["<home>/<game>", "<winAppData>/Game", "not a rule"] {
+        let mut broken = manifest.clone();
+        broken.rules = Some(vec![crate::manifest::CoveredRule {
+            rule: "<home>/Game".into(),
+            patterns: vec![bad.into()],
+        }]);
+        assert!(broken.check().is_err(), "{bad}");
+    }
+    let mut broken = manifest;
+    broken.exclusions = Some(vec!["<home>/abs".into()]);
+    assert!(broken.check().is_err());
+}
+
+// ----- meddling: other programs at work during a restore ----------------
 
 /// What [`MeddlingFs`] does behind the restore's back.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -759,9 +931,9 @@ enum Meddle {
     /// next read of it returns other bytes, once: the check after the swap
     /// fails.
     LieAboutA,
-    /// Right after the restore makes `Game/sub`, another program puts a
-    /// `b.sav` into it: the place of a file to add is taken.
-    FileIntoNewFolder,
+    /// Right before a work file (a draft, or a file in `old/`) is moved to
+    /// a path ending like this, another program writes a file there.
+    WriteBeforeMoveFromWork(&'static str),
     /// Looking at `Game/a.sav` fails with "access denied".
     DenyLookAtA,
     /// Removing a folder whose name starts with this fails with "access
@@ -795,11 +967,7 @@ impl Fs for MeddlingFs {
     type Lock = fs::File;
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        StdFs.create_dir_all(path)?;
-        if self.does(Meddle::FileIntoNewFolder) && path.ends_with("Game/sub") {
-            fs::write(path.join("b.sav"), b"foreign")?;
-        }
-        Ok(())
+        StdFs.create_dir_all(path)
     }
     fn create_new(&self, path: &Path) -> io::Result<fs::File> {
         StdFs.create_new(path)
@@ -811,12 +979,7 @@ impl Fs for MeddlingFs {
         Ok(Box::new(StdFs.open(path)?))
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        let staged = from.to_string_lossy().contains("~asobia-restore-");
-        StdFs.rename(from, to)?;
-        if self.does(Meddle::LieAboutA) && staged && to.ends_with("Game/a.sav") {
-            self.armed.set(true);
-        }
-        Ok(())
+        StdFs.rename(from, to)
     }
     fn exists(&self, path: &Path) -> io::Result<bool> {
         StdFs.exists(path)
@@ -856,6 +1019,22 @@ impl Fs for MeddlingFs {
         }
         StdFs.remove_dir(path)
     }
+    fn move_no_replace(&self, from: &Path, to: &Path) -> io::Result<Moved> {
+        let from_work = from.to_string_lossy().contains(WORK_PREFIX);
+        for meddle in &self.meddles {
+            if let Meddle::WriteBeforeMoveFromWork(suffix) = meddle
+                && from_work
+                && to.ends_with(suffix)
+            {
+                fs::write(to, b"foreign")?;
+            }
+        }
+        let moved = StdFs.move_no_replace(from, to)?;
+        if self.does(Meddle::LieAboutA) && from_work && to.ends_with("Game/a.sav") {
+            self.armed.set(true);
+        }
+        Ok(moved)
+    }
 }
 
 #[test]
@@ -882,15 +1061,15 @@ fn a_result_that_does_not_match_is_rolled_back() {
     assert!(vault.pending_restores().unwrap().is_empty());
 }
 
-/// A file appears where the restore is about to add one: it is never
-/// renamed over, the restore rolls back, and the other program's file and
-/// the folder holding it stay.
+/// Finding 3: a file written at the destination right before a move (by a
+/// game or a sync tool) is never replaced. The restore rolls back; the
+/// other program's file and the folder holding it stay.
 #[test]
-fn a_file_that_appears_in_the_way_is_never_overwritten() {
+fn finding_3_a_move_never_replaces_a_file_written_in_between() {
     let fx = Fixture::new();
     let target = then_and_now(&fx);
     let (report, pre) = fx.pre_restore();
-    let meddling = MeddlingFs::new(&[Meddle::FileIntoNewFolder]);
+    let meddling = MeddlingFs::new(&[Meddle::WriteBeforeMoveFromWork("Game/sub/b.sav")]);
     let vault = Vault::open_with(meddling, fx.vault_dir.path()).unwrap();
     let result = vault.restore(&target, &pre, &report, &fx.places);
     assert!(
@@ -905,6 +1084,33 @@ fn a_file_that_appears_in_the_way_is_never_overwritten() {
         "an empty made folder goes"
     );
     assert!(fx.work_folders().is_empty());
+    assert!(vault.pending_restores().unwrap().is_empty());
+}
+
+/// Finding 7: a rollback that has to keep a file says so in its error.
+#[test]
+fn finding_7_a_rollback_that_keeps_files_says_so() {
+    let fx = Fixture::new();
+    let target = then_and_now(&fx);
+    let (report, pre) = fx.pre_restore();
+    let meddling = MeddlingFs::new(&[
+        Meddle::LieAboutA,
+        Meddle::WriteBeforeMoveFromWork("Game/extra.sav"),
+    ]);
+    let vault = Vault::open_with(meddling, fx.vault_dir.path()).unwrap();
+    let result = vault.restore(&target, &pre, &report, &fx.places);
+    let Err(SavesError::RestoreRolledBack { cause, kept }) = result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        matches!(*cause, SavesError::RestoreMismatch(_)),
+        "{cause:?}"
+    );
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].path.as_str(), "Game/extra.sav");
+    let kept_file = fx.home.path().join(&kept[0].work_file);
+    assert_eq!(fs::read(kept_file).unwrap(), b"extra, now");
+    assert_eq!(fs::read(fx.path("Game/extra.sav")).unwrap(), b"foreign");
     assert!(vault.pending_restores().unwrap().is_empty());
 }
 
@@ -928,41 +1134,95 @@ fn a_rollback_that_cannot_finish_leaves_its_journal_for_recovery() {
         drop(vault);
 
         let recovered = fx.vault().recover_restores(&fx.places).unwrap();
-        assert_eq!(recovered[0].settled, Settled::RolledBack, "{blocked}");
+        assert!(recovered[0].outcome.is_ok(), "{blocked}: {recovered:?}");
         assert_eq!(fx.files(), as_map(NOW), "{blocked}");
         assert!(!fx.path("Game/sub").exists(), "{blocked}");
         assert!(fx.work_folders().is_empty(), "{blocked}");
     }
 }
 
-/// The state of the journal the crashed restore left, if any.
-pub(crate) fn journal_state(fx: &Fixture) -> Option<State> {
-    let vault = fx.vault();
-    let op = *vault.pending_restores().unwrap().first()?;
-    let journal: Journal = vault.read_restore_journal(op).unwrap();
-    Some(journal.state)
+/// Found by mutation testing: a file that cannot even be looked at is an
+/// error, never "nothing is there" (which would plan to add over it).
+#[test]
+fn a_file_that_cannot_be_looked_at_stops_the_plan() {
+    let fx = Fixture::new();
+    let target = then_and_now(&fx);
+    let report = fx.scan();
+    let vault =
+        Vault::open_with(MeddlingFs::new(&[Meddle::DenyLookAtA]), fx.vault_dir.path()).unwrap();
+    let result = vault.plan_restore(&target, &report, &fx.places);
+    assert!(
+        matches!(&result, Err(SavesError::Io { op: "look at", path, .. }) if path == "<home>/Game/a.sav"),
+        "{result:?}"
+    );
 }
 
-/// Crashes a restore in the middle of the swap and returns the fixture.
-fn crashed_in_the_swap() -> Fixture {
-    let template = Ready::new();
-    for step in 0..10_000 {
-        let ready = template.copy();
-        ready.crashed_restore(step);
-        if journal_state(&ready.fx) == Some(State::Swapping) && ready.fx.files() != as_map(NOW) {
-            return ready.fx;
+// ----- crashes and recovery ----------------------------------------------
+
+/// The pending restore of a fixture, if any.
+fn pending(fx: &Fixture) -> Option<(crate::names::GameKey, Uuid)> {
+    let first = fx.vault().pending_restores().unwrap().into_iter().next()?;
+    Some((first.game, first.op))
+}
+
+fn read_journal(fx: &Fixture) -> Journal {
+    let (game, op) = pending(fx).unwrap();
+    fx.vault().read_restore_journal(&game, op).unwrap()
+}
+
+/// The state of the journal the crashed restore left, if any.
+pub(crate) fn journal_state(fx: &Fixture) -> Option<State> {
+    pending(fx)?;
+    Some(read_journal(fx).state)
+}
+
+/// How far a restore that crashes at `step` gets: 0 no journal yet,
+/// 1 staging, 2 swapping, 3 committed (or cleared), 4 finished.
+pub(crate) fn progress(template: &Ready, step: usize) -> u8 {
+    let ready = template.copy();
+    let finished = ready.crashed_restore(step);
+    match journal_state(&ready.fx) {
+        None if finished => 4,
+        None => 0,
+        Some(State::Staging) => 1,
+        Some(State::Swapping | State::RolledBack) => 2,
+        Some(State::Committed | State::Cleared) => 3,
+    }
+}
+
+/// The first crash step at which a restore gets at least to `rank` (see
+/// [`progress`]). Progress only grows with the step, so this bisects.
+pub(crate) fn first_step_with(template: &Ready, rank: u8) -> usize {
+    let (mut low, mut high) = (0, 10_000);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if progress(template, mid) >= rank {
+            high = mid;
+        } else {
+            low = mid + 1;
         }
     }
-    panic!("never crashed in the middle of the swap");
+    low
+}
+
+/// Crashes a restore in the middle of the swap and returns it.
+fn crashed_in_the_swap() -> Ready {
+    let template = Ready::new();
+    let (first, after) = (first_step_with(&template, 2), first_step_with(&template, 3));
+    let ready = template.copy();
+    ready.crashed_restore((first + after) / 2);
+    assert_eq!(journal_state(&ready.fx), Some(State::Swapping));
+    assert_ne!(ready.fx.files(), as_map(NOW));
+    ready
 }
 
 #[test]
 fn a_restore_waits_for_recovery_and_recovery_rolls_back() {
-    let fx = crashed_in_the_swap();
+    let fx = crashed_in_the_swap().fx;
     let vault = fx.vault();
     // Refused before the snapshots are even read.
     let any = ManifestRef {
-        game: crate::names::GameKey::new("steam-1").unwrap(),
+        game: crate::test_support::game().key,
         file_name: "never-read.json".into(),
     };
     assert!(matches!(
@@ -972,7 +1232,7 @@ fn a_restore_waits_for_recovery_and_recovery_rolls_back() {
 
     let recovered = vault.recover_restores(&fx.places).unwrap();
     assert_eq!(recovered.len(), 1);
-    assert_eq!(recovered[0].settled, Settled::RolledBack);
+    assert!(matches!(recovered[0].outcome, Ok(Settled::RolledBack)));
     assert!(recovered[0].kept.is_empty());
     assert_eq!(fx.files(), as_map(NOW));
     assert!(fx.work_folders().is_empty());
@@ -984,51 +1244,63 @@ fn a_restore_waits_for_recovery_and_recovery_rolls_back() {
 /// does the folder.
 #[test]
 fn a_strangers_file_in_a_work_folder_is_never_deleted() {
-    let fx = crashed_in_the_swap();
-    let vault = fx.vault();
-    let op = vault.pending_restores().unwrap()[0];
-    let journal: Journal = vault.read_restore_journal(op).unwrap();
-    let stage = fx
+    let fx = crashed_in_the_swap().fx;
+    let journal = read_journal(&fx);
+    let old = fx
         .home
         .path()
-        .join(format!("~asobia-restore-{op}"))
-        .join("stage");
+        .join(format!("{WORK_PREFIX}{}", journal.op))
+        .join("old");
     // Named like the step after the last one, and not like a step at all.
     let stray = [journal.steps.len().to_string(), "notes.txt".to_owned()];
     for name in &stray {
-        fs::write(stage.join(name), b"not the restore's").unwrap();
+        fs::write(old.join(name), b"not the restore's").unwrap();
     }
+    let vault = fx.vault();
     vault.recover_restores(&fx.places).unwrap();
     assert_eq!(fx.files().len(), NOW.len() + stray.len());
     for name in &stray {
-        assert_eq!(fs::read(stage.join(name)).unwrap(), b"not the restore's");
+        assert_eq!(fs::read(old.join(name)).unwrap(), b"not the restore's");
     }
     assert!(vault.pending_restores().unwrap().is_empty());
 }
 
-/// The placeholder points at another folder than during the restore: the
-/// journal is not applied there.
+/// Finding 7: the placeholder points at another folder than during the
+/// restore. The journal is not applied there and is never deleted, in
+/// every state where the work folder must exist.
 #[test]
-fn recovery_refuses_a_root_that_moved() {
-    let fx = crashed_in_the_swap();
-    let vault = fx.vault();
+fn finding_7_a_journal_whose_work_folder_is_missing_is_never_deleted() {
+    let fx = crashed_in_the_swap().fx;
     let moved = tempfile::tempdir().unwrap();
     let mut places = fx.places.clone();
     places
         .set_folder(Anchor::Home, moved.path().to_path_buf())
         .unwrap();
-    assert!(matches!(
-        vault.recover_restores(&places),
-        Err(SavesError::WorkFolderMissing { root, .. }) if root == "home"
-    ));
-    assert_eq!(fs::read_dir(moved.path()).unwrap().count(), 0);
-    assert_eq!(
-        vault.pending_restores().unwrap().len(),
-        1,
-        "the journal stays"
-    );
+    let before = fx.files();
+    for state in [State::Swapping, State::RolledBack, State::Committed] {
+        let mut journal = read_journal(&fx);
+        journal.state = state;
+        let vault = fx.vault();
+        vault
+            .write_restore_journal(&journal.game, journal.op, &journal)
+            .unwrap();
+        let recovered = vault.recover_restores(&places).unwrap();
+        assert!(
+            matches!(&recovered[0].outcome, Err(SavesError::WorkFolderMissing { root, .. }) if root == "home"),
+            "{state:?}: {recovered:?}"
+        );
+        assert_eq!(fs::read_dir(moved.path()).unwrap().count(), 0);
+        assert_eq!(vault.pending_restores().unwrap().len(), 1, "{state:?}");
+        assert_eq!(fx.files(), before, "{state:?}: nothing touched");
+    }
 
-    vault.recover_restores(&fx.places).unwrap();
+    // Back as it was: the right folder settles it.
+    let mut journal = read_journal(&fx);
+    journal.state = State::Swapping;
+    fx.vault()
+        .write_restore_journal(&journal.game, journal.op, &journal)
+        .unwrap();
+    fx.vault().recover_restores(&fx.places).unwrap();
     assert_eq!(fx.files(), as_map(NOW));
 }
 
@@ -1038,7 +1310,7 @@ fn recovery_refuses_a_root_that_moved() {
 fn a_file_that_cannot_go_back_is_kept_and_reported() {
     let template = Ready::new();
     // Crash right after `extra.sav` went to `old/` (the first remove).
-    let mut step = 0;
+    let mut step = first_step_with(&template, 2);
     loop {
         let ready = template.copy();
         let fx_try = &ready.fx;
@@ -1061,11 +1333,177 @@ fn a_file_that_cannot_go_back_is_kept_and_reported() {
         step += 1;
         assert!(step < 10_000);
     }
-    // The untouched copy still restores normally.
-    let fx = &template.fx;
-    fx.vault()
-        .restore(&template.target, &template.pre, &fx.scan(), &fx.places)
+}
+
+/// Finding 2: after `committed`, recovery checks the disk, not the
+/// journal. A power cut on Windows can lose a move although the journal
+/// says `committed`; then the user's old file and the draft both stay.
+#[test]
+fn finding_2_committed_recovery_checks_the_disk_not_the_journal() {
+    let template = Ready::new();
+    let step = first_step_with(&template, 3);
+    let ready = template.copy();
+    let fx = &ready.fx;
+    ready.crashed_restore(step);
+    assert_eq!(journal_state(fx), Some(State::Committed));
+    let journal = read_journal(fx);
+    let n = journal
+        .steps
+        .iter()
+        .position(|s| matches!(s, Step::Replace { path, .. } if path.as_str() == "Game/a.sav"))
         .unwrap();
+    // The move of the draft into place is lost: the draft is back under
+    // its own name, and nothing is at the live path.
+    let draft = fx.path(&format!("Game/{WORK_PREFIX}{}-{n}.part", journal.op));
+    fs::rename(fx.path("Game/a.sav"), &draft).unwrap();
+
+    let recovered = fx.vault().recover_restores(&fx.places).unwrap();
+    assert!(matches!(recovered[0].outcome, Ok(Settled::Finished)));
+    let kept = &recovered[0].kept;
+    assert!(
+        kept.iter().all(|k| k.path.as_str() == "Game/a.sav"),
+        "{kept:?}"
+    );
+    let contents: std::collections::BTreeSet<Vec<u8>> = kept
+        .iter()
+        .map(|k| fs::read(fx.home.path().join(&k.work_file)).unwrap())
+        .collect();
+    let both = [b"a, then".to_vec(), b"a, now".to_vec()];
+    assert_eq!(contents, both.into_iter().collect(), "both copies stay");
+    assert!(
+        draft.exists(),
+        "a draft of a committed restore is never deleted"
+    );
+}
+
+/// Finding 2, the other half: the `old` object must be intact in this
+/// vault before the user's old file is deleted.
+#[test]
+fn finding_2_an_old_file_is_kept_when_this_vault_lacks_its_object() {
+    let template = Ready::new();
+    let step = first_step_with(&template, 3);
+    let ready = template.copy();
+    let fx = &ready.fx;
+    ready.crashed_restore(step);
+    let gone = crate::object_id::ObjectId::of(b"extra, now");
+    fs::remove_file(fx.vault_dir.path().join(gone.vault_path())).unwrap();
+
+    let recovered = fx.vault().recover_restores(&fx.places).unwrap();
+    assert!(matches!(recovered[0].outcome, Ok(Settled::Finished)));
+    let kept = &recovered[0].kept;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].path.as_str(), "Game/extra.sav");
+    assert_eq!(
+        fs::read(fx.home.path().join(&kept[0].work_file)).unwrap(),
+        b"extra, now"
+    );
+    let mut rest = fx.files();
+    rest.retain(|path, _| !path.contains(WORK_PREFIX));
+    assert_eq!(rest, as_map(THEN), "the restore itself stands");
+}
+
+/// Finding 5: drafts are made next to their targets (so they get that
+/// folder's permissions), the scan never takes them, and no snapshot of
+/// the game can be taken while its restore is unfinished.
+#[test]
+fn finding_5_drafts_sit_next_to_their_targets_and_are_never_scanned() {
+    let template = Ready::new();
+    let ready = template.copy();
+    let fx = &ready.fx;
+    ready.crashed_restore(first_step_with(&template, 2) - 1);
+    assert_eq!(journal_state(fx), Some(State::Staging));
+    let journal = read_journal(fx);
+    for (n, step) in journal.steps.iter().enumerate() {
+        if let Step::Add { path, .. } | Step::Replace { path, .. } = step {
+            let folder = path.as_str().rsplit_once('/').unwrap().0;
+            let draft = format!("{folder}/{WORK_PREFIX}{}-{n}.part", journal.op);
+            assert!(fx.path(&draft).is_file(), "{draft}");
+        }
+    }
+    let report = fx.scan();
+    assert!(
+        report
+            .files
+            .iter()
+            .all(|f| !f.path.as_str().contains(WORK_PREFIX))
+    );
+    assert!(report.looks_complete());
+
+    let quick = ReadOptions {
+        attempts: 1,
+        pause: Duration::ZERO,
+    };
+    let info = || NewSnapshot {
+        kind: SnapshotKind::Manual,
+        roots: BTreeMap::new(),
+        ..new_snapshot()
+    };
+    assert!(matches!(
+        fx.vault().capture_scan(info(), &report, &quick),
+        Err(SavesError::RestorePending)
+    ));
+    let mut other = info();
+    other.game.key = crate::names::GameKey::new("local-other").unwrap();
+    fx.vault().capture_scan(other, &report, &quick).unwrap();
+
+    fx.vault().recover_restores(&fx.places).unwrap();
+    assert_eq!(fx.files(), as_map(NOW));
+    assert!(!fx.path("Game/sub").exists());
+}
+
+/// Finding 6: a journal that cannot be settled blocks its own game only,
+/// and can be given up without touching anything; then undo works.
+#[test]
+fn finding_6_a_stuck_journal_blocks_only_its_game_and_can_be_abandoned() {
+    let ready = crashed_in_the_swap();
+    let fx = &ready.fx;
+    let journal = read_journal(fx);
+    // An antivirus took the work folder.
+    fs::remove_dir_all(fx.home.path().join(format!("{WORK_PREFIX}{}", journal.op))).unwrap();
+    let recovered = fx.vault().recover_restores(&fx.places).unwrap();
+    assert!(matches!(
+        recovered[0].outcome,
+        Err(SavesError::WorkFolderMissing { .. })
+    ));
+
+    let quick = ReadOptions {
+        attempts: 1,
+        pause: Duration::ZERO,
+    };
+    let mut other = NewSnapshot {
+        kind: SnapshotKind::Manual,
+        roots: BTreeMap::new(),
+        ..new_snapshot()
+    };
+    other.game.key = crate::names::GameKey::new("local-other").unwrap();
+    fx.vault().capture_scan(other, &fx.scan(), &quick).unwrap();
+
+    let before = fx.files();
+    let vault = fx.vault();
+    let abandoned = vault.abandon_restore(&journal.game, journal.op).unwrap();
+    assert_eq!(fx.files(), before, "abandoning touches no file");
+    let pre_id = vault.read_manifest(&ready.pre).unwrap().id;
+    assert_eq!(abandoned.pre_restore, Some(pre_id));
+    assert!(
+        abandoned
+            .leftovers
+            .contains(&format!("<home>/{WORK_PREFIX}{}", journal.op))
+    );
+    assert!(vault.pending_restores().unwrap().is_empty());
+    assert!(matches!(
+        vault.abandon_restore(&journal.game, journal.op),
+        Err(SavesError::RestoreNotFound(_))
+    ));
+    drop(vault);
+
+    // Undo through the `pre_restore` snapshot.
+    let (report, pre_undo) = fx.pre_restore();
+    fx.vault()
+        .restore(&ready.pre, &pre_undo, &report, &fx.places)
+        .unwrap();
+    let mut files = fx.files();
+    files.retain(|path, _| !path.contains(WORK_PREFIX));
+    assert_eq!(files, as_map(NOW));
 }
 
 #[test]
@@ -1073,10 +1511,11 @@ fn an_unknown_journal_format_blocks_recovery() {
     let fx = Fixture::new();
     let vault = fx.vault();
     let op = Uuid::now_v7();
+    let game = crate::test_support::game().key;
     let journal = Journal {
         format: JOURNAL_FORMAT + 1,
         op,
-        game: crate::names::GameKey::new("steam-1").unwrap(),
+        game: game.clone(),
         target: Uuid::nil(),
         pre_restore: Uuid::nil(),
         state: State::Swapping,
@@ -1091,12 +1530,13 @@ fn an_unknown_journal_format_blocks_recovery() {
             path: RelPath::new("Game").unwrap(),
         }],
     };
-    vault.write_restore_journal(op, &journal).unwrap();
+    vault.write_restore_journal(&game, op, &journal).unwrap();
+    let recovered = vault.recover_restores(&fx.places).unwrap();
     assert!(matches!(
-        vault.recover_restores(&fx.places),
+        recovered[0].outcome,
         Err(SavesError::BadJournal { .. })
     ));
-    assert_eq!(vault.pending_restores().unwrap(), vec![op]);
+    assert_eq!(vault.pending_restores().unwrap().len(), 1);
 
     // Found by mutation testing: a journal under another restore's name
     // (a copy made by hand or by a sync tool) is not trusted either.
@@ -1105,13 +1545,106 @@ fn an_unknown_journal_format_blocks_recovery() {
         op: Uuid::now_v7(),
         ..journal
     };
-    vault.remove_restore_journal(op).unwrap();
-    vault.write_restore_journal(op, &copied).unwrap();
+    vault.write_restore_journal(&game, op, &copied).unwrap();
+    let recovered = vault.recover_restores(&fx.places).unwrap();
     assert!(matches!(
-        vault.recover_restores(&fx.places),
+        recovered[0].outcome,
         Err(SavesError::BadJournal { .. })
     ));
-    assert_eq!(vault.pending_restores().unwrap(), vec![op]);
+    assert_eq!(vault.pending_restores().unwrap().len(), 1);
+}
+
+// ----- finding 4: store client folders -----------------------------------
+
+/// Client folders are refused whichever placeholder a path comes through:
+/// here `<home>`, for Xbox's `wgs` under `<winLocalAppData>` and for
+/// Steam's `userdata`.
+#[test]
+fn finding_4_store_client_folders_are_refused_whatever_the_placeholder() {
+    for (inside, shown) in [
+        (
+            "AppData/Local/Packages/Game_8wekyb3d8bbwe/SystemAppData/wgs/1.dat",
+            "<home>/AppData/Local/Packages/Game_8wekyb3d8bbwe/SystemAppData/wgs/1.dat",
+        ),
+        (
+            ".steam/steam/userdata/42/7/remote/save.dat",
+            "<home>/.steam/steam/userdata/42/7/remote/save.dat",
+        ),
+    ] {
+        let fx = Fixture::new();
+        let mut places = fx.places.clone();
+        places
+            .set_folder(Anchor::WinLocalAppData, fx.path("AppData/Local"))
+            .unwrap();
+        fx.write(inside, b"then");
+        let report = scan(
+            &StdFs,
+            &places,
+            &[SaveRule::parse("<home>/**/*.dat").unwrap()],
+            &ScanOptions::default(),
+        );
+        let target = fx.snapshot(&report, SnapshotKind::Manual);
+        fx.write(inside, b"now");
+        let report = scan(
+            &StdFs,
+            &places,
+            &[SaveRule::parse("<home>/**/*.dat").unwrap()],
+            &ScanOptions::default(),
+        );
+        assert_eq!(
+            refusal(fx.vault().plan_restore(&target, &report, &places)),
+            Refusal::StoreClientFolder(shown.into())
+        );
+    }
+}
+
+// ----- finding 8 -----------------------------------------------------------
+
+/// A snapshot file whose path the current rules exclude is not put back:
+/// the next scan could not see it, and undo could not take it away.
+#[test]
+fn finding_8_an_excluded_snapshot_file_is_not_restored_so_undo_can_take_it_back() {
+    let fx = Fixture::new();
+    let target = then_and_now(&fx);
+    let scan_now = || fx.scan_with(&["<home>/Game"], &["**/deeper"]);
+    let report = scan_now();
+    let pre = fx.snapshot(&report, SnapshotKind::PreRestore);
+    let summary = fx
+        .vault()
+        .restore(&target, &pre, &report, &fx.places)
+        .unwrap();
+    assert_eq!(summary.not_restored, 1);
+    let mut expected = as_map(THEN);
+    expected.remove("Game/sub/deeper/c.sav");
+    assert_eq!(fx.files(), expected);
+
+    let report = scan_now();
+    let pre_undo = fx.snapshot(&report, SnapshotKind::PreRestore);
+    fx.vault()
+        .restore(&pre, &pre_undo, &report, &fx.places)
+        .unwrap();
+    assert_eq!(fx.files(), as_map(NOW), "invariant 5");
+}
+
+/// An unchanged file is not touched, so it keeps the name it has, also
+/// where that differs from the snapshot's in letter case (the spec and the
+/// code agree on this now).
+#[test]
+fn finding_8_an_unchanged_file_keeps_its_own_name() {
+    let fx = Fixture::new();
+    fx.set_files(&[("Game/save.sav", b"same")]);
+    let target = fx.snapshot(&fx.scan(), SnapshotKind::Manual);
+    fx.set_files(&[("Game/SAVE.sav", b"same")]);
+    if !fx.path("Game/save.sav").exists() {
+        return; // letter case counts here: two different files
+    }
+    let (report, pre) = fx.pre_restore();
+    let summary = fx
+        .vault()
+        .restore(&target, &pre, &report, &fx.places)
+        .unwrap();
+    assert_eq!(summary.unchanged, 1);
+    assert_eq!(fx.files(), as_map(&[("Game/SAVE.sav", b"same")]));
 }
 
 /// Found by mutation testing: a name that is "the same" by the computer's
@@ -1141,22 +1674,6 @@ fn a_file_with_a_name_the_rule_joins_but_the_disk_does_not_is_another_file() {
         .restore(&pre, &pre_undo, &report, &fx.places)
         .unwrap();
     assert_eq!(fx.files(), as_map(&[("Game/\u{17f}ave.sav", b"now")]));
-}
-
-/// Found by mutation testing: a file that cannot even be looked at is an
-/// error, never "nothing is there" (which would plan to add over it).
-#[test]
-fn a_file_that_cannot_be_looked_at_stops_the_plan() {
-    let fx = Fixture::new();
-    let target = then_and_now(&fx);
-    let report = fx.scan();
-    let vault =
-        Vault::open_with(MeddlingFs::new(&[Meddle::DenyLookAtA]), fx.vault_dir.path()).unwrap();
-    let result = vault.plan_restore(&target, &report, &fx.places);
-    assert!(
-        matches!(&result, Err(SavesError::Io { op: "look at", path, .. }) if path == "<home>/Game/a.sav"),
-        "{result:?}"
-    );
 }
 
 #[test]

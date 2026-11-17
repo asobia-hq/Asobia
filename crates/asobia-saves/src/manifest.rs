@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::names::{GameKey, RelPath, RootToken, case_key};
 use crate::object_id::ObjectId;
+use crate::rules::{Exclusion, SaveRule};
 
 /// The manifest format version this code writes and reads.
 pub const MANIFEST_FORMAT: u32 = 1;
@@ -36,6 +37,26 @@ pub struct SnapshotManifest {
     pub entries: Vec<Entry>,
     pub skipped: Vec<Skipped>,
     pub complete: bool,
+    // ----- added for restore: what the snapshot covered -----------------
+    /// The rules the scan used. `None` for a snapshot written file by file
+    /// (and for older ones): then it covers nothing, and a restore of it
+    /// never removes a file. See `docs/spec/restore.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<CoveredRule>>,
+    /// The exclusions the scan used, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusions: Option<Vec<String>>,
+}
+
+/// One rule a scan used, and what it became on that computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoveredRule {
+    /// The rule as written, such as `<root>/userdata/<storeUserId>/remote`.
+    pub rule: String,
+    /// The rule with its value placeholders filled in, one per
+    /// combination of values (`<root>/userdata/111/remote`). Empty if the
+    /// rule did not resolve.
+    pub patterns: Vec<String>,
 }
 
 fn check_root_declared(
@@ -211,6 +232,29 @@ impl SnapshotManifest {
         let has_failure = self.skipped.iter().any(|s| s.reason.is_failure());
         if self.complete && has_failure {
             return Err("marked complete but a file failed to be stored".into());
+        }
+        self.check_coverage()
+    }
+
+    /// The rules and exclusions must be readable, and every pattern a
+    /// rule of its own rule's root, with no value placeholder left.
+    fn check_coverage(&self) -> Result<(), String> {
+        for covered in self.rules.iter().flatten() {
+            let rule = SaveRule::parse(&covered.rule)
+                .map_err(|e| format!("rule {:?}: {e}", covered.rule))?;
+            for text in &covered.patterns {
+                let pattern =
+                    SaveRule::parse(text).map_err(|e| format!("pattern {text:?}: {e}"))?;
+                if pattern.anchor() != rule.anchor() || pattern.has_values() {
+                    return Err(format!("pattern {text:?} does not fit its rule"));
+                }
+                if !self.roots.contains_key(&pattern.anchor().root_token()) {
+                    return Err(format!("pattern {text:?} uses an undeclared root"));
+                }
+            }
+        }
+        for text in self.exclusions.iter().flatten() {
+            Exclusion::parse(text).map_err(|e| format!("exclusion {text:?}: {e}"))?;
         }
         Ok(())
     }

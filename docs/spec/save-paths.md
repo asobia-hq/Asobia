@@ -133,6 +133,9 @@ For each expanded rule, starting at its root folder:
   `<winAppData>/cache`; to exclude a `cache` folder anywhere, write
   `**/cache`. An excluded file or folder is recorded as skipped with reason
   `excluded`; the scan does not enter an excluded folder.
+- Names that start with `~asobia-restore-` are passed over without a
+  record: they are a restore's own drafts and work folders
+  (`restore.md`), never saves.
 - Folders that must never be entered (the vault itself, when it sits
   inside a save folder) are recorded as `excluded` too. If the root folder
   itself is inside such a folder, it is reported as *lost* (below).

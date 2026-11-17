@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use uuid::Uuid;
 
-use crate::fs::{DirItem, EntryMeta, Fs, NewFile, SaveDirItem, StdFs};
+use crate::fs::{DirItem, EntryMeta, Fs, Moved, NewFile, SaveDirItem, StdFs};
 use crate::manifest::{Entry, GameInfo, RootInfo, SnapshotKind, SnapshotManifest};
 use crate::names::{GameKey, RelPath, RootToken};
 use crate::object_id::ObjectId;
@@ -69,6 +69,8 @@ pub fn sample_manifest() -> SnapshotManifest {
         }],
         skipped: vec![],
         complete: true,
+        rules: None,
+        exclusions: None,
     }
 }
 
@@ -198,6 +200,16 @@ impl Fs for CrashingFs {
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         self.spend()?;
         StdFs.remove_dir(path)
+    }
+    /// Two steps, like the real move, so a crash can fall between the
+    /// hard link and the removal of the old name. Test folders always
+    /// support hard links, so there is no fallback here.
+    fn move_no_replace(&self, from: &Path, to: &Path) -> io::Result<Moved> {
+        self.spend()?;
+        std::fs::hard_link(from, to)?;
+        self.spend()?;
+        std::fs::remove_file(from)?;
+        Ok(Moved::Linked)
     }
 }
 
