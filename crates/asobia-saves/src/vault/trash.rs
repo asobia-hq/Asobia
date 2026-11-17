@@ -668,6 +668,29 @@ mod tests {
         }
     }
 
+    /// Once a batch holds nothing of the vault's, its markers go, but a
+    /// stranger's file next to them stays, and so does the batch folder.
+    /// (Found by mutation testing: the test above always left content, so
+    /// the marker clean-up never ran.)
+    #[test]
+    fn the_marker_clean_up_leaves_a_strangers_file_alone() {
+        let (dir, mut vault) = new_vault();
+        let batch = TrashBatch::new(at("2026-11-01T00:00:00Z"));
+        let id = trashed(&mut vault, &batch, b"old");
+        let batch_dir = dir.path().join("trash").join(&batch.name);
+        let marker = batch_dir.join(marker_name(Uuid::from_u128(7)));
+        std::fs::write(&marker, b"{}").unwrap();
+        let foreign = batch_dir.join("notes.txt");
+        std::fs::write(&foreign, b"mine").unwrap();
+
+        let emptied = vault.empty_batch(&batch.name, &BTreeSet::new()).unwrap();
+        assert_eq!(emptied.deleted, 1);
+        assert!(!batch_dir.join(id.vault_path()).exists());
+        assert!(!batch_dir.join("objects").exists());
+        assert!(!marker.exists(), "the vault's own marker goes");
+        assert!(foreign.exists(), "a stranger's file stays");
+    }
+
     /// Red team finding 6: only names the vault writes for manifests are
     /// deleted from `snapshots/<game key>/`.
     #[test]

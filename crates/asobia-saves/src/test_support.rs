@@ -345,15 +345,26 @@ type RenameHook = Box<dyn FnMut(&Path, &Path)>;
 
 /// A file system that works like [`StdFs`] and calls a hook before every
 /// rename. Lets a test change the disk in the middle of an operation, the
-/// way a sync tool could.
+/// way a sync tool could. It can also refuse to look at one entry.
 pub struct HookFs {
     hook: std::cell::RefCell<RenameHook>,
+    /// `metadata` of an entry with this name fails with "access denied".
+    deny_metadata: Option<&'static str>,
 }
 
 impl HookFs {
     pub fn new(hook: impl FnMut(&Path, &Path) + 'static) -> Self {
         Self {
             hook: std::cell::RefCell::new(Box::new(hook)),
+            deny_metadata: None,
+        }
+    }
+
+    /// Looking at an entry named `name` fails with "access denied".
+    pub fn denying_metadata_of(name: &'static str) -> Self {
+        Self {
+            deny_metadata: Some(name),
+            ..Self::new(|_, _| {})
         }
     }
 }
@@ -395,6 +406,12 @@ impl Fs for HookFs {
         StdFs.list_save_dir(path)
     }
     fn metadata(&self, path: &Path) -> io::Result<EntryMeta> {
+        if self
+            .deny_metadata
+            .is_some_and(|name| path.file_name() == Some(name.as_ref()))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         StdFs.metadata(path)
     }
     fn canonical(&self, path: &Path) -> io::Result<std::path::PathBuf> {

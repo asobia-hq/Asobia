@@ -26,7 +26,9 @@
 //!
 //! Undo is a restore of the `pre_restore` snapshot. After a crash,
 //! [`Vault::recover_restores`] settles every journal left in the vault;
-//! [`Vault::abandon_restore`] gives one up that cannot be settled.
+//! [`Vault::abandon_restore`] gives one up that cannot be settled, and
+//! [`Vault::forget_abandoned_restore`] lets that journal go when the user
+//! says so. Until then its snapshots stay out of retention's reach.
 
 mod journal;
 mod plan;
@@ -313,18 +315,27 @@ impl<F: Fs> Vault<F> {
     }
 
     /// The snapshots the unfinished restores of `game` still name: the
-    /// target and the `pre_restore` snapshot of each pending journal.
-    /// Retention keeps them, and so garbage collection keeps their
-    /// objects: recovery deletes a user's moved-away file only while this
-    /// vault holds its content. A journal that cannot be read is an error,
-    /// because it could name any snapshot. Abandoned journals hold nothing.
+    /// target and the `pre_restore` snapshot of each pending journal and
+    /// of each abandoned one. Retention keeps them, and so garbage
+    /// collection keeps their objects: recovery deletes a user's
+    /// moved-away file only while this vault holds its content, and the
+    /// leftovers of an abandoned restore may still need it. An abandoned
+    /// journal holds until [`Vault::forget_abandoned_restore`]. A journal
+    /// that cannot be read is an error, because it could name any
+    /// snapshot.
     pub(crate) fn snapshots_held_by_restores(
         &self,
         game: &GameKey,
     ) -> Result<BTreeSet<Uuid>, SavesError> {
-        let mut held = BTreeSet::new();
+        let mut journals = Vec::new();
         for op in self.restore_journals_of(game)? {
-            let journal: Journal = self.read_restore_journal(game, op)?;
+            journals.push((op, self.read_restore_journal::<Journal>(game, op)?));
+        }
+        for op in self.abandoned_journals_of(game)? {
+            journals.push((op, self.read_abandoned_journal::<Journal>(game, op)?));
+        }
+        let mut held = BTreeSet::new();
+        for (op, journal) in journals {
             if journal.format != JOURNAL_FORMAT {
                 return Err(SavesError::BadJournal {
                     op: op.to_string(),
@@ -394,6 +405,10 @@ impl<F: Fs> Vault<F> {
     /// are, and the journal is renamed to `<op>.abandoned.json`, so it no
     /// longer blocks the game. The result says which snapshot undoes the
     /// restore and where leftovers may be.
+    ///
+    /// The abandoned journal still keeps its target and its `pre_restore`
+    /// snapshot from retention (or, if it cannot be read, its whole game),
+    /// until [`Vault::forget_abandoned_restore`] deletes it.
     pub fn abandon_restore(&self, game: &GameKey, op: Uuid) -> Result<Abandoned, SavesError> {
         if !self.restore_journals_of(game)?.contains(&op) {
             return Err(SavesError::RestoreNotFound(op.to_string()));
@@ -409,6 +424,31 @@ impl<F: Fs> Vault<F> {
                 .map(work::leftover_places)
                 .unwrap_or_default(),
         })
+    }
+
+    /// The restores given up with [`Vault::abandon_restore`] whose journal
+    /// is still in the vault. Each one keeps its target and its
+    /// `pre_restore` snapshot from retention until it is forgotten.
+    pub fn abandoned_restores(&self) -> Result<Vec<PendingRestore>, SavesError> {
+        Ok(self
+            .abandoned_journals()?
+            .into_iter()
+            .map(|(game, op)| PendingRestore { game, op })
+            .collect())
+    }
+
+    /// Deletes the journal of an abandoned restore
+    /// (`restores/<game>/<op>.abandoned.json`), and nothing else: no save
+    /// file, no work folder or draft, no snapshot. Only the user calls
+    /// this, once the leftovers of the restore are dealt with. From then
+    /// on retention judges the restore's target and `pre_restore`
+    /// snapshot by its usual rules. A pending restore cannot be forgotten
+    /// this way: settle or abandon it first.
+    pub fn forget_abandoned_restore(&self, game: &GameKey, op: Uuid) -> Result<(), SavesError> {
+        if !self.abandoned_journals_of(game)?.contains(&op) {
+            return Err(SavesError::RestoreNotFound(op.to_string()));
+        }
+        self.remove_abandoned_journal(game, op)
     }
 }
 

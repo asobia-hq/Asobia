@@ -469,6 +469,24 @@ mod tests {
         assert_clean(&vault);
     }
 
+    /// The same, but the fresh copy in `objects/` rots before the batch is
+    /// due: emptying heals it from the quarantine copy, and the report
+    /// counts that. (Found by mutation testing: the count was not checked
+    /// through `collect_garbage`.)
+    #[test]
+    fn a_rotten_fresh_copy_is_healed_from_the_quarantine_and_counted() {
+        let (dir, mut vault) = new_vault();
+        let id = orphan(&vault, b"comes back");
+        gc(&mut vault, T0);
+        snapshot_at(&vault, T1, SnapshotKind::PreLaunch, &[("a", b"comes back")]);
+        gc(&mut vault, T1);
+        std::fs::write(dir.path().join(id.vault_path()), b"rotten").unwrap();
+
+        let report = gc(&mut vault, "2026-11-20T00:00:00Z");
+        assert_eq!((report.objects_healed, report.deleted_from_trash), (1, 0));
+        assert_clean(&vault);
+    }
+
     /// A manifest put back by hand (or arriving from a sync tool) gets its
     /// objects back from the quarantine at the next GC.
     #[test]
@@ -539,6 +557,111 @@ mod tests {
         assert_clean(&vault);
     }
 
+    /// A pin that is already there when GC starts brings its manifest back
+    /// before the first mark: the manifest's objects never go into the
+    /// quarantine at all. (Found by mutation testing: dropping the first
+    /// take-back went unseen, because the second one did the same work.)
+    #[test]
+    fn a_pin_there_before_gc_keeps_the_objects_out_of_the_quarantine() {
+        let (dir, mut vault) = new_vault();
+        let old = snapshot_at(
+            &vault,
+            "2026-01-01T00:00:00Z",
+            SnapshotKind::PreLaunch,
+            &[("a", b"old save")],
+        );
+        snapshot_at(&vault, T0, SnapshotKind::PreLaunch, &[("a", b"new save")]);
+        let keep_one = crate::retention::RetentionPolicy {
+            keep_last: 1,
+            daily_days: 0,
+            weekly_weeks: 0,
+            pre_restore_days: 0,
+            keep_pre_restore: 0,
+        };
+        vault.apply_retention(&keep_one, at(T0)).unwrap();
+        // Written by hand: `Vault::pin` refuses a quarantined snapshot.
+        let pin = dir
+            .path()
+            .join("pins")
+            .join(old.game.as_str())
+            .join(&old.file_name);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, b"{\"pinned_at\": \"2026-11-01T12:00:00Z\"}").unwrap();
+
+        let report = gc(&mut vault, T0);
+        assert_eq!(report.manifests_rescued, 1);
+        assert_eq!((report.moved_to_trash, report.rescued), (0, 0));
+        assert!(vault.list_manifests().unwrap().contains(&old));
+        assert!(vault.has_object(ObjectId::of(b"old save")).unwrap());
+        assert_clean(&vault);
+    }
+
+    /// A pin that arrives while GC sweeps (a sync tool) brings its
+    /// manifest back in the same run, before anything can be deleted, and
+    /// the report counts it.
+    #[test]
+    fn a_pin_that_arrives_during_gc_brings_its_manifest_back_in_the_same_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, pin) = {
+            let mut vault = Vault::open_or_create(dir.path()).unwrap();
+            let old = snapshot_at(
+                &vault,
+                "2026-01-01T00:00:00Z",
+                SnapshotKind::PreLaunch,
+                &[("a", b"old save")],
+            );
+            snapshot_at(&vault, T0, SnapshotKind::PreLaunch, &[("a", b"new save")]);
+            let keep_one = crate::retention::RetentionPolicy {
+                keep_last: 1,
+                daily_days: 0,
+                weekly_weeks: 0,
+                pre_restore_days: 0,
+                keep_pre_restore: 0,
+            };
+            vault.apply_retention(&keep_one, at(T0)).unwrap();
+            let pin = dir
+                .path()
+                .join("pins")
+                .join(old.game.as_str())
+                .join(&old.file_name);
+            (old, pin)
+        };
+        // The pin is written by "a sync tool" at the first move into the
+        // quarantine, that is during the sweep.
+        let fs = HookFs::new(move |_from, to| {
+            let into_trash = to.components().any(|c| c.as_os_str() == "trash");
+            if into_trash && !pin.exists() {
+                std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+                std::fs::write(&pin, b"{\"pinned_at\": \"2026-11-01T12:00:00Z\"}").unwrap();
+            }
+        });
+        let mut vault = Vault::open_with(fs, dir.path()).unwrap();
+
+        let report = vault.collect_garbage(at(T0), DEVICE).unwrap();
+        assert_eq!(report.manifests_rescued, 1);
+        assert_eq!((report.moved_to_trash, report.rescued), (1, 1));
+        assert!(vault.list_manifests().unwrap().contains(&old));
+        assert!(vault.has_object(ObjectId::of(b"old save")).unwrap());
+        assert!(vault.verify().unwrap().is_clean());
+    }
+
+    /// Only `*.json` files in a game folder are read as manifests. A note
+    /// or a folder there does not stop GC.
+    #[test]
+    fn other_files_in_a_snapshot_folder_do_not_stop_gc() {
+        let (dir, mut vault) = new_vault();
+        let snapshot = snapshot_at(&vault, T0, SnapshotKind::PreLaunch, &[("a", b"aa")]);
+        let folder = dir.path().join("snapshots").join(snapshot.game.as_str());
+        std::fs::write(folder.join("readme.txt"), b"not a manifest").unwrap();
+        std::fs::create_dir(folder.join("old.json")).unwrap();
+        let unused = orphan(&vault, b"unused");
+
+        let report = gc(&mut vault, T0);
+        assert_eq!((report.objects_in_use, report.moved_to_trash), (1, 1));
+        assert!(!vault.has_object(unused).unwrap());
+        assert!(folder.join("readme.txt").exists());
+    }
+
     /// Red team finding 3: a folder in `snapshots/` that is not a valid game
     /// key (a sync tool's copy, a hand rename) still protects its objects.
     #[test]
@@ -568,6 +691,26 @@ mod tests {
         match vault.collect_garbage(at(T0), DEVICE) {
             Err(SavesError::BadManifest { path, .. }) => assert_eq!(path, "snapshots/linked"),
             other => panic!("expected BadManifest, got {other:?}"),
+        }
+        assert!(!dir.path().join("trash").exists());
+    }
+
+    /// An entry in `snapshots/` that cannot be looked at might be a link
+    /// to manifests: GC stops instead of taking it for missing. (Found by
+    /// mutation testing.)
+    #[test]
+    fn an_entry_in_snapshots_that_cannot_be_looked_at_stops_gc() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let vault = Vault::open_or_create(dir.path()).unwrap();
+            orphan(&vault, b"maybe used behind it");
+        }
+        std::fs::write(dir.path().join("snapshots").join("odd"), b"?").unwrap();
+        let fs = HookFs::denying_metadata_of("odd");
+        let mut vault = Vault::open_with(fs, dir.path()).unwrap();
+        match vault.collect_garbage(at(T0), DEVICE) {
+            Err(SavesError::Io { path, .. }) => assert_eq!(path, "snapshots/odd"),
+            other => panic!("expected an I/O error, got {other:?}"),
         }
         assert!(!dir.path().join("trash").exists());
     }
