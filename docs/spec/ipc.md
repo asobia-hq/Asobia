@@ -31,12 +31,17 @@ The threat model: any process of the same user can read the database and
 the saves anyway, so the channel does not defend against it. It keeps out
 other users of the machine and the network. There is no network listener.
 
+Resources: the daemon will cap the number of open connections and close a
+connection that has not sent `core.hello` within a short idle time. The
+numbers are set together with the real transport.
+
 **Not built yet.** The OS transports belong in `asobia-platform` (the only
 crate with OS code). Until then the window talks to an in-process fake
 daemon over `asobia_rpc::loopback`, an in-memory transport that runs the
 same framing code. Open questions for the pipe: how `interprocess` (or plain
-`windows-sys`) sets the DACL, and the "dead pipe" when a client disconnects
-before `accept` (spike S5).
+`windows-sys`) sets the DACL, the "dead pipe" when a client disconnects
+before `accept` (spike S5), and how closing a connection unblocks a write to
+a client that stopped reading (see "Back-pressure").
 
 ## Framing
 
@@ -44,16 +49,19 @@ before `accept` (spike S5).
   before the `\n` is dropped; blank lines are skipped.
 - Compact JSON never contains a raw line break (inside strings it is
   escaped as `\n`), so a line is always exactly one message.
-- **Size limit: 16 MiB per line** (`Limits::max_frame_bytes`). The biggest
-  expected message, the library of a few thousand games, is well under
-  1 MiB. A sender refuses to send a longer line. A receiver never holds one
-  in memory: it drops the bytes as they stream by, answers
-  `protocol.frame_too_large` (id `null`) and reads the next line.
+- **Size limit: 16 MiB per line** (`Limits::max_frame_bytes`), not counting
+  the `\n` and the `\r` of a `\r\n`. The biggest expected message, the
+  library of a few thousand games, is well under 1 MiB. A sender refuses to
+  send a longer line. A receiver never holds one in memory: it drops the
+  bytes as they stream by, answers `protocol.frame_too_large` (id `null`)
+  and reads the next line.
 - A line that is not UTF-8 is answered with `rpc.parse_error` (id `null`).
-- JSON nested deeper than 128 levels is refused as a parse error (the
-  limit of `serde_json`), so hostile input cannot overflow the stack.
-- Only an I/O error or the end of the stream ends a connection. A stream
-  that ends in the middle of a line counts as the end.
+- JSON nested deeper than 127 levels (the message object counts as one) is
+  refused as a parse error, the limit of `serde_json`, so hostile input
+  cannot overflow the stack.
+- Only an I/O error, the end of the stream, or a connection closed for
+  back-pressure end a connection. A stream that ends in the middle of a
+  line counts as the end.
 
 ## Messages
 
@@ -61,9 +69,6 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
 
 - Every message is one object with `"jsonrpc": "2.0"`.
 - **No batches.** An array is answered with `rpc.invalid_request`.
-- `id` is an integer (fits in 64 bits) or a string. A fraction or `null` as
-  a request id is refused. Ids are chosen by the caller; the client counts
-  up from 1.
 - `params` is always an object; a missing `params` means `{}`.
 - A request has `method` and `id`; a notification has `method` and no
   `id` (it is never answered); a response has `id` and exactly one of
@@ -72,7 +77,23 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   and results. That is what lets a newer daemon talk to an older window.
 - Method names are `namespace.verb` in lower case, such as `library.list`
   or `saves.restore.plan`. Names starting with `rpc.` are the protocol's
-  own (JSON-RPC reserves them for that).
+  own (JSON-RPC reserves them for that); a request for one is
+  `rpc.method_not_found`, and a daemon cannot register a handler under one.
+- Times are RFC 3339 strings. The daemon always sends UTC with `Z`
+  (`2026-11-17T18:04:11Z`); readers also accept an offset
+  (`+04:00`) and read it as the same instant.
+
+### Ids
+
+- An id is an integer from `-9223372036854775808` (`i64::MIN`) to
+  `18446744073709551615` (`u64::MAX`), or a string of at most 128 bytes. A
+  fraction, `null`, a larger number or a longer string as a request id is
+  `rpc.invalid_request`, answered with id `null`: an id that is refused is
+  never echoed back.
+- `1` and `"1"` are different ids.
+- An id may be used again once its answer has arrived. An id that is still
+  running is refused with `protocol.duplicate_id`. The Rust client counts up
+  from 1 and never reuses one.
 
 ## Handshake
 
@@ -93,11 +114,14 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `{"server_major": 1, "client_major": 2}`; the window then asks the user to
   restart Asobia (or, later, the daemon to restart itself for the update).
 - Within one major version changes only add: new methods, new events, new
-  optional fields, new enum values. The minor tells which additions a side
-  has; `features` lists optional parts of this daemon.
+  optional fields, new enum values. The daemon answers the hello with its
+  own minor. **A client uses only what both sides have:** it must not call
+  a method or rely on a field newer than `min(client minor, daemon minor)`.
+  Unknown fields are ignored both ways; `features` lists optional parts of
+  this daemon.
 - A second hello on the same connection is `protocol.hello_repeated`.
-- Events start flowing only after the hello (earlier ones are dropped, not
-  queued). An event may arrive before the hello's own answer.
+- Events start flowing only after the hello (earlier ones are not sent and
+  not kept). An event may arrive before the hello's own answer.
 
 ## Requests run in parallel
 
@@ -107,25 +131,61 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
 - At most 64 requests of one connection run at once
   (`Limits::max_in_flight`). More are answered `protocol.busy`, which is
   retryable.
-- An id that is already running is answered `protocol.duplicate_id`.
 - A handler that panics is answered `rpc.internal`; the connection lives on.
+  So is any bug while reading one line: nothing a client sends can kill
+  its connection, and nothing it sends ends up in a log line or a thread
+  name.
+- An answer that would be longer than the frame limit is not sent; the
+  caller gets `protocol.result_too_large` (with `params.limit`) under the
+  same id instead. If even that does not fit (only with a tiny limit), it
+  comes with id `null`.
 - Calls are meant to be short (reading state, starting things). Anything
   that can take seconds is a **job**: the method answers at once with
   `{"job": "<id>"}` and reports through `job.progress` events.
 - The client gives up on an answer after 30 s by default; it then sends
   `rpc.cancel` for that id.
+- **An error with id `null`** means the daemon could not read one of the
+  client's lines and cannot say which. A correct client never sends such
+  lines, so the Rust client fails every call it is waiting for with that
+  error at once (rather than each waiting for its timeout).
 
-## Cancellation
+## Cancellation and hang-ups
 
 - **A running request:** the notification
-  `{"jsonrpc":"2.0","method":"rpc.cancel","params":{"id":17}}`. The request
-  is still answered (every request is); the answer is `rpc.cancelled`
-  (code -32800, as in LSP), or the normal result when the cancel came too
-  late. Handlers check for it and stop early where they can.
+  `{"jsonrpc":"2.0","method":"rpc.cancel","params":{"id":17}}`. It sets the
+  request's cancel flag; the request is still answered (every request is).
+  The handler decides: if it stops early, the answer is `rpc.cancelled`
+  (code -32800, as in LSP); **if it finishes anyway, the answer is its real
+  result or error**, so a side effect (a job that was started) is never
+  hidden. A cancel for an id that is not running (unknown, or already
+  answered) is ignored.
 - **A job:** the method `jobs.cancel {"job": "<id>"}`. It answers `{}` at
   once; the job ends with state `cancelled` (or `done`, if it was too late)
   in its last `job.progress` event. A save job only stops at a point where
   nothing is half done (the save engine's own rules).
+- **The client hangs up** (end of stream or an I/O error): every running
+  request of that connection gets its cancel flag set. The daemon waits up
+  to 2 s (`server::DETACH_AFTER`) for them to end, then stops serving the
+  connection; a handler that ignores the flag finishes on its own and its
+  answer goes nowhere.
+- The Rust client closes its connection when its last handle is dropped
+  or on `Client::close`; waiting calls then fail with "disconnected".
+
+## Back-pressure
+
+- On the daemon, everything a connection receives (answers and events)
+  goes through **one queue per connection, drained by one writer thread**.
+  Nobody else touches the transport, so a slow client never blocks a
+  handler, the reader, the event bus or another connection.
+- The queue is bounded in bytes (`Limits::max_queued_bytes`, 64 MiB, so any
+  single frame fits). When a frame does not fit, the client is not reading:
+  **the daemon closes that connection**, drops what is queued for it, and
+  logs one line (without any data from the client). The reader of that
+  connection stops at the next line it gets.
+- On the client, events wait in a bounded queue too
+  (`Limits::max_queued_events`, 1024). A program that does not take them in
+  time loses the newest ones, and sees the gap in `seq` (next section). A
+  program that does not use events drops its `EventStream`.
 
 ## Errors
 
@@ -139,43 +199,46 @@ Every failed call answers with this error object:
 - `data.kind` is a stable machine key. The window translates it; **the
   daemon never sends text for people**. `message` repeats the kind so that
   generic JSON-RPC tools still show something.
-- `data.retryable`: the same call may succeed if sent again later (busy,
-  file locked). Not retryable: fix the request or ask the user.
+- `data.retryable`: the same call may succeed if sent again later. It comes
+  from the table below (one table in code, `asobia_rpc::error::codes`, and
+  a test compares it with this one). Not retryable: fix the request or ask
+  the user.
 - `data.params`: values for the translated message.
 - **Never an absolute path** in an error (or anywhere else in the
   protocol): it carries the user's name and ends up in logs and bug
   reports. A file is named by a placeholder root and a relative path:
   `{"root": "winAppData", "path": "Game/slot1.sav"}`.
 - The protocol's own errors never echo raw input back: `rpc.invalid_params`
-  has no params, and `rpc.method_not_found` names the method only when it
-  looks like a method name.
+  has no params, `rpc.invalid_request` has only a short machine `reason`,
+  and `rpc.method_not_found` names the method only when it looks like a
+  method name (`a-z`, `A-Z`, `0-9`, `.`, `_`, at most 64 characters).
 
-| Code | Kind | Meaning |
-|---|---|---|
-| -32700 | `rpc.parse_error` | not JSON, or not UTF-8 |
-| -32600 | `rpc.invalid_request` | valid JSON, not a valid message; `params.reason` is a short machine reason |
-| -32601 | `rpc.method_not_found` | unknown method |
-| -32602 | `rpc.invalid_params` | `params` has the wrong shape |
-| -32603 | `rpc.internal` | a bug on the server; never retryable |
-| -32800 | `rpc.cancelled` | the caller cancelled the request |
-| 1001 | `protocol.hello_required` | a request before `core.hello` |
-| 1002 | `protocol.version_mismatch` | different major version |
-| 1003 | `protocol.frame_too_large` | a line over the limit (`params.limit`) |
-| 1004 | `protocol.busy` | too many running requests; retryable |
-| 1005 | `protocol.duplicate_id` | the id is already running |
-| 1006 | `protocol.hello_repeated` | a second hello |
-| 1101 | `library.unknown_game` | no such game |
-| 1201 | `jobs.unknown_job` | no running job with this id |
-| 2001 | `saves.unknown_snapshot` | no such snapshot of this game |
-| 2002 | `saves.plan_changed` | the files changed since the plan; plan again |
-| 2003 | `saves.nothing_to_undo` | no restore of this game that ran and can be taken back |
-| 2004 | `saves.game_running` | wait until the game exits |
-| 2005 | `saves.game_busy` | another save operation of this game runs; retryable |
-| 2006 | `saves.unknown_paths` | Asobia does not know where the saves are |
+| Code | Kind | Retryable | Meaning |
+|---|---|---|---|
+| -32700 | `rpc.parse_error` | no | not JSON, or not UTF-8 |
+| -32600 | `rpc.invalid_request` | no | valid JSON, not a valid message; `params.reason` is a short machine reason |
+| -32601 | `rpc.method_not_found` | no | unknown or reserved method |
+| -32602 | `rpc.invalid_params` | no | `params` has the wrong shape |
+| -32603 | `rpc.internal` | no | a bug on the server |
+| -32800 | `rpc.cancelled` | no | the handler stopped because the caller cancelled |
+| 1001 | `protocol.hello_required` | no | a request before `core.hello` |
+| 1002 | `protocol.version_mismatch` | no | different major version |
+| 1003 | `protocol.frame_too_large` | no | a line over the limit (`params.limit`) |
+| 1004 | `protocol.busy` | yes | too many running requests |
+| 1005 | `protocol.duplicate_id` | no | the id is already running |
+| 1006 | `protocol.hello_repeated` | no | a second hello |
+| 1007 | `protocol.result_too_large` | no | the answer would be over the limit (`params.limit`) |
+| 1101 | `library.unknown_game` | no | no such game |
+| 1201 | `jobs.unknown_job` | no | no running job with this id |
+| 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
+| 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
+| 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
+| 2004 | `saves.game_running` | no | wait until the game exits |
+| 2005 | `saves.game_busy` | yes | another save operation of this game runs |
+| 2006 | `saves.unknown_paths` | no | Asobia does not know where the saves are |
 
 Ranges: 1xxx protocol and core, 2xxx saves, 3xxx launch, 4xxx providers,
-5xxx plugins. A code never changes meaning once released. The table lives
-in code as `asobia_rpc::error::codes`.
+5xxx plugins. A code never changes meaning once released.
 
 ## Events
 
@@ -189,17 +252,26 @@ event's name; its params are the event's fields plus `seq`:
 ```
 
 - `seq` grows by one with every event of the daemon (all names share it).
+  The daemon's event bus assigns it under the same lock that queues the
+  event for every greeted connection, so **on every connection events
+  arrive in `seq` order**, with no gaps.
+- **A gap in `seq`** (an event missing: the client's queue was full, or the
+  event was too large for its frame limit) means the client missed state
+  changes. It reads the state again.
 - Methods that return state (`library.list`, `game.get`, `saves.list`)
-  return the `state_seq` they were taken at. A client applies only events
-  with a higher `seq` and never needs a replay: when in doubt, it reads
-  the state again.
+  return the `state_seq` they were taken at. The daemon reads the `seq`
+  before it reads the state, so an event in between is applied twice
+  (harmless: events carry the new state), never missed.
+- **The client's rule:** while a state call is pending, hold the events
+  that arrive. When the answer comes, apply only the held and later events
+  with `seq > state_seq`.
 - There is no subscription in v1: a greeted connection gets every event.
   (`events.subscribe` with topics may come later as an addition.)
 
 ## Methods of protocol v1
 
 Types are written TypeScript-style. `?` marks a field that may be missing
-or `null`. Times are RFC 3339 strings in UTC (`2026-11-17T18:04:11Z`).
+or `null`. `Time` is an RFC 3339 string, sent in UTC with `Z`.
 `GameId` is the vault's game key (`steam-1245620`, `local-<uuid>`),
 `SnapshotId` a manifest UUID, `JobId` an opaque string. Enum values a
 client does not know read as `unknown`.
@@ -291,7 +363,9 @@ type JobProgress = {
 ```
 
 A job sends one event when it starts, a few per second at most while it
-runs, and exactly one final event (`done`, `failed` or `cancelled`).
+runs, and exactly one final event (`done`, `failed` or `cancelled`). A
+state the client does not know (from a newer daemon) counts as final for
+waiting: the client stops waiting and reads the state again.
 
 ## Not built yet
 
@@ -302,3 +376,6 @@ runs, and exactly one final event (`done`, `failed` or `cancelled`).
 - Subscriptions to event topics, `core.shutdown`, `ui.requestShow` and the
   rest of the method catalogue of the architecture plan.
 - A JSON schema of the types for plugin authors in other languages.
+- The other direction, the daemon calling a plugin process over stdio, is
+  out of scope for v1: it gets its own section or spec with the plugin host.
+  In v1 the daemon never sends requests, so a client never answers any.

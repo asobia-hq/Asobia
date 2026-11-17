@@ -48,15 +48,11 @@ impl LinkError {
     }
 }
 
-/// An open, greeted connection.
+/// An open, greeted connection. Cheap to clone; the connection closes when the last clone
+/// is dropped.
+#[derive(Clone)]
 pub struct Link {
     pub client: Client,
-    /// Events from the daemon. Unused until the window shows live progress.
-    #[expect(
-        dead_code,
-        reason = "kept open for the live progress the window shows next"
-    )]
-    pub events: EventStream,
     pub hello: HelloResult,
 }
 
@@ -64,14 +60,13 @@ pub struct Link {
 pub fn connect() -> Result<Link, LinkError> {
     let transport = fake_daemon::start().map_err(LinkError::Connect)?;
     let (client, events) = Client::new(transport).map_err(LinkError::Connect)?;
+    // The window shows no live progress yet: dropping the stream tells the client to
+    // drop events instead of keeping them.
+    drop::<EventStream>(events);
     let hello = client
         .hello(CLIENT_NAME, env!("CARGO_PKG_VERSION"))
         .map_err(LinkError::Call)?;
-    Ok(Link {
-        client,
-        events,
-        hello,
-    })
+    Ok(Link { client, hello })
 }
 
 /// The whole library, as the daemon has it.
@@ -84,6 +79,19 @@ pub fn library(link: &Link) -> Result<LibraryListResult, LinkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reused_link_keeps_one_connection_and_dropping_it_closes() {
+        let link = connect().unwrap();
+        let again = link.clone();
+        library(&again).unwrap();
+        let client = link.client.clone();
+        drop(link);
+        drop(again);
+        assert!(!client.is_closed(), "one handle is still alive");
+        client.close();
+        assert!(client.is_closed());
+    }
 
     #[test]
     fn connects_greets_and_lists() {

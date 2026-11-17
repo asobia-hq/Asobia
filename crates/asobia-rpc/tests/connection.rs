@@ -7,7 +7,6 @@
     reason = "test helpers, a panic fails the test"
 )]
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -289,7 +288,7 @@ fn the_client_matches_answers_sent_in_reverse_order() {
         .unwrap();
     let first = client.start::<LibraryList>(&NoParams {}).unwrap();
     let second = client.start::<LibraryList>(&NoParams {}).unwrap();
-    let first_id = match first.id() {
+    let first_id: i128 = match first.id() {
         asobia_rpc::RequestId::Number(n) => *n,
         other => panic!("{other:?}"),
     };
@@ -304,8 +303,9 @@ fn events_flow_only_after_hello() {
     use asobia_rpc::methods::library::PlayState;
 
     let (server_side, client_side) = loopback(Limits::default());
-    let connection = Server::new(library_router(), info()).connection(server_side);
-    let notifier = connection.notifier();
+    let server = Server::new(library_router(), info());
+    let bus = server.events();
+    let connection = server.connection(server_side);
     thread::spawn(move || connection.run());
     let (client, events) = Client::new(client_side).unwrap();
     let state = |game: &str| GameStateChanged {
@@ -315,9 +315,9 @@ fn events_flow_only_after_hello() {
         since: jiff::Timestamp::UNIX_EPOCH,
     };
 
-    notifier.emit::<GameStateEvent>(1, state("early")).unwrap();
+    assert_eq!(bus.emit::<GameStateEvent>(state("early")).unwrap(), 1);
     client.hello("test", "0").unwrap();
-    notifier.emit::<GameStateEvent>(2, state("late")).unwrap();
+    assert_eq!(bus.emit::<GameStateEvent>(state("late")).unwrap(), 2);
 
     let note = events.recv_timeout(WAIT).unwrap();
     let event = note.event::<GameStateEvent>().unwrap().unwrap();
@@ -327,7 +327,6 @@ fn events_flow_only_after_hello() {
 
 #[test]
 fn events_arrive_as_typed_notifications() {
-    let seq = Arc::new(AtomicU64::new(100));
     let router = Router::new().method::<SavesSnapshot, _>(move |params: SnapshotParams, ctx| {
         let job = JobId("job-1".into());
         for (state, done) in [(JobState::Running, 1), (JobState::Done, 2)] {
@@ -341,10 +340,7 @@ fn events_arrive_as_typed_notifications() {
                 result: None,
                 error: None,
             };
-            let n = seq.fetch_add(1, Ordering::Relaxed);
-            ctx.notifier()
-                .emit::<JobProgressEvent>(n, progress)
-                .unwrap();
+            ctx.events().emit::<JobProgressEvent>(progress).unwrap();
         }
         Ok(JobTicket { job })
     });
@@ -366,11 +362,12 @@ fn events_arrive_as_typed_notifications() {
             .unwrap();
         seen.push((event.seq, event.payload.state));
     }
-    assert_eq!(seen, [(100, JobState::Running), (101, JobState::Done)]);
+    // The bus numbers events from 1, in the order they were emitted.
+    assert_eq!(seen, [(1, JobState::Running), (2, JobState::Done)]);
 }
 
 #[test]
-fn cancel_turns_the_answer_into_cancelled() {
+fn a_handler_that_stops_on_cancel_answers_cancelled() {
     let started = Arc::new(Barrier::new(2));
     let started_in_handler = Arc::clone(&started);
     let router = Router::new().method::<LibraryList, _>(move |_, ctx| {
@@ -378,10 +375,7 @@ fn cancel_turns_the_answer_into_cancelled() {
         while !ctx.is_cancelled() {
             thread::sleep(Duration::from_millis(2));
         }
-        Ok(LibraryListResult {
-            games: vec![],
-            state_seq: 0,
-        })
+        Err(RpcError::cancelled())
     });
     let (client, _events) = greeted_client(router);
     let call = client.start::<LibraryList>(&NoParams {}).unwrap();
@@ -392,20 +386,26 @@ fn cancel_turns_the_answer_into_cancelled() {
 
 #[test]
 fn a_timed_out_call_is_cancelled_on_the_server() {
-    let router = Router::new().method::<LibraryList, _>(|_, ctx| {
+    let (saw_cancel_tx, saw_cancel_rx) = mpsc::channel::<()>();
+    let saw_cancel_tx = std::sync::Mutex::new(saw_cancel_tx);
+    let router = Router::new().method::<LibraryList, _>(move |_, ctx| {
+        let start = std::time::Instant::now();
         while !ctx.is_cancelled() {
+            if start.elapsed() > WAIT {
+                return Err(RpcError::internal());
+            }
             thread::sleep(Duration::from_millis(2));
         }
-        Ok(LibraryListResult {
-            games: vec![],
-            state_seq: 0,
-        })
+        saw_cancel_tx.lock().unwrap().send(()).unwrap();
+        Err(RpcError::cancelled())
     });
     let (client, _events) = greeted_client(router);
     let call = client.start::<LibraryList>(&NoParams {}).unwrap();
     let err = call.wait(Duration::from_millis(50)).unwrap_err();
     assert!(matches!(err, CallError::Timeout(_)));
-    // The worker saw the cancel and ended; the connection still works.
+    // The worker really saw the cancel the timeout sent.
+    saw_cancel_rx.recv_timeout(WAIT).unwrap();
+    // The connection still works.
     let err = client
         .call::<GameGet>(&GameRef {
             game: GameId("g".into()),

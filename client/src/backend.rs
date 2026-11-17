@@ -216,16 +216,24 @@ impl qobject::Backend {
             return;
         }
         self.as_mut().set_status(QString::from("connecting"));
+        // Reuse the open connection: a reload must not start another (fake) daemon.
+        let existing = self.link.clone().filter(|link| !link.client.is_closed());
         let qt = self.qt_thread();
         let spawned = std::thread::Builder::new()
             .name("daemon link".into())
             .spawn(move || {
-                let result: LoadResult = daemon_link::connect()
+                let link = match existing {
+                    Some(link) => Ok(link),
+                    None => daemon_link::connect(),
+                };
+                let result: LoadResult = link
                     .and_then(|link| daemon_link::library(&link).map(|list| (link, list)))
                     .map(|(link, list)| (link, library_rows::rows(&list.games)))
                     .map_err(|e| {
-                        crate::log(&format!("daemon link: {e}"));
-                        e.kind()
+                        // Only the machine key: the Display text may quote daemon data.
+                        let kind = e.kind();
+                        crate::log(&format!("daemon link failed: {kind}"));
+                        kind
                     });
                 // Err only when the Backend is already gone; then nobody waits.
                 let _ = qt.queue(move |this| this.apply_load(result));

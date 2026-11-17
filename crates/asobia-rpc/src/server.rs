@@ -1,45 +1,59 @@
 //! The daemon side of one connection.
 //!
 //! ```text
-//! let conn = server.connection(transport);
-//! event_bus.add(conn.notifier());   // events for this client
-//! conn.run()?;                      // until the client hangs up
+//! let server = Server::new(router, info);
+//! let events = server.events();          // the daemon's EventBus
+//! server.connection(transport).run()?;   // until the client hangs up
 //! ```
 //!
 //! What [`Connection::run`] does with each line:
 //!
 //! 1. Frame errors (too long, not UTF-8) and unparsable lines are answered
 //!    with an error (id `null` when the id could not be read), and reading
-//!    goes on. Only an I/O error ends the connection.
+//!    goes on. Only an I/O error, the end of the stream or a closed
+//!    outgoing queue (see `bus.rs`) end the connection.
 //! 2. `core.hello` is answered right away and must come first; any other
-//!    request before it gets `protocol.hello_required`.
+//!    request before it gets `protocol.hello_required`. After it, the
+//!    connection gets events.
 //! 3. Every other request runs on its own worker thread, so answers can
 //!    come back in any order and a slow call does not block the others.
 //!    At most `Limits::max_in_flight` run at once (more: `protocol.busy`).
-//! 4. The notification `rpc.cancel {"id": ...}` marks a running request as
-//!    cancelled; its answer becomes `rpc.cancelled`. Unknown notifications
-//!    are ignored, as JSON-RPC requires.
+//! 4. The notification `rpc.cancel {"id": ...}` sets the cancel flag of a
+//!    running request (unknown ids are ignored). The handler decides: it
+//!    stops early with `rpc.cancelled`, or finishes and its real answer is
+//!    sent. Other notifications are ignored, as JSON-RPC requires.
+//! 5. When the client hangs up, every running request is cancelled; `run`
+//!    waits up to [`DETACH_AFTER`] for them and then returns, leaving any
+//!    handler that ignores the flag to finish on its own.
+//!
+//! Nothing a peer sends ends up in a thread name, a log line or a panic.
+//! Each line is handled under `catch_unwind`, so even a bug in this file
+//! answers `rpc.internal` instead of killing the connection.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::bus::{EventBus, LogFn, Outbox, stderr_log};
 use crate::codec::{FrameError, Limits};
 use crate::error::{RpcError, codes};
-use crate::message::{Message, Notification, Request, RequestId, Response};
-use crate::method::{Event, EventEnvelope};
+use crate::message::{Message, Notification, Request, RequestId};
 use crate::methods::PROTOCOL_VERSION;
 use crate::methods::handshake::{Hello, HelloParams, HelloResult, PeerInfo};
 use crate::router::{CallContext, Router};
-use crate::transport::{FrameSink, FrameSource, Transport};
+use crate::transport::{FrameSource, Transport};
 use crate::{Method, methods};
 
 /// The notification a client sends to cancel one of its running requests.
 pub const CANCEL_METHOD: &str = "rpc.cancel";
+
+/// How long [`Connection::run`] waits, after the client hung up, for the
+/// cancelled requests to end before it returns without them.
+pub const DETACH_AFTER: Duration = Duration::from_secs(2);
 
 /// What the server says about itself in `core.hello`.
 #[derive(Debug, Clone)]
@@ -49,11 +63,14 @@ pub struct ServerInfo {
     pub features: Vec<String>,
 }
 
-/// The methods and settings shared by all connections of a daemon.
+/// The methods, settings and event bus shared by all connections of a
+/// daemon.
 pub struct Server {
     router: Arc<Router>,
     info: ServerInfo,
     limits: Limits,
+    events: EventBus,
+    log: LogFn,
 }
 
 impl Server {
@@ -62,162 +79,155 @@ impl Server {
             router: Arc::new(router),
             info,
             limits: Limits::default(),
+            events: EventBus::new(),
+            log: stderr_log(),
         }
     }
 
-    /// Sets `max_in_flight`. The frame size limit is applied where the
-    /// bytes are read, so it is given to the transport
+    /// Sets `max_in_flight`, `max_queued_bytes` and the frame limit for
+    /// sending. The frame limit for reading is applied where the bytes are
+    /// read, so it is given to the transport too
     /// ([`StreamTransport::new`](crate::StreamTransport::new)).
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self
     }
 
-    /// Takes a new connection. Nothing is read until [`Connection::run`].
+    /// Where the server reports closed connections and dropped events
+    /// (never with data from the peer). Default: stderr.
+    pub fn with_log(mut self, log: LogFn) -> Self {
+        self.events = EventBus::with_log(Arc::clone(&log));
+        self.log = log;
+        self
+    }
+
+    /// The daemon's events: emit on it from anywhere; every greeted
+    /// connection gets them.
+    pub fn events(&self) -> EventBus {
+        self.events.clone()
+    }
+
+    /// Takes a new connection and starts its writer thread. Nothing is read
+    /// until [`Connection::run`].
     pub fn connection<T: Transport>(&self, transport: T) -> Connection<T::Source> {
         let (source, sink) = transport.split();
         Connection {
             source,
-            outbox: Notifier::new(sink),
+            outbox: Outbox::start(sink, self.limits, Arc::clone(&self.log)),
             router: Arc::clone(&self.router),
             info: self.info.clone(),
+            events: self.events.clone(),
             max_in_flight: self.limits.max_in_flight,
             greeted: false,
-            in_flight: Arc::new(Mutex::new(HashMap::new())),
-            workers: Vec::new(),
+            in_flight: Arc::new(InFlight::default()),
         }
     }
 }
-
-/// Cancel flags of the requests that are running, by id.
-type InFlight = Arc<Mutex<HashMap<RequestId, Arc<AtomicBool>>>>;
 
 /// One client connection on the daemon side.
 pub struct Connection<S> {
     source: S,
-    outbox: Notifier,
+    outbox: Arc<Outbox>,
     router: Arc<Router>,
     info: ServerInfo,
+    events: EventBus,
     max_in_flight: usize,
     greeted: bool,
-    in_flight: InFlight,
-    workers: Vec<JoinHandle<()>>,
+    in_flight: Arc<InFlight>,
 }
 
 impl<S: FrameSource> Connection<S> {
-    /// The handle to push events to this client. Keep a clone wherever
-    /// events come from; it stops working when the client hangs up.
-    pub fn notifier(&self) -> Notifier {
-        self.outbox.clone()
-    }
-
-    /// Serves the connection until the client closes it. Returns after all
-    /// running requests have finished.
+    /// Serves the connection until the client closes it, then cancels what
+    /// still runs (see the module docs, point 5).
     pub fn run(mut self) -> Result<(), FrameError> {
         let result = self.read_loop();
-        for worker in self.workers.drain(..) {
-            // A worker that panicked already answered `rpc.internal`
-            // (see `spawn_worker`); nothing more to do here.
-            let _ = worker.join();
-        }
+        self.in_flight.cancel_all();
+        self.in_flight.wait_until_empty(DETACH_AFTER);
+        self.outbox.close();
         result
     }
 
     fn read_loop(&mut self) -> Result<(), FrameError> {
-        loop {
+        while !self.outbox.is_closed() {
             let frame = match self.source.recv() {
                 Ok(Some(frame)) => frame,
                 Ok(None) | Err(FrameError::Truncated) => return Ok(()),
                 Err(FrameError::TooLarge { limit }) => {
                     let err = RpcError::new(codes::FRAME_TOO_LARGE).with("limit", limit);
-                    self.answer(None, Err(err));
+                    self.outbox.answer(None, Err(err));
                     continue;
                 }
                 Err(FrameError::NotUtf8) => {
-                    self.answer(None, Err(RpcError::new(codes::PARSE_ERROR)));
+                    self.outbox
+                        .answer(None, Err(RpcError::new(codes::PARSE_ERROR)));
                     continue;
                 }
                 Err(e) => return Err(e),
             };
-            match Message::parse(&frame) {
-                Err(invalid) => self.answer(invalid.id, Err(invalid.error)),
-                Ok(Message::Request(request)) => self.on_request(request),
-                Ok(Message::Notification(note)) => self.on_notification(&note),
-                // The daemon sends no requests in protocol v1, so there is
-                // nothing a response could answer.
-                Ok(Message::Response(_)) => {}
+            let handled = catch_unwind(AssertUnwindSafe(|| self.on_frame(&frame)));
+            if handled.is_err() {
+                self.outbox.answer(None, Err(RpcError::internal()));
             }
+        }
+        Ok(())
+    }
+
+    fn on_frame(&mut self, frame: &str) {
+        match Message::parse(frame) {
+            Err(invalid) => self.outbox.answer(invalid.id, Err(invalid.error)),
+            Ok(Message::Request(request)) => self.on_request(request),
+            Ok(Message::Notification(note)) => self.on_notification(&note),
+            // The daemon sends no requests in protocol v1, so there is
+            // nothing a response could answer.
+            Ok(Message::Response(_)) => {}
         }
     }
 
     fn on_request(&mut self, request: Request) {
         if request.method == Hello::NAME {
             let outcome = self.hello(request.params);
-            self.answer(Some(request.id), outcome);
+            self.outbox.answer(Some(request.id), outcome);
             return;
         }
         if !self.greeted {
-            self.answer(Some(request.id), Err(RpcError::new(codes::HELLO_REQUIRED)));
+            self.outbox
+                .answer(Some(request.id), Err(RpcError::new(codes::HELLO_REQUIRED)));
             return;
         }
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let refusal = {
-            let Ok(mut running) = self.in_flight.lock() else {
-                self.answer(Some(request.id), Err(RpcError::internal()));
-                return;
-            };
-            if running.contains_key(&request.id) {
-                Some(RpcError::new(codes::DUPLICATE_ID))
-            } else if running.len() >= self.max_in_flight {
-                Some(RpcError::new(codes::BUSY).retryable())
-            } else {
-                running.insert(request.id.clone(), Arc::clone(&cancelled));
-                None
-            }
-        };
-        match refusal {
-            Some(err) => self.answer(Some(request.id), Err(err)),
-            None => self.spawn_worker(request, cancelled),
+        match self.in_flight.start(&request.id, self.max_in_flight) {
+            Ok(cancelled) => self.spawn_worker(request, cancelled),
+            Err(err) => self.outbox.answer(Some(request.id), Err(err)),
         }
     }
 
     /// Runs one request on its own thread and sends its answer.
-    fn spawn_worker(&mut self, request: Request, cancelled: Arc<AtomicBool>) {
-        self.workers.retain(|w| !w.is_finished());
+    fn spawn_worker(&self, request: Request, cancelled: Arc<AtomicBool>) {
         let router = Arc::clone(&self.router);
-        let outbox = self.outbox.clone();
+        let outbox = Arc::clone(&self.outbox);
         let in_flight = Arc::clone(&self.in_flight);
+        let ctx = CallContext::new(Arc::clone(&cancelled), self.events.clone());
         let id = request.id.clone();
-        let ctx = CallContext::new(Arc::clone(&cancelled), self.outbox.clone());
+        // A fixed thread name: the method name comes from the peer.
         let spawned = std::thread::Builder::new()
-            .name(format!("rpc {}", request.method))
+            .name("rpc worker".into())
             .spawn(move || {
                 let Request { id, method, params } = request;
-                let outcome =
-                    catch_unwind(AssertUnwindSafe(|| router.handle(&method, params, &ctx)))
-                        .unwrap_or_else(|_| Err(RpcError::internal()));
-                if let Ok(mut running) = in_flight.lock() {
-                    running.remove(&id);
-                }
                 let outcome = if cancelled.load(Ordering::Acquire) {
+                    // Cancelled before the handler got to run.
                     Err(RpcError::cancelled())
                 } else {
-                    outcome
+                    catch_unwind(AssertUnwindSafe(|| router.handle(&method, params, &ctx)))
+                        .unwrap_or_else(|_| Err(RpcError::internal()))
                 };
-                // The client may be gone already; then nobody waits.
-                let _ = outbox.send_message(&Message::Response(Response {
-                    id: Some(id),
-                    outcome,
-                }));
+                // Free the id first, then answer: a client that reuses the
+                // id after the answer never meets `protocol.duplicate_id`.
+                in_flight.finish(&id);
+                outbox.answer(Some(id), outcome);
             });
-        match spawned {
-            Ok(handle) => self.workers.push(handle),
-            Err(_) => {
-                if let Ok(mut running) = self.in_flight.lock() {
-                    running.remove(&id);
-                }
-                self.answer(Some(id), Err(RpcError::new(codes::BUSY).retryable()));
-            }
+        if spawned.is_err() {
+            self.in_flight.finish(&id);
+            self.outbox
+                .answer(Some(id), Err(RpcError::new(codes::BUSY)));
         }
     }
 
@@ -232,8 +242,6 @@ impl<S: FrameSource> Connection<S> {
                 .with("server_major", PROTOCOL_VERSION.major)
                 .with("client_major", params.protocol.major));
         }
-        self.greeted = true;
-        self.outbox.events_open.store(true, Ordering::Release);
         let result = HelloResult {
             protocol: methods::PROTOCOL_VERSION,
             server: PeerInfo {
@@ -242,93 +250,73 @@ impl<S: FrameSource> Connection<S> {
             },
             features: self.info.features.clone(),
         };
-        serde_json::to_value(result).map_err(|_| RpcError::internal())
+        let result = serde_json::to_value(result).map_err(|_| RpcError::internal())?;
+        self.greeted = true;
+        self.events.subscribe(&self.outbox);
+        Ok(result)
     }
 
     fn on_notification(&self, note: &Notification) {
         if note.method != CANCEL_METHOD {
             return;
         }
-        let Some(id) = note.params.get("id").and_then(RequestId::from_json) else {
-            return;
-        };
-        if let Ok(running) = self.in_flight.lock()
-            && let Some(flag) = running.get(&id)
+        if let Some(id) = note.params.get("id").and_then(RequestId::from_json) {
+            self.in_flight.cancel(&id);
+        }
+    }
+}
+
+/// The requests of one connection that are running, with their cancel
+/// flags.
+#[derive(Default)]
+struct InFlight {
+    running: Mutex<HashMap<RequestId, Arc<AtomicBool>>>,
+    /// Notified whenever a request finishes.
+    finished: Condvar,
+}
+
+impl InFlight {
+    fn start(&self, id: &RequestId, max: usize) -> Result<Arc<AtomicBool>, RpcError> {
+        let mut running = self.running.lock().map_err(|_| RpcError::internal())?;
+        if running.contains_key(id) {
+            return Err(RpcError::new(codes::DUPLICATE_ID));
+        }
+        if running.len() >= max {
+            return Err(RpcError::new(codes::BUSY));
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        running.insert(id.clone(), Arc::clone(&flag));
+        Ok(flag)
+    }
+
+    fn finish(&self, id: &RequestId) {
+        if let Ok(mut running) = self.running.lock() {
+            running.remove(id);
+        }
+        self.finished.notify_all();
+    }
+
+    fn cancel(&self, id: &RequestId) {
+        if let Ok(running) = self.running.lock()
+            && let Some(flag) = running.get(id)
         {
             flag.store(true, Ordering::Release);
         }
     }
 
-    fn answer(&self, id: Option<RequestId>, outcome: Result<Value, RpcError>) {
-        // A failed send means the client is gone; the read loop will see
-        // the end of the stream next.
-        let _ = self
-            .outbox
-            .send_message(&Message::Response(Response { id, outcome }));
-    }
-}
-
-/// Sends messages on one connection: answers from workers and events from
-/// anywhere. Cheap to clone; all clones share one writer and lock it per
-/// message, so lines never interleave.
-///
-/// Events flow only after the client's `core.hello` succeeded; earlier ones
-/// are dropped (the client reads the state after its hello anyway).
-#[derive(Clone)]
-pub struct Notifier {
-    sink: Option<Arc<Mutex<Box<dyn FrameSink>>>>,
-    events_open: Arc<AtomicBool>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum EmitError {
-    #[error("the event payload is not a JSON object")]
-    NotAnObject,
-    #[error("the event payload could not be encoded: {0}")]
-    Encode(#[from] serde_json::Error),
-    #[error(transparent)]
-    Send(#[from] FrameError),
-}
-
-impl Notifier {
-    pub fn new(sink: impl FrameSink) -> Self {
-        Self {
-            sink: Some(Arc::new(Mutex::new(Box::new(sink)))),
-            events_open: Arc::new(AtomicBool::new(false)),
+    fn cancel_all(&self) {
+        if let Ok(running) = self.running.lock() {
+            for flag in running.values() {
+                flag.store(true, Ordering::Release);
+            }
         }
     }
 
-    /// A notifier that drops everything (see [`CallContext::detached`]).
-    pub fn disconnected() -> Self {
-        Self {
-            sink: None,
-            events_open: Arc::new(AtomicBool::new(false)),
+    fn wait_until_empty(&self, timeout: Duration) {
+        if let Ok(running) = self.running.lock() {
+            let _ = self
+                .finished
+                .wait_timeout_while(running, timeout, |running| !running.is_empty());
         }
-    }
-
-    /// Sends event `E` with the daemon's event number `seq`. Before the
-    /// client's hello the event is dropped and `Ok` returned.
-    pub fn emit<E: Event>(&self, seq: u64, payload: E::Payload) -> Result<(), EmitError> {
-        if !self.events_open.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let Value::Object(params) = serde_json::to_value(EventEnvelope { seq, payload })? else {
-            return Err(EmitError::NotAnObject);
-        };
-        let note = Notification {
-            method: E::NAME.to_string(),
-            params,
-        };
-        Ok(self.send_message(&Message::Notification(note))?)
-    }
-
-    pub(crate) fn send_message(&self, message: &Message) -> Result<(), FrameError> {
-        let Some(sink) = &self.sink else {
-            return Ok(());
-        };
-        let mut sink = sink
-            .lock()
-            .map_err(|_| FrameError::Io(std::io::Error::other("writer lock poisoned")))?;
-        sink.send(&message.to_line())
     }
 }

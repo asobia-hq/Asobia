@@ -64,9 +64,36 @@ pub enum JobState {
 }
 
 impl JobState {
-    /// True for the last event of a job.
+    /// True for the last event of a job. A state this client does not know
+    /// (from a newer daemon) counts as final too: stop waiting and read the
+    /// state again, rather than wait for an end that may never be told.
     pub fn is_final(self) -> bool {
-        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Done | Self::Failed | Self::Cancelled | Self::Unknown
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_state_is_final() {
+        let state: JobState = serde_json::from_str(r#""paused""#).unwrap();
+        assert_eq!(state, JobState::Unknown);
+        assert!(state.is_final());
+        assert!(!JobState::Running.is_final() && !JobState::Queued.is_final());
+    }
+
+    #[test]
+    fn times_with_an_offset_are_read_as_the_same_instant() {
+        let at: GameStateChanged = serde_json::from_str(
+            r#"{"game":"g","state":"running","since":"2026-11-17T18:04:11+04:00"}"#,
+        )
+        .unwrap();
+        assert_eq!(at.since.to_string(), "2026-11-17T14:04:11Z");
     }
 }
 

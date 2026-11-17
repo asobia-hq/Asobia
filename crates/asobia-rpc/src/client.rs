@@ -5,13 +5,19 @@
 //! the caller waiting for that id (answers may come in any order), and an
 //! event goes to the [`EventStream`].
 //!
+//! The connection closes when the last `Client` handle is dropped (or on
+//! [`Client::close`]): the client's writing side is dropped, the server sees
+//! the end of the stream and hangs up too, and the reader thread ends. The
+//! reader thread never keeps the writing side alive.
+//!
 //! ```
 //! use asobia_rpc::methods::library::LibraryList;
 //! use asobia_rpc::{Client, Limits, NoParams, Router, Server, ServerInfo, loopback};
 //!
 //! let (server_side, client_side) = loopback(Limits::default());
-//! let router = Router::new().method::<LibraryList, _>(|_, _| {
-//!     Ok(asobia_rpc::methods::library::LibraryListResult { games: vec![], state_seq: 0 })
+//! let router = Router::new().method::<LibraryList, _>(|_, ctx| {
+//!     let state_seq = ctx.events().state_seq();
+//!     Ok(asobia_rpc::methods::library::LibraryListResult { games: vec![], state_seq })
 //! });
 //! let info = ServerInfo { name: "test".into(), version: "0".into(), features: vec![] };
 //! let connection = Server::new(router, info).connection(server_side);
@@ -26,20 +32,20 @@
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use crate::codec::FrameError;
+use crate::codec::{FrameError, Limits};
 use crate::error::RpcError;
-use crate::message::{Message, Notification, Request, RequestId};
+use crate::message::{Message, Notification, Request, RequestId, Response};
 use crate::method::Method;
 use crate::methods::PROTOCOL_VERSION;
 use crate::methods::handshake::{Hello, HelloParams, HelloResult, PeerInfo};
-use crate::server::{CANCEL_METHOD, Notifier};
-use crate::transport::{FrameSource, Transport};
+use crate::server::CANCEL_METHOD;
+use crate::transport::{FrameSink, FrameSource, Transport};
 
 /// How long [`Client::call`] waits by default. Long operations are jobs
 /// and answer at once, so a call that takes this long is stuck.
@@ -67,22 +73,52 @@ pub enum CallError {
 
 type Outcome = Result<Value, RpcError>;
 
-/// State shared by the client handles and the reader thread.
-struct Shared {
-    /// Callers waiting for an answer, by request id. `None` once the
-    /// connection is closed: then no new call may wait.
-    pending: Mutex<Option<HashMap<RequestId, mpsc::Sender<Outcome>>>>,
+/// Callers waiting for an answer, by request id. `None` once the connection
+/// is closed: then no new call may wait. Shared with the reader thread.
+type Pending = Mutex<Option<HashMap<RequestId, mpsc::Sender<Outcome>>>>;
+
+/// The parts of a client the handles share. Dropping it (the last handle)
+/// closes the connection.
+struct Inner {
+    pending: Arc<Pending>,
+    /// The writing side; `None` once closed.
+    sink: Mutex<Option<Box<dyn FrameSink>>>,
     next_id: AtomicI64,
-    outbox: Notifier,
+}
+
+impl Inner {
+    fn send(&self, message: &Message) -> Result<(), CallError> {
+        let mut sink = self.sink.lock().map_err(|_| CallError::Disconnected)?;
+        let sink = sink.as_mut().ok_or(CallError::Disconnected)?;
+        Ok(sink.send(&message.to_line())?)
+    }
+
+    fn close(&self) {
+        if let Ok(mut sink) = self.sink.lock() {
+            sink.take();
+        }
+        fail_all(&self.pending, None);
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 #[derive(Clone)]
 pub struct Client {
-    shared: Arc<Shared>,
+    inner: Arc<Inner>,
 }
 
-/// Notifications from the server (events), in arrival order. Ends (the
-/// receiving methods report "disconnected") when the connection closes.
+/// Notifications from the server (events), in arrival order.
+///
+/// Bounded: at most `Limits::max_queued_events` wait here. When the program
+/// does not take them in time, newer events are dropped, and the gap in
+/// `seq` tells the program to read the state again. Drop the stream if the
+/// program does not use events at all. The stream reports "disconnected"
+/// once the connection is closed.
 pub struct EventStream {
     rx: mpsc::Receiver<Notification>,
 }
@@ -99,21 +135,36 @@ impl EventStream {
 }
 
 impl Client {
-    /// Starts the reader thread. The connection is not usable for real
-    /// calls until [`Client::hello`] succeeded.
+    /// Starts the reader thread, with the default limits. The connection is
+    /// not usable for real calls until [`Client::hello`] succeeded.
     pub fn new<T: Transport>(transport: T) -> std::io::Result<(Self, EventStream)> {
+        Self::with_limits(transport, Limits::default())
+    }
+
+    /// Like [`Client::new`], with `limits.max_queued_events` for the event
+    /// stream.
+    pub fn with_limits<T: Transport>(
+        transport: T,
+        limits: Limits,
+    ) -> std::io::Result<(Self, EventStream)> {
         let (source, sink) = transport.split();
-        let shared = Arc::new(Shared {
-            pending: Mutex::new(Some(HashMap::new())),
-            next_id: AtomicI64::new(1),
-            outbox: Notifier::new(sink),
-        });
-        let (events_tx, events_rx) = mpsc::channel();
-        let reader_shared = Arc::clone(&shared);
+        let pending: Arc<Pending> = Arc::new(Mutex::new(Some(HashMap::new())));
+        let (events_tx, events_rx) = mpsc::sync_channel(limits.max_queued_events);
+        let reader_pending = Arc::clone(&pending);
         std::thread::Builder::new()
             .name("rpc client reader".into())
-            .spawn(move || read_loop(source, &reader_shared, &events_tx))?;
-        Ok((Self { shared }, EventStream { rx: events_rx }))
+            .spawn(move || read_loop(source, &reader_pending, &events_tx))?;
+        let inner = Inner {
+            pending,
+            sink: Mutex::new(Some(Box::new(sink))),
+            next_id: AtomicI64::new(1),
+        };
+        Ok((
+            Self {
+                inner: Arc::new(inner),
+            },
+            EventStream { rx: events_rx },
+        ))
     }
 
     /// The handshake: sends this program's name and version and the
@@ -140,11 +191,12 @@ impl Client {
         let Ok(Value::Object(params)) = serde_json::to_value(params) else {
             return Err(CallError::Encode);
         };
-        let id = RequestId::Number(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
+        let n = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = RequestId::Number(i128::from(n));
         let (tx, rx) = mpsc::channel();
         {
             let mut pending = self
-                .shared
+                .inner
                 .pending
                 .lock()
                 .map_err(|_| CallError::Disconnected)?;
@@ -164,14 +216,12 @@ impl Client {
             method: M::NAME.to_string(),
             params,
         };
-        self.shared
-            .outbox
-            .send_message(&Message::Request(request))?;
+        self.inner.send(&Message::Request(request))?;
         Ok(call)
     }
 
     /// Asks the server to cancel a running call. Best effort: the call may
-    /// already be answered.
+    /// already be answered (then the server ignores the cancel).
     pub fn cancel(&self, id: &RequestId) {
         let mut params = Map::new();
         params.insert("id".into(), id.to_json());
@@ -179,19 +229,23 @@ impl Client {
             method: CANCEL_METHOD.to_string(),
             params,
         };
-        let _ = self
-            .shared
-            .outbox
-            .send_message(&Message::Notification(note));
+        let _ = self.inner.send(&Message::Notification(note));
     }
 
-    /// True once the server closed the connection or it broke.
+    /// Closes the connection now: pending calls fail with
+    /// `Disconnected`, later calls too. Dropping the last handle does the
+    /// same.
+    pub fn close(&self) {
+        self.inner.close();
+    }
+
+    /// True once the connection is closed (by either side) or broke.
     pub fn is_closed(&self) -> bool {
-        self.shared.pending.lock().map_or(true, |p| p.is_none())
+        self.inner.pending.lock().map_or(true, |p| p.is_none())
     }
 
     fn forget(&self, id: &RequestId) {
-        if let Ok(mut pending) = self.shared.pending.lock()
+        if let Ok(mut pending) = self.inner.pending.lock()
             && let Some(pending) = pending.as_mut()
         {
             pending.remove(id);
@@ -213,8 +267,8 @@ impl<M: Method> PendingCall<M> {
     }
 
     /// Sends `rpc.cancel` for this call. Still [`wait`](Self::wait) for it:
-    /// the answer will be `rpc.cancelled` or, if it was too late, the
-    /// normal result.
+    /// the answer is `rpc.cancelled` if the handler stopped, or its normal
+    /// result if it finished anyway.
     pub fn cancel(&self) {
         self.client.cancel(&self.id);
     }
@@ -240,9 +294,33 @@ impl<M: Method> Drop for PendingCall<M> {
     }
 }
 
+/// Fails every waiting call: with `error` when given, else (the connection
+/// is closed) by dropping the waiters, which reads as `Disconnected`, and
+/// refusing new calls.
+fn fail_all(pending: &Pending, error: Option<RpcError>) {
+    let Ok(mut pending) = pending.lock() else {
+        return;
+    };
+    match error {
+        Some(error) => {
+            if let Some(waiters) = pending.as_mut() {
+                for (_, waiter) in waiters.drain() {
+                    let _ = waiter.send(Err(error.clone()));
+                }
+            }
+        }
+        None => *pending = None,
+    }
+}
+
 /// The reader thread: routes answers to their callers and events to the
-/// stream, until the connection ends.
-fn read_loop(mut source: impl FrameSource, shared: &Shared, events: &mpsc::Sender<Notification>) {
+/// stream, until the connection ends. It holds only the waiting calls and
+/// the event queue, never the writing side.
+fn read_loop(
+    mut source: impl FrameSource,
+    pending: &Pending,
+    events: &mpsc::SyncSender<Notification>,
+) {
     loop {
         let frame = match source.recv() {
             Ok(Some(frame)) => frame,
@@ -250,30 +328,36 @@ fn read_loop(mut source: impl FrameSource, shared: &Shared, events: &mpsc::Sende
             Ok(None) | Err(_) => break,
         };
         match Message::parse(&frame) {
-            Ok(Message::Response(response)) => {
-                // An answer without id (the server could not read one of
-                // our lines) cannot be matched to a caller; that caller
-                // times out.
-                let Some(id) = response.id else { continue };
-                let waiter = shared
-                    .pending
+            Ok(Message::Response(Response {
+                id: Some(id),
+                outcome,
+            })) => {
+                let waiter = pending
                     .lock()
                     .ok()
                     .and_then(|mut p| p.as_mut().and_then(|p| p.remove(&id)));
                 if let Some(waiter) = waiter {
-                    let _ = waiter.send(response.outcome);
+                    let _ = waiter.send(outcome);
                 }
             }
+            // An error with id `null`: the server could not read one of our
+            // lines, and cannot say which. This client never sends such
+            // lines, so something is badly wrong: every waiting call fails
+            // with that error now, instead of each waiting for its timeout.
+            Ok(Message::Response(Response {
+                id: None,
+                outcome: Err(error),
+            })) => fail_all(pending, Some(error)),
             Ok(Message::Notification(note)) => {
-                let _ = events.send(note);
+                // Full: the event is dropped; the program sees the gap in
+                // `seq`. Disconnected: nobody listens for events.
+                let _: Result<(), TrySendError<_>> = events.try_send(note);
             }
             // The server sends no requests in protocol v1; broken lines
-            // from the server are dropped.
-            Ok(Message::Request(_)) | Err(_) => {}
+            // and results without id are dropped.
+            Ok(Message::Request(_) | Message::Response(_)) | Err(_) => {}
         }
     }
     // Closed: wake every waiter (dropping its sender) and refuse new calls.
-    if let Ok(mut pending) = shared.pending.lock() {
-        *pending = None;
-    }
+    fail_all(pending, None);
 }

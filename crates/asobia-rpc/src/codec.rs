@@ -14,18 +14,29 @@ use std::io::{self, BufRead, Write};
 /// Limits of one connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The longest frame in bytes, without the `\n`. Default 16 MiB: the
-    /// biggest expected answer, the library of a few thousand games, is
-    /// well under 1 MiB.
+    /// The longest frame in bytes, without the `\n` (and without the `\r`
+    /// of a `\r\n`). Default 16 MiB: the biggest expected answer, the
+    /// library of a few thousand games, is well under 1 MiB.
     pub max_frame_bytes: usize,
     /// How many requests of one connection may run at once on the server.
     /// More get `protocol.busy` (retryable).
     pub max_in_flight: usize,
+    /// How many bytes of answers and events may wait for a slow client on
+    /// the server. When a frame does not fit, the server closes that
+    /// connection instead of blocking or buffering without end. Default
+    /// 64 MiB, so any single frame fits.
+    pub max_queued_bytes: usize,
+    /// How many events wait in the client's [`EventStream`](crate::EventStream)
+    /// for the program to take them. More are dropped; the gap in `seq`
+    /// tells the program to read the state again.
+    pub max_queued_events: usize,
 }
 
 impl Limits {
     pub const DEFAULT_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
     pub const DEFAULT_MAX_IN_FLIGHT: usize = 64;
+    pub const DEFAULT_MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
+    pub const DEFAULT_MAX_QUEUED_EVENTS: usize = 1024;
 }
 
 impl Default for Limits {
@@ -33,6 +44,8 @@ impl Default for Limits {
         Self {
             max_frame_bytes: Self::DEFAULT_MAX_FRAME_BYTES,
             max_in_flight: Self::DEFAULT_MAX_IN_FLIGHT,
+            max_queued_bytes: Self::DEFAULT_MAX_QUEUED_BYTES,
+            max_queued_events: Self::DEFAULT_MAX_QUEUED_EVENTS,
         }
     }
 }
@@ -72,7 +85,7 @@ impl FrameError {
 pub struct LineReader<R> {
     inner: R,
     max: usize,
-    /// The current line so far (never longer than `max`).
+    /// The current line so far (at most `max` + 1 bytes: room for a carriage return).
     line: Vec<u8>,
     /// True while dropping the rest of a line that went over `max`.
     dropping: bool,
@@ -118,7 +131,9 @@ impl<R: BufRead> LineReader<R> {
             let newline = chunk.iter().position(|&b| b == b'\n');
             let take = newline.unwrap_or(chunk.len());
             if !self.dropping {
-                if self.line.len() + take > self.max {
+                // One byte of slack for the `\r` of a `\r\n`: it is not part
+                // of the frame. `finish_line` checks the real length.
+                if self.line.len() + take > self.max.saturating_add(1) {
                     self.dropping = true;
                     self.line.clear();
                 } else {
@@ -145,6 +160,9 @@ impl<R: BufRead> LineReader<R> {
         let mut bytes = std::mem::take(&mut self.line);
         if bytes.last() == Some(&b'\r') {
             bytes.pop();
+        }
+        if bytes.len() > self.max {
+            return Err(FrameError::TooLarge { limit: self.max });
         }
         if bytes.iter().all(u8::is_ascii_whitespace) {
             return Ok(None);
@@ -228,6 +246,23 @@ mod tests {
     }
 
     #[test]
+    fn crlf_exactly_at_the_limit_passes_and_one_more_byte_does_not() {
+        let at_limit = format!("{}\r\n", "y".repeat(10));
+        assert_eq!(frames(at_limit.as_bytes(), 10), [Ok("y".repeat(10))]);
+        let over = format!("{}\r\nok\n", "y".repeat(11));
+        assert_eq!(
+            frames(over.as_bytes(), 10),
+            [Err("frame longer than 10 bytes".into()), Ok("ok".into())]
+        );
+        // A lone `\r` at the end is still dropped; the bytes before it count.
+        let over_lf = format!("{}\n", "y".repeat(11));
+        assert_eq!(
+            frames(over_lf.as_bytes(), 10),
+            [Err("frame longer than 10 bytes".into())]
+        );
+    }
+
+    #[test]
     fn invalid_utf8_is_dropped_and_the_next_line_is_read() {
         let got = frames(b"\xff\xfe\nok\n", 100);
         assert_eq!(got, [Err("frame is not UTF-8".into()), Ok("ok".into())]);
@@ -263,6 +298,7 @@ mod tests {
 
     proptest! {
         /// Any bytes at all: no panic, and no frame is ever over the limit.
+        /// (The reader buffers at most the limit plus one byte for `\r`.)
         #[test]
         fn arbitrary_bytes_never_panic(input in proptest::collection::vec(any::<u8>(), 0..400), max in 1usize..40) {
             for frame in frames(&input, max).into_iter().flatten() {

@@ -19,53 +19,102 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// Error codes and their kinds. Ranges: negative numbers are JSON-RPC's
-/// own; 1xxx protocol and core, 2xxx saves, 3xxx launch, 4xxx providers,
-/// 5xxx plugins. A code never changes meaning once released.
+/// One entry of the error code table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Code {
+    pub code: i64,
+    pub kind: &'static str,
+    /// The default of [`RpcError::retryable`] for this code.
+    pub retryable: bool,
+}
+
+const fn code(code: i64, kind: &'static str, retryable: bool) -> Code {
+    Code {
+        code,
+        kind,
+        retryable,
+    }
+}
+
+/// Error codes, their kinds and whether they are retryable. This is the one
+/// table: `docs/spec/ipc.md` shows the same rows, and a test compares them.
+/// Ranges: negative numbers are JSON-RPC's own; 1xxx protocol and core,
+/// 2xxx saves, 3xxx launch, 4xxx providers, 5xxx plugins. A code never
+/// changes meaning once released.
 pub mod codes {
+    use super::{Code, code};
+
     // ----- JSON-RPC 2.0 -------------------------------------------------------
-    /// The line is not JSON, not UTF-8, or too long.
-    pub const PARSE_ERROR: (i64, &str) = (-32700, "rpc.parse_error");
+    /// The line is not JSON or not UTF-8.
+    pub const PARSE_ERROR: Code = code(-32700, "rpc.parse_error", false);
     /// Valid JSON, but not a valid message (no `jsonrpc: "2.0"`, a batch, ...).
-    pub const INVALID_REQUEST: (i64, &str) = (-32600, "rpc.invalid_request");
-    pub const METHOD_NOT_FOUND: (i64, &str) = (-32601, "rpc.method_not_found");
+    pub const INVALID_REQUEST: Code = code(-32600, "rpc.invalid_request", false);
+    pub const METHOD_NOT_FOUND: Code = code(-32601, "rpc.method_not_found", false);
     /// `params` does not have the shape the method expects.
-    pub const INVALID_PARAMS: (i64, &str) = (-32602, "rpc.invalid_params");
-    /// A bug or a broken invariant on the server. Never retryable.
-    pub const INTERNAL: (i64, &str) = (-32603, "rpc.internal");
-    /// The caller cancelled the request (`rpc.cancel`); same number as in LSP.
-    pub const CANCELLED: (i64, &str) = (-32800, "rpc.cancelled");
+    pub const INVALID_PARAMS: Code = code(-32602, "rpc.invalid_params", false);
+    /// A bug or a broken invariant on the server.
+    pub const INTERNAL: Code = code(-32603, "rpc.internal", false);
+    /// The handler stopped because the caller cancelled (`rpc.cancel`);
+    /// same number as in LSP.
+    pub const CANCELLED: Code = code(-32800, "rpc.cancelled", false);
 
     // ----- 1xxx: protocol and core --------------------------------------------
     /// A request came before `core.hello`.
-    pub const HELLO_REQUIRED: (i64, &str) = (1001, "protocol.hello_required");
+    pub const HELLO_REQUIRED: Code = code(1001, "protocol.hello_required", false);
     /// The two sides speak different major versions.
-    pub const VERSION_MISMATCH: (i64, &str) = (1002, "protocol.version_mismatch");
+    pub const VERSION_MISMATCH: Code = code(1002, "protocol.version_mismatch", false);
     /// A line was longer than the limit; it was dropped unread.
-    pub const FRAME_TOO_LARGE: (i64, &str) = (1003, "protocol.frame_too_large");
-    /// Too many requests of this connection are running. Retryable.
-    pub const BUSY: (i64, &str) = (1004, "protocol.busy");
+    pub const FRAME_TOO_LARGE: Code = code(1003, "protocol.frame_too_large", false);
+    /// Too many requests of this connection are running.
+    pub const BUSY: Code = code(1004, "protocol.busy", true);
     /// The id is already used by a request that is still running.
-    pub const DUPLICATE_ID: (i64, &str) = (1005, "protocol.duplicate_id");
+    pub const DUPLICATE_ID: Code = code(1005, "protocol.duplicate_id", false);
     /// `core.hello` was sent twice on one connection.
-    pub const HELLO_REPEATED: (i64, &str) = (1006, "protocol.hello_repeated");
+    pub const HELLO_REPEATED: Code = code(1006, "protocol.hello_repeated", false);
+    /// The answer would be longer than the frame limit; it was not sent.
+    pub const RESULT_TOO_LARGE: Code = code(1007, "protocol.result_too_large", false);
     /// No game with this id in the library.
-    pub const UNKNOWN_GAME: (i64, &str) = (1101, "library.unknown_game");
+    pub const UNKNOWN_GAME: Code = code(1101, "library.unknown_game", false);
     /// No running job with this id (finished jobs are forgotten).
-    pub const UNKNOWN_JOB: (i64, &str) = (1201, "jobs.unknown_job");
+    pub const UNKNOWN_JOB: Code = code(1201, "jobs.unknown_job", false);
 
     // ----- 2xxx: saves --------------------------------------------------------
-    pub const UNKNOWN_SNAPSHOT: (i64, &str) = (2001, "saves.unknown_snapshot");
+    pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
     /// The files changed since `saves.restore.plan`; plan again.
-    pub const PLAN_CHANGED: (i64, &str) = (2002, "saves.plan_changed");
+    pub const PLAN_CHANGED: Code = code(2002, "saves.plan_changed", false);
     /// No restore of this game that ran and can be taken back.
-    pub const NOTHING_TO_UNDO: (i64, &str) = (2003, "saves.nothing_to_undo");
+    pub const NOTHING_TO_UNDO: Code = code(2003, "saves.nothing_to_undo", false);
     /// The game is running; snapshots and restores wait until it exits.
-    pub const GAME_RUNNING: (i64, &str) = (2004, "saves.game_running");
-    /// Another save operation of this game is running. Retryable.
-    pub const GAME_BUSY: (i64, &str) = (2005, "saves.game_busy");
+    pub const GAME_RUNNING: Code = code(2004, "saves.game_running", false);
+    /// Another save operation of this game is running.
+    pub const GAME_BUSY: Code = code(2005, "saves.game_busy", true);
     /// The save engine does not know where this game keeps its saves.
-    pub const UNKNOWN_PATHS: (i64, &str) = (2006, "saves.unknown_paths");
+    pub const UNKNOWN_PATHS: Code = code(2006, "saves.unknown_paths", false);
+
+    /// Every code above, in table order.
+    pub const ALL: &[Code] = &[
+        PARSE_ERROR,
+        INVALID_REQUEST,
+        METHOD_NOT_FOUND,
+        INVALID_PARAMS,
+        INTERNAL,
+        CANCELLED,
+        HELLO_REQUIRED,
+        VERSION_MISMATCH,
+        FRAME_TOO_LARGE,
+        BUSY,
+        DUPLICATE_ID,
+        HELLO_REPEATED,
+        RESULT_TOO_LARGE,
+        UNKNOWN_GAME,
+        UNKNOWN_JOB,
+        UNKNOWN_SNAPSHOT,
+        PLAN_CHANGED,
+        NOTHING_TO_UNDO,
+        GAME_RUNNING,
+        GAME_BUSY,
+        UNKNOWN_PATHS,
+    ];
 }
 
 /// A failed call, as Rust code sees it. Serializes to and from the JSON-RPC
@@ -84,19 +133,15 @@ pub struct RpcError {
 }
 
 impl RpcError {
-    /// An error from one of the [`codes`] pairs, not retryable, no params.
-    pub fn new((code, kind): (i64, &str)) -> Self {
+    /// An error from the [`codes`] table, retryable as the table says, no
+    /// params.
+    pub fn new(code: Code) -> Self {
         Self {
-            code,
-            kind: kind.to_string(),
-            retryable: false,
+            code: code.code,
+            kind: code.kind.to_string(),
+            retryable: code.retryable,
             params: Map::new(),
         }
-    }
-
-    pub fn retryable(mut self) -> Self {
-        self.retryable = true;
-        self
     }
 
     /// Adds one value for the translated message.
@@ -194,9 +239,8 @@ mod tests {
 
     #[test]
     fn wire_shape_repeats_kind_as_message() {
-        let err = RpcError::new(codes::GAME_BUSY)
-            .retryable()
-            .with("game", "local-x");
+        // GAME_BUSY is retryable by the table, without saying so here.
+        let err = RpcError::new(codes::GAME_BUSY).with("game", "local-x");
         let wire = serde_json::to_value(&err).unwrap();
         assert_eq!(
             wire,
@@ -228,5 +272,44 @@ mod tests {
                 .params
                 .is_empty()
         );
+    }
+
+    /// The error table of `docs/spec/ipc.md` and [`codes::ALL`] are the same
+    /// rows: code, kind and retryable, in the same order.
+    #[test]
+    fn the_spec_table_matches_the_code_table() {
+        let spec = include_str!("../../../docs/spec/ipc.md");
+        let rows: Vec<(i64, String, bool)> = spec
+            .lines()
+            .filter_map(|line| {
+                let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+                // | code | `kind` | retryable | meaning |
+                let code = cells.get(1)?.parse::<i64>().ok()?;
+                let kind = cells.get(2)?.trim_matches('`').to_string();
+                let retryable = match *cells.get(3)? {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return None,
+                };
+                Some((code, kind, retryable))
+            })
+            .collect();
+        let table: Vec<(i64, String, bool)> = codes::ALL
+            .iter()
+            .map(|c| (c.code, c.kind.to_string(), c.retryable))
+            .collect();
+        assert_eq!(rows, table);
+    }
+
+    #[test]
+    fn codes_and_kinds_are_unique() {
+        let mut codes: Vec<i64> = codes::ALL.iter().map(|c| c.code).collect();
+        let mut kinds: Vec<&str> = codes::ALL.iter().map(|c| c.kind).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(codes.len(), codes::ALL.len());
+        assert_eq!(kinds.len(), codes::ALL.len());
     }
 }

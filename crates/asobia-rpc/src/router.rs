@@ -7,17 +7,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value};
 
+use crate::bus::EventBus;
 use crate::error::{RpcError, codes};
 use crate::method::Method;
-use crate::server::Notifier;
+use crate::methods::handshake::Hello;
 
 type Handler = dyn Fn(Map<String, Value>, &CallContext) -> Result<Value, RpcError> + Send + Sync;
 
-/// The methods a server offers.
-///
-/// `core.hello` and the `rpc.*` names are handled by the
-/// [`Server`](crate::Server) itself, before the router is asked; a handler
-/// registered under one of them is never called.
+/// True for the names the protocol keeps for itself: `core.hello` (handled
+/// by the [`Server`](crate::Server)) and everything starting with `rpc.`.
+pub fn is_reserved(method: &str) -> bool {
+    method == Hello::NAME || method.starts_with("rpc.")
+}
+
+/// The methods a server offers. Reserved names ([`is_reserved`]) are never
+/// routed: registering one does nothing, and a request for one is
+/// `rpc.method_not_found` (except `core.hello`, which the server answers).
 #[derive(Default)]
 pub struct Router {
     handlers: HashMap<&'static str, Box<Handler>>,
@@ -30,12 +35,16 @@ impl Router {
 
     /// Registers the handler of method `M`. The router decodes the params
     /// (bad shape: `rpc.invalid_params`) and encodes the result.
-    /// Registering a name twice replaces the first handler.
+    /// Registering a name twice replaces the first handler; a reserved name
+    /// is ignored.
     pub fn method<M, F>(mut self, handler: F) -> Self
     where
         M: Method,
         F: Fn(M::Params, &CallContext) -> Result<M::Result, RpcError> + Send + Sync + 'static,
     {
+        if is_reserved(M::NAME) {
+            return self;
+        }
         let erased = move |params: Map<String, Value>, ctx: &CallContext| {
             // The serde message is not passed on: it can quote the input.
             let params: M::Params = serde_json::from_value(Value::Object(params))
@@ -59,8 +68,8 @@ impl Router {
         ctx: &CallContext,
     ) -> Result<Value, RpcError> {
         match self.handlers.get(method) {
-            Some(handler) => handler(params, ctx),
-            None => Err(RpcError::method_not_found(method)),
+            Some(handler) if !is_reserved(method) => handler(params, ctx),
+            _ => Err(RpcError::method_not_found(method)),
         }
     }
 }
@@ -69,34 +78,34 @@ impl Router {
 #[derive(Clone)]
 pub struct CallContext {
     cancelled: Arc<AtomicBool>,
-    notifier: Notifier,
+    events: EventBus,
 }
 
 impl CallContext {
-    pub fn new(cancelled: Arc<AtomicBool>, notifier: Notifier) -> Self {
-        Self {
-            cancelled,
-            notifier,
-        }
+    pub fn new(cancelled: Arc<AtomicBool>, events: EventBus) -> Self {
+        Self { cancelled, events }
     }
 
-    /// A context whose events go nowhere and that is never cancelled.
-    /// For tests and for calling a handler outside a connection.
+    /// A context with its own event bus (no connections, so events go
+    /// nowhere) that is never cancelled. For tests and for calling a handler
+    /// outside a connection.
     pub fn detached() -> Self {
-        Self::new(Arc::new(AtomicBool::new(false)), Notifier::disconnected())
+        Self::new(Arc::new(AtomicBool::new(false)), EventBus::new())
     }
 
-    /// True once the caller sent `rpc.cancel` for this request. A handler
-    /// that runs for a while should check this and stop early; whatever it
-    /// returns then, the caller gets `rpc.cancelled`.
+    /// True once the caller cancelled this request (`rpc.cancel`) or hung
+    /// up. A handler that runs for a while should check this and stop
+    /// early by returning `Err(RpcError::cancelled())`. A handler that
+    /// finishes anyway returns its real result: the caller gets it, so a
+    /// side effect is never hidden behind `rpc.cancelled`.
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    /// Sends events on the caller's connection, for example the progress
-    /// of a job this call started.
-    pub fn notifier(&self) -> &Notifier {
-        &self.notifier
+    /// The daemon's events, for example the progress of a job this call
+    /// started. [`EventBus::state_seq`] is the `state_seq` for results.
+    pub fn events(&self) -> &EventBus {
+        &self.events
     }
 }
 
@@ -140,6 +149,22 @@ mod tests {
         assert!(err.params.is_empty(), "the input is not echoed");
         let err = call(&router(), "game.got", json!({})).unwrap_err();
         assert_eq!(err.kind, "rpc.method_not_found");
+    }
+
+    #[test]
+    fn reserved_names_are_never_registered_or_routed() {
+        struct RpcWeird;
+        impl Method for RpcWeird {
+            const NAME: &'static str = "rpc.weird";
+            type Params = crate::NoParams;
+            type Result = crate::NoParams;
+        }
+        let router = Router::new().method::<RpcWeird, _>(|_, _| Ok(crate::NoParams {}));
+        assert!(!router.has("rpc.weird"));
+        let err = call(&router, "rpc.weird", json!({})).unwrap_err();
+        assert_eq!(err.kind, "rpc.method_not_found");
+        assert!(is_reserved("core.hello") && is_reserved("rpc.cancel"));
+        assert!(!is_reserved("core.status") && !is_reserved("rpcx.a"));
     }
 
     #[test]

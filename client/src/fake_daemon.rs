@@ -12,9 +12,6 @@ use asobia_rpc::transport::MemoryTransport;
 use asobia_rpc::{Limits, Router, RpcError, Server, ServerInfo, loopback};
 use jiff::{SignedDuration, Timestamp};
 
-/// The event number every answer of the fake daemon is "taken at". Nothing ever changes.
-const STATE_SEQ: u64 = 1;
-
 /// Starts the fake daemon on one end of a loopback and returns the other end.
 pub fn start() -> std::io::Result<MemoryTransport> {
     let (daemon_side, window_side) = loopback(Limits::default());
@@ -32,13 +29,13 @@ pub fn start() -> std::io::Result<MemoryTransport> {
 
 fn router() -> Router {
     Router::new()
-        .method::<LibraryList, _>(|_, _| {
+        .method::<LibraryList, _>(|_, ctx| {
             Ok(LibraryListResult {
                 games: games(Timestamp::now()),
-                state_seq: STATE_SEQ,
+                state_seq: ctx.events().state_seq(),
             })
         })
-        .method::<GameGet, _>(|params: GameRef, _| {
+        .method::<GameGet, _>(|params: GameRef, ctx| {
             let game = find(&params.game)?;
             let snapshots = snapshots(&game);
             Ok(GameDetails {
@@ -46,14 +43,14 @@ fn router() -> Router {
                 snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
                 last_snapshot: snapshots.into_iter().next(),
                 game,
-                state_seq: STATE_SEQ,
+                state_seq: ctx.events().state_seq(),
             })
         })
-        .method::<SavesList, _>(|params: GameRef, _| {
+        .method::<SavesList, _>(|params: GameRef, ctx| {
             let game = find(&params.game)?;
             Ok(SavesListResult {
                 snapshots: snapshots(&game),
-                state_seq: STATE_SEQ,
+                state_seq: ctx.events().state_seq(),
             })
         })
 }

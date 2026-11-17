@@ -19,6 +19,7 @@
 //! | [`methods`] | protocol v1: the methods and events of Asobia v0.1 |
 //! | [`router`] | method name to handler, without any transport |
 //! | [`server`] | one connection on the daemon side: handshake, workers, cancel |
+//! | [`bus`] | what the daemon sends: one bounded queue and writer per connection, the event bus |
 //! | [`client`] | the caller side: ids, waiting for answers in any order, events |
 //!
 //! # A call, end to end
@@ -26,13 +27,14 @@
 //! ```text
 //! Client::call::<LibraryList>(params)
 //!   -> {"jsonrpc":"2.0","id":7,"method":"library.list","params":{}}\n
-//!   -> Server::serve: LineReader, parse, Router::handle on a worker thread
-//!   <- {"jsonrpc":"2.0","id":7,"result":{"games":[...],"state_seq":12}}\n
+//!   -> Connection::run: LineReader, parse, Router::handle on a worker thread
+//!   <- (Outbox: queue, writer thread) {"jsonrpc":"2.0","id":7,"result":{"games":[...],"state_seq":12}}\n
 //!   <- the client's reader thread finds id 7 and wakes the caller
 //! ```
 
 #![forbid(unsafe_code)]
 
+pub mod bus;
 pub mod client;
 pub mod codec;
 pub mod error;
@@ -43,11 +45,12 @@ pub mod router;
 pub mod server;
 pub mod transport;
 
+pub use bus::{EmitError, EventBus, LogFn};
 pub use client::{CallError, Client, EventStream, PendingCall};
 pub use codec::{FrameError, Limits};
 pub use error::{ErrorObject, RpcError};
 pub use message::{Message, Notification, Request, RequestId, Response};
 pub use method::{Event, EventEnvelope, Method, NoParams};
 pub use router::{CallContext, Router};
-pub use server::{Notifier, Server, ServerInfo};
+pub use server::{Connection, Server, ServerInfo};
 pub use transport::{FrameSink, FrameSource, StreamTransport, Transport, loopback};

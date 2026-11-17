@@ -12,26 +12,57 @@ use crate::method::{Event, EventEnvelope};
 
 pub const JSONRPC_VERSION: &str = "2.0";
 
+/// The deepest JSON a message may be, counting the message object itself:
+/// one less than the recursion limit of `serde_json` (128). Deeper is
+/// `rpc.parse_error`, so
+/// hostile input cannot overflow the stack.
+pub const MAX_JSON_DEPTH: usize = 127;
+
 /// A request id: an integer or a string, chosen by the caller.
-/// (JSON-RPC also allows fractions and `null`; Asobia refuses both.)
+///
+/// - An integer is any whole number from `i64::MIN` to `u64::MAX`.
+/// - A string has at most [`MAX_TEXT_ID_BYTES`] bytes.
+/// - `1` and `"1"` are different ids.
+/// - JSON-RPC also allows fractions and `null`; Asobia refuses both.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RequestId {
-    Number(i64),
+    /// Always within `i64::MIN..=u64::MAX` (see [`RequestId::number`]).
+    Number(i128),
     Text(String),
 }
 
+/// The longest string id, in bytes. A longer one is `rpc.invalid_request`
+/// and answered with id `null` (never echoed back).
+pub const MAX_TEXT_ID_BYTES: usize = 128;
+
 impl RequestId {
+    /// A numeric id, `None` outside `i64::MIN..=u64::MAX`.
+    pub fn number(n: i128) -> Option<Self> {
+        (i128::from(i64::MIN)..=i128::from(u64::MAX))
+            .contains(&n)
+            .then_some(Self::Number(n))
+    }
+
     pub(crate) fn to_json(&self) -> Value {
         match self {
-            Self::Number(n) => Value::from(*n),
+            Self::Number(n) => match (i64::try_from(*n), u64::try_from(*n)) {
+                (Ok(signed), _) => Value::from(signed),
+                (_, Ok(unsigned)) => Value::from(unsigned),
+                // Unreachable for ids made by `number` or `from_json`.
+                _ => Value::Null,
+            },
             Self::Text(s) => Value::from(s.as_str()),
         }
     }
 
     pub(crate) fn from_json(value: &Value) -> Option<Self> {
         match value {
-            Value::Number(n) => n.as_i64().map(Self::Number),
-            Value::String(s) => Some(Self::Text(s.clone())),
+            Value::Number(n) => n
+                .as_i64()
+                .map(i128::from)
+                .or_else(|| n.as_u64().map(i128::from))
+                .map(Self::Number),
+            Value::String(s) if s.len() <= MAX_TEXT_ID_BYTES => Some(Self::Text(s.clone())),
             _ => None,
         }
     }
@@ -289,11 +320,85 @@ mod tests {
         );
     }
 
+    fn request_id(line: &str) -> Result<RequestId, Invalid> {
+        match Message::parse(line)? {
+            Message::Request(r) => Ok(r.id),
+            other => panic!("not a request: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn numeric_ids_cover_i64_min_to_u64_max() {
+        let at = |n: &str| request_id(&format!(r#"{{"jsonrpc":"2.0","id":{n},"method":"a"}}"#));
+        assert_eq!(
+            at("18446744073709551615").unwrap(),
+            RequestId::Number(u64::MAX.into())
+        );
+        assert_eq!(
+            at("-9223372036854775808").unwrap(),
+            RequestId::Number(i64::MIN.into())
+        );
+        // One past either edge is not an integer serde_json keeps exactly.
+        assert_eq!(
+            at("18446744073709551616").unwrap_err().error.kind,
+            "rpc.invalid_request"
+        );
+        assert_eq!(
+            at("-9223372036854775809").unwrap_err().error.kind,
+            "rpc.invalid_request"
+        );
+        // And the edges go back out unchanged.
+        for n in [i128::from(u64::MAX), i128::from(i64::MIN)] {
+            let msg = Message::Request(Request {
+                id: RequestId::number(n).unwrap(),
+                method: "a".into(),
+                params: Map::new(),
+            });
+            assert_eq!(request_id(&msg.to_line()).unwrap(), RequestId::Number(n));
+        }
+        assert_eq!(RequestId::number(i128::from(u64::MAX) + 1), None);
+    }
+
+    #[test]
+    fn string_ids_are_capped_and_never_echoed() {
+        let ok = "i".repeat(MAX_TEXT_ID_BYTES);
+        let line = format!(r#"{{"jsonrpc":"2.0","id":"{ok}","method":"a"}}"#);
+        assert_eq!(request_id(&line).unwrap(), RequestId::Text(ok));
+        let long = "i".repeat(MAX_TEXT_ID_BYTES + 1);
+        let err = request_id(&format!(
+            r#"{{"jsonrpc":"2.0","id":"{long}","method":"a"}}"#
+        ))
+        .unwrap_err();
+        assert_eq!(err.id, None);
+        assert_eq!(err.error.kind, "rpc.invalid_request");
+        // "1" and 1 are different ids.
+        assert_ne!(
+            request_id(r#"{"jsonrpc":"2.0","id":"1","method":"a"}"#).unwrap(),
+            request_id(r#"{"jsonrpc":"2.0","id":1,"method":"a"}"#).unwrap()
+        );
+    }
+
     #[test]
     fn a_readable_id_is_kept_for_the_error_answer() {
         let err =
             Message::parse(r#"{"jsonrpc":"2.0","id":9,"method":"a","params":3}"#).unwrap_err();
         assert_eq!(err.id, Some(RequestId::Number(9)));
+    }
+
+    /// A message whose `params` hold `depth` nested arrays.
+    fn nested(depth: usize) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"a","params":{{"x":{}{}}}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
+        )
+    }
+
+    #[test]
+    fn the_nesting_limit_is_exact() {
+        // The message object and `params` are two levels; MAX_JSON_DEPTH counts all.
+        assert!(Message::parse(&nested(MAX_JSON_DEPTH - 2)).is_ok());
+        assert_eq!(kind(&nested(MAX_JSON_DEPTH - 1)), "rpc.parse_error");
     }
 
     #[test]
