@@ -77,6 +77,32 @@ pub enum StoreError {
     /// Reading the vault failed as a whole.
     #[error("vault: {0}")]
     Vault(#[from] SavesError),
+
+    /// `Store::write` was called from inside a write closure. It would
+    /// wait for itself forever.
+    #[error("a database write was started from inside another write")]
+    NestedWrite,
+
+    /// The store was closed with `Store::close`.
+    #[error("the database is closed")]
+    Closed,
+
+    /// The account still has copies.
+    #[error("the account still has copies")]
+    AccountInUse,
+
+    /// A row with this id already exists.
+    #[error("{what} already exists")]
+    Duplicate { what: &'static str },
+
+    /// A snapshot of another vault than the one the index mirrors.
+    #[error("the snapshot belongs to another vault")]
+    OtherVault,
+
+    /// A migration that rebuilds tables would leave rows that break a
+    /// foreign key. It was rolled back; the file stays at the old version.
+    #[error("migration to version {to} would break foreign keys")]
+    MigrationBrokeKeys { to: i64 },
 }
 
 impl StoreError {
@@ -97,6 +123,12 @@ impl StoreError {
             StoreError::WriterPanicked => 1112,
             StoreError::Io { .. } => 1113,
             StoreError::Vault(_) => 1114,
+            StoreError::NestedWrite => 1115,
+            StoreError::Closed => 1116,
+            StoreError::AccountInUse => 1117,
+            StoreError::Duplicate { .. } => 1118,
+            StoreError::OtherVault => 1119,
+            StoreError::MigrationBrokeKeys { .. } => 1120,
         }
     }
 
@@ -117,7 +149,26 @@ impl StoreError {
             StoreError::WriterPanicked => "store.writer_panicked",
             StoreError::Io { .. } => "store.io",
             StoreError::Vault(_) => "store.vault",
+            StoreError::NestedWrite => "store.nested_write",
+            StoreError::Closed => "store.closed",
+            StoreError::AccountInUse => "store.account_in_use",
+            StoreError::Duplicate { .. } => "store.duplicate",
+            StoreError::OtherVault => "store.other_vault",
+            StoreError::MigrationBrokeKeys { .. } => "store.migration_broke_keys",
         }
+    }
+
+    /// Another connection (another process) holds the lock right now:
+    /// trying again a little later can work.
+    pub fn is_busy(&self) -> bool {
+        let sqlite = match self {
+            StoreError::Sqlite(e) | StoreError::Migration { source: e, .. } => e,
+            _ => return false,
+        };
+        matches!(
+            sqlite.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
     }
 
     pub(crate) fn invalid(what: &'static str, reason: impl Into<String>) -> Self {

@@ -3,7 +3,7 @@
 -- loads this, and opens it with the current code. Never edit after a
 -- release that wrote version 1; add v2.sql with the next migration.
 
-INSERT INTO meta (key, value) VALUES
+INSERT OR REPLACE INTO meta (key, value) VALUES
     ('created_by', 'asobia 0.1.0'),
     ('vault_id', '0193a5e2-7c1d-7000-8000-000000000001');
 

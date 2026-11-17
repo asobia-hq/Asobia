@@ -123,3 +123,43 @@ fn a_second_store_on_the_same_file_waits_instead_of_failing() {
     a.join().unwrap();
     assert_eq!(s.read(|r| r.games()).len(), 60);
 }
+
+#[test]
+fn a_write_started_inside_a_write_fails_instead_of_hanging() {
+    let s = TempStore::new();
+    let inner = s.store.clone();
+    let store = s.store.clone();
+    let (done, wait) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let result = store.write(move |_w| Ok(inner.write(|_w| Ok(())).err().map(|e| e.code())));
+        let _ = done.send(result.map_err(|e| e.code()));
+    });
+    let answer = wait
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the nested write hung");
+    assert_eq!(answer, Ok(Some(1115)));
+    // The writer still works afterwards.
+    put_game_with_ids(&s.store, "local-after".into()).unwrap();
+}
+
+#[test]
+fn close_stops_every_clone_and_releases_the_file() {
+    let s = TempStore::new();
+    put_game_with_ids(&s.store, "local-a".into()).unwrap();
+    let writer = s.store.clone();
+    let reader = s.store.clone();
+    reader.read(|r| r.games()).unwrap();
+    s.store.clone().close().unwrap();
+
+    let write = put_game_with_ids(&writer, "local-b".into()).err().unwrap();
+    assert!(matches!(write, StoreError::Closed), "{write}");
+    let read = reader.read(|r| r.games()).err().unwrap();
+    assert!(matches!(read, StoreError::Closed), "{read}");
+    // Nothing holds the file any more: it can be moved away (on Windows
+    // an open handle would refuse this).
+    let moved = s.dir.path().join("moved.db");
+    std::fs::rename(s.db_path(), &moved).unwrap();
+    // And what was written is in it.
+    let reopened = Store::open(&moved).unwrap();
+    assert_eq!(reopened.read(|r| r.games()).unwrap().len(), 1);
+}
