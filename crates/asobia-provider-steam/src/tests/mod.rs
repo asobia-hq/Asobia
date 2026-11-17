@@ -9,7 +9,7 @@
 //! | Steam folder, library 0 | `C:\Program Files (x86)\Steam` (registry spells it in lower case with `/`) |
 //! | library 1 | `D:\SteamLibrary` |
 //! | library 2, not plugged in | `E:\Unplugged`, lists apps 50 and 60 |
-//! | game 10, installed, with pictures and Steam Cloud | library 0, and a leftover copy in library 1 |
+//! | game 10, installed, with pictures and Steam Cloud | library 0 (which lists it), and a leftover manifest in library 1 without a game folder |
 //! | redistributables 228980 (type `Config`) | library 0 |
 //! | game 20 with a Cyrillic name | library 1 |
 //! | tool 40, updating (`StateFlags` 1026) | library 1 |
@@ -28,7 +28,7 @@ use std::path::Path;
 use asobia_api::fake_host::FakeHost;
 use asobia_api::{HostOs, KnownDir, RegistryValue};
 
-use crate::appinfo::writer::{app, file, with_cloud, with_parent};
+use crate::appinfo::writer::{Node, app, file, with_cloud, with_parent};
 use crate::locate::steam_path_key;
 
 pub(crate) const STEAM: &str = r"C:\Program Files (x86)\Steam";
@@ -57,7 +57,7 @@ pub(crate) fn appinfo_file(version: u32) -> Vec<u8> {
         &[
             with_cloud(app(10, "Game Ten (appinfo)", "Game"), 100_000),
             app(20, "Game Twenty (appinfo)", "game"),
-            with_parent(app(30, "Twenty Soundtrack", "DLC"), 20),
+            with_parent(app(30, "Twenty Soundtrack", "DLC"), Node::Str("20".into())),
             app(40, "Proton Something", "Tool"),
             app(50, "Game Fifty", "Game"),
             app(70, "Game Seventy", "Game"),

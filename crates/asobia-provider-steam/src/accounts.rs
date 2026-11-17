@@ -16,8 +16,10 @@ use asobia_api::{
     Account, AccountId, EntryKind, HostApi, HostError, HostPath, IssueKind, StoreUserId, UserIdForm,
 };
 
-use crate::issues::{Issues, read_vdf_or_report};
-use crate::limits::{MAX_ACCOUNTS, MAX_DIR_ENTRIES, SMALL_VDF_MAX_BYTES};
+use crate::issues::{Issues, with_vdf_or_report};
+use crate::kv::Kv;
+use crate::limits::{MAX_ACCOUNTS, MAX_DIR_ENTRIES, MAX_STORE_USER_IDS, SMALL_VDF_MAX_BYTES};
+use crate::numbers::{parse_id, parse_u64};
 
 pub(crate) const LOGIN_USERS_FILE: &str = "config/loginusers.vdf";
 
@@ -64,7 +66,7 @@ pub(crate) fn read_accounts(
 
     if found.len() > MAX_ACCOUNTS {
         issues.add(IssueKind::TooLarge, "accounts");
-        found = found.into_iter().take(MAX_ACCOUNTS).collect();
+        found = keep_with_folders_first(found);
     }
     let most_recent = pick_most_recent(&found);
     found
@@ -77,6 +79,13 @@ pub(crate) fn read_accounts(
             store_user_ids: store_user_ids(id),
         })
         .collect()
+}
+
+/// [`MAX_ACCOUNTS`] accounts: those with a data folder first (only they
+/// can have saves), then the others, each by id.
+fn keep_with_folders_first(found: BTreeMap<u32, Found>) -> BTreeMap<u32, Found> {
+    let (with, without): (Vec<_>, Vec<_>) = found.into_iter().partition(|(_, f)| f.has_folder);
+    with.into_iter().chain(without).take(MAX_ACCOUNTS).collect()
 }
 
 /// Both forms of the id, the folder form first.
@@ -93,6 +102,25 @@ pub(crate) fn store_user_ids(account_id: u32) -> Vec<StoreUserId> {
     ]
 }
 
+/// The values of `<storeUserId>` for a scan: both forms of every account
+/// that has a data folder here (an account without one has no saves
+/// under its id on this computer). The most recent account comes first.
+///
+/// At most [`MAX_STORE_USER_IDS`] values, so the save engine can expand
+/// them; if there are more, the rest are left out with an issue.
+pub(crate) fn placeholder_values(accounts: &[Account], issues: &mut Issues) -> Vec<StoreUserId> {
+    let mut local: Vec<&Account> = accounts.iter().filter(|a| a.has_local_data).collect();
+    local.sort_by_key(|a| !a.most_recent);
+    let values: Vec<StoreUserId> = local
+        .iter()
+        .flat_map(|a| a.store_user_ids.iter().cloned())
+        .collect();
+    if values.len() > MAX_STORE_USER_IDS {
+        issues.add(IssueKind::TooLarge, "accounts: <storeUserId> values");
+    }
+    values.into_iter().take(MAX_STORE_USER_IDS).collect()
+}
+
 fn pick_most_recent(found: &BTreeMap<u32, Found>) -> Option<u32> {
     if let Some((&id, _)) = found.iter().find(|(_, f)| f.most_recent_flag) {
         return Some(id);
@@ -105,14 +133,13 @@ fn pick_most_recent(found: &BTreeMap<u32, Found>) -> Option<u32> {
 }
 
 /// Account ids from the folder names in `userdata/`. Other names (`0`,
-/// `ac`, anything not a number) are not accounts.
+/// `ac`, anything not a plain number) are not accounts.
 fn userdata_ids(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Vec<u32> {
     match host.list_dir(&steam.join("userdata"), MAX_DIR_ENTRIES) {
         Ok(entries) => entries
             .iter()
             .filter(|e| matches!(e.kind, EntryKind::Dir | EntryKind::Link))
-            .filter_map(|e| e.name.parse::<u32>().ok())
-            .filter(|&id| id != 0)
+            .filter_map(|e| parse_id(&e.name))
             .collect(),
         Err(HostError::NotFound) => Vec::new(),
         Err(error) => {
@@ -122,6 +149,14 @@ fn userdata_ids(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Ve
     }
 }
 
+/// One login entry, taken out of the file's tree.
+struct Login {
+    account: Option<u32>,
+    persona: Option<String>,
+    most_recent: bool,
+    timestamp: Option<u64>,
+}
+
 fn read_login_users(
     host: &dyn HostApi,
     steam: &HostPath,
@@ -129,23 +164,42 @@ fn read_login_users(
     found: &mut BTreeMap<u32, Found>,
 ) {
     let path = steam.join(LOGIN_USERS_FILE);
-    let Some(tree) = read_vdf_or_report(host, &path, SMALL_VDF_MAX_BYTES, issues, LOGIN_USERS_FILE)
-    else {
-        return;
-    };
-    for (key, user) in tree.get("users").map(|u| u.entries()).unwrap_or_default() {
-        let Some(id) = key.parse::<u64>().ok().and_then(account_id_of) else {
+    let logins = with_vdf_or_report(
+        host,
+        &path,
+        SMALL_VDF_MAX_BYTES,
+        issues,
+        LOGIN_USERS_FILE,
+        |tree| {
+            let users = tree.get("users").map(Kv::entries).unwrap_or_default();
+            users
+                .iter()
+                .map(|(key, user)| login(key, user))
+                .collect::<Vec<_>>()
+        },
+    );
+    for login in logins.unwrap_or_default() {
+        let Some(id) = login.account else {
             issues.add(IssueKind::EntrySkipped, LOGIN_USERS_FILE);
             continue;
         };
         let entry = found.entry(id).or_default();
-        entry.persona = user
+        entry.persona = login.persona;
+        entry.most_recent_flag = login.most_recent;
+        entry.timestamp = login.timestamp;
+    }
+}
+
+fn login(key: &str, user: &Kv<'_>) -> Login {
+    Login {
+        account: parse_u64(key).and_then(account_id_of),
+        persona: user
             .str_of("PersonaName")
             .map(str::trim)
             .filter(|n| !n.is_empty())
-            .map(str::to_owned);
-        entry.most_recent_flag = user.str_of("MostRecent") == Some("1");
-        entry.timestamp = user.u64_of("Timestamp");
+            .map(str::to_owned),
+        most_recent: user.str_of("MostRecent") == Some("1"),
+        timestamp: user.u64_of("Timestamp"),
     }
 }
 
@@ -162,5 +216,50 @@ mod tests {
         assert_eq!(account_id_of(0x0120_0001_0000_0001), None);
         assert_eq!(account_id_of(steam_id64(0)), None);
         assert_eq!(account_id_of(5), None);
+    }
+
+    fn account(id: u32, local: bool, recent: bool) -> Account {
+        Account {
+            id: AccountId(id.to_string()),
+            display_name: None,
+            most_recent: recent,
+            has_local_data: local,
+            store_user_ids: store_user_ids(id),
+        }
+    }
+
+    #[test]
+    fn only_accounts_with_a_folder_give_values_most_recent_first() {
+        let accounts = [
+            account(1, true, false),
+            account(2, false, false),
+            account(3, true, true),
+        ];
+        let mut issues = Issues::default();
+        let values: Vec<String> = placeholder_values(&accounts, &mut issues)
+            .into_iter()
+            .map(|v| v.value)
+            .collect();
+        assert_eq!(
+            values,
+            [
+                "3",
+                &steam_id64(3).to_string(),
+                "1",
+                &steam_id64(1).to_string()
+            ]
+        );
+        assert!(issues.into_vec().is_empty());
+    }
+
+    #[test]
+    fn too_many_values_are_cut_with_an_issue() {
+        let accounts: Vec<Account> = (1..=40).map(|id| account(id, true, false)).collect();
+        let mut issues = Issues::default();
+        let values = placeholder_values(&accounts, &mut issues);
+        assert_eq!(values.len(), MAX_STORE_USER_IDS);
+        let issues = issues.into_vec();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].kind, IssueKind::TooLarge);
     }
 }

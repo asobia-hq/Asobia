@@ -5,7 +5,7 @@ use asobia_api::{HostApi, HostError, HostPath, Issue, IssueKind};
 
 use crate::kv::Kv;
 use crate::limits::MAX_ISSUES;
-use crate::vdf_text;
+use crate::vdf_text::{self, VdfError};
 
 /// The issues of one call. Capped, so a library of ten thousand broken
 /// manifests gives a report of a sane size; the rest is counted.
@@ -32,6 +32,15 @@ impl Issues {
         self.push(Issue::from_host(error, subject));
     }
 
+    /// The first host answer that was a refusal or a failure rather than
+    /// "not there": the store may well exist behind it.
+    pub(crate) fn refusal(&self) -> Option<HostError> {
+        self.list
+            .iter()
+            .filter_map(|issue| issue.cause)
+            .find(|&cause| cause != HostError::NotFound)
+    }
+
     /// The issues, with one more saying how many were left out.
     pub(crate) fn into_vec(mut self) -> Vec<Issue> {
         if self.dropped > 0 {
@@ -49,6 +58,8 @@ pub(crate) enum FileProblem {
     Host(HostError),
     /// It was read but is not valid VDF.
     Malformed,
+    /// It was read but holds more than the parser keeps.
+    TooLarge,
 }
 
 impl FileProblem {
@@ -56,38 +67,50 @@ impl FileProblem {
         self == FileProblem::Host(HostError::NotFound)
     }
 
-    pub(crate) fn report(self, issues: &mut Issues, subject: impl Into<String>) {
+    /// The issue for this problem, under `subject`.
+    pub(crate) fn issue(self, subject: impl Into<String>) -> Issue {
         match self {
-            FileProblem::Host(error) => issues.host(error, subject),
-            FileProblem::Malformed => issues.add(IssueKind::Malformed, subject),
+            FileProblem::Host(error) => Issue::from_host(error, subject),
+            FileProblem::Malformed => Issue::new(IssueKind::Malformed, subject),
+            FileProblem::TooLarge => Issue::new(IssueKind::TooLarge, subject),
         }
     }
 }
 
-/// Reads and parses a text VDF file of at most `max_bytes`.
-pub(crate) fn read_vdf(
+/// Reads a text VDF file of at most `max_bytes` and hands its tree to
+/// `use_tree`. The tree borrows from the file's bytes, which live only
+/// during this call, so whatever is needed is taken out in `use_tree`.
+pub(crate) fn with_vdf<T>(
     host: &dyn HostApi,
     path: &HostPath,
     max_bytes: u64,
-) -> Result<Kv, FileProblem> {
+    use_tree: impl FnOnce(&Kv<'_>) -> T,
+) -> Result<T, FileProblem> {
     let bytes = host.read_file(path, max_bytes).map_err(FileProblem::Host)?;
-    vdf_text::parse(&bytes).map_err(|_| FileProblem::Malformed)
+    match vdf_text::parse(&bytes) {
+        Ok(tree) => Ok(use_tree(&tree)),
+        Err(VdfError::TooManyPairs) => Err(FileProblem::TooLarge),
+        Err(VdfError::Truncated | VdfError::Unexpected | VdfError::TooDeep) => {
+            Err(FileProblem::Malformed)
+        }
+    }
 }
 
-/// Reads a text VDF file. A missing file gives `None` quietly; any other
-/// problem gives `None` and an issue under `subject`.
-pub(crate) fn read_vdf_or_report(
+/// Like [`with_vdf`], but a missing file gives `None` quietly, and any
+/// other problem gives `None` and an issue under `subject`.
+pub(crate) fn with_vdf_or_report<T>(
     host: &dyn HostApi,
     path: &HostPath,
     max_bytes: u64,
     issues: &mut Issues,
     subject: &str,
-) -> Option<Kv> {
-    match read_vdf(host, path, max_bytes) {
-        Ok(tree) => Some(tree),
+    use_tree: impl FnOnce(&Kv<'_>) -> T,
+) -> Option<T> {
+    match with_vdf(host, path, max_bytes, use_tree) {
+        Ok(value) => Some(value),
         Err(problem) if problem.is_not_found() => None,
         Err(problem) => {
-            problem.report(issues, subject);
+            issues.push(problem.issue(subject));
             None
         }
     }

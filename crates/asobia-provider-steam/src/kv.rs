@@ -1,23 +1,27 @@
-//! `Kv`: the tree both VDF formats are read into.
+//! `Kv`: the tree a text VDF file is read into.
 //!
 //! Steam's KeyValues are ordered lists of `key -> value`, where a value is
-//! a string or another list. The binary form adds numbers. Keys repeat
-//! sometimes and their letter case varies between files (`StateFlags`,
-//! `installdir`), so lookups ignore case and take the first match.
+//! a string or another list. Keys repeat sometimes and their letter case
+//! varies between files (`StateFlags`, `installdir`), so lookups ignore
+//! case and take the first match.
+//!
+//! Strings borrow from the file's bytes whenever they can (no escapes,
+//! valid UTF-8), so the tree costs little more than the file itself.
 
-/// One value in a KeyValues tree.
+use std::borrow::Cow;
+
+use crate::numbers::parse_u64;
+
+/// One value in a KeyValues tree, borrowing from the file's bytes.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Kv {
-    Obj(Vec<(String, Kv)>),
-    Str(String),
-    Int(i64),
-    /// A binary value we do not need (float, color, wide string).
-    Other,
+pub(crate) enum Kv<'a> {
+    Obj(Vec<(Cow<'a, str>, Kv<'a>)>),
+    Str(Cow<'a, str>),
 }
 
-impl Kv {
+impl<'a> Kv<'a> {
     /// The first child named `key`, ignoring ASCII letter case.
-    pub(crate) fn get(&self, key: &str) -> Option<&Kv> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Kv<'a>> {
         self.entries()
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
@@ -25,31 +29,22 @@ impl Kv {
     }
 
     /// Follows `keys` one level each.
-    pub(crate) fn get_path(&self, keys: &[&str]) -> Option<&Kv> {
+    pub(crate) fn get_path(&self, keys: &[&str]) -> Option<&Kv<'a>> {
         keys.iter().try_fold(self, |node, key| node.get(key))
     }
 
     /// The children, or nothing for a plain value.
-    pub(crate) fn entries(&self) -> &[(String, Kv)] {
+    pub(crate) fn entries(&self) -> &[(Cow<'a, str>, Kv<'a>)] {
         match self {
             Kv::Obj(entries) => entries,
-            Kv::Str(_) | Kv::Int(_) | Kv::Other => &[],
+            Kv::Str(_) => &[],
         }
     }
 
     pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Kv::Str(s) => Some(s),
-            Kv::Obj(_) | Kv::Int(_) | Kv::Other => None,
-        }
-    }
-
-    /// A non-negative whole number, written as text or stored as one.
-    pub(crate) fn as_u64(&self) -> Option<u64> {
-        match self {
-            Kv::Str(s) => s.trim().parse().ok(),
-            Kv::Int(n) => u64::try_from(*n).ok(),
-            Kv::Obj(_) | Kv::Other => None,
+            Kv::Obj(_) => None,
         }
     }
 
@@ -58,9 +53,10 @@ impl Kv {
         self.get(key).and_then(Kv::as_str)
     }
 
-    /// The number in the child `key`, if it is one.
+    /// The whole number in the child `key`, if it is written as one
+    /// (digits only, see [`parse_u64`]).
     pub(crate) fn u64_of(&self, key: &str) -> Option<u64> {
-        self.get(key).and_then(Kv::as_u64)
+        self.str_of(key).and_then(parse_u64)
     }
 }
 
@@ -73,12 +69,14 @@ mod tests {
         let tree = Kv::Obj(vec![
             (
                 "A".into(),
-                Kv::Obj(vec![("n".into(), Kv::Str(" 42 ".into()))]),
+                Kv::Obj(vec![("n".into(), Kv::Str("42".into()))]),
             ),
             ("a".into(), Kv::Str("second".into())),
         ]);
-        assert_eq!(tree.get_path(&["a", "N"]).and_then(Kv::as_u64), Some(42));
-        assert_eq!(Kv::Int(-1).as_u64(), None);
+        assert_eq!(tree.get_path(&["a", "N"]).and_then(Kv::as_str), Some("42"));
+        assert_eq!(tree.get("a").and_then(|a| a.u64_of("n")), Some(42));
         assert_eq!(tree.str_of("missing"), None);
+        let signed = Kv::Obj(vec![("n".into(), Kv::Str("+4".into()))]);
+        assert_eq!(signed.u64_of("n"), None);
     }
 }

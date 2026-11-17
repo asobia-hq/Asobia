@@ -76,16 +76,41 @@ impl HostPath {
         HostPath(self.0.replace(['/', '\\'], &sep.to_string()))
     }
 
-    /// A key that is equal for two spellings of the same folder on `os`:
-    /// on Windows letter case and the kind of separator do not matter.
-    /// A trailing separator never matters. Used to drop duplicates, never
-    /// to open files.
+    /// A key that is equal for two spellings of the same folder on `os`.
+    /// Used to drop duplicates, never to open files.
+    ///
+    /// Only the spelling is compared, never the disk:
+    /// - everywhere: repeated and trailing separators and `.` parts do not
+    ///   matter;
+    /// - on Windows also: `\` or `/`, letter case, and dots and spaces at
+    ///   the end of a name (Windows drops them: `Steam.` is `Steam`).
+    ///
+    /// Not caught: links and junctions, 8.3 short names (`PROGRA~2`), and
+    /// rare letters where NTFS's own case table differs from Unicode
+    /// lower case. Those need the disk, that is the host.
     pub fn comparison_key(&self, os: HostOs) -> String {
-        let trimmed = self.0.trim_end_matches(['/', '\\']);
-        match os {
-            HostOs::Windows => trimmed.replace('\\', "/").to_lowercase(),
-            HostOs::Linux | HostOs::MacOs => trimmed.to_owned(),
+        let windows = os == HostOs::Windows;
+        let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+        let mut parts: Vec<&str> = Vec::new();
+        for (i, part) in self.0.split(separators).enumerate() {
+            if i > 0 && (part.is_empty() || part == ".") {
+                continue;
+            }
+            let part = if windows && part != ".." {
+                match part.trim_end_matches(['.', ' ']) {
+                    "" => part,
+                    trimmed => trimmed,
+                }
+            } else {
+                part
+            };
+            parts.push(part);
         }
+        let key = match parts.join("/") {
+            key if key.is_empty() && self.0.starts_with(separators) => "/".to_owned(),
+            key => key,
+        };
+        if windows { key.to_lowercase() } else { key }
     }
 }
 
@@ -130,6 +155,36 @@ mod tests {
         assert_ne!(
             a.comparison_key(HostOs::Linux),
             b.comparison_key(HostOs::Linux)
+        );
+    }
+
+    #[test]
+    fn comparison_key_drops_lexical_noise() {
+        let key = |p: &str, os| HostPath::new(p).comparison_key(os);
+        let w = HostOs::Windows;
+        let steam = key(r"C:\Steam", w);
+        for same in [
+            r"C:\Steam\.",
+            r"C:\\Steam",
+            r"C:\.\Steam\",
+            r"C:\Steam.",
+            r"C:\Steam. . ",
+        ] {
+            assert_eq!(key(same, w), steam, "{same}");
+        }
+        assert_ne!(key(r"C:\Steam\..", w), steam);
+        let l = HostOs::Linux;
+        assert_eq!(key("/srv//steam/./", l), "/srv/steam");
+        assert_eq!(key("/", l), "/");
+        assert_ne!(
+            key("/srv/steam.", l),
+            "/srv/steam",
+            "Linux keeps trailing dots"
+        );
+        assert_ne!(
+            key(r"/srv/a\b", l),
+            "/srv/a/b",
+            "on Linux `\\` is part of a name"
         );
     }
 

@@ -7,18 +7,20 @@ use serde::{Deserialize, Serialize};
 use crate::ids::AccountId;
 
 /// One store account that has used this computer.
+///
+/// Personal data throughout: `Debug` hides the name and every id.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub id: AccountId,
     /// The name the store shows for the account (Steam: the persona name).
-    /// Personal data: shown in the window, never logged. `Debug` hides it.
+    /// Shown in the window, never logged.
     pub display_name: Option<String>,
     /// The account the store client used last on this computer.
     pub most_recent: bool,
     /// Whether the account has its own data folder here (Steam:
     /// `userdata/<id>`). Saves under `<storeUserId>` exist only then.
     pub has_local_data: bool,
-    /// The values this account gives to `<storeUserId>` in save rules.
+    /// The forms of this account's id (see [`StoreUserId`]).
     pub store_user_ids: Vec<StoreUserId>,
 }
 
@@ -29,7 +31,7 @@ pub struct Account {
 /// (`userdata/<id32>/...`), while many games name their save folders with
 /// the long SteamID64. The rule engine tries every value, so both are
 /// given; a rule that does not fit one form simply finds nothing there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreUserId {
     pub value: String,
     pub form: UserIdForm,
@@ -58,5 +60,37 @@ impl fmt::Debug for Account {
             .field("has_local_data", &self.has_local_data)
             .field("store_user_ids", &self.store_user_ids)
             .finish()
+    }
+}
+
+impl fmt::Debug for StoreUserId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoreUserId")
+            .field("value", &"<hidden>")
+            .field("form", &self.form)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_hides_names_and_ids() {
+        let account = Account {
+            id: AccountId("123456789".into()),
+            display_name: Some("Somebody".into()),
+            most_recent: true,
+            has_local_data: true,
+            store_user_ids: vec![StoreUserId {
+                value: "76561198083722517".into(),
+                form: UserIdForm::StoreGlobal,
+            }],
+        };
+        let debug = format!("{account:?}");
+        for secret in ["123456789", "Somebody", "76561198083722517"] {
+            assert!(!debug.contains(secret), "{debug}");
+        }
     }
 }

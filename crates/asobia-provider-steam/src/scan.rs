@@ -3,29 +3,30 @@
 //!
 //! What becomes a copy:
 //! - every readable manifest in a reachable library: `Installed` or
-//!   `Incomplete` by its `StateFlags`;
-//! - every app a missing library lists: `Unavailable` (the drive is not
-//!   plugged in; the game must not silently disappear);
+//!   `Incomplete` by its `StateFlags` (and `Incomplete` if its folder is
+//!   gone);
+//! - every app a library that cannot be reached lists: `Unavailable` (the
+//!   drive is not plugged in; the game must not silently disappear);
 //! - on request, games Steam has pictures for but that are not installed:
 //!   `NotInstalled`.
 //!
 //! Tools, redistributables and DLC are returned too, with their kind; the
 //! core shows only playable kinds as cards.
 
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use asobia_api::{
-    AppKind, CloudInfo, CopyFlags, CopyRecord, ExternalId, HostApi, HostPath, InstallState,
-    Installation, IssueKind, ProviderHealth, SaveRoots, ScanReport, ScanRequest, StoreUserId,
+    AppKind, CloudInfo, CopyFlags, CopyRecord, EntryKind, ExternalId, HostApi, HostError, HostPath,
+    InstallState, Installation, Issue, IssueKind, ProviderHealth, SaveRoots, ScanReport,
+    ScanRequest,
 };
 
-use crate::accounts::read_accounts;
+use crate::accounts::{placeholder_values, read_accounts};
 use crate::appinfo::{self, AppInfo, AppInfoError};
 use crate::assets::{cached_app_ids, local_assets};
 use crate::issues::Issues;
 use crate::libraries::{Library, read_libraries};
-use crate::limits::APPINFO_MAX_BYTES;
+use crate::limits::{APPINFO_MAX_BYTES, MAX_UNAVAILABLE_COPIES};
 use crate::manifests::{AppManifest, read_manifests};
 
 pub(crate) const APPINFO_FILE: &str = "appcache/appinfo.vdf";
@@ -36,54 +37,35 @@ struct Shared<'a> {
     steam: &'a HostPath,
     appinfo: &'a BTreeMap<u32, AppInfo>,
     cached: &'a BTreeSet<u32>,
-    user_ids: &'a [StoreUserId],
+}
+
+fn game(appid: u32) -> ExternalId {
+    ExternalId(appid.to_string())
 }
 
 pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) -> ScanReport {
     let mut issues = Issues::default();
     let libraries = read_libraries(host, steam, &mut issues);
-    // From here on, the Steam folder as `libraryfolders.vdf` spells it.
+    // The Steam folder as library 0 spells it (the same folder).
     let steam = libraries.first().map_or(steam, |lib| &lib.path);
     let accounts = read_accounts(host, steam, &mut issues);
+    let store_user_ids = placeholder_values(&accounts, &mut issues);
     let appinfo = read_appinfo(host, steam, &mut issues);
     let cached = cached_app_ids(host, steam, &mut issues);
-    let user_ids: Vec<StoreUserId> = accounts
-        .iter()
-        .flat_map(|a| a.store_user_ids.iter().cloned())
-        .collect();
     let shared = Shared {
         host,
         steam,
         appinfo: &appinfo,
         cached: &cached,
-        user_ids: &user_ids,
     };
 
     let mut copies: BTreeMap<u32, CopyRecord> = BTreeMap::new();
-    for library in libraries.iter().filter(|l| l.reachable) {
-        for manifest in read_manifests(host, library, &mut issues) {
-            if copies.contains_key(&manifest.appid) {
-                // The same app in two libraries: Steam uses one, the other
-                // is a leftover. The first library wins, like Steam's list.
-                issues.add(IssueKind::EntrySkipped, format!("app {}", manifest.appid));
-                continue;
-            }
-            let record = installed_copy(&shared, library, &manifest, &mut issues);
-            copies.insert(manifest.appid, record);
+    for (appid, found_in) in manifests_by_app(host, &libraries, &mut issues) {
+        if let Some(record) = pick_installed_copy(&shared, appid, found_in, &mut issues) {
+            copies.insert(appid, record);
         }
     }
-    for library in libraries.iter().filter(|l| !l.reachable) {
-        for &appid in &library.listed_apps {
-            if let Entry::Vacant(slot) = copies.entry(appid) {
-                slot.insert(other_copy(
-                    &shared,
-                    appid,
-                    InstallState::Unavailable,
-                    &mut issues,
-                ));
-            }
-        }
-    }
+    add_unavailable(&shared, &libraries, &mut copies, &mut issues);
     if request.include_not_installed {
         add_not_installed(&shared, &mut copies, &mut issues);
     }
@@ -91,7 +73,83 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
     ScanReport {
         copies: copies.into_values().collect(),
         accounts,
+        store_user_ids,
         health: ProviderHealth::from_issues(issues.into_vec()),
+    }
+}
+
+/// The manifests of every reachable library, grouped by app id. An app a
+/// library lists without a manifest file there is an issue.
+fn manifests_by_app<'l>(
+    host: &dyn HostApi,
+    libraries: &'l [Library],
+    issues: &mut Issues,
+) -> BTreeMap<u32, Vec<(&'l Library, AppManifest)>> {
+    let mut by_app: BTreeMap<u32, Vec<(&Library, AppManifest)>> = BTreeMap::new();
+    for library in libraries.iter().filter(|l| l.reachable) {
+        let found = read_manifests(host, library, issues);
+        for &appid in library.listed_apps.difference(&found.files) {
+            let subject = library.subject(&format!("steamapps/appmanifest_{appid}.acf"));
+            issues.push(Issue::new(IssueKind::Missing, subject).for_game(game(appid)));
+        }
+        for manifest in found.manifests {
+            by_app
+                .entry(manifest.appid)
+                .or_default()
+                .push((library, manifest));
+        }
+    }
+    by_app
+}
+
+/// One copy from the manifests of one app. Steam uses one; another is a
+/// leftover. The library whose `apps` list in `libraryfolders.vdf` names
+/// the app wins; if none or several do, the first library in Steam's
+/// order. Every other manifest is an issue.
+fn pick_installed_copy(
+    shared: &Shared<'_>,
+    appid: u32,
+    found_in: Vec<(&Library, AppManifest)>,
+    issues: &mut Issues,
+) -> Option<CopyRecord> {
+    let pick = found_in
+        .iter()
+        .position(|(library, _)| library.listed_apps.contains(&appid))
+        .unwrap_or(0);
+    let mut picked = None;
+    for (i, (library, manifest)) in found_in.into_iter().enumerate() {
+        if i == pick {
+            picked = Some(installed_copy(shared, library, &manifest, issues));
+        } else {
+            let subject = library.subject(&format!("steamapps/appmanifest_{appid}.acf"));
+            issues.push(Issue::new(IssueKind::EntrySkipped, subject).for_game(game(appid)));
+        }
+    }
+    picked
+}
+
+/// Copies for the apps of libraries that cannot be reached, up to
+/// [`MAX_UNAVAILABLE_COPIES`] (the lists come from a user-writable file).
+fn add_unavailable(
+    shared: &Shared<'_>,
+    libraries: &[Library],
+    copies: &mut BTreeMap<u32, CopyRecord>,
+    issues: &mut Issues,
+) {
+    let mut added = 0;
+    for library in libraries.iter().filter(|l| !l.reachable) {
+        for &appid in &library.listed_apps {
+            if copies.contains_key(&appid) {
+                continue;
+            }
+            if added == MAX_UNAVAILABLE_COPIES {
+                issues.add(IssueKind::TooLarge, "app lists of unreachable libraries");
+                return;
+            }
+            let record = other_copy(shared, appid, InstallState::Unavailable, issues);
+            copies.insert(appid, record);
+            added += 1;
+        }
     }
 }
 
@@ -118,22 +176,29 @@ fn add_not_installed(
     }
 }
 
+/// A copy from a manifest. Its folder is checked: a game Steam calls
+/// installed but whose folder is gone is `Incomplete`, with an issue, and
+/// gets no `<base>`.
 fn installed_copy(
     shared: &Shared<'_>,
     library: &Library,
     manifest: &AppManifest,
     issues: &mut Issues,
 ) -> CopyRecord {
-    let dir = library
-        .path
-        .join(&format!("steamapps/common/{}", manifest.install_dir));
+    let rel = format!("steamapps/common/{}", manifest.install_dir);
+    let dir = library.path.join(&rel);
+    let present = folder_is_there(shared.host, &dir, &library.subject(&rel), issues);
+    if manifest.fully_installed && !present {
+        let subject = library.subject(&rel);
+        issues.push(Issue::new(IssueKind::Missing, subject).for_game(game(manifest.appid)));
+    }
     let installation = Installation {
         library: library.path.clone(),
         dir: dir.clone(),
         size_bytes: manifest.size_bytes,
         build: manifest.build.clone(),
     };
-    let install = if manifest.fully_installed {
+    let install = if manifest.fully_installed && present {
         InstallState::Installed(installation)
     } else {
         InstallState::Incomplete(installation)
@@ -144,9 +209,19 @@ fn installed_copy(
     if manifest.name.is_some() {
         record.title.clone_from(&manifest.name);
     }
-    record.save_roots.roots = roots(shared, Some(&library.path));
-    record.save_roots.base = Some(dir);
+    record.save_roots.base = present.then_some(dir);
     record
+}
+
+fn folder_is_there(host: &dyn HostApi, dir: &HostPath, subject: &str, issues: &mut Issues) -> bool {
+    match host.stat(dir) {
+        Ok(stat) => stat.kind == EntryKind::Dir,
+        Err(HostError::NotFound) => false,
+        Err(error) => {
+            issues.host(error, subject);
+            false
+        }
+    }
 }
 
 /// A copy from what appinfo and the library cache know.
@@ -163,15 +238,18 @@ fn other_copy(
         Vec::new()
     };
     CopyRecord {
-        external_id: ExternalId(appid.to_string()),
+        external_id: game(appid),
         account: None,
         title: info.and_then(|i| i.name.clone()),
         kind: app_kind(info.and_then(|i| i.kind.as_deref())),
         install,
         save_roots: SaveRoots {
-            roots: roots(shared, None),
+            // `<root>` is the Steam folder for every Steam game: the
+            // ludusavi manifest's Steam rules are
+            // `<root>/userdata/<storeUserId>/...`, and `userdata` lives
+            // only there. Paths inside a library go through `<base>`.
+            root: Some(shared.steam.clone()),
             base: None,
-            store_user_ids: shared.user_ids.to_vec(),
             store_game_id: Some(appid.to_string()),
         },
         local_assets,
@@ -180,26 +258,9 @@ fn other_copy(
         },
         flags: CopyFlags {
             anti_cheat: None,
-            parent: info
-                .and_then(|i| i.parent)
-                .map(|p| ExternalId(p.to_string())),
+            parent: info.and_then(|i| i.parent).map(game),
         },
     }
-}
-
-/// `<root>` candidates: the Steam folder first (the ludusavi manifest's
-/// Steam rules are almost all `<root>/userdata/<storeUserId>/...`, and
-/// `userdata` exists only there), then the game's own library if it is
-/// another folder (for rules like `<root>/steamapps/common/...`).
-fn roots(shared: &Shared<'_>, library: Option<&HostPath>) -> Vec<HostPath> {
-    let os = shared.host.os();
-    let mut out = vec![shared.steam.clone()];
-    if let Some(library) = library
-        && library.comparison_key(os) != shared.steam.comparison_key(os)
-    {
-        out.push(library.clone());
-    }
-    out
 }
 
 /// Steam's `common.type` as a kind.

@@ -3,15 +3,17 @@
 //! Order: the folder the user set (only that one, if set); on Windows the
 //! registry value `HKCU\Software\Valve\Steam\SteamPath`, then
 //! `Program Files (x86)\Steam` and `Program Files\Steam`; on Linux the
-//! usual places under home, the Flatpak one last; on macOS the one under
-//! Application Support. A folder counts only if it has `steamapps`.
+//! usual places under home, then Flatpak and Snap; on macOS the one under
+//! Application Support. A folder counts only if it is a local absolute
+//! path and has `steamapps`.
 
 use asobia_api::{
-    EntryKind, HostApi, HostError, HostOs, HostPath, KnownDir, RegistryHive, RegistryKey,
-    RegistryValue,
+    EntryKind, HostApi, HostError, HostOs, HostPath, IssueKind, KnownDir, RegistryHive,
+    RegistryKey, RegistryValue,
 };
 
 use crate::issues::Issues;
+use crate::paths::is_local_absolute;
 
 /// The registry value Steam writes with its own folder.
 pub(crate) fn steam_path_key() -> RegistryKey {
@@ -22,11 +24,15 @@ pub(crate) fn steam_path_key() -> RegistryKey {
     }
 }
 
-/// Folders under home where Steam lives on Linux, most common first.
+/// Folders under home where Steam lives on Linux. Real folders come
+/// before `.steam/steam`, which is usually a link to one of them: the
+/// spelling we pick is the one `libraryfolders.vdf` then confirms.
 const LINUX_HOME_DIRS: &[&str] = &[
-    ".steam/steam",
     ".local/share/Steam",
+    ".steam/debian-installation",
+    ".steam/steam",
     ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    "snap/steam/common/.local/share/Steam",
 ];
 
 const MACOS_HOME_DIR: &str = "Library/Application Support/Steam";
@@ -96,7 +102,14 @@ fn registry_dir(host: &dyn HostApi, issues: &mut Issues) -> Option<HostPath> {
     }
 }
 
+/// Whether `dir` is a Steam folder. A path that is not a plain local
+/// absolute path (a network share, a device path, a relative path; the
+/// registry value is user-writable) is refused before the host sees it.
 fn is_steam_dir(host: &dyn HostApi, dir: &HostPath, issues: &mut Issues) -> bool {
+    if !is_local_absolute(dir, host.os()) {
+        issues.add(IssueKind::RefusedPath, "Steam folder");
+        return false;
+    }
     match host.stat(&dir.join("steamapps")) {
         Ok(stat) => stat.kind == EntryKind::Dir,
         Err(HostError::NotFound) => false,

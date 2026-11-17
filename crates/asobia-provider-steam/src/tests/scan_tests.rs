@@ -2,15 +2,17 @@
 
 use asobia_api::fake_host::FakeHost;
 use asobia_api::{
-    AppKind, AssetKind, CopyRecord, HealthState, HostError, HostOs, HostPath, InstallState,
-    IssueKind, KnownDir, LibraryProvider, ScanRequest, UserIdForm,
+    AppKind, AssetKind, CopyRecord, ExternalId, HealthState, HostError, HostOs, HostPath,
+    InstallState, IssueKind, KnownDir, LibraryProvider, ProviderError, RegistryValue, ScanReport,
+    ScanRequest, UserIdForm,
 };
 
 use super::{LIBRARY_D, STEAM, windows_host};
+use crate::limits::{MAX_ACCOUNTS, MAX_UNAVAILABLE_COPIES};
 use crate::locate::steam_path_key;
 use crate::{SteamConfig, SteamProvider};
 
-fn scan(host: &FakeHost, request: ScanRequest) -> asobia_api::ScanReport {
+fn scan(host: &FakeHost, request: ScanRequest) -> ScanReport {
     SteamProvider::default().scan(host, &request).unwrap()
 }
 
@@ -21,27 +23,50 @@ fn copy<'a>(copies: &'a [CopyRecord], id: &str) -> &'a CopyRecord {
         .unwrap_or_else(|| panic!("no copy {id}"))
 }
 
-fn issue_set(report: &asobia_api::ScanReport) -> Vec<(IssueKind, String)> {
+fn ids(report: &ScanReport) -> Vec<&str> {
+    report
+        .copies
+        .iter()
+        .map(|c| c.external_id.0.as_str())
+        .collect()
+}
+
+/// `(kind, subject, game)` of every issue, sorted by subject.
+fn issue_set(report: &ScanReport) -> Vec<(IssueKind, String, Option<String>)> {
     let mut issues: Vec<_> = report
         .health
         .issues
         .iter()
-        .map(|i| (i.kind, i.subject.clone().unwrap_or_default()))
+        .map(|i| {
+            let game = i.external_id.as_ref().map(|g| g.0.clone());
+            (i.kind, i.subject.clone().unwrap_or_default(), game)
+        })
         .collect();
     issues.sort_by(|a, b| a.1.cmp(&b.1));
     issues
 }
 
+/// No issue subject may hold a path of the computer: no drive, no root
+/// `/`, no share, and none of the fake folders' own names.
+pub(super) fn assert_no_paths_in_subjects(report: &ScanReport) {
+    for issue in &report.health.issues {
+        let subject = issue.subject.as_deref().unwrap_or_default();
+        let has_path = subject.starts_with(['/', '\\'])
+            || subject.contains(":\\")
+            || subject.contains(":/")
+            || subject.contains("\\\\")
+            || ["Program Files", "SteamLibrary", "fake-home", "Unplugged"]
+                .iter()
+                .any(|name| subject.contains(name));
+        assert!(!has_path, "a path in an issue: {subject}");
+    }
+}
+
 #[test]
 fn finds_every_copy_with_its_kind_and_state() {
     let report = scan(&windows_host(), ScanRequest::default());
-    let ids: Vec<&str> = report
-        .copies
-        .iter()
-        .map(|c| c.external_id.0.as_str())
-        .collect();
     assert_eq!(
-        ids,
+        ids(&report),
         ["10", "20", "40", "50", "60", "228980"],
         "sorted by number"
     );
@@ -88,78 +113,133 @@ fn finds_every_copy_with_its_kind_and_state() {
 }
 
 #[test]
-fn reports_what_it_skipped() {
+fn reports_what_it_skipped_with_the_game_it_was() {
     let report = scan(&windows_host(), ScanRequest::default());
     assert_eq!(report.health.state, HealthState::Degraded);
+    let game = |id: &str| Some(id.to_owned());
     let mut expected = vec![
-        (IssueKind::EntrySkipped, "app 10".to_owned()),
+        (
+            IssueKind::EntrySkipped,
+            "library 1: steamapps/appmanifest_10.acf".to_owned(),
+            game("10"),
+        ),
         (
             IssueKind::EntrySkipped,
             "library 0: steamapps/appmanifest_98.acf".to_owned(),
+            game("98"),
         ),
         (
             IssueKind::Malformed,
             "library 0: steamapps/appmanifest_99.acf".to_owned(),
+            game("99"),
         ),
-        (IssueKind::LibraryMissing, "library 2".to_owned()),
-        (IssueKind::EntrySkipped, "config/loginusers.vdf".to_owned()),
+        (IssueKind::LibraryMissing, "library 2".to_owned(), None),
+        (
+            IssueKind::EntrySkipped,
+            "config/loginusers.vdf".to_owned(),
+            None,
+        ),
     ];
     expected.sort_by(|a, b| a.1.cmp(&b.1));
     assert_eq!(issue_set(&report), expected);
-    for issue in &report.health.issues {
-        let subject = issue.subject.as_deref().unwrap_or_default();
-        assert!(
-            !subject.contains(':') || subject.starts_with("library "),
-            "no paths: {subject}"
-        );
-    }
+    assert_no_paths_in_subjects(&report);
 }
 
 #[test]
 fn save_roots_fill_every_placeholder() {
     let report = scan(&windows_host(), ScanRequest::default());
     let twenty = copy(&report.copies, "20");
-    let roots: Vec<&str> = twenty
-        .save_roots
-        .roots
-        .iter()
-        .map(HostPath::as_str)
-        .collect();
     assert_eq!(
-        roots,
-        [STEAM, LIBRARY_D],
-        "<root>: Steam folder first, then the library"
+        twenty.save_roots.root.as_ref().map(HostPath::as_str),
+        Some(STEAM),
+        "<root> is the Steam folder, also for a game in another library"
     );
     assert_eq!(
         twenty.save_roots.base.as_ref().map(HostPath::as_str),
         Some(format!(r"{LIBRARY_D}\steamapps\common\Game Twenty").as_str())
     );
     assert_eq!(twenty.save_roots.store_game_id.as_deref(), Some("20"));
-    let ids: Vec<(&str, UserIdForm)> = twenty
-        .save_roots
+    assert_eq!(copy(&report.copies, "50").save_roots.base, None);
+
+    // `<storeUserId>`: once per scan, only accounts with a `userdata`
+    // folder (1003 only logged in), the most recent one first.
+    let values: Vec<(&str, UserIdForm)> = report
         .store_user_ids
         .iter()
         .map(|u| (u.value.as_str(), u.form))
         .collect();
     assert_eq!(
-        ids,
+        values,
         [
-            ("1001", UserIdForm::StoreFolder),
-            ("76561197960266729", UserIdForm::StoreGlobal),
             ("1002", UserIdForm::StoreFolder),
             ("76561197960266730", UserIdForm::StoreGlobal),
-            ("1003", UserIdForm::StoreFolder),
-            ("76561197960266731", UserIdForm::StoreGlobal),
+            ("1001", UserIdForm::StoreFolder),
+            ("76561197960266729", UserIdForm::StoreGlobal),
         ]
     );
+}
 
+#[test]
+fn an_installed_game_without_its_folder_gets_no_base() {
+    let mut host = windows_host();
+    host.remove(&format!(r"{STEAM}\steamapps\common\Game Ten"));
+    let report = scan(&host, ScanRequest::default());
     let ten = copy(&report.copies, "10");
+    assert!(matches!(ten.install, InstallState::Incomplete(_)));
+    assert_eq!(ten.save_roots.base, None);
+    let missing = report
+        .health
+        .issues
+        .iter()
+        .find(|i| i.kind == IssueKind::Missing)
+        .unwrap();
+    assert_eq!(missing.external_id, Some(ExternalId("10".into())));
     assert_eq!(
-        ten.save_roots.roots.len(),
-        1,
-        "library 0 is the Steam folder"
+        missing.subject.as_deref(),
+        Some("library 0: steamapps/common/Game Ten")
     );
-    assert_eq!(copy(&report.copies, "50").save_roots.base, None);
+}
+
+#[test]
+fn a_duplicate_goes_to_the_library_that_lists_it() {
+    let mut host = windows_host();
+    // Library 1 now lists app 10 and library 0 does not: library 1's
+    // manifest (the "old copy") is the real one.
+    host.add_file(
+        &format!(r"{STEAM}\steamapps\libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "0" {{ "path" "{0}" "apps" {{ "228980" "1" }} }}
+               "1" {{ "path" "{1}" "apps" {{ "10" "1" "20" "1" "40" "1" }} }} }}"#,
+            STEAM.replace('\\', r"\\"),
+            LIBRARY_D.replace('\\', r"\\"),
+        ),
+    );
+    host.add_dir(&format!(r"{LIBRARY_D}\steamapps\common\Game Ten"));
+    let report = scan(&host, ScanRequest::default());
+    let ten = copy(&report.copies, "10");
+    assert_eq!(ten.title.as_deref(), Some("Game Ten (old copy)"));
+    assert_eq!(
+        ten.install.installation().map(|i| i.library.as_str()),
+        Some(LIBRARY_D)
+    );
+    assert!(issue_set(&report).contains(&(
+        IssueKind::EntrySkipped,
+        "library 0: steamapps/appmanifest_10.acf".to_owned(),
+        Some("10".to_owned())
+    )));
+}
+
+#[test]
+fn a_listed_app_without_its_manifest_is_an_issue() {
+    let mut host = windows_host();
+    host.remove(&format!(r"{LIBRARY_D}\steamapps\appmanifest_20.acf"));
+    let report = scan(&host, ScanRequest::default());
+    assert!(!ids(&report).contains(&"20"));
+    assert!(issue_set(&report).contains(&(
+        IssueKind::Missing,
+        "library 1: steamapps/appmanifest_20.acf".to_owned(),
+        Some("20".to_owned())
+    )));
 }
 
 #[test]
@@ -244,11 +324,40 @@ fn accounts_merge_folders_and_logins() {
         ]
     );
     let debug = format!("{:?}", report.accounts);
-    assert!(!debug.contains("Player"), "Debug hides persona names");
+    for secret in ["Player", "1001", "76561197960266729"] {
+        assert!(!debug.contains(secret), "Debug hides {secret}");
+    }
     assert_eq!(
         report.health.state,
         HealthState::Degraded,
         "one bad login entry"
+    );
+}
+
+#[test]
+fn accounts_are_capped_keeping_those_with_folders() {
+    let mut host = windows_host();
+    let mut users = String::from("\"users\" {");
+    for id in 5_000..5_000 + MAX_ACCOUNTS as u64 + 10 {
+        users.push_str(&format!(
+            r#" "{}" {{ "Timestamp" "1" }}"#,
+            76_561_197_960_265_728 + id
+        ));
+    }
+    users.push('}');
+    host.add_file(&format!(r"{STEAM}\config\loginusers.vdf"), users);
+    let report = SteamProvider::default().accounts(&host).unwrap();
+    assert_eq!(report.accounts.len(), MAX_ACCOUNTS);
+    assert!(
+        report.accounts.iter().filter(|a| a.has_local_data).count() == 2,
+        "1001 and 1002 kept"
+    );
+    assert!(
+        report
+            .health
+            .issues
+            .iter()
+            .any(|i| i.kind == IssueKind::TooLarge && i.subject.as_deref() == Some("accounts"))
     );
 }
 
@@ -298,7 +407,7 @@ fn playtime_comes_from_localconfig() {
 }
 
 #[test]
-fn health_says_whether_steam_is_there() {
+fn health_and_errors_say_whether_steam_is_there() {
     let provider = SteamProvider::default();
     assert_eq!(provider.health(&windows_host()).state, HealthState::Ok);
 
@@ -308,26 +417,126 @@ fn health_says_whether_steam_is_there() {
     assert_eq!(health.issues[0].kind, IssueKind::StoreNotFound);
     assert_eq!(
         provider.scan(&empty, &ScanRequest::default()),
-        Err(asobia_api::ProviderError::StoreNotFound)
+        Err(ProviderError::StoreNotFound)
     );
 
+    // Access refused on the way: health `unavailable`, and the calls fail
+    // with the matching code (4002), not "not found" (4001).
     let mut refused = FakeHost::new(HostOs::Windows);
     refused.set_known_dir(KnownDir::ProgramFilesX86, r"C:\Program Files (x86)");
     refused.deny(r"C:\Program Files (x86)\Steam");
     let health = provider.health(&refused);
     assert_eq!(health.state, HealthState::Unavailable);
     assert_eq!(health.issues[1].cause, Some(HostError::AccessDenied));
+    let error = provider
+        .scan(&refused, &ScanRequest::default())
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ProviderError::Host {
+            cause: HostError::AccessDenied
+        }
+    );
+    assert_eq!(error.code(), 4002);
+    assert_eq!(provider.accounts(&refused).unwrap_err(), error);
 }
 
 #[test]
 fn falls_back_to_program_files_without_the_registry_value() {
     let mut host = windows_host();
-    host.set_registry(
-        &steam_path_key(),
-        asobia_api::RegistryValue::String("  ".into()),
-    );
+    host.set_registry(&steam_path_key(), RegistryValue::String("  ".into()));
     let report = scan(&host, ScanRequest::default());
     assert_eq!(report.copies.len(), 6);
+}
+
+#[test]
+fn a_network_share_in_the_registry_is_never_opened() {
+    let mut host = windows_host();
+    host.set_registry(
+        &steam_path_key(),
+        RegistryValue::String(r"\\attacker\share\Steam".into()),
+    );
+    host.add_dir(r"\\attacker\share\Steam\steamapps");
+    // Program Files is still searched and found.
+    let report = scan(&host, ScanRequest::default());
+    assert_eq!(report.copies.len(), 6);
+    let mut only_share = FakeHost::new(HostOs::Windows);
+    only_share.set_registry(
+        &steam_path_key(),
+        RegistryValue::String(r"\\attacker\share\Steam".into()),
+    );
+    only_share.add_dir(r"\\attacker\share\Steam\steamapps");
+    let health = SteamProvider::default().health(&only_share);
+    assert_eq!(health.state, HealthState::NeedsSetup);
+    assert_eq!(health.issues[1].kind, IssueKind::RefusedPath);
+}
+
+#[test]
+fn library_paths_that_are_not_local_are_refused() {
+    let mut host = windows_host();
+    let bad = [
+        r"\\\\attacker\\share",
+        r"\\\\?\\GLOBALROOT\\Device\\HarddiskVolume9",
+        r"relative\\Lib",
+        r"D:\\Lib\\..\\..\\Windows",
+    ];
+    let mut text = String::from("\"libraryfolders\" {");
+    for (i, path) in bad.iter().enumerate() {
+        text.push_str(&format!(
+            r#" "{}" {{ "path" "{path}" "apps" {{ "{}" "1" }} }}"#,
+            i + 1,
+            900 + i
+        ));
+    }
+    text.push('}');
+    host.add_file(&format!(r"{STEAM}\steamapps\libraryfolders.vdf"), text);
+    // If the host were asked, these would exist.
+    host.add_dir(r"\\attacker\share\steamapps");
+    host.add_dir(r"relative\Lib\steamapps");
+    let report = scan(&host, ScanRequest::default());
+    let refused = report
+        .health
+        .issues
+        .iter()
+        .filter(|i| i.kind == IssueKind::RefusedPath)
+        .count();
+    assert_eq!(refused, bad.len());
+    for id in ["900", "901", "902", "903"] {
+        assert_eq!(
+            copy(&report.copies, id).install,
+            InstallState::Unavailable,
+            "app {id} stays visible"
+        );
+    }
+    assert_no_paths_in_subjects(&report);
+}
+
+#[test]
+fn unavailable_copies_are_capped() {
+    let mut host = windows_host();
+    let mut apps = String::new();
+    for id in 0..MAX_UNAVAILABLE_COPIES + 100 {
+        apps.push_str(&format!(r#" "{}" "1""#, 100_000 + id));
+    }
+    host.add_file(
+        &format!(r"{STEAM}\steamapps\libraryfolders.vdf"),
+        format!(r#""libraryfolders" {{ "1" {{ "path" "E:\\Gone" "apps" {{ {apps} }} }} }}"#),
+    );
+    let report = scan(&host, ScanRequest::default());
+    let unavailable = report
+        .copies
+        .iter()
+        .filter(|c| c.install == InstallState::Unavailable)
+        .count();
+    assert_eq!(unavailable, MAX_UNAVAILABLE_COPIES);
+    assert!(
+        report
+            .health
+            .issues
+            .iter()
+            .any(|i| i.kind == IssueKind::TooLarge
+                && i.subject.as_deref() == Some("app lists of unreachable libraries"))
+    );
 }
 
 #[test]
@@ -337,7 +546,7 @@ fn a_configured_folder_is_the_only_place_searched() {
     });
     assert_eq!(
         elsewhere.scan(&windows_host(), &ScanRequest::default()),
-        Err(asobia_api::ProviderError::StoreNotFound)
+        Err(ProviderError::StoreNotFound)
     );
     let here = SteamProvider::new(SteamConfig {
         steam_dir: Some(HostPath::new(STEAM)),
@@ -352,12 +561,72 @@ fn a_configured_folder_is_the_only_place_searched() {
 }
 
 #[test]
-fn linux_finds_steam_through_the_home_link() {
-    let home = "/srv/fake-home";
-    let steam = format!("{home}/.local/share/Steam");
+fn a_configured_copy_of_steam_is_not_replaced_by_entry_zero() {
+    // A copy of the Steam folder on F:. Its libraryfolders.vdf still
+    // names the original C: folder as entry "0".
+    let backup = r"F:\SteamBackup";
+    let mut host = windows_host();
+    host.add_file(
+        &format!(r"{backup}\steamapps\libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "0" {{ "path" "{}" "apps" {{ "77" "1" }} }} }}"#,
+            STEAM.replace('\\', r"\\")
+        ),
+    );
+    host.add_file(
+        &format!(r"{backup}\steamapps\appmanifest_77.acf"),
+        br#""AppState" { "appid" "77" "name" "Backup Game" "StateFlags" "4" "installdir" "Backup Game" }"#.to_vec(),
+    );
+    host.add_dir(&format!(r"{backup}\steamapps\common\Backup Game"));
+    let provider = SteamProvider::new(SteamConfig {
+        steam_dir: Some(HostPath::new(backup)),
+    });
+    let report = provider.scan(&host, &ScanRequest::default()).unwrap();
+    assert_eq!(ids(&report), ["77"], "only the configured folder's games");
+    let game = copy(&report.copies, "77");
+    assert_eq!(
+        game.save_roots.root.as_ref().map(HostPath::as_str),
+        Some(backup)
+    );
+    assert!(
+        report.accounts.is_empty(),
+        "C:'s accounts are not the backup's"
+    );
+}
+
+#[test]
+fn the_same_folder_spelled_differently_is_one_library() {
+    let mut host = windows_host();
+    host.add_file(
+        &format!(r"{STEAM}\steamapps\libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "0" {{ "path" "{0}" }} "1" {{ "path" "{1}\\." }} "2" {{ "path" "{1}." }}
+               "3" {{ "path" "{2}" }} "4" {{ "path" "{0}\\\\" }} }}"#,
+            STEAM.replace('\\', r"\\"),
+            LIBRARY_D.replace('\\', r"\\"),
+            LIBRARY_D.to_lowercase().replace('\\', "/"),
+        ),
+    );
+    let report = scan(&host, ScanRequest::default());
+    assert_eq!(ids(&report), ["10", "20", "40", "228980"]);
+    assert!(
+        !report
+            .health
+            .issues
+            .iter()
+            .any(|i| i.kind == IssueKind::EntrySkipped
+                && i.subject
+                    .as_deref()
+                    .is_some_and(|s| s.contains("appmanifest_20"))),
+        "library 1 was not scanned twice"
+    );
+}
+
+/// A Linux computer whose Steam lives in `home/<rel>`, with one game.
+fn linux_host(home: &str, rel: &str) -> (FakeHost, String) {
+    let steam = format!("{home}/{rel}");
     let mut host = FakeHost::new(HostOs::Linux);
     host.set_known_dir(KnownDir::Home, home);
-    host.add_link(&format!("{home}/.steam/steam"), &steam);
     host.add_file(
         &format!("{steam}/steamapps/libraryfolders.vdf"),
         format!(r#""libraryfolders" {{ "0" {{ "path" "{steam}" }} }}"#),
@@ -366,10 +635,19 @@ fn linux_finds_steam_through_the_home_link() {
         &format!("{steam}/steamapps/appmanifest_10.acf"),
         br#""AppState" { "appid" "10" "name" "Game Ten" "StateFlags" "4" "installdir" "Game Ten" }"#.to_vec(),
     );
+    host.add_dir(&format!("{steam}/steamapps/common/Game Ten"));
     host.add_file(
         &format!("{steam}/appcache/appinfo.vdf"),
         super::appinfo_file(28),
     );
+    (host, steam)
+}
+
+#[test]
+fn linux_steam_behind_the_home_link_is_scanned_once() {
+    let home = "/srv/fake-home";
+    let (mut host, steam) = linux_host(home, ".local/share/Steam");
+    host.add_link(&format!("{home}/.steam/steam"), &steam);
     let report = scan(&host, ScanRequest::default());
     assert_eq!(report.health.issues, []);
     let ten = copy(&report.copies, "10");
@@ -377,6 +655,35 @@ fn linux_finds_steam_through_the_home_link() {
     assert_eq!(
         ten.install.installation().map(|i| i.dir.as_str()),
         Some(format!("{steam}/steamapps/common/Game Ten").as_str()),
-        "the library path from the file is used, not the link"
     );
+    assert_no_paths_in_subjects(&report);
+}
+
+#[test]
+fn linux_snap_and_flatpak_steam_are_found() {
+    for rel in [
+        "snap/steam/common/.local/share/Steam",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ] {
+        let (host, _) = linux_host("/srv/fake-home", rel);
+        assert_eq!(ids(&scan(&host, ScanRequest::default())), ["10"], "{rel}");
+    }
+}
+
+#[test]
+fn issues_on_linux_carry_no_paths() {
+    let (mut host, steam) = linux_host("/srv/fake-home", ".local/share/Steam");
+    host.add_file(
+        &format!("{steam}/steamapps/libraryfolders.vdf"),
+        br#""libraryfolders" { "1" { "path" "/srv/fake-home/Unplugged" "apps" { "5" "1" } } }"#
+            .to_vec(),
+    );
+    host.add_file(
+        &format!("{steam}/steamapps/appmanifest_11.acf"),
+        b"{".to_vec(),
+    );
+    host.deny(&format!("{steam}/userdata"));
+    let report = scan(&host, ScanRequest::default());
+    assert!(report.health.issues.len() >= 3);
+    assert_no_paths_in_subjects(&report);
 }

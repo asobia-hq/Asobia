@@ -20,9 +20,18 @@ pub struct ExternalId(pub String);
 /// An account's id inside its provider, stable across scans. For Steam it
 /// is the 32-bit account id in decimal: the name of the account's folder
 /// in `userdata/`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+///
+/// Personal data: a Steam id leads to a public profile. `Debug` hides it;
+/// `Display` gives it (to build paths), so never log it with `{}`.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct AccountId(pub String);
+
+impl fmt::Debug for AccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountId(<hidden>)")
+    }
+}
 
 impl fmt::Display for ProviderId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

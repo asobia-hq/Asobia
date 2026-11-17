@@ -13,9 +13,10 @@
 
 use asobia_api::{Account, AccountId, ExternalId, HostApi, HostPath, PlaytimeRecord};
 
-use crate::issues::{Issues, read_vdf_or_report};
+use crate::issues::{Issues, with_vdf_or_report};
 use crate::kv::Kv;
 use crate::limits::LOCALCONFIG_MAX_BYTES;
+use crate::numbers::parse_id;
 
 const APPS_PATH: &[&str] = &["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"];
 
@@ -35,41 +36,43 @@ pub(crate) fn read_playtime(
         let path = steam.join(&format!("userdata/{}/config/localconfig.vdf", account.id));
         // Issues name the account by its place in the list, not its id.
         let subject = format!("account {index}: config/localconfig.vdf");
-        let Some(tree) = read_vdf_or_report(host, &path, LOCALCONFIG_MAX_BYTES, issues, &subject)
-        else {
-            continue;
-        };
-        let mut records = records_of(&account.id, &tree);
-        records.sort_by_key(|r| numeric(&r.external_id));
-        out.extend(records);
+        let records = with_vdf_or_report(
+            host,
+            &path,
+            LOCALCONFIG_MAX_BYTES,
+            issues,
+            &subject,
+            |tree| records_of(&account.id, tree),
+        );
+        out.extend(records.unwrap_or_default());
     }
     out
 }
 
-/// The app id as a number, for sorting `9` before `10`.
-fn numeric(id: &ExternalId) -> u64 {
-    id.0.parse().unwrap_or(u64::MAX)
-}
-
-fn records_of(account: &AccountId, tree: &Kv) -> Vec<PlaytimeRecord> {
+/// The records of one account, sorted by app id.
+fn records_of(account: &AccountId, tree: &Kv<'_>) -> Vec<PlaytimeRecord> {
     let apps = tree
         .get_path(APPS_PATH)
         .map(Kv::entries)
         .unwrap_or_default();
-    apps.iter()
+    let mut records: Vec<(u32, PlaytimeRecord)> = apps
+        .iter()
         .filter_map(|(key, app)| {
-            let appid: u32 = key.parse().ok()?;
+            let appid = parse_id(key)?;
             let minutes = app.u64_of("Playtime");
             let last_played = app.u64_of("LastPlayed").filter(|&t| t > 0);
             if minutes.is_none() && last_played.is_none() {
                 return None;
             }
-            Some(PlaytimeRecord {
+            let record = PlaytimeRecord {
                 account: account.clone(),
                 external_id: ExternalId(appid.to_string()),
                 minutes: minutes.unwrap_or(0),
                 last_played_unix: last_played,
-            })
+            };
+            Some((appid, record))
         })
-        .collect()
+        .collect();
+    records.sort_by_key(|(appid, _)| *appid);
+    records.into_iter().map(|(_, record)| record).collect()
 }

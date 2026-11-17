@@ -19,8 +19,10 @@
 //! | `playtime` | play time from each account's `localconfig.vdf` |
 //! | `scan` | puts it all together into copy records |
 //! | `vdf_text` | the text KeyValues parser |
-//! | `kv` | the tree both VDF formats are read into |
+//! | `kv` | the tree a text VDF file is read into |
 //! | `issues` | collects what went wrong; reads files into issues |
+//! | `paths` | refuses network, device and relative paths and odd folder names |
+//! | `numbers` | reads ids strictly (one spelling per id) |
 //! | `limits` | size, depth and count limits against hostile files |
 //!
 //! # How the core uses it
@@ -44,6 +46,8 @@ mod libraries;
 mod limits;
 mod locate;
 mod manifests;
+mod numbers;
+mod paths;
 mod playtime;
 mod scan;
 mod vdf_text;
@@ -52,9 +56,9 @@ mod vdf_text;
 mod tests;
 
 use asobia_api::{
-    AccountsReport, Capability, HealthState, HostApi, HostError, HostPath, Issue, IssueKind,
-    LibraryProvider, Permission, PlaytimeReport, ProviderDescriptor, ProviderError, ProviderHealth,
-    ProviderId, ScanReport, ScanRequest,
+    AccountsReport, Capability, HealthState, HostApi, HostPath, Issue, IssueKind, LibraryProvider,
+    Permission, PlaytimeReport, ProviderDescriptor, ProviderError, ProviderHealth, ProviderId,
+    ScanReport, ScanRequest,
 };
 
 use crate::issues::Issues;
@@ -83,7 +87,7 @@ impl SteamProvider {
 
     fn find_steam(&self, host: &dyn HostApi) -> Result<HostPath, ProviderError> {
         locate::find_steam(host, self.config.steam_dir.as_ref())
-            .map_err(|_| ProviderError::StoreNotFound)
+            .map_err(|found| not_found_error(&found))
     }
 }
 
@@ -139,23 +143,29 @@ impl LibraryProvider for SteamProvider {
     }
 }
 
-/// Health when Steam was not found: `unavailable` if the system refused
-/// access somewhere on the way (Steam may be there), `needs_setup`
-/// otherwise.
+/// The error for "Steam was not found", matching what health says: a
+/// refusal on the way (Steam may be there) is a host failure (4002,
+/// health `unavailable`); nothing there at all is "not found" (4001,
+/// health `needs_setup`).
+fn not_found_error(found: &Issues) -> ProviderError {
+    match found.refusal() {
+        Some(cause) => ProviderError::Host { cause },
+        None => ProviderError::StoreNotFound,
+    }
+}
+
+/// Health when Steam was not found; see [`not_found_error`].
 fn not_found_health(found: Issues) -> ProviderHealth {
+    let state = match found.refusal() {
+        Some(_) => HealthState::Unavailable,
+        None => HealthState::NeedsSetup,
+    };
     let mut issues = vec![Issue {
         kind: IssueKind::StoreNotFound,
         subject: None,
         cause: None,
+        external_id: None,
     }];
     issues.extend(found.into_vec());
-    let refused = issues
-        .iter()
-        .any(|i| i.cause.is_some_and(|c| c != HostError::NotFound));
-    let state = if refused {
-        HealthState::Unavailable
-    } else {
-        HealthState::NeedsSetup
-    };
     ProviderHealth { state, issues }
 }

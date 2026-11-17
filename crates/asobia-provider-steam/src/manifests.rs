@@ -9,11 +9,16 @@
 //! `StateFlags & 4` means "fully installed" (Playnite reads it the same
 //! way). Without it the app is downloading, updating or broken.
 
-use asobia_api::{DirEntry, EntryKind, HostApi, IssueKind};
+use std::collections::BTreeSet;
 
-use crate::issues::{Issues, read_vdf};
+use asobia_api::{DirEntry, EntryKind, ExternalId, HostApi, Issue, IssueKind};
+
+use crate::issues::{Issues, with_vdf};
+use crate::kv::Kv;
 use crate::libraries::Library;
 use crate::limits::{MAX_DIR_ENTRIES, SMALL_VDF_MAX_BYTES};
+use crate::numbers::parse_id;
+use crate::paths::is_plain_name;
 
 /// The "fully installed" bit of `StateFlags`.
 const FULLY_INSTALLED: u64 = 4;
@@ -31,59 +36,73 @@ pub(crate) struct AppManifest {
     pub(crate) build: Option<String>,
 }
 
-/// Every readable manifest of one reachable library.
+/// The manifests of one library.
+#[derive(Debug, Default)]
+pub(crate) struct LibraryManifests {
+    /// The manifests that could be read and trusted.
+    pub(crate) manifests: Vec<AppManifest>,
+    /// Every app id with a manifest file, good or not. An app the library
+    /// lists but that is not here has lost its manifest.
+    pub(crate) files: BTreeSet<u32>,
+}
+
+/// Every readable manifest of one reachable library. A manifest that
+/// cannot be read or trusted is an issue that names its app.
 pub(crate) fn read_manifests(
     host: &dyn HostApi,
     library: &Library,
     issues: &mut Issues,
-) -> Vec<AppManifest> {
+) -> LibraryManifests {
+    let mut out = LibraryManifests::default();
     let steamapps = library.path.join("steamapps");
     let entries = match host.list_dir(&steamapps, MAX_DIR_ENTRIES) {
         Ok(entries) => entries,
         Err(error) => {
             issues.host(error, library.subject("steamapps"));
-            return Vec::new();
+            return out;
         }
     };
-    let mut out = Vec::new();
     for (appid, file) in manifest_files(&entries) {
+        out.files.insert(appid);
         let subject = library.subject(&format!("steamapps/{file}"));
-        match read_vdf(host, &steamapps.join(file), SMALL_VDF_MAX_BYTES) {
-            Ok(tree) => match manifest_from(appid, tree.get("AppState")) {
-                Some(manifest) => out.push(manifest),
-                None => issues.add(IssueKind::EntrySkipped, subject),
-            },
-            Err(problem) => problem.report(issues, subject),
+        let game = ExternalId(appid.to_string());
+        match with_vdf(host, &steamapps.join(file), SMALL_VDF_MAX_BYTES, |tree| {
+            manifest_from(appid, tree.get("AppState"))
+        }) {
+            Ok(Some(manifest)) => out.manifests.push(manifest),
+            Ok(None) => issues.push(Issue::new(IssueKind::EntrySkipped, subject).for_game(game)),
+            Err(problem) => issues.push(problem.issue(subject).for_game(game)),
         }
     }
     out
 }
 
-/// `(appid, file name)` of the manifest files in a listing.
+/// `(appid, file name)` of the manifest files in a listing, by app id.
+/// The id must be written exactly one way (`appmanifest_+7.acf` and
+/// `appmanifest_07.acf` are not app 7).
 fn manifest_files(entries: &[DirEntry]) -> Vec<(u32, &str)> {
     let mut files: Vec<(u32, &str)> = entries
         .iter()
         .filter(|e| e.kind == EntryKind::File)
         .filter_map(|e| {
             let id = e.name.strip_prefix("appmanifest_")?.strip_suffix(".acf")?;
-            Some((id.parse().ok()?, e.name.as_str()))
+            Some((parse_id(id)?, e.name.as_str()))
         })
         .collect();
     files.sort_unstable();
     files
 }
 
-/// The manifest's facts, or `None` if it cannot be trusted: the id inside
-/// differs from the file name, or `installdir` is missing or not a plain
-/// name (a hostile `..\..\Windows` must never become a game folder).
-fn manifest_from(file_appid: u32, state: Option<&crate::kv::Kv>) -> Option<AppManifest> {
+/// The manifest's facts, or `None` if it cannot be trusted: no `appid`
+/// inside, or one that differs from the file name, or `installdir`
+/// missing or not a plain name (a hostile `..\..\Windows` or `Game.` must
+/// never become a game folder).
+fn manifest_from(file_appid: u32, state: Option<&Kv<'_>>) -> Option<AppManifest> {
     let state = state?;
-    if let Some(inner) = state.u64_of("appid")
-        && inner != u64::from(file_appid)
-    {
+    if state.str_of("appid").and_then(parse_id) != Some(file_appid) {
         return None;
     }
-    let install_dir = state.str_of("installdir").map(str::trim)?;
+    let install_dir = state.str_of("installdir")?;
     if !is_plain_name(install_dir) {
         return None;
     }
@@ -103,18 +122,6 @@ fn manifest_from(file_appid: u32, state: Option<&crate::kv::Kv>) -> Option<AppMa
             .filter(|b| !b.is_empty())
             .map(str::to_owned),
     })
-}
-
-/// One folder name that cannot climb out of `steamapps/common` or mean
-/// something else on Windows: no separators, no drive colon, not `.` or
-/// `..`, no control characters, not too long.
-pub(crate) fn is_plain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 255
-        && name != "."
-        && name != ".."
-        && !name.contains(['/', '\\', ':'])
-        && !name.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -145,8 +152,17 @@ mod tests {
     fn untrusted_manifests_are_refused() {
         for bad in [
             r#""AppState" { "appid" "11" "installdir" "Game" }"#,
+            r#""AppState" { "appid" "10x" "installdir" "Game" }"#,
+            r#""AppState" { "appid" "+10" "installdir" "Game" }"#,
+            r#""AppState" { "installdir" "Game" }"#,
             r#""AppState" { "appid" "10" "installdir" "..\\..\\Windows" }"#,
             r#""AppState" { "appid" "10" "installdir" ".." }"#,
+            r#""AppState" { "appid" "10" "installdir" "..." }"#,
+            r#""AppState" { "appid" "10" "installdir" "Game." }"#,
+            r#""AppState" { "appid" "10" "installdir" "Game " }"#,
+            r#""AppState" { "appid" "10" "installdir" "NUL" }"#,
+            r#""AppState" { "appid" "10" "installdir" "com1.txt" }"#,
+            r#""AppState" { "appid" "10" "installdir" "Ga*me" }"#,
             r#""AppState" { "appid" "10" "installdir" "C:Game" }"#,
             r#""AppState" { "appid" "10" "installdir" "" }"#,
             r#""AppState" { "appid" "10" }"#,
@@ -157,8 +173,25 @@ mod tests {
     }
 
     #[test]
+    fn odd_file_names_are_not_manifests() {
+        let entry = |name: &str| DirEntry {
+            name: name.into(),
+            kind: EntryKind::File,
+        };
+        let entries = [
+            entry("appmanifest_+7.acf"),
+            entry("appmanifest_07.acf"),
+            entry("appmanifest_0.acf"),
+            entry("appmanifest_.acf"),
+            entry("appmanifest_7.acf"),
+        ];
+        assert_eq!(manifest_files(&entries), [(7, "appmanifest_7.acf")]);
+    }
+
+    #[test]
     fn missing_state_flags_mean_not_ready() {
-        let m = manifest(r#""AppState" { "installdir" "Game" "StateFlags" "x" }"#).unwrap();
+        let m = manifest(r#""AppState" { "appid" "10" "installdir" "Game" "StateFlags" "x" }"#)
+            .unwrap();
         assert!(!m.fully_installed);
     }
 }

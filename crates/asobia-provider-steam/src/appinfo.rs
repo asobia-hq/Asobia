@@ -17,14 +17,23 @@
 //! index into the string table), then the value. `0x00` opens an object,
 //! `0x08` (or `0x0B`) closes one.
 //!
-//! The file is user-writable, so every read is bounds-checked. A broken
-//! record is skipped on its own (its size says where the next one starts);
-//! a size that runs past the end stops the read with what we have.
+//! # Hostile files
+//!
+//! The file is user-writable and may be up to 512 MiB, so:
+//! - every read is bounds-checked;
+//! - nothing is built as a tree, and no key is ever copied: the walk only
+//!   compares keys with the few names we need, and keeps only those
+//!   values. The string table is reduced to one byte per string (which of
+//!   our names it is, if any), and no list is sized from a count in the
+//!   file. Memory is the file itself plus one small entry per app;
+//! - a broken record is skipped on its own (its size says where the next
+//!   one starts); a size that runs past the end stops the read with what
+//!   we have.
 
 use std::collections::BTreeMap;
 
-use crate::kv::Kv;
 use crate::limits::MAX_APPINFO_DEPTH;
+use crate::numbers::{parse_id, parse_u64};
 
 const MAGIC_V28: u32 = 0x0756_4428;
 const MAGIC_V29: u32 = 0x0756_4429;
@@ -41,7 +50,8 @@ pub(crate) struct AppInfo {
     /// `common.parent`: for DLC, the game it belongs to.
     pub(crate) parent: Option<u32>,
     /// `Some(true)` if the `ufs` (Steam Cloud) section has a quota or a
-    /// file count, `Some(false)` if it has neither, `None` without `ufs`.
+    /// file count above 0, `Some(false)` if it has neither, `None` without
+    /// `ufs`.
     pub(crate) cloud: Option<bool>,
 }
 
@@ -76,8 +86,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<AppInfoFile, AppInfoError> {
             if table_at < header.pos || table_at > data.len() {
                 return Err(AppInfoError::Malformed);
             }
-            let strings = read_string_table(&data[table_at..]).ok_or(AppInfoError::Malformed)?;
-            (Keys::Table(strings), &data[header.pos..table_at])
+            let table = read_string_table(&data[table_at..]).ok_or(AppInfoError::Malformed)?;
+            (Keys::Table(table), &data[header.pos..table_at])
         }
         _ => return Err(AppInfoError::UnknownVersion),
     };
@@ -101,102 +111,200 @@ fn read_records(data: &[u8], keys: &Keys) -> AppInfoFile {
         };
         match body
             .get(RECORD_HEADER..)
-            .and_then(|kv| parse_record(kv, keys))
+            .and_then(|kv| read_record(kv, keys))
         {
-            Some(tree) => {
-                out.apps.entry(appid).or_insert_with(|| extract(&tree));
+            Some(info) if info != AppInfo::default() => {
+                out.apps.entry(appid).or_insert(info);
             }
+            Some(_) => {}
             None => out.bad_records += 1,
         }
     }
     out
 }
 
-/// Takes what we need from one record's tree. The record holds one
-/// top-level object (named `appinfo`); `common` and `ufs` are inside.
-fn extract(tree: &Kv) -> AppInfo {
-    let Some((_, top)) = tree.entries().first() else {
-        return AppInfo::default();
-    };
-    let common = top.get("common");
-    let ufs = top.get("ufs");
-    AppInfo {
-        name: common.and_then(|c| c.str_of("name")).map(str::to_owned),
-        kind: common.and_then(|c| c.str_of("type")).map(str::to_owned),
-        parent: common
-            .and_then(|c| c.u64_of("parent"))
-            .and_then(|p| u32::try_from(p).ok()),
-        cloud: ufs.map(|u| {
-            u.u64_of("quota").unwrap_or(0) > 0 || u.u64_of("maxnumfiles").unwrap_or(0) > 0
-        }),
-    }
+/// The key names we look for, matched without ASCII letter case.
+/// Every other key is `Other` and its value is skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Key {
+    Common,
+    Ufs,
+    Name,
+    Type,
+    Parent,
+    Quota,
+    MaxNumFiles,
+    Other,
 }
 
-fn read_string_table(data: &[u8]) -> Option<Vec<String>> {
-    let mut r = Reader::new(data);
-    let count = r.u32()? as usize;
-    // Each string takes at least one byte, so a count above the bytes
-    // left is a lie; refuse it before allocating anything.
-    if count > data.len() {
-        return None;
-    }
-    let mut strings = Vec::with_capacity(count);
-    for _ in 0..count {
-        strings.push(r.cstr()?);
-    }
-    Some(strings)
+fn classify(name: &[u8]) -> Key {
+    const NAMES: [(&[u8], Key); 7] = [
+        (b"common", Key::Common),
+        (b"ufs", Key::Ufs),
+        (b"name", Key::Name),
+        (b"type", Key::Type),
+        (b"parent", Key::Parent),
+        (b"quota", Key::Quota),
+        (b"maxnumfiles", Key::MaxNumFiles),
+    ];
+    NAMES
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map_or(Key::Other, |&(_, key)| key)
 }
 
-/// How keys are written: inline text (v28) or indexes (v29).
+/// How keys are written: inline text (v28), or indexes into the string
+/// table (v29), kept as one [`Key`] per string.
 enum Keys {
     Inline,
-    Table(Vec<String>),
+    Table(Vec<Key>),
 }
 
-fn parse_record(data: &[u8], keys: &Keys) -> Option<Kv> {
+/// One [`Key`] per string of the table. The list grows as strings are
+/// read, never from the count in the file, so it is never longer than
+/// the table has bytes.
+fn read_string_table(data: &[u8]) -> Option<Vec<Key>> {
     let mut r = Reader::new(data);
-    Some(Kv::Obj(parse_object(&mut r, keys, 0)?))
+    let count = r.u32()?;
+    let mut keys = Vec::new();
+    for _ in 0..count {
+        keys.push(classify(r.cstr()?));
+    }
+    Some(keys)
+}
+
+fn read_key(r: &mut Reader<'_>, keys: &Keys) -> Option<Key> {
+    match keys {
+        Keys::Inline => Some(classify(r.cstr()?)),
+        Keys::Table(table) => table.get(r.u32()? as usize).copied(),
+    }
+}
+
+/// Where the walk is inside one record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    /// The record's top level, which holds one object (`appinfo`).
+    Root,
+    /// Inside that object.
+    App,
+    /// `appinfo.common`.
+    Common,
+    /// `appinfo.ufs`.
+    Ufs,
+    /// Anywhere else: values are skipped.
+    Skip,
+}
+
+/// What one record says, collected during the walk.
+#[derive(Default)]
+struct Found {
+    info: AppInfo,
+    ufs_seen: bool,
+    quota: u64,
+    max_files: u64,
+}
+
+fn read_record(data: &[u8], keys: &Keys) -> Option<AppInfo> {
+    let mut r = Reader::new(data);
+    let mut found = Found::default();
+    walk(&mut r, keys, Section::Root, 0, &mut found)?;
+    let mut info = found.info;
+    if found.ufs_seen {
+        info.cloud = Some(found.quota > 0 || found.max_files > 0);
+    }
+    Some(info)
 }
 
 /// Reads pairs until the end byte of the current object.
-fn parse_object(r: &mut Reader<'_>, keys: &Keys, depth: usize) -> Option<Vec<(String, Kv)>> {
-    let mut pairs = Vec::new();
+fn walk(
+    r: &mut Reader<'_>,
+    keys: &Keys,
+    section: Section,
+    depth: usize,
+    found: &mut Found,
+) -> Option<()> {
+    let mut app_seen = false;
     loop {
         let kind = r.u8()?;
         if kind == 0x08 || kind == 0x0B {
-            return Some(pairs);
+            return Some(());
         }
         let key = read_key(r, keys)?;
-        let value = match kind {
+        match kind {
             0x00 => {
                 if depth + 1 > MAX_APPINFO_DEPTH {
                     return None;
                 }
-                Kv::Obj(parse_object(r, keys, depth + 1)?)
+                let child = match (section, key) {
+                    (Section::Root, _) if !app_seen => Section::App,
+                    (Section::App, Key::Common) => Section::Common,
+                    (Section::App, Key::Ufs) => Section::Ufs,
+                    _ => Section::Skip,
+                };
+                app_seen |= section == Section::Root;
+                if child == Section::Ufs {
+                    found.ufs_seen = true;
+                }
+                walk(r, keys, child, depth + 1, found)?;
             }
-            0x01 => Kv::Str(r.cstr()?),
-            0x02 => Kv::Int(i64::from(i32::from_le_bytes(r.array()?))),
+            0x01 => found.text(section, key, r.cstr()?),
+            0x02 => found.number(
+                section,
+                key,
+                u64::try_from(i32::from_le_bytes(r.array()?)).ok(),
+            ),
+            0x07 => found.number(section, key, Some(r.u64()?)),
+            0x0A => found.number(
+                section,
+                key,
+                u64::try_from(i64::from_le_bytes(r.array()?)).ok(),
+            ),
             // float, pointer, color: four bytes we do not use
             0x03 | 0x04 | 0x06 => {
                 r.take(4)?;
-                Kv::Other
             }
-            0x05 => {
-                r.skip_wide_string()?;
-                Kv::Other
-            }
-            0x07 => i64::try_from(r.u64()?).map_or(Kv::Other, Kv::Int),
-            0x0A => Kv::Int(i64::from_le_bytes(r.array()?)),
+            0x05 => r.skip_wide_string()?,
             _ => return None,
-        };
-        pairs.push((key, value));
+        }
     }
 }
 
-fn read_key(r: &mut Reader<'_>, keys: &Keys) -> Option<String> {
-    match keys {
-        Keys::Inline => r.cstr(),
-        Keys::Table(strings) => strings.get(r.u32()? as usize).cloned(),
+impl Found {
+    fn text(&mut self, section: Section, key: Key, value: &[u8]) {
+        let text = || String::from_utf8_lossy(value).into_owned();
+        match (section, key) {
+            (Section::Common, Key::Name) if self.info.name.is_none() => {
+                self.info.name = Some(text())
+            }
+            (Section::Common, Key::Type) if self.info.kind.is_none() => {
+                self.info.kind = Some(text())
+            }
+            (Section::Common, Key::Parent) => {
+                let parent = std::str::from_utf8(value).ok().and_then(parse_id);
+                self.info.parent = self.info.parent.or(parent);
+            }
+            (Section::Ufs, Key::Quota | Key::MaxNumFiles) => {
+                let number = std::str::from_utf8(value).ok().and_then(parse_u64);
+                self.number(section, key, number);
+            }
+            _ => {}
+        }
+    }
+
+    /// A number value. Negative numbers come in as `None`.
+    fn number(&mut self, section: Section, key: Key, value: Option<u64>) {
+        let Some(value) = value else {
+            return;
+        };
+        match (section, key) {
+            (Section::Common, Key::Parent) => {
+                let parent = u32::try_from(value).ok().filter(|&p| p != 0);
+                self.info.parent = self.info.parent.or(parent);
+            }
+            (Section::Ufs, Key::Quota) => self.quota = self.quota.max(value),
+            (Section::Ufs, Key::MaxNumFiles) => self.max_files = self.max_files.max(value),
+            _ => {}
+        }
     }
 }
 
@@ -234,12 +342,12 @@ impl<'a> Reader<'a> {
         Some(u64::from_le_bytes(self.array()?))
     }
 
-    /// A NUL-ended string, read lossily as UTF-8.
-    fn cstr(&mut self) -> Option<String> {
+    /// The bytes of a NUL-ended string, borrowed, without the NUL.
+    fn cstr(&mut self) -> Option<&'a [u8]> {
         let rest = self.data.get(self.pos..)?;
         let len = rest.iter().position(|&b| b == 0)?;
         self.pos += len + 1;
-        Some(String::from_utf8_lossy(&rest[..len]).into_owned())
+        Some(&rest[..len])
     }
 
     /// A UTF-16 string ended by two zero bytes.
@@ -249,241 +357,8 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Writes appinfo files for tests. Real appinfo files are never put into
-/// the repository: they describe the owner's library.
 #[cfg(test)]
-pub(crate) mod writer {
-    use super::{MAGIC_V28, MAGIC_V29, RECORD_HEADER};
-    use crate::kv::Kv;
-
-    /// One app: its id and a tree like `{"appinfo": {"common": {...}}}`.
-    pub(crate) struct Record {
-        pub(crate) appid: u32,
-        pub(crate) tree: Kv,
-    }
-
-    /// A minimal app record: name and type in `common`.
-    pub(crate) fn app(appid: u32, name: &str, kind: &str) -> Record {
-        let common = Kv::Obj(vec![
-            ("name".into(), Kv::Str(name.into())),
-            ("type".into(), Kv::Str(kind.into())),
-            ("gameid".into(), Kv::Int(i64::from(appid))),
-        ]);
-        Record {
-            appid,
-            tree: Kv::Obj(vec![(
-                "appinfo".into(),
-                Kv::Obj(vec![
-                    ("appid".into(), Kv::Int(i64::from(appid))),
-                    ("common".into(), common),
-                ]),
-            )]),
-        }
-    }
-
-    /// Adds a `ufs` (Steam Cloud) section with this quota.
-    pub(crate) fn with_cloud(mut record: Record, quota: i64) -> Record {
-        if let Kv::Obj(top) = &mut record.tree
-            && let Some((_, Kv::Obj(appinfo))) = top.first_mut()
-        {
-            appinfo.push((
-                "ufs".into(),
-                Kv::Obj(vec![("quota".into(), Kv::Int(quota))]),
-            ));
-        }
-        record
-    }
-
-    /// Adds `common.parent`.
-    pub(crate) fn with_parent(mut record: Record, parent: u32) -> Record {
-        if let Kv::Obj(top) = &mut record.tree
-            && let Some((_, Kv::Obj(appinfo))) = top.first_mut()
-            && let Some((_, Kv::Obj(common))) = appinfo.iter_mut().find(|(k, _)| k == "common")
-        {
-            common.push(("parent".into(), Kv::Str(parent.to_string())));
-        }
-        record
-    }
-
-    pub(crate) fn file(version: u32, records: &[Record]) -> Vec<u8> {
-        let mut strings: Vec<String> = Vec::new();
-        let mut body = Vec::new();
-        for record in records {
-            let mut kv = Vec::new();
-            write_object(&mut kv, record.tree.entries(), version, &mut strings);
-            body.extend(record.appid.to_le_bytes());
-            body.extend(((RECORD_HEADER + kv.len()) as u32).to_le_bytes());
-            body.extend([0u8; RECORD_HEADER]);
-            body.extend(kv);
-        }
-        body.extend(0u32.to_le_bytes());
-
-        let mut out = Vec::new();
-        let magic = if version == 29 { MAGIC_V29 } else { MAGIC_V28 };
-        out.extend(magic.to_le_bytes());
-        out.extend(1u32.to_le_bytes());
-        if version == 29 {
-            let table_at = (16 + body.len()) as u64;
-            out.extend(table_at.to_le_bytes());
-            out.extend(body);
-            out.extend((strings.len() as u32).to_le_bytes());
-            for s in &strings {
-                out.extend(s.as_bytes());
-                out.push(0);
-            }
-        } else {
-            out.extend(body);
-        }
-        out
-    }
-
-    fn write_object(
-        out: &mut Vec<u8>,
-        pairs: &[(String, Kv)],
-        version: u32,
-        strings: &mut Vec<String>,
-    ) {
-        for (key, value) in pairs {
-            let kind: u8 = match value {
-                Kv::Obj(_) => 0x00,
-                Kv::Str(_) => 0x01,
-                Kv::Int(_) => 0x0A,
-                Kv::Other => 0x03,
-            };
-            out.push(kind);
-            write_key(out, key, version, strings);
-            match value {
-                Kv::Obj(children) => write_object(out, children, version, strings),
-                Kv::Str(s) => {
-                    out.extend(s.as_bytes());
-                    out.push(0);
-                }
-                Kv::Int(n) => out.extend(n.to_le_bytes()),
-                Kv::Other => out.extend(0f32.to_le_bytes()),
-            }
-        }
-        out.push(0x08);
-    }
-
-    fn write_key(out: &mut Vec<u8>, key: &str, version: u32, strings: &mut Vec<String>) {
-        if version == 29 {
-            let index = match strings.iter().position(|s| s == key) {
-                Some(i) => i,
-                None => {
-                    strings.push(key.to_owned());
-                    strings.len() - 1
-                }
-            };
-            out.extend((index as u32).to_le_bytes());
-        } else {
-            out.extend(key.as_bytes());
-            out.push(0);
-        }
-    }
-}
+pub(crate) mod writer;
 
 #[cfg(test)]
-mod tests {
-    use super::writer::{app, file, with_cloud, with_parent};
-    use super::*;
-
-    fn sample() -> Vec<writer::Record> {
-        vec![
-            with_cloud(app(10, "Game Ten", "Game"), 1_000_000),
-            app(20, "A Tool", "Tool"),
-            with_parent(app(30, "Some DLC", "DLC"), 10),
-        ]
-    }
-
-    #[test]
-    fn reads_both_versions_the_same() {
-        for version in [28, 29] {
-            let parsed = parse(&file(version, &sample())).unwrap();
-            assert_eq!(parsed.apps.len(), 3, "v{version}");
-            assert_eq!(parsed.bad_records, 0);
-            assert!(!parsed.truncated);
-            let ten = &parsed.apps[&10];
-            assert_eq!(ten.name.as_deref(), Some("Game Ten"));
-            assert_eq!(ten.kind.as_deref(), Some("Game"));
-            assert_eq!(ten.cloud, Some(true));
-            assert_eq!(parsed.apps[&20].cloud, None);
-            assert_eq!(parsed.apps[&30].parent, Some(10));
-        }
-    }
-
-    #[test]
-    fn unknown_magic_and_short_files_are_refused() {
-        let mut data = file(29, &sample());
-        data[0] = 0x30;
-        assert_eq!(parse(&data).err(), Some(AppInfoError::UnknownVersion));
-        assert_eq!(parse(&[0x29, 0x44]).err(), Some(AppInfoError::Malformed));
-        assert_eq!(parse(&[]).err(), Some(AppInfoError::Malformed));
-    }
-
-    #[test]
-    fn a_bad_string_table_offset_is_refused() {
-        let mut data = file(29, &sample());
-        data[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert_eq!(parse(&data).err(), Some(AppInfoError::Malformed));
-        let mut data = file(29, &sample());
-        data[8..16].copy_from_slice(&3u64.to_le_bytes());
-        assert_eq!(parse(&data).err(), Some(AppInfoError::Malformed));
-    }
-
-    #[test]
-    fn a_cut_off_file_keeps_the_records_before_the_cut() {
-        let data = file(28, &sample());
-        let cut = &data[..data.len() - 20];
-        let parsed = parse(cut).unwrap();
-        assert!(parsed.truncated);
-        assert_eq!(
-            parsed.apps.keys().copied().collect::<Vec<_>>(),
-            vec![10, 20]
-        );
-    }
-
-    #[test]
-    fn a_broken_record_is_skipped_alone() {
-        let mut data = file(28, &sample());
-        // The first record's first type byte sits after the file header
-        // (8), the record's id and size (8) and its header.
-        data[8 + 8 + RECORD_HEADER] = 0x42;
-        let parsed = parse(&data).unwrap();
-        assert_eq!(parsed.bad_records, 1);
-        assert_eq!(
-            parsed.apps.keys().copied().collect::<Vec<_>>(),
-            vec![20, 30]
-        );
-    }
-
-    #[test]
-    fn deep_nesting_in_a_record_is_refused() {
-        let mut deep = Kv::Str("x".into());
-        for _ in 0..(MAX_APPINFO_DEPTH + 5) {
-            deep = Kv::Obj(vec![("k".into(), deep)]);
-        }
-        let records = [writer::Record {
-            appid: 5,
-            tree: deep,
-        }];
-        let parsed = parse(&file(29, &records)).unwrap();
-        assert_eq!(parsed.bad_records, 1);
-    }
-
-    #[test]
-    fn garbage_never_panics() {
-        // A cheap fuzz: every prefix of a valid file, and every single
-        // byte flipped, must give an answer (good or bad), not a panic.
-        for version in [28, 29] {
-            let data = file(version, &sample());
-            for end in 0..data.len() {
-                let _ = parse(&data[..end]);
-            }
-            for i in 0..data.len() {
-                let mut bad = data.clone();
-                bad[i] ^= 0xFF;
-                let _ = parse(&bad);
-            }
-        }
-    }
-}
+mod tests;

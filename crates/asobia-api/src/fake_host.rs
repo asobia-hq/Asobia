@@ -96,12 +96,26 @@ impl FakeHost {
         self.registry.insert(self.registry_key(key), value);
     }
 
-    /// The lookup key of a path: one separator, no trailing one, and on
-    /// Windows no letter case.
+    /// The lookup key of a path: `/` between parts, no trailing one, and
+    /// on Windows no letter case (see [`HostPath::comparison_key`]).
     fn key(&self, path: &str) -> String {
-        HostPath::new(path)
-            .comparison_key(self.os)
-            .replace('\\', "/")
+        HostPath::new(path).comparison_key(self.os)
+    }
+
+    /// What separates names here: on Linux and macOS `\` is an ordinary
+    /// character of a name.
+    fn separators(&self) -> &'static [char] {
+        match self.os {
+            HostOs::Windows => &['/', '\\'],
+            HostOs::Linux | HostOs::MacOs => &['/'],
+        }
+    }
+
+    fn last_part<'p>(&self, path: &'p str) -> &'p str {
+        path.trim_end_matches(self.separators())
+            .rsplit(self.separators())
+            .next()
+            .unwrap_or("")
     }
 
     fn registry_key(&self, key: &RegistryKey) -> (String, String, String) {
@@ -115,13 +129,16 @@ impl FakeHost {
     fn add(&mut self, path: &str, node: Node) {
         let key = self.key(path);
         self.add_parents(&key, path);
-        let name = last_part(path).to_owned();
+        let name = self.last_part(path).to_owned();
         self.entries.insert(key, Entry { name, node });
     }
 
     fn add_parents(&mut self, key: &str, path: &str) {
         let key_parts: Vec<&str> = key.split('/').collect();
-        let path_parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+        let path_parts: Vec<&str> = path
+            .split(self.separators())
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect();
         // The first part may be empty (a Unix path starts with `/`).
         let skip = key_parts.len().saturating_sub(path_parts.len());
         for depth in 1..key_parts.len() {
@@ -179,13 +196,6 @@ impl FakeHost {
         let entry = self.entries.get(&current).ok_or(HostError::NotFound)?;
         Ok((current, &entry.node))
     }
-}
-
-fn last_part(path: &str) -> &str {
-    path.trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
 }
 
 impl HostApi for FakeHost {
@@ -288,6 +298,18 @@ mod tests {
         );
         let list = host.list_dir(&HostPath::new("/srv/a"), 10);
         assert_eq!(list.as_deref().map(names), Ok(vec!["b", "d.txt"]));
+    }
+
+    #[test]
+    fn on_linux_a_backslash_is_part_of_a_name() {
+        let mut host = FakeHost::new(HostOs::Linux);
+        host.add_file(r"/srv/a\b.txt", b"1".to_vec());
+        let list = host.list_dir(&HostPath::new("/srv"), 10);
+        assert_eq!(list.as_deref().map(names), Ok(vec![r"a\b.txt"]));
+        assert_eq!(
+            host.read_file(&HostPath::new("/srv/a/b.txt"), 10),
+            Err(HostError::NotFound)
+        );
     }
 
     #[test]

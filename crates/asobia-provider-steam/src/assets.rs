@@ -22,6 +22,7 @@ use asobia_api::{AssetKind, DirEntry, EntryKind, HostApi, HostError, HostPath, L
 
 use crate::issues::Issues;
 use crate::limits::{MAX_ASSET_ENTRIES, MAX_DIR_ENTRIES};
+use crate::numbers::parse_id;
 
 pub(crate) const LIBRARY_CACHE_DIR: &str = "appcache/librarycache";
 
@@ -36,7 +37,7 @@ pub(crate) fn cached_app_ids(
         Ok(entries) => entries
             .iter()
             .filter(|e| matches!(e.kind, EntryKind::Dir | EntryKind::Link))
-            .filter_map(|e| e.name.parse().ok())
+            .filter_map(|e| parse_id(&e.name))
             .collect(),
         Err(HostError::NotFound) => BTreeSet::new(),
         Err(error) => {

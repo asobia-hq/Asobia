@@ -6,7 +6,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::account::StoreUserId;
 use crate::ids::{AccountId, ExternalId};
 use crate::path::HostPath;
 
@@ -100,15 +99,17 @@ pub struct Installation {
 
 /// The values of the save-rule placeholders for this copy. The core puts
 /// them into the save engine; see `docs/spec/save-paths.md`.
+///
+/// `<storeUserId>` is not here: it is the same for every copy of a
+/// provider, so it comes once per scan
+/// ([`ScanReport::store_user_ids`](crate::provider::ScanReport::store_user_ids)).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SaveRoots {
-    /// Folders `<root>` can stand for, the most useful first. A rule is
-    /// tried with each; under the wrong one it finds nothing.
-    pub roots: Vec<HostPath>,
-    /// `<base>`: the copy's own folder, if installed.
+    /// `<root>`: the store's own folder (Steam: the Steam install folder,
+    /// where `userdata` lives), as the ludusavi manifest uses it.
+    pub root: Option<HostPath>,
+    /// `<base>`: the copy's own folder, only if it is there on disk.
     pub base: Option<HostPath>,
-    /// `<storeUserId>`: every value of every account on this computer.
-    pub store_user_ids: Vec<StoreUserId>,
     /// `<storeGameId>`: the store's id for the game.
     pub store_game_id: Option<String>,
 }

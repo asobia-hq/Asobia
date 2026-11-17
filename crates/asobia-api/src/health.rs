@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::host::HostError;
+use crate::ids::ExternalId;
 
 /// How well the provider works right now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +43,10 @@ pub struct Issue {
     pub subject: Option<String>,
     /// The host's answer, when the issue came from a failed host call.
     pub cause: Option<HostError>,
+    /// The game the issue is about, when known. A game that was left out
+    /// of a scan because of this issue can then keep its card (as
+    /// "unknown state") instead of disappearing.
+    pub external_id: Option<ExternalId>,
 }
 
 /// The kinds of issues.
@@ -52,13 +57,19 @@ pub enum IssueKind {
     StoreNotFound,
     /// A store library folder is listed but cannot be reached.
     LibraryMissing,
+    /// A path from a store file was refused: a network share, a device
+    /// path or a relative path. The host is never asked to open it.
+    RefusedPath,
     /// A file or folder could not be read.
     Unreadable,
+    /// Something the store's own files promise is not on disk (a listed
+    /// app without its manifest, an installed game without its folder).
+    Missing,
     /// A file is not in the expected format (garbage, cut off).
     Malformed,
     /// A file uses a format version this provider does not know.
     UnknownFormat,
-    /// A file or folder is over a size limit and was not read.
+    /// A file, folder or list is over a limit and was not read whole.
     TooLarge,
     /// One entry was left out (a duplicate, an odd name, a bad value).
     EntrySkipped,
@@ -70,6 +81,7 @@ impl Issue {
             kind,
             subject: Some(subject.into()),
             cause: None,
+            external_id: None,
         }
     }
 
@@ -85,7 +97,14 @@ impl Issue {
             kind,
             subject: Some(subject.into()),
             cause: Some(error),
+            external_id: None,
         }
+    }
+
+    /// The same issue, marked as being about one game.
+    pub fn for_game(mut self, id: ExternalId) -> Self {
+        self.external_id = Some(id);
+        self
     }
 }
 

@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::account::Account;
+use crate::account::{Account, StoreUserId};
 use crate::copy::CopyRecord;
 use crate::error::ProviderError;
 use crate::health::ProviderHealth;
@@ -63,8 +63,12 @@ pub struct ScanRequest {
 pub struct ScanReport {
     /// Sorted by external id, so two scans of the same disk are equal.
     pub copies: Vec<CopyRecord>,
-    /// The accounts the save roots were filled from.
+    /// The store accounts that used this computer.
     pub accounts: Vec<Account>,
+    /// The values of `<storeUserId>` for every copy of this scan. Only
+    /// accounts with their own data folder here give values, and the list
+    /// is cut so the save engine can expand it (an issue says so).
+    pub store_user_ids: Vec<StoreUserId>,
     pub health: ProviderHealth,
 }
 
