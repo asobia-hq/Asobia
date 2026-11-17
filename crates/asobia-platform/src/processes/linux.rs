@@ -12,8 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, SystemTime};
 
-use super::tree::own_command;
-use super::{ListedProcess, ProcessError, ProcessInfo};
+use super::{LaunchSpec, ListedProcess, ProcessError, ProcessInfo};
 
 /// Clock ticks per second in `/proc/<pid>/stat`. The kernel fixes this
 /// "USER_HZ" at 100 on every architecture Asobia targets; reading it
@@ -99,8 +98,8 @@ pub(super) fn details(listed: &ListedProcess) -> ProcessInfo {
 
 /// Every `/proc` entry tells its owner, so `details` always knows it and
 /// there is nothing to fill in afterwards.
-pub(super) fn sessions() -> HashMap<u32, u32> {
-    HashMap::new()
+pub(super) fn sessions() -> Option<HashMap<u32, u32>> {
+    Some(HashMap::new())
 }
 
 /// The user id of this process.
@@ -143,13 +142,19 @@ pub(super) struct Tree {
     group: u32,
 }
 
-pub(super) fn spawn_tracked(command: &Command) -> Result<(Child, Tree), ProcessError> {
-    let child = own_command(command)
+pub(super) fn spawn_tracked(spec: &LaunchSpec) -> Result<(Child, Tree), ProcessError> {
+    let child = spec
+        .to_command()?
         .process_group(0)
         .spawn()
         .map_err(ProcessError::Spawn)?;
     let group = child.id();
     Ok((child, Tree { group }))
+}
+
+/// Linux has no jobs that end their processes when the launcher exits.
+pub(super) fn outer_job_kills_games() -> bool {
+    false
 }
 
 impl Tree {

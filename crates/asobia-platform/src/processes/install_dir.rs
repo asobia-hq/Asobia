@@ -109,6 +109,12 @@ impl InstallDirMatcher {
         self
     }
 
+    /// Whether an exe name is on the exclude list.
+    pub fn is_excluded(&self, exe_name: &OsStr) -> bool {
+        self.excluded
+            .contains(&name_key(exe_name, self.windows_rules))
+    }
+
     /// Whether a program file lies inside one of the install folders.
     pub fn contains(&self, image: &Path) -> bool {
         let Some(image) = absolute_parts(image.as_os_str(), self.windows_rules) else {

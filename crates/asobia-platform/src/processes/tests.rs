@@ -19,7 +19,11 @@ use super::*;
 ///   like a launcher stub;
 /// - `also:<exe>|<exe ms>|<ms>`: start `<exe>` sleeping `<exe ms>`, then
 ///   sleep `<ms>`, like a game that starts a long-lived helper;
-/// - `touch:<file>|<ms>`: create `<file>`, then sleep `<ms>`.
+/// - `stubexe:<exe>|<ms>`: start `<exe>` sleeping `<ms>`, then exit at
+///   once, like a stub that starts the real game from elsewhere;
+/// - `touch:<file>|<ms>`: create `<file>`, then sleep `<ms>`;
+/// - `args:<file>`: write the arguments, one per line, into `<file>`;
+/// - `env:<file>`: write whether `PATH` is set into `<file>`.
 const PLAN_VAR: &str = "ASOBIA_TEST_CHILD_PLAN";
 const HELPER_TEST: &str = "processes::tests::child_helper";
 
@@ -45,6 +49,20 @@ fn child_helper() {
             let _ = helper(Path::new(exe), exe_ms).spawn();
             sleep(ms);
         }
+    } else if let Some(rest) = plan.strip_prefix("stubexe:") {
+        if let Some((exe, ms)) = rest.rsplit_once('|') {
+            let _ = helper(Path::new(exe), ms).spawn();
+        }
+    } else if let Some(file) = plan.strip_prefix("args:") {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let _ = std::fs::write(file, args.join("\n"));
+    } else if let Some(file) = plan.strip_prefix("env:") {
+        let path = if std::env::var_os("PATH").is_some() {
+            "path"
+        } else {
+            "no-path"
+        };
+        let _ = std::fs::write(file, path);
     } else if let Some(rest) = plan.strip_prefix("touch:") {
         if let Some((file, ms)) = rest.rsplit_once('|') {
             let _ = std::fs::write(file, b"ran");
@@ -59,18 +77,29 @@ fn child_helper() {
 fn helper(exe: &Path, plan: &str) -> Command {
     let mut command = Command::new(exe);
     command
-        .args([
-            HELPER_TEST,
-            "--exact",
-            "--ignored",
-            "--test-threads=1",
-            "-q",
-        ])
+        .args(HELPER_ARGS)
         .env(PLAN_VAR, plan)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
+}
+
+/// The arguments that make a copy of this binary run `child_helper`.
+const HELPER_ARGS: [&str; 5] = [
+    HELPER_TEST,
+    "--exact",
+    "--ignored",
+    "--test-threads=1",
+    "-q",
+];
+
+/// What starts `child_helper` in the binary at `exe` as a tracked tree.
+fn helper_spec(exe: &Path, plan: &str) -> LaunchSpec {
+    LaunchSpec {
+        env: LaunchEnv::Inherit(vec![(PLAN_VAR.into(), Some(plan.into()))]),
+        ..LaunchSpec::new(exe, HELPER_ARGS)
+    }
 }
 
 fn this_exe() -> PathBuf {
@@ -101,7 +130,7 @@ fn find(pid: u32) -> Option<ProcessInfo> {
 }
 
 fn spawn_tree(plan: &str) -> TrackedTree {
-    TrackedTree::spawn(&helper(&this_exe(), plan))
+    TrackedTree::spawn(&helper_spec(&this_exe(), plan))
         .unwrap_or_else(|e| panic!("could not start the helper: {e}"))
 }
 
@@ -200,28 +229,73 @@ fn a_launcher_stub_exiting_leaves_its_child_counted() {
     assert!(eventually(|| tree.live_count().ok() == Some(0)));
 }
 
-/// A game that starts a long-lived helper outside its folder (Steam via
-/// `SteamAPI_RestartAppIfNecessary`, a tray helper): the tree stays busy,
-/// but the game itself is gone.
+/// How many processes keep the session of a tracked game alive.
+fn session_count(tree: &mut TrackedTree, game: &InstallDirMatcher) -> usize {
+    let list = snapshot().unwrap_or_default();
+    tree.live_count_for_session(game, &list)
+        .unwrap_or(usize::MAX)
+}
+
+fn exe_named(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_owned()
+    }
+}
+
+/// A game that starts a long-lived helper the core excludes (Steam via
+/// `SteamAPI_RestartAppIfNecessary`): the tree stays busy, but the game
+/// itself is gone.
 #[test]
-fn only_game_processes_of_the_tree_count_as_the_game() {
-    let (_root, game_dir, game_exe) = game_folder(&this_exe_name());
-    let plan = format!("also:{}|60000|{CHILD_SLEEP_MS}", this_exe().display());
-    let mut tree = TrackedTree::spawn(&helper(&game_exe, &plan))
+fn an_excluded_helper_does_not_keep_the_session_alive() {
+    let (root, game_dir, game_exe) = game_folder(&this_exe_name());
+    let store_client = root.path().join(exe_named("storeclient"));
+    std::fs::copy(this_exe(), &store_client).unwrap_or_else(|e| panic!("no copy: {e}"));
+    let plan = format!("also:{}|60000|{CHILD_SLEEP_MS}", store_client.display());
+    let mut tree = TrackedTree::spawn(&helper_spec(&game_exe, &plan))
         .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
-    let game = InstallDirMatcher::new([&game_dir]);
-    let mut poller = ProcessPoller::new();
-    let mut game_count = |tree: &mut TrackedTree| {
-        let list = poller.poll().map(<[_]>::to_vec).unwrap_or_default();
-        tree.live_count_matching(&game, &list).unwrap_or(usize::MAX)
-    };
+    let game = InstallDirMatcher::new([&game_dir]).excluding([exe_named("StoreClient")]);
     assert!(eventually(|| tree.live_count().unwrap_or(0) == 2));
-    assert_eq!(game_count(&mut tree), 1);
-    // The game exits; its helper outside the folder keeps running.
-    assert!(eventually(|| game_count(&mut tree) == 0));
+    assert_eq!(session_count(&mut tree, &game), 1);
+    // The game exits; the store client keeps running.
+    assert!(eventually(|| session_count(&mut tree, &game) == 0));
     assert_eq!(tree.live_count().unwrap_or(0), 1);
     tree.terminate();
     assert!(eventually(|| tree.live_count().ok() == Some(0)));
+}
+
+/// A stub inside the folder that starts the real game from elsewhere (a
+/// runtime like `javaw`, `dotnet`, DOSBox or Wine): the game runs outside
+/// the folder, but in the tree, so the session stays alive until it exits.
+#[test]
+fn a_game_running_outside_its_folder_keeps_the_session_alive() {
+    let (_root, game_dir, stub) = game_folder(&this_exe_name());
+    let plan = format!("stubexe:{}|{}", this_exe().display(), CHILD_SLEEP_MS * 2);
+    let mut tree = TrackedTree::spawn(&helper_spec(&stub, &plan))
+        .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
+    let game = InstallDirMatcher::new([&game_dir]);
+    assert!(eventually(|| tree.root_exited()));
+    assert!(tree.live_count().unwrap_or(0) == 1);
+    // Nothing runs from the folder any more; the game still counts.
+    assert_eq!(session_count(&mut tree, &game), 1);
+    assert!(eventually(|| session_count(&mut tree, &game) == 0));
+}
+
+/// A part of the game started outside the tree (by a service, a store
+/// client) still counts by its folder.
+#[test]
+fn a_game_process_outside_the_tree_keeps_the_session_alive() {
+    let (_root, game_dir, game_exe) = game_folder(&this_exe_name());
+    let mut tree = spawn_tree("0");
+    assert!(eventually(|| tree.root_exited()));
+    let mut outside = helper(&game_exe, &(CHILD_SLEEP_MS * 2).to_string())
+        .spawn()
+        .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
+    let game = InstallDirMatcher::new([&game_dir]);
+    assert_eq!(session_count(&mut tree, &game), 1);
+    assert!(eventually(|| session_count(&mut tree, &game) == 0));
+    let _ = outside.wait();
 }
 
 #[test]
@@ -247,24 +321,46 @@ fn terminate_ends_the_whole_tree() {
     assert!(eventually(|| tree.live_count().ok() == Some(0)));
 }
 
-#[test]
-fn the_callers_command_is_not_changed_by_a_tracked_start() {
-    let command = helper(&this_exe(), "100");
-    let mut tree =
-        TrackedTree::spawn(&command).unwrap_or_else(|e| panic!("could not start the helper: {e}"));
-    // The documented fallback: start the same command plainly. It must
-    // run, not hang suspended.
-    let mut command = command;
-    let mut plain = command
-        .spawn()
-        .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
-    let plain_ran = eventually(|| matches!(plain.try_wait(), Ok(Some(_))));
-    if !plain_ran {
-        let _ = plain.kill();
-    }
-    let _ = plain.wait();
-    assert!(plain_ran);
+/// Starts `spec` tracked and waits until the helper wrote its file.
+fn written_by(spec: &LaunchSpec, file: &Path) -> String {
+    let mut tree = TrackedTree::spawn(spec).unwrap_or_else(|e| panic!("could not start: {e}"));
     assert!(eventually(|| tree.root_exited()));
+    std::fs::read_to_string(file).unwrap_or_default()
+}
+
+#[test]
+fn a_launch_spec_with_exactly_these_variables_drops_the_rest() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("no temp dir: {e}"));
+    let file = dir.path().join("env");
+    let plan = format!("env:{}", file.display());
+    let inherit = helper_spec(&this_exe(), &plan);
+    assert_eq!(written_by(&inherit, &file), "path");
+    let mut vars = vec![(PLAN_VAR.into(), plan.clone().into())];
+    // Windows programs need this one to start at all.
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        vars.push(("SystemRoot".into(), root));
+    }
+    let exactly = LaunchSpec {
+        env: LaunchEnv::Exactly(vars),
+        ..helper_spec(&this_exe(), &plan)
+    };
+    assert_eq!(written_by(&exactly, &file), "no-path");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_raw_command_line_reaches_the_game_as_written() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("no temp dir: {e}"));
+    let file = dir.path().join("args");
+    // Quoted by hand: one argument with a space, as some store clients
+    // hand them over.
+    let raw = format!("{} \"Big Game\"", HELPER_ARGS.join(" "));
+    let spec = LaunchSpec {
+        args: LaunchArgs::RawCommandLine(raw.into()),
+        ..helper_spec(&this_exe(), &format!("args:{}", file.display()))
+    };
+    let written = written_by(&spec, &file);
+    assert!(written.lines().any(|arg| arg == "Big Game"));
 }
 
 #[test]
@@ -315,7 +411,7 @@ mod windows_only {
         JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
 
-    use super::super::windows::{breakaway_plan, outer_job, resume_first_thread, start_suspended};
+    use super::super::windows::{resume_first_thread, start_suspended};
     use super::*;
 
     #[test]
@@ -344,11 +440,13 @@ mod windows_only {
         assert_eq!(small, normal);
     }
 
+    /// The answer before a launch is the answer for the launched game
+    /// (the retry case, where a job further up refuses, is not seen here).
     #[test]
-    fn the_outer_job_warning_follows_the_job_this_test_runs_in() {
+    fn the_outer_job_warning_is_the_same_before_and_after_a_launch() {
+        let before = outer_job_kills_games();
         let mut tree = spawn_tree("100");
-        let expected = breakaway_plan(outer_job()).game_dies_with_asobia;
-        assert_eq!(tree.outer_job_kills_game(), expected);
+        assert_eq!(tree.outer_job_kills_game(), before);
         assert!(eventually(|| tree.root_exited()));
     }
 
@@ -360,7 +458,7 @@ mod windows_only {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("no temp dir: {e}"));
         let mark = dir.path().join("ran");
         let plan = format!("touch:{}|{CHILD_SLEEP_MS}", mark.display());
-        let mut child = start_suspended(&helper(&this_exe(), &plan), false)
+        let mut child = start_suspended(&mut helper(&this_exe(), &plan), false)
             .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
         thread::sleep(Duration::from_millis(500));
         let ran_while_suspended = mark.exists();
@@ -386,7 +484,7 @@ mod linux_only {
     #[test]
     fn a_program_whose_short_name_is_cut_inside_a_letter_is_seen() {
         let (_root, game_dir, game_exe) = game_folder("игратестдлинная");
-        let mut tree = TrackedTree::spawn(&helper(&game_exe, &CHILD_SLEEP_MS.to_string()))
+        let mut tree = TrackedTree::spawn(&helper_spec(&game_exe, &CHILD_SLEEP_MS.to_string()))
             .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
         let pid = tree.root_pid();
         assert!(tree.live_count().unwrap_or(0) >= 1);

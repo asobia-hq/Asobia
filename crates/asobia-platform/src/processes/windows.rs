@@ -42,8 +42,7 @@ use windows_sys::Win32::System::Threading::{
     THREAD_SUSPEND_RESUME,
 };
 
-use super::tree::own_command;
-use super::{ListedProcess, ProcessError, ProcessInfo};
+use super::{LaunchSpec, ListedProcess, ProcessError, ProcessInfo};
 
 // ----- listing -------------------------------------------------------------
 
@@ -142,9 +141,9 @@ fn session_of(pid: u32) -> Option<u32> {
 
 /// The login session of every process, hidden ones included, by pid. One
 /// call to the terminal services (about 5 ms on the measured PC), so the
-/// poller asks only when a process has no session yet. Empty if the call
+/// poller asks only when a process has no session yet. `None` if the call
 /// fails.
-pub(super) fn sessions() -> HashMap<u32, u32> {
+pub(super) fn sessions() -> Option<HashMap<u32, u32>> {
     let mut info: *mut WTS_PROCESS_INFOW = ptr::null_mut();
     let mut count = 0_u32;
     // SAFETY: the current-server handle, reserved 0 and version 1 are what
@@ -154,7 +153,7 @@ pub(super) fn sessions() -> HashMap<u32, u32> {
         unsafe { WTSEnumerateProcessesW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut info, &mut count) }
             != 0;
     if !ok || info.is_null() {
-        return HashMap::new();
+        return None;
     }
     // SAFETY: on success `info` points to `count` entries allocated by the
     // call, valid until `WTSFreeMemory` below.
@@ -166,7 +165,7 @@ pub(super) fn sessions() -> HashMap<u32, u32> {
     // SAFETY: `info` came from `WTSEnumerateProcessesW` and is not used
     // after this.
     unsafe { WTSFreeMemory(info.cast()) };
-    sessions
+    Some(sessions)
 }
 
 fn open_for_query(pid: u32) -> Option<OwnedHandle> {
@@ -255,16 +254,17 @@ pub(super) struct Tree {
 /// Starts the command suspended, puts it into a new job, then lets it run.
 /// Starting suspended matters: a process cannot start a child before it is
 /// in the job, so nothing escapes the count.
-pub(super) fn spawn_tracked(command: &Command) -> Result<(Child, Tree), ProcessError> {
+pub(super) fn spawn_tracked(spec: &LaunchSpec) -> Result<(Child, Tree), ProcessError> {
     let job = new_job().map_err(ProcessError::Job)?;
-    let outer = outer_job();
-    let plan = breakaway_plan(outer);
-    let (mut child, outer_job_kills_game) = match start_suspended(command, plan.break_away) {
+    let plan = breakaway_plan(outer_job());
+    let mut command = spec.to_command()?;
+    let (mut child, outer_job_kills_game) = match start_suspended(&mut command, plan.break_away) {
         // A job further up may forbid what the nearest one allows. Then
-        // the game stays in the outer jobs; we do not try to escape them.
+        // the game stays in a job that kills it with Asobia; we do not try
+        // to escape it, we report it.
         Err(error) if plan.break_away && is_access_denied(&error) => {
-            let kills = outer.is_some_and(|o| o.kills_on_close);
-            (start_suspended(command, false).map_err(spawn_error)?, kills)
+            let child = start_suspended(&mut command, false).map_err(spawn_error)?;
+            (child, true)
         }
         started => (started.map_err(spawn_error)?, plan.game_dies_with_asobia),
     };
@@ -282,6 +282,12 @@ pub(super) fn spawn_tracked(command: &Command) -> Result<(Child, Tree), ProcessE
         outer_job_kills_game,
     };
     Ok((child, tree))
+}
+
+/// Whether a game started now would be ended by Windows when Asobia
+/// exits; see `processes::outer_job_kills_games`.
+pub(super) fn outer_job_kills_games() -> bool {
+    breakaway_plan(outer_job()).game_dies_with_asobia
 }
 
 impl Tree {
@@ -458,41 +464,34 @@ pub(super) struct BreakawayPlan {
     pub(super) game_dies_with_asobia: bool,
 }
 
+/// Only a job that kills its processes on close is a danger; harmless
+/// jobs (the Program Compatibility Assistant puts programs in one) are
+/// left alone, the game stays in them like any child would.
 pub(super) fn breakaway_plan(outer: Option<OuterJob>) -> BreakawayPlan {
+    let plan = |break_away, game_dies_with_asobia| BreakawayPlan {
+        break_away,
+        game_dies_with_asobia,
+    };
     match outer {
+        None => plan(false, false),
+        Some(job) if !job.kills_on_close => plan(false, false),
         // Children of a job with silent breakaway are outside it anyway.
-        None
-        | Some(OuterJob {
-            silent_breakaway_ok: true,
-            ..
-        }) => BreakawayPlan {
-            break_away: false,
-            game_dies_with_asobia: false,
-        },
-        Some(OuterJob {
-            breakaway_ok: true, ..
-        }) => BreakawayPlan {
-            break_away: true,
-            game_dies_with_asobia: false,
-        },
-        Some(job) => BreakawayPlan {
-            break_away: false,
-            game_dies_with_asobia: job.kills_on_close,
-        },
+        Some(job) if job.silent_breakaway_ok => plan(false, false),
+        Some(job) if job.breakaway_ok => plan(true, false),
+        Some(_) => plan(false, true),
     }
 }
 
-/// Starts a copy of `command` suspended: its first thread waits until
-/// [`resume_first_thread`]. The caller's command is not changed.
-pub(super) fn start_suspended(command: &Command, break_away: bool) -> io::Result<Child> {
-    let mut own = own_command(command);
+/// Starts `command` suspended: its first thread waits until
+/// [`resume_first_thread`]. Sets the command's creation flags.
+pub(super) fn start_suspended(command: &mut Command, break_away: bool) -> io::Result<Child> {
     let breakaway_flag = if break_away {
         CREATE_BREAKAWAY_FROM_JOB
     } else {
         0
     };
-    own.creation_flags(CREATE_SUSPENDED | breakaway_flag);
-    own.spawn()
+    command.creation_flags(CREATE_SUSPENDED | breakaway_flag);
+    command.spawn()
 }
 
 fn is_access_denied(error: &io::Error) -> bool {
@@ -655,7 +654,7 @@ mod tests {
 
     #[test]
     fn every_listed_process_has_a_session_in_the_list_of_all() {
-        let all = sessions();
+        let all = sessions().unwrap_or_default();
         assert!(all.get(&std::process::id()).copied() == current_session());
         let listed = list().unwrap_or_default();
         let known = listed.iter().filter(|p| all.contains_key(&p.pid)).count();
@@ -729,6 +728,8 @@ mod tests {
         assert_eq!(breakaway_plan(job(true, true, false)), plan(true, false));
         assert_eq!(breakaway_plan(job(true, false, true)), plan(false, false));
         assert_eq!(breakaway_plan(job(true, false, false)), plan(false, true));
+        // A harmless job is left alone, even when it would let us out.
+        assert_eq!(breakaway_plan(job(false, true, false)), plan(false, false));
         assert_eq!(breakaway_plan(job(false, false, false)), plan(false, false));
     }
 }

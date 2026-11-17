@@ -10,6 +10,10 @@ use super::{ListedProcess, ProcessError, ProcessInfo, os};
 /// change.
 pub const FULL_LIST_AT_LEAST_EVERY: Duration = Duration::from_secs(15);
 
+/// How long the poller waits before it asks for the list of all sessions
+/// again after that list failed.
+pub const SESSIONS_RETRY_AFTER: Duration = Duration::from_secs(60);
+
 /// Lists running processes again and again, cheaply.
 ///
 /// Three costs, from cheap to dear: the bare pid list (about 0.1 ms on
@@ -42,6 +46,16 @@ pub struct ProcessPoller {
     /// When the last full list was taken.
     last_full_list: Option<Instant>,
     full_lists: u64,
+    sessions: SessionsHealth,
+}
+
+/// Whether the list of all sessions works.
+#[derive(Default)]
+struct SessionsHealth {
+    /// Not asked again before this, after a failure.
+    retry_at: Option<Instant>,
+    /// A failure that the caller has not been told about yet.
+    unreported_failure: bool,
 }
 
 /// What the poller remembers about one process.
@@ -58,8 +72,8 @@ trait Source {
     fn list(&mut self) -> io::Result<Vec<ListedProcess>>;
     fn details(&mut self, listed: &ListedProcess) -> ProcessInfo;
     /// The session of every process, by pid, for those `details` could
-    /// not tell.
-    fn sessions(&mut self) -> HashMap<u32, u32>;
+    /// not tell. `None` when the OS would not give the list.
+    fn sessions(&mut self) -> Option<HashMap<u32, u32>>;
     fn now(&mut self) -> Instant;
 }
 
@@ -75,7 +89,7 @@ impl Source for OsSource {
     fn details(&mut self, listed: &ListedProcess) -> ProcessInfo {
         os::details(listed)
     }
-    fn sessions(&mut self) -> HashMap<u32, u32> {
+    fn sessions(&mut self) -> Option<HashMap<u32, u32>> {
         os::sessions()
     }
     fn now(&mut self) -> Instant {
@@ -102,6 +116,7 @@ impl ProcessPoller {
             pids: Vec::new(),
             last_full_list: None,
             full_lists: 0,
+            sessions: SessionsHealth::default(),
         }
     }
 
@@ -124,6 +139,15 @@ impl ProcessPoller {
         self.full_lists
     }
 
+    /// `true` once after the list of all sessions failed (Windows:
+    /// `WTSEnumerateProcessesW`), so that the caller can log it once.
+    /// Until the list works again, hidden processes have no session and
+    /// name-only matches are off; the poller asks again at most every
+    /// [`SESSIONS_RETRY_AFTER`].
+    pub fn take_sessions_failure(&mut self) -> bool {
+        std::mem::take(&mut self.sessions.unreported_failure)
+    }
+
     fn take_full_list(&mut self, now: Instant) -> Result<(), ProcessError> {
         let listed = self.source.list().map_err(ProcessError::List)?;
         let mut previous = std::mem::take(&mut self.known);
@@ -135,7 +159,7 @@ impl ProcessPoller {
             };
             infos.push(info);
         }
-        self.fill_missing_sessions(&mut infos);
+        self.fill_missing_sessions(&mut infos, now);
         self.list.clear();
         self.pids.clear();
         for (entry, info) in listed.into_iter().zip(infos) {
@@ -175,11 +199,24 @@ impl ProcessPoller {
     /// list of all sessions at once (about 5 ms). Asked only when some
     /// process has no session yet, which after the first full list means a
     /// new hidden process.
-    fn fill_missing_sessions(&mut self, infos: &mut [ProcessInfo]) {
+    ///
+    /// If that list fails, it is not asked again for
+    /// [`SESSIONS_RETRY_AFTER`].
+    fn fill_missing_sessions(&mut self, infos: &mut [ProcessInfo], now: Instant) {
         if infos.iter().all(|info| info.session.is_some()) {
             return;
         }
-        let sessions = self.source.sessions();
+        if self.sessions.retry_at.is_some_and(|at| now < at) {
+            return;
+        }
+        let Some(sessions) = self.source.sessions() else {
+            if self.sessions.retry_at.is_none() {
+                self.sessions.unreported_failure = true;
+            }
+            self.sessions.retry_at = Some(now + SESSIONS_RETRY_AFTER);
+            return;
+        };
+        self.sessions.retry_at = None;
         for info in infos.iter_mut().filter(|info| info.session.is_none()) {
             info.session = sessions.get(&info.pid).copied();
         }
@@ -218,6 +255,7 @@ mod tests {
         list_calls: u32,
         details_calls: Vec<u32>,
         sessions_calls: u32,
+        sessions_fail: bool,
     }
 
     struct Fake {
@@ -252,10 +290,13 @@ mod tests {
                 session: (!hidden).then_some(1),
             }
         }
-        fn sessions(&mut self) -> HashMap<u32, u32> {
+        fn sessions(&mut self) -> Option<HashMap<u32, u32>> {
             let mut world = self.world.borrow_mut();
             world.sessions_calls += 1;
-            world.processes.iter().map(|p| (p.pid, 0)).collect()
+            if world.sessions_fail {
+                return None;
+            }
+            Some(world.processes.iter().map(|p| (p.pid, 0)).collect())
         }
         fn now(&mut self) -> Instant {
             self.start + Duration::from_secs(self.world.borrow().now_secs)
@@ -380,6 +421,28 @@ mod tests {
         assert_eq!(list.get(1).and_then(|p| p.session), Some(0));
         assert_eq!(world.borrow().sessions_calls, 1);
         assert_eq!(world.borrow().details_calls, [10, 20, 20]);
+    }
+
+    #[test]
+    fn a_failing_list_of_all_sessions_is_reported_once_and_asked_rarely() {
+        let (mut poller, world) = setup(vec![process(20, "svc")]);
+        world.borrow_mut().hidden = vec![20];
+        world.borrow_mut().sessions_fail = true;
+        let full_list_secs = FULL_LIST_AT_LEAST_EVERY.as_secs();
+        let mut sessions_at = |secs: u64| {
+            world.borrow_mut().now_secs = secs;
+            let list = poller.poll().map(<[_]>::to_vec).unwrap_or_default();
+            let failure = poller.take_sessions_failure();
+            let session = list.first().and_then(|p| p.session);
+            (world.borrow().sessions_calls, failure, session)
+        };
+        assert_eq!(sessions_at(0), (1, true, None));
+        // Within the minute: no new attempt, no second report.
+        assert_eq!(sessions_at(full_list_secs), (1, false, None));
+        let retry = SESSIONS_RETRY_AFTER.as_secs();
+        assert_eq!(sessions_at(retry), (2, false, None));
+        world.borrow_mut().sessions_fail = false;
+        assert_eq!(sessions_at(2 * retry), (3, false, Some(0)));
     }
 
     #[test]

@@ -28,6 +28,7 @@
 
 mod exit;
 mod install_dir;
+mod launch;
 mod poller;
 mod tree;
 
@@ -51,7 +52,8 @@ use std::time::SystemTime;
 
 pub use exit::{ExitDetector, Presence};
 pub use install_dir::{InstallDirMatcher, MatchedBy, MatchedProcess};
-pub use poller::{FULL_LIST_AT_LEAST_EVERY, ProcessPoller};
+pub use launch::{LaunchArgs, LaunchEnv, LaunchSpec};
+pub use poller::{FULL_LIST_AT_LEAST_EVERY, ProcessPoller, SESSIONS_RETRY_AFTER};
 pub use tree::TrackedTree;
 
 /// One running process.
@@ -113,6 +115,10 @@ pub enum ProcessError {
     #[error("the program asks for administrator rights")]
     NeedsElevation,
 
+    /// [`LaunchArgs::RawCommandLine`] was used outside Windows.
+    #[error("a raw command line can only be used on Windows")]
+    RawCommandLineIsWindowsOnly,
+
     #[error("could not attach the started process to a job object")]
     Job(#[source] io::Error),
 
@@ -121,6 +127,18 @@ pub enum ProcessError {
 
     #[error("could not ask whether the started processes still run")]
     Query(#[source] io::Error),
+}
+
+/// Whether a game started now would be ended by Windows when Asobia
+/// exits: Asobia runs in a job that kills its processes on close (some
+/// terminals, IDEs and app containers do this) and that job does not let
+/// children leave. The core can ask before any launch and warn the user.
+/// Asobia does not try to escape such a job. Always `false` on Linux.
+///
+/// Only the nearest job can be asked; a job further up is not visible.
+/// [`TrackedTree::outer_job_kills_game`] tells what happened to one game.
+pub fn outer_job_kills_games() -> bool {
+    os::outer_job_kills_games()
 }
 
 /// The session of this process, in the sense of [`ProcessInfo::session`].
