@@ -114,8 +114,11 @@ pub trait Fs {
     fn list_dir(&self, path: &Path) -> io::Result<Vec<DirItem>>;
 
     /// Deletes one file. Only for files this crate created itself: drafts,
-    /// export drafts, pins on unpin, and quarantine entries whose 7 days
-    /// are over. Never for game files.
+    /// export drafts, pins on unpin, restore journals (finished, or
+    /// abandoned and forgotten), a restore's drafts and the old files it
+    /// moved aside once their content is proven to be in the vault, and
+    /// quarantine entries whose 7 days are over. Never for game files in
+    /// place.
     fn remove_file(&self, path: &Path) -> io::Result<()>;
 
     /// Makes a rename inside `path` durable (`fsync` on the folder).

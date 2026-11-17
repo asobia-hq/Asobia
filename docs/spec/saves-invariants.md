@@ -16,7 +16,7 @@ means the code that needs it does not exist yet.
 | 5 | After "undo restore", the files equal the state before the restore. | `restore::tests::restore_puts_the_snapshot_back_and_undo_takes_it_back`, `restore::tests::a_name_in_other_letters_comes_back_as_it_was`, `restore::tests::finding_8_an_excluded_snapshot_file_is_not_restored_so_undo_can_take_it_back`, `restore::tests::finding_6_a_stuck_journal_blocks_only_its_game_and_can_be_abandoned` |
 | 6 | A crash at any point leaves either the old or the new state, and the vault stays readable. | `crash_tests::*` (create, snapshot, snapshot of a scan, export, restore, recovery of a restore), `crash_tests::shrinking::*` (garbage collection, rescue from the quarantine, retention) |
 | 7 | Garbage collection never deletes an object referenced by a manifest, and never deletes anything without the quarantine. Exactly: in a vault one device uses, an object that any `*.json` in any folder of `snapshots/` uses, or that a pinned manifest in the quarantine uses, is never deleted unless `objects/` holds a copy checked intact; a manifest with a pin is never deleted; nothing is deleted before both its batch name and this device's own "first seen" marker are 7 days old. In a vault that shows more than one device nothing is deleted at all. Emptying a vault shared by several devices is deferred to the sync design (`docs/spec/retention-and-gc.md`, "Several devices"). | `gc::tests::*` (among them `a_snapshot_written_right_before_gc_keeps_its_objects`, `a_manifest_added_during_gc_keeps_its_objects`, `an_unreadable_manifest_stops_gc_before_anything_moves`), `vault::trash::tests::an_object_still_needed_is_never_deleted`, `crash_tests::shrinking::a_crash_during_gc_never_loses_an_object_in_use`, `crash_tests::shrinking::a_crash_while_rescuing_never_loses_the_rescued_objects`, and the red team regression tests below; no snapshot can be written during GC: the `compile_fail` doc test on `Vault::collect_garbage` |
-| 8 | Retention never touches pinned snapshots, recent `pre_restore` snapshots (by age, and the newest few whatever their age), snapshots an unfinished restore names (its target and its `pre_restore`), snapshots dated in the future or the only snapshot of a game. | `retention::tests::retention_keeps_what_it_promises` (proptest, also the policy's counts), `retention::tests::retention_is_idempotent` (proptest), `retention::tests::a_game_with_an_unreadable_manifest_is_skipped`, `retention::tests::an_unfinished_restore_keeps_its_snapshots`, `retention::tests::a_game_with_an_unreadable_restore_journal_is_skipped`, `gc::tests::an_unfinished_restore_keeps_its_objects_through_retention_and_gc`, `crash_tests::shrinking::a_crash_during_retention_never_drops_a_kept_snapshot` |
+| 8 | Retention never touches pinned snapshots, recent `pre_restore` snapshots (by age, and the newest few whatever their age), the newest `pre_restore` snapshot of a game whatever the policy, snapshots a pending or abandoned restore journal names (its target and its `pre_restore`; an abandoned one until the user forgets it), snapshots dated in the future or the only snapshot of a game. | `retention::tests::retention_keeps_what_it_promises` (proptest, also the policy's counts), `retention::tests::retention_is_idempotent` (proptest), `retention::tests::the_newest_pre_restore_is_kept_whatever_the_policy`, `retention::tests::a_game_with_an_unreadable_manifest_is_skipped`, `retention::tests::an_unfinished_restore_keeps_its_snapshots`, `retention::tests::an_abandoned_restore_keeps_its_snapshots_until_it_is_forgotten`, `retention::tests::a_game_with_an_unreadable_restore_journal_is_skipped`, `retention::tests::a_game_with_an_unreadable_abandoned_journal_is_skipped`, `gc::tests::an_unfinished_restore_keeps_its_objects_through_retention_and_gc`, `crash_tests::shrinking::a_crash_during_retention_never_drops_a_kept_snapshot` |
 | 9 | No operation writes outside the resolved save roots and the vault (and the export folder the user picked). | `names::tests::accepted_paths_stay_inside_the_base` (proptest), `placeholders::tests::folder_rule_folder_round_trips` (proptest), `export::tests::*`, `restore::tests::a_link_on_the_way_is_refused_before_any_change`, `restore::tests::a_link_where_a_file_goes_is_never_replaced`, `restore::tests::nothing_is_restored_into_the_vault`, `restore::tests::recovery_refuses_a_root_that_moved` |
 | 10 | An incomplete snapshot is always marked incomplete. | `writer::tests::a_skipped_failure_makes_it_incomplete`, `writer::tests::a_failed_add_makes_it_incomplete`, `manifest::tests::complete_with_a_failed_file_is_rejected`, `capture::tests::*` (busy, changing, vanished files) |
 | 11 | The database can be rebuilt from the vault without losing snapshots. | planned (reindex) |
@@ -31,8 +31,9 @@ Not numbered, but kept just as strictly:
   the exact manifest name pattern and "first seen" markers
   (`vault::trash::tests::emptying_leaves_foreign_files_and_folders_alone`,
   `vault::trash::tests::emptying_deletes_only_manifest_names_the_vault_writes`,
-  `gc::tests::foreign_files_in_objects_are_left_alone`), and a restore's
-  own journal when it is finished.
+  `gc::tests::foreign_files_in_objects_are_left_alone`), a restore's
+  own journal when it is finished, and an abandoned journal when the user
+  forgets it (`vault::journals::tests::forgetting_deletes_only_the_abandoned_journal`).
 - The quarantine never follows a link, at any level from `trash/` down
   (`vault::trash::tests::emptying_never_follows_a_link_at_any_level`,
   `vault::trash::tests::a_trash_folder_that_is_a_link_is_not_walked`,
@@ -131,8 +132,9 @@ only as durable as NTFS makes it; a real folder flush is planned for
 ## Rules that follow from the invariants
 
 - The vault only ever creates files. The only things it deletes are its
-  own drafts, pins on unpin, finished restore journals, and quarantine
-  entries whose 7 days are over.
+  own drafts, pins on unpin, finished restore journals, abandoned restore
+  journals the user forgets, and quarantine entries whose 7 days are
+  over.
   Retention and garbage collection never delete on the spot: they move
   manifests and objects into `trash/`
   (`docs/spec/retention-and-gc.md`). The only things it replaces are

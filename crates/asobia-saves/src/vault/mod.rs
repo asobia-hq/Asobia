@@ -1,7 +1,8 @@
 //! The vault: where snapshots live on disk.
 //!
 //! The vault only ever adds files, except through the quarantine
-//! (`trash.rs`) and finished restore journals (`journals.rs`). Every file is first written as a draft in
+//! (`trash.rs`), and restore journals that are finished or that the user
+//! forgets (`journals.rs`). Every file is first written as a draft in
 //! `tmp/`, synced, and only then renamed to its final name. So a file under
 //! its final name is always complete, and a crash leaves at most drafts,
 //! which are cleared the next time the vault is opened.
