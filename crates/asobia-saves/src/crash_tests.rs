@@ -231,8 +231,13 @@ mod shrinking {
 
     use super::{MAX_STEPS, check_after_crash};
 
+    /// The device the test snapshots come from (see `new_snapshot`).
+    const DEVICE: uuid::Uuid = uuid::Uuid::from_u128(0xd1a9);
+    /// The prepared vault's first GC makes a batch at T0, its second run
+    /// at T1 dates the batch as first seen, and at LATER it is due.
     const T0: &str = "2026-11-01T12:00:00Z";
-    const EIGHT_DAYS_LATER: &str = "2026-11-09T12:00:00Z";
+    const T1: &str = "2026-11-02T12:00:00Z";
+    const LATER: &str = "2026-11-09T12:00:00Z";
 
     /// Objects in `objects/` and in the quarantine, by id.
     fn objects(dir: &Path) -> (BTreeSet<ObjectId>, BTreeSet<ObjectId>) {
@@ -269,7 +274,7 @@ mod shrinking {
         batch: &std::ffi::OsString,
     ) -> bool {
         let done = vault
-            .collect_garbage(at(EIGHT_DAYS_LATER))
+            .collect_garbage(at(LATER), DEVICE)
             .is_ok_and(|report| report.deleted_from_trash == deleted);
         done && !vault.dir().join("trash").join(batch).exists()
     }
@@ -311,7 +316,8 @@ mod shrinking {
             );
             let again = vault.put_object(&mut &b"stored again"[..]).unwrap().id;
             let gone = vault.put_object(&mut &b"gone for good"[..]).unwrap().id;
-            vault.collect_garbage(at(T0)).unwrap(); // both into the quarantine
+            vault.collect_garbage(at(T0), DEVICE).unwrap(); // both into the quarantine
+            vault.collect_garbage(at(T1), DEVICE).unwrap(); // first seen
             snapshot_at(
                 &vault,
                 "2026-11-02T00:00:00Z",
@@ -341,7 +347,7 @@ mod shrinking {
                 // and end where one clean run ends.
                 Vault::open(dir)
                     .unwrap()
-                    .collect_garbage(at(EIGHT_DAYS_LATER))
+                    .collect_garbage(at(LATER), DEVICE)
                     .unwrap_or_else(|e| panic!("step {step}: GC after the crash: {e}"));
                 let (stored, trashed) = objects(dir);
                 assert_eq!(stored, kept, "step {step}");
@@ -372,7 +378,8 @@ mod shrinking {
             let manifest = template.path().join(snapshot.vault_path());
             let aside = template.path().join("aside.json");
             std::fs::rename(&manifest, &aside).unwrap();
-            vault.collect_garbage(at(T0)).unwrap();
+            vault.collect_garbage(at(T0), DEVICE).unwrap();
+            vault.collect_garbage(at(T1), DEVICE).unwrap(); // first seen
             std::fs::rename(&aside, &manifest).unwrap();
         }
         let expired_batch = only_batch(template.path());
@@ -392,7 +399,7 @@ mod shrinking {
                 }
                 Vault::open(dir)
                     .unwrap()
-                    .collect_garbage(at(EIGHT_DAYS_LATER))
+                    .collect_garbage(at(LATER), DEVICE)
                     .unwrap_or_else(|e| panic!("step {step}: GC after the crash: {e}"));
                 let (stored, trashed) = objects(dir);
                 assert_eq!(stored, needed, "step {step}");
@@ -414,6 +421,7 @@ mod shrinking {
             daily_days: 0,
             weekly_weeks: 0,
             pre_restore_days: 0,
+            keep_pre_restore: 0,
         };
         let now = at("2026-11-20T00:00:00Z");
         let (all, kept) = {

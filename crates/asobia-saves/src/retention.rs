@@ -14,9 +14,11 @@
 //! | `Pinned` | the snapshot has a pin |
 //! | `Manual` | the user took it by hand |
 //! | `UnknownKind` | its kind comes from a newer Asobia |
+//! | `FutureDated` | it is dated after `now` (a clock was wrong somewhere) |
 //! | `RecentPreRestore` | a `pre_restore` younger than `pre_restore_days` |
 //! | `Newest` | the newest snapshot of the game, of any kind |
 //! | `NewestComplete` | the newest complete snapshot |
+//! | `LastPreRestore` | one of the `keep_pre_restore` newest `pre_restore` snapshots |
 //! | `LastN` | one of the `keep_last` newest automatic snapshots |
 //! | `Daily` | the best automatic one of its UTC day, `daily_days` back |
 //! | `Weekly` | the best automatic one of its week, `weekly_weeks` back |
@@ -46,6 +48,11 @@ pub struct RetentionPolicy {
     pub weekly_weeks: u32,
     /// `pre_restore` snapshots younger than this many days are kept.
     pub pre_restore_days: u32,
+    /// The newest `pre_restore` snapshots kept whatever their age. A floor
+    /// under `pre_restore_days`: with the clock set far ahead, every
+    /// `pre_restore` would look old, and the way back from the last
+    /// restores would be dropped.
+    pub keep_pre_restore: usize,
 }
 
 impl Default for RetentionPolicy {
@@ -55,6 +62,7 @@ impl Default for RetentionPolicy {
             daily_days: 14,
             weekly_weeks: 8,
             pre_restore_days: 30,
+            keep_pre_restore: 3,
         }
     }
 }
@@ -75,9 +83,11 @@ pub enum KeepReason {
     Pinned,
     Manual,
     UnknownKind,
+    FutureDated,
     RecentPreRestore,
     Newest,
     NewestComplete,
+    LastPreRestore,
     LastN,
     Daily,
     Weekly,
@@ -115,6 +125,12 @@ pub fn decide(
     }
     if let Some(&complete) = by_age.iter().find(|&&i| snapshots[i].complete) {
         keep(complete, KeepReason::NewestComplete);
+    }
+    let pre_restore = by_age
+        .iter()
+        .filter(|&&i| snapshots[i].kind == SnapshotKind::PreRestore);
+    for &index in pre_restore.take(policy.keep_pre_restore) {
+        keep(index, KeepReason::LastPreRestore);
     }
 
     let automatic: Vec<usize> = by_age
@@ -156,6 +172,10 @@ fn protection(s: &SnapshotFacts, policy: &RetentionPolicy, now: Timestamp) -> Op
     match s.kind {
         SnapshotKind::Manual => Some(KeepReason::Manual),
         SnapshotKind::Unknown => Some(KeepReason::UnknownKind),
+        // Every one, not only the best of its future day: the day buckets
+        // would keep one per day, but "later than now" means we cannot
+        // judge its age at all.
+        _ if s.created_at > now => Some(KeepReason::FutureDated),
         SnapshotKind::PreRestore
             if age_in_seconds(s.created_at, now)
                 < i64::from(policy.pre_restore_days) * SECONDS_PER_DAY =>
@@ -364,6 +384,7 @@ mod tests {
             daily_days: 0,
             weekly_weeks: 0,
             pre_restore_days: 0,
+            keep_pre_restore: 0,
         }
     }
 
@@ -433,10 +454,61 @@ mod tests {
             [
                 Drop,
                 Keep(R::RecentPreRestore),
-                Keep(R::RecentPreRestore),
+                Keep(R::FutureDated),
+                Keep(R::FutureDated)
+            ]
+        );
+    }
+
+    /// Red team finding 7a: the spec promised that snapshots dated in the
+    /// future are kept until their time has passed; the day buckets kept
+    /// only one per future day.
+    #[test]
+    fn every_future_dated_snapshot_is_kept() {
+        let policy = RetentionPolicy {
+            daily_days: 14,
+            ..zero()
+        };
+        let facts = [
+            snap("2026-11-20T08:00:00Z", PreLaunch),
+            snap("2026-11-20T09:00:00Z", PreLaunch),
+            snap("2026-11-20T10:00:00Z", PreLaunch),
+        ];
+        assert_eq!(decide(&facts, &policy, at(NOW)), [Keep(R::FutureDated); 3]);
+        // Once its time has passed, it is judged like any other.
+        let later = at("2026-11-21T00:00:00Z");
+        assert_eq!(
+            decide(&facts, &policy, later),
+            [Drop, Drop, Keep(R::Newest)]
+        );
+    }
+
+    /// Red team finding 7b: with the clock set far ahead, every
+    /// `pre_restore` looks old; the newest few are kept anyway.
+    #[test]
+    fn the_newest_pre_restore_snapshots_are_kept_with_the_clock_far_ahead() {
+        let policy = RetentionPolicy {
+            pre_restore_days: 30,
+            keep_pre_restore: 2,
+            ..zero()
+        };
+        let facts = [
+            snap("2026-11-01T00:00:00Z", PreRestore),
+            snap("2026-11-02T00:00:00Z", PreRestore),
+            snap("2026-11-03T00:00:00Z", PreRestore),
+            snap("2026-11-04T00:00:00Z", PreLaunch),
+        ];
+        let far_ahead = at("2036-01-01T00:00:00Z");
+        assert_eq!(
+            decide(&facts, &policy, far_ahead),
+            [
+                Drop,
+                Keep(R::LastPreRestore),
+                Keep(R::LastPreRestore),
                 Keep(R::Newest)
             ]
         );
+        assert_eq!(RetentionPolicy::default().keep_pre_restore, 3);
     }
 
     #[test]
@@ -615,11 +687,14 @@ mod tests {
     }
 
     fn any_policy() -> impl Strategy<Value = RetentionPolicy> {
-        (0usize..12, 0u32..20, 0u32..10, 0u32..40).prop_map(|(k, d, w, p)| RetentionPolicy {
-            keep_last: k,
-            daily_days: d,
-            weekly_weeks: w,
-            pre_restore_days: p,
+        (0usize..12, 0u32..20, 0u32..10, 0u32..40, 0usize..5).prop_map(|(k, d, w, p, n)| {
+            RetentionPolicy {
+                keep_last: k,
+                daily_days: d,
+                weekly_weeks: w,
+                pre_restore_days: p,
+                keep_pre_restore: n,
+            }
         })
     }
 
@@ -675,6 +750,7 @@ mod tests {
                 let recent = now.as_second() - f.created_at.as_second()
                     < i64::from(policy.pre_restore_days) * SECONDS_PER_DAY;
                 prop_assert!(f.kind != PreRestore || !recent || k, "a recent pre_restore was dropped");
+                prop_assert!(f.created_at <= now || k, "a future-dated snapshot was dropped");
             }
             let order = by_age(&facts);
             if let Some(&newest) = order.first() {
@@ -686,6 +762,10 @@ mod tests {
             let automatic = order.iter().filter(|&&i| is_automatic(facts[i].kind));
             for &i in automatic.take(policy.keep_last) {
                 prop_assert!(kept[i], "one of the last {} was dropped", policy.keep_last);
+            }
+            let pre_restore = order.iter().filter(|&&i| facts[i].kind == PreRestore);
+            for &i in pre_restore.take(policy.keep_pre_restore) {
+                prop_assert!(kept[i], "one of the last {} pre_restore was dropped", policy.keep_pre_restore);
             }
             check_buckets(&facts, &kept, day_number, policy.daily_days)?;
             check_buckets(&facts, &kept, week_number, policy.weekly_weeks)?;

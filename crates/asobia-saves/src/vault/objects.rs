@@ -104,13 +104,23 @@ impl<F: Fs> Vault<F> {
     /// must never see bad data writes into a draft and keeps it only if
     /// this returns `Ok` (see `export.rs`).
     pub fn read_object(&self, id: ObjectId, out: &mut dyn Write) -> Result<u64, SavesError> {
-        let path = id.vault_path();
-        let file = match self.fs().open(&self.dir().join(&path)) {
+        self.read_object_at(&id.vault_path(), id, out)
+    }
+
+    /// Like [`Vault::read_object`], for a copy of object `id` stored at
+    /// `path` (relative to the vault), such as a copy in the quarantine.
+    pub(crate) fn read_object_at(
+        &self,
+        path: &Path,
+        id: ObjectId,
+        out: &mut dyn Write,
+    ) -> Result<u64, SavesError> {
+        let file = match self.fs().open(&self.dir().join(path)) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(SavesError::ObjectMissing(id));
             }
-            Err(e) => return Err(SavesError::io("open", shown_path(&path))(e)),
+            Err(e) => return Err(SavesError::io("open", shown_path(path))(e)),
         };
         // Reading the object file (disk problem), decompressing (damaged
         // object) and writing to `out` can each fail. The adapters remember
@@ -120,7 +130,7 @@ impl<F: Fs> Vault<F> {
         let copied = zstd::Decoder::new(&mut disk)
             .and_then(|mut decoder| io::copy(&mut decoder, &mut hashing));
         if let Some(e) = disk.error.take() {
-            return Err(SavesError::io("read", shown_path(&path))(e));
+            return Err(SavesError::io("read", shown_path(path))(e));
         }
         if let Some(e) = hashing.error.take() {
             return Err(SavesError::OutputWrite(e));
@@ -160,7 +170,10 @@ impl<F: Fs> Vault<F> {
     /// the vault itself, `trash/<batch>` for a quarantine batch), found by
     /// listing `<root>/objects/`. A file counts only when its folder and
     /// name together are exactly an object path (`<2 hex>/<62 hex>`);
-    /// anything else is not ours and is left out.
+    /// anything else is not ours and is left out. A link among the
+    /// `<2 hex>` folders is not a folder ([`crate::fs::DirItem::is_dir`])
+    /// and is never entered. `<root>/objects` itself is listed as given;
+    /// the quarantine checks that it is a real folder before calling this.
     pub(crate) fn objects_in(&self, root: &Path) -> Result<Vec<ObjectId>, SavesError> {
         let base = root.join(OBJECTS);
         let list = |path: &Path| {

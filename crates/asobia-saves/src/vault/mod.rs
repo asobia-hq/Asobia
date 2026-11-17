@@ -45,7 +45,7 @@ pub use manifests::ManifestRef;
 pub use objects::StoredObject;
 pub use passports::DeviceInfo;
 pub use trash::QUARANTINE_DAYS;
-pub(crate) use trash::TrashBatch;
+pub(crate) use trash::{TRASH, TrashBatch};
 
 use crate::error::SavesError;
 use crate::fs::{Fs, NewFile, StdFs};
@@ -55,9 +55,9 @@ pub const VAULT_FORMAT: u32 = 1;
 
 const MARKER: &str = "VAULT";
 const OBJECTS: &str = "objects";
-const SNAPSHOTS: &str = "snapshots";
+pub(crate) const SNAPSHOTS: &str = "snapshots";
 const GAMES: &str = "games";
-const DEVICES: &str = "devices";
+pub(crate) const DEVICES: &str = "devices";
 const DRAFTS: &str = "tmp";
 const DAMAGED: &str = "damaged";
 const LOCKS: &str = "locks";
@@ -82,6 +82,10 @@ pub struct Vault<F: Fs = StdFs> {
     id: Uuid,
     /// Held for the life of the value; released on drop.
     _lock: F::Lock,
+    /// Quarantine batches made through this value since the last garbage
+    /// collection. GC does not date them as "first seen" in the same run
+    /// that made them (see `trash.rs`).
+    fresh_batches: std::collections::BTreeSet<String>,
 }
 
 impl<F: Fs> std::fmt::Debug for Vault<F> {
@@ -178,6 +182,7 @@ impl<F: Fs> Vault<F> {
             fs,
             id: marker.vault,
             _lock: lock,
+            fresh_batches: Default::default(),
         };
         vault.clear_drafts();
         Ok(vault)

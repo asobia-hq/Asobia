@@ -40,6 +40,9 @@ pub struct DirItem {
     /// is: it would silently miss those files instead of recording them
     /// as skipped.
     pub name: String,
+    /// A real folder. A link or junction to a folder is not one: listings
+    /// never follow links, so code that walks the vault by `is_dir` never
+    /// leaves it (the quarantine relies on this).
     pub is_dir: bool,
 }
 
@@ -357,6 +360,23 @@ mod tests {
         assert!(StdFs.is_busy(&io::ErrorKind::ResourceBusy.into()));
         assert!(StdFs.is_busy(&io::ErrorKind::WouldBlock.into()));
         assert!(!StdFs.is_busy(&io::ErrorKind::PermissionDenied.into()));
+    }
+
+    /// Found by the red team review of garbage collection: the quarantine
+    /// must never walk into a link, so a listing must not call one a folder.
+    #[test]
+    fn a_link_to_a_folder_is_not_listed_as_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        crate::test_support::link_folder(&target, &dir.path().join("link"));
+        let items = StdFs.list_dir(dir.path()).unwrap();
+        let link = items.iter().find(|i| i.name == "link").unwrap();
+        assert!(!link.is_dir);
+        assert_eq!(
+            StdFs.metadata(&dir.path().join("link")).unwrap().kind,
+            EntryKind::NotAFile
+        );
     }
 
     #[test]

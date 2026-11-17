@@ -37,7 +37,7 @@
 //! | [`export`] | lays a snapshot out as plain folders |
 //! | [`verify`] | checks that every manifest and object is intact |
 //! | [`retention`] | which old snapshots to drop (pure), and dropping them into the quarantine |
-//! | [`gc`] | moves objects no manifest uses into the quarantine; empties it after 7 days |
+//! | [`gc`] | moves objects no manifest uses into the quarantine; empties due batches (one-device vaults only) |
 //! | `hashing` | stream adapters that hash and remember which side failed |
 //!
 //! # How features are added
@@ -51,7 +51,7 @@
 //! ```text
 //! Vault::apply_retention   dropped manifests  --> trash/<batch>/snapshots/...
 //! Vault::collect_garbage   unused objects     --> trash/<batch>/objects/...
-//!                          batches 7 days old --> deleted
+//!                          due batches        --> deleted (see the spec)
 //! ```
 //!
 //! Both take `&mut Vault`, so no snapshot can be written meanwhile. The
@@ -97,7 +97,7 @@ pub use capture::ReadOptions;
 pub use error::SavesError;
 pub use export::ExportSummary;
 pub use fs::{Fs, StdFs};
-pub use gc::GcReport;
+pub use gc::{GcReport, TrashEmptying};
 pub use manifest::{
     Entry, GameInfo, RootInfo, SkipReason, Skipped, SnapshotKind, SnapshotManifest,
 };

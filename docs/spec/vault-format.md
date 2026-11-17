@@ -189,20 +189,30 @@ deleted on the spot. It is moved into a batch folder:
 ```
 trash/<UTC time>-<uuid>/objects/ab/cdef0123...
 trash/<UTC time>-<uuid>/snapshots/<game key>/<name>.json
+trash/<UTC time>-<uuid>/seen-<device id>.json
 ```
 
 - One batch per run of retention or GC. The time is when the batch was
-  made, `YYYYMMDDTHHMMSSZ`, like manifest names.
+  made, `YYYYMMDDTHHMMSSZ`, like manifest names, by the clock of the
+  device that made it.
 - Inside a batch, a file keeps the path it had in the vault. Moving it back
   is one rename to that path.
-- A batch is emptied once its time is 7 days or more in the past. Only
-  object files (`objects/<2 hex>/<62 hex>`) and manifests
-  (`snapshots/<game key>/<name>.json`) are deleted, then the folders that
-  are empty. Anything else in `trash/`, and folders not named like a
-  batch, are left alone.
+- `seen-<device id>.json` is `{"device": "<id>", "first_seen": "<time>"}`:
+  when that device's garbage collection first listed the batch, in a run
+  after the one that made it. Only the marker of the device running GC
+  counts.
+- A batch is emptied only when its name time and this device's
+  `first_seen` are both 7 days or more in the past, and only in a vault
+  one device uses. Only object files (`objects/<2 hex>/<62 hex>`),
+  manifests with the exact manifest name pattern
+  (`snapshots/<game key>/<time>-<device>-<id>.json`) that have no pin,
+  and, once nothing else of the batch is left, markers are deleted, then
+  the folders that are empty. Anything else in `trash/`, folders not named
+  like a batch, and anything behind a link are left alone.
 - An object that a manifest in `snapshots/` uses is moved back to
-  `objects/` by the next garbage collection, and is never deleted from the
-  quarantine while it is missing from `objects/`.
+  `objects/` by the next garbage collection, and is deleted from the
+  quarantine only when `objects/` holds a copy checked intact. A manifest
+  in the quarantine that has a pin is moved back to `snapshots/`.
 
 By hand: to get a dropped snapshot back within 7 days, move its manifest
 from the batch back to `snapshots/<game key>/`. The next garbage
