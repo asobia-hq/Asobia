@@ -2,14 +2,15 @@
 //!
 //! An object is one file's content, zstd-compressed, named by the BLAKE3
 //! hash of the uncompressed content. The same content is stored once.
-//! Objects are never changed and never deleted here (garbage collection,
-//! later, is the only thing allowed to remove them).
+//! Objects are never changed and never deleted here. Only garbage
+//! collection removes them, and only through the quarantine (`gc.rs`).
 
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 use uuid::Uuid;
 
-use super::{DAMAGED, Vault, shown_path};
+use super::{DAMAGED, OBJECTS, Vault, shown_path};
 use crate::error::SavesError;
 use crate::fs::Fs;
 use crate::hashing::{HashingReader, HashingWriter, NoteErrors};
@@ -152,6 +153,44 @@ impl<F: Fs> Vault<F> {
     }
 }
 
+// ----- added for garbage collection: listing stored objects ---------------
+
+impl<F: Fs> Vault<F> {
+    /// Every object stored under `root` (relative to the vault; empty for
+    /// the vault itself, `trash/<batch>` for a quarantine batch), found by
+    /// listing `<root>/objects/`. A file counts only when its folder and
+    /// name together are exactly an object path (`<2 hex>/<62 hex>`);
+    /// anything else is not ours and is left out.
+    pub(crate) fn objects_in(&self, root: &Path) -> Result<Vec<ObjectId>, SavesError> {
+        let base = root.join(OBJECTS);
+        let list = |path: &Path| {
+            self.fs()
+                .list_dir(&self.dir().join(path))
+                .map_err(SavesError::io("list", shown_path(path)))
+        };
+        let mut found = Vec::new();
+        for folder in list(&base)?.into_iter().filter(|i| i.is_dir) {
+            let files = list(&base.join(&folder.name))?;
+            found.extend(
+                files
+                    .into_iter()
+                    .filter(|i| !i.is_dir)
+                    .filter_map(|i| object_at(&folder.name, &i.name)),
+            );
+        }
+        Ok(found)
+    }
+}
+
+/// The object whose path is `<folder>/<file>` under `objects/`, if these
+/// names are exactly that. The round trip through [`ObjectId::vault_path`]
+/// rules out every other spelling.
+fn object_at(folder: &str, file: &str) -> Option<ObjectId> {
+    let id = ObjectId::parse(&format!("b3:{folder}{file}")).ok()?;
+    let expected = Path::new(OBJECTS).join(folder).join(file);
+    (id.vault_path() == expected).then_some(id)
+}
+
 /// Compresses `content` into `out` while hashing it.
 fn compress_into(content: &mut dyn Read, out: &mut dyn Write) -> Result<StoredObject, SavesError> {
     let mut source = HashingReader::new(content);
@@ -275,6 +314,27 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn only_exact_object_paths_are_listed() {
+        let (dir, vault) = new_vault();
+        let id = put(&vault, b"listed");
+        let hex = id.to_hex();
+        let objects = dir.path().join("objects");
+        // Near misses: wrong split, extra text, not hex, a folder. (No
+        // upper-case copy: on Windows it would be the real file.)
+        let fakes = [
+            objects.join(&hex[..3]).join(&hex[3..]),
+            objects.join(&hex[..2]).join(format!("{}.part", &hex[2..])),
+            objects.join("zz").join(&hex[2..]),
+        ];
+        for fake in &fakes {
+            std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+            std::fs::write(fake, b"x").unwrap();
+        }
+        std::fs::create_dir_all(objects.join(&hex[..2]).join("sub")).unwrap();
+        assert_eq!(vault.objects_in(Path::new("")).unwrap(), vec![id]);
     }
 
     #[test]

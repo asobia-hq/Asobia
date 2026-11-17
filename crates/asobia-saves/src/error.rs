@@ -83,6 +83,12 @@ pub enum SavesError {
     #[error("the export folder is inside the vault")]
     ExportInsideVault,
 
+    // ----- pins, retention and garbage collection ---------------------------------
+    /// The snapshot is not in the vault, or the name given is not a
+    /// manifest file name.
+    #[error("snapshot {0} is not in the vault")]
+    SnapshotNotFound(String),
+
     // ----- the disk ----------------------------------------------------------------
     #[error("{op} failed on {path}")]
     Io {

@@ -8,8 +8,10 @@
 //! The trait is deliberately small: create, write, sync, rename, read,
 //! list, lock, and delete a file, plus two read-only calls for scanning
 //! save folders ([`Fs::list_save_dir`], [`Fs::metadata`]). There is no "write a
-//! whole file in place" and no "delete a folder": the engine never needs
-//! them, and not having them makes some mistakes impossible.
+//! whole file in place" and no "delete a folder with its content": the
+//! engine never needs them, and not having them makes some mistakes
+//! impossible. Only an empty folder can be deleted
+//! ([`Fs::remove_empty_dir`], for tidying the quarantine).
 //!
 //! Every disk access of this crate goes through here, including the ones
 //! still to come (restore). `cargo xtask check-deps` fails if `std::fs`
@@ -95,8 +97,9 @@ pub trait Fs {
     /// Lists a folder. A missing folder lists as empty.
     fn list_dir(&self, path: &Path) -> io::Result<Vec<DirItem>>;
 
-    /// Deletes one file. Only for files this crate created itself and
-    /// never published: drafts and export drafts. Never for game files.
+    /// Deletes one file. Only for files this crate created itself: drafts,
+    /// export drafts, pins on unpin, and quarantine entries whose 7 days
+    /// are over. Never for game files.
     fn remove_file(&self, path: &Path) -> io::Result<()>;
 
     /// Makes a rename inside `path` durable (`fsync` on the folder).
@@ -130,6 +133,14 @@ pub trait Fs {
             io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock
         )
     }
+
+    // ----- added for garbage collection (the quarantine) ---------------------
+
+    /// Deletes a folder that is empty, and fails if it is not. Used to
+    /// tidy the folders of an emptied quarantine batch. It cannot delete
+    /// content: a folder that still holds anything (say, a file someone
+    /// else put there) stays.
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()>;
 }
 
 /// Turns `std` metadata into [`EntryMeta`]. The metadata must come from a
@@ -284,6 +295,10 @@ impl Fs for StdFs {
         fs::canonicalize(path)
     }
 
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir(path)
+    }
+
     // `is_busy` keeps the default. On Windows a file opened without
     // sharing fails with ERROR_SHARING_VIOLATION, which `std` reports as
     // an uncategorized error; telling it apart needs the Windows error
@@ -342,6 +357,20 @@ mod tests {
         assert!(StdFs.is_busy(&io::ErrorKind::ResourceBusy.into()));
         assert!(StdFs.is_busy(&io::ErrorKind::WouldBlock.into()));
         assert!(!StdFs.is_busy(&io::ErrorKind::PermissionDenied.into()));
+    }
+
+    #[test]
+    fn only_an_empty_folder_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let full = dir.path().join("full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("keep.txt"), b"x").unwrap();
+        assert!(StdFs.remove_empty_dir(&full).is_err());
+        assert!(full.join("keep.txt").exists());
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        StdFs.remove_empty_dir(&empty).unwrap();
+        assert!(!empty.exists());
     }
 
     #[test]

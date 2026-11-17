@@ -195,6 +195,11 @@ impl Fs for CrashingFs {
         self.spend()?;
         StdFs.canonical(path)
     }
+    // ----- added for garbage collection ---------------------------------------
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        self.spend()?;
+        StdFs.remove_empty_dir(path)
+    }
 }
 
 /// Makes `link` a link to the folder `target`, without admin rights: a
@@ -217,5 +222,145 @@ pub fn link_folder(target: &Path, link: &Path) {
             .output()
             .unwrap();
         assert!(made.status.success(), "could not make a junction");
+    }
+}
+
+// ----- added for retention and garbage collection ----------------------------
+
+/// A time from its RFC 3339 text, such as `2026-11-17T09:00:00Z`.
+pub fn at(text: &str) -> jiff::Timestamp {
+    text.parse().unwrap()
+}
+
+/// Takes a snapshot of `files` (paths under the `winAppData` root) at
+/// `created_at`, of the given kind, and returns where its manifest is.
+pub fn snapshot_at<F: Fs>(
+    vault: &crate::vault::Vault<F>,
+    created_at: &str,
+    kind: SnapshotKind,
+    files: &[(&str, &[u8])],
+) -> crate::vault::ManifestRef {
+    let info = NewSnapshot {
+        created_at: at(created_at),
+        kind,
+        ..new_snapshot()
+    };
+    let mut writer = vault.begin_snapshot(info).unwrap();
+    for (path, content) in files {
+        writer
+            .add_file(
+                &app_data(),
+                RelPath::new(*path).unwrap(),
+                &mut &content[..],
+                None,
+            )
+            .unwrap();
+    }
+    let manifest = writer.finish().unwrap();
+    crate::vault::ManifestRef {
+        game: manifest.game.key.clone(),
+        file_name: manifest.file_name(),
+    }
+}
+
+/// Every file under `dir`, as paths relative to it with `/`, sorted.
+pub fn files_under(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else {
+                let rel = path.strip_prefix(base).unwrap();
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Copies a folder tree. Lets every crash step start from the same vault
+/// without building it again.
+pub fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A callback that sees the source and target of a rename.
+type RenameHook = Box<dyn FnMut(&Path, &Path)>;
+
+/// A file system that works like [`StdFs`] and calls a hook before every
+/// rename. Lets a test change the disk in the middle of an operation, the
+/// way a sync tool could.
+pub struct HookFs {
+    hook: std::cell::RefCell<RenameHook>,
+}
+
+impl HookFs {
+    pub fn new(hook: impl FnMut(&Path, &Path) + 'static) -> Self {
+        Self {
+            hook: std::cell::RefCell::new(Box::new(hook)),
+        }
+    }
+}
+
+impl Fs for HookFs {
+    type File = std::fs::File;
+    type Reader = std::fs::File;
+    type Lock = std::fs::File;
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        StdFs.create_dir_all(path)
+    }
+    fn create_new(&self, path: &Path) -> io::Result<std::fs::File> {
+        StdFs.create_new(path)
+    }
+    fn open(&self, path: &Path) -> io::Result<std::fs::File> {
+        StdFs.open(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        (self.hook.borrow_mut())(from, to);
+        StdFs.rename(from, to)
+    }
+    fn exists(&self, path: &Path) -> io::Result<bool> {
+        StdFs.exists(path)
+    }
+    fn list_dir(&self, path: &Path) -> io::Result<Vec<DirItem>> {
+        StdFs.list_dir(path)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        StdFs.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        StdFs.sync_dir(path)
+    }
+    fn lock_exclusive(&self, path: &Path) -> io::Result<std::fs::File> {
+        StdFs.lock_exclusive(path)
+    }
+    fn list_save_dir(&self, path: &Path) -> io::Result<Vec<SaveDirItem>> {
+        StdFs.list_save_dir(path)
+    }
+    fn metadata(&self, path: &Path) -> io::Result<EntryMeta> {
+        StdFs.metadata(path)
+    }
+    fn canonical(&self, path: &Path) -> io::Result<std::path::PathBuf> {
+        StdFs.canonical(path)
+    }
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        StdFs.remove_empty_dir(path)
     }
 }

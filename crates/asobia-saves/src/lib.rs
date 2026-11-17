@@ -1,5 +1,6 @@
-//! The save engine: finding save files, and keeping snapshots of them in
-//! the vault. Restore, garbage collection and retention come next.
+//! The save engine: finding save files, keeping snapshots of them in the
+//! vault, and letting old snapshots go safely (retention and garbage
+//! collection). Restore comes next.
 //!
 //! Invariants and tests come first here, code second. The invariants are
 //! listed in `docs/spec/saves-invariants.md`, the on-disk format in
@@ -31,25 +32,39 @@
 //! | [`capture`] | reads what a scan found into a snapshot |
 //! | [`object_id`] | the BLAKE3 name of a stored file |
 //! | [`manifest`] | the snapshot manifest: what one snapshot contains |
-//! | [`vault`] | the vault itself: opening, objects, manifests, passports |
+//! | [`vault`] | the vault itself: opening, objects, manifests, passports, pins, the quarantine |
 //! | [`writer`] | builds one snapshot: files first, manifest last |
 //! | [`export`] | lays a snapshot out as plain folders |
 //! | [`verify`] | checks that every manifest and object is intact |
+//! | [`retention`] | which old snapshots to drop (pure), and dropping them into the quarantine |
+//! | [`gc`] | moves objects no manifest uses into the quarantine; empties it after 7 days |
 //! | `hashing` | stream adapters that hash and remember which side failed |
 //!
 //! # How features are added
 //!
 //! Each feature is its own module with its own `impl Vault` block, the way
-//! `writer`, `snapshot`, `export` and `verify` are. The next ones, in
-//! order: restore, garbage collection, retention (see the invariants).
+//! `writer`, `export`, `verify`, `retention` and `gc` are. The next one is
+//! restore (see the invariants).
+//!
+//! # How the vault shrinks
+//!
+//! ```text
+//! Vault::apply_retention   dropped manifests  --> trash/<batch>/snapshots/...
+//! Vault::collect_garbage   unused objects     --> trash/<batch>/objects/...
+//!                          batches 7 days old --> deleted
+//! ```
+//!
+//! Both take `&mut Vault`, so no snapshot can be written meanwhile. The
+//! rules and the reasons are in `docs/spec/retention-and-gc.md`.
 //!
 //! The known folders of the computer (Documents, `%APPDATA%`) come from
 //! `asobia-platform`, which may use OS APIs; this crate gets them as plain
 //! paths through [`Placeholders`] and has no OS code of its own.
 //!
 //! Rules for every module: disk access only through [`fs::Fs`]; never
-//! delete a file this crate did not create; write through a draft and a
-//! rename; follow the pattern of `export.rs` when writing outside the
+//! delete a file this crate did not create, and delete published files
+//! only through the quarantine (pins are the one exception: a label, not
+//! data); write through a draft and a rename; follow the pattern of `export.rs` when writing outside the
 //! vault.
 
 #![forbid(unsafe_code)]
@@ -58,12 +73,14 @@ pub mod capture;
 pub mod error;
 pub mod export;
 pub mod fs;
+pub mod gc;
 mod glob;
 mod hashing;
 pub mod manifest;
 pub mod names;
 pub mod object_id;
 pub mod placeholders;
+pub mod retention;
 pub mod rules;
 pub mod scan;
 pub mod vault;
@@ -80,14 +97,18 @@ pub use capture::ReadOptions;
 pub use error::SavesError;
 pub use export::ExportSummary;
 pub use fs::{Fs, StdFs};
+pub use gc::GcReport;
 pub use manifest::{
     Entry, GameInfo, RootInfo, SkipReason, Skipped, SnapshotKind, SnapshotManifest,
 };
 pub use names::{GameKey, InvalidName, NameCase, RelPath, RootToken};
 pub use object_id::ObjectId;
 pub use placeholders::{BadValue, NotAbsolute, Placeholders, Unresolved};
+pub use retention::{
+    KeepReason, RetentionPlan, RetentionPolicy, SkippedGame, SnapshotFacts, Verdict,
+};
 pub use rules::{Anchor, Exclusion, RuleError, SaveRule, Var};
 pub use scan::{FoundFile, Lost, ScanOptions, ScanReport, ScanWarning, UnresolvedRule, scan};
-pub use vault::{DeviceInfo, ManifestRef, StoredObject, Vault};
+pub use vault::{DeviceInfo, ManifestRef, QUARANTINE_DAYS, StoredObject, Vault};
 pub use verify::{Problem, VerifyReport};
 pub use writer::{NewSnapshot, SnapshotWriter};
