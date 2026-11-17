@@ -164,22 +164,30 @@ impl<S: FrameSource> Connection<S> {
                 }
                 Err(e) => return Err(e),
             };
-            let handled = catch_unwind(AssertUnwindSafe(|| self.on_frame(&frame)));
-            if handled.is_err() {
-                self.outbox.answer(None, Err(RpcError::internal()));
-            }
+            self.on_frame(&frame);
         }
         Ok(())
     }
 
+    /// Handles one line. Parsing comes first, so when handling then panics
+    /// (a bug in this file), the answer carries the request's own id.
     fn on_frame(&mut self, frame: &str) {
-        match Message::parse(frame) {
-            Err(invalid) => self.outbox.answer(invalid.id, Err(invalid.error)),
-            Ok(Message::Request(request)) => self.on_request(request),
-            Ok(Message::Notification(note)) => self.on_notification(&note),
+        let parsed = guarded(&self.outbox, None, || Message::parse(frame));
+        match parsed {
+            None => {}
+            Some(Err(invalid)) => self.outbox.answer(invalid.id, Err(invalid.error)),
+            Some(Ok(Message::Request(request))) => {
+                let id = request.id.clone();
+                let outbox = Arc::clone(&self.outbox);
+                guarded(&outbox, Some(id), || self.on_request(request));
+            }
+            Some(Ok(Message::Notification(note))) => {
+                // A notification is never answered, not even after a panic.
+                let _ = catch_unwind(AssertUnwindSafe(|| self.on_notification(&note)));
+            }
             // The daemon sends no requests in protocol v1, so there is
             // nothing a response could answer.
-            Ok(Message::Response(_)) => {}
+            Some(Ok(Message::Response(_))) => {}
         }
     }
 
@@ -266,6 +274,18 @@ impl<S: FrameSource> Connection<S> {
     }
 }
 
+/// Runs `f`; if it panics, answers `rpc.internal` under `id` (`null` when
+/// the id is not known yet) and returns `None`.
+fn guarded<T>(outbox: &Outbox, id: Option<RequestId>, f: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            outbox.answer(id, Err(RpcError::internal()));
+            None
+        }
+    }
+}
+
 /// The requests of one connection that are running, with their cancel
 /// flags.
 #[derive(Default)]
@@ -318,5 +338,31 @@ impl InFlight {
                 .finished
                 .wait_timeout_while(running, timeout, |running| !running.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::loopback;
+
+    /// N4 of the second review: a panic while handling a request whose id
+    /// was read answers under that id, not `null`.
+    #[test]
+    fn a_panic_after_the_id_was_read_answers_with_that_id() {
+        let (server_side, client_side) = loopback(Limits::default());
+        let (_server_source, server_sink) = server_side.split();
+        let (mut client_source, _client_sink) = client_side.split();
+        let outbox = Outbox::start(server_sink, Limits::default(), stderr_log());
+        let result: Option<()> = guarded(&outbox, Some(RequestId::Number(7)), || {
+            panic!("a bug while handling request 7")
+        });
+        assert_eq!(result, None);
+        let line = client_source.recv().unwrap().unwrap();
+        let Ok(Message::Response(answer)) = Message::parse(&line) else {
+            panic!("not a response: {line}")
+        };
+        assert_eq!(answer.id, Some(RequestId::Number(7)));
+        assert_eq!(answer.outcome.unwrap_err().kind, "rpc.internal");
     }
 }

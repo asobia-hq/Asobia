@@ -5,10 +5,16 @@
 //! the caller waiting for that id (answers may come in any order), and an
 //! event goes to the [`EventStream`].
 //!
+//! What the client sends goes through the same outgoing queue as on the
+//! server (`bus.rs`): one writer thread owns the writing side, so a daemon
+//! that stops reading never blocks a call, `close` or a drop. A call that is
+//! never answered ends with its timeout.
+//!
 //! The connection closes when the last `Client` handle is dropped (or on
-//! [`Client::close`]): the client's writing side is dropped, the server sees
-//! the end of the stream and hangs up too, and the reader thread ends. The
-//! reader thread never keeps the writing side alive.
+//! [`Client::close`]): the queue is closed, the writer thread drops the
+//! writing side, the server sees the end of the stream and hangs up too, and
+//! the reader thread ends. The reader thread never keeps the writing side
+//! alive.
 //!
 //! ```
 //! use asobia_rpc::methods::library::{LibraryList, LibraryListParams};
@@ -31,13 +37,14 @@
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::bus::{LOG_OVERFLOW, LogFn, Outbox, PushError, stderr_log};
 use crate::codec::{FrameError, Limits};
 use crate::error::RpcError;
 use crate::message::{Message, Notification, Request, RequestId, Response};
@@ -45,7 +52,7 @@ use crate::method::Method;
 use crate::methods::PROTOCOL_VERSION;
 use crate::methods::handshake::{Hello, HelloParams, HelloResult, PeerInfo};
 use crate::server::CANCEL_METHOD;
-use crate::transport::{FrameSink, FrameSource, Transport};
+use crate::transport::{FrameSource, Transport};
 
 /// How long [`Client::call`] waits by default. Long operations are jobs
 /// and answer at once, so a call that takes this long is stuck.
@@ -81,22 +88,33 @@ type Pending = Mutex<Option<HashMap<RequestId, mpsc::Sender<Outcome>>>>;
 /// closes the connection.
 struct Inner {
     pending: Arc<Pending>,
-    /// The writing side; `None` once closed.
-    sink: Mutex<Option<Box<dyn FrameSink>>>,
+    /// The writing side, behind its queue and writer thread.
+    outbox: Arc<Outbox>,
     next_id: AtomicI64,
+    max_frame: usize,
+    log: LogFn,
 }
 
 impl Inner {
+    /// Queues one message; never blocks.
     fn send(&self, message: &Message) -> Result<(), CallError> {
-        let mut sink = self.sink.lock().map_err(|_| CallError::Disconnected)?;
-        let sink = sink.as_mut().ok_or(CallError::Disconnected)?;
-        Ok(sink.send(&message.to_line())?)
+        match self.outbox.push(message.to_line()) {
+            Ok(()) => Ok(()),
+            Err(PushError::TooLarge) => Err(CallError::Send(FrameError::TooLarge {
+                limit: self.max_frame,
+            })),
+            Err(PushError::Overflow) => {
+                (self.log)(LOG_OVERFLOW);
+                fail_all(&self.pending, None);
+                Err(CallError::Disconnected)
+            }
+            Err(PushError::Closed) => Err(CallError::Disconnected),
+        }
     }
 
+    /// Never blocks, even when the writer thread is stuck in a write.
     fn close(&self) {
-        if let Ok(mut sink) = self.sink.lock() {
-            sink.take();
-        }
+        self.outbox.close();
         fail_all(&self.pending, None);
     }
 }
@@ -114,16 +132,24 @@ pub struct Client {
 
 /// Notifications from the server (events), in arrival order.
 ///
-/// Bounded: at most `Limits::max_queued_events` wait here. When the program
-/// does not take them in time, newer events are dropped, and the gap in
-/// `seq` tells the program to read the state again. Drop the stream if the
-/// program does not use events at all. The stream reports "disconnected"
-/// once the connection is closed.
+/// Bounded: at most `Limits::max_queued_events` (at least 1) wait here. When
+/// the program does not take them in time, newer events are dropped and
+/// counted: [`EventStream::missed`] tells the program to read the state
+/// again (a gap in `seq` would not show drops at the end of a burst). Drop
+/// the stream if the program does not use events at all. The stream reports
+/// "disconnected" once the connection is closed.
 pub struct EventStream {
     rx: mpsc::Receiver<Notification>,
+    missed: Arc<AtomicU64>,
 }
 
 impl EventStream {
+    /// How many events were dropped since the last call (and resets the
+    /// count). Not zero: read the state again.
+    pub fn missed(&self) -> u64 {
+        self.missed.swap(0, Ordering::AcqRel)
+    }
+
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Notification, RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
@@ -148,22 +174,34 @@ impl Client {
         limits: Limits,
     ) -> std::io::Result<(Self, EventStream)> {
         let (source, sink) = transport.split();
+        let log = stderr_log();
         let pending: Arc<Pending> = Arc::new(Mutex::new(Some(HashMap::new())));
-        let (events_tx, events_rx) = mpsc::sync_channel(limits.max_queued_events);
-        let reader_pending = Arc::clone(&pending);
+        // A queue of 0 would be a rendezvous channel that drops every event.
+        let (events_tx, events_rx) = mpsc::sync_channel(limits.max_queued_events.max(1));
+        let missed = Arc::new(AtomicU64::new(0));
+        let reader = Reader {
+            pending: Arc::clone(&pending),
+            events: events_tx,
+            missed: Arc::clone(&missed),
+        };
         std::thread::Builder::new()
             .name("rpc client reader".into())
-            .spawn(move || read_loop(source, &reader_pending, &events_tx))?;
+            .spawn(move || reader.run(source))?;
         let inner = Inner {
             pending,
-            sink: Mutex::new(Some(Box::new(sink))),
+            outbox: Outbox::start(sink, limits, Arc::clone(&log)),
             next_id: AtomicI64::new(1),
+            max_frame: limits.max_frame_bytes,
+            log,
         };
         Ok((
             Self {
                 inner: Arc::new(inner),
             },
-            EventStream { rx: events_rx },
+            EventStream {
+                rx: events_rx,
+                missed,
+            },
         ))
     }
 
@@ -313,13 +351,27 @@ fn fail_all(pending: &Pending, error: Option<RpcError>) {
     }
 }
 
-/// The reader thread: routes answers to their callers and events to the
-/// stream, until the connection ends. It holds only the waiting calls and
-/// the event queue, never the writing side.
+/// What the reader thread holds: the waiting calls and the event queue,
+/// never the writing side.
+struct Reader {
+    pending: Arc<Pending>,
+    events: mpsc::SyncSender<Notification>,
+    missed: Arc<AtomicU64>,
+}
+
+impl Reader {
+    /// Routes answers to their callers and events to the stream, until the
+    /// connection ends.
+    fn run(self, source: impl FrameSource) {
+        read_loop(source, &self.pending, &self.events, &self.missed);
+    }
+}
+
 fn read_loop(
     mut source: impl FrameSource,
     pending: &Pending,
     events: &mpsc::SyncSender<Notification>,
+    missed: &AtomicU64,
 ) {
     loop {
         let frame = match source.recv() {
@@ -348,11 +400,14 @@ fn read_loop(
                 id: None,
                 outcome: Err(error),
             })) => fail_all(pending, Some(error)),
-            Ok(Message::Notification(note)) => {
-                // Full: the event is dropped; the program sees the gap in
-                // `seq`. Disconnected: nobody listens for events.
-                let _: Result<(), TrySendError<_>> = events.try_send(note);
-            }
+            Ok(Message::Notification(note)) => match events.try_send(note) {
+                // Full: the event is dropped and counted (`missed`).
+                Err(TrySendError::Full(_)) => {
+                    missed.fetch_add(1, Ordering::AcqRel);
+                }
+                // Disconnected: nobody listens for events.
+                Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+            },
             // The server sends no requests in protocol v1; broken lines
             // and results without id are dropped.
             Ok(Message::Request(_) | Message::Response(_)) | Err(_) => {}

@@ -25,7 +25,7 @@ use asobia_rpc::methods::library::{
 use asobia_rpc::methods::saves::{SavesList, SavesListResult, SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::{GameId, GameRef, SnapshotId};
 use asobia_rpc::transport::MemoryTransport;
-use asobia_rpc::{CallContext, Limits, Router, RpcError, Server, ServerInfo, loopback};
+use asobia_rpc::{CallContext, EventBus, Limits, Router, RpcError, Server, ServerInfo, loopback};
 use jiff::{SignedDuration, Timestamp};
 
 /// How the fake daemon behaves (`ASOBIA_FAKE`).
@@ -58,22 +58,30 @@ impl Mode {
 /// Starts the fake daemon (in the mode of `ASOBIA_FAKE`) on one end of a loopback and
 /// returns the other end.
 pub fn start() -> std::io::Result<MemoryTransport> {
-    start_in(Mode::from_env())
+    start_in(Mode::from_env()).map(|(transport, _events)| transport)
 }
 
-pub fn start_in(mode: Mode) -> std::io::Result<MemoryTransport> {
+/// Starts the fake daemon in `mode`; also returns its event bus, so tests can emit events.
+pub fn start_in(mode: Mode) -> std::io::Result<(MemoryTransport, EventBus)> {
     let (daemon_side, window_side) = loopback(Limits::default());
     let info = ServerInfo {
         name: "asobia-fake-daemon".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         features: vec!["saves".into()],
     };
-    let connection = Server::new(router(mode), info).connection(daemon_side);
+    let server = Server::new(router(mode), info);
+    let events = server.events();
+    let connection = server.connection(daemon_side);
     std::thread::Builder::new()
         .name("fake daemon".into())
         .spawn(move || connection.run())?;
-    Ok(window_side)
+    Ok((window_side, events))
 }
+
+/// The version of the fake library. A real daemon bumps it whenever games are added,
+/// removed or changed; the fake library never changes. Cursors carry it, so a listing
+/// expires only when the library changes, not when any event flows.
+const LIBRARY_VERSION: u64 = 1;
 
 fn router(mode: Mode) -> Router {
     let library = Arc::new(games(mode, Timestamp::now()));
@@ -89,7 +97,7 @@ fn router(mode: Mode) -> Router {
             if mode == Mode::Slow && params.cursor.is_none() {
                 wait(Duration::from_secs(3), ctx)?;
             }
-            page(&list, &params, ctx.events().state_seq())
+            page(&list, &params, LIBRARY_VERSION, ctx.events().state_seq())
         })
         .method::<GameGet, _>(move |params: GameRef, ctx| {
             let state_seq = ctx.events().state_seq();
@@ -125,36 +133,44 @@ fn wait(time: Duration, ctx: &CallContext) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// One page of the library. The cursor is `<state_seq>:<offset>`; a cursor from another
-/// `state_seq` is expired (the library changed), anything unreadable is invalid params.
+/// One page of the library. The cursor is `v<library version>:<offset>`. A cursor of
+/// another version is expired (the library changed); anything else unreadable, an offset
+/// past the end, or `limit: 0` is invalid params.
 fn page(
     games: &[GameSummary],
     params: &LibraryListParams,
+    version: u64,
     state_seq: u64,
 ) -> Result<LibraryListResult, RpcError> {
+    let invalid = || RpcError::new(codes::INVALID_PARAMS);
     let offset = match &params.cursor {
         None => 0,
         Some(cursor) => {
-            let (seq, offset) = cursor
-                .split_once(':')
-                .and_then(|(s, o)| Some((s.parse::<u64>().ok()?, o.parse::<usize>().ok()?)))
-                .ok_or_else(|| RpcError::new(codes::INVALID_PARAMS))?;
-            if seq != state_seq {
+            let (cursor_version, offset) = cursor
+                .strip_prefix('v')
+                .and_then(|rest| rest.split_once(':'))
+                .and_then(|(v, o)| Some((v.parse::<u64>().ok()?, o.parse::<usize>().ok()?)))
+                .ok_or_else(invalid)?;
+            if cursor_version != version {
                 return Err(RpcError::new(codes::CURSOR_EXPIRED));
+            }
+            if offset > games.len() {
+                return Err(invalid());
             }
             offset
         }
     };
-    let limit = params
-        .limit
-        .unwrap_or(LIBRARY_PAGE_MAX)
-        .clamp(1, LIBRARY_PAGE_MAX) as usize;
+    let limit = match params.limit {
+        Some(0) => return Err(invalid()),
+        Some(limit) => limit.min(LIBRARY_PAGE_MAX),
+        None => LIBRARY_PAGE_MAX,
+    } as usize;
     let end = offset.saturating_add(limit).min(games.len());
     let slice = games.get(offset..end).unwrap_or(&[]);
     Ok(LibraryListResult {
         games: slice.to_vec(),
         state_seq,
-        next_cursor: (end < games.len()).then(|| format!("{state_seq}:{end}")),
+        next_cursor: (end < games.len()).then(|| format!("v{version}:{end}")),
     })
 }
 
@@ -380,9 +396,14 @@ mod tests {
     use asobia_rpc::{CallError, Client};
 
     fn client(mode: Mode) -> Client {
-        let (client, _events) = Client::new(start_in(mode).unwrap()).unwrap();
+        client_and_bus(mode).0
+    }
+
+    fn client_and_bus(mode: Mode) -> (Client, EventBus) {
+        let (transport, bus) = start_in(mode).unwrap();
+        let (client, _events) = Client::new(transport).unwrap();
         client.hello("test", "0").unwrap();
-        client
+        (client, bus)
     }
 
     #[test]
@@ -421,17 +442,59 @@ mod tests {
     }
 
     #[test]
-    fn a_cursor_from_another_state_is_expired_and_garbage_is_invalid() {
+    fn a_cursor_of_another_library_version_is_expired_and_garbage_is_invalid() {
         let games = games(Mode::Big(10), Timestamp::now());
         let params = |cursor: &str| LibraryListParams {
             cursor: Some(cursor.into()),
             limit: None,
         };
-        let kind = |cursor: &str| page(&games, &params(cursor), 1).unwrap_err().kind;
-        assert_eq!(kind("0:5"), "library.cursor_expired");
-        assert_eq!(kind("x"), "rpc.invalid_params");
-        assert_eq!(page(&games, &params("1:5"), 1).unwrap().games.len(), 5);
-        assert!(page(&games, &params("1:99"), 1).unwrap().games.is_empty());
+        let kind = |cursor: &str| page(&games, &params(cursor), 2, 0).unwrap_err().kind;
+        assert_eq!(kind("v1:5"), "library.cursor_expired");
+        for forged in ["x", "2:5", "v2", "v2:-1", "v2:99", "v:1", ""] {
+            assert_eq!(kind(forged), "rpc.invalid_params", "{forged:?}");
+        }
+        assert_eq!(page(&games, &params("v2:5"), 2, 0).unwrap().games.len(), 5);
+        let zero = LibraryListParams {
+            cursor: None,
+            limit: Some(0),
+        };
+        assert_eq!(
+            page(&games, &zero, 2, 0).unwrap_err().kind,
+            "rpc.invalid_params"
+        );
+    }
+
+    #[test]
+    fn events_during_paging_do_not_expire_the_listing() {
+        use asobia_rpc::methods::events::{JobProgress, JobProgressEvent, JobState};
+        use asobia_rpc::methods::jobs::JobId;
+        let (client, bus) = client_and_bus(Mode::Big(4500));
+        let mut params = LibraryListParams::default();
+        let mut seen = 0;
+        let mut seqs = Vec::new();
+        loop {
+            let page = client.call::<LibraryList>(&params).unwrap();
+            seen += page.games.len();
+            seqs.push(page.state_seq);
+            // A job reports progress between the pages.
+            bus.emit::<JobProgressEvent>(JobProgress {
+                job: JobId("job-1".into()),
+                operation: "saves.snapshot".into(),
+                game: None,
+                state: JobState::Running,
+                done: seen as u64,
+                total: None,
+                result: None,
+                error: None,
+            })
+            .unwrap();
+            match page.next_cursor {
+                Some(cursor) => params.cursor = Some(cursor),
+                None => break,
+            }
+        }
+        assert_eq!(seen, 4500);
+        assert_eq!(seqs, [0, 1, 2], "each page carries the seq it was taken at");
     }
 
     #[test]

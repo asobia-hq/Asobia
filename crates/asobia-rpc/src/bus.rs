@@ -37,10 +37,17 @@ pub(crate) fn stderr_log() -> LogFn {
 pub(crate) enum PushError {
     /// The frame is longer than the frame limit; nothing was queued.
     TooLarge,
-    /// The connection is closed (by the peer, a write error or a full
-    /// queue); nothing was queued.
+    /// The connection is closed (by the peer, a write error or an earlier
+    /// overflow); nothing was queued.
     Closed,
+    /// This frame did not fit in the queue: the connection is closed now.
+    /// The caller logs it, outside any lock it holds (see `LOG_OVERFLOW`).
+    Overflow,
 }
+
+/// What is logged when a connection is closed because its peer does not read.
+pub(crate) const LOG_OVERFLOW: &str =
+    "connection closed: the other side does not read what is sent to it";
 
 /// The outgoing side of one connection.
 pub(crate) struct Outbox {
@@ -103,9 +110,8 @@ impl Outbox {
         let before = self.queued.fetch_add(len, Ordering::AcqRel);
         if before.saturating_add(len) > self.max_queued {
             self.queued.fetch_sub(len, Ordering::AcqRel);
-            (self.log)("connection closed: the client does not read its answers and events");
             self.close();
-            return Err(PushError::Closed);
+            return Err(PushError::Overflow);
         }
         let sent = self
             .tx
@@ -130,8 +136,10 @@ impl Outbox {
             outcome,
         })
         .to_line();
-        if self.push(line) != Err(PushError::TooLarge) {
-            return;
+        match self.push(line) {
+            Err(PushError::TooLarge) => {}
+            Err(PushError::Overflow) => return (self.log)(LOG_OVERFLOW),
+            Ok(()) | Err(PushError::Closed) => return,
         }
         let too_large = RpcError::new(codes::RESULT_TOO_LARGE).with("limit", self.max_frame);
         let line = Message::Response(Response {
@@ -146,7 +154,9 @@ impl Outbox {
             })
             .to_line();
             // A closed connection or a tiny limit: nothing more can be done.
-            let _ = self.push(line);
+            if self.push(line) == Err(PushError::Overflow) {
+                (self.log)(LOG_OVERFLOW);
+            }
         }
     }
 }
@@ -231,7 +241,23 @@ impl EventBus {
     }
 
     /// Sends event `E` to every greeted connection; returns its `seq`.
+    ///
+    /// What there is to log is logged after the bus is unlocked, so a logger
+    /// may itself emit events.
     pub fn emit<E: Event>(&self, payload: E::Payload) -> Result<u64, EmitError> {
+        let mut to_log: Vec<&'static str> = Vec::new();
+        let seq = self.emit_locked::<E>(payload, &mut to_log)?;
+        for line in to_log {
+            (self.log)(line);
+        }
+        Ok(seq)
+    }
+
+    fn emit_locked<E: Event>(
+        &self,
+        payload: E::Payload,
+        to_log: &mut Vec<&'static str>,
+    ) -> Result<u64, EmitError> {
         let mut state = self.inner.lock().map_err(|_| EmitError::Poisoned)?;
         let seq = state.seq + 1;
         let Value::Object(params) = serde_json::to_value(EventEnvelope { seq, payload })? else {
@@ -243,7 +269,6 @@ impl EventBus {
             params,
         })
         .to_line();
-        let log = &self.log;
         state.connections.retain(|weak| {
             let Some(outbox) = weak.upgrade() else {
                 return false;
@@ -251,8 +276,12 @@ impl EventBus {
             match outbox.push(line.clone()) {
                 Ok(()) => true,
                 Err(PushError::TooLarge) => {
-                    log("event longer than the frame limit was not sent");
+                    to_log.push("event longer than the frame limit was not sent");
                     true
+                }
+                Err(PushError::Overflow) => {
+                    to_log.push(LOG_OVERFLOW);
+                    false
                 }
                 Err(PushError::Closed) => false,
             }

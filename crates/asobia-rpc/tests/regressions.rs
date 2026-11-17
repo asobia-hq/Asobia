@@ -624,3 +624,97 @@ fn events_go_out_in_seq_order_even_from_many_threads() {
         .collect();
     assert_eq!(seqs, (1..=200).collect::<Vec<u64>>());
 }
+
+// ----- second review ---------------------------------------------------------------
+
+fn state(game: &str) -> GameStateChanged {
+    GameStateChanged {
+        game: GameId(game.into()),
+        state: PlayState::Idle,
+        session: None,
+        since: jiff::Timestamp::UNIX_EPOCH,
+    }
+}
+
+#[test]
+fn n5_a_logger_that_emits_does_not_deadlock_the_bus() {
+    let limits = Limits {
+        max_frame_bytes: 150,
+        ..Limits::default()
+    };
+    let (server_side, client_side) = loopback(limits);
+    let slot: Arc<Mutex<Option<asobia_rpc::EventBus>>> = Arc::new(Mutex::new(None));
+    let logger_slot = Arc::clone(&slot);
+    let log: asobia_rpc::LogFn = Arc::new(move |_line: &str| {
+        let bus = logger_slot.lock().unwrap().clone();
+        if let Some(bus) = bus {
+            let _ = bus.emit::<GameStateEvent>(state("log"));
+        }
+    });
+    let server = Server::new(lib_router(), info())
+        .with_limits(limits)
+        .with_log(log);
+    *slot.lock().unwrap() = Some(server.events());
+    let conn = server.connection(server_side);
+    thread::spawn(move || conn.run());
+    let (client, _events) = Client::with_limits(client_side, limits).unwrap();
+    client.hello("x", "0").unwrap();
+    let bus = server.events();
+    // Too large for the connection's frame limit: logged, and the logger emits.
+    let emit = thread::spawn(move || bus.emit::<GameStateEvent>(state(&"x".repeat(300))));
+    assert!(wait_finished(&emit, WAIT), "emit deadlocked");
+}
+
+#[test]
+fn n2_a_daemon_that_stops_reading_blocks_neither_calls_nor_close() {
+    let (server_side, client_side) = loopback(Limits::default());
+    let (_server_source, _server_sink) = server_side.split();
+    let (source, _unused) = client_side.split();
+    let (_release, forever) = mpsc::channel::<()>();
+    let transport = StuckTransport {
+        source,
+        sink: StuckSink(Arc::new(Mutex::new(forever))),
+    };
+    let (client, _events) = Client::new(transport).unwrap();
+    let caller = client.clone();
+    let call = thread::spawn(move || {
+        caller
+            .start::<LibraryList>(&LibraryListParams::default())
+            .and_then(|call| call.wait(Duration::from_millis(300)))
+    });
+    assert!(wait_finished(&call, WAIT), "the call is stuck in the send");
+    assert!(matches!(call.join().unwrap(), Err(CallError::Timeout(_))));
+    let closer = client.clone();
+    let close = thread::spawn(move || closer.close());
+    assert!(wait_finished(&close, WAIT), "close is stuck");
+    let dropper = thread::spawn(move || drop(client));
+    assert!(wait_finished(&dropper, WAIT), "drop is stuck");
+}
+
+#[test]
+fn n3_dropped_events_are_counted_even_at_the_end_of_a_burst() {
+    for queue in [0, 1] {
+        let limits = Limits {
+            max_queued_events: queue,
+            ..Limits::default()
+        };
+        let (server_side, client_side) = loopback(limits);
+        let server = Server::new(lib_router(), info()).with_log(quiet());
+        let bus = server.events();
+        let conn = server.connection(server_side);
+        thread::spawn(move || conn.run());
+        let (client, events) = Client::with_limits(client_side, limits).unwrap();
+        client.hello("x", "0").unwrap();
+        for i in 0..3 {
+            bus.emit::<GameStateEvent>(state(&format!("g{i}"))).unwrap();
+        }
+        // An answer after the events: by then the reader has seen all three.
+        client
+            .call::<LibraryList>(&LibraryListParams::default())
+            .unwrap();
+        let first = events.recv_timeout(WAIT).unwrap();
+        assert_eq!(first.event::<GameStateEvent>().unwrap().unwrap().seq, 1);
+        assert_eq!(events.missed(), 2, "queue {queue}: the two dropped events");
+        assert_eq!(events.missed(), 0, "the count resets");
+    }
+}

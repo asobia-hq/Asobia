@@ -170,6 +170,7 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   answer goes nowhere.
 - The Rust client closes its connection when its last handle is dropped
   or on `Client::close`; waiting calls then fail with "disconnected".
+  Neither ever blocks, even when the daemon stopped reading.
 
 ## Back-pressure
 
@@ -182,10 +183,20 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   **the daemon closes that connection**, drops what is queued for it, and
   logs one line (without any data from the client). The reader of that
   connection stops at the next line it gets.
+- **Open (spike S5):** the threads of such a dead connection are released
+  only when the OS transport closes. Its reader waits for a line that a
+  silent client never sends, and its writer may be stuck in a write to a
+  client that never reads. Closing the pipe or socket handle (the OS
+  transport's job) ends both; until then they cost two idle threads.
+- The client has the same shape: what it sends goes through a bounded
+  queue and one writer thread, so a daemon that stops reading never blocks
+  a call (its timeout still applies), `close` or a drop.
 - On the client, events wait in a bounded queue too
-  (`Limits::max_queued_events`, 1024). A program that does not take them in
-  time loses the newest ones, and sees the gap in `seq` (next section). A
-  program that does not use events drops its `EventStream`.
+  (`Limits::max_queued_events`, 1024, at least 1). A program that does not
+  take them in time loses the newest ones; `EventStream::missed()` counts
+  them (a gap in `seq` would not show events dropped at the end of a
+  burst). When it is not zero, the program reads the state again. A program
+  that does not use events drops its `EventStream`.
 
 ## Errors
 
@@ -255,10 +266,12 @@ event's name; its params are the event's fields plus `seq`:
 - `seq` grows by one with every event of the daemon (all names share it).
   The daemon's event bus assigns it under the same lock that queues the
   event for every greeted connection, so **on every connection events
-  arrive in `seq` order**, with no gaps.
-- **A gap in `seq`** (an event missing: the client's queue was full, or the
-  event was too large for its frame limit) means the client missed state
-  changes. It reads the state again.
+  arrive in `seq` order**; a gap has one of the causes below.
+- **A missed event** means the client missed state changes and reads the
+  state again. It shows as a gap in `seq` (an event too large for the
+  connection's frame limit is not sent) or, for events the client itself
+  dropped because the program did not take them, in
+  `EventStream::missed()`.
 - Methods that return state (`library.list`, `game.get`, `saves.list`)
   return the `state_seq` they were taken at. The daemon reads the `seq`
   before it reads the state, so an event in between is applied twice
@@ -334,13 +347,21 @@ type PlannedChange = { root: string, path: string, action: "replace" | "add" | "
 type Notice = { kind: string, params: object }   // same rules as error params
 ```
 
-**Paging.** `library.list` answers one page of at most 2000 games
-(`limit` may ask for fewer). `next_cursor` is opaque; the client passes it
-back as `cursor` until a page comes without one. All pages of one listing
-carry the same `state_seq`. If the library changed since the first page,
-the next page is refused with `library.cursor_expired` and the client lists
-again from the start. Libraries of tens of thousands of games are expected;
-pages keep every answer far below the frame limit.
+**Paging.** `library.list` answers one page of at most 2000 games.
+`limit` asks for fewer: 1 to 2000; more is cut to 2000, and 0 is
+`rpc.invalid_params`. `next_cursor` is opaque: the client passes it back as
+`cursor` unchanged until a page comes without one, and a cursor the daemon
+did not make (malformed or forged) is `rpc.invalid_params`.
+
+Each page carries the `state_seq` it was taken at; events keep flowing
+while a client pages, so pages may differ, and the client applies events
+newer than its first page's `state_seq`. A cursor expires only when the
+library itself changes (games added, removed or changed; the daemon keeps
+a library version for that, separate from `seq`), never because of other
+events such as job progress. The next page is then refused with
+`library.cursor_expired` and the client lists again from the start.
+Libraries of tens of thousands of games are expected; pages keep every
+answer far below the frame limit.
 
 A restore is always two calls, so the user sees what changes before saying
 yes: `saves.restore.plan`, then `saves.restore` with the plan's token. The
@@ -375,7 +396,10 @@ type JobProgress = {
 A job sends one event when it starts, a few per second at most while it
 runs, and exactly one final event (`done`, `failed` or `cancelled`). A
 state the client does not know (from a newer daemon) counts as final for
-waiting: the client stops waiting and reads the state again.
+waiting: the client stops waiting and reads the state again. That is a
+deliberate trade-off: a newer daemon's non-final state (say `paused`) makes
+an older client stop tracking the job early. It reads the state instead,
+which is always correct, only less live.
 
 ## Not built yet
 

@@ -98,25 +98,26 @@ pub fn library(link: &Link) -> Result<Library, LinkError> {
 /// Every game of one listing.
 pub struct Library {
     pub games: Vec<GameSummary>,
+    /// The first page's `state_seq`: events newer than this apply to the rows (pages taken
+    /// later may already show some of them; events carry new state, so that is harmless).
     pub state_seq: u64,
 }
 
 fn list_all_pages(link: &Link) -> Result<Library, LinkError> {
     let mut params = LibraryListParams::default();
     let mut games = Vec::new();
+    let mut first_seq = None;
     loop {
         let page: LibraryListResult = link
             .client
             .call::<LibraryList>(&params)
             .map_err(LinkError::Call)?;
+        let state_seq = *first_seq.get_or_insert(page.state_seq);
         games.extend(page.games);
         match page.next_cursor {
             Some(cursor) => params.cursor = Some(cursor),
             None => {
-                return Ok(Library {
-                    games,
-                    state_seq: page.state_seq,
-                });
+                return Ok(Library { games, state_seq });
             }
         }
     }
@@ -141,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_big_library_arrives_over_many_pages() {
-        let transport = fake_daemon::start_in(fake_daemon::Mode::Big(4321)).unwrap();
+        let (transport, _events) = fake_daemon::start_in(fake_daemon::Mode::Big(4321)).unwrap();
         let link = connect_over(transport).unwrap();
         let library = library(&link).unwrap();
         assert_eq!(library.games.len(), 4321);

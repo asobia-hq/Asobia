@@ -23,9 +23,11 @@ pub const LIBRARY_PAGE_MAX: u32 = 2000;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryListParams {
     /// From a previous page's `next_cursor`; `None` for the first page.
+    /// Opaque: a cursor the daemon did not make is `rpc.invalid_params`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    /// Games per page, at most [`LIBRARY_PAGE_MAX`] (also the default).
+    /// Games per page: 1 to [`LIBRARY_PAGE_MAX`] (also the default); more
+    /// is cut to the maximum, 0 is `rpc.invalid_params`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }
@@ -43,12 +45,15 @@ pub struct LibraryListResult {
     /// The games of this page, in no particular order: the window sorts
     /// and filters.
     pub games: Vec<GameSummary>,
-    /// The event number the list was taken at (see `EventEnvelope`). All
-    /// pages of one listing carry the same value.
+    /// The event number this page was taken at (see `EventEnvelope`).
+    /// Pages of one listing may differ (events flow meanwhile); the client
+    /// applies events newer than the first page's.
     pub state_seq: u64,
     /// Opaque; pass it back for the next page. `None` on the last page.
-    /// When the library changed since the first page, the next page is
-    /// refused with `library.cursor_expired`: list again from the start.
+    /// Only a change of the library itself (games added, removed or
+    /// changed) expires it, never other events such as job progress: the
+    /// next page is then refused with `library.cursor_expired` and the
+    /// client lists again from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
