@@ -10,4 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# An in-memory `HostApi` for provider tests. Never used by product code.
+fake-host = []
+
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

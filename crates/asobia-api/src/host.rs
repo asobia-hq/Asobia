@@ -1,0 +1,169 @@
+//! `HostApi`: the only door a provider has to the outside world.
+//!
+//! A provider never calls `std::fs`, the registry or the network itself.
+//! It asks the host, and the host answers or refuses. That gives two
+//! things at once: provider tests run on a fake host with files in memory
+//! (no Windows, no real Steam), and a plugin later gets exactly the same
+//! door, checked the same way.
+//!
+//! The v0.1 door is read-only on purpose. Principle 4 says Asobia never
+//! writes into a store client's folders, and the easiest way to keep that
+//! promise is to have no write call at all.
+
+use serde::{Deserialize, Serialize};
+
+use crate::path::HostPath;
+
+/// The operating system the host runs on. Providers need it to know where
+/// a store lives and whether the registry exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostOs {
+    Windows,
+    Linux,
+    MacOs,
+}
+
+/// Folders the host can name without a provider guessing at environment
+/// variables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnownDir {
+    /// The user's home folder.
+    Home,
+    /// `Program Files (x86)` on Windows.
+    ProgramFilesX86,
+    /// `Program Files` on Windows.
+    ProgramFiles,
+}
+
+/// What a directory entry is. A listing reports links as links; `stat`
+/// follows them (on Linux, `~/.steam/steam` itself is a link).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    File,
+    Dir,
+    /// A symbolic link, a junction or another reparse point.
+    Link,
+    /// Anything else (a device, a pipe).
+    Other,
+}
+
+/// One entry of a folder listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirEntry {
+    /// The name only, not the full path. Names that are not valid Unicode
+    /// are left out of a listing by the host.
+    pub name: String,
+    pub kind: EntryKind,
+}
+
+/// What `stat` says about a path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsStat {
+    pub kind: EntryKind,
+    /// Size in bytes (0 for folders).
+    pub size: u64,
+    /// Last change, seconds since the Unix epoch, if the host knows it.
+    pub modified_unix: Option<i64>,
+}
+
+/// A registry hive. Only the user's own hive is needed in v0.1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistryHive {
+    /// `HKEY_CURRENT_USER`.
+    CurrentUser,
+    /// `HKEY_LOCAL_MACHINE`.
+    LocalMachine,
+}
+
+/// One value in the Windows registry: hive, key path and value name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RegistryKey {
+    pub hive: RegistryHive,
+    /// Key path with `\` separators, without the hive
+    /// (`Software\Valve\Steam`).
+    pub path: String,
+    /// The value's name (`SteamPath`).
+    pub value: String,
+}
+
+/// A registry value. Only the kinds providers read today.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistryValue {
+    String(String),
+    U32(u32),
+    U64(u64),
+}
+
+/// Why the host could not answer. The kinds carry no path or text: errors
+/// end up in logs and issue reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum HostError {
+    #[error("not found")]
+    NotFound,
+    #[error("access denied by the operating system")]
+    AccessDenied,
+    /// The file is bigger than the limit the caller gave.
+    #[error("file is larger than the limit")]
+    TooLarge,
+    /// The folder has more entries than the limit the caller gave.
+    #[error("folder has more entries than the limit")]
+    TooManyEntries,
+    /// The host cannot do this here (the registry on Linux).
+    #[error("not supported on this system")]
+    NotSupported,
+    /// The provider has no permission for this call.
+    #[error("not allowed for this provider")]
+    NotAllowed,
+    /// The path is not one the host accepts (empty, relative, odd).
+    #[error("invalid path")]
+    InvalidPath,
+    /// Any other input or output error.
+    #[error("input or output error")]
+    Io,
+    /// The call or the answer did not survive the trip over the wire.
+    #[error("protocol error")]
+    Protocol,
+}
+
+/// Everything a provider may ask of the outside world in v0.1.
+///
+/// **Synchronous on purpose.** The plan sketches `async fn`, but in v0.1
+/// every call is a local file or registry read that takes microseconds to
+/// milliseconds, the core runs providers on a worker thread anyway, and a
+/// plain trait stays usable as `&dyn HostApi` without `async-trait` or
+/// boxed futures. A plugin host later can still implement this trait by
+/// blocking on its pipe; if waiting ever matters (network in a later
+/// version), an async variant can sit next to this one.
+///
+/// Rules every host keeps: reads only; listings report links without
+/// following them; limits given by the caller are enforced by the host,
+/// so a huge or endless file never reaches the provider.
+pub trait HostApi: Send + Sync {
+    /// The operating system the host runs on.
+    fn os(&self) -> HostOs;
+
+    /// A well-known folder of this computer. `NotSupported` if the system
+    /// has no such folder (`ProgramFilesX86` on Linux).
+    fn known_dir(&self, which: KnownDir) -> Result<HostPath, HostError>;
+
+    /// What is at `path`. Follows links, like opening the path would.
+    fn stat(&self, path: &HostPath) -> Result<FsStat, HostError>;
+
+    /// The entries of a folder. `TooManyEntries` if it has more than
+    /// `max_entries`.
+    fn list_dir(&self, dir: &HostPath, max_entries: u32) -> Result<Vec<DirEntry>, HostError>;
+
+    /// The whole content of a file. `TooLarge` if it is bigger than
+    /// `max_bytes`.
+    fn read_file(&self, path: &HostPath, max_bytes: u64) -> Result<Vec<u8>, HostError>;
+
+    /// A registry value, or `None` if the key or value does not exist.
+    /// `NotSupported` on systems without a registry.
+    fn read_registry(&self, key: &RegistryKey) -> Result<Option<RegistryValue>, HostError>;
+}

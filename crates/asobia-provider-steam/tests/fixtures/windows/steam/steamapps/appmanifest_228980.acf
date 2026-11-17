@@ -1,0 +1,9 @@
+"AppState"
+{
+	"appid"		"228980"
+	"name"		"Steamworks Common Redistributables"
+	"StateFlags"		"4"
+	"installdir"		"Steamworks Shared"
+	"SizeOnDisk"		"1000"
+	"buildid"		"1"
+}

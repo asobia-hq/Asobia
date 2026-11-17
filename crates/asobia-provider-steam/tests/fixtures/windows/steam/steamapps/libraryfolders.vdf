@@ -1,0 +1,40 @@
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"C:\\Program Files (x86)\\Steam"
+		"label"		""
+		"contentid"		"1111"
+		"totalsize"		"0"
+		"apps"
+		{
+			"10"		"1000"
+			"228980"		"2000"
+		}
+	}
+	"1"
+	{
+		"path"		"D:\\SteamLibrary"
+		"label"		"Games"
+		"contentid"		"2222"
+		"totalsize"		"500000"
+		"apps"
+		{
+			"20"		"3000"
+			"40"		"4000"
+		}
+	}
+	"2"
+	{
+		"path"		"E:\\Unplugged"
+		"label"		""
+		"contentid"		"3333"
+		"totalsize"		"0"
+		"apps"
+		{
+			"50"		"5000"
+			"60"		"6000"
+		}
+	}
+	"contentstatsid"		"4444"
+}
