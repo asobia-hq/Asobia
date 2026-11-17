@@ -47,7 +47,7 @@ placeholder without the brackets: `<winAppData>` gives the root
 
 | Placeholder | What it is |
 |---|---|
-| `<root>` | the store library the game is installed in |
+| `<root>` | the store's own folder; for Steam, the Steam install folder (where `userdata` lives) |
 | `<base>` | the game's install folder |
 | `<home>` | the user's home folder |
 | `<winAppData>` | `%APPDATA%` (Roaming) |

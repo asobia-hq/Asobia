@@ -1,0 +1,390 @@
+# Providers: the contract, and what the Steam provider reads
+
+A *provider* is a source of games: a store (Steam), or the user's own list
+(manual games). It finds copies of games on this computer and describes
+them. It does not launch, write or decide anything; the core does.
+
+Code: `crates/asobia-api` (the contract), `crates/asobia-provider-steam`
+(the built-in Steam provider).
+
+## The contract
+
+### The host: the provider's only door
+
+A provider never touches the operating system itself. It asks a
+`HostApi`, which in v0.1 can:
+
+| Call | What it does |
+|---|---|
+| `os` | which system this is (Windows, Linux, macOS) |
+| `known_dir` | a well-known folder: home, `Program Files (x86)`, `Program Files` |
+| `stat` | what is at a path (file, folder), following links |
+| `list_dir` | the entries of a folder, links shown as links; with a limit on the count |
+| `read_file` | a whole file, with a limit on the size |
+| `read_registry` | one registry value (Windows only) |
+
+There is **no write call** and no network call. Principle 4 says Asobia
+never writes into a store client's folders; without a write call, a
+provider cannot break that promise even by mistake.
+
+Rules every real host keeps (the one in `asobia-platform` must too):
+
+- **Limits are the host's job.** A file over the caller's limit is
+  refused with `too_large`. The host counts the bytes it actually reads
+  and stops at the limit; it never trusts the size the file system
+  reported before (a file can grow between the two).
+- **Only regular files are read.** `read_file` refuses devices, pipes and
+  sockets (a FIFO or `/dev/zero` would never end).
+- **Only local paths.** The host refuses network shares (`\\server\share`,
+  `//server/share`: opening one makes Windows send the user's NTLM hash
+  to that server), device and verbatim paths (`\\?\`, `\\.\`, `\??\`,
+  `\\?\GLOBALROOT\...`), relative paths and `..` parts. Providers check
+  paths from store files themselves first (the Steam provider does), but
+  the host must not rely on that.
+
+The same rules are written on the `HostApi` trait itself, and
+`HostPath::is_local_absolute` is the shared check.
+
+Tests use `FakeHost` from `asobia-api` (feature `fake-host`): files,
+folders, links and registry values in memory. Like a real system, it
+treats `\` as a separator only on Windows, and it refuses paths that are
+not local and absolute with `invalid_path`.
+
+**Synchronous.** The architecture plan sketched `async` calls. In v0.1
+every call is a local read, the core calls providers on a worker thread,
+and a plain trait works as `&dyn HostApi` without extra crates. A plugin
+host can still implement it by blocking on its pipe. If waiting starts to
+matter (network, later), an async variant can be added next to it.
+
+### The provider
+
+`LibraryProvider` has five calls:
+
+| Call | Answer |
+|---|---|
+| `descriptor` | id (`steam`), optional capabilities (`playtime`), permissions it uses |
+| `health` | a quick check: is the store there? |
+| `accounts` | store accounts that used this computer, plus health |
+| `scan` | every copy found (`CopyRecord`), the accounts, the `<storeUserId>` values, plus health |
+| `playtime` | the store's own play time per account and game, plus health |
+
+Permissions are declared (and shown to the user under "Sources"); checking
+each host call against them comes with the plugin host.
+
+Be plain about what `ReadStoreFolders` means: the provider may read any
+path that the store's own files name, not only the store's install
+folder. `libraryfolders.vdf` names library folders anywhere on the
+computer, and that file is user-writable. What keeps this safe is the
+host, not the permission: it opens only local absolute paths and only
+regular files (the rules above), so a store file cannot send a read to a
+network share, a device or a pipe.
+
+### Whole failures and partial answers
+
+A call fails as a whole only when it cannot answer at all. The errors are
+codes in the 4xxx range of the protocol, with a stable key the window
+translates:
+
+| Code | Key | When | Health says |
+|---|---|---|---|
+| 4001 | `provider.store_not_found` | the store client is not there | `needs_setup` |
+| 4002 | `provider.host_failed` | a host call the provider cannot work without failed (access denied on the way to the store) | `unavailable` |
+| 4003 | `provider.unsupported` | the provider has no such capability | |
+| 4004 | `provider.protocol` | a call or answer did not survive the wire | |
+
+Everything partial is an answer with a health and a list of issues. A
+game must never disappear without a word, so every file or entry the
+provider skipped is an issue.
+
+| Health | Meaning |
+|---|---|
+| `ok` | everything was read |
+| `degraded` | there are results, but something was skipped (see the issues) |
+| `needs_setup` | the user must act first: install the store, or point Asobia to it |
+| `unavailable` | the provider cannot work now (access was refused on the way) |
+
+An issue has:
+
+- a kind: `store_not_found`, `library_missing`, `refused_path` (a path
+  from a store file that is not a local absolute path; never opened),
+  `unreadable`, `missing` (a file or folder the store's own files promise
+  is not there), `malformed`, `unknown_format`, `too_large`,
+  `entry_skipped`;
+- an optional host error as the cause;
+- a subject that never holds an absolute path: a path relative to the
+  store folder (`steamapps/libraryfolders.vdf`), a library number
+  (`library 2: steamapps/appmanifest_10.acf`), an account number
+  (`account 0`) or an app id;
+- the game it is about (`external_id`), when known. A game left out of a
+  scan because of the issue (a broken manifest) can keep its card in the
+  library as "unknown state" instead of vanishing.
+
+At most 256 issues are listed; one more says how many were left out.
+
+### A copy
+
+`CopyRecord` is one copy of a game in one store:
+
+- `external_id`: the store's id (Steam: the app id).
+- `account`: the owning account, if the store ties installs to one
+  (Steam does not: `None`).
+- `title`, `kind` (`game`, `demo`, `dlc`, `tool`, `application`, `media`,
+  `other`, `unknown`). The library shows only `game` and `demo` as cards.
+- `install`: `installed` or `incomplete` (with library, folder, size,
+  build), `not_installed`, or `unavailable` (its library cannot be reached
+  now, for example a drive that is not plugged in).
+- `save_roots`: the values of the save-rule placeholders (next section).
+- `local_assets`: pictures the store already keeps on disk.
+- `cloud`: whether the store syncs saves (`true`, `false`, unknown).
+- `flags`: anti-cheat (unknown in v0.1), parent game of a DLC.
+
+`Debug` output never shows paths, persona names or account ids:
+`HostPath` prints only its length, and an account's name, id and
+`<storeUserId>` values are hidden (a SteamID leads to a public profile).
+
+### Save roots: filling the placeholders
+
+The save engine (`save-paths.md`) needs real values for four
+placeholders:
+
+| Placeholder | Where | Steam |
+|---|---|---|
+| `<root>` | `copy.save_roots.root` | the Steam install folder (where `userdata` lives), for every Steam game |
+| `<base>` | `copy.save_roots.base` | `<library>/steamapps/common/<installdir>`, only if that folder is there |
+| `<storeUserId>` | `report.store_user_ids`, once per scan | both forms of the id of every account with a `userdata` folder |
+| `<storeGameId>` | `copy.save_roots.store_game_id` | the app id |
+
+`<root>` is one folder, the store's own, as the ludusavi manifest uses
+it: almost every Steam rule there is
+`<root>/userdata/<storeUserId>/<appid>/...`, and `userdata` exists only in
+the Steam install folder. Paths inside a game's library go through
+`<base>`.
+
+`<base>` is given only if the game's folder is on disk. A game Steam
+calls installed whose folder is gone is `incomplete`, with a `missing`
+issue, and has no `<base>`.
+
+`<storeUserId>` has two forms per account. Steam names its own folders
+with the 32-bit account id (`userdata/12345678`, form `store_folder`).
+Many games name their save folders with the SteamID64 (`7656119...`, form
+`store_global`). ludusavi puts `*` there; we give the real ids instead, so
+a rule never matches folders of strangers. A rule that does not fit one
+form finds nothing under it.
+
+Only accounts with a `userdata` folder give values: an account that only
+logged in has no saves under its id on this computer. The most recent
+account comes first.
+
+**The limit.** The save engine expands one rule into at most 64
+combinations of values. A Steam rule has one `<storeUserId>` and one
+`<storeGameId>`, so the provider gives at most 64 `<storeUserId>`
+values (32 accounts, taken whole: both forms or none). Without the cut,
+every rule would be unresolved and every snapshot incomplete. With more
+accounts:
+
+- the accounts that did not fit are listed in
+  `report.accounts_left_out` (their ids; `Debug` hides them), and an
+  issue (`too_large`, subject `accounts: <storeUserId> values`) says so;
+- while that list is not empty, the core marks every snapshot of a game
+  with a `<storeUserId>` rule incomplete: the saves of those accounts
+  were not looked at.
+
+The cut of 64 assumes one placeholder with several values per rule
+(`<storeUserId>`; `<storeGameId>` and the folder placeholders have one
+value). A rule that combined `<storeUserId>` with another multi-valued
+placeholder could still go over. The provider cannot see rules, so the
+core must check the engine's combination limit itself (the engine
+reports such a rule as unresolved with "too many combinations").
+
+## The Steam provider
+
+Everything is read-only, local, without the network, and through the
+host. Steam is never started.
+
+### Finding Steam
+
+1. If the user set a folder, only that one.
+2. Windows: the registry value `HKCU\Software\Valve\Steam\SteamPath`
+   (Steam writes it with `/` and in lower case; we switch to `\`), then
+   `Program Files (x86)\Steam`, then `Program Files\Steam`.
+3. Linux, under home: `.local/share/Steam`, `.steam/debian-installation`,
+   `.steam/steam` (usually a link to one of the first two), the Flatpak
+   folder `.var/app/com.valvesoftware.Steam/.local/share/Steam`, the Snap
+   folder `snap/steam/common/.local/share/Steam`.
+4. macOS: `~/Library/Application Support/Steam`.
+
+A folder counts only if it is a local absolute path (the registry value
+is user-writable: a network share there is refused) and has `steamapps`.
+Not found: `needs_setup` and error 4001; access refused somewhere on the
+way: `unavailable` and error 4002.
+
+### What it reads
+
+| File | What we take | Limit |
+|---|---|---|
+| `steamapps/libraryfolders.vdf` | library folders and the apps each lists | 4 MiB |
+| `<library>/steamapps/appmanifest_<id>.acf` | `appid`, name, `installdir`, `StateFlags`, `SizeOnDisk`, `buildid` | 4 MiB each |
+| `<library>/steamapps/common/<installdir>` | whether it is there (one `stat`) | |
+| `appcache/appinfo.vdf` (binary, v28 and v29) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count | 512 MiB |
+| `userdata/` (folder names) | accounts with local data | 200 000 entries |
+| `config/loginusers.vdf` | SteamID64, `PersonaName`, `MostRecent`, `Timestamp` | 4 MiB |
+| `appcache/librarycache/<id>/` and one level of subfolders | cover, hero, logo, header, icon, with language variants | 1 000 entries |
+| `userdata/<id>/config/localconfig.vdf` | `Playtime` (minutes), `LastPlayed` per app | 16 MiB |
+
+Not read: `AccountName` (half of a login, not needed), passwords and
+tokens of any kind, `library_hero_blur.jpg` (the window blurs live).
+
+Rules for the data:
+
+- **The Steam folder is library 0**, the one found or chosen. Entry `"0"`
+  of `libraryfolders.vdf` is Steam's own record of that folder: its app
+  list belongs to library 0, and if it spells the same folder differently
+  (the registry gives lower case), its spelling is used. It never adds a
+  library and never moves library 0: a copy of Steam on another drive
+  still names the original folder there, and the user's choice wins.
+  When entry `"0"` names another folder, it is left out whole, its app
+  list too (that list describes the other folder). On Linux,
+  `.steam/steam` as a link to the real folder is therefore not scanned
+  twice.
+- **Library paths** from the file must be local absolute paths whose
+  every part is a plain name (the same rule as for `installdir` below:
+  no `...`, no device names, no trailing dot or space, no `.` part, no
+  empty part except one trailing separator). A network share, a device
+  path, a relative path, one with `..` or with such a part is a
+  `refused_path` issue; the host is never asked to open it, and the apps
+  it lists become `unavailable` copies.
+- **The same folder spelled twice** (`D:\Lib`, `d:/lib/`, `D:\Lib\.`,
+  `D:\Lib.`) is one library: a later spelling of an accepted library is
+  dropped quietly. A refused spelling does not hide a good one after it.
+  Only the spelling is compared: a junction or an 8.3 short name
+  (`PROGRA~2`) to the same folder is not caught.
+- **Ids are strict:** digits only, no sign, no leading zero, not 0. So
+  `appmanifest_+7.acf`, `appmanifest_07.acf` and an inner `appid` of
+  `7x` are not app 7.
+- `StateFlags & 4` means fully installed (`installed`); without it the
+  app is downloading, updating or broken (`incomplete`).
+- **A manifest is skipped** (an issue naming its app) if its `appid` is
+  missing or differs from its file name, or if `installdir` is not one
+  plain folder name: empty, `.`, `..`, `...`, ending in a dot or a space
+  (Windows drops those: `Game.` opens `Game`), with a separator, a drive
+  colon, `* ? < > | "`, a control character or an invisible format
+  character (Unicode category Cf, such as the right-to-left override
+  U+202E or the marks U+200E, U+200F, U+2066-U+2069), a Windows device
+  name (`NUL`, `CON`, `AUX`, `PRN`, `COM0`-`COM9`, `LPT0`-`LPT9`, also
+  with an extension), or longer than 255 UTF-16 units (the Windows
+  limit, so 128 emoji are too long). This holds on every OS: the disk may
+  come from Windows.
+- **The same app in two libraries:** the library whose `apps` list names
+  it wins; if none or several do, the first library in Steam's order.
+  The other manifest is an issue. If the manifest in the library that
+  lists the app is broken, a good leftover elsewhere does **not** win (it
+  would give the wrong folder as `<base>`): no copy is made, and the
+  broken manifest's issue names the app, so the core keeps the card as
+  "unknown".
+- **An app a reachable library lists without a manifest** there is a
+  `missing` issue.
+- **A library that cannot be reached:** an issue, and the apps it lists
+  become `unavailable` copies instead of disappearing (at most 20 000
+  over all such libraries; more is a `too_large` issue).
+- The title is the manifest's `name`; appinfo's name is the fallback.
+- `common.type`: `Game`, `Demo`, `DLC`, `Tool` and `Config` (tools and
+  redistributables), `Application`, music and video. Steam's tools
+  (Proton, Steamworks Common Redistributables) are returned with their
+  kind, and the core leaves them out of the library.
+- `ufs` with a quota or a file count above 0 means Steam Cloud is on;
+  `ufs` with neither means off; no `ufs` means unknown.
+- Not installed games (on request only): apps with a folder in the
+  library cache that appinfo calls a game or demo, with a name. Steam
+  keeps pictures for owned games, so this is a good guess at "owned",
+  not proof.
+- The most recent account: the one with `MostRecent` set, or, since newer
+  clients dropped the flag, the newest `Timestamp`. At most 256 accounts
+  are kept (those with a `userdata` folder first).
+- `Playtime` is minutes by community knowledge; no official source says
+  so (spike S9). Asobia shows `max(own count, Steam's)` and never adds
+  them up; it never writes Steam's number back.
+
+### Hostile files
+
+All of Steam's files are user-writable and may be garbage. The provider:
+
+- reads every file with a size limit (table above), and folders with a
+  count limit;
+- keeps memory bounded by the file sizes: a text VDF tree borrows its
+  strings from the file and holds at most 500 000 pairs; the appinfo
+  parser builds no tree and never copies a key (the string table shrinks
+  to one byte per string), and sizes no list from a count in the file.
+  A test with a counting allocator checks that a hostile file costs less
+  than four times its size plus 8 MiB, and that a scan at the cap of
+  20 000 unavailable copies with 256 accounts stays under 40 MB;
+- parses text VDF with its own parser: nesting deeper than 32 is refused,
+  a cut-off file is refused as a whole (it may be missing exactly the
+  entries that matter), invalid UTF-8 is read lossily, conditions like
+  `[$WIN32]` after a key or a value are ignored;
+- parses binary appinfo with every read bounds-checked and nesting
+  limited to 32; a broken record is skipped alone, a cut-off file keeps
+  the records before the cut, an unknown version is `unknown_format`;
+- never panics: property tests feed random bytes to the text parser and
+  to a whole scan, and to the appinfo parser both files of random bytes
+  and files with a valid header and records of random KeyValues (so the
+  record parsing is reached, not only the magic check). The appinfo
+  parser is also checked against hand-written bytes, not only against
+  the test writer.
+
+Why our own text parser and not the `keyvalues-parser` crate (0.2.4,
+MIT OR Apache-2.0): it is built on `pest`, its recursion has no depth
+limit of its own, it calls `unwrap` inside, and it needs valid UTF-8
+text. What we need is small: a depth limit, a size limit on the tree,
+typed errors and lossy UTF-8.
+
+### The loop test
+
+The architecture plan promises that Steam uses nothing a plugin could
+not. The loop test runs the provider twice on the fake Steam: directly,
+and through `LoopbackProvider`, which sends every call and answer, in both
+directions (core to provider, provider to host), through JSON. The
+answers must be equal, for good files, broken files and a missing Steam.
+
+## How the CLI and the core call it
+
+```rust
+use asobia_api::{LibraryProvider, ScanRequest};
+use asobia_provider_steam::{SteamConfig, SteamProvider};
+
+let steam = SteamProvider::new(SteamConfig::default()); // or a folder the user chose
+let report = steam.scan(&host, &ScanRequest::default())?; // host: from asobia-platform
+for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
+    // asobia_saves::Placeholders for this copy (HostPath -> PathBuf):
+    //   set_folder(Anchor::Root, copy.save_roots.root)
+    //   set_folder(Anchor::Base, copy.save_roots.base)
+    //   add_value(Var::StoreUserId, v) for each v in report.store_user_ids
+    //   add_value(Var::StoreGameId, copy.save_roots.store_game_id)
+}
+// report.health.state and report.health.issues go to the "Sources" screen.
+```
+
+## Not done yet
+
+- **Launch plan** (`steam.exe -silent steam://rungameid/<id>` plus tracking
+  by install folder): comes with the launch pipeline.
+- **Real host:** `HostApi` for the real computer belongs in
+  `asobia-platform` (registry read included), with the rules above. Until
+  then the provider was checked on a real Steam folder with a throwaway
+  `std::fs` host.
+- **Permission checks** on each host call: declared only.
+- **Anti-cheat flag:** no local Steam file says it reliably; always
+  unknown.
+- **Same folder under another name:** junctions, links (other than entry
+  `"0"`) and 8.3 short names are not recognised; such a library would be
+  scanned twice (its manifests then show up as duplicates). Needs the host
+  to compare real folders.
+- **Letter case:** Windows compares names with NTFS's own case table; we
+  use Unicode lower case. For a few rare letters two spellings of one
+  folder may not match (ASCII and common letters agree).
+- **appinfo is read whole** (about 6 MiB here). A large library may make
+  it much bigger; reading it in pieces needs a ranged read in `HostApi`.
+- **v28** of appinfo is checked only on generated and hand-written files;
+  the real Steam here writes v29.
+- **Play time** unit not confirmed (spike S9).
+- **Big Picture shortcuts, non-Steam games added to Steam, family
+  sharing:** not read.

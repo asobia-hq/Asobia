@@ -334,8 +334,8 @@ one game at a time. One journal that cannot be settled is reported in its
 - `committed`: the checks of "What is deleted", then clean up;
 - `cleared`: remove the empty work folders.
 
-While a journal is pending, retention keeps its target and its
-`pre_restore` snapshot, so garbage collection keeps their objects
+While a journal is pending or abandoned, retention keeps its target and
+its `pre_restore` snapshot, so garbage collection keeps their objects
 (`retention-and-gc.md`, reason `UnfinishedRestore`). Neither ever touches
 `restores/`; the work folders are outside the vault.
 
@@ -345,6 +345,16 @@ save file and deletes nothing, keeps every work folder and draft, renames
 the journal to `<op>.abandoned.json` (no longer pending), and reports the
 undo snapshot and where to look for leftovers. The user can then restore
 the `pre_restore` snapshot.
+
+An abandoned journal stays until the user removes it. It still holds its
+target and its `pre_restore` snapshot against retention, because the
+leftovers it lists may still need them. `Vault::abandoned_restores()`
+lists the abandoned journals. `Vault::forget_abandoned_restore(game, op)`
+deletes the file `<op>.abandoned.json`, and nothing else: no save file, no
+work folder, no snapshot. From then on retention judges the two snapshots
+by its usual rules. Only the user decides that; nothing calls it on its
+own. An abandoned journal that cannot be read keeps retention away from
+its whole game (it could name any snapshot) until it is forgotten.
 
 The crash tests (`crash_tests.rs`) stop the file system after N
 operations, for every N through a whole restore, then recover with the

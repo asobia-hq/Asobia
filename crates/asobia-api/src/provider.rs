@@ -1,0 +1,132 @@
+//! `LibraryProvider`: what a store provider answers.
+//!
+//! The provider describes, the core acts. A provider reads its store
+//! through [`HostApi`] and returns plain data; it never writes, never
+//! launches anything and never sees the database.
+//!
+//! v0.1 has the read side only: health, accounts, the library scan and
+//! imported play time. The launch plan (architecture plan, section 8.2)
+//! comes with the launch pipeline.
+
+use serde::{Deserialize, Serialize};
+
+use crate::account::{Account, StoreUserId};
+use crate::copy::CopyRecord;
+use crate::error::ProviderError;
+use crate::health::ProviderHealth;
+use crate::host::{HostApi, RegistryKey};
+use crate::ids::{AccountId, ExternalId, ProviderId};
+
+/// Who the provider is and what it may do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderDescriptor {
+    pub id: ProviderId,
+    pub capabilities: Vec<Capability>,
+    /// What the provider asks the host for. Shown to the user under
+    /// "Sources"; a plugin will declare the same list in its manifest.
+    pub permissions: Vec<Permission>,
+}
+
+/// Optional calls a provider answers. Health, accounts and scan are
+/// always there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    /// [`LibraryProvider::playtime`] gives the store's own play time.
+    Playtime,
+}
+
+/// One kind of host access a provider uses.
+///
+/// v0.1 only declares these; checking every host call against them comes
+/// with the plugin host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Permission {
+    /// Read one registry value.
+    ReadRegistry { key: RegistryKey },
+    /// Read the store client's own folders (and its library folders).
+    ReadStoreFolders,
+    /// Ask where well-known folders (home, Program Files) are.
+    KnownDirs,
+}
+
+/// What a scan should include.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ScanRequest {
+    /// Also list games the store knows but that are not installed.
+    pub include_not_installed: bool,
+}
+
+/// The answer to a scan: everything found, and what went wrong.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanReport {
+    /// Sorted by external id, so two scans of the same disk are equal.
+    pub copies: Vec<CopyRecord>,
+    /// The store accounts that used this computer.
+    pub accounts: Vec<Account>,
+    /// The values of `<storeUserId>` for every copy of this scan. Only
+    /// accounts with their own data folder here give values, and the list
+    /// is cut so the save engine can expand it (an issue says so).
+    pub store_user_ids: Vec<StoreUserId>,
+    /// Accounts with their own data folder whose `<storeUserId>` values
+    /// were cut. Their saves are not looked at, so a snapshot of any game
+    /// with a `<storeUserId>` rule must be marked incomplete while this is
+    /// not empty.
+    pub accounts_left_out: Vec<AccountId>,
+    pub health: ProviderHealth,
+}
+
+/// The answer to [`LibraryProvider::accounts`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountsReport {
+    pub accounts: Vec<Account>,
+    pub health: ProviderHealth,
+}
+
+/// Play time the store itself counted, per account and game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaytimeRecord {
+    pub account: AccountId,
+    pub external_id: ExternalId,
+    /// Total play time in minutes, as the store reports it.
+    pub minutes: u64,
+    /// When the game was last played, seconds since the Unix epoch.
+    pub last_played_unix: Option<u64>,
+}
+
+/// The answer to [`LibraryProvider::playtime`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaytimeReport {
+    /// In the order of the accounts, then by external id.
+    pub records: Vec<PlaytimeRecord>,
+    pub health: ProviderHealth,
+}
+
+/// A source of games: a store, or the user's own list.
+///
+/// Synchronous for the same reason as [`HostApi`]: a scan is local reads
+/// only, and the core calls providers on a worker thread.
+///
+/// A whole failure is a [`ProviderError`]; anything partial is an answer
+/// with a `Degraded` health and its issues.
+pub trait LibraryProvider: Send + Sync {
+    /// Who the provider is. Cheap, no host calls.
+    fn descriptor(&self) -> ProviderDescriptor;
+
+    /// A quick check without a full scan: is the store there?
+    fn health(&self, host: &dyn HostApi) -> ProviderHealth;
+
+    /// The store accounts that have used this computer.
+    fn accounts(&self, host: &dyn HostApi) -> Result<AccountsReport, ProviderError>;
+
+    /// Every copy the store has on this computer.
+    fn scan(&self, host: &dyn HostApi, request: &ScanRequest) -> Result<ScanReport, ProviderError>;
+
+    /// The store's own play time. Only for providers with
+    /// [`Capability::Playtime`].
+    fn playtime(&self, host: &dyn HostApi) -> Result<PlaytimeReport, ProviderError> {
+        let _ = host;
+        Err(ProviderError::Unsupported)
+    }
+}

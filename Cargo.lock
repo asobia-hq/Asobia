@@ -34,6 +34,11 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 [[package]]
 name = "asobia-api"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "asobia-cli"
@@ -82,6 +87,7 @@ name = "asobia-provider-steam"
 version = "0.1.0"
 dependencies = [
  "asobia-api",
+ "proptest",
 ]
 
 [[package]]

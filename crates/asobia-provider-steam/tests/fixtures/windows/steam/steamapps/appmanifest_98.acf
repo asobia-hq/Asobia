@@ -1,0 +1,8 @@
+// A hostile manifest: the install folder tries to climb out of steamapps/common.
+"AppState"
+{
+	"appid"		"98"
+	"name"		"Climber"
+	"StateFlags"		"4"
+	"installdir"		"..\\..\\Windows"
+}
