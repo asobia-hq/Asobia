@@ -3,24 +3,19 @@
 //! refused. For checking a new manifest by hand; read-only.
 
 use std::fs::File;
-use std::process::ExitCode;
 use std::time::Instant;
 
 use asobia_saves::LudusaviManifest;
 use asobia_saves::ludusavi::{MAX_MANIFEST_BYTES, Stats};
 
-pub fn stats(file: &str) -> ExitCode {
+use crate::outcome::{Done, Fail, Outcome};
+
+pub fn stats(file: &str) -> Outcome {
     let started = Instant::now();
-    let manifest = match read(file) {
-        Ok(manifest) => manifest,
-        Err(message) => {
-            eprintln!("{message}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let manifest = read(file).map_err(Fail::Error)?;
     println!("read and parsed in {} ms", started.elapsed().as_millis());
     print_stats(&manifest.stats());
-    ExitCode::SUCCESS
+    Ok(Done::Ok)
 }
 
 /// Opens and reads the manifest the way the daemon should: the size is

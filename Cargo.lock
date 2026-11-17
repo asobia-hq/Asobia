@@ -46,6 +46,11 @@ dependencies = [
  "asobia-provider-steam",
  "asobia-saves",
  "asobia-store",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

@@ -9,4 +9,4 @@
 
 pub mod known_folders;
 
-pub use known_folders::{KnownFolders, known_folders};
+pub use known_folders::{KnownFolders, asobia_data_dir, known_folders};

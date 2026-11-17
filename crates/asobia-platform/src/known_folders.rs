@@ -95,6 +95,17 @@ pub fn known_folders() -> KnownFolders {
     os::known_folders()
 }
 
+/// Where Asobia keeps its own data for the current user: `Asobia` in
+/// `%LOCALAPPDATA%` on Windows, `asobia` in `$XDG_DATA_HOME` (by default
+/// `~/.local/share`) on Linux. The folder may not exist yet. `None` if the
+/// OS cannot tell where the parent folder is.
+///
+/// Local, not roaming: the vault can be large, and Windows copies roaming
+/// folders on every sign-in.
+pub fn asobia_data_dir() -> Option<PathBuf> {
+    os::asobia_data_dir()
+}
+
 #[cfg(windows)]
 mod os {
     use std::ffi::{OsString, c_void};
@@ -111,6 +122,10 @@ mod os {
     use windows_sys::core::{GUID, PWSTR};
 
     use super::KnownFolders;
+
+    pub(super) fn asobia_data_dir() -> Option<PathBuf> {
+        known_folder(&FOLDERID_LocalAppData).map(|dir| dir.join("Asobia"))
+    }
 
     pub(super) fn known_folders() -> KnownFolders {
         KnownFolders {
@@ -185,6 +200,18 @@ mod os {
         }
     }
 
+    /// Unlike `xdg_folder` below, the default folder counts even if it does
+    /// not exist yet: Asobia creates it.
+    pub(super) fn asobia_data_dir() -> Option<PathBuf> {
+        let base = match env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
+            Some(dir) if dir.is_absolute() => dir,
+            _ => env::home_dir()
+                .filter(|h| h.is_absolute())?
+                .join(".local/share"),
+        };
+        Some(base.join("asobia"))
+    }
+
     /// An XDG base folder: the variable if it holds an absolute path (the
     /// XDG spec says to ignore relative ones), else the default under home
     /// if it exists. A default folder that does not exist yet is `None`:
@@ -220,6 +247,14 @@ mod tests {
             assert!(!folders.names_ignore_case);
             assert!(folders.win_app_data.is_none());
         }
+    }
+
+    #[test]
+    fn the_asobia_data_folder_is_absolute_and_named_after_asobia() {
+        let dir = asobia_data_dir().unwrap_or_default();
+        assert!(dir.is_absolute());
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        assert_eq!(name.to_lowercase(), "asobia");
     }
 
     #[test]
