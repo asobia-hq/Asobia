@@ -37,6 +37,7 @@ serde_json = "1.0.154"                                                    # MIT 
 thiserror = "2.0.21"                                                      # MIT OR Apache-2.0
 uuid = { version = "1.29.2", features = ["v7", "serde"] }                 # Apache-2.0 OR MIT
 zstd = "0.14.4"                                                           # MIT (bundled C zstd: BSD-3-Clause)
+windows-sys = { version = "0.61.2", default-features = false }            # MIT OR Apache-2.0 (Windows API, asobia-platform only)
 
 # Test-only crates.
 proptest = "1.12.0"                                                       # MIT OR Apache-2.0

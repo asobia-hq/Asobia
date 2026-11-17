@@ -6,3 +6,7 @@
 //!
 //! Unlike the other crates, this one does not forbid `unsafe`: calling the
 //! Windows API needs it. Every `unsafe` block must say why it is sound.
+
+pub mod known_folders;
+
+pub use known_folders::{KnownFolders, known_folders};

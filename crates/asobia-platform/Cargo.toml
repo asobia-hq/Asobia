@@ -12,3 +12,7 @@ workspace = true
 
 [dependencies]
 asobia-api.workspace = true
+
+# The Windows API calls of this crate. License: see the root Cargo.toml.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Com", "Win32_UI_Shell"] }
