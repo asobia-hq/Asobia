@@ -22,14 +22,20 @@ there. The types may move to `asobia-api` once the core uses them.
 - **Game process.** A process whose image lies inside one of the game's
   install folders and whose exe name is not on the exclude list
   (`InstallDirMatcher`), or a hidden process matched by name (below).
-- **Running.** At least one game process is alive. For a game we started,
-  only the game processes of its tree count
-  (`TrackedTree::live_count_matching`), not the whole tree: a game can
-  start Steam (`SteamAPI_RestartAppIfNecessary`), a crash handler or a
-  tray helper that outlives it for hours. The core ends the session when
-  no game process is alive, not when the tree is empty. For a game
-  started by someone else, any game process counts.
-- **Exited.** No game process for the whole grace period. The default is
+- **Running.** For a game started by someone else: at least one game
+  process is alive. For a game we started
+  (`TrackedTree::live_count_for_session`): the tree holds a process whose
+  exe name is not on the exclude list, **or** a game process runs
+  anywhere.
+  - Being in the tree is enough, because a stub in the folder may start
+    the real game from elsewhere (`javaw`, `dotnet`, DOSBox, Wine).
+  - What outlives games is kept out by the exclude list, which belongs to
+    the core: store clients (`steam.exe`, started by
+    `SteamAPI_RestartAppIfNecessary`), crash handlers, redistributable
+    installers, tray helpers.
+  - A tree process that started after the last poll counts too. Ending a
+    session late is harmless; ending it early is not.
+- **Exited.** Not running for the whole grace period. The default is
   4 s (`ExitDetector::DEFAULT_GRACE`); the core may choose 3 to 5 s.
   Exited is final for the session: a later sighting starts a new session.
 - **Not seen yet.** No game process has appeared yet. This is not an
@@ -94,10 +100,10 @@ exits within seconds.
   the Job Object holds every process the stub starts, so the stub exiting
   changes nothing. `root_exited()` tells the core that it happened.
 - If the stub hands over to another program that is not its child (asks a
-  store client or a service to start the game), the tree has no game
-  process left. If that happens within seconds of the start, the core
-  should switch to the install-folder match, as planned in the
-  architecture (8.3).
+  store client or a service to start the game), the tree empties and only
+  the folder match keeps the session alive. That part of the rule covers
+  it as long as the game runs from its folder; a game started elsewhere
+  by someone else is not seen.
 - A child may leave the job on purpose (`CREATE_BREAKAWAY_FROM_JOB`, used
   by some updaters and launchers): the job allows it, so such programs do
   not fail. That child is no longer in the tree; the folder match still
@@ -120,6 +126,19 @@ session and starts a new one; that costs an extra snapshot, not data.
 - On Linux under Proton or Wine the image is the Wine loader, not the game
   exe. The install-folder match does not see such games yet; matching the
   command line is future work.
+
+### What to start: `LaunchSpec`
+
+`TrackedTree::spawn` takes a `LaunchSpec`, plain data, so nothing the
+core sets is lost on the way:
+
+- `program`, `current_dir`;
+- `args`: a list (quoted for the OS as needed) or, on Windows only, a raw
+  command line passed exactly as written (store clients often hand over
+  arguments that do not follow the quoting rules). A raw command line on
+  Linux fails with `ProcessError::RawCommandLineIsWindowsOnly`;
+- `env`: Asobia's own environment with changes, or exactly the listed
+  variables (Windows programs need at least `SystemRoot`).
 
 ### Programs that ask for administrator rights
 
@@ -161,25 +180,25 @@ pid list does not change, the poller answers from memory.
   resume must find the thread suspended exactly once. If the process
   cannot be put into the job or resumed, it is ended before it ran and
   `spawn` fails; the core can start it plainly and use the folder match.
-- `TrackedTree::spawn` starts a copy of the caller's `Command`
-  (program, arguments, environment changes, working folder) and leaves the
-  caller's `Command` as it was, so that plain start works. Not copied,
-  because `Command` does not tell: `env_clear`, standard streams, Windows
-  creation flags.
 - The game's standard input, output and error are closed (connected to
   nothing): a game must not hold the daemon's pipes. Capturing a game's
   output, if ever needed, will be a separate call.
 - **The job Asobia runs in.** Some terminals, IDEs and app containers run
   their programs in a job that kills them all when it closes; a game
-  started from there would inherit it and die with Asobia. Before each
-  tracked start Asobia looks at its own job:
-  - not in a job, or the job lets children out silently: nothing to do;
-  - the job allows breakaway: the game is started with
-    `CREATE_BREAKAWAY_FROM_JOB`, so it leaves that job (if a job further
-    up refuses, the start is retried without it);
-  - the job forbids breakaway and kills on close: the game is started
-    anyway and `TrackedTree::outer_job_kills_game()` says so. The core
-    should warn the user. Asobia does not try to escape such a job.
+  started from there would inherit it and die with Asobia.
+  `processes::outer_job_kills_games()` answers before any launch, so the
+  core can warn first. At each tracked start Asobia looks at its own job:
+  - not in a job, or a job that does not kill on close (the Program
+    Compatibility Assistant puts programs in such a harmless job): the
+    game stays in it, nothing to do;
+  - kills on close, but lets children out silently: nothing to do;
+  - kills on close and allows breakaway: the game is started with
+    `CREATE_BREAKAWAY_FROM_JOB` and leaves it (if a job further up
+    refuses, the start is retried without it, and the game is reported
+    as at risk);
+  - kills on close and forbids breakaway: the game is started anyway and
+    `TrackedTree::outer_job_kills_game()` says so. Asobia does not try to
+    escape such a job.
   The daemon is normally started detached by the client, outside such
   jobs. Only the nearest job can be asked; a job further up that kills on
   close is not seen.
@@ -198,15 +217,23 @@ The poller pays these prices, from cheap to dear:
 3. Opening a process for its image path, start time and session. Only for
    processes not seen before, and again for those that could not be read.
 4. The session of hidden processes (`WTSEnumerateProcessesW`, about 5 ms).
-   Only when a new hidden process appears.
+   Only when a new hidden process appears. If that call fails, it is not
+   tried again for a minute (`SESSIONS_RETRY_AFTER`), the poller reports
+   it once (`ProcessPoller::take_sessions_failure`, for the core's log),
+   and meanwhile hidden processes have no session, so **name-only matches
+   are off**.
 
-On Linux every list reads `/proc/<pid>/stat` of every process (to leave
-out zombies) and the full list also reads each program link.
+On Linux there is no cheap pid list: to leave out zombies, every poll
+reads `/proc/<pid>/stat` of every process, and the full list also reads
+each program link. Measured in WSL with 307 processes: **about 4.2 ms per
+poll** (median; 0.1 ms with 7 processes), 11 ms for a full snapshot, and
+polling every 2 s cost about 0.3 % of one core.
 
 Polling every 2 s while a game runs and every 5 s while the guard waits
 stays well under one percent of one core even on a busy PC (numbers in
-spike S6). A `TrackedTree` answer costs one call
-(`QueryInformationJobObject`) on Windows.
+spike S6). On Windows the tree's pid list
+costs one call (`QueryInformationJobObject`); the session rule also needs
+a poll for the exe names.
 
 A possible later saving, not built: hold handles to the found game
 processes and wait on them, listing again only when they all exit.
