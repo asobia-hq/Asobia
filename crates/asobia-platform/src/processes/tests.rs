@@ -255,7 +255,13 @@ fn an_excluded_helper_does_not_keep_the_session_alive() {
     let plan = format!("also:{}|60000|{CHILD_SLEEP_MS}", store_client.display());
     let mut tree = TrackedTree::spawn(&helper_spec(&game_exe, &plan))
         .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
-    let game = InstallDirMatcher::new([&game_dir]).excluding([exe_named("StoreClient")]);
+    // Windows compares names without case, Linux exactly.
+    let listed_as = if cfg!(windows) {
+        "StoreClient"
+    } else {
+        "storeclient"
+    };
+    let game = InstallDirMatcher::new([&game_dir]).excluding([exe_named(listed_as)]);
     assert!(eventually(|| tree.live_count().unwrap_or(0) == 2));
     assert_eq!(session_count(&mut tree, &game), 1);
     // The game exits; the store client keeps running.
