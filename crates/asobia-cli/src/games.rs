@@ -3,15 +3,14 @@
 //! `docs/cli.md`, "The games file".
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use asobia_saves::{Anchor, Exclusion, GameInfo, GameKey, SaveRule};
 use serde::{Deserialize, Serialize};
 
 use crate::args::Args;
-use crate::outcome::{Fail, describe};
+use crate::files;
+use crate::outcome::Fail;
 
 const GAMES_FILE: &str = "games.json";
 const GAMES_FORMAT: u32 = 1;
@@ -40,23 +39,10 @@ pub struct Game {
 impl GamesFile {
     /// Reads the games file of the data folder; no file means no games.
     pub fn load(data_dir: &Path) -> Result<GamesFile, Fail> {
-        let bytes = match fs::read(path(data_dir)) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(GamesFile {
-                    format: GAMES_FORMAT,
-                    ..GamesFile::default()
-                });
-            }
-            Err(e) => {
-                return Err(Fail::error(format!(
-                    "reading {GAMES_FILE} failed: {}",
-                    describe(&e)
-                )));
-            }
-        };
-        let file: GamesFile = serde_json::from_slice(&bytes)
-            .map_err(|e| Fail::error(format!("{GAMES_FILE} is damaged: {e}")))?;
+        let file = files::read::<GamesFile>(data_dir, GAMES_FILE)?.unwrap_or(GamesFile {
+            format: GAMES_FORMAT,
+            ..GamesFile::default()
+        });
         if file.format != GAMES_FORMAT {
             return Err(Fail::error(format!(
                 "{GAMES_FILE} has format {}; this build reads format {GAMES_FORMAT}",
@@ -66,25 +52,11 @@ impl GamesFile {
         Ok(file)
     }
 
-    /// Writes the whole file through a draft and a rename, so a crash
-    /// leaves the old file or the new one, never half of one.
+    /// Writes the whole file. Two commands writing at once each write a
+    /// whole file; the later one wins.
     pub fn save(&self, data_dir: &Path) -> Result<(), Fail> {
-        let failed =
-            |e: io::Error| Fail::error(format!("writing {GAMES_FILE} failed: {}", describe(&e)));
-        let text = serde_json::to_vec_pretty(self).map_err(|e| Fail::error(e.to_string()))?;
-        fs::create_dir_all(data_dir).map_err(failed)?;
-        let draft = data_dir.join(format!("{GAMES_FILE}.part"));
-        let mut file = fs::File::create(&draft).map_err(failed)?;
-        file.write_all(&text)
-            .and_then(|()| file.sync_all())
-            .map_err(failed)?;
-        drop(file);
-        fs::rename(&draft, path(data_dir)).map_err(failed)
+        files::replace(data_dir, GAMES_FILE, self)
     }
-}
-
-fn path(data_dir: &Path) -> PathBuf {
-    data_dir.join(GAMES_FILE)
 }
 
 /// Reads a game key from the command line.
@@ -113,6 +85,29 @@ pub fn parse_rule(text: &str) -> Result<SaveRule, Fail> {
     Ok(rule)
 }
 
+/// Whether the rule names no folder of its own: `<winAppData>`,
+/// `<home>/**`, `<home>/*`. The scan warns about such a rule
+/// (`ScanWarning::WholeKnownFolder`); this is the same test, made before
+/// any scan, for rules that are about to be stored.
+pub fn takes_whole_folder(rule: &SaveRule) -> bool {
+    rule.as_str()
+        .split('/')
+        .skip(1)
+        .all(|part| part.chars().all(|c| c == '*' || c == '?'))
+}
+
+/// Refuses a rule that takes a whole known folder: restoring it could
+/// remove every other program's files there.
+pub fn refuse_whole_folder(rule: &SaveRule) -> Result<(), Fail> {
+    if takes_whole_folder(rule) {
+        return Err(Fail::Usage(format!(
+            "{rule} takes the whole <{}> folder; name the game's own folder in it",
+            rule.anchor().name()
+        )));
+    }
+    Ok(())
+}
+
 pub fn parse_exclusion(text: &str) -> Result<Exclusion, Fail> {
     Exclusion::parse(text).map_err(|e| Fail::Usage(format!("{text}: {e}")))
 }
@@ -124,6 +119,18 @@ pub fn resolve(data_dir: &Path, args: &Args, key: &str) -> Result<Game, Fail> {
     let key = game_key(key)?;
     let file = GamesFile::load(data_dir)?;
     let entry = file.games.get(&key);
+    // A mistake in the games file is not a mistake on the command line:
+    // say where it is, and exit with 1.
+    let from_file =
+        |fail: Fail| Fail::error(format!("{GAMES_FILE}, game {key}: {}", fail.message()));
+    if let Some(entry) = entry {
+        for text in &entry.rules {
+            parse_rule(text).map_err(from_file)?;
+        }
+        for text in &entry.exclusions {
+            parse_exclusion(text).map_err(from_file)?;
+        }
+    }
     let rule_texts: Vec<String> = match args.values("--rule") {
         given if !given.is_empty() => given.into_iter().map(str::to_owned).collect(),
         _ => match entry {
@@ -192,6 +199,23 @@ mod tests {
             "Game/saves",
         ] {
             assert!(matches!(parse_rule(text), Err(Fail::Usage(_))), "{text}");
+        }
+    }
+
+    #[test]
+    fn rules_without_a_folder_of_their_own_take_the_whole_folder() {
+        for text in [
+            "<home>",
+            "<home>/",
+            "<home>/**",
+            "<home>/*",
+            "<winAppData>/**/*",
+            "<home>/?",
+        ] {
+            assert!(takes_whole_folder(&parse_rule(text).unwrap()), "{text}");
+        }
+        for text in ["<home>/*.sav", "<winAppData>/Game", "<home>/**/Game/*"] {
+            assert!(!takes_whole_folder(&parse_rule(text).unwrap()), "{text}");
         }
     }
 

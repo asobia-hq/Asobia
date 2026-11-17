@@ -5,12 +5,13 @@
 use std::io::{self, BufRead, IsTerminal, Write};
 
 use asobia_saves::{
-    LeftAlone, ManifestRef, PlannedFile, ReadOptions, RestorePlan, RestoreSummary, SnapshotKind,
-    Vault,
+    GameKey, KeptFile, LeftAlone, ManifestRef, PlannedFile, ReadOptions, RestorePlan,
+    RestoreSummary, SavesError, ScanReport, ScanWarning, SnapshotKind, Vault,
 };
 
 use crate::args::Args;
 use crate::games::{self, Game};
+use crate::history;
 use crate::outcome::{Done, Fail, Outcome, describe};
 use crate::saves_cmd::{manifest_ref, new_snapshot, print_report, refuse_if_pending, scan_game};
 use crate::setup::Setup;
@@ -28,22 +29,59 @@ pub fn restore(setup: &Setup, args: &Args, key: &str, wanted: &str) -> Outcome {
     put_back(setup, args, &vault, &game, &target)
 }
 
-/// `saves undo <game>`: restores the newest `pre_restore` snapshot, the
-/// state right before the last restore.
+/// `saves undo <game>`: puts back the undo snapshot of the last restore
+/// this computer's command line ran on this game. Only a restore that
+/// really ran counts (see `history.rs`); the newest `pre_restore`
+/// snapshot may belong to one that was refused.
 pub fn undo(setup: &Setup, args: &Args, key: &str) -> Outcome {
     let game = games::resolve(setup.data_dir(), args, key)?;
+    let key = &game.info.key;
     let vault = setup.open_vault()?;
-    let (newest, unreadable) = snapshots::newest_pre_restore(&vault, &game.info.key)?;
-    if unreadable > 0 {
-        println!("warning: {unreadable} snapshot(s) of this game could not be read");
-    }
-    let Some(target) = newest else {
+    let by_name = setup.hint(&format!("asobia saves restore {key} <snapshot>"), true);
+    let Some(last) = history::last_restore(setup.data_dir(), vault.id(), key)? else {
         return Err(Fail::error(format!(
-            "{} has no restore to undo",
-            game.info.key
+            "no restore of {key} by this computer's command line is known in this vault; \
+             to go back anyway, restore a snapshot by name: {by_name}"
         )));
     };
-    put_back(setup, args, &vault, &game, &target)
+    if last.state == history::State::Started {
+        return Err(Fail::error(format!(
+            "the last restore of {key} never said how it ended (was the command stopped?); \
+             run {}, check the files, then restore by name: {by_name}. \
+             Its undo snapshot is {}",
+            setup.hint("asobia vault recover", false),
+            last.pre_restore
+        )));
+    }
+    let Some(target) = snapshots::by_id(&vault, key, last.pre_restore)? else {
+        return Err(Fail::error(format!(
+            "the undo snapshot {} of the last restore is no longer in the vault",
+            last.pre_restore
+        )));
+    };
+    // A manifest that cannot be read could be anything, even a later
+    // undo point this computer did not record. Do not guess past it.
+    let (newer, older) = snapshots::unreadable_around(&vault, key, &target)?;
+    if !newer.is_empty() {
+        for name in &newer {
+            println!("unreadable: {name}");
+        }
+        return Err(Fail::error(format!(
+            "{} snapshot(s) newer than the undo point cannot be read; nothing was changed. \
+             Check them, then restore by name: {by_name}",
+            newer.len()
+        )));
+    }
+    let done = put_back(setup, args, &vault, &game, &target)?;
+    if older.is_empty() {
+        Ok(done)
+    } else {
+        println!(
+            "warning: {} older snapshot(s) of {key} cannot be read; `saves verify` says more",
+            older.len()
+        );
+        Ok(Done::Incomplete)
+    }
 }
 
 /// The restore itself, shared by `restore` and `undo`.
@@ -54,15 +92,12 @@ fn put_back(
     game: &Game,
     target: &ManifestRef,
 ) -> Outcome {
-    refuse_if_pending(vault, &game.info.key)?;
+    let key = &game.info.key;
+    refuse_if_pending(setup, vault, key)?;
     let manifest = vault.read_manifest(target)?;
-    println!(
-        "restore {} of {}",
-        snapshots::describe(&manifest),
-        game.info.key
-    );
+    println!("restore {} of {key}", snapshots::describe(&manifest));
 
-    let (mut report, plan) = scan_and_plan(setup, vault, game, target)?;
+    let (mut report, plan) = scan_and_plan(setup, vault, game, target, true)?;
     print_plan(&plan);
     if plan.replace.is_empty() && plan.add.is_empty() && plan.remove.is_empty() {
         println!("nothing to change: the files already match the snapshot");
@@ -79,7 +114,7 @@ fn put_back(
         // Time passed while the user read the plan. The undo snapshot must
         // hold the files as they are now, and the user must have seen what
         // will really happen.
-        let (again, plan_again) = scan_and_plan(setup, vault, game, target)?;
+        let (again, plan_again) = scan_and_plan(setup, vault, game, target, false)?;
         if plan_again != plan {
             return Err(Fail::error(
                 "the save files changed while the plan was shown; nothing was changed, run the command again",
@@ -88,7 +123,8 @@ fn put_back(
         report = again;
     }
 
-    let info = new_snapshot(setup, game, SnapshotKind::PreRestore, None)?;
+    let label = format!("before restoring {}", manifest.id);
+    let info = new_snapshot(setup, game, SnapshotKind::PreRestore, Some(&label))?;
     let pre_restore = vault.capture_scan(info, &report, &ReadOptions::default())?;
     if !pre_restore.complete {
         return Err(Fail::error(
@@ -96,20 +132,83 @@ fn put_back(
         ));
     }
     println!("undo snapshot {} taken", pre_restore.id);
-    let summary = vault.restore(target, &manifest_ref(&pre_restore), &report, setup.places())?;
-    Ok(print_summary(&summary, &game.info.key))
+    let mut record = history::Record {
+        vault: vault.id(),
+        game: key.clone(),
+        target: manifest.id,
+        pre_restore: pre_restore.id,
+        state: history::State::Started,
+        at: jiff::Timestamp::now(),
+    };
+    // Written first: if this command is stopped during the restore, undo
+    // must know that it cannot tell what happened.
+    history::save(setup.data_dir(), &record)
+        .map_err(|e| Fail::error(format!("{}; nothing was restored", e.message())))?;
+    let result = vault.restore(target, &manifest_ref(&pre_restore), &report, setup.places());
+    record.state = if result.is_ok() {
+        history::State::Done
+    } else {
+        history::State::Failed
+    };
+    let recorded = history::save(setup.data_dir(), &record);
+    let summary = match result {
+        Ok(summary) => summary,
+        Err(err) => {
+            if let SavesError::RestoreRolledBack { kept, .. } = &err {
+                print_kept(kept);
+            }
+            if let Err(e) = recorded {
+                println!("warning: {}", e.message());
+            }
+            return Err(err.into());
+        }
+    };
+    let mut done = print_summary(setup, &summary, key);
+    if let Err(e) = recorded {
+        println!(
+            "warning: the restore ran but could not be recorded ({}); `saves undo` will not find it. \
+             To take it back: {}",
+            e.message(),
+            setup.hint(
+                &format!("asobia saves restore {key} {}", pre_restore.id),
+                true
+            )
+        );
+        done = Done::Incomplete;
+    }
+    Ok(done)
 }
 
 /// A fresh scan of the current files, and the plan of restoring `target`
-/// over them. Refuses a scan that missed files: they could be overwritten
-/// without being in the undo snapshot.
+/// over them. Refuses a scan that missed files (they could be overwritten
+/// without being in the undo snapshot) and a rule that takes a whole known
+/// folder (the restore could remove other programs' files there).
 fn scan_and_plan(
     setup: &Setup,
     vault: &Vault,
     game: &Game,
     target: &ManifestRef,
-) -> Result<(asobia_saves::ScanReport, RestorePlan), Fail> {
+    show_warnings: bool,
+) -> Result<(ScanReport, RestorePlan), Fail> {
     let report = scan_game(setup, game);
+    if show_warnings {
+        for warning in &report.warnings {
+            println!("warning: {warning}");
+        }
+        for unresolved in &report.unresolved {
+            println!("unresolved {}: {}", unresolved.rule, unresolved.reason);
+        }
+    }
+    if let Some(ScanWarning::WholeKnownFolder(root)) = report
+        .warnings
+        .iter()
+        .find(|w| matches!(w, ScanWarning::WholeKnownFolder(_)))
+    {
+        return Err(Fail::error(format!(
+            "a rule takes the whole <{root}> folder, so a restore could remove other programs' files there; \
+             nothing was changed. Use rules that name the game's own folder"
+        )));
+    }
     if !report.looks_complete() {
         print_report(&report);
         return Err(Fail::error(
@@ -200,12 +299,15 @@ fn left_alone_reason(why: LeftAlone) -> &'static str {
     }
 }
 
-fn print_summary(summary: &RestoreSummary, key: &asobia_saves::GameKey) -> Done {
+fn print_summary(setup: &Setup, summary: &RestoreSummary, key: &GameKey) -> Done {
     println!(
         "restored: {} replaced, {} added, {} removed, {} unchanged",
         summary.replaced, summary.added, summary.removed, summary.unchanged
     );
-    println!("to take it back: asobia saves undo {key}");
+    println!(
+        "to take it back: {}",
+        setup.hint(&format!("asobia saves undo {key}"), true)
+    );
     let mut done = Done::Ok;
     if summary.not_restored > 0 {
         println!(
@@ -214,11 +316,8 @@ fn print_summary(summary: &RestoreSummary, key: &asobia_saves::GameKey) -> Done 
         );
         done = Done::Incomplete;
     }
-    for kept in &summary.kept {
-        println!(
-            "kept aside for a human: <{}>/{} (now at <{}>/{})",
-            kept.root, kept.path, kept.root, kept.work_file
-        );
+    if !summary.kept.is_empty() {
+        print_kept(&summary.kept);
         done = Done::Incomplete;
     }
     if summary.unguarded_moves > 0 {
@@ -228,8 +327,51 @@ fn print_summary(summary: &RestoreSummary, key: &asobia_saves::GameKey) -> Done 
         );
     }
     if !summary.cleaned_up {
-        println!("work files were not all cleaned up; `asobia vault recover` finishes that");
+        println!(
+            "work files were not all cleaned up; {} finishes that",
+            setup.hint("asobia vault recover", false)
+        );
         done = Done::Incomplete;
     }
     done
+}
+
+/// Files a restore moved aside and could not give back or prove to be in
+/// the vault. Nothing deletes them; a human should look.
+pub fn print_kept(kept: &[KeptFile]) {
+    for line in kept_lines(kept) {
+        println!("{line}");
+    }
+}
+
+fn kept_lines(kept: &[KeptFile]) -> Vec<String> {
+    kept.iter()
+        .map(|k| {
+            format!(
+                "kept aside for a human: <{}>/{} is now at <{}>/{}",
+                k.root, k.path, k.root, k.work_file
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asobia_saves::{RelPath, RootToken};
+
+    #[test]
+    fn kept_files_are_named_in_placeholder_form() {
+        let kept = [KeptFile {
+            root: RootToken::new("winAppData").unwrap(),
+            path: RelPath::new("Game/a.sav").unwrap(),
+            work_file: "~asobia-restore-1/old/0".into(),
+        }];
+        assert_eq!(
+            kept_lines(&kept),
+            [
+                "kept aside for a human: <winAppData>/Game/a.sav is now at <winAppData>/~asobia-restore-1/old/0"
+            ]
+        );
+    }
 }

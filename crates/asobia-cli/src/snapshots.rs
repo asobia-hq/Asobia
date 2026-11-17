@@ -23,25 +23,59 @@ pub fn find(vault: &Vault, game: &GameKey, wanted: &str) -> Result<ManifestRef, 
     if wanted.is_empty() {
         return Err(Fail::Usage("the snapshot id is empty".into()));
     }
-    let wanted = wanted.to_ascii_lowercase();
     let matches: Vec<ManifestRef> = vault
         .list_game_manifests(game)?
         .into_iter()
-        .filter(|r| {
-            r.file_name.starts_with(&wanted)
-                || id_of(&r.file_name).is_some_and(|id| id.starts_with(&wanted))
-        })
+        .filter(|r| names(&r.file_name, wanted))
         .collect();
     match matches.as_slice() {
         [one] => Ok(one.clone()),
         [] => Err(Fail::error(format!(
-            "{game} has no snapshot {wanted}; see `asobia saves list {game}`"
+            "{game} has no snapshot {wanted} in this vault (`saves list` shows them)"
         ))),
         many => Err(Fail::Usage(format!(
             "{wanted} names {} snapshots of {game}; give more of the id",
             many.len()
         ))),
     }
+}
+
+/// Whether `wanted` is the start of the snapshot id or of the manifest
+/// file name. Letter case does not count: ids are lowercase, file names
+/// have an upper case `T` and `Z` in their time.
+fn names(file_name: &str, wanted: &str) -> bool {
+    let wanted = wanted.to_ascii_lowercase();
+    file_name.to_ascii_lowercase().starts_with(&wanted)
+        || id_of(file_name).is_some_and(|id| id.starts_with(&wanted))
+}
+
+/// The snapshot of `game` with exactly this id, if the vault has it.
+pub fn by_id(vault: &Vault, game: &GameKey, id: Uuid) -> Result<Option<ManifestRef>, Fail> {
+    let id = id.to_string();
+    Ok(vault
+        .list_game_manifests(game)?
+        .into_iter()
+        .find(|r| id_of(&r.file_name).as_deref() == Some(id.as_str())))
+}
+
+/// The manifests of `game` that cannot be read, split into those newer
+/// than `chosen` and the rest.
+pub fn unreadable_around(
+    vault: &Vault,
+    game: &GameKey,
+    chosen: &ManifestRef,
+) -> Result<(Vec<String>, Vec<String>), Fail> {
+    let (mut newer, mut older) = (Vec::new(), Vec::new());
+    for manifest_ref in vault.list_game_manifests(game)? {
+        if vault.read_manifest(&manifest_ref).is_err() {
+            if manifest_ref.file_name > chosen.file_name {
+                newer.push(manifest_ref.file_name);
+            } else {
+                older.push(manifest_ref.file_name);
+            }
+        }
+    }
+    Ok((newer, older))
 }
 
 /// For each id, its shortest start (at least [`MIN_SHOWN_ID`] characters)
@@ -65,25 +99,6 @@ pub fn short_ids(ids: &[String]) -> Vec<String> {
 
 fn common_start(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
-}
-
-/// The newest `pre_restore` snapshot of a game: the one `saves undo`
-/// restores. Manifests that cannot be read are passed over and counted.
-pub fn newest_pre_restore(
-    vault: &Vault,
-    game: &GameKey,
-) -> Result<(Option<ManifestRef>, usize), Fail> {
-    let mut unreadable = 0;
-    for manifest_ref in vault.list_game_manifests(game)?.into_iter().rev() {
-        match vault.read_manifest(&manifest_ref) {
-            Ok(m) if m.kind == SnapshotKind::PreRestore => {
-                return Ok((Some(manifest_ref), unreadable));
-            }
-            Ok(_) => {}
-            Err(_) => unreadable += 1,
-        }
-    }
-    Ok((None, unreadable))
 }
 
 /// A time as the command line shows it: `2026-11-17 18:02:55 UTC`.
@@ -127,6 +142,21 @@ mod tests {
         );
         assert_eq!(id_of("notes.json"), None);
         assert_eq!(id_of("x"), None);
+    }
+
+    #[test]
+    fn a_snapshot_is_named_by_its_id_or_its_file_name_in_any_case() {
+        let name = "20261117T120000Z-0193a5e2-7c1d-7000-8000-000000000001-0193a5e2-7c1d-7000-8000-00000000000a.json";
+        for wanted in [
+            "20261117T12",
+            "20261117t12",
+            "0193a5e2-7c1d-7000-8000-00000000000a",
+            "0193A5E2",
+        ] {
+            assert!(names(name, wanted), "{wanted}");
+        }
+        assert!(!names(name, "20261118"));
+        assert!(!names(name, "0193a5e2-7c1d-7000-8000-000000000001"));
     }
 
     #[test]

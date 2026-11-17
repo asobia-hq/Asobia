@@ -43,7 +43,7 @@ pub fn add(setup: &Setup, args: &Args, key: &str) -> Outcome {
         return Err(Fail::Usage("give at least one --rule".into()));
     }
     for rule in &rules {
-        games::parse_rule(rule)?;
+        games::refuse_whole_folder(&games::parse_rule(rule)?)?;
     }
     for exclusion in args.values("--exclude") {
         games::parse_exclusion(exclusion)?;
@@ -69,7 +69,7 @@ pub fn add(setup: &Setup, args: &Args, key: &str) -> Outcome {
 pub fn list_games(setup: &Setup) -> Outcome {
     let file = GamesFile::load(setup.data_dir())?;
     let mut counts: BTreeMap<GameKey, usize> = BTreeMap::new();
-    if setup.vault_dir().join("VAULT").is_file() {
+    if setup.has_vault() {
         for manifest_ref in setup.open_vault()?.list_manifests()? {
             *counts.entry(manifest_ref.game).or_default() += 1;
         }
@@ -103,7 +103,7 @@ pub fn status(setup: &Setup, args: &Args, key: &str) -> Outcome {
     let game = games::resolve(setup.data_dir(), args, key)?;
     let report = scan_game(setup, &game);
     print_report(&report);
-    let vault = match setup.vault_dir().join("VAULT").is_file() {
+    let vault = match setup.has_vault() {
         true => setup.open_vault()?,
         false => {
             println!("no snapshots yet");
@@ -112,7 +112,10 @@ pub fn status(setup: &Setup, args: &Args, key: &str) -> Outcome {
     };
     let key = &game.info.key;
     if vault.pending_restores()?.iter().any(|p| &p.game == key) {
-        println!("an unfinished restore blocks this game; run `asobia vault recover`");
+        println!(
+            "an unfinished restore blocks this game; run {}",
+            setup.hint("asobia vault recover", false)
+        );
     }
     let Some(newest) = vault.list_game_manifests(key)?.pop() else {
         println!("no snapshots yet");
@@ -143,8 +146,8 @@ pub fn snapshot(setup: &Setup, args: &Args, key: &str) -> Outcome {
     print_report(&report);
     if !report.looks_complete() && !args.switch("--allow-incomplete") {
         return Err(Fail::error(
-            "nothing was saved; close the game or fix the warnings, \
-             or give --allow-incomplete to keep what was found",
+            "nothing was saved: the scan says the snapshot would be incomplete; \
+             close the game or fix the warnings, or give --allow-incomplete to keep what was found",
         ));
     }
     let vault = setup.open_or_create_vault()?;
@@ -158,12 +161,14 @@ pub fn snapshot(setup: &Setup, args: &Args, key: &str) -> Outcome {
         stored_bytes(&manifest)
     );
     if manifest.complete {
-        Ok(Done::Ok)
-    } else {
-        println!("the snapshot is incomplete:");
-        print_skipped(&manifest);
-        Ok(Done::Incomplete)
+        return Ok(Done::Ok);
     }
+    // The scan was fine, but reading failed for some files (the game holds
+    // one open). Half a backup beats none, so the snapshot stays; it says
+    // itself that it is incomplete, and so does the exit code.
+    println!("the snapshot was kept, but it is incomplete; these files are not in it:");
+    print_skipped(&manifest);
+    Ok(Done::Incomplete)
 }
 
 /// `saves list <game>`: the game's snapshots, oldest first.
@@ -311,11 +316,16 @@ pub fn manifest_ref(manifest: &SnapshotManifest) -> ManifestRef {
 }
 
 /// The game's pending restore, if any, as a refusal to go on.
-pub fn refuse_if_pending(vault: &asobia_saves::Vault, key: &GameKey) -> Result<(), Fail> {
+pub fn refuse_if_pending(
+    setup: &Setup,
+    vault: &asobia_saves::Vault,
+    key: &GameKey,
+) -> Result<(), Fail> {
     match vault.pending_restores()?.iter().find(|p| &p.game == key) {
         Some(pending) => Err(Fail::error(format!(
-            "restore {} of {key} is unfinished; run `asobia vault recover`",
-            pending.op
+            "restore {} of {key} is unfinished; run {}",
+            pending.op,
+            setup.hint("asobia vault recover", false)
         ))),
         None => Ok(()),
     }

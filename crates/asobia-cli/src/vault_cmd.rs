@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::args::Args;
 use crate::games;
 use crate::outcome::{Done, Fail, Outcome};
+use crate::restore_cmd;
 use crate::setup::Setup;
 use crate::snapshots;
 
@@ -20,8 +21,11 @@ pub fn info(setup: &Setup) -> Outcome {
         Some(id) => println!("this device: {id}"),
         None => println!("this device: no id yet (made with the first snapshot)"),
     }
-    if !setup.vault_dir().join("VAULT").is_file() {
-        println!("no vault yet; `asobia saves snapshot` makes one");
+    if !setup.has_vault() {
+        println!(
+            "no vault yet; {} makes one",
+            setup.hint("asobia saves snapshot <game>", false)
+        );
         return Ok(Done::Ok);
     }
     let vault = setup.open_vault()?;
@@ -34,7 +38,10 @@ pub fn info(setup: &Setup) -> Outcome {
         println!("unfinished restore {} of {}", p.op, p.game);
     }
     if !pending.is_empty() {
-        println!("run `asobia vault recover` to settle them");
+        println!(
+            "run {} to settle them",
+            setup.hint("asobia vault recover", false)
+        );
     }
     Ok(Done::Ok)
 }
@@ -55,7 +62,7 @@ pub fn gc(setup: &Setup, args: &Args) -> Outcome {
             "nothing was changed; with --apply, dropped snapshots and unused objects go to the quarantine for {} days",
             asobia_saves::QUARANTINE_DAYS
         );
-        return Ok(Done::Ok);
+        return Ok(retention_outcome(&plan));
     }
     let device = setup.device_id()?;
     let plan = vault.apply_retention(&policy, now)?;
@@ -86,11 +93,17 @@ pub fn gc(setup: &Setup, args: &Args) -> Outcome {
             println!("the quarantine was not emptied: the vault shows {devices} devices")
         }
     }
-    Ok(if plan.skipped_games.is_empty() {
+    Ok(retention_outcome(&plan))
+}
+
+/// The same for a preview and a real run: a game retention had to leave
+/// alone (an unreadable manifest) makes the run incomplete.
+fn retention_outcome(plan: &RetentionPlan) -> Done {
+    if plan.skipped_games.is_empty() {
         Done::Ok
     } else {
         Done::Incomplete
-    })
+    }
 }
 
 fn print_retention(plan: &RetentionPlan, verb: &str) {
@@ -136,17 +149,17 @@ pub fn recover(setup: &Setup) -> Outcome {
                     crate::outcome::describe(e)
                 );
                 println!(
-                    "  if it cannot be fixed: asobia vault abandon {} {}",
-                    recovered.game, recovered.op
+                    "  if it cannot be fixed: {}",
+                    setup.hint(
+                        &format!("asobia vault abandon {} {}", recovered.game, recovered.op),
+                        false
+                    )
                 );
             }
         }
-        for kept in &recovered.kept {
+        if !recovered.kept.is_empty() {
             kept_any = true;
-            println!(
-                "  kept aside for a human: <{}>/{} (now at <{}>/{})",
-                kept.root, kept.path, kept.root, kept.work_file
-            );
+            restore_cmd::print_kept(&recovered.kept);
         }
     }
     match (failed, kept_any) {
@@ -180,7 +193,10 @@ pub fn abandon(setup: &Setup, key: &str, wanted: &str) -> Outcome {
     println!("restore {op} of {key} is abandoned; no file was changed or deleted");
     match abandoned.pre_restore {
         Some(id) => {
-            println!("the snapshot from before it: {id} (`asobia saves restore {key} {id}`)")
+            println!(
+                "the snapshot from before it: {id}; to put it back: {}",
+                setup.hint(&format!("asobia saves restore {key} {id}"), true)
+            )
         }
         None => {
             println!("its journal could not be read, so the snapshot from before it is unknown")

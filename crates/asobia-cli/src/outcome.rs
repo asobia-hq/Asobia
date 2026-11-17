@@ -43,7 +43,9 @@ impl From<SavesError> for Fail {
     fn from(err: SavesError) -> Self {
         let mut message = describe(&err);
         if matches!(err, SavesError::RestorePending) {
-            message.push_str("; run `asobia vault recover`");
+            message.push_str(
+                "; run `asobia vault recover` with the same --data, --vault and --folder options",
+            );
         }
         if matches!(err, SavesError::VaultBusy) {
             message.push_str(" (another asobia command is running?)");
@@ -59,8 +61,13 @@ pub fn describe(err: &dyn Error) -> String {
     let mut text = err.to_string();
     let mut source = err.source();
     while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
+        // Many errors already say their cause in their own text
+        // ("restore refused: <the refusal>"); say it once.
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
         source = cause.source();
     }
     text
@@ -79,5 +86,24 @@ pub fn finish(outcome: Outcome) -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asobia_saves::Refusal;
+
+    #[test]
+    fn a_cause_already_in_the_text_is_not_repeated() {
+        let err = SavesError::from(Refusal::ScanIncomplete);
+        let text = describe(&err);
+        assert_eq!(text.matches("not complete").count(), 1, "{text}");
+        let io = SavesError::Io {
+            op: "read",
+            path: "VAULT".into(),
+            source: std::io::Error::other("disk on fire"),
+        };
+        assert_eq!(describe(&io), "read failed on VAULT: disk on fire");
     }
 }

@@ -7,7 +7,11 @@
 // of an integration test; there too a failure must stop the test.
 #![expect(clippy::unwrap_used, reason = "test helpers, a panic fails the test")]
 
+#[path = "support/unreadable.rs"]
+mod unreadable;
+
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -49,19 +53,33 @@ impl Sandbox {
         fs::read_to_string(self.saves().join(name)).ok()
     }
 
+    /// `--folder winAppData=<the fake folder>`.
+    fn folder_option(&self) -> OsString {
+        let mut folder = OsString::from("winAppData=");
+        folder.push(self.app_data());
+        folder
+    }
+
     /// Runs `asobia` with this sandbox's folders, no terminal and no
     /// overrides from the environment.
     fn run(&self, args: &[&str]) -> Run {
-        let mut folder = std::ffi::OsString::from("winAppData=");
-        folder.push(self.app_data());
+        let mut all: Vec<OsString> = vec![
+            "--data".into(),
+            self.data().into(),
+            "--folder".into(),
+            self.folder_option(),
+        ];
+        all.extend(args.iter().map(OsString::from));
+        self.run_raw(&all, &[])
+    }
+
+    /// Runs `asobia` with exactly these arguments and variables.
+    fn run_raw(&self, args: &[OsString], env: &[(&str, &OsStr)]) -> Run {
         let output = Command::new(env!("CARGO_BIN_EXE_asobia"))
-            .arg("--data")
-            .arg(self.data())
-            .arg("--folder")
-            .arg(folder)
             .args(args)
             .env_remove("ASOBIA_VAULT")
             .env_remove("ASOBIA_DATA_DIR")
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -98,6 +116,17 @@ impl Sandbox {
         list.lines()
             .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
             .collect()
+    }
+
+    /// The manifest files of the game, oldest first.
+    fn manifests(&self) -> Vec<PathBuf> {
+        let dir = self.data().join("vault/snapshots").join(GAME);
+        let mut names: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        names.sort();
+        names
     }
 
     /// Every file of the vault with its content.
@@ -303,4 +332,293 @@ fn command_line_mistakes_exit_with_two() {
     ] {
         s.run(args).expect_code(2);
     }
+}
+
+/// Snapshot, change the file, restore: the undo point holds "second".
+/// Returns the full id of the first snapshot: short ids grow as more
+/// snapshots arrive.
+fn one_good_restore(s: &Sandbox) -> String {
+    s.write("a.sav", "first");
+    s.run(&[
+        "saves",
+        "add",
+        GAME,
+        "--rule",
+        "<winAppData>/MyGame",
+        "--exclude",
+        "**/b.sav",
+    ])
+    .ok();
+    s.run(&["saves", "snapshot", GAME]).ok();
+    let name = s.manifests()[0]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let first = name[name.len() - 41..name.len() - 5].to_owned();
+    s.write("a.sav", "second");
+    s.run(&["saves", "restore", GAME, &first, "--yes"]).ok();
+    assert_eq!(s.read("a.sav").as_deref(), Some("first"));
+    first
+}
+
+#[test]
+fn a_restore_refused_after_its_undo_snapshot_is_not_an_undo_point() {
+    // Red team t6: a second data folder inside the save folder makes the
+    // engine refuse the restore after the undo snapshot was taken.
+    let s = Sandbox::new();
+    let first = one_good_restore(&s);
+    s.write("a.sav", "third");
+    let vault = s.data().join("vault");
+    let args: Vec<OsString> = vec![
+        "--data".into(),
+        s.saves().into(),
+        "--vault".into(),
+        vault.into(),
+        "--folder".into(),
+        s.folder_option(),
+        "saves".into(),
+        "restore".into(),
+        GAME.into(),
+        first.as_str().into(),
+        "--rule".into(),
+        "<winAppData>/MyGame".into(),
+        "--yes".into(),
+    ];
+    let refused = s.run_raw(&args, &[]);
+    refused.expect_code(1);
+    // The refusal says its reason once, not twice.
+    let reason = "would be changed";
+    assert_eq!(
+        refused.stderr().matches(reason).count(),
+        1,
+        "{}",
+        refused.stderr()
+    );
+    assert_eq!(s.read("a.sav").as_deref(), Some("third"));
+
+    s.run(&["saves", "undo", GAME, "--yes"]).ok();
+    assert_eq!(s.read("a.sav").as_deref(), Some("second"));
+}
+
+#[test]
+fn an_incomplete_undo_snapshot_is_not_an_undo_point() {
+    let s = Sandbox::new();
+    let first = one_good_restore(&s);
+    // The first snapshot did not look at b.sav (the game's rules excluded
+    // it), so the plan leaves it alone and never reads it; the undo
+    // snapshot must read it, and cannot.
+    s.write("a.sav", "third");
+    s.write("b.sav", "busy");
+    let Some(lock) = unreadable::make_unreadable(&s.saves().join("b.sav")) else {
+        return; // this user can read anything; nothing to show
+    };
+    let out = s.run(&[
+        "saves",
+        "restore",
+        GAME,
+        &first,
+        "--exclude",
+        "**/*.txt",
+        "--yes",
+    ]);
+    out.expect_code(1);
+    assert!(
+        out.stderr().contains("nothing was restored"),
+        "{}",
+        out.stderr()
+    );
+    drop(lock);
+    assert_eq!(s.read("a.sav").as_deref(), Some("third"));
+
+    s.run(&["saves", "undo", GAME, "--yes"]).ok();
+    assert_eq!(s.read("a.sav").as_deref(), Some("second"));
+}
+
+#[test]
+fn a_snapshot_that_could_not_read_a_file_is_kept_and_says_so() {
+    let s = Sandbox::new();
+    s.add_game();
+    s.write("a.sav", "fine");
+    s.write("b.sav", "busy");
+    let Some(lock) = unreadable::make_unreadable(&s.saves().join("b.sav")) else {
+        return; // this user can read anything; nothing to show
+    };
+    let out = s.run(&["saves", "snapshot", GAME]).expect_code(3);
+    drop(lock);
+    assert!(out.contains("kept, but it is incomplete"), "{out}");
+    assert!(out.contains("b.sav"), "{out}");
+    let list = s.run(&["saves", "list", GAME]).ok();
+    assert!(list.contains("incomplete"), "{list}");
+}
+
+#[test]
+fn undo_refuses_to_guess_past_an_unreadable_newer_snapshot() {
+    let s = Sandbox::new();
+    one_good_restore(&s);
+    s.write("a.sav", "third");
+    s.run(&["saves", "snapshot", GAME]).ok();
+    let manifests = s.manifests();
+    let newest = manifests.last().unwrap();
+    let kept_text = fs::read(newest).unwrap();
+    fs::write(newest, "{").unwrap();
+
+    let out = s.run(&["saves", "undo", GAME, "--yes"]);
+    out.expect_code(1);
+    assert!(out.stderr().contains("cannot be read"), "{}", out.stderr());
+    assert_eq!(s.read("a.sav").as_deref(), Some("third"));
+
+    // An unreadable snapshot older than the undo point does not stop
+    // undo, but the run is not a clean one.
+    fs::write(newest, kept_text).unwrap();
+    fs::write(&manifests[0], "{").unwrap();
+    s.run(&["saves", "undo", GAME, "--yes"]).expect_code(3);
+    assert_eq!(s.read("a.sav").as_deref(), Some("second"));
+}
+
+#[test]
+fn empty_folders_on_the_command_line_are_mistakes() {
+    let s = Sandbox::new();
+    let data: OsString = s.data().into();
+    for args in [
+        vec!["--data", "", "vault", "info"],
+        vec!["--vault", "", "vault", "info"],
+        vec!["--folder", "winAppData=", "vault", "info"],
+    ] {
+        let args: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+        s.run_raw(&args, &[("ASOBIA_DATA_DIR", &data)])
+            .expect_code(2);
+    }
+}
+
+#[test]
+fn options_beat_variables_and_an_empty_variable_is_unset() {
+    let s = Sandbox::new();
+    s.write("a.sav", "x");
+    let elsewhere = s.dir.path().join("elsewhere");
+    let empty = OsString::new();
+    let snapshot = |env: &[(&str, &OsStr)]| {
+        let args: Vec<OsString> = [
+            OsString::from("--data"),
+            s.data().into(),
+            "--folder".into(),
+            s.folder_option(),
+            "saves".into(),
+            "snapshot".into(),
+            GAME.into(),
+            "--rule".into(),
+            "<winAppData>/MyGame".into(),
+        ]
+        .into();
+        s.run_raw(&args, env).ok();
+    };
+    snapshot(&[("ASOBIA_VAULT", elsewhere.as_os_str())]);
+    snapshot(&[("ASOBIA_VAULT", &empty), ("ASOBIA_DATA_DIR", &empty)]);
+    assert!(s.data().join("vault/VAULT").is_file());
+    assert!(!elsewhere.exists());
+    assert_eq!(s.manifests().len(), 2);
+}
+
+#[test]
+fn whole_folder_rules_are_refused_for_add_and_restore() {
+    let s = Sandbox::new();
+    for rule in ["<winAppData>", "<winAppData>/**", "<winAppData>/*"] {
+        s.run(&["saves", "add", GAME, "--rule", rule])
+            .expect_code(2);
+    }
+    let first = one_good_restore(&s);
+    s.write("a.sav", "third");
+    fs::create_dir_all(s.app_data().join("Other")).unwrap();
+    fs::write(s.app_data().join("Other/o.sav"), "someone else's").unwrap();
+    let out = s.run(&[
+        "saves",
+        "restore",
+        GAME,
+        &first,
+        "--rule",
+        "<winAppData>",
+        "--yes",
+    ]);
+    out.expect_code(1);
+    assert!(
+        out.stdout().contains("warning: a rule takes the whole"),
+        "{}",
+        out.stdout()
+    );
+    assert!(
+        out.stderr().contains("whole <winAppData> folder"),
+        "{}",
+        out.stderr()
+    );
+    let out = s.run(&["saves", "undo", GAME, "--rule", "<winAppData>/**", "--yes"]);
+    out.expect_code(1);
+    assert_eq!(s.read("a.sav").as_deref(), Some("third"));
+    assert!(s.app_data().join("Other/o.sav").is_file());
+}
+
+#[test]
+fn a_snapshot_is_found_by_the_start_of_its_file_name() {
+    let s = Sandbox::new();
+    s.write("a.sav", "x");
+    s.add_game();
+    s.run(&["saves", "snapshot", GAME]).ok();
+    let name = s.manifests()[0]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    s.run(&["saves", "pin", GAME, &name[..12]]).ok();
+    s.run(&["saves", "unpin", GAME, &name[..12].to_lowercase()])
+        .ok();
+}
+
+#[test]
+fn hints_say_which_options_are_needed_again() {
+    let s = Sandbox::new();
+    s.write("a.sav", "first");
+    s.run(&["saves", "snapshot", GAME, "--rule", "<winAppData>/MyGame"])
+        .ok();
+    let first = s.snapshot_ids().remove(0);
+    s.write("a.sav", "second");
+    let out = s
+        .run(&[
+            "saves",
+            "restore",
+            GAME,
+            &first,
+            "--rule",
+            "<winAppData>/MyGame",
+            "--yes",
+        ])
+        .ok();
+    assert!(
+        out.contains("`asobia saves undo local-mygame` with the same --data, --folder and --rule as this command"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_bad_rule_in_the_games_file_names_the_file() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.data()).unwrap();
+    fs::write(
+        s.data().join("games.json"),
+        r#"{"format": 1, "games": {"local-mygame": {"title": "x", "rules": ["MyGame"]}}}"#,
+    )
+    .unwrap();
+    let out = s.run(&["saves", "status", GAME]);
+    out.expect_code(1);
+    assert!(out.stderr().contains("games.json"), "{}", out.stderr());
+}
+
+#[test]
+fn gc_exits_alike_in_a_preview_and_for_real_when_a_game_is_left_alone() {
+    let s = Sandbox::new();
+    s.write("a.sav", "x");
+    s.add_game();
+    s.run(&["saves", "snapshot", GAME]).ok();
+    s.run(&["saves", "snapshot", GAME]).ok();
+    fs::write(&s.manifests()[0], "{").unwrap();
+    let out = s.run(&["vault", "gc"]).expect_code(3);
+    assert!(out.contains("left alone"), "{out}");
 }

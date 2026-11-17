@@ -71,7 +71,12 @@ const OS_CFG_NEEDLES: &[&str] = &[
 /// Test-only files outside `asobia-platform` that may still use OS `cfg`.
 /// Test fixtures sometimes need an OS call (`asobia-saves` makes folder
 /// links: a symlink on Linux, a junction on Windows); product code never.
-const OS_CFG_TEST_FILES: &[(&str, &str)] = &[("asobia-saves", "src/test_support.rs")];
+/// The command line's tests make a file unreadable (a lock without
+/// sharing on Windows, no permission on Linux).
+const OS_CFG_TEST_FILES: &[(&str, &str)] = &[
+    ("asobia-saves", "src/test_support.rs"),
+    ("asobia-cli", "tests/support/unreadable.rs"),
+];
 
 const SAVES: &str = "asobia-saves";
 

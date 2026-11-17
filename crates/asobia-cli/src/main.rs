@@ -7,7 +7,9 @@
 //! | `args.rs` | reads words and `--flags` |
 //! | `outcome.rs` | how a command ends, and its exit code |
 //! | `setup.rs` | where the data folder, the vault and the known folders are |
+//! | `files.rs` | writing the small JSON files of the data folder safely |
 //! | `games.rs` | the games file: each game's save rules |
+//! | `history.rs` | the restores that ran, so `saves undo` finds the right one |
 //! | `snapshots.rs` | naming snapshots by a short id |
 //! | `saves_cmd.rs` | `saves add, games, scan, status, snapshot, list, verify, export, pin` |
 //! | `restore_cmd.rs` | `saves restore` and `saves undo` |
@@ -17,7 +19,9 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod files;
 mod games;
+mod history;
 mod ludusavi_cmd;
 mod outcome;
 mod restore_cmd;
