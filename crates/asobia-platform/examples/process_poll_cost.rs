@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_platform::processes::{ProcessPoller, snapshot};
+use asobia_platform::processes::{ProcessPoller, current_session, snapshot};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,11 +61,18 @@ fn cost(runs: u64) {
     println!("processes: {}", list.len());
     println!("image unreadable: {}", hidden.len());
     println!("start time unknown: {no_start}");
+    let ours = current_session();
+    let no_session = hidden.iter().filter(|p| p.session.is_none()).count();
+    println!("hidden with unknown session: {no_session}");
     let mut names: BTreeMap<String, usize> = BTreeMap::new();
     for process in hidden {
-        *names
-            .entry(process.exe_name.to_string_lossy().into_owned())
-            .or_default() += 1;
+        let mark = if process.session == ours {
+            " (our session)"
+        } else {
+            ""
+        };
+        let name = process.exe_name.to_string_lossy();
+        *names.entry(format!("{name}{mark}")).or_default() += 1;
     }
     for (name, count) in names {
         println!("  hidden: {name} x{count}");

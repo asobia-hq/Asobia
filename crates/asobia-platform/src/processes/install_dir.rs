@@ -11,18 +11,24 @@ use super::ProcessInfo;
 ///
 /// The match is lexical, part by part, so `C:\Fallout` does not match
 /// `C:\Fallout 2\game.exe`. On Windows letters compare without case and
-/// both `\` and `/` separate parts; on Linux the comparison is exact and
-/// only `/` separates. Links are never followed: the image path is
-/// compared as the OS reports it. If an install folder is reached through
-/// a link, pass the folder in both forms.
+/// both `\` and `/` separate parts; `\\?\C:\x`, `\\.\C:\x` and `C:\x` are
+/// the same folder, and so are `\\?\UNC\server\share\x` and
+/// `\\server\share\x`. On Linux the comparison is exact and only `/`
+/// separates. Links are never followed: the image path is compared as the
+/// OS reports it. If an install folder is reached through a link, pass the
+/// folder in both forms.
 ///
-/// A folder that is not absolute, or is the root of a drive, matches
-/// nothing: it would match half the system.
+/// A folder that is not absolute, or is the root of a drive or share,
+/// matches nothing: it would match half the system.
 #[derive(Clone)]
 pub struct InstallDirMatcher {
     dirs: Vec<Vec<String>>,
     excluded: HashSet<String>,
     names_when_hidden: HashSet<String>,
+    /// Name-only matches must come from this session (see
+    /// [`ProcessInfo::session`]): a service or another user may run a
+    /// program with the same name.
+    session: Option<u32>,
     windows_rules: bool,
 }
 
@@ -32,8 +38,9 @@ pub enum MatchedBy {
     /// Its image path lies inside an install folder.
     ImagePath,
     /// Its image path could not be read (an elevated or foreign process),
-    /// but its exe name is one the caller listed for this game. Weaker:
-    /// two games can share an exe name.
+    /// but its exe name is one the caller listed for this game, and it
+    /// runs in the user's own session. Weaker: two games can share an exe
+    /// name.
     ExeNameOnly,
 }
 
@@ -61,12 +68,15 @@ impl InstallDirMatcher {
     {
         let dirs = dirs
             .into_iter()
-            .filter_map(|dir| install_dir_parts(dir.as_ref().as_os_str(), windows_rules))
+            .filter_map(|dir| absolute_parts(dir.as_ref().as_os_str(), windows_rules))
+            .filter(|dir| dir.names.len() > dir.root)
+            .map(|dir| dir.names)
             .collect();
         Self {
             dirs,
             excluded: HashSet::new(),
             names_when_hidden: HashSet::new(),
+            session: super::current_session(),
             windows_rules,
         }
     }
@@ -86,7 +96,8 @@ impl InstallDirMatcher {
     }
 
     /// Exe names that count when the image path of a process cannot be
-    /// read. Usually the `.exe` files found in the install folder.
+    /// read, if the process runs in the user's own session. Usually the
+    /// `.exe` files found in the install folder.
     pub fn or_by_name_when_hidden<I, S>(mut self, exe_names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -100,10 +111,12 @@ impl InstallDirMatcher {
 
     /// Whether a program file lies inside one of the install folders.
     pub fn contains(&self, image: &Path) -> bool {
-        let parts = path_parts(image.as_os_str(), self.windows_rules);
+        let Some(image) = absolute_parts(image.as_os_str(), self.windows_rules) else {
+            return false;
+        };
         self.dirs
             .iter()
-            .any(|dir| parts.len() > dir.len() && parts.starts_with(dir))
+            .any(|dir| image.names.len() > dir.len() && image.names.starts_with(dir))
     }
 
     /// The processes of the game in a process list.
@@ -126,11 +139,19 @@ impl InstallDirMatcher {
         }
         match &process.image {
             Some(image) => self.contains(image).then_some(MatchedBy::ImagePath),
-            None => self
-                .names_when_hidden
-                .contains(&name)
-                .then_some(MatchedBy::ExeNameOnly),
+            None => {
+                let ours = process.session.is_some() && process.session == self.session;
+                let listed = self.names_when_hidden.contains(&name);
+                (ours && listed).then_some(MatchedBy::ExeNameOnly)
+            }
         }
+    }
+
+    /// Sets the session name-only matches must come from. Only for tests.
+    #[cfg(test)]
+    fn in_session(mut self, session: Option<u32>) -> Self {
+        self.session = session;
+        self
     }
 }
 
@@ -145,42 +166,66 @@ impl std::fmt::Debug for InstallDirMatcher {
     }
 }
 
-/// The parts of an install folder, or `None` if it may not be used: not
-/// absolute, or a root.
-fn install_dir_parts(dir: &OsStr, windows_rules: bool) -> Option<Vec<String>> {
-    let text = dir.to_string_lossy();
-    let parts = path_parts(dir, windows_rules);
-    let (absolute, min_parts) = if windows_rules {
-        let unc = text.starts_with(r"\\") || text.starts_with("//");
-        let drive = parts
-            .first()
-            .is_some_and(|p| p.len() == 2 && p.ends_with(':'));
-        // `C:\x` is a drive and one name; `\\server\share\x` is two parts
-        // of root and one name.
-        (unc || drive, if unc { 3 } else { 2 })
-    } else {
-        (text.starts_with('/'), 1)
-    };
-    (absolute && parts.len() >= min_parts).then_some(parts)
+/// An absolute path split into names, ready to compare.
+struct Parts {
+    /// Empty parts and `.` dropped, letters case-folded under the Windows
+    /// rules. `..` stays a name: the OS never reports it, so a folder
+    /// holding it simply matches nothing.
+    names: Vec<String>,
+    /// How many of the first names are the root: a drive (`C:`) is one, a
+    /// server and a share are two, the Linux `/` is none.
+    root: usize,
 }
 
-/// Splits a path into its names, ready to compare: empty parts and `.`
-/// dropped, Windows long-path prefixes removed, letters case-folded under
-/// the Windows rules. `..` stays a name: the OS never reports it, so a
-/// folder holding it simply matches nothing.
-fn path_parts(path: &OsStr, windows_rules: bool) -> Vec<String> {
+/// Splits an absolute path, or `None` if it is not absolute.
+fn absolute_parts(path: &OsStr, windows_rules: bool) -> Option<Parts> {
     let text = path.to_string_lossy();
-    let parts: Vec<&str> = if windows_rules {
-        let text = text
-            .strip_prefix(r"\\?\UNC\")
-            .or_else(|| text.strip_prefix(r"\\?\"))
-            .unwrap_or(&text);
-        text.split(['\\', '/']).collect()
+    if !windows_rules {
+        let rest = text.strip_prefix('/')?;
+        return Some(Parts {
+            names: names(rest.split('/'), false),
+            root: 0,
+        });
+    }
+    let text = text.replace('/', "\\");
+    // The long-path (`\\?\`) and device (`\\.\`) forms name the same files
+    // as the plain forms.
+    let strip = |prefixes: &[&str]| prefixes.iter().find_map(|p| text.strip_prefix(p));
+    let (rest, is_share) = if let Some(rest) = strip(&[r"\\?\UNC\", r"\\.\UNC\"]) {
+        (rest, true)
+    } else if let Some(rest) = strip(&[r"\\?\", r"\\.\"]) {
+        (rest, false)
+    } else if let Some(rest) = strip(&[r"\\"]) {
+        (rest, true)
     } else {
-        text.split('/').collect()
+        (text.as_str(), false)
     };
-    parts
-        .into_iter()
+    if is_share {
+        // `\\server\share\...`: the server and the share are the root.
+        let names = names(rest.split('\\'), true);
+        return (names.len() >= 2).then_some(Parts { names, root: 2 });
+    }
+    let mut segments = rest.split('\\');
+    let drive = segments.next()?;
+    let is_drive = drive.len() == 2
+        && drive.ends_with(':')
+        && drive.starts_with(|c: char| c.is_ascii_alphabetic());
+    if !is_drive {
+        // `Games\x`, or `C:Games\x` (relative to the drive's current
+        // folder), or a volume name we do not handle.
+        return None;
+    }
+    let mut all = vec![drive.to_ascii_uppercase()];
+    all.extend(names(segments, true));
+    Some(Parts {
+        names: all,
+        root: 1,
+    })
+}
+
+/// The names of path segments: empty ones and `.` dropped, case folded.
+fn names<'a>(segments: impl Iterator<Item = &'a str>, windows_rules: bool) -> Vec<String> {
+    segments
         .filter(|part| !part.is_empty() && *part != ".")
         .map(|part| fold_case(part, windows_rules))
         .collect()
@@ -190,8 +235,11 @@ fn name_key(name: &OsStr, windows_rules: bool) -> String {
     fold_case(&name.to_string_lossy(), windows_rules)
 }
 
-/// Upper-cases letter by letter, as NTFS compares names: one letter to one
-/// letter, so `ß` stays `ß` instead of turning into `SS`.
+/// Upper-cases letter by letter: one letter to one letter, so `ß` stays
+/// `ß` instead of turning into `SS`. Close to how NTFS compares names but
+/// not the same table: a few letters that NTFS keeps apart compare equal
+/// here (dotless `ı` and `I`, long `ſ` and `S`). That can only make the
+/// match wider, never miss a game.
 fn fold_case(text: &str, windows_rules: bool) -> String {
     if !windows_rules {
         return text.to_owned();
@@ -214,6 +262,8 @@ mod tests {
 
     use super::*;
 
+    const OUR_SESSION: Option<u32> = Some(1);
+
     fn process(name: &str, image: Option<&str>) -> ProcessInfo {
         ProcessInfo {
             pid: 7,
@@ -221,15 +271,16 @@ mod tests {
             exe_name: OsString::from(name),
             image: image.map(PathBuf::from),
             started: None,
+            session: OUR_SESSION,
         }
     }
 
     fn windows(dirs: &[&str]) -> InstallDirMatcher {
-        InstallDirMatcher::with_rules(dirs, true)
+        InstallDirMatcher::with_rules(dirs, true).in_session(OUR_SESSION)
     }
 
     fn linux(dirs: &[&str]) -> InstallDirMatcher {
-        InstallDirMatcher::with_rules(dirs, false)
+        InstallDirMatcher::with_rules(dirs, false).in_session(OUR_SESSION)
     }
 
     #[test]
@@ -251,6 +302,12 @@ mod tests {
     }
 
     #[test]
+    fn a_longer_path_elsewhere_does_not_match() {
+        let m = linux(&["/games/fallout"]);
+        assert!(!m.contains(Path::new("/other/place/deep/game")));
+    }
+
+    #[test]
     fn the_folder_itself_is_not_a_program_inside_it() {
         let m = linux(&["/games/fallout"]);
         assert!(!m.contains(Path::new("/games/fallout")));
@@ -262,9 +319,20 @@ mod tests {
         let m = windows(&[r"d:/games/FALLOUT\"]);
         assert!(m.contains(Path::new(r"D:\Games\Fallout\Fallout.exe")));
         assert!(m.contains(Path::new(r"\\?\D:\Games\Fallout\Fallout.exe")));
+        assert!(m.contains(Path::new(r"\\.\D:\Games\Fallout\Fallout.exe")));
         assert!(m.contains(Path::new(r"D:\Games\.\Fallout\Fallout.exe")));
         let unc = windows(&[r"\\nas\games\Fallout"]);
         assert!(unc.contains(Path::new(r"\\?\UNC\nas\games\Fallout\f.exe")));
+        assert!(!unc.contains(Path::new(r"\\nas\other\Fallout\f.exe")));
+    }
+
+    #[test]
+    fn a_long_path_folder_one_level_under_a_drive_matches() {
+        // `std::fs::canonicalize` returns this form.
+        let m = windows(&[r"\\?\C:\Games"]);
+        assert!(m.contains(Path::new(r"C:\Games\x.exe")));
+        let unc = windows(&[r"\\?\UNC\nas\games\G"]);
+        assert!(unc.contains(Path::new(r"\\nas\games\G\x.exe")));
     }
 
     #[test]
@@ -284,17 +352,33 @@ mod tests {
 
     #[test]
     fn roots_and_relative_folders_match_nothing() {
-        for dir in [r"C:\", "C:", r"Games\Fallout", r"\\nas\games", ""] {
+        let windows_dirs = [
+            r"C:\",
+            "C:",
+            r"\\?\C:\",
+            r"\\.\C:\",
+            r"Games\Fallout",
+            r"C:Games\Fallout",
+            r"\\nas\games",
+            r"\\?\UNC\nas\games",
+            "",
+        ];
+        for dir in windows_dirs {
             let m = windows(&[dir]);
             assert!(!m.contains(Path::new(r"C:\Games\Fallout\f.exe")), "{dir}");
+            assert!(!m.contains(Path::new(r"C:\f.exe")), "{dir}");
             assert!(!m.contains(Path::new(r"\\nas\games\f.exe")), "{dir}");
         }
-        for dir in ["/", "games/fallout", ""] {
-            assert!(
-                !linux(&[dir]).contains(Path::new("/games/fallout/f")),
-                "{dir}"
-            );
+        for dir in ["/", "games/fallout", "games", ""] {
+            let m = linux(&[dir]);
+            assert!(!m.contains(Path::new("/games/fallout/f")), "{dir}");
         }
+    }
+
+    #[test]
+    fn a_relative_image_matches_nothing() {
+        let m = linux(&["/games/fallout"]);
+        assert!(!m.contains(Path::new("games/fallout/f")));
     }
 
     #[test]
@@ -330,6 +414,24 @@ mod tests {
     }
 
     #[test]
+    fn a_name_fallback_needs_the_users_own_session() {
+        let service = ProcessInfo {
+            session: Some(0),
+            ..process("game.exe", None)
+        };
+        let unknown = ProcessInfo {
+            session: None,
+            ..process("game.exe", None)
+        };
+        let m = windows(&[r"D:\G"]).or_by_name_when_hidden(["game.exe"]);
+        assert!(m.find(&[service, unknown.clone()]).is_empty());
+        // Unknown on both sides is not "the same session" either.
+        let blind = m.clone().in_session(None);
+        assert!(blind.find(&[unknown]).is_empty());
+        assert_eq!(m.find(&[process("game.exe", None)]).len(), 1);
+    }
+
+    #[test]
     fn a_name_fallback_never_beats_a_known_path() {
         let list = [process("game", Some("/elsewhere/game"))];
         let m = linux(&["/games/g"]).or_by_name_when_hidden(["game"]);
@@ -339,6 +441,8 @@ mod tests {
     #[test]
     fn debug_hides_the_folders() {
         let m = linux(&["/srv/someone/games"]);
-        assert!(!format!("{m:?}").contains("someone"));
+        let shown = format!("{m:?}");
+        assert!(shown.contains("dirs: 1"));
+        assert!(!shown.contains("someone"));
     }
 }
