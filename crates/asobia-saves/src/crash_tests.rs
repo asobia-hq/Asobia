@@ -11,15 +11,23 @@
 //!
 //! What this does not cover is said in `docs/spec/saves-invariants.md`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use uuid::Uuid;
 
+use crate::capture::ReadOptions;
 use crate::error::SavesError;
 use crate::fs::{Fs, StdFs};
+use crate::names::NameCase;
 use crate::names::RelPath;
+use crate::placeholders::Placeholders;
+use crate::rules::{Anchor, SaveRule};
+use crate::scan::{ScanOptions, scan};
 use crate::test_support::{CrashingFs, app_data, new_snapshot};
 use crate::vault::Vault;
+use crate::writer::NewSnapshot;
 
 /// Safety stop, far above what the scenarios need.
 const MAX_STEPS: usize = 10_000;
@@ -145,4 +153,61 @@ fn a_crash_while_exporting_never_touches_the_vault() {
         }
     }
     panic!("export never finished within {MAX_STEPS} steps");
+}
+
+#[test]
+fn a_crash_while_snapshotting_a_scan_keeps_old_and_new_consistent() {
+    // The game folder, scanned once with the real file system.
+    let game = tempfile::tempdir().unwrap();
+    for (path, content) in files() {
+        let path = game.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let mut places = Placeholders::new(NameCase::Insensitive);
+    places
+        .set_folder(Anchor::Home, game.path().to_path_buf())
+        .unwrap();
+    let rules = [SaveRule::parse("<home>/Game").unwrap()];
+    let report = scan(&StdFs, &places, &rules, &ScanOptions::default());
+    assert_eq!(report.files.len(), files().len());
+    let once = ReadOptions {
+        attempts: 1,
+        pause: Duration::ZERO,
+    };
+
+    for step in 0..MAX_STEPS {
+        let dir = tempfile::tempdir().unwrap();
+        let before = take_snapshot(&Vault::open_or_create(dir.path()).unwrap()).unwrap();
+
+        // The crashing file system serves the game files too, so a crash
+        // can also hit while a game file is being read.
+        let result = Vault::open_with(CrashingFs::new(step), dir.path()).and_then(|vault| {
+            let info = NewSnapshot {
+                roots: BTreeMap::new(),
+                ..new_snapshot()
+            };
+            vault.capture_scan(info, &report, &once)
+        });
+
+        let ids = check_after_crash(dir.path(), step);
+        assert!(
+            ids.contains(&before),
+            "step {step}: the older snapshot is gone"
+        );
+        assert!(ids.len() <= 2, "step {step}: unexpected snapshots {ids:?}");
+        if let Ok(manifest) = result {
+            // After a crash nothing works any more, so a snapshot that
+            // finished saw no crash, and must be whole.
+            assert!(manifest.complete, "step {step}: Ok but incomplete");
+            assert!(ids.contains(&manifest.id), "step {step}: Ok but not there");
+            assert!(
+                step > 30,
+                "finished after only {step} steps; is the crashing fs wired in?"
+            );
+            eprintln!("scan snapshot crash test: {step} crash points checked");
+            return;
+        }
+    }
+    panic!("the snapshot never finished within {MAX_STEPS} steps");
 }

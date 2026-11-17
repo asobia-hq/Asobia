@@ -38,6 +38,18 @@ pub struct SnapshotManifest {
     pub complete: bool,
 }
 
+fn check_root_declared(
+    roots: &BTreeMap<RootToken, RootInfo>,
+    root: &RootToken,
+    path: &RelPath,
+) -> Result<(), String> {
+    if roots.contains_key(root) {
+        Ok(())
+    } else {
+        Err(format!("{path} uses undeclared root {root}"))
+    }
+}
+
 /// Who the snapshot belongs to. Also the shape of a game passport in
 /// `games/<key>.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,12 +62,12 @@ pub struct GameInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootInfo {
-    /// Where the root is, in placeholder form, like `<winAppData>` or
-    /// `<root>/userdata/<storeUserId>`. The name says "resolved" because
-    /// the rule's wildcards are already filled in; the placeholders are
-    /// kept on purpose, because an absolute path carries the user's name
-    /// and would not fit another PC. Turning it into a real folder is the
-    /// job of path expansion at restore time.
+    /// Where the root is, in placeholder form. Today the scan always
+    /// writes the folder placeholder alone (`<winAppData>`); the name
+    /// "resolved" is historical and stays because it is part of format 1.
+    /// The placeholder is kept on purpose: an absolute path carries the
+    /// user's name and would not fit another PC. Turning it into a real
+    /// folder is the job of the placeholders at restore time.
     pub resolved: String,
 }
 
@@ -99,9 +111,16 @@ pub enum SnapshotKind {
 pub enum SkipReason {
     /// Left out on purpose by a rule (logs, shader caches). Not a failure.
     Excluded,
-    /// The file name cannot be stored safely (see [`RelPath`]). Not a
-    /// failure of the snapshot, but shown to the user.
+    /// The file name cannot be stored safely (see [`RelPath`]). A failure:
+    /// the file (or everything in the folder) is missing from the snapshot.
+    /// The recorded path is a display form of the name (see
+    /// `docs/spec/vault-format.md`).
     UnsupportedName,
+    /// A symbolic link, a junction or another entry that is not a plain
+    /// file or folder. Asobia never follows or stores them. A failure:
+    /// people move save folders with junctions, and a snapshot that missed
+    /// the saves behind one must not say it is complete.
+    NotAFile,
     /// Another program held the file open.
     Busy,
     /// The file kept changing while it was read.
@@ -120,12 +139,29 @@ pub enum SkipReason {
 }
 
 impl SkipReason {
+    /// The reason as the manifest writes it, such as `not_a_file`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SkipReason::Excluded => "excluded",
+            SkipReason::UnsupportedName => "unsupported_name",
+            SkipReason::NotAFile => "not_a_file",
+            SkipReason::Busy => "busy",
+            SkipReason::ChangedDuringSnapshot => "changed_during_snapshot",
+            SkipReason::CloudOnly => "cloud_only",
+            SkipReason::ReadError => "read_error",
+            SkipReason::StoreError => "store_error",
+            SkipReason::Unknown => "unknown",
+        }
+    }
+
     /// Whether this file should have been stored. A snapshot with such a
     /// skip is incomplete (invariant 10).
     pub fn is_failure(self) -> bool {
         match self {
-            SkipReason::Excluded | SkipReason::UnsupportedName | SkipReason::Unknown => false,
-            SkipReason::Busy
+            SkipReason::Excluded | SkipReason::Unknown => false,
+            SkipReason::UnsupportedName
+            | SkipReason::NotAFile
+            | SkipReason::Busy
             | SkipReason::ChangedDuringSnapshot
             | SkipReason::CloudOnly
             | SkipReason::ReadError
@@ -153,9 +189,10 @@ impl SnapshotManifest {
 
     /// Checks the rules every reader relies on. Returns the first problem.
     ///
-    /// Paths are compared the way Windows compares them (ignoring case),
-    /// so a manifest that is fine on Linux can still be restored on
-    /// Windows without two files landing on one.
+    /// Stored files are compared the way Windows compares names (ignoring
+    /// case), so a manifest that is fine on Linux can still be restored on
+    /// Windows without two files landing on one. Skipped paths are only
+    /// shown, never restored, so they only need a declared root.
     pub fn check(&self) -> Result<(), String> {
         if self.format != MANIFEST_FORMAT {
             return Err(format!("format {} is not {MANIFEST_FORMAT}", self.format));
@@ -163,16 +200,12 @@ impl SnapshotManifest {
 
         check_roots(&self.roots)?;
         let mut files = FileKeys::default();
-        let all = self
-            .entries
-            .iter()
-            .map(|e| (&e.root, &e.path))
-            .chain(self.skipped.iter().map(|s| (&s.root, &s.path)));
-        for (root, path) in all {
-            if !self.roots.contains_key(root) {
-                return Err(format!("{path} uses undeclared root {root}"));
-            }
-            files.add(root, path)?;
+        for entry in &self.entries {
+            check_root_declared(&self.roots, &entry.root, &entry.path)?;
+            files.add(&entry.root, &entry.path)?;
+        }
+        for skipped in &self.skipped {
+            check_root_declared(&self.roots, &skipped.root, &skipped.path)?;
         }
 
         let has_failure = self.skipped.iter().any(|s| s.reason.is_failure());
@@ -297,9 +330,20 @@ mod tests {
         assert!(m.check().is_err());
 
         let mut m = sample_manifest();
+        m.skipped.push(Skipped {
+            root: RootToken::new("winDocuments").unwrap(),
+            ..skipped("x", SkipReason::Excluded)
+        });
+        assert!(m.check().is_err(), "a skip under an undeclared root");
+
+        // Skips are only shown, never restored: one may share a stored
+        // file's name (found by review: a display name clashing with a
+        // real save used to cost that save).
+        let mut m = sample_manifest();
         m.skipped
             .push(skipped("Game/save1.sav", SkipReason::Excluded));
-        assert!(m.check().is_err(), "stored and skipped at once");
+        m.skipped.push(skipped("GAME", SkipReason::Excluded));
+        assert!(m.check().is_ok());
     }
 
     /// Found by review: these all pass on Linux but break on Windows.
@@ -312,13 +356,17 @@ mod tests {
         assert!(m.check().is_err(), "same file in another case");
 
         let mut m = sample_manifest();
-        m.skipped.push(skipped("Game", SkipReason::Excluded));
+        let mut file = m.entries[0].clone();
+        file.path = RelPath::new("Game").unwrap();
+        m.entries.push(file);
         assert!(m.check().is_err(), "Game is a file and a folder");
 
         let mut m = sample_manifest();
         m.entries[0].path = RelPath::new("ΑΣ").unwrap();
-        m.skipped.push(skipped("ας", SkipReason::Excluded));
-        assert!(m.check().is_err(), "final sigma folds like NTFS");
+        let mut sigma = m.entries[0].clone();
+        sigma.path = RelPath::new("ασ").unwrap();
+        m.entries.push(sigma);
+        assert!(m.check().is_err(), "sigma folds like NTFS");
 
         let mut m = sample_manifest();
         m.roots.insert(
@@ -344,5 +392,23 @@ mod tests {
             "a complete manifest with a new skip reason is still readable"
         );
         assert!(m.check_writable().is_err());
+    }
+
+    #[test]
+    fn reason_names_match_the_manifest() {
+        for reason in [
+            SkipReason::Excluded,
+            SkipReason::UnsupportedName,
+            SkipReason::NotAFile,
+            SkipReason::Busy,
+            SkipReason::ChangedDuringSnapshot,
+            SkipReason::CloudOnly,
+            SkipReason::ReadError,
+            SkipReason::StoreError,
+            SkipReason::Unknown,
+        ] {
+            let json = serde_json::to_string(&reason).unwrap();
+            assert_eq!(json, format!("\"{}\"", reason.as_str()));
+        }
     }
 }

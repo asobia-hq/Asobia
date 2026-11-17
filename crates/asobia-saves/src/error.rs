@@ -71,6 +71,11 @@ pub enum SavesError {
     #[error(transparent)]
     InvalidName(#[from] InvalidName),
 
+    /// The scan stopped at its file limit, so a snapshot from it would
+    /// miss files. Scan again with a higher limit.
+    #[error("the scan stopped early and cannot become a snapshot")]
+    ScanStoppedEarly,
+
     // ----- export ----------------------------------------------------------------
     #[error("the export folder is not empty")]
     ExportTargetNotEmpty,

@@ -171,6 +171,7 @@ If you want to read the code, start here:
 
 - `crates/asobia-saves/src/lib.rs`: a map of the save engine;
 - `docs/spec/vault-format.md`: how snapshots are stored on disk;
+- `docs/spec/save-paths.md`: how a rule like `<winAppData>/Game` turns into the files of a snapshot;
 - `docs/spec/saves-invariants.md`: the promises the save engine keeps, and the tests behind each one;
 - `cargo xtask check-deps` and `cargo xtask hygiene`: the rules every change must pass.
 

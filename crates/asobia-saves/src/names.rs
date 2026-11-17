@@ -6,7 +6,7 @@
 //! All three types check themselves when built and when read from JSON.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,8 +21,10 @@ pub struct InvalidName {
 
 const MAX_KEY_LEN: usize = 100;
 const MAX_PATH_LEN: usize = 4096;
-/// The longest file name NTFS and ext4 accept, in bytes (NTFS counts
-/// UTF-16 units, so this is a safe lower bound).
+/// The longest file name NTFS accepts, in UTF-16 units. Checked that way
+/// for names in paths (a 100-letter Japanese save name is about 300 bytes
+/// of UTF-8 and still a valid Windows name). Other uses count bytes, which
+/// is never more permissive.
 const MAX_PART_LEN: usize = 255;
 
 /// Stable key of a game in the vault, such as `steam-1245620` or
@@ -94,6 +96,12 @@ impl RootToken {
         &self.0
     }
 
+    /// A token from a fixed name in the code, such as a placeholder name.
+    /// Not checked here; the tests of the callers check every such name.
+    pub(crate) fn known_valid(name: &'static str) -> Self {
+        Self(name.to_owned())
+    }
+
     /// A folder name for this root that is safe on every OS: every byte
     /// other than a letter, digit, `_` or `-` becomes `%XX`. So
     /// `steamUser:12345` becomes `steamUser%3A12345`.
@@ -117,7 +125,8 @@ impl RootToken {
 /// A path relative to a save root, written with `/`.
 ///
 /// Every part is a plain name that means the same on Windows and Linux:
-/// - not empty, not `.` or `..`, at most 255 bytes;
+/// - not empty, not `.` or `..`, at most 255 UTF-16 units (the NTFS limit;
+///   such a name may be longer than the 255 bytes Linux file systems allow);
 /// - no `\`, `:` or NUL;
 /// - no space or dot at the end (Windows silently drops them, so `a.` and
 ///   `a` would be the same file);
@@ -166,47 +175,183 @@ fn rel_path_problem(value: &str) -> Option<&'static str> {
     if value.is_empty() || value.len() > MAX_PATH_LEN {
         return Some("must be 1 to 4096 bytes");
     }
-    for part in value.split('/') {
-        if part.is_empty() {
-            return Some("has an empty part (leading, trailing or double '/')");
-        }
-        if part == "." || part == ".." {
-            return Some("'.' and '..' are not allowed");
-        }
-        if part.len() > MAX_PART_LEN {
-            return Some("a part is longer than 255 bytes");
-        }
-        if part.ends_with(['.', ' ']) {
-            return Some("a part must not end with a dot or a space");
-        }
-        if part.contains(['\\', ':', '<', '>', '"', '|', '?', '*']) || part.chars().any(|c| c < ' ')
-        {
-            return Some(
-                "characters Windows forbids in names (\\ : < > \" | ? * and control characters)",
-            );
-        }
-        if is_windows_device_name(part) {
-            return Some("Windows device names (CON, NUL, COM1, ...) are not allowed");
-        }
+    value.split('/').find_map(name_problem)
+}
+
+/// What is wrong with one part of a [`RelPath`] (one file or folder name),
+/// or `None` if it is a plain name.
+pub(crate) fn name_problem(part: &str) -> Option<&'static str> {
+    if part.is_empty() {
+        return Some("has an empty part (leading, trailing or double '/')");
+    }
+    if part == "." || part == ".." {
+        return Some("'.' and '..' are not allowed");
+    }
+    if part.encode_utf16().count() > MAX_PART_LEN {
+        return Some("a part is longer than 255 UTF-16 units (the NTFS limit)");
+    }
+    if part.ends_with(['.', ' ']) {
+        return Some("a part must not end with a dot or a space");
+    }
+    if part.chars().any(is_forbidden_char) {
+        return Some(
+            "characters Windows forbids in names (\\ : < > \" | ? * and control characters)",
+        );
+    }
+    if is_windows_device_name(part) {
+        return Some("Windows device names (CON, NUL, COM1, ...) are not allowed");
     }
     None
 }
 
-/// How Windows compares names: letter case does not count. NTFS folds case
-/// one character at a time with a simple upper-case table, so this does the
-/// same: each character becomes its upper-case form when that is a single
-/// character, and stays as it is otherwise (so `ß` stays `ß`, and the Greek
-/// final sigma `ς` matches `Σ` like NTFS does, unlike `str::to_lowercase`).
+/// Characters Windows does not allow in a file name (besides control
+/// characters). `/` is the separator of [`RelPath`] itself.
+const FORBIDDEN: [char; 9] = ['\\', '/', ':', '<', '>', '"', '|', '?', '*'];
+
+/// A stand-in for a name that breaks the [`RelPath`] rules, so that the
+/// file can still be recorded (as skipped, `unsupported_name`) and shown
+/// to the user. It is for reading, not for restoring:
+///
+/// - `%` and every forbidden or control character become `%XX`;
+/// - a dot or space at the end becomes `%2E` or `%20`;
+/// - the first letter of a Windows device name becomes `%XX` (`%41ux.sav`);
+/// - a name longer than 255 bytes is cut and ends with `~` (never in the
+///   middle of a `%XX`).
+///
+/// The result always passes [`name_problem`].
+pub(crate) fn display_name(name: &str) -> String {
+    // Build the name as units (a character, or one `%XX` escape for a
+    // character), so the cut at the end never splits an escape.
+    let mut units: Vec<String> = name
+        .chars()
+        .map(|c| {
+            if c == '%' || is_forbidden_char(c) {
+                escaped(c)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    if is_windows_device_name(&units.concat())
+        && let Some(first) = units.first_mut()
+    {
+        *first = first.chars().map(escaped).collect();
+    }
+    if let Some(last) = units.last_mut()
+        && (last == "." || last == " ")
+    {
+        *last = last.chars().map(escaped).collect();
+    }
+    let mut out = String::new();
+    for (i, unit) in units.iter().enumerate() {
+        let is_last = i + 1 == units.len();
+        let room = if is_last {
+            MAX_PART_LEN
+        } else {
+            MAX_PART_LEN - 1
+        };
+        if out.len() + unit.len() > room {
+            out.push('~');
+            return out;
+        }
+        out.push_str(unit);
+    }
+    if out.is_empty() {
+        out.push_str("%00");
+    }
+    out
+}
+
+/// Whether Windows forbids `c` in a file name.
+pub(crate) fn is_forbidden_char(c: char) -> bool {
+    FORBIDDEN.contains(&c) || c.is_control()
+}
+
+/// `c` as `%XX`, one escape per UTF-8 byte.
+fn escaped(c: char) -> String {
+    let mut buf = [0; 4];
+    c.encode_utf8(&mut buf)
+        .bytes()
+        .map(|b| format!("%{b:02X}"))
+        .collect()
+}
+
+/// How names are compared: as Windows does (letter case does not count) or
+/// as Linux does (exactly). Each computer's rule comes from
+/// `asobia-platform`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameCase {
+    Insensitive,
+    Sensitive,
+}
+
+impl NameCase {
+    /// The form of `text` in which two names are equal exactly when this
+    /// rule says they are the same name.
+    pub(crate) fn key(self, text: &str) -> String {
+        match self {
+            NameCase::Insensitive => case_key(text),
+            NameCase::Sensitive => text.to_owned(),
+        }
+    }
+
+    /// The parts of a real path in a form fit for comparing two paths:
+    /// each name by [`NameCase::key`], and the drive written the same way
+    /// whether the path starts with `C:` or `\\?\C:`. Not a canonical
+    /// path (that would follow links); it is for paths built from
+    /// placeholder folders and listed names, and for folders the caller
+    /// names, such as the vault.
+    pub(crate) fn path_parts(self, path: &Path) -> Vec<String> {
+        path.components()
+            .filter_map(|part| match part {
+                Component::Prefix(prefix) => Some(match prefix.kind() {
+                    Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                        format!("{}:", char::from(drive.to_ascii_uppercase()))
+                    }
+                    Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => self.key(
+                        &format!("//{}/{}", server.to_string_lossy(), share.to_string_lossy()),
+                    ),
+                    _ => self.key(&prefix.as_os_str().to_string_lossy()),
+                }),
+                Component::RootDir => Some("/".to_owned()),
+                Component::CurDir => None,
+                Component::ParentDir => Some("..".to_owned()),
+                Component::Normal(name) => Some(self.key(&name.to_string_lossy())),
+            })
+            .collect()
+    }
+}
+
+/// How Windows compares names: letter case does not count.
+///
+/// NTFS folds case one character at a time with its own upper-case table,
+/// which this cannot read. So this folds a little more than NTFS does, on
+/// purpose: each character goes to upper case and back to lower case,
+/// where each step is kept only if it gives a single character. That
+/// joins all the usual pairs (`a`/`A`, `ä`/`Ä`), the titlecase and iota
+/// forms NTFS joins (`ᾳ`/`ᾼ`), and also some pairs NTFS keeps apart
+/// (`ı`/`I`, `ς`/`σ`, `ſ`/`s`).
+///
+/// Erring that way is the safe side: two names this joins but NTFS does
+/// not cost one file a "listed twice" refusal (the snapshot says it is
+/// incomplete); two names NTFS joins but this did not would make a
+/// snapshot that cannot be restored.
 pub(crate) fn case_key(text: &str) -> String {
     text.chars()
         .map(|c| {
-            let mut upper = c.to_uppercase();
-            match (upper.next(), upper.next()) {
-                (Some(single), None) => single,
-                _ => c,
-            }
+            let upper = single(c.to_uppercase(), c);
+            single(upper.to_lowercase(), upper)
         })
         .collect()
+}
+
+/// The one character of a case mapping, or `fallback` if the mapping
+/// gives several (`ß` upper-cases to `SS`).
+fn single(mut mapped: impl Iterator<Item = char>, fallback: char) -> char {
+    match (mapped.next(), mapped.next()) {
+        (Some(only), None) => only,
+        _ => fallback,
+    }
 }
 
 /// `CON`, `nul.txt`, `Com1.sav` and the like open devices on Windows
@@ -330,9 +475,14 @@ mod tests {
     #[test]
     fn case_keys_fold_like_windows() {
         assert_eq!(case_key("Save.dat"), case_key("SAVE.DAT"));
-        assert_eq!(case_key("ΑΣ"), case_key("ας"), "final sigma");
         assert_eq!(case_key("ΑΣ"), case_key("ασ"));
         assert_ne!(case_key("ß"), case_key("SS"), "no multi-letter folding");
+        // Found by review: NTFS joins these two, and an earlier version of
+        // case_key did not (the upper case of `ᾳ` is two letters).
+        assert_eq!(case_key("\u{1FB3}"), case_key("\u{1FBC}"));
+        // Joined here although NTFS keeps them apart: the safe side.
+        assert_eq!(case_key("ας"), case_key("ασ"));
+        assert_eq!(case_key("ı"), case_key("I"));
     }
 
     #[test]
@@ -428,5 +578,59 @@ mod tests {
         let exactly = format!("{ok}/{}", "b".repeat(76));
         assert_eq!(exactly.len(), 4096);
         assert!(RelPath::new(exactly).is_ok());
+    }
+
+    #[test]
+    fn display_names_are_plain_names_that_still_read_well() {
+        assert_eq!(display_name("a:b"), "a%3Ab");
+        assert_eq!(display_name("100%"), "100%25");
+        assert_eq!(display_name("aux.sav"), "%61ux.sav");
+        assert_eq!(display_name("save. "), "save.%20");
+        assert_eq!(display_name("dots.."), "dots.%2E");
+        assert_eq!(display_name("\u{FFFD}bad"), "\u{FFFD}bad");
+        let long = display_name(&"\u{e9}".repeat(200));
+        assert!(long.len() <= 255 && long.ends_with('~'));
+    }
+
+    proptest! {
+        #[test]
+        fn display_name_always_gives_a_plain_name(name in "\\PC{0,300}") {
+            let shown = display_name(&name);
+            prop_assert_eq!(name_problem(&shown), None, "{:?} -> {:?}", name, shown);
+        }
+    }
+
+    /// The cut of a long display name lands exactly at 255 bytes, and never
+    /// inside a `%XX`.
+    #[test]
+    fn display_names_are_cut_at_the_limit_and_not_inside_an_escape() {
+        let a = |n| "a".repeat(n);
+        assert_eq!(display_name(&a(255)), a(255));
+        assert_eq!(display_name(&a(256)), format!("{}~", a(254)));
+        assert_eq!(
+            display_name(&format!("{}:b", a(253))),
+            format!("{}~", a(253))
+        );
+        assert_eq!(
+            display_name(&format!("{}:", a(252))),
+            format!("{}%3A", a(252))
+        );
+    }
+
+    /// A drive written as `C:` and as `\\?\C:` is one drive; the same for
+    /// network shares. Only checked where the OS reads such prefixes.
+    #[test]
+    fn verbatim_and_plain_prefixes_compare_equal() {
+        let parts = |text: &str| NameCase::Insensitive.path_parts(Path::new(text));
+        let windows = matches!(
+            Path::new(r"C:\x").components().next(),
+            Some(Component::Prefix(_))
+        );
+        if windows {
+            assert_eq!(parts(r"\\?\C:\x"), parts(r"c:\x"));
+            assert_eq!(parts(r"\\?\UNC\srv\share\x"), parts(r"\\SRV\share\x"));
+            assert_ne!(parts(r"C:\x"), parts(r"D:\x"));
+        }
+        assert_eq!(parts("/a/B"), parts("/a/b"));
     }
 }

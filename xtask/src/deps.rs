@@ -68,6 +68,11 @@ const OS_CFG_NEEDLES: &[&str] = &[
     "target_family",
 ];
 
+/// Test-only files outside `asobia-platform` that may still use OS `cfg`.
+/// Test fixtures sometimes need an OS call (`asobia-saves` makes folder
+/// links: a symlink on Linux, a junction on Windows); product code never.
+const OS_CFG_TEST_FILES: &[(&str, &str)] = &[("asobia-saves", "src/test_support.rs")];
+
 const SAVES: &str = "asobia-saves";
 
 /// Files of `asobia-saves` that may use `std::fs` directly.
@@ -201,6 +206,9 @@ fn check_os_cfg(krate: &Crate) -> Result<Vec<Violation>, String> {
 /// Finds OS-specific `cfg` uses in one file. Pure, unit-tested below.
 pub fn find_os_cfg(krate: &str, file: &str, text: &str) -> Vec<Violation> {
     let mut out = Vec::new();
+    if OS_CFG_TEST_FILES.contains(&(krate, file)) {
+        return out;
+    }
     for (i, line) in text.lines().enumerate() {
         let code = line.split("//").next().unwrap_or("");
         if OS_CFG_NEEDLES.iter().any(|n| code.contains(n)) {
@@ -323,6 +331,17 @@ mod tests { use std::fs; }
         let v = find_direct_fs("asobia-saves", "src/vault/mod.rs", text);
         let places: Vec<_> = v.iter().map(|v| v.place.as_str()).collect();
         assert_eq!(places, ["asobia-saves/src/vault/mod.rs:1"]);
+    }
+
+    #[test]
+    fn os_cfg_is_allowed_only_in_listed_test_files() {
+        let text = "#[cfg(unix)]\nfn link() {}\n";
+        assert!(find_os_cfg("asobia-saves", "src/test_support.rs", text).is_empty());
+        assert_eq!(find_os_cfg("asobia-saves", "src/scan.rs", text).len(), 1);
+        assert_eq!(
+            find_os_cfg("asobia-core", "src/test_support.rs", text).len(),
+            1
+        );
     }
 
     #[test]

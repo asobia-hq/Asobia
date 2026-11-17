@@ -9,18 +9,18 @@ means the code that needs it does not exist yet.
 
 | # | Invariant | Tests |
 |---|---|---|
-| 1 | Taking a snapshot never changes the game's files. | planned (walker) |
+| 1 | Taking a snapshot never changes the game's files. | `capture::tests::a_snapshot_reads_the_game_files_and_changes_nothing` |
 | 2 | An object written to the vault never changes. | `vault::objects::tests::stored_objects_never_change` |
 | 3 | A restore starts only after a complete `pre_restore` snapshot. | planned (restore) |
 | 4 | After a restore, the files on disk equal the snapshot manifest byte for byte. | planned (restore) |
 | 5 | After "undo restore", the files equal the state before the restore. | planned (restore) |
-| 6 | A crash at any point leaves either the old or the new state, and the vault stays readable. | `crash_tests::*` (create, snapshot, export) |
+| 6 | A crash at any point leaves either the old or the new state, and the vault stays readable. | `crash_tests::*` (create, snapshot, snapshot of a scan, export) |
 | 7 | Garbage collection never deletes an object referenced by a manifest, and never deletes anything without the quarantine. | planned (GC) |
 | 8 | Retention never touches pinned snapshots, recent `pre_restore` snapshots or the only snapshot of a game. | planned (retention) |
-| 9 | No operation writes outside the resolved save roots and the vault (and the export folder the user picked). | `names::tests::accepted_paths_stay_inside_the_base` (proptest), `export::tests::*` |
-| 10 | An incomplete snapshot is always marked incomplete. | `writer::tests::a_skipped_failure_makes_it_incomplete`, `writer::tests::a_failed_add_makes_it_incomplete`, `manifest::tests::complete_with_a_failed_file_is_rejected` |
+| 9 | No operation writes outside the resolved save roots and the vault (and the export folder the user picked). | `names::tests::accepted_paths_stay_inside_the_base` (proptest), `placeholders::tests::folder_rule_folder_round_trips` (proptest), `export::tests::*` |
+| 10 | An incomplete snapshot is always marked incomplete. | `writer::tests::a_skipped_failure_makes_it_incomplete`, `writer::tests::a_failed_add_makes_it_incomplete`, `manifest::tests::complete_with_a_failed_file_is_rejected`, `capture::tests::*` (busy, changing, vanished files) |
 | 11 | The database can be rebuilt from the vault without losing snapshots. | planned (reindex) |
-| 12 | Nothing is ever written into a store client's folder. | planned (walker, restore) |
+| 12 | Nothing is ever written into a store client's folder. | the scan and the snapshot only read (invariant 1); restore planned |
 
 Not numbered, but kept just as strictly:
 
@@ -32,6 +32,23 @@ Not numbered, but kept just as strictly:
 - One bad file costs that file, not the snapshot: a name that clashes on
   Windows or an unreadable file is left out and the snapshot says it is
   incomplete (`writer::tests::a_case_clash_costs_one_file_not_the_snapshot`).
+- No file a rule matches is dropped silently: an odd name, an excluded
+  folder or a folder that cannot be listed is recorded as skipped
+  (`scan::tests::*`). The one deliberate gap: a link met only through a
+  wildcard, with more rule to come, is passed over (see
+  `docs/spec/save-paths.md` for why).
+- Links are never followed while scanning, and a link the rule names or
+  completes makes the snapshot incomplete
+  (`capture::tests::a_linked_save_folder_makes_it_incomplete`).
+- Two different files are never taken for one: the scan compares real
+  paths byte for byte (`scan::tests::names_differing_only_in_case_are_both_reported`).
+- The vault never backs itself up, however it is reached
+  (`capture::tests::the_vault_never_backs_itself_up`,
+  `capture::tests::the_vault_is_recognised_however_it_is_reached`).
+- A snapshot that looked at nothing is never complete: a missing root, a
+  folder the computer has but cannot find, or no applicable rule at all
+  (`scan::tests::a_missing_or_unavailable_root_is_lost`,
+  `scan::tests::a_scan_where_no_rule_applies_is_not_complete`).
 - Writing outside the vault never renames over an existing file
   (export; restore will follow the same rule).
 - A damaged object never reaches a final file name outside the vault
@@ -86,3 +103,16 @@ survive, and why that is accepted:
   move of an object that fails its check right after being written.
   Covering them needs a file system that fails with chosen error kinds;
   that test helper is worth adding when restore is written.
+
+Second run (17.11.2026), on the code added for rules, placeholders and the
+scan only (`cargo mutants --in-diff`): of 252 working mutants, 239 make a
+test fail and 7 make the tests hang: 246 of 252 (97.6 %). The six that
+survive:
+
+- The three ways to flip "a file vanished while its folder was being
+  listed" in `StdFs::list_save_dir`: the test would have to delete a file
+  between two system calls.
+- Two steps of the `*` backtracking in `glob.rs` changed to stay one
+  character behind: the next round of the loop catches up, so the result
+  is the same (equivalent mutants).
+- The `.`/`..` check in `name_problem`, as above.

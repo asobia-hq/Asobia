@@ -13,8 +13,8 @@
 //! recorded, but it marks the snapshot incomplete. One bad file never
 //! costs the whole snapshot.
 //!
-//! Finding the files (walking save folders, matching rules) is not done
-//! here; the caller hands files in one by one.
+//! Finding the files is not done here: the caller hands files in one by
+//! one, or [`Vault::capture_scan`] does it from a scan of save folders.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -45,6 +45,13 @@ pub struct NewSnapshot {
     pub roots: BTreeMap<RootToken, RootInfo>,
 }
 
+/// A path checked by [`SnapshotWriter::claim`] and not recorded yet.
+#[derive(Debug)]
+pub(crate) struct Claim {
+    root: RootToken,
+    path: RelPath,
+}
+
 /// A snapshot being written. Get one from [`Vault::begin_snapshot`].
 #[derive(Debug)]
 pub struct SnapshotWriter<'v, F: Fs> {
@@ -54,8 +61,10 @@ pub struct SnapshotWriter<'v, F: Fs> {
     skipped: Vec<Skipped>,
     /// Every file handed in so far, to refuse clashes on the spot.
     keys: FileKeys,
-    /// Set when a file was refused; the snapshot is then incomplete.
-    refused_any: bool,
+    /// Set when a file that belongs in the snapshot is neither stored nor
+    /// recorded as skipped (it was refused, or could not be recorded). The
+    /// snapshot is then incomplete.
+    lost_any: bool,
 }
 
 impl<F: Fs> Vault<F> {
@@ -69,7 +78,7 @@ impl<F: Fs> Vault<F> {
             entries: Vec::new(),
             skipped: Vec::new(),
             keys: FileKeys::default(),
-            refused_any: false,
+            lost_any: false,
         })
     }
 }
@@ -90,16 +99,10 @@ impl<F: Fs> SnapshotWriter<'_, F> {
         content: &mut dyn Read,
         mtime_ns: Option<i64>,
     ) -> Result<ObjectId, SavesError> {
-        self.claim(root, &path)?;
+        let claim = self.claim(root, path)?;
         match self.vault.put_object(content) {
             Ok(stored) => {
-                self.entries.push(Entry {
-                    root: root.clone(),
-                    path,
-                    object: stored.id,
-                    size: stored.size,
-                    mtime_ns,
-                });
+                self.push_entry(claim, stored.id, stored.size, mtime_ns);
                 Ok(stored.id)
             }
             Err(err) => {
@@ -107,30 +110,33 @@ impl<F: Fs> SnapshotWriter<'_, F> {
                     SavesError::SourceRead(_) => SkipReason::ReadError,
                     _ => SkipReason::StoreError,
                 };
-                self.skipped.push(Skipped {
-                    root: root.clone(),
-                    path,
-                    reason,
-                });
+                self.push_skip(claim, reason);
                 Err(err)
             }
         }
     }
 
     /// Records a file that was seen but not stored, and why. A failure
-    /// reason makes the snapshot incomplete.
+    /// reason makes the snapshot incomplete. A skipped path is only shown,
+    /// never restored, so it may share its name with a stored file; only
+    /// its root must be declared.
     pub fn skip(
         &mut self,
         root: &RootToken,
         path: RelPath,
         reason: SkipReason,
     ) -> Result<(), SavesError> {
-        self.claim(root, &path)?;
-        self.skipped.push(Skipped {
-            root: root.clone(),
-            path,
+        if !self.info.roots.contains_key(root) {
+            self.lost_any = true;
+            return Err(SavesError::UnknownRoot(root.to_string()));
+        }
+        self.push_skip(
+            Claim {
+                root: root.clone(),
+                path,
+            },
             reason,
-        });
+        );
         Ok(())
     }
 
@@ -138,7 +144,7 @@ impl<F: Fs> SnapshotWriter<'_, F> {
     /// The game passport is refreshed afterwards, best effort: it is only
     /// a label, and a sync tool holding it open must not cost a backup.
     pub fn finish(self) -> Result<SnapshotManifest, SavesError> {
-        let complete = !self.refused_any && !self.skipped.iter().any(|s| s.reason.is_failure());
+        let complete = !self.lost_any && !self.skipped.iter().any(|s| s.reason.is_failure());
         let info = self.info;
         let manifest = SnapshotManifest {
             format: MANIFEST_FORMAT,
@@ -161,19 +167,63 @@ impl<F: Fs> SnapshotWriter<'_, F> {
         Ok(manifest)
     }
 
+    // The pieces below let code in this crate that reads files itself
+    // (`capture.rs`) claim a path first, then decide whether it becomes
+    // an entry or a skip. A `Claim` can only come from `claim` and is used
+    // up by `push_entry` or `push_skip`, so every recorded path is checked
+    // exactly once.
+
     /// Checks that `root` is declared and that the path does not clash
     /// with a file already handed in. A refused file marks the snapshot
     /// incomplete.
-    fn claim(&mut self, root: &RootToken, path: &RelPath) -> Result<(), SavesError> {
+    pub(crate) fn claim(&mut self, root: &RootToken, path: RelPath) -> Result<Claim, SavesError> {
         let result = if !self.info.roots.contains_key(root) {
             Err(SavesError::UnknownRoot(root.to_string()))
         } else {
-            self.keys.add(root, path).map_err(SavesError::PathClash)
+            self.keys.add(root, &path).map_err(SavesError::PathClash)
         };
-        if result.is_err() {
-            self.refused_any = true;
+        match result {
+            Ok(()) => Ok(Claim {
+                root: root.clone(),
+                path,
+            }),
+            Err(e) => {
+                self.lost_any = true;
+                Err(e)
+            }
         }
-        result
+    }
+
+    /// Records a claimed file as stored.
+    pub(crate) fn push_entry(
+        &mut self,
+        claim: Claim,
+        object: ObjectId,
+        size: u64,
+        mtime_ns: Option<i64>,
+    ) {
+        self.entries.push(Entry {
+            root: claim.root,
+            path: claim.path,
+            object,
+            size,
+            mtime_ns,
+        });
+    }
+
+    /// Records a claimed file as skipped.
+    pub(crate) fn push_skip(&mut self, claim: Claim, reason: SkipReason) {
+        self.skipped.push(Skipped {
+            root: claim.root,
+            path: claim.path,
+            reason,
+        });
+    }
+
+    /// Marks the snapshot incomplete for a file that could not even be
+    /// recorded as skipped.
+    pub(crate) fn mark_lost(&mut self) {
+        self.lost_any = true;
     }
 }
 
@@ -269,9 +319,17 @@ mod tests {
             .add_file(&app_data(), path("x"), &mut &b""[..], None)
             .unwrap();
         assert!(matches!(
-            writer.skip(&app_data(), path("x"), SkipReason::Excluded),
+            writer.add_file(&app_data(), path("X"), &mut &b""[..], None),
             Err(SavesError::PathClash(_))
         ));
+        assert!(matches!(
+            writer.skip(&other, path("y"), SkipReason::Excluded),
+            Err(SavesError::UnknownRoot(_))
+        ));
+        // A skip is only shown, so it may share a stored file's name.
+        writer
+            .skip(&app_data(), path("x"), SkipReason::Excluded)
+            .unwrap();
     }
 
     /// Found by review: on Linux `Save.dat` and `save.dat` are two files.

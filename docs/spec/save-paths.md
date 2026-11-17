@@ -1,0 +1,221 @@
+# Save paths: rules, placeholders and the walk
+
+How Asobia gets from a rule like `<winAppData>/Game/*.sav` to the list of
+files that goes into a snapshot. Taking a snapshot only reads the game's
+files; it never changes them (invariant 1 in `saves-invariants.md`).
+
+Code: `crates/asobia-saves`, modules `rules` (reading rules), `placeholders`
+(filling them in), `glob` (matching names), `scan` (finding files) and
+`capture` (reading them into the vault). The known folders of the computer
+come from `asobia-platform` (`known_folders.rs`).
+
+## The three steps
+
+1. **Rule.** A text pattern that starts with a placeholder:
+   `<winAppData>/EldenRing`, `<base>/saves/*.sav`,
+   `<root>/userdata/<storeUserId>/1245620/remote`. The syntax follows the
+   ludusavi manifest, so its rules can be used as they are.
+2. **Expansion.** The placeholders get real values on this computer, for
+   this game. The first placeholder becomes the snapshot's *root*; the rest
+   of the rule becomes a pattern relative to it.
+3. **Scan, then read.** The scan lists matching files without reading them
+   and reports what it found (count, size, warnings). Only then, if the
+   caller agrees, the files are read into the vault. A rule that matches
+   far too much can be stopped before a single byte is copied.
+
+## Rules
+
+- Parts are separated by `/`. A trailing `/` is ignored.
+- The first part is a *folder placeholder* and nothing else (table below;
+  `Anchor` in the code).
+- The other parts are names, which may contain:
+  - *value placeholders* (`<game>`, `<storeUserId>`, `<storeGameId>`,
+    `<osUserName>`; `Var` in the code), anywhere in a part;
+  - `*` (any run of characters, also none) and `?` (exactly one
+    character), which never match across `/`;
+  - `**` as a whole part: any number of folders, also none.
+- `.` and `..` parts, empty parts, and characters Windows forbids in names
+  (`\ : < > " |` and control characters) are refused when the rule is read.
+- `[` and `]` are plain characters, not character classes.
+
+### Folder placeholders
+
+The files a rule finds are stored under a root named like its folder
+placeholder without the brackets: `<winAppData>` gives the root
+`winAppData`.
+
+| Placeholder | What it is |
+|---|---|
+| `<root>` | the store library the game is installed in |
+| `<base>` | the game's install folder |
+| `<home>` | the user's home folder |
+| `<winAppData>` | `%APPDATA%` (Roaming) |
+| `<winLocalAppData>` | `%LOCALAPPDATA%` |
+| `<winLocalAppDataLow>` | `AppData\LocalLow` |
+| `<winDocuments>` | Documents (may live in OneDrive) |
+| `<winPublic>` | the shared Public folder (`%PUBLIC%`) |
+| `<winProgramData>` | `C:\ProgramData` |
+| `<winDir>` | `C:\Windows` |
+| `<xdgData>` | `$XDG_DATA_HOME`, by default `~/.local/share` |
+| `<xdgConfig>` | `$XDG_CONFIG_HOME`, by default `~/.config` |
+
+The values come from the operating system (`SHGetKnownFolderPath` on
+Windows), not from gluing strings together: Documents can be moved to
+another drive or to OneDrive. A placeholder this computer does not have
+(`<xdgData>` on Windows, `<base>` for a game that is not installed) makes
+the rule *unresolved*: it is reported and skipped, not an error. A folder
+the computer does have but cannot find right now (Documents on a drive
+that is not plugged in) is different: rules starting there are unresolved
+as a failure, and the snapshot says it is incomplete. If no rule of a scan
+applies at all, the snapshot is incomplete too: nothing was looked at.
+
+In a manifest the root keeps the placeholder form: `"winAppData":
+{"resolved": "<winAppData>"}` (the field is called `resolved` for
+historical reasons; today it always holds the placeholder itself).
+Absolute paths with a user name never get into the vault.
+
+### Value placeholders
+
+`<game>`, `<storeUserId>`, `<storeGameId>` and `<osUserName>` stand for
+one name each. A value placeholder may have several values (two Steam accounts give
+two `<storeUserId>` values); the rule then expands once per value, at most
+64 combinations. Every value must be a plain name (the `RelPath` rules in
+`vault-format.md`, one part only), so it can never add a `/`, a `..` or a
+wildcard to the rule.
+
+A value placeholder with no value makes the rule unresolved. It is never
+turned into `*`: `<winDocuments>/<game>` without a game name would
+otherwise back up every folder in Documents.
+
+### Letter case
+
+On Windows (and for Windows games in general) a rule matches names in any
+letter case, the way NTFS compares names. On Linux it matches exactly. The
+computer's rule comes from `asobia-platform`. Either way, the manifest
+records each name as it is on disk, not as the rule spells it.
+
+### From a folder back to a rule
+
+When the user points at a folder by hand, the folder is turned into a rule
+right away: the deepest folder placeholder that contains it, plus the rest
+(`...\AppData\Roaming\Game` becomes `<winAppData>/Game`). A folder
+outside every known folder, or with a name that breaks the `RelPath` rules,
+cannot become a rule; the user is told so.
+
+## The scan
+
+For each expanded rule, starting at its root folder:
+
+- A part of the rule matches the entries of a folder by name.
+- When the whole rule has matched, a file is taken; a folder is taken with
+  everything inside it, at any depth.
+- **Links are never followed.** A symbolic link, a junction or any other
+  entry that is neither a plain file nor a plain folder is never entered.
+  Only the root folder itself is taken as the operating system gives it.
+- A name that breaks the `RelPath` rules (for example `aux.sav`, or a name
+  that is not valid Unicode) cannot be stored, and a folder with such a
+  name cannot be entered.
+- Such an entry (a link, or an odd name) is recorded as skipped, with
+  reason `not_a_file` or `unsupported_name`, when saves are surely behind
+  it: the rule names it outright (`<winAppData>/Game`, and `Game` is a
+  junction), or it completes the rule. Both reasons are failures: people
+  move save folders to another drive with a junction, and an empty backup
+  must never look like a good one. Met only through a wildcard with more
+  rule to come (`<home>/*/Game`, and the wildcard meets a link), the entry
+  is passed over, like any folder where nothing matches: every Windows
+  profile holds old junctions (`Application Data`, `My Music`), and
+  recording them would make every such rule incomplete forever. A save
+  behind a link reached that way is not noticed; that is the price.
+- Exclusions: patterns in the same syntax without a placeholder, matched
+  against the path inside the root, that is, from the placeholder folder
+  on, not from the folder the rule names. So `cache` excludes only
+  `<winAppData>/cache`; to exclude a `cache` folder anywhere, write
+  `**/cache`. An excluded file or folder is recorded as skipped with reason
+  `excluded`; the scan does not enter an excluded folder.
+- Folders that must never be entered (the vault itself, when it sits
+  inside a save folder) are recorded as `excluded` too. If the root folder
+  itself is inside such a folder, it is reported as *lost* (below).
+- A folder that cannot be listed is recorded as skipped with reason
+  `read_error`, which makes the snapshot incomplete. A game that has not
+  saved yet is no problem: its folder is simply not there among the
+  root's entries. But the root folder itself is a placeholder folder the
+  computer has, so a root that is missing or cannot be listed means a
+  drive that is not there. It has no path to be recorded under; the scan
+  reports it as *lost*, which makes the snapshot incomplete.
+- A file deleted while its folder is being listed (a game's temporary
+  file) is left out; it is gone.
+- The same file reached twice (two rules, or `<home>/AppData/Roaming/Game`
+  and `<winAppData>/Game`) is taken once, under the first rule that found
+  it. Two paths count as the same file only when they are equal byte for
+  byte, so two different files are never mistaken for one. Two names that
+  differ only in letter case (possible in a case-sensitive folder) are
+  both reported; the snapshot stores the first and, since Windows could
+  not restore both, says it is incomplete.
+- The scan goes at most 64 folders deep below a root. Deeper folders are
+  reported as *lost* (the snapshot is then incomplete); saves are never
+  that deep, and the limit keeps a strange tree from crashing the scan.
+
+### Warnings and limits
+
+The scan never refuses on its own; it reports, and the caller (in the end,
+the user) decides:
+
+| Warning | When |
+|---|---|
+| whole known folder | a rule is a folder placeholder with nothing after it, or with only `**` (`<winDocuments>`, `<home>/**`) |
+| many bytes | the files found add up to more than the byte limit |
+| many files | more files than the file limit; **the scan stops there** |
+
+A scan that stopped early cannot be turned into a snapshot (it would miss
+files). The caller scans again with a higher limit once the user agrees.
+
+A rule that cannot be expanded because it has more than 64 combinations
+makes the snapshot incomplete: it applies, and nothing of it was looked
+at. A rule whose placeholder this computer or game does not have is
+normal and does not.
+
+## Reading the files
+
+For each file the scan found, in order:
+
+1. Look at its size and modification time.
+2. Read it into the vault (the object is hashed while it is read).
+3. Look at size and time again. If they changed, or the number of bytes
+   read differs from the size, the file was being written: wait and try
+   again. After the last try, it is recorded as `changed_during_snapshot`.
+4. A file that is gone by now is recorded as `changed_during_snapshot`
+   too: it may be in the middle of a "write new, rename over old" save.
+5. A file another program holds open is retried the same way, then
+   recorded as `busy`. Any other read error is recorded as `read_error` at
+   once.
+6. If the vault itself fails (disk full, vault folder gone), the snapshot
+   stops and no manifest is written.
+7. A file inside the vault itself is never read, even if the scan found
+   it (the vault sits inside a save folder and the caller did not list it
+   as never to enter). It is recorded as `excluded`.
+
+Read the files right after the scan: a file created in between is not in
+the report.
+
+Files are opened for reading only, and on Windows with sharing allowed for
+reading, writing and deleting, so a running game is not disturbed.
+
+## Not done yet
+
+- Cloud-only files (OneDrive "Files On-Demand") are read like any other
+  file, which makes OneDrive download them. Recognising them needs file
+  attributes from `asobia-platform`; they will then be recorded as
+  `cloud_only` without being downloaded.
+- On Windows, a file another program opened without sharing is reported as
+  `read_error`, not `busy`: telling the two apart needs the Windows error
+  code, which belongs in `asobia-platform` as well.
+- Registry rules (`<regHkcu>`) are read from the manifest later, not here.
+- A link to a save folder is reported, not followed. Following links whose
+  target is a known safe place (another drive the user picked) is a later
+  feature.
+- Between the scan and the read, a folder on the way could be swapped for
+  a link, and the read would follow it. Opening files without following
+  links, and checking the file id, needs `asobia-platform`.
+- A rule with `<osUserName>` puts the user's name into the paths of the
+  manifest. The vault is private to the user, but an exported snapshot
+  carries it too.

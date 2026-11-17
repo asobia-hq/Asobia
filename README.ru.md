@@ -171,6 +171,7 @@ Asobia разрабатывается с помощью ИИ-ассистент�
 
 - `crates/asobia-saves/src/lib.rs`: карта движка сейвов;
 - `docs/spec/vault-format.md`: как снимки хранятся на диске;
+- `docs/spec/save-paths.md`: как правило вида `<winAppData>/Game` превращается в файлы снимка;
 - `docs/spec/saves-invariants.md`: обещания движка сейвов и тесты за каждым из них;
 - `cargo xtask check-deps` и `cargo xtask hygiene`: правила, которые проходит любая правка.
 

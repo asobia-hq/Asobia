@@ -6,17 +6,20 @@
 //! killed process never leaves the vault broken.
 //!
 //! The trait is deliberately small: create, write, sync, rename, read,
-//! list, lock, and delete a file. There is no "write a whole file in place"
-//! and no "delete a folder": the vault never needs them, and not having
-//! them makes some mistakes impossible.
+//! list, lock, and delete a file, plus two read-only calls for scanning
+//! save folders ([`Fs::list_save_dir`], [`Fs::metadata`]). There is no "write a
+//! whole file in place" and no "delete a folder": the engine never needs
+//! them, and not having them makes some mistakes impossible.
 //!
 //! Every disk access of this crate goes through here, including the ones
-//! still to come (walking save folders, restore). `cargo xtask check-deps`
-//! fails if `std::fs` shows up anywhere else in the crate outside tests.
+//! still to come (restore). `cargo xtask check-deps` fails if `std::fs`
+//! shows up anywhere else in the crate outside tests.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A file being written. The content counts as safe only after [`sync`].
 ///
@@ -36,6 +39,34 @@ pub struct DirItem {
     /// as skipped.
     pub name: String,
     pub is_dir: bool,
+}
+
+/// What an entry in a save folder is. Links are never followed, so a
+/// link to a folder is [`EntryKind::NotAFile`], not [`EntryKind::Dir`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Dir,
+    /// A symbolic link, a junction or a special file (device, socket).
+    NotAFile,
+}
+
+/// Size and time of an entry, read without following links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryMeta {
+    pub kind: EntryKind,
+    pub len: u64,
+    /// Modification time in nanoseconds since 1970, if the OS has one.
+    pub mtime_ns: Option<i64>,
+}
+
+/// One entry of a save folder, as [`Fs::list_save_dir`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveDirItem {
+    /// The name as the OS gives it. It may not be valid Unicode; the scan
+    /// records such names as unsupported instead of dropping them.
+    pub name: OsString,
+    pub meta: EntryMeta,
 }
 
 /// File system operations the save engine is allowed to use.
@@ -75,6 +106,62 @@ pub trait Fs {
     /// needed. Fails with [`io::ErrorKind::WouldBlock`] if someone else
     /// holds it. Never waits.
     fn lock_exclusive(&self, path: &Path) -> io::Result<Self::Lock>;
+
+    /// Lists every entry of a save folder, sorted by name, without
+    /// following links. Unlike [`Fs::list_dir`], a missing folder is an
+    /// error ([`io::ErrorKind::NotFound`]), and names that are not valid
+    /// Unicode are kept.
+    fn list_save_dir(&self, path: &Path) -> io::Result<Vec<SaveDirItem>>;
+
+    /// Size, time and kind of one entry, without following links.
+    fn metadata(&self, path: &Path) -> io::Result<EntryMeta>;
+
+    /// The path with every link and short name resolved, to tell whether
+    /// two paths are one place. Only for that check; the scan itself never
+    /// follows links.
+    fn canonical(&self, path: &Path) -> io::Result<PathBuf>;
+
+    /// Whether a failed open or read means "another program holds the
+    /// file", which is worth a retry. The default knows only the portable
+    /// error kinds; see the note in the [`StdFs`] implementation.
+    fn is_busy(&self, err: &io::Error) -> bool {
+        matches!(
+            err.kind(),
+            io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock
+        )
+    }
+}
+
+/// Turns `std` metadata into [`EntryMeta`]. The metadata must come from a
+/// call that does not follow links (`symlink_metadata`, or a folder
+/// listing).
+fn entry_meta(meta: &fs::Metadata) -> EntryMeta {
+    let file_type = meta.file_type();
+    let kind = if file_type.is_symlink() {
+        // On Windows this includes junctions: `std` reports every
+        // "name surrogate" reparse point as a link.
+        EntryKind::NotAFile
+    } else if file_type.is_file() {
+        EntryKind::File
+    } else if file_type.is_dir() {
+        EntryKind::Dir
+    } else {
+        EntryKind::NotAFile
+    };
+    EntryMeta {
+        kind,
+        len: meta.len(),
+        mtime_ns: meta.modified().ok().and_then(nanos_since_1970),
+    }
+}
+
+/// Nanoseconds since 1970, negative before it. `None` past the year 2262,
+/// where an `i64` of nanoseconds ends.
+fn nanos_since_1970(time: SystemTime) -> Option<i64> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_nanos()).ok(),
+        Err(before) => i64::try_from(before.duration().as_nanos()).ok().map(|n| -n),
+    }
 }
 
 /// The real file system, through `std::fs`.
@@ -166,6 +253,42 @@ impl Fs for StdFs {
             Err(fs::TryLockError::Error(e)) => Err(e),
         }
     }
+
+    fn list_save_dir(&self, path: &Path) -> io::Result<Vec<SaveDirItem>> {
+        let mut items = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            // `DirEntry::metadata` does not follow links, on any OS. On
+            // Linux it looks the entry up again, so a file deleted while
+            // the folder is listed (a game's temp file) fails here; it is
+            // gone, so it is left out instead of failing the whole folder.
+            let meta = match entry.metadata() {
+                Ok(meta) => entry_meta(&meta),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            items.push(SaveDirItem {
+                name: entry.file_name(),
+                meta,
+            });
+        }
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(items)
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<EntryMeta> {
+        Ok(entry_meta(&fs::symlink_metadata(path)?))
+    }
+
+    fn canonical(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::canonicalize(path)
+    }
+
+    // `is_busy` keeps the default. On Windows a file opened without
+    // sharing fails with ERROR_SHARING_VIOLATION, which `std` reports as
+    // an uncategorized error; telling it apart needs the Windows error
+    // code, which only `asobia-platform` may look at. Until a file system
+    // from there is plugged in, such files are recorded as `read_error`.
 }
 
 #[cfg(test)]
@@ -182,6 +305,43 @@ mod tests {
             StdFs.list_dir(&file).is_err(),
             "a file is not an empty folder"
         );
+    }
+
+    #[test]
+    fn scan_dir_keeps_kinds_and_sizes_and_reports_a_missing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.sav"), b"12345").unwrap();
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        let items = StdFs.list_save_dir(dir.path()).unwrap();
+        let names: Vec<_> = items.iter().map(|i| i.name.clone()).collect();
+        assert_eq!(names, ["a", "b.sav"]);
+        assert_eq!(items[0].meta.kind, EntryKind::Dir);
+        assert_eq!(items[1].meta.kind, EntryKind::File);
+        assert_eq!(items[1].meta.len, 5);
+        assert!(items[1].meta.mtime_ns.is_some_and(|t| t > 0));
+        assert_eq!(
+            StdFs.metadata(&dir.path().join("b.sav")).unwrap(),
+            items[1].meta
+        );
+
+        let err = StdFs
+            .list_save_dir(&dir.path().join("missing"))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn times_before_1970_are_negative() {
+        let before = UNIX_EPOCH - std::time::Duration::from_secs(1);
+        assert_eq!(nanos_since_1970(before), Some(-1_000_000_000));
+        assert_eq!(nanos_since_1970(UNIX_EPOCH), Some(0));
+    }
+
+    #[test]
+    fn busy_means_only_the_portable_busy_kinds() {
+        assert!(StdFs.is_busy(&io::ErrorKind::ResourceBusy.into()));
+        assert!(StdFs.is_busy(&io::ErrorKind::WouldBlock.into()));
+        assert!(!StdFs.is_busy(&io::ErrorKind::PermissionDenied.into()));
     }
 
     #[test]

@@ -1,9 +1,22 @@
-//! The save engine: the snapshot vault today; walking save folders,
-//! restore, garbage collection and retention next.
+//! The save engine: finding save files, and keeping snapshots of them in
+//! the vault. Restore, garbage collection and retention come next.
 //!
 //! Invariants and tests come first here, code second. The invariants are
 //! listed in `docs/spec/saves-invariants.md`, the on-disk format in
-//! `docs/spec/vault-format.md`.
+//! `docs/spec/vault-format.md`, and how rules turn into files in
+//! `docs/spec/save-paths.md`.
+//!
+//! # The path of a snapshot
+//!
+//! ```text
+//! "<winAppData>/Game"  --SaveRule::parse-->  SaveRule
+//! SaveRule + Placeholders (real folders from asobia-platform)
+//!     --scan-->  ScanReport (files, skips, warnings; nothing read yet)
+//!     --Vault::capture_scan-->  SnapshotManifest in the vault
+//!
+//! Inside `scan`, each rule is first expanded by its placeholders into a
+//! real folder and a name pattern (`RootPattern`), then walked.
+//! ```
 //!
 //! # Map of the crate
 //!
@@ -11,6 +24,11 @@
 //! |---|---|
 //! | [`fs`] | the only door to the disk; tests swap in a file system that "crashes" |
 //! | [`names`] | checked names: game keys, root tokens and relative paths |
+//! | [`rules`] | save rules (`<winAppData>/Game/*.sav`) and exclusions |
+//! | [`placeholders`] | the placeholders' real values; turns rules into patterns |
+//! | `glob` | matching names against `*`, `?` and `**` |
+//! | [`mod@scan`] | finds the files the rules point at, without reading them |
+//! | [`capture`] | reads what a scan found into a snapshot |
 //! | [`object_id`] | the BLAKE3 name of a stored file |
 //! | [`manifest`] | the snapshot manifest: what one snapshot contains |
 //! | [`vault`] | the vault itself: opening, objects, manifests, passports |
@@ -22,15 +40,12 @@
 //! # How features are added
 //!
 //! Each feature is its own module with its own `impl Vault` block, the way
-//! `writer`, `export` and `verify` are. The next ones, in order:
+//! `writer`, `snapshot`, `export` and `verify` are. The next ones, in
+//! order: restore, garbage collection, retention (see the invariants).
 //!
-//! 1. path expansion: turning a rule like `<winAppData>/Game` into a real
-//!    folder. The known folders come from `asobia-platform` (which may use
-//!    OS APIs); this crate gets them as plain values.
-//! 2. the walker: finding the files under a root and handing them to
-//!    [`SnapshotWriter`]. Names that [`RelPath`] refuses become
-//!    [`SkipReason::UnsupportedName`] skips, never silent drops.
-//! 3. restore, garbage collection, retention (see the invariants).
+//! The known folders of the computer (Documents, `%APPDATA%`) come from
+//! `asobia-platform`, which may use OS APIs; this crate gets them as plain
+//! paths through [`Placeholders`] and has no OS code of its own.
 //!
 //! Rules for every module: disk access only through [`fs::Fs`]; never
 //! delete a file this crate did not create; write through a draft and a
@@ -39,13 +54,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod capture;
 pub mod error;
 pub mod export;
 pub mod fs;
+mod glob;
 mod hashing;
 pub mod manifest;
 pub mod names;
 pub mod object_id;
+pub mod placeholders;
+pub mod rules;
+pub mod scan;
 pub mod vault;
 pub mod verify;
 pub mod writer;
@@ -56,14 +76,18 @@ mod crash_tests;
 mod test_support;
 
 // Every type a caller has to name is available from the crate root.
+pub use capture::ReadOptions;
 pub use error::SavesError;
 pub use export::ExportSummary;
 pub use fs::{Fs, StdFs};
 pub use manifest::{
     Entry, GameInfo, RootInfo, SkipReason, Skipped, SnapshotKind, SnapshotManifest,
 };
-pub use names::{GameKey, InvalidName, RelPath, RootToken};
+pub use names::{GameKey, InvalidName, NameCase, RelPath, RootToken};
 pub use object_id::ObjectId;
+pub use placeholders::{BadValue, NotAbsolute, Placeholders, Unresolved};
+pub use rules::{Anchor, Exclusion, RuleError, SaveRule, Var};
+pub use scan::{FoundFile, Lost, ScanOptions, ScanReport, ScanWarning, UnresolvedRule, scan};
 pub use vault::{DeviceInfo, ManifestRef, StoredObject, Vault};
 pub use verify::{Problem, VerifyReport};
 pub use writer::{NewSnapshot, SnapshotWriter};

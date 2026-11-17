@@ -118,26 +118,38 @@ Skip reasons:
 | Reason | Failure? | Meaning |
 |---|---|---|
 | `excluded` | no | left out on purpose by a rule (logs, shader caches) |
-| `unsupported_name` | no | the name breaks the path rules below; shown to the user |
+| `unsupported_name` | yes | the name breaks the path rules below; the file (or the whole folder) is missing |
+| `not_a_file` | yes | a symbolic link, junction or special file; never followed or stored, and saves may be behind it |
 | `busy` | yes | another program held the file open |
 | `changed_during_snapshot` | yes | the file kept changing while it was read |
 | `cloud_only` | yes | a cloud placeholder whose content is not on this PC |
 | `read_error` | yes | reading the file failed |
 | `store_error` | yes | the file was read, but the vault could not store it |
 
+A skipped path may be a folder (an excluded folder, a link, or a folder
+that could not be listed); it then stands for everything inside it. For
+`unsupported_name`, the recorded name is a display form that passes the
+path rules: `%`, forbidden and control characters become `%XX`, a dot or
+space at the end becomes `%2E` or `%20`, the first letter of a device name
+becomes `%XX`, and a name over 255 bytes is cut and ends with `~`. It is
+for showing to the user, not for restoring.
+
 Rules a writer must follow, and a reader may rely on:
 
 - `complete: true` means no skip has a failure reason.
 - Every part of a path is a plain name: not empty, not `.` or `..`, at
-  most 255 bytes, none of `\ : < > " | ? *` or control characters, no dot
+  most 255 UTF-16 units (the NTFS limit; restoring such a name onto a
+  Linux file system, which allows 255 bytes, may fail), none of `\ : < > " | ? *` or control characters, no dot
   or space at the end, and not a Windows device name (`CON`, `PRN`, `AUX`,
   `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`, `LPT1`-`LPT9`, also with ¹²³
   and with any extension). A root's folder name is at most 255 bytes too.
-- No two files (stored or skipped) are the same name to Windows, no path
-  is both a file and a folder, and no two roots are the same folder to
-  Windows. "The same to Windows" means equal after upper-casing each
-  character on its own, the way NTFS compares names. So every snapshot can
-  be restored on Windows.
+- No two stored files are the same name to Windows, no stored path is
+  both a file and a folder, and no two roots are the same folder to
+  Windows. "The same to Windows" means equal after folding letter case one
+  character at a time, the way NTFS compares names, erring towards "the
+  same" where the two differ (`case_key` in `names.rs` says how). So every
+  snapshot can be restored on Windows. Skipped paths are only shown, never
+  restored, and need not be unique.
 - Readers list only folders in `snapshots/` that are valid game keys and
   files that end in `.json`; anything else there is ignored.
 - Every `object` in `entries` exists in `objects/` before the manifest is

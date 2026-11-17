@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use uuid::Uuid;
 
-use crate::fs::{DirItem, Fs, NewFile, StdFs};
+use crate::fs::{DirItem, EntryMeta, Fs, NewFile, SaveDirItem, StdFs};
 use crate::manifest::{Entry, GameInfo, RootInfo, SnapshotKind, SnapshotManifest};
 use crate::names::{GameKey, RelPath, RootToken};
 use crate::object_id::ObjectId;
@@ -182,5 +182,40 @@ impl Fs for CrashingFs {
     fn lock_exclusive(&self, path: &Path) -> io::Result<std::fs::File> {
         self.spend()?;
         StdFs.lock_exclusive(path)
+    }
+    fn list_save_dir(&self, path: &Path) -> io::Result<Vec<SaveDirItem>> {
+        self.spend()?;
+        StdFs.list_save_dir(path)
+    }
+    fn metadata(&self, path: &Path) -> io::Result<EntryMeta> {
+        self.spend()?;
+        StdFs.metadata(path)
+    }
+    fn canonical(&self, path: &Path) -> io::Result<std::path::PathBuf> {
+        self.spend()?;
+        StdFs.canonical(path)
+    }
+}
+
+/// Makes `link` a link to the folder `target`, without admin rights: a
+/// symbolic link on Linux, a junction on Windows.
+///
+/// No child process on Linux: a process started while another test holds
+/// a vault inherits its lock file for a moment (that is how `flock` works
+/// across `fork`), and that test's next open would see "the vault is in
+/// use". Windows does not pass handles on unless asked, and has no other
+/// way to make a junction without admin rights.
+pub fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "could not make a junction");
     }
 }
