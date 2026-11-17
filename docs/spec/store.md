@@ -113,8 +113,17 @@ database, or empty:
 
 While another process holds the file (it is creating or migrating it),
 the busy errors of steps 1 to 4 are retried with growing pauses (5 ms up
-to 200 ms) for up to the busy timeout, 5 s. Several processes opening a
-new file at once all succeed, and exactly one of them migrates it.
+to 200 ms) until 5 s have passed. Each try can itself wait inside SQLite
+for up to the busy timeout (also 5 s) on one statement before it fails,
+so in the worst case opening gives up after about 10 s, not 5. Several
+processes opening a new file at once all succeed, and exactly one of them
+migrates it.
+
+Every open also gives the file its instance id (`meta.instance_id`, a
+UUIDv7, made once per file) if it has none, and deletes draft copies a
+crashed migration left behind (`<db>.v<N>-<uuid>.bak-draft`) once they are
+more than an hour old; the age comes from the UUIDv7 in the name. A
+younger draft may belong to another process migrating right now.
 
 ## Schema version 1
 
@@ -126,6 +135,7 @@ meta(key PRIMARY KEY, value)
   vault_id             the vault the snapshot index mirrors
   created_by           the Asobia version that created the file
   snapshot_generation  the number of the last write to the snapshot index
+  instance_id          made once per file; ties index generations to it
 
 game(key PRIMARY KEY,                 -- the vault game key
      title, sort_title, title_by_user, favorite, hidden, added_at)
@@ -155,6 +165,8 @@ snapshot(id PRIMARY KEY,               -- the manifest id
          verified_at, unreadable_at,   -- database only
          recorded_gen)                 -- which write last touched the row
      UNIQUE (game_key, file_name)
+snapshot_tombstone(id PRIMARY KEY, forgotten_gen)
+     -- rows forgotten at that generation; see "Rebuild and sync"
 
 play_session(id PRIMARY KEY, game_key -> game, copy_id -> game_copy,
              origin (asobia | outside), started_at, last_seen_at,
@@ -200,8 +212,14 @@ order and shape are the contract's own).
 - Times only move forward. A heartbeat or an end with an earlier time
   than the last heartbeat (the clock was set back: an NTP fix, a dead
   CMOS battery) keeps the later time; `ended_at` is never before
-  `last_seen_at`. An end before the session's start is refused with
-  `store.invalid`, not a constraint failure.
+  `last_seen_at`.
+- An end before the session's start means the start and the heartbeats
+  came from a clock that was ahead (the clock was fixed while the game
+  ran). Those times are wrong, so the session becomes a zero-length one
+  at the end time: start, last heartbeat and end all at the end time, and
+  it counts **0 seconds**. No future time is left behind to show as "last
+  played"; the time played in that session is lost, which is the price
+  of not trusting a clock that was wrong.
 - `played_s` never shrinks, and one session counts at most 31 days
   (`MAX_SESSION_SECONDS`). A bigger value is a bug or a broken clock; it
   is capped, so that one session cannot swamp a game's playtime.
@@ -240,6 +258,7 @@ It cannot bring back:
 | `verified_at` and `unreadable_at` of snapshots | the next snapshot check, the next sync |
 | settings | not at all (defaults) |
 | `meta.created_by` | set again to the version that rebuilt it |
+| `meta.instance_id`, the generation counter and tombstones | a new file gets a new instance id; a generation taken from the old file is refused (`store.other_database`), tombstones are not needed (no sync of the old file can be running) |
 
 The device id is not in the database and is not lost.
 
@@ -266,10 +285,13 @@ start-up (`Store::sync_with_vault`, which runs the three steps below):
    | the same snapshot id as another manifest | the older one (then the smaller file name) is indexed, the other reported; the choice is the same on every sync |
 
 3. **Write**, in one transaction (`Writer::sync_snapshot_index`):
-   1. if `meta.vault_id` names another vault, drop all snapshot rows;
+   1. if `meta.vault_id` names another vault, drop all snapshot rows and
+      tombstones;
    2. add a game row for each game key that has none (title and external
       ids from its newest manifest); existing game rows keep their title
-      and get missing external ids;
+      and get missing external ids. A game the store refuses (an external
+      id with an empty namespace: `store.bad_external_id`) is skipped, and
+      each of its snapshots is reported as `GameNotStored` with that key;
    3. add a row for each manifest without one, and update rows whose
       manifest or pin changed (`verified_at` is kept, `unreadable_at`
       cleared). A row the index refuses is reported and skipped;
@@ -278,14 +300,26 @@ start-up (`Store::sync_with_vault`, which runs the three steps below):
    5. **never touch a row with a generation newer than step 1**: it was
       written while the vault was being read and knows more than the
       reading;
-   6. set `meta.vault_id`.
+   6. **never add back a row forgotten after step 1**: forgetting a row
+      (`forget_snapshot`, also by a sync) leaves a tombstone with a new
+      generation, and a row whose tombstone is newer than the sync's
+      reading is not added (`kept_forgotten`). A row whose tombstone is
+      older is added again: its manifest really is in the vault (moved
+      back from the quarantine), and the tombstone goes;
+   7. set `meta.vault_id`.
 
-Accepted on purpose: a snapshot that retention drops (manifest to the
-quarantine, row forgotten) while a sync is reading the vault comes back
-as a row from that sync's stale reading, pointing at a manifest that is
-gone. The next sync removes it. Telling it apart would need a record of
-forgotten rows; a restore of it fails with "snapshot not found", which
-loses nothing.
+A generation belongs to one database file: it carries the file's
+`instance_id`, and a generation of another file is refused
+(`store.other_database`), because numbers of two files do not compare.
+
+**Pruning tombstones.** `Store::sync_with_vault` registers itself while
+it runs, and the same write transaction deletes the tombstones up to the
+generation the oldest sync of this process still running started from;
+with no other sync running, up to its own start. A tombstone is therefore
+kept exactly as long as some running sync of this process could need it.
+A sync of another process on the same file is not known; in that rare
+case its stale reading can add a forgotten row back once, and the next
+sync removes it (the manifest is gone).
 
 A snapshot taken normally is indexed with the same code (`record_snapshot`
 turns the manifest into the same row), so a rebuild produces exactly the
@@ -336,8 +370,8 @@ does not know about the database.
   `VACUUM INTO`, first under a draft name (`...bak-draft`), renamed to
   `asobia.db.v<old>-<UTC time to the nanosecond>Z.bak` when complete. The
   names sort by age; the newest 3 copies of each old version are kept and
-  older ones deleted (best effort). A draft left by a crash is not cleaned
-  up.
+  older ones deleted (best effort). A draft left by a crash is deleted by
+  a later open once it is an hour old (see "Opening a file").
 - Each migration runs in its own `BEGIN IMMEDIATE` transaction together
   with the new `user_version`, after checking again that the version is
   still the one it starts from (another process may have migrated
@@ -348,8 +382,10 @@ does not know about the database.
   `rebuilds_tables`. It runs with foreign keys off (set outside the
   transaction, where SQLite allows it), so dropping the old table cannot
   cascade into its children; inside the transaction,
-  `PRAGMA foreign_key_check` must find nothing before commit, or the
-  migration rolls back (`store.migration_broke_keys`). Foreign keys are
+  `PRAGMA foreign_key_check` runs before and after the migration, and if
+  the migration added a violation (more broken rows for a child and
+  parent table than before), it rolls back (`store.migration_broke_keys`).
+  Rows that were already broken (an old bug) do not block it. Foreign keys are
   switched back on whatever happened.
 - **Old files must keep working:** `migrations/fixtures/v<N>.sql` holds
   data in the shape of version N. A test builds each one with migrations
@@ -406,7 +442,9 @@ start without undoing anything done in the app:
   from `started` to `done` or `failed`, never back; records of other
   vaults, and of games without a row, are counted and skipped;
 - a game the store refuses (a rule the save engine does not accept) is
-  skipped as a whole and named in the report by its key only.
+  skipped as a whole and named in the report by its key only; a restore
+  record the store refuses (a time after 2262) is skipped and named by
+  its undo snapshot id, and the rest goes on.
 
 Errors and reports never quote the files' values (a rule or a key there
 can hold a folder with the user's name): a file that cannot be read gives
@@ -443,4 +481,6 @@ checks this table against the code.
 | 1118 | `store.duplicate` | a session id that was already used |
 | 1119 | `store.other_vault` | recording a snapshot of another vault |
 | 1120 | `store.migration_broke_keys` | a table rebuild would break foreign keys |
+| 1121 | `store.other_database` | an index generation from another database file |
+| 1122 | `store.bad_external_id` | an external id with an empty namespace |
 

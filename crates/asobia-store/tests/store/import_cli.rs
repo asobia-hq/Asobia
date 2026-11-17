@@ -61,6 +61,7 @@ fn games_rules_and_restores_come_over_and_a_second_import_changes_nothing() {
             rules_kept: 0,
             restores_imported: 1,
             restores_skipped: 2,
+            restores_refused: vec![],
             games_skipped: vec![],
         }
     );
@@ -255,4 +256,34 @@ fn an_import_moves_a_restore_forward() {
         s.read(move |r| r.restore(pre)).unwrap().state,
         RestoreState::Failed
     );
+}
+
+#[test]
+fn a_restore_record_the_store_refuses_is_skipped_and_the_rest_imports() {
+    let s = TempStore::new();
+    let game = asobia_store::Game::new(key("local-x"), "X", now());
+    s.write(move |w| w.put_game(&game));
+    let vault = Uuid::parse_str(VAULT).unwrap();
+    let record = |n: u128, time: &str| CliRestore {
+        vault,
+        game: key("local-x"),
+        target: Uuid::from_u128(40),
+        pre_restore: Uuid::from_u128(n),
+        state: RestoreState::Done,
+        at: at(time),
+    };
+    let data = CliData {
+        games: Default::default(),
+        // The middle one has a time the index cannot store.
+        restores: vec![
+            record(41, "2026-11-18T10:00:00Z"),
+            record(42, "2300-01-01T00:00:00Z"),
+            record(43, "2026-11-18T11:00:00Z"),
+        ],
+    };
+    let report = s.write(move |w| w.import_cli_data(&data, vault, now()));
+    assert_eq!(report.restores_imported, 2);
+    assert_eq!(report.restores_refused, [Uuid::from_u128(42)]);
+    assert!(s.read(|r| r.restore(Uuid::from_u128(43))).is_some());
+    assert!(s.read(|r| r.restore(Uuid::from_u128(42))).is_none());
 }

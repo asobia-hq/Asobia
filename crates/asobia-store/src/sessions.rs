@@ -132,10 +132,17 @@ impl Writer<'_> {
         )
     }
 
-    /// Closes an open session at `at`. An end before the session's start
-    /// is refused; an end before the last heartbeat (the clock was set
-    /// back) ends it at the heartbeat. The count is kept as for
+    /// Closes an open session at `at`. The count is kept as for
     /// [`Writer::touch_session`].
+    ///
+    /// The clock may have jumped:
+    /// - an end before the last heartbeat (the clock was set back during
+    ///   the session) ends it at the heartbeat;
+    /// - an end before the session's start means the start (and every
+    ///   heartbeat) came from a clock that was ahead. Those times are
+    ///   wrong, so the session becomes a zero-length one at `at`: start,
+    ///   last heartbeat and end all at `at`, and it counts 0 seconds. That
+    ///   way no future time stays behind to show as "last played".
     pub fn end_session(
         &self,
         id: Uuid,
@@ -150,23 +157,22 @@ impl Writer<'_> {
             .ok_or(StoreError::NotFound {
                 what: "open session",
             })?;
+        let reason = word_to_db("end reason", &reason)?;
         if at < open.started_at {
-            return Err(StoreError::invalid(
-                "session end",
-                "before the session started",
-            ));
+            return self.update_open_session(
+                "UPDATE play_session
+                 SET started_at = ?2, last_seen_at = ?2, ended_at = ?2, played_s = 0,
+                     end_reason = ?3
+                 WHERE id = ?1 AND ended_at IS NULL",
+                params![id.to_string(), time_to_db(at)?, reason],
+            );
         }
         self.update_open_session(
             "UPDATE play_session
              SET ended_at = max(last_seen_at, ?2), last_seen_at = max(last_seen_at, ?2),
                  played_s = max(played_s, ?3), end_reason = ?4
              WHERE id = ?1 AND ended_at IS NULL",
-            params![
-                id.to_string(),
-                time_to_db(at)?,
-                capped(played_s)?,
-                word_to_db("end reason", &reason)?,
-            ],
+            params![id.to_string(), time_to_db(at)?, capped(played_s)?, reason],
         )
     }
 

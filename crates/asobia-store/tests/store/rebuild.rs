@@ -328,10 +328,7 @@ fn a_snapshot_recorded_while_the_vault_was_read_survives_the_sync() {
 }
 
 #[test]
-fn a_snapshot_dropped_while_the_vault_was_read_comes_back_once_then_goes() {
-    // Accepted on purpose (docs/spec/store.md): the sync cannot tell a row
-    // retention just forgot from one the index lost. The next sync drops
-    // it again, because its manifest is gone.
+fn a_snapshot_dropped_while_the_vault_was_read_is_not_added_back() {
     let v = TempVault::new();
     let game = game_info("steam-1", "Good");
     let dropped = v.snapshot(&game, now(), SnapshotKind::Manual, &[("a", b"1")], &[]);
@@ -345,8 +342,10 @@ fn a_snapshot_dropped_while_the_vault_was_read_comes_back_once_then_goes() {
     let s = TempStore::new();
     s.store.sync_with_vault(&v.vault, now()).unwrap();
 
+    // A sync reads the vault...
     let since = s.read(|r| r.snapshot_generation());
     let stale = VaultIndex::read(&v.vault).unwrap();
+    // ...retention drops a snapshot meanwhile...
     let manifest = v.dir.path().join("vault").join(
         SnapshotRow::from_manifest(&dropped, false)
             .manifest_ref()
@@ -355,15 +354,103 @@ fn a_snapshot_dropped_while_the_vault_was_read_comes_back_once_then_goes() {
     std::fs::remove_file(manifest).unwrap();
     let id = dropped.id;
     s.write(move |w| w.forget_snapshot(id));
-    s.write(move |w| w.sync_snapshot_index(&stale, since, now()));
-    assert!(
-        s.read(move |r| r.snapshot(id)).is_some(),
-        "re-added by the stale sync"
-    );
-
-    let (report, _) = s.store.sync_with_vault(&v.vault, now()).unwrap();
-    assert_eq!(report.removed, 1);
+    assert_eq!(s.read(|r| r.tombstone_count()), 1);
+    // ...and the stale sync must not bring it back.
+    let report = s.write(move |w| w.sync_snapshot_index(&stale, since, now()));
+    assert_eq!((report.added, report.kept_forgotten), (0, 1));
     assert!(s.read(move |r| r.snapshot(id)).is_none());
+
+    // A later sync, with no older sync running, prunes the tombstone.
+    let (report, _) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert_eq!(report, SyncReport::default());
+    assert_eq!(s.read(|r| r.tombstone_count()), 0);
+}
+
+#[test]
+fn a_manifest_moved_back_from_the_quarantine_is_indexed_again() {
+    // A tombstone only stops syncs that read before the forgetting.
+    let v = TempVault::new();
+    let m = v.snapshot(
+        &game_info("steam-1", "Good"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"1")],
+        &[],
+    );
+    let s = TempStore::new();
+    s.store.sync_with_vault(&v.vault, now()).unwrap();
+    let id = m.id;
+    s.write(move |w| w.forget_snapshot(id));
+    let (report, _) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert_eq!(report.added, 1);
+    assert!(s.read(move |r| r.snapshot(id)).is_some());
+    assert_eq!(s.read(|r| r.tombstone_count()), 0);
+}
+
+#[test]
+fn a_generation_of_another_database_is_refused() {
+    let v = TempVault::new();
+    v.snapshot(
+        &game_info("steam-1", "Good"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"1")],
+        &[],
+    );
+    let a = TempStore::new();
+    let b = TempStore::new();
+    let from_a = a.read(|r| r.snapshot_generation());
+    let index = VaultIndex::read(&v.vault).unwrap();
+    let err = b
+        .store
+        .write(move |w| w.sync_snapshot_index(&index, from_a, now()))
+        .err()
+        .unwrap();
+    assert!(matches!(err, StoreError::OtherDatabase), "{err}");
+    assert_eq!(err.code(), 1121);
+    let err = b
+        .store
+        .write(move |w| w.prune_tombstones(from_a))
+        .err()
+        .unwrap();
+    assert!(matches!(err, StoreError::OtherDatabase), "{err}");
+    // Its own generation works, and is the same after reopening the file.
+    let own = b.read(|r| r.snapshot_generation());
+    let path = b.db_path();
+    b.store.clone().close().unwrap();
+    let reopened = asobia_store::Store::open(&path).unwrap();
+    assert_eq!(reopened.read(|r| r.snapshot_generation()).unwrap(), own);
+}
+
+#[test]
+fn a_game_with_an_empty_namespace_is_reported_with_its_own_key() {
+    let v = TempVault::new();
+    let mut odd = game_info("steam-2", "Odd");
+    odd.ext.insert(String::new(), "x".into());
+    let manifest = v.snapshot(&odd, now(), SnapshotKind::Manual, &[("a", b"2")], &[]);
+    v.snapshot(
+        &game_info("steam-1", "Good"),
+        now(),
+        SnapshotKind::Manual,
+        &[("a", b"1")],
+        &[],
+    );
+    let s = TempStore::new();
+    let (report, _) = s.store.sync_with_vault(&v.vault, now()).unwrap();
+    assert_eq!(report.added, 1);
+    assert_eq!(
+        report.problems,
+        [IndexProblem {
+            manifest: SnapshotRow::from_manifest(&manifest, false).manifest_ref(),
+            kind: ProblemKind::GameNotStored {
+                error: "store.bad_external_id"
+            },
+        }]
+    );
+    // Writing such a game directly gives the same typed error.
+    let game = Game::from_vault(&odd, now());
+    let err = s.store.write(move |w| w.put_game(&game)).err().unwrap();
+    assert!(matches!(err, StoreError::BadExternalId), "{err}");
 }
 
 // ----- a manifest that is there but unreadable is not a deletion ---------------

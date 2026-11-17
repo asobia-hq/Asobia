@@ -147,6 +147,14 @@ CREATE TABLE snapshot (
 
 CREATE INDEX snapshot_by_game_time ON snapshot (game_key, created_at);
 
+-- Snapshot rows that were forgotten (retention dropped the manifest), and
+-- at which generation. A sync that read the vault before that generation
+-- must not add the row back. Pruned once no sync that old can be running.
+CREATE TABLE snapshot_tombstone (
+    id            TEXT PRIMARY KEY,
+    forgotten_gen INTEGER NOT NULL CHECK (forgotten_gen > 0)
+) STRICT;
+
 -- One play session. played_s counts only time the game really ran (sleep
 -- left out); last_seen_at is the heartbeat.
 CREATE TABLE play_session (

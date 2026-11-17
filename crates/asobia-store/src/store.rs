@@ -55,6 +55,9 @@ struct Shared {
     writer_id: ThreadId,
     readers: Mutex<Vec<Connection>>,
     closed: AtomicBool,
+    /// The generations that syncs still running started from (one entry
+    /// per sync). Tombstones newer than the oldest are kept.
+    syncs: Mutex<Vec<i64>>,
     migrated: Option<Migrated>,
 }
 
@@ -104,6 +107,7 @@ impl Store {
                 writer_id,
                 readers: Mutex::new(Vec::new()),
                 closed: AtomicBool::new(false),
+                syncs: Mutex::new(Vec::new()),
                 migrated,
             }),
         })
@@ -214,6 +218,52 @@ impl Store {
         // After close, a read that was running keeps nothing open.
         if idle.len() < IDLE_READERS && !self.shared.closed.load(Ordering::Acquire) {
             idle.push(conn);
+        }
+    }
+}
+
+/// A sync in progress, registered so that tombstones it may need are not
+/// pruned. Unregisters itself when dropped, also on an error.
+pub(crate) struct SyncSlot {
+    store: Store,
+    since: i64,
+}
+
+impl Store {
+    pub(crate) fn begin_sync(&self, since: i64) -> SyncSlot {
+        self.shared
+            .syncs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(since);
+        SyncSlot {
+            store: self.clone(),
+            since,
+        }
+    }
+
+    /// The oldest generation a running sync of this process started from.
+    pub(crate) fn oldest_sync(&self) -> Option<i64> {
+        self.shared
+            .syncs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .copied()
+            .min()
+    }
+}
+
+impl Drop for SyncSlot {
+    fn drop(&mut self) {
+        let mut syncs = self
+            .store
+            .shared
+            .syncs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = syncs.iter().position(|s| *s == self.since) {
+            syncs.swap_remove(at);
         }
     }
 }

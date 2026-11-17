@@ -6,7 +6,11 @@
 INSERT OR REPLACE INTO meta (key, value) VALUES
     ('created_by', 'asobia 0.1.0'),
     ('vault_id', '0193a5e2-7c1d-7000-8000-000000000001'),
-    ('snapshot_generation', '1');
+    ('snapshot_generation', '2'),
+    ('instance_id', '0193a5e2-7c1d-7000-8000-0000000000aa');
+
+INSERT INTO snapshot_tombstone (id, forgotten_gen) VALUES
+    ('0193a5e2-7c1d-7000-8000-000000000101', 2);
 
 INSERT INTO game (key, title, sort_title, title_by_user, favorite, hidden, added_at) VALUES
     ('steam-1245620', 'ELDEN RING', 'elden ring', 0, 1, 0, 1763316000000000000),

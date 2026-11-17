@@ -8,6 +8,7 @@
 //! table with foreign keys off but checked before commit. See
 //! `docs/spec/store.md`, "Opening a file" and "Migrations".
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -71,9 +72,23 @@ pub(crate) fn migrate_with(
     // Nothing is written before this check passes.
     let from = inspect(conn, latest)?;
     enable_wal(conn)?;
-    if from == latest {
-        return Ok(None);
-    }
+    remove_old_drafts(db_path, Timestamp::now());
+    let migrated = if from == latest {
+        None
+    } else {
+        migrate_from(conn, db_path, migrations, from, latest)?
+    };
+    ensure_instance_id(conn)?;
+    Ok(migrated)
+}
+
+fn migrate_from(
+    conn: &mut Connection,
+    db_path: &Path,
+    migrations: &[Migration],
+    from: i64,
+    latest: i64,
+) -> Result<Option<Migrated>> {
     let backup_file = if from > 0 {
         Some(backup(conn, db_path, from, Timestamp::now())?)
     } else {
@@ -99,6 +114,24 @@ pub(crate) fn migrate_with(
         to: latest,
         backup_file,
     }))
+}
+
+/// Gives the file its instance id (`meta.instance_id`) if it has none
+/// yet: made once per database file, it ties index generations to the
+/// file. Writes only when the id is missing.
+fn ensure_instance_id(conn: &Connection) -> Result<()> {
+    let has: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'instance_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has {
+        conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('instance_id', ?1)",
+            [Uuid::now_v7().to_string()],
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn user_version(conn: &Connection) -> Result<i64> {
@@ -188,14 +221,20 @@ fn apply_in_transaction(conn: &mut Connection, migration: &Migration) -> Result<
         to: migration.version,
         source,
     };
+    // A file may already hold rows that break a key (written by an old
+    // bug, or with keys off). Only what the migration adds counts.
+    let before = if migration.rebuilds_tables {
+        key_violations(&tx).map_err(failed)?
+    } else {
+        BTreeMap::new()
+    };
     tx.execute_batch(migration.sql).map_err(failed)?;
     if migration.rebuilds_tables {
-        let broken: i64 = tx
-            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
-                r.get(0)
-            })
-            .map_err(failed)?;
-        if broken > 0 {
+        let after = key_violations(&tx).map_err(failed)?;
+        let added = after
+            .iter()
+            .any(|(link, n)| *n > before.get(link).copied().unwrap_or(0));
+        if added {
             // Dropping the transaction rolls it back.
             return Err(StoreError::MigrationBrokeKeys {
                 to: migration.version,
@@ -206,6 +245,17 @@ fn apply_in_transaction(conn: &mut Connection, migration: &Migration) -> Result<
         .map_err(failed)?;
     tx.commit().map_err(failed)?;
     Ok(true)
+}
+
+/// Rows that break a foreign key, counted per (child table, parent
+/// table). Counted, not listed by row id: a rebuilt table may give its rows
+/// new ids.
+fn key_violations(conn: &Connection) -> rusqlite::Result<BTreeMap<(String, String), i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT \"table\", parent, count(*) FROM pragma_foreign_key_check GROUP BY 1, 2",
+    )?;
+    let rows = stmt.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?;
+    rows.collect()
 }
 
 /// Copies the database next to itself with `VACUUM INTO`, which writes a
@@ -263,6 +313,50 @@ fn is_backup_name(name: &str, db_name: &str, version: i64) -> bool {
         && stamp
             .char_indices()
             .all(|(i, c)| if i == 8 { c == 'T' } else { c.is_ascii_digit() })
+}
+
+/// How old a draft copy must be before an open deletes it. A younger one
+/// may belong to another process that is migrating right now.
+pub(crate) const DRAFT_AGE_SECONDS: u64 = 60 * 60;
+
+/// Deletes draft copies a crash left behind (`<db>.v<N>-<uuid>.bak-draft`),
+/// once they are older than [`DRAFT_AGE_SECONDS`]. The age comes from the
+/// UUIDv7 in the name, not from the file. Best effort.
+fn remove_old_drafts(db_path: &Path, now: Timestamp) {
+    let dir = db_path.parent().unwrap_or(Path::new("."));
+    let db_name = file_name(db_path);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if draft_is_old(&name, &db_name, now) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether `name` is a draft copy of `db_name` made more than
+/// [`DRAFT_AGE_SECONDS`] before `now`.
+fn draft_is_old(name: &str, db_name: &str, now: Timestamp) -> bool {
+    let Some(rest) = name
+        .strip_prefix(&format!("{db_name}.v"))
+        .and_then(|rest| rest.strip_suffix(".bak-draft"))
+    else {
+        return false;
+    };
+    let Some((version, id)) = rest.split_once('-') else {
+        return false;
+    };
+    if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some(made) = Uuid::try_parse(id).ok().and_then(|u| u.get_timestamp()) else {
+        return false;
+    };
+    let (made_s, _) = made.to_unix();
+    let now_s = u64::try_from(now.as_second()).unwrap_or(0);
+    now_s.saturating_sub(made_s) > DRAFT_AGE_SECONDS
 }
 
 /// Deletes all but the newest copies of this version. Best effort: a copy

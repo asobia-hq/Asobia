@@ -18,7 +18,7 @@ const FIXTURES: &[(i64, &str)] = &[(1, include_str!("../../migrations/fixtures/v
 /// after it shipped: change the schema with a new migration instead.
 const PINNED: &[(i64, &str)] = &[(
     1,
-    "2a2211b5273daee7b793b8a1e10676dfa75c575f714c6ffd8fe582dc52669b09",
+    "e8e22608537885acb43fb672128019e31b25c299a5c5543cf5daa3159578c9b7",
 )];
 
 fn temp_db() -> (TempDir, PathBuf) {
@@ -537,4 +537,95 @@ fn several_first_opens_at_once_all_succeed() {
         }
         assert_eq!(migrated, 1, "exactly one opener migrates");
     }
+}
+
+#[test]
+fn a_table_rebuild_is_not_blamed_for_orphans_that_were_already_there() {
+    let (_dir, path, mut conn) = v1_with_data();
+    // An orphan written with keys off (an old bug): an id of a game that
+    // does not exist.
+    conn.pragma_update(None, "foreign_keys", false).unwrap();
+    conn.execute(
+        "INSERT INTO game_ext_id (game_key, namespace, value) VALUES ('local-gone', 'steam', '1')",
+        [],
+    )
+    .unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let before = children(&conn);
+
+    let mut with_v2 = MIGRATIONS.to_vec();
+    with_v2.push(REBUILD_GAME_V2);
+    migrate_with(&mut conn, &path, &with_v2).unwrap();
+    assert_eq!(user_version(&conn).unwrap(), 2);
+    assert_eq!(children(&conn), before);
+
+    // A rebuild that adds an orphan of its own is still refused.
+    let (_dir, path, mut conn) = v1_with_data();
+    conn.pragma_update(None, "foreign_keys", false).unwrap();
+    conn.execute(
+        "INSERT INTO game_ext_id (game_key, namespace, value) VALUES ('local-gone', 'steam', '1')",
+        [],
+    )
+    .unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let lossy = Migration {
+        sql: "CREATE TABLE game_new (key TEXT PRIMARY KEY, title TEXT NOT NULL,
+                  sort_title TEXT NOT NULL, title_by_user INTEGER NOT NULL DEFAULT 0,
+                  favorite INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0,
+                  added_at INTEGER NOT NULL) STRICT;
+              INSERT INTO game_new SELECT key, title, sort_title, title_by_user, favorite,
+                  hidden, added_at FROM game WHERE key <> 'steam-1245620';
+              DROP TABLE game;
+              ALTER TABLE game_new RENAME TO game;",
+        ..REBUILD_GAME_V2
+    };
+    let mut with_v2 = MIGRATIONS.to_vec();
+    with_v2.push(lossy);
+    let err = migrate_with(&mut conn, &path, &with_v2).err().unwrap();
+    assert!(
+        matches!(err, StoreError::MigrationBrokeKeys { to: 2 }),
+        "{err}"
+    );
+}
+
+fn draft_made_at(dir: &Path, seconds: u64) -> String {
+    let made = Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, 0));
+    let name = format!("asobia.db.v1-{made}.bak-draft");
+    std::fs::write(dir.join(&name), b"half a copy").unwrap();
+    name
+}
+
+#[test]
+fn old_draft_copies_are_removed_on_open_and_young_ones_kept() {
+    let (dir, path) = temp_db();
+    drop(Store::open(&path).unwrap());
+    let now_s = u64::try_from(Timestamp::now().as_second()).unwrap();
+    let old = draft_made_at(dir.path(), now_s - DRAFT_AGE_SECONDS - 60);
+    let young = draft_made_at(dir.path(), now_s - 60);
+    let other_db = format!(
+        "other.db.v1-{}.bak-draft",
+        Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, 1, 0))
+    );
+    std::fs::write(dir.path().join(&other_db), b"x").unwrap();
+    std::fs::write(dir.path().join("asobia.db.v1-notauuid.bak-draft"), b"x").unwrap();
+
+    drop(Store::open(&path).unwrap());
+    let files = files_in(dir.path());
+    assert!(!files.contains(&old), "{files:?}");
+    assert!(files.contains(&young), "{files:?}");
+    assert!(files.contains(&other_db), "{files:?}");
+    assert!(files.contains(&"asobia.db.v1-notauuid.bak-draft".to_owned()));
+}
+
+#[test]
+fn every_file_gets_its_own_instance_id_once() {
+    let (_dir, a) = temp_db();
+    let (_dir2, b) = temp_db();
+    let id = |path: &Path| -> String {
+        let store = Store::open(path).unwrap();
+        store.read(|r| r.meta("instance_id")).unwrap().unwrap()
+    };
+    let first = id(&a);
+    assert_eq!(id(&a), first, "kept across opens");
+    assert_ne!(id(&b), first, "another file, another id");
 }

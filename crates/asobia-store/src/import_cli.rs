@@ -76,6 +76,8 @@ pub struct ImportReport {
     pub restores_imported: u64,
     /// Records of another vault, or of a game without a row.
     pub restores_skipped: u64,
+    /// Restore records the store refused, by their undo snapshot id.
+    pub restores_refused: Vec<Uuid>,
     /// Games the store refused (a rule it cannot parse, for example). Only
     /// their keys: a rule may hold a folder with the user's name.
     pub games_skipped: Vec<GameKey>,
@@ -206,8 +208,14 @@ impl Writer<'_> {
         for restore in &data.restores {
             if restore.vault != vault || !self.reader().has_game(&restore.game)? {
                 report.restores_skipped += 1;
-            } else if self.import_restore(restore)? {
-                report.restores_imported += 1;
+                continue;
+            }
+            match self.attempt(|| self.import_restore(restore))? {
+                Ok(true) => report.restores_imported += 1,
+                Ok(false) => {}
+                // A record the store cannot keep (a time after 2262):
+                // named by its undo snapshot, the rest goes on.
+                Err(_) => report.restores_refused.push(restore.pre_restore),
             }
         }
         Ok(report)

@@ -43,6 +43,8 @@ fn every_error() -> Vec<StoreError> {
         StoreError::Duplicate { what: "session" },
         StoreError::OtherVault,
         StoreError::MigrationBrokeKeys { to: 2 },
+        StoreError::OtherDatabase,
+        StoreError::BadExternalId,
     ];
     for e in &all {
         // Exhaustive on purpose: a new variant breaks this until it is
@@ -67,7 +69,9 @@ fn every_error() -> Vec<StoreError> {
             | StoreError::AccountInUse
             | StoreError::Duplicate { .. }
             | StoreError::OtherVault
-            | StoreError::MigrationBrokeKeys { .. } => {}
+            | StoreError::MigrationBrokeKeys { .. }
+            | StoreError::OtherDatabase
+            | StoreError::BadExternalId => {}
         }
     }
     all

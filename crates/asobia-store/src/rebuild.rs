@@ -72,6 +72,9 @@ pub enum ProblemKind {
     DuplicateId { kept: String },
     /// The index refused the row; `error` is the store error's key.
     NotStored { error: &'static str },
+    /// Its game could not be stored (`error` is the store error's key, such
+    /// as `store.bad_external_id`), so neither could the snapshot.
+    GameNotStored { error: &'static str },
 }
 
 /// What a sync changed.
@@ -87,6 +90,9 @@ pub struct SyncReport {
     pub kept_unreadable: u64,
     /// Rows left alone because they were written after the vault was read.
     pub kept_newer: u64,
+    /// Rows not added back because they were forgotten after the vault
+    /// was read (their tombstone is newer).
+    pub kept_forgotten: u64,
     /// Manifests the index refused (in addition to the read problems in
     /// [`VaultIndex::problems`]).
     pub problems: Vec<IndexProblem>,
@@ -227,44 +233,50 @@ fn is_gone(e: &SavesError) -> bool {
 
 impl Writer<'_> {
     /// Makes the snapshot index equal to `index`, which was read after the
-    /// index was at generation `since`. See `docs/spec/store.md`, "Rebuild
-    /// and sync from the vault".
+    /// index was at generation `since` (taken from this database; another
+    /// file's generation is refused with `OtherDatabase`). See
+    /// `docs/spec/store.md`, "Rebuild and sync from the vault".
     pub fn sync_snapshot_index(
         &self,
         index: &VaultIndex,
         since: IndexGeneration,
         now: Timestamp,
     ) -> Result<SyncReport> {
+        self.reader().check_generation(since)?;
         let mut report = SyncReport::default();
         match self.reader().indexed_vault()? {
             Some(id) if id == index.vault_id => {}
             Some(_) => {
                 // Rows of another vault describe nothing in this one.
                 self.conn().execute("DELETE FROM snapshot", [])?;
+                self.conn().execute("DELETE FROM snapshot_tombstone", [])?;
                 report.vault_changed = true;
             }
             None => report.vault_changed = true,
         }
-        for game in &index.games {
-            // A game that cannot be stored shows up below: each of its
-            // snapshots is refused and reported.
-            if let Ok(true) = self.attempt(|| self.ensure_vault_game(game, now))? {
-                report.games_added += 1;
-            }
-        }
+        let refused_games = self.sync_games(index, now, &mut report)?;
         let generation = self.next_generation()?;
-        let mut old: BTreeMap<Uuid, (SnapshotRow, IndexGeneration)> = self
+        let mut old: BTreeMap<Uuid, (SnapshotRow, i64)> = self
             .reader()
             .snapshot_rows_with_generation()?
             .into_iter()
             .map(|(row, g)| (row.id, (row, g)))
             .collect();
         for row in &index.snapshots {
-            self.sync_row(row, old.remove(&row.id), since, generation, &mut report)?;
+            if let Some(error) = refused_games.get(&row.game) {
+                // Its game has no row, so neither can it. Report why.
+                report.problems.push(IndexProblem {
+                    manifest: row.manifest_ref(),
+                    kind: ProblemKind::GameNotStored { error },
+                });
+                continue;
+            }
+            let existing = old.remove(&row.id);
+            self.sync_row(row, existing, since, generation, &mut report)?;
         }
         let unreadable: BTreeSet<&ManifestRef> = index.unreadable.iter().collect();
         for (id, (row, g)) in old {
-            if g > since {
+            if g > since.value {
                 report.kept_newer += 1;
             } else if unreadable.contains(&row.manifest_ref()) {
                 self.mark_snapshot_unreadable(id, now)?;
@@ -278,17 +290,38 @@ impl Writer<'_> {
         Ok(report)
     }
 
+    /// Adds the missing game rows. Returns the games the store refused,
+    /// with the key of the error.
+    fn sync_games(
+        &self,
+        index: &VaultIndex,
+        now: Timestamp,
+        report: &mut SyncReport,
+    ) -> Result<BTreeMap<GameKey, &'static str>> {
+        let mut refused = BTreeMap::new();
+        for game in &index.games {
+            match self.attempt(|| self.ensure_vault_game(game, now))? {
+                Ok(true) => report.games_added += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    refused.insert(game.key.clone(), e.key());
+                }
+            }
+        }
+        Ok(refused)
+    }
+
     fn sync_row(
         &self,
         row: &SnapshotRow,
-        existing: Option<(SnapshotRow, IndexGeneration)>,
+        existing: Option<(SnapshotRow, i64)>,
         since: IndexGeneration,
-        generation: IndexGeneration,
+        generation: i64,
         report: &mut SyncReport,
     ) -> Result<()> {
         let is_new = match existing {
             // Written after the vault was read: it knows more.
-            Some((_, g)) if g > since => {
+            Some((_, g)) if g > since.value => {
                 report.kept_newer += 1;
                 return Ok(());
             }
@@ -296,7 +329,19 @@ impl Writer<'_> {
                 return Ok(());
             }
             Some(_) => false,
-            None => true,
+            None => {
+                // Forgotten after the vault was read (retention dropped
+                // it meanwhile): the reading is older than the forgetting.
+                if self
+                    .reader()
+                    .tombstone(row.id)?
+                    .is_some_and(|g| g > since.value)
+                {
+                    report.kept_forgotten += 1;
+                    return Ok(());
+                }
+                true
+            }
         };
         match self.attempt(|| self.put_snapshot_row(row, generation))? {
             Ok(()) if is_new => report.added += 1,
@@ -326,17 +371,99 @@ impl Reader<'_> {
 
 impl Store {
     /// Notes where the index is, reads the vault on this thread, then syncs
-    /// the index with it in one write transaction. Snapshots recorded
-    /// meanwhile are safe.
+    /// the index with it in one write transaction. Snapshots recorded or
+    /// forgotten meanwhile are safe.
+    ///
+    /// The same transaction prunes the tombstones no sync of this process
+    /// can still need: those up to the generation the oldest running sync
+    /// started from. A sync of another process on the same file is not
+    /// known here; in the worst case it re-adds a forgotten row once and
+    /// the next sync removes it.
     pub fn sync_with_vault<F: Fs>(
         &self,
         vault: &Vault<F>,
         now: Timestamp,
     ) -> Result<(SyncReport, VaultIndex)> {
         let since = self.read(|r| r.snapshot_generation())?;
+        let _running = self.begin_sync(since.value);
         let index = VaultIndex::read(vault)?;
+        let floor = IndexGeneration {
+            value: self.oldest_sync().unwrap_or(since.value),
+            ..since
+        };
         let shared = index.clone();
-        let report = self.write(move |w| w.sync_snapshot_index(&shared, since, now))?;
+        let report = self.write(move |w| {
+            let report = w.sync_snapshot_index(&shared, since, now)?;
+            w.prune_tombstones(floor)?;
+            Ok(report)
+        })?;
         Ok((report, index))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use asobia_saves::{NewSnapshot, RelPath, RootInfo, RootToken, SnapshotKind};
+
+    use super::*;
+
+    fn snapshot(vault: &Vault) -> SnapshotManifest {
+        let root = RootToken::new("winAppData").unwrap();
+        let mut writer = vault
+            .begin_snapshot(NewSnapshot {
+                game: GameInfo {
+                    key: GameKey::new("steam-1").unwrap(),
+                    title: "One".into(),
+                    ext: BTreeMap::new(),
+                },
+                device: Uuid::from_u128(1),
+                created_at: Timestamp::now(),
+                kind: SnapshotKind::Manual,
+                session: None,
+                parent: None,
+                label: None,
+                context: BTreeMap::new(),
+                roots: BTreeMap::from([(
+                    root.clone(),
+                    RootInfo {
+                        resolved: "<winAppData>".into(),
+                    },
+                )]),
+            })
+            .unwrap();
+        let mut content: &[u8] = b"save";
+        writer
+            .add_file(&root, RelPath::new("a.sav").unwrap(), &mut content, None)
+            .unwrap();
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn tombstones_stay_while_an_older_sync_is_still_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open_or_create(&dir.path().join("vault")).unwrap();
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap();
+        let m = snapshot(&vault);
+        let now = Timestamp::now();
+        store.sync_with_vault(&vault, now).unwrap();
+
+        // A slow sync started before the forgetting is still running.
+        let before = store.read(|r| r.snapshot_generation()).unwrap();
+        let slow = store.begin_sync(before.value);
+        // Retention drops the snapshot: manifest out of the vault, row
+        // forgotten.
+        let manifest_ref = SnapshotRow::from_manifest(&m, false).manifest_ref();
+        std::fs::remove_file(dir.path().join("vault").join(manifest_ref.vault_path())).unwrap();
+        let id = m.id;
+        store.write(move |w| w.forget_snapshot(id)).unwrap();
+        store.sync_with_vault(&vault, now).unwrap();
+        assert_eq!(store.read(|r| r.tombstone_count()).unwrap(), 1);
+
+        // Once it is done, the next sync prunes the tombstone.
+        drop(slow);
+        store.sync_with_vault(&vault, now).unwrap();
+        assert_eq!(store.read(|r| r.tombstone_count()).unwrap(), 0);
     }
 }

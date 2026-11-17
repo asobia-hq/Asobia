@@ -103,6 +103,16 @@ pub enum StoreError {
     /// foreign key. It was rolled back; the file stays at the old version.
     #[error("migration to version {to} would break foreign keys")]
     MigrationBrokeKeys { to: i64 },
+
+    /// An `IndexGeneration` taken from another database file was given to
+    /// this one. Generations only compare within one file.
+    #[error("the index generation belongs to another database")]
+    OtherDatabase,
+
+    /// An external id with an empty namespace (`"": "123"`). A game's ids
+    /// need a name for what they are (`steam`, `gog`).
+    #[error("an external id has an empty namespace")]
+    BadExternalId,
 }
 
 impl StoreError {
@@ -129,6 +139,8 @@ impl StoreError {
             StoreError::Duplicate { .. } => 1118,
             StoreError::OtherVault => 1119,
             StoreError::MigrationBrokeKeys { .. } => 1120,
+            StoreError::OtherDatabase => 1121,
+            StoreError::BadExternalId => 1122,
         }
     }
 
@@ -155,6 +167,8 @@ impl StoreError {
             StoreError::Duplicate { .. } => "store.duplicate",
             StoreError::OtherVault => "store.other_vault",
             StoreError::MigrationBrokeKeys { .. } => "store.migration_broke_keys",
+            StoreError::OtherDatabase => "store.other_database",
+            StoreError::BadExternalId => "store.bad_external_id",
         }
     }
 
@@ -177,7 +191,9 @@ impl StoreError {
     /// error stops them.
     pub(crate) fn is_item_error(&self) -> bool {
         match self {
-            StoreError::Invalid { .. } | StoreError::BadRow { .. } => true,
+            StoreError::Invalid { .. } | StoreError::BadRow { .. } | StoreError::BadExternalId => {
+                true
+            }
             StoreError::Sqlite(e) => matches!(
                 e.sqlite_error_code(),
                 Some(rusqlite::ErrorCode::ConstraintViolation)

@@ -813,28 +813,38 @@ fn a_clock_set_back_never_moves_a_session_backwards() {
     assert_eq!(session.last_seen_at, at("2026-11-18T13:00:00Z"));
     assert_eq!(session.played_s, 3600);
 
-    // An end before the start is refused with a typed error.
-    let err = s
-        .store
-        .write(move |w| w.end_session(id, at("2026-11-18T11:00:00Z"), 3600, EndReason::Exited))
-        .err()
-        .unwrap();
-    assert!(
-        matches!(
-            err,
-            StoreError::Invalid {
-                what: "session end",
-                ..
-            }
-        ),
-        "{err}"
-    );
     // An end before the last heartbeat ends at the heartbeat.
     s.write(move |w| w.end_session(id, at("2026-11-18T12:10:00Z"), 10, EndReason::Exited));
     let session = s.read(move |r| r.session(id)).unwrap();
     assert_eq!(session.ended_at, Some(at("2026-11-18T13:00:00Z")));
     assert_eq!(session.last_seen_at, at("2026-11-18T13:00:00Z"));
     assert_eq!(session.played_s, 3600);
+}
+
+#[test]
+fn a_session_started_with_the_clock_ahead_can_be_ended() {
+    let s = TempStore::new();
+    add_game(&s, "local-x");
+    let id = Uuid::now_v7();
+    // The clock is a year ahead while the game runs...
+    let ahead = at("2027-11-18T12:00:00Z");
+    s.write(move |w| w.start_session(id, &key("local-x"), None, SessionOrigin::Asobia, ahead));
+    s.write(move |w| w.touch_session(id, at("2027-11-18T13:00:00Z"), 3600));
+    // ...and is fixed before the game exits.
+    let real_end = at("2026-11-18T12:30:00Z");
+    s.write(move |w| w.end_session(id, real_end, 3700, EndReason::Exited));
+
+    let session = s.read(move |r| r.session(id)).unwrap();
+    assert_eq!(session.started_at, real_end);
+    assert_eq!(session.last_seen_at, real_end);
+    assert_eq!(session.ended_at, Some(real_end));
+    assert_eq!(session.played_s, 0, "the wrong clock's count is dropped");
+    assert_eq!(session.end_reason, Some(EndReason::Exited));
+    // No future time is left to show as "last played".
+    let playtime = s.read(|r| r.playtime(&key("local-x")));
+    assert_eq!(playtime.last_played_at, Some(real_end));
+    assert_eq!(playtime.own_seconds, 0);
+    assert!(s.store.check().unwrap().is_ok());
 }
 
 #[test]

@@ -62,8 +62,17 @@ pub struct SnapshotRow {
 
 /// Where the index was before a sync started reading the vault. Rows
 /// written after it are newer than that reading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct IndexGeneration(pub(crate) i64);
+///
+/// Tied to its database file: `instance` is `meta.instance_id`, made once
+/// per file. A generation of another file is refused (`OtherDatabase`),
+/// because generation numbers only compare within one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexGeneration {
+    pub(crate) instance: Uuid,
+    pub(crate) value: i64,
+}
+
+const INSTANCE: &str = "instance_id";
 
 impl SnapshotRow {
     /// The row for a manifest. The only place a manifest becomes a row.
@@ -148,7 +157,7 @@ impl Writer<'_> {
         let generation = self.next_generation()?;
         self.update_one(
             "UPDATE snapshot SET pinned = ?2, recorded_gen = ?3 WHERE id = ?1",
-            params![id.to_string(), pinned, generation.0],
+            params![id.to_string(), pinned, generation],
         )
     }
 
@@ -162,11 +171,35 @@ impl Writer<'_> {
 
     /// Drops the row of a snapshot whose manifest left the vault (retention
     /// moved it to the quarantine). Returns whether there was a row.
+    ///
+    /// Leaves a tombstone with a new generation, so a sync that read the
+    /// vault before this does not add the row back.
     pub fn forget_snapshot(&self, id: Uuid) -> Result<bool> {
         let n = self
             .conn()
             .execute("DELETE FROM snapshot WHERE id = ?1", [id.to_string()])?;
-        Ok(n > 0)
+        if n == 0 {
+            return Ok(false);
+        }
+        let generation = self.next_generation()?;
+        self.conn().execute(
+            "INSERT INTO snapshot_tombstone (id, forgotten_gen) VALUES (?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET forgotten_gen = excluded.forgotten_gen",
+            params![id.to_string(), generation],
+        )?;
+        Ok(true)
+    }
+
+    /// Deletes the tombstones no running sync can need: those of
+    /// generation `upto` and older. `upto` is the oldest generation a sync
+    /// still running started from. Returns how many went.
+    pub fn prune_tombstones(&self, upto: IndexGeneration) -> Result<u64> {
+        self.reader().check_generation(upto)?;
+        let n = self.conn().execute(
+            "DELETE FROM snapshot_tombstone WHERE forgotten_gen <= ?1",
+            [upto.value],
+        )?;
+        Ok(n as u64)
     }
 
     /// Adds the game row for a game the vault knows, if it has none.
@@ -175,20 +208,16 @@ impl Writer<'_> {
     }
 
     /// A new generation number for the rows about to be written.
-    pub(crate) fn next_generation(&self) -> Result<IndexGeneration> {
-        let next = self.reader().snapshot_generation()?.0 + 1;
+    pub(crate) fn next_generation(&self) -> Result<i64> {
+        let next = self.reader().generation_value()? + 1;
         self.set_meta(GENERATION, &next.to_string())?;
-        Ok(IndexGeneration(next))
+        Ok(next)
     }
 
     /// Inserts the row, or updates every column the vault decides.
     /// `verified_at` is kept; `unreadable_at` is cleared (the manifest was
     /// just read).
-    pub(crate) fn put_snapshot_row(
-        &self,
-        row: &SnapshotRow,
-        generation: IndexGeneration,
-    ) -> Result<()> {
+    pub(crate) fn put_snapshot_row(&self, row: &SnapshotRow, generation: i64) -> Result<()> {
         self.conn().execute(
             "INSERT INTO snapshot (id, game_key, file_name, device, created_at, kind, session,
                  parent, label, complete, file_count, bytes, failed_count, pinned,
@@ -221,8 +250,14 @@ impl Writer<'_> {
                 row.pinned,
                 json_to_db("context", &row.context)?,
                 opt_time_to_db(row.verified_at)?,
-                generation.0,
+                generation,
             ],
+        )?;
+        // The snapshot is back (its manifest was moved back from the
+        // quarantine): its old tombstone no longer means anything.
+        self.conn().execute(
+            "DELETE FROM snapshot_tombstone WHERE id = ?1",
+            [row.id.to_string()],
         )?;
         Ok(())
     }
@@ -294,8 +329,8 @@ impl RawSnapshot {
         })
     }
 
-    fn into_row(self) -> Result<(SnapshotRow, IndexGeneration)> {
-        let generation = IndexGeneration(self.recorded_gen);
+    fn into_row(self) -> Result<(SnapshotRow, i64)> {
+        let generation = self.recorded_gen;
         let row = SnapshotRow {
             id: uuid_from_db(TABLE, &self.id)?,
             game: GameKey::new(self.game_key).map_err(|e| StoreError::bad_row(TABLE, e))?,
@@ -347,20 +382,61 @@ impl Reader<'_> {
         self.snapshot_rows("", [])
     }
 
-    /// The generation of the last write to the snapshot index. Take it
-    /// before reading the vault for a sync.
+    /// The generation of the last write to the snapshot index, tied to
+    /// this database file. Take it before reading the vault for a sync.
     pub fn snapshot_generation(&self) -> Result<IndexGeneration> {
+        Ok(IndexGeneration {
+            instance: self.instance_id()?,
+            value: self.generation_value()?,
+        })
+    }
+
+    /// How many tombstones of forgotten snapshot rows are kept.
+    pub fn tombstone_count(&self) -> Result<u64> {
+        let n: i64 = self
+            .conn()
+            .query_row("SELECT count(*) FROM snapshot_tombstone", [], |r| r.get(0))?;
+        count_from_db("snapshot_tombstone", n)
+    }
+
+    /// Refuses a generation taken from another database file.
+    pub(crate) fn check_generation(&self, generation: IndexGeneration) -> Result<()> {
+        if generation.instance == self.instance_id()? {
+            Ok(())
+        } else {
+            Err(StoreError::OtherDatabase)
+        }
+    }
+
+    /// The generation at which a snapshot row was forgotten, if a tombstone
+    /// for it is kept.
+    pub(crate) fn tombstone(&self, id: Uuid) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT forgotten_gen FROM snapshot_tombstone WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn generation_value(&self) -> Result<i64> {
         let value = self.meta(GENERATION)?.unwrap_or_else(|| "0".into());
         value
             .parse()
-            .map(IndexGeneration)
             .map_err(|_| StoreError::bad_row("meta", "snapshot generation is not a number"))
     }
 
+    fn instance_id(&self) -> Result<Uuid> {
+        match self.meta(INSTANCE)? {
+            Some(text) => uuid_from_db("meta", &text),
+            None => Err(StoreError::bad_row("meta", "the file has no instance id")),
+        }
+    }
+
     /// Every row with the generation that last wrote it.
-    pub(crate) fn snapshot_rows_with_generation(
-        &self,
-    ) -> Result<Vec<(SnapshotRow, IndexGeneration)>> {
+    pub(crate) fn snapshot_rows_with_generation(&self) -> Result<Vec<(SnapshotRow, i64)>> {
         self.raw_snapshots("", [])?
             .into_iter()
             .map(RawSnapshot::into_row)

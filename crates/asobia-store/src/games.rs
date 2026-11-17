@@ -78,7 +78,7 @@ fn check_game(game: &Game) -> Result<()> {
         return Err(StoreError::invalid("game title", "must not be empty"));
     }
     if game.ext.keys().any(|ns| ns.is_empty()) {
-        return Err(StoreError::invalid("external id", "empty namespace"));
+        return Err(StoreError::BadExternalId);
     }
     Ok(())
 }
@@ -143,7 +143,7 @@ impl Writer<'_> {
         )?;
         for (namespace, value) in ext {
             if namespace.is_empty() {
-                return Err(StoreError::invalid("external id", "empty namespace"));
+                return Err(StoreError::BadExternalId);
             }
             stmt.execute([key.as_str(), namespace, value])?;
         }
