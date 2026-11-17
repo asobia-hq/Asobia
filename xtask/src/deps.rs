@@ -76,7 +76,13 @@ const OS_CFG_TEST_FILES: &[(&str, &str)] = &[("asobia-saves", "src/test_support.
 const SAVES: &str = "asobia-saves";
 
 /// Files of `asobia-saves` that may use `std::fs` directly.
-const SAVES_FS_FILES: &[&str] = &["src/fs.rs", "src/test_support.rs", "src/crash_tests.rs"];
+/// Besides `fs.rs`, all of them are test-only modules.
+const SAVES_FS_FILES: &[&str] = &[
+    "src/fs.rs",
+    "src/test_support.rs",
+    "src/crash_tests.rs",
+    "src/restore/tests.rs",
+];
 
 /// A workspace crate as the checks see it.
 #[derive(Debug, Clone)]

@@ -1,5 +1,6 @@
-//! The save engine: finding save files, and keeping snapshots of them in
-//! the vault. Restore, garbage collection and retention come next.
+//! The save engine: finding save files, keeping snapshots of them in the
+//! vault, and putting a snapshot back. Garbage collection and retention
+//! come next.
 //!
 //! Invariants and tests come first here, code second. The invariants are
 //! listed in `docs/spec/saves-invariants.md`, the on-disk format in
@@ -13,6 +14,11 @@
 //! SaveRule + Placeholders (real folders from asobia-platform)
 //!     --scan-->  ScanReport (files, skips, warnings; nothing read yet)
 //!     --Vault::capture_scan-->  SnapshotManifest in the vault
+//!
+//! And back (`docs/spec/restore.md`):
+//! a fresh ScanReport + the snapshot  --Vault::plan_restore-->  RestorePlan
+//! the same ScanReport  --capture_scan (kind pre_restore)-->  undo snapshot
+//! snapshot + undo snapshot  --Vault::restore-->  files back on disk
 //!
 //! Inside `scan`, each rule is first expanded by its placeholders into a
 //! real folder and a name pattern (`RootPattern`), then walked.
@@ -34,14 +40,15 @@
 //! | [`vault`] | the vault itself: opening, objects, manifests, passports |
 //! | [`writer`] | builds one snapshot: files first, manifest last |
 //! | [`export`] | lays a snapshot out as plain folders |
+//! | [`restore`] | puts a snapshot back into the save folders, with a journal; undo and crash recovery |
 //! | [`verify`] | checks that every manifest and object is intact |
 //! | `hashing` | stream adapters that hash and remember which side failed |
 //!
 //! # How features are added
 //!
 //! Each feature is its own module with its own `impl Vault` block, the way
-//! `writer`, `snapshot`, `export` and `verify` are. The next ones, in
-//! order: restore, garbage collection, retention (see the invariants).
+//! `writer`, `export`, `verify` and `restore` are. The next ones, in
+//! order: garbage collection, retention (see the invariants).
 //!
 //! The known folders of the computer (Documents, `%APPDATA%`) come from
 //! `asobia-platform`, which may use OS APIs; this crate gets them as plain
@@ -64,6 +71,7 @@ pub mod manifest;
 pub mod names;
 pub mod object_id;
 pub mod placeholders;
+pub mod restore;
 pub mod rules;
 pub mod scan;
 pub mod vault;
@@ -86,6 +94,9 @@ pub use manifest::{
 pub use names::{GameKey, InvalidName, NameCase, RelPath, RootToken};
 pub use object_id::ObjectId;
 pub use placeholders::{BadValue, NotAbsolute, Placeholders, Unresolved};
+pub use restore::{
+    KeptFile, LeftAlone, PlannedFile, Recovered, Refusal, RestorePlan, RestoreSummary, Settled,
+};
 pub use rules::{Anchor, Exclusion, RuleError, SaveRule, Var};
 pub use scan::{FoundFile, Lost, ScanOptions, ScanReport, ScanWarning, UnresolvedRule, scan};
 pub use vault::{DeviceInfo, ManifestRef, StoredObject, Vault};

@@ -211,3 +211,116 @@ fn a_crash_while_snapshotting_a_scan_keeps_old_and_new_consistent() {
     }
     panic!("the snapshot never finished within {MAX_STEPS} steps");
 }
+
+// ----- restore (restore/) ------------------------------------------------
+//
+// The same idea for restore, where the stakes are the user's live save
+// files: after a crash at any point and a recovery with the real file
+// system, the game folder holds exactly the state before the restore or
+// exactly the snapshot (invariant 6), and no work folder is left.
+
+use crate::restore::tests::{Fixture, NOW, Ready, State, THEN, as_map, journal_state};
+
+/// Recovers with the real file system, as at the next start, and checks
+/// what a crash may leave. Returns the files of the game folder.
+fn recover_and_check(fx: &Fixture, step: usize) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let vault = Vault::open(fx.vault_dir.path())
+        .unwrap_or_else(|e| panic!("step {step}: vault does not open: {e}"));
+    vault
+        .recover_restores(&fx.places)
+        .unwrap_or_else(|e| panic!("step {step}: recovery failed: {e}"));
+    assert!(vault.pending_restores().unwrap().is_empty(), "step {step}");
+    assert!(vault.verify().unwrap().is_clean(), "step {step}");
+    assert!(
+        fx.work_folders().is_empty(),
+        "step {step}: work folder left"
+    );
+    let files = fx.files();
+    assert!(
+        files == as_map(NOW) || files == as_map(THEN),
+        "step {step}: half restored: {:?}",
+        files.keys().collect::<Vec<_>>()
+    );
+    files
+}
+
+#[test]
+fn a_crash_while_restoring_leaves_the_old_or_the_new_state() {
+    let template = Ready::new();
+    for step in 0..MAX_STEPS {
+        let ready = template.copy();
+        let finished = ready.crashed_restore(step);
+        let files = recover_and_check(&ready.fx, step);
+        if finished {
+            assert_eq!(files, as_map(THEN), "step {step}: Ok but not restored");
+            assert!(
+                step > 50,
+                "finished after only {step} steps; is the crashing fs wired in?"
+            );
+            eprintln!("restore crash test: {step} crash points checked");
+            return;
+        }
+    }
+    panic!("the restore never finished within {MAX_STEPS} steps");
+}
+
+/// A crash in the middle of the swap, then a crash at every point of the
+/// recovery itself: the next recovery still rolls everything back.
+#[test]
+fn a_crash_while_recovering_still_rolls_back() {
+    let template = Ready::new();
+    // How far a restore that crashes at `step` gets: 0 no journal yet,
+    // 1 staging, 2 swapping, 3 committed, 4 finished. It only grows with
+    // `step`, so the crash points in the middle of the swap are one range,
+    // found by bisection.
+    let progress = |step| {
+        let ready = template.copy();
+        let finished = ready.crashed_restore(step);
+        match journal_state(&ready.fx) {
+            None if finished => 4,
+            None => 0,
+            Some(State::Staging) => 1,
+            Some(State::Swapping | State::RolledBack) => 2,
+            Some(State::Committed) => 3,
+        }
+    };
+    let first = partition_point(|step| progress(step) >= 2);
+    let after = partition_point(|step| progress(step) >= 3);
+    assert!(after - first > 3, "too few swap points: {first}..{after}");
+    // The middle of the swap and its very end: every point of the
+    // recovery itself is what this test is about.
+    for restore_step in [(first + after) / 2, after - 1] {
+        assert_eq!(progress(restore_step), 2);
+        for recover_step in 0..MAX_STEPS {
+            let ready = template.copy();
+            let fx = &ready.fx;
+            ready.crashed_restore(restore_step);
+            let recovered = Vault::open_with(CrashingFs::new(recover_step), fx.vault_dir.path())
+                .and_then(|vault| vault.recover_restores(&fx.places));
+            let files = recover_and_check(fx, recover_step);
+            assert_eq!(
+                files,
+                as_map(NOW),
+                "restore step {restore_step}, recovery step {recover_step}: not rolled back"
+            );
+            if recovered.is_ok() {
+                break;
+            }
+        }
+    }
+}
+
+/// The first step in `0..MAX_STEPS` for which `is_past` is true, given that
+/// it is false up to some step and true from there on.
+fn partition_point(is_past: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, MAX_STEPS);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if is_past(mid) {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    low
+}

@@ -22,6 +22,7 @@ vault/
   tmp/<uuid>.part              drafts; deleted when the vault is opened
   damaged/                     objects that failed their check right after writing, kept for a human
   locks/vault.lock             held by the one process that has the vault open
+  restores/<op id>.json        journal of a restore that is not finished
 ```
 
 ### `VAULT`
@@ -158,6 +159,19 @@ Rules a writer must follow, and a reader may rely on:
   reader does not know is read as "unknown" and never written back. New
   optional fields and new enum values can be added to format 1; anything
   else needs format 2.
+
+### Restore journals
+
+`restores/<op id>.json` exists only while a restore of save files is
+under way, or was cut short. It lists every step of the restore and how
+far it got, so the next start can roll it back or finish it. It holds no
+absolute paths: roots in placeholder form, paths relative. The format,
+the states and the recovery rules are in `restore.md`. A reader that only
+wants snapshots can ignore this folder; a vault that has a journal here
+may have save folders in a half-restored state until Asobia recovers it.
+
+Files in `restores/` not named `<uuid>.json` are ignored. A vault from
+before this folder existed gets it the next time it is opened.
 
 ### Game passports and devices
 

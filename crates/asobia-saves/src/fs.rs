@@ -7,13 +7,15 @@
 //!
 //! The trait is deliberately small: create, write, sync, rename, read,
 //! list, lock, and delete a file, plus two read-only calls for scanning
-//! save folders ([`Fs::list_save_dir`], [`Fs::metadata`]). There is no "write a
-//! whole file in place" and no "delete a folder": the engine never needs
-//! them, and not having them makes some mistakes impossible.
+//! save folders ([`Fs::list_save_dir`], [`Fs::metadata`]), plus removing an
+//! empty folder for restore ([`Fs::remove_dir`]). There is no "write a
+//! whole file in place" and no "delete a folder with what is inside": the
+//! engine never needs them, and not having them makes some mistakes
+//! impossible.
 //!
-//! Every disk access of this crate goes through here, including the ones
-//! still to come (restore). `cargo xtask check-deps` fails if `std::fs`
-//! shows up anywhere else in the crate outside tests.
+//! Every disk access of this crate goes through here. `cargo xtask
+//! check-deps` fails if `std::fs` shows up anywhere else in the crate
+//! outside tests.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -130,6 +132,14 @@ pub trait Fs {
             io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock
         )
     }
+
+    // ----- added for restore (restore/) ----------------------------------
+
+    /// Removes one empty folder. Fails if anything is inside, so it can
+    /// never take files with it. Only for folders restore made itself:
+    /// its work folders, and folders it created for a restored file and
+    /// takes back in a rollback.
+    fn remove_dir(&self, path: &Path) -> io::Result<()>;
 }
 
 /// Turns `std` metadata into [`EntryMeta`]. The metadata must come from a
@@ -284,6 +294,10 @@ impl Fs for StdFs {
         fs::canonicalize(path)
     }
 
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir(path)
+    }
+
     // `is_busy` keeps the default. On Windows a file opened without
     // sharing fails with ERROR_SHARING_VIOLATION, which `std` reports as
     // an uncategorized error; telling it apart needs the Windows error
@@ -342,6 +356,23 @@ mod tests {
         assert!(StdFs.is_busy(&io::ErrorKind::ResourceBusy.into()));
         assert!(StdFs.is_busy(&io::ErrorKind::WouldBlock.into()));
         assert!(!StdFs.is_busy(&io::ErrorKind::PermissionDenied.into()));
+    }
+
+    #[test]
+    fn remove_dir_removes_only_an_empty_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let full = dir.path().join("full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("keep.sav"), b"x").unwrap();
+        assert!(
+            StdFs.remove_dir(&full).is_err(),
+            "a folder with a file stays"
+        );
+        assert!(full.join("keep.sav").exists());
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        StdFs.remove_dir(&empty).unwrap();
+        assert!(!empty.exists());
     }
 
     #[test]

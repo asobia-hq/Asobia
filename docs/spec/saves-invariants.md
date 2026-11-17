@@ -11,22 +11,31 @@ means the code that needs it does not exist yet.
 |---|---|---|
 | 1 | Taking a snapshot never changes the game's files. | `capture::tests::a_snapshot_reads_the_game_files_and_changes_nothing` |
 | 2 | An object written to the vault never changes. | `vault::objects::tests::stored_objects_never_change` |
-| 3 | A restore starts only after a complete `pre_restore` snapshot. | planned (restore) |
-| 4 | After a restore, the files on disk equal the snapshot manifest byte for byte. | planned (restore) |
-| 5 | After "undo restore", the files equal the state before the restore. | planned (restore) |
-| 6 | A crash at any point leaves either the old or the new state, and the vault stays readable. | `crash_tests::*` (create, snapshot, snapshot of a scan, export) |
+| 3 | A restore starts only after a complete `pre_restore` snapshot. | `restore::tests::restore_needs_a_complete_pre_restore_of_the_same_game`, `restore::tests::a_file_changed_since_the_pre_restore_is_refused`, `restore::tests::a_file_outside_the_scan_is_never_replaced_without_a_backup`, `restore::tests::a_damaged_backup_is_refused` |
+| 4 | After a restore, the files on disk equal the snapshot manifest byte for byte. | `restore::tests::restore_puts_the_snapshot_back_and_undo_takes_it_back`, `restore::tests::a_result_that_does_not_match_is_rolled_back` |
+| 5 | After "undo restore", the files equal the state before the restore. | `restore::tests::restore_puts_the_snapshot_back_and_undo_takes_it_back`, `restore::tests::a_name_in_other_letters_comes_back_as_it_was` |
+| 6 | A crash at any point leaves either the old or the new state, and the vault stays readable. | `crash_tests::*` (create, snapshot, snapshot of a scan, export, restore, recovery of a restore) |
 | 7 | Garbage collection never deletes an object referenced by a manifest, and never deletes anything without the quarantine. | planned (GC) |
 | 8 | Retention never touches pinned snapshots, recent `pre_restore` snapshots or the only snapshot of a game. | planned (retention) |
-| 9 | No operation writes outside the resolved save roots and the vault (and the export folder the user picked). | `names::tests::accepted_paths_stay_inside_the_base` (proptest), `placeholders::tests::folder_rule_folder_round_trips` (proptest), `export::tests::*` |
+| 9 | No operation writes outside the resolved save roots and the vault (and the export folder the user picked). | `names::tests::accepted_paths_stay_inside_the_base` (proptest), `placeholders::tests::folder_rule_folder_round_trips` (proptest), `export::tests::*`, `restore::tests::a_link_on_the_way_is_refused_before_any_change`, `restore::tests::a_link_where_a_file_goes_is_never_replaced`, `restore::tests::nothing_is_restored_into_the_vault`, `restore::tests::recovery_refuses_a_root_that_moved` |
 | 10 | An incomplete snapshot is always marked incomplete. | `writer::tests::a_skipped_failure_makes_it_incomplete`, `writer::tests::a_failed_add_makes_it_incomplete`, `manifest::tests::complete_with_a_failed_file_is_rejected`, `capture::tests::*` (busy, changing, vanished files) |
 | 11 | The database can be rebuilt from the vault without losing snapshots. | planned (reindex) |
-| 12 | Nothing is ever written into a store client's folder. | the scan and the snapshot only read (invariant 1); restore planned |
+| 12 | Nothing is ever written into a store client's folder. | the scan and the snapshot only read (invariant 1); restore refuses `<root>` and `<winDir>`: `restore::tests::store_and_system_folders_and_odd_roots_are_refused` |
 
 Not numbered, but kept just as strictly:
 
 - The vault never deletes a file it did not create. Only drafts named
   `<uuid>.part` are deleted (`vault::tests::a_users_tmp_folder_is_not_a_half_made_vault`,
-  `vault::tests::only_draft_names_are_cleared_from_tmp`).
+  `vault::tests::only_draft_names_are_cleared_from_tmp`), and a restore's
+  own journal when it is finished.
+- Restore deletes a user's file only after a checked restore, and only
+  when its content hashes to an intact object of the `pre_restore`
+  snapshot. Anything it cannot prove or put back is kept and reported
+  (`restore::tests::a_file_that_cannot_go_back_is_kept_and_reported`).
+- Restore never touches a file the snapshot skipped, a file of a root the
+  snapshot did not look at, or a file of the vault
+  (`restore::tests::skipped_paths_and_other_roots_are_left_alone`,
+  `restore::tests::the_vault_inside_a_save_folder_is_left_alone`).
 - A damaged object is never reused by a new snapshot
   (`vault::objects::tests::storing_again_heals_a_damaged_object`).
 - One bad file costs that file, not the snapshot: a name that clashes on
@@ -50,7 +59,7 @@ Not numbered, but kept just as strictly:
   (`scan::tests::a_missing_or_unavailable_root_is_lost`,
   `scan::tests::a_scan_where_no_rule_applies_is_not_complete`).
 - Writing outside the vault never renames over an existing file
-  (export; restore will follow the same rule).
+  (export and restore).
 - A damaged object never reaches a final file name outside the vault
   (`export::tests::a_damaged_object_never_reaches_its_final_name`).
 
@@ -73,8 +82,8 @@ only as durable as NTFS makes it; a real folder flush is planned for
   device names). An object found damaged right after writing is moved to
   `damaged/`, not deleted.
 - A file becomes visible under its final name only by a rename, after its
-  content is complete and synced. Outside the vault (export, and later
-  restore) the content is also checked against its hash before the rename.
+  content is complete and synced. Outside the vault (export and restore)
+  the content is also checked against its hash before the rename.
 - Objects are written before the manifest that references them. A manifest
   therefore never points at a missing object, even after a crash.
 - Paths inside manifests are relative and checked (see

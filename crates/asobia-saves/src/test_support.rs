@@ -195,6 +195,10 @@ impl Fs for CrashingFs {
         self.spend()?;
         StdFs.canonical(path)
     }
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        self.spend()?;
+        StdFs.remove_dir(path)
+    }
 }
 
 /// Makes `link` a link to the folder `target`, without admin rights: a

@@ -803,6 +803,9 @@ mod tests {
         fn canonical(&self, _: &Path) -> io::Result<PathBuf> {
             unsupported()
         }
+        fn remove_dir(&self, _: &Path) -> io::Result<()> {
+            unsupported()
+        }
     }
 
     fn tree_places(root: &Path) -> Placeholders {

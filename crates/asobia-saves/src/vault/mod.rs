@@ -14,6 +14,7 @@
 //! | `objects.rs` | storing and reading file contents |
 //! | `manifests.rs` | writing, listing and reading snapshot manifests |
 //! | `passports.rs` | game passports and device names |
+//! | `journals.rs` | restore journals (the restore itself is `crate::restore`) |
 //!
 //! Features built on top of the vault (`writer`, `export`, `verify`, and
 //! later restore and garbage collection) live in their own modules at the
@@ -25,6 +26,7 @@
 //!
 //! What lives where is described in `docs/spec/vault-format.md`.
 
+mod journals;
 mod manifests;
 mod objects;
 mod passports;
@@ -54,7 +56,11 @@ const DRAFTS: &str = "tmp";
 const DAMAGED: &str = "damaged";
 const LOCKS: &str = "locks";
 const LOCK_FILE: &str = "vault.lock";
-const LAYOUT: [&str; 7] = [OBJECTS, SNAPSHOTS, GAMES, DEVICES, DRAFTS, DAMAGED, LOCKS];
+/// Journals of restores that are not finished (see `journals.rs`).
+const RESTORES: &str = "restores";
+const LAYOUT: [&str; 8] = [
+    OBJECTS, SNAPSHOTS, GAMES, DEVICES, DRAFTS, DAMAGED, LOCKS, RESTORES,
+];
 const DRAFT_SUFFIX: &str = ".part";
 
 /// Contents of the `VAULT` marker file.

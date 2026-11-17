@@ -225,6 +225,14 @@ impl Placeholders {
         }
         SaveRule::parse(&text).ok()
     }
+
+    // ----- added for restore (restore/) ----------------------------------
+
+    /// The folder a folder placeholder stands for, if it was given. Restore
+    /// writes below it, so it reads the folder the scan read.
+    pub(crate) fn folder(&self, anchor: Anchor) -> Option<&Path> {
+        self.folders.get(&anchor).map(PathBuf::as_path)
+    }
 }
 
 /// Every list in `lists` extended by every one of `options`: two lists and
