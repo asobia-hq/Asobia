@@ -38,9 +38,9 @@ Item {
                 readonly property bool selected: group.current === index
                 readonly property bool pressed: tap.pressed
                 readonly property real full: group.h / 2
-                readonly property real inner: pressed ? 4 : Theme.cornerSmall
+                readonly property real inner: pressed ? Theme.cornerExtraSmall : Theme.cornerSmall
 
-                width: content.implicitWidth + 32
+                width: segmentContent.implicitWidth + 32
                 Accessible.role: Accessible.RadioButton
                 Accessible.name: modelData.label
                 Accessible.checkable: true
@@ -98,7 +98,7 @@ Item {
                     pressY: tap.point.pressPosition.y
                 }
                 Row {
-                    id: content
+                    id: segmentContent
                     anchors.centerIn: parent
                     spacing: 8
                     Icon {

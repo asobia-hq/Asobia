@@ -30,17 +30,34 @@ extern crate asobia_ui_kit;
 unsafe extern "C" {
     /// `cpp/translations.cpp`.
     fn asobia_install_translator(lang: *const std::ffi::c_char) -> bool;
+    /// `cpp/app_support.cpp`.
+    fn asobia_window_count() -> std::ffi::c_int;
 }
+
+/// The exit code when `Main.qml` could not be loaded.
+const EXIT_QML_FAILED: i32 = 3;
 
 const MAIN_QML: &str = "qrc:/qt/qml/Asobia/App/qml/Main.qml";
 
 static START: OnceLock<Instant> = OnceLock::new();
 static LOG_FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
 
+/// Text from outside (the daemon, QML) made safe to show or log: control characters
+/// (line breaks included) become spaces, and at most `max_chars` characters are kept.
+pub fn plain_text(text: &str, max_chars: usize) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max_chars)
+        .collect()
+}
+
 /// One line to stderr and, if `ASOBIA_LOG` is set, to that file, prefixed with the
-/// milliseconds since start. Never write absolute paths or user names here.
+/// milliseconds since start. The message is made one plain line (`plain_text`), so text
+/// that reached it from outside cannot forge log lines. Never log absolute paths or user
+/// names, nor the display text of errors (it may quote daemon data): log error kinds.
 pub fn log(message: &str) {
     let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1e3;
+    let message = plain_text(message, 500);
     let line = format!("[{ms:>9.1} ms] {message}\n");
     eprint!("{line}");
     let file = LOG_FILE.get_or_init(|| {
@@ -76,8 +93,14 @@ fn main() {
     if let Some(engine) = engine.as_mut() {
         engine.load(&QUrl::from(MAIN_QML));
     }
+    // SAFETY: a plain Qt query on the GUI thread, after the application exists.
+    let loaded = unsafe { asobia_window_count() } > 0;
     let code = match app.as_mut() {
-        Some(app) => app.exec(),
+        Some(app) if loaded => app.exec(),
+        Some(_) => {
+            log("the window could not be loaded (Main.qml); see the Qt messages above");
+            EXIT_QML_FAILED
+        }
         None => 2,
     };
     log(&format!("exit code {code}"));

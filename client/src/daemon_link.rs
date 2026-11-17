@@ -7,9 +7,12 @@
 //!
 //! All calls here block, so the bridge runs them on a background thread.
 
+use asobia_rpc::error::codes;
 use asobia_rpc::methods::handshake::HelloResult;
-use asobia_rpc::methods::library::{LibraryList, LibraryListResult};
-use asobia_rpc::{CallError, Client, EventStream, NoParams};
+use asobia_rpc::methods::library::{
+    GameSummary, LibraryList, LibraryListParams, LibraryListResult,
+};
+use asobia_rpc::{CallError, Client, EventStream, Transport};
 
 use crate::fake_daemon;
 
@@ -58,7 +61,11 @@ pub struct Link {
 
 /// Opens the connection and does the handshake.
 pub fn connect() -> Result<Link, LinkError> {
-    let transport = fake_daemon::start().map_err(LinkError::Connect)?;
+    connect_over(fake_daemon::start().map_err(LinkError::Connect)?)
+}
+
+/// The handshake over an open transport.
+fn connect_over(transport: impl Transport) -> Result<Link, LinkError> {
     let (client, events) = Client::new(transport).map_err(LinkError::Connect)?;
     // The window shows no live progress yet: dropping the stream tells the client to
     // drop events instead of keeping them.
@@ -69,11 +76,50 @@ pub fn connect() -> Result<Link, LinkError> {
     Ok(Link { client, hello })
 }
 
-/// The whole library, as the daemon has it.
-pub fn library(link: &Link) -> Result<LibraryListResult, LinkError> {
-    link.client
-        .call::<LibraryList>(&NoParams {})
-        .map_err(LinkError::Call)
+/// How often a listing starts over when the library changes between its pages.
+const LISTING_ATTEMPTS: usize = 3;
+
+/// The whole library, as the daemon has it: every page of `library.list`. When the library
+/// changes between pages (`library.cursor_expired`), the listing starts over.
+pub fn library(link: &Link) -> Result<Library, LinkError> {
+    let mut attempt = 1;
+    loop {
+        match list_all_pages(link) {
+            Err(LinkError::Call(CallError::Rpc(e)))
+                if e.kind == codes::CURSOR_EXPIRED.kind && attempt < LISTING_ATTEMPTS =>
+            {
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Every game of one listing.
+pub struct Library {
+    pub games: Vec<GameSummary>,
+    pub state_seq: u64,
+}
+
+fn list_all_pages(link: &Link) -> Result<Library, LinkError> {
+    let mut params = LibraryListParams::default();
+    let mut games = Vec::new();
+    loop {
+        let page: LibraryListResult = link
+            .client
+            .call::<LibraryList>(&params)
+            .map_err(LinkError::Call)?;
+        games.extend(page.games);
+        match page.next_cursor {
+            Some(cursor) => params.cursor = Some(cursor),
+            None => {
+                return Ok(Library {
+                    games,
+                    state_seq: page.state_seq,
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -91,6 +137,15 @@ mod tests {
         assert!(!client.is_closed(), "one handle is still alive");
         client.close();
         assert!(client.is_closed());
+    }
+
+    #[test]
+    fn a_big_library_arrives_over_many_pages() {
+        let transport = fake_daemon::start_in(fake_daemon::Mode::Big(4321)).unwrap();
+        let link = connect_over(transport).unwrap();
+        let library = library(&link).unwrap();
+        assert_eq!(library.games.len(), 4321);
+        assert_eq!(library.games[4320].id.0, "local-big-4320");
     }
 
     #[test]

@@ -75,9 +75,37 @@
             <source>Added by hand</source>
             <translation>Добавлена вручную</translation>
         </message>
-        <message id="shell.daemon_failed">
-            <source>Could not reach the Asobia service (%1)</source>
-            <translation>Не удалось связаться со службой Asobia (%1)</translation>
+        <message id="error.connect_failed">
+            <source>The Asobia service is not running.</source>
+            <translation>Служба Asobia не запущена.</translation>
+        </message>
+        <message id="error.timeout">
+            <source>The Asobia service did not answer in time.</source>
+            <translation>Служба Asobia не ответила вовремя.</translation>
+        </message>
+        <message id="error.disconnected">
+            <source>The connection to the Asobia service was lost.</source>
+            <translation>Связь со службой Asobia прервалась.</translation>
+        </message>
+        <message id="error.version_mismatch">
+            <source>The Asobia service and this window are different versions. Restart Asobia.</source>
+            <translation>Служба Asobia и это окно разных версий. Перезапустите Asobia.</translation>
+        </message>
+        <message id="error.busy">
+            <source>The Asobia service is busy. Try again in a moment.</source>
+            <translation>Служба Asobia занята. Попробуйте ещё раз через мгновение.</translation>
+        </message>
+        <message id="error.internal">
+            <source>Something went wrong inside the Asobia service.</source>
+            <translation>Внутри службы Asobia что-то пошло не так.</translation>
+        </message>
+        <message id="error.protocol">
+            <source>The Asobia service sent something this window does not understand.</source>
+            <translation>Служба Asobia прислала то, чего это окно не понимает.</translation>
+        </message>
+        <message id="error.unknown">
+            <source>Something went wrong.</source>
+            <translation>Что-то пошло не так.</translation>
         </message>
         <message id="shell.variant.content">
             <source>Content: the cover's colour as it is</source>
@@ -291,6 +319,26 @@
             <source>Reset filters</source>
             <translation>Сбросить фильтры</translation>
         </message>
+        <message id="library.loading">
+            <source>Loading the library</source>
+            <translation>Загружаю библиотеку</translation>
+        </message>
+        <message id="library.failed.title">
+            <source>The library could not be loaded</source>
+            <translation>Не удалось загрузить библиотеку</translation>
+        </message>
+        <message id="library.failed.retry">
+            <source>Try again</source>
+            <translation>Попробовать ещё раз</translation>
+        </message>
+        <message id="library.empty.none_title">
+            <source>No games yet</source>
+            <translation>Игр пока нет</translation>
+        </message>
+        <message id="library.empty.none_body">
+            <source>Games from Steam and the games you add yourself will show up here.</source>
+            <translation>Здесь появятся игры из Steam и те, что вы добавите сами.</translation>
+        </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
             <translation>Найти в библиотеке</translation>
@@ -298,6 +346,10 @@
         <message id="library.search.clear">
             <source>Clear</source>
             <translation>Очистить</translation>
+        </message>
+        <message id="library.search.leave_hint">
+            <source>Esc</source>
+            <translation>Esc</translation>
         </message>
         <message id="shell.palette">
             <source>Dynamic scheme variant</source>
@@ -311,9 +363,9 @@
             <source>Dark theme (Ctrl+T)</source>
             <translation>Тёмная тема (Ctrl+T)</translation>
         </message>
-        <message id="kit.loading">
-            <source>Loading</source>
-            <translation>Загрузка</translation>
+        <message id="card.play_named">
+            <source>Play %1</source>
+            <translation>Играть: %1</translation>
         </message>
     </context>
 </TS>

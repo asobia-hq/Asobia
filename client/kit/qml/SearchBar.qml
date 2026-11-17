@@ -9,6 +9,10 @@ Item {
     // Texts come from the app (the kit knows no words of its own).
     property string placeholder: ""
     property string clearTip: ""
+    // The key hint at the right end: the shortcut that focuses the search, and the key that
+    // leaves it (both from the app, which knows the platform's spelling).
+    property string shortcutHint: ""
+    property string leaveHint: ""
     property real restWidth: 520
     property real focusWidth: 680
     readonly property bool searching: input.activeFocus
@@ -43,9 +47,10 @@ Item {
         target: input.activeFocus ? 1 : 0
     }
 
-    Rectangle {
+    Surface {
         id: field
         anchors.fill: parent
+        role: "surfaceContainerHigh"
         radius: height / 2
         color: Theme.over(Theme.surfaceContainerHigh, Theme.surfaceContainerHighest, lift.value)
     }
@@ -112,7 +117,7 @@ Item {
             anchors.centerIn: parent
             visible: input.text === ""
             role: "labelMedium"
-            text: input.activeFocus ? "Esc" : "Ctrl+F"
+            text: input.activeFocus ? bar.leaveHint : bar.shortcutHint
             color: Theme.contentSurfaceVariant
         }
         IconButton {

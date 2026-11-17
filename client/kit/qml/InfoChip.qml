@@ -2,7 +2,7 @@ import QtQuick
 
 // M3 assist chip used as a fact about the game (time played, last launch, size, store):
 // 32 px, small corners, outline-variant border, a leading icon in primary.
-Rectangle {
+Surface {
     id: chip
 
     property string icon: ""
@@ -11,7 +11,8 @@ Rectangle {
     implicitHeight: 32
     implicitWidth: 8 + 18 + 8 + text.implicitWidth + 16
     radius: Theme.cornerSmall
-    color: "transparent"
+    // An outlined chip: no fill, only the outline-variant border.
+    color: Theme.alpha(Theme.surface, 0)
     border.width: 1
     border.color: Theme.outlineVariant
 

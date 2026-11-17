@@ -41,10 +41,11 @@ Item {
         onTriggered: bar.shown = false
     }
 
-    Rectangle {
+    Surface {
         anchors.fill: parent
+        role: "inverseSurface"
+        elevation: 3
         radius: Theme.cornerExtraSmall
-        color: Theme.inverseSurface
     }
     Row {
         id: row

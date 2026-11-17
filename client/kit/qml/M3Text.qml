@@ -16,7 +16,13 @@ Text {
     readonly property int resolvedWeight: weight > 0 ? weight : (emphasized ? spec[4] : spec[3])
 
     color: Theme.contentSurface
+    // Plain text, always: titles come from the daemon, and rich text would render markup
+    // and even fetch <img> URLs.
+    textFormat: Text.PlainText
     font.family: Theme.flex
+    // Vertical-only hinting keeps glyph spacing even (without it the software renderer and
+    // Linux draw gaps inside words).
+    font.hintingPreference: Font.PreferVerticalHinting
     font.pixelSize: size
     font.letterSpacing: spec[2]
     font.weight: Math.min(900, Math.max(100, Math.round(resolvedWeight / 100) * 100))

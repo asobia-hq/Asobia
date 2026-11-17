@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Shape data ported from AndroidX Compose Material3 MaterialShapes.kt,
+// Copyright 2024 The Android Open Source Project, licensed under the Apache License 2.0.
+// Changes: sampled as polar radius tables for QML (see below). Unlike the rest of the client
+// (MIT OR Apache-2.0), this file is under Apache-2.0 only.
 pragma Singleton
 import QtQuick
 

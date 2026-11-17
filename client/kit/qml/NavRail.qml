@@ -25,6 +25,9 @@ Item {
     // Index the settings button navigates to.
     property int settingsIndex: destinations.length
     readonly property real e: Math.max(0, Math.min(1.08, morph.value))
+    // True while the rail grows or shrinks. Content beside it should not re-lay out every
+    // frame meanwhile (see the library grid).
+    readonly property bool moving: morph.moving
     readonly property real collapsedWidth: 96
     readonly property real expandedWidth: 232
 
@@ -42,7 +45,9 @@ Item {
         target: rail.expanded ? 1 : 0
     }
 
-    // Brand mark: 遊 ("play") on a nine-sided cookie, the one decorative shape of the shell.
+    // Brand mark: the logo's "play" spiral on a nine-sided cookie (the logo's cloud has nine
+    // bumps too), the one decorative shape of the shell. Drawn as paths, so it needs no font
+    // and renders the same everywhere.
     Item {
         id: brand
         x: 28 + (20 - 28) * rail.e
@@ -57,13 +62,24 @@ Item {
             rotationDeg: brandHover.value * 20
             color: Theme.primary
         }
-        Text {
-            anchors.centerIn: parent
-            text: "遊"
-            color: Theme.contentPrimary
-            font.family: "Yu Gothic UI"
-            font.weight: Font.Bold
-            font.pixelSize: Theme.brandGlyphSize
+        // The spiral of assets/logo/asobia-mark.svg in its own units (centred on 0,0, stroke
+        // 11), scaled to the 40 px mark the way the SVG scales it.
+        Shape {
+            x: 20.8
+            y: 20.4
+            scale: 0.304
+            transformOrigin: Item.TopLeft
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                fillColor: "transparent"
+                strokeColor: Theme.contentPrimary
+                strokeWidth: 11
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                PathSvg {
+                    path: "M-26 32 L-26 -26 Q-26 -34 -17.2 -29.2 L27.2 -4.8 Q36 0 27.2 4.8 L-6 23.1 Q-13 26.9 -13 18.9 L-13 -3.9 Q-13 -11.9 -5.9 -8.1 L7 -1"
+                }
+            }
         }
         Spring {
             id: brandHover
@@ -78,7 +94,7 @@ Item {
         x: brand.x + brand.width + 12
         anchors.verticalCenter: brand.verticalCenter
         role: "titleLarge"
-        weight: 680
+        weight: Theme.weightBrand
         widthAxis: 112
         text: "Asobia"
         opacity: Math.max(0, Math.min(1, rail.e * 2 - 1))

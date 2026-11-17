@@ -19,8 +19,17 @@ if (-not $env:ASOBIA_QT_DIR) {
 $env:QMAKE = Join-Path $env:ASOBIA_QT_DIR 'bin\qmake.exe'
 $qtVersion = Split-Path (Split-Path $env:ASOBIA_QT_DIR -Parent) -Leaf
 # Build output stays outside the repository, one folder per Qt version: cxx-qt-build caches
-# code generated for one Qt and must not mix versions.
-$env:CARGO_TARGET_DIR = Join-Path $lab "target\client\$qtVersion"
+# code generated for one Qt and must not mix versions. A target folder set beforehand wins.
+if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $lab "target\client\$qtVersion" }
+# Keep the builder's folders out of the Rust code of the binary (panic locations, file!()).
+# The C++ side does the same in build.rs; scripts/check-binary.ps1 checks both.
+$repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$env:RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo --remap-path-prefix=$repo=asobia --remap-path-prefix=$env:USERPROFILE=home"
+# The same for C++ compiled by dependencies' build scripts (cxx-qt-lib), which our build.rs
+# flags do not reach: release defines and /d1trimfile for both slash spellings.
+$trims = foreach ($p in $env:USERPROFILE, $repo) { "/d1trimfile:$p\"; "/d1trimfile:$($p.Replace('\', '/'))/" }
+$env:CXXFLAGS = "/DQT_NO_DEBUG /DNDEBUG " + ($trims -join ' ')
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '3' }
 # Qt DLLs and plugins (offscreen included) for running the exe straight from the target folder.
 $qtBin = Join-Path $env:ASOBIA_QT_DIR 'bin'

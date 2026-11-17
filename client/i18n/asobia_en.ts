@@ -73,9 +73,37 @@
             <source>Added by hand</source>
             <translation>Added by hand</translation>
         </message>
-        <message id="shell.daemon_failed">
-            <source>Could not reach the Asobia service (%1)</source>
-            <translation>Could not reach the Asobia service (%1)</translation>
+        <message id="error.connect_failed">
+            <source>The Asobia service is not running.</source>
+            <translation>The Asobia service is not running.</translation>
+        </message>
+        <message id="error.timeout">
+            <source>The Asobia service did not answer in time.</source>
+            <translation>The Asobia service did not answer in time.</translation>
+        </message>
+        <message id="error.disconnected">
+            <source>The connection to the Asobia service was lost.</source>
+            <translation>The connection to the Asobia service was lost.</translation>
+        </message>
+        <message id="error.version_mismatch">
+            <source>The Asobia service and this window are different versions. Restart Asobia.</source>
+            <translation>The Asobia service and this window are different versions. Restart Asobia.</translation>
+        </message>
+        <message id="error.busy">
+            <source>The Asobia service is busy. Try again in a moment.</source>
+            <translation>The Asobia service is busy. Try again in a moment.</translation>
+        </message>
+        <message id="error.internal">
+            <source>Something went wrong inside the Asobia service.</source>
+            <translation>Something went wrong inside the Asobia service.</translation>
+        </message>
+        <message id="error.protocol">
+            <source>The Asobia service sent something this window does not understand.</source>
+            <translation>The Asobia service sent something this window does not understand.</translation>
+        </message>
+        <message id="error.unknown">
+            <source>Something went wrong.</source>
+            <translation>Something went wrong.</translation>
         </message>
         <message id="shell.variant.content">
             <source>Content: the cover's colour as it is</source>
@@ -289,6 +317,26 @@
             <source>Reset filters</source>
             <translation>Reset filters</translation>
         </message>
+        <message id="library.loading">
+            <source>Loading the library</source>
+            <translation>Loading the library</translation>
+        </message>
+        <message id="library.failed.title">
+            <source>The library could not be loaded</source>
+            <translation>The library could not be loaded</translation>
+        </message>
+        <message id="library.failed.retry">
+            <source>Try again</source>
+            <translation>Try again</translation>
+        </message>
+        <message id="library.empty.none_title">
+            <source>No games yet</source>
+            <translation>No games yet</translation>
+        </message>
+        <message id="library.empty.none_body">
+            <source>Games from Steam and the games you add yourself will show up here.</source>
+            <translation>Games from Steam and the games you add yourself will show up here.</translation>
+        </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
             <translation>Search the library</translation>
@@ -296,6 +344,10 @@
         <message id="library.search.clear">
             <source>Clear</source>
             <translation>Clear</translation>
+        </message>
+        <message id="library.search.leave_hint">
+            <source>Esc</source>
+            <translation>Esc</translation>
         </message>
         <message id="shell.palette">
             <source>Dynamic scheme variant</source>
@@ -309,9 +361,9 @@
             <source>Dark theme (Ctrl+T)</source>
             <translation>Dark theme (Ctrl+T)</translation>
         </message>
-        <message id="kit.loading">
-            <source>Loading</source>
-            <translation>Loading</translation>
+        <message id="card.play_named">
+            <source>Play %1</source>
+            <translation>Play %1</translation>
         </message>
     </context>
 </TS>

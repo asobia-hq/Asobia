@@ -253,7 +253,20 @@ QtObject {
     readonly property real gameTitleMinSize: 40        // game page title, small windows
     readonly property real gameTitleMaxSize: 76        // game page title, large windows
     readonly property real fallbackTitleMinSize: 18    // title on a generated cover
-    readonly property real brandGlyphSize: 19          // the 遊 mark in the rail
+    readonly property real pageTitleTracking: -0.4
+    readonly property real gameTitleTracking: -0.5
+    // Weights (wght axis of Roboto Flex) of the expressive headlines.
+    readonly property int weightPageTitle: 760
+    readonly property int weightGameTitle: 780
+    readonly property int weightBrand: 680
+    readonly property int weightFallbackTitle: 760
+    readonly property int weightEmptyTitle: 700
+
+    // ------------------------------------------------------------------ layout (px)
+    readonly property real cardTextHeight: 54          // title and fact under a cover
+    readonly property real topBarHeight: 88            // search bar strip of the library
+    readonly property real libraryHeaderHeight: 148    // headline, sort buttons, chips
+    readonly property real gridGap: 24                 // between cards
 
     // ------------------------------------------------------------------ icons (glyph px)
     readonly property real iconExtraSmall: 18

@@ -1,7 +1,7 @@
 import QtQuick
 
 // M3 plain tooltip: inverse surface, body small, extra-small corners, after a short dwell.
-Rectangle {
+Surface {
     id: tip
 
     property string text: ""
@@ -13,7 +13,8 @@ Rectangle {
     width: label.implicitWidth + 16
     height: 24
     radius: Theme.cornerExtraSmall
-    color: Theme.inverseSurface
+    role: "inverseSurface"
+    elevation: 2
     x: Math.round((parent.width - width) / 2)
     y: above ? -height - 6 : parent.height + 6
     opacity: fade.value

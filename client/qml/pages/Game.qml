@@ -155,7 +155,7 @@ FocusScope {
                 width: parent.width
                 role: "displayLarge"
                 sizeOverride: Math.round(Math.max(Theme.gameTitleMinSize, Math.min(Theme.gameTitleMaxSize, page.width * 0.045)))
-                weight: 780
+                weight: Theme.weightGameTitle
                 widthAxis: 112
                 text: detail.game ? detail.game.name : ""
                 color: Theme.contentSurface
@@ -165,7 +165,7 @@ FocusScope {
                 lineHeightMode: Text.ProportionalHeight
                 lineHeight: 0.98
                 verticalAlignment: Text.AlignBottom
-                font.letterSpacing: -0.5
+                font.letterSpacing: Theme.gameTitleTracking
                 renderType: Text.CurveRendering
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
@@ -200,7 +200,7 @@ FocusScope {
                 }
                 InfoChip {
                     icon: "storefront"
-                    label: detail.game ? Format.provider(detail.game.provider) : ""
+                    label: detail.game ? Format.provider(detail.game.provider, detail.game.providerName) : ""
                 }
             }
             Row {
@@ -331,10 +331,10 @@ FocusScope {
             color: Theme.alpha(Theme.shadow, 0.45 * detail.pc)
             visible: detail.pc > 0.01
         }
-        Rectangle {
+        Surface {
             anchors.fill: parent
+            role: "surfaceContainerHighest"
             radius: flyer.radius
-            color: Theme.surfaceContainerHighest
         }
         // Same URL and decode size as the card: a pixmap-cache hit, so the first frame is instant.
         RoundedImage {

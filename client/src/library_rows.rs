@@ -27,10 +27,16 @@ pub const RECENT_DAYS: i64 = 30;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub id: String,
+    /// The title as shown: plain text, control characters replaced, at most
+    /// [`MAX_TITLE_CHARS`] characters.
     pub name: String,
-    /// Lower case, for search and for sorting by name.
+    /// The title folded for search (see [`fold`]), computed once.
+    pub search_key: String,
+    /// Lower case, for sorting by name.
     pub sort_title: String,
     pub provider: String,
+    /// The daemon's name for the provider (plain text), empty when it sent none.
+    pub provider_name: String,
     pub installed: bool,
     pub playtime_s: u64,
     /// Unix seconds, 0 when never played (QML gets a number).
@@ -51,11 +57,18 @@ impl Row {
             .as_deref()
             .and_then(scheme::parse_hex)
             .unwrap_or_else(|| scheme::hue_seed(hue));
+        let name = crate::plain_text(&game.title, MAX_TITLE_CHARS);
         Self {
             id: game.id.0.clone(),
-            name: game.title.clone(),
+            search_key: fold(&name),
+            name,
             sort_title: game.sort_title.to_lowercase(),
             provider: game.provider.clone(),
+            provider_name: game
+                .provider_name
+                .as_deref()
+                .map(|n| crate::plain_text(n, 64))
+                .unwrap_or_default(),
             installed: game.installed,
             playtime_s: game.playtime_s,
             last_played: game
@@ -78,16 +91,36 @@ impl Row {
         if flags & FILTER_RECENT != 0 && self.last_played < recent_after {
             return false;
         }
-        let name = self.name.to_lowercase();
-        tokens.iter().all(|t| name.contains(t.as_str()))
+        tokens.iter().all(|t| self.search_key.contains(t.as_str()))
     }
 }
 
-/// All rows, sorted by name (the order the grid starts in).
-pub fn rows(games: &[GameSummary]) -> Vec<Row> {
-    let mut rows: Vec<Row> = games.iter().map(Row::new).collect();
+/// The longest title the window keeps (a daemon could send megabytes).
+pub const MAX_TITLE_CHARS: usize = 300;
+
+/// Text folded for search, on both sides of the comparison: decomposed (NFD), combining
+/// marks removed (so "ё" finds "е" and "é" finds "e"), lower case.
+pub fn fold(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    use unicode_normalization::char::is_combining_mark;
+    text.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// All rows, sorted by name (the order the grid starts in), and how many games were
+/// dropped because their id was already taken (the first one wins).
+pub fn rows(games: &[GameSummary]) -> (Vec<Row>, usize) {
+    let mut seen = std::collections::HashSet::new();
+    let mut rows: Vec<Row> = games
+        .iter()
+        .filter(|g| seen.insert(g.id.0.as_str()))
+        .map(Row::new)
+        .collect();
+    let duplicates = games.len() - rows.len();
     rows.sort_by(|a, b| a.sort_title.cmp(&b.sort_title));
-    rows
+    (rows, duplicates)
 }
 
 /// What the grid shows for one search, chip set and sort.
@@ -101,11 +134,7 @@ pub struct View {
 
 /// `now` is Unix seconds.
 pub fn view(rows: &[Row], query: &str, flags: i32, sort: i32, now: i64) -> View {
-    let tokens: Vec<String> = query
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
+    let tokens: Vec<String> = fold(query).split_whitespace().map(str::to_owned).collect();
     let recent_after = now.saturating_sub(RECENT_DAYS * 24 * 3600) as f64;
 
     let mut order: Vec<usize> = (0..rows.len()).collect();
@@ -167,6 +196,7 @@ mod tests {
             title: title.into(),
             sort_title: title.to_lowercase(),
             provider: provider.into(),
+            provider_name: None,
             installed,
             playtime_s: hours * 3600,
             last_played: last.map(|s| Timestamp::from_second(s).unwrap()),
@@ -184,6 +214,39 @@ mod tests {
             game("b", "Alpha", "manual", false, 50, Some(NOW - 90 * 86400)),
             game("c", "Charlie Bravo", "steam", false, 0, None),
         ])
+        .0
+    }
+
+    #[test]
+    fn search_folds_case_and_marks_on_both_sides() {
+        let (r, _) = rows(&[
+            game("a", "Ёлка Café", "steam", true, 0, None),
+            game("b", "ELKA", "steam", true, 0, None),
+        ]);
+        let find = |q: &str| names(&r, &view(&r, q, 0, SORT_BY_NAME, NOW));
+        assert_eq!(find("елка"), ["Ёлка Café"]);
+        assert_eq!(find("ЁЛКА cafe"), ["Ёлка Café"]);
+        assert_eq!(find("CAFÉ"), ["Ёлка Café"]);
+        assert_eq!(find("elka"), ["ELKA"]);
+    }
+
+    #[test]
+    fn duplicate_ids_keep_the_first_game() {
+        let (r, duplicates) = rows(&[
+            game("a", "First", "steam", true, 0, None),
+            game("a", "Second", "steam", true, 0, None),
+        ]);
+        assert_eq!(duplicates, 1);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].name, "First");
+    }
+
+    #[test]
+    fn titles_are_plain_short_and_without_control_characters() {
+        let title = format!("A\nB\u{0}{}", "W".repeat(5000));
+        let (r, _) = rows(&[game("a", &title, "steam", true, 0, None)]);
+        assert!(r[0].name.starts_with("A B "), "{}", &r[0].name[..10]);
+        assert_eq!(r[0].name.chars().count(), MAX_TITLE_CHARS);
     }
 
     fn names(rows: &[Row], v: &View) -> Vec<String> {

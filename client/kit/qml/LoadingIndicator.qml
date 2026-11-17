@@ -10,9 +10,10 @@ Item {
     property bool running: visible
     property bool contained: false
     property real size: 48
+    // What is loading, for screen readers (from the app).
+    property string label: ""
     Accessible.role: Accessible.Animation
-    //% "Loading"
-    Accessible.name: qsTrId("kit.loading")
+    Accessible.name: label
     readonly property var sequence: ["softBurst", "cookie9", "pentagon", "pill", "sunny", "cookie4", "oval"]
     property int index: 0
     property real baseAngle: 0

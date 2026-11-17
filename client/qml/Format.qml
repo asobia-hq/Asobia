@@ -72,11 +72,37 @@ QtObject {
         }
     }
 
-    // Where a game comes from.
-    function provider(id) {
+    // Where a game comes from: words for the providers the window knows, else the daemon's
+    // own name for it (plain text), else its id.
+    function provider(id, name) {
+        if (id === "manual")
+            //% "Added by hand"
+            return qsTrId("provider.manual")
         if (id === "steam")
             return "Steam"
-        //% "Added by hand"
-        return qsTrId("provider.manual")
+        return name || id
+    }
+
+    // An error kind (a machine key from the daemon or the link) in words. Never shows the
+    // key itself: unknown kinds get a general sentence.
+    function errorKind(kind) {
+        switch (kind) {
+        //% "The Asobia service is not running."
+        case "link.connect_failed": return qsTrId("error.connect_failed")
+        //% "The Asobia service did not answer in time."
+        case "link.timeout": return qsTrId("error.timeout")
+        //% "The connection to the Asobia service was lost."
+        case "link.disconnected": return qsTrId("error.disconnected")
+        //% "The Asobia service and this window are different versions. Restart Asobia."
+        case "protocol.version_mismatch": return qsTrId("error.version_mismatch")
+        //% "The Asobia service is busy. Try again in a moment."
+        case "protocol.busy": return qsTrId("error.busy")
+        //% "Something went wrong inside the Asobia service."
+        case "rpc.internal": return qsTrId("error.internal")
+        //% "The Asobia service sent something this window does not understand."
+        case "link.protocol": return qsTrId("error.protocol")
+        //% "Something went wrong."
+        default: return qsTrId("error.unknown")
+        }
     }
 }

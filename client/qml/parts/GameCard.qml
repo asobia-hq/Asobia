@@ -25,14 +25,16 @@ Item {
     required property real hue
     required property string protection
     required property string provider
+    required property string providerName
 
     property var shell
     property real cardWidth: 180
     readonly property real coverHeight: Math.round(cardWidth * 1.5)
-    readonly property real cardHeight: coverHeight + 54
+    readonly property real cardHeight: coverHeight + Theme.cardTextHeight
     readonly property alias coverItem: coverSlot
     readonly property alias body: body
     readonly property alias containerItem: container
+    readonly property alias titleItem: titleText
 
     readonly property bool keyboardCurrent: GridView.isCurrentItem && GridView.view.activeFocus && Theme.keyboard
     readonly property bool active: !shell.detailOpen
@@ -130,6 +132,9 @@ Item {
     // The grid itself is the tab stop; arrows move between cards (see Library.qml).
     Accessible.role: Accessible.ListItem
     Accessible.name: name + ", " + fact + ", " + Format.protection(protection)
+    Accessible.focusable: true
+    // The current card is announced when the grid has focus.
+    Accessible.focused: GridView.isCurrentItem && GridView.view.activeFocus
     Accessible.onPressAction: shell.openDetail(card)
 
     // ---- hit area (static)
@@ -203,10 +208,10 @@ Item {
             readonly property real radius: corner.value
             scale: 1 + 0.02 * lift.value
 
-            Rectangle {
+            Surface {
                 anchors.fill: parent
+                role: "surfaceContainerHighest"
                 radius: corner.value
-                color: Theme.surfaceContainerHighest
             }
             Loader {
                 anchors.fill: parent
@@ -225,6 +230,11 @@ Item {
                 scale: Math.max(0, pop.value)
                 visible: scale > 0.01
                 readonly property bool hot: quickHover.hovered
+                // Reachable without a mouse: Ctrl+Enter on the card, or Play on its page.
+                Accessible.role: Accessible.Button
+                //% "Play %1"
+                Accessible.name: qsTrId("card.play_named").arg(card.name)
+                Accessible.onPressAction: card.shell.play({ gameId: card.gameId, name: card.name })
                 Spring {
                     id: pop
                     motion: "spatialFast"
@@ -280,6 +290,7 @@ Item {
             width: card.cardWidth
             spacing: 2
             M3Text {
+                id: titleText
                 width: parent.width
                 role: "titleSmall"
                 emphasized: card.active

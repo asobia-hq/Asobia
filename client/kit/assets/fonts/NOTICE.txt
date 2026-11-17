@@ -1,0 +1,16 @@
+Fonts in this folder
+
+RobotoFlex.ttf
+  Roboto Flex, licensed under the SIL Open Font License 1.1 (RobotoFlex-OFL.txt).
+  Modified: subset to the Latin and Cyrillic characters and four variation axes
+  (wght, wdth, opsz, GRAD) the window uses.
+
+MaterialSymbolsRounded.ttf, MaterialSymbolsRoundedFilled.ttf
+  Material Symbols Rounded, licensed under the Apache License 2.0
+  (MaterialSymbols-LICENSE.txt).
+  Modified: subset to the icons the window uses, as two static instances of the
+  variable font (outline FILL 0 and filled FILL 1, weight 400, optical size 24),
+  with overlapping contours removed.
+
+These files are modified versions, not the originals (Apache License 2.0,
+section 4(b)). The full license texts ship with the window.

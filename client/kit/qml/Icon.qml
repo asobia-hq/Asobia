@@ -15,6 +15,7 @@ Text {
     property int weight: 400    // kept for call sites; the static instances are weight 400
 
     text: name
+    textFormat: Text.PlainText
     color: Theme.contentSurface
     width: size
     height: size

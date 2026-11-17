@@ -23,6 +23,7 @@ client/
     library_rows.rs         rows of the grid: search, filter chips, sort (plain Rust)
     scheme.rs               Material colour schemes from a source colour
   cpp/translations.cpp      loads the .qm translation
+  cpp/app_support.cpp       window count after loading, keys for the smoke test
   qml/
     Main.qml                the window: rail, pane, shared state, colour, game page
     Format.qml              numbers, dates and states in words (singleton)
@@ -36,9 +37,9 @@ client/
     qml/Spring.qml          the only way anything moves
     qml/Surface.qml         every pane and container
     qml/...                 buttons, chips, rail, search bar, snackbar, shapes
-    assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0)
+    assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0), subset
   i18n/asobia_{en,ru}.ts    translations (strings are qsTrId ids)
-  scripts/                  env.ps1, smoke.ps1, update-translations.ps1
+  scripts/                  env.ps1, smoke.ps1, check-binary.ps1, update-translations.ps1
 ```
 
 Two QML modules on purpose: `Asobia.Kit` knows nothing about games, and an edit in the app's
@@ -65,7 +66,17 @@ cargo build --release
 
 `env.ps1` changes only the current PowerShell session. Builds go to
 `%LOCALAPPDATA%\asobia-lab\target\client\<Qt version>`, one folder per Qt version (cxx-qt
-caches code generated for one Qt). The first build takes several minutes.
+caches code generated for one Qt); a `CARGO_TARGET_DIR` set before keeps its value. The first
+build takes about ten minutes.
+
+`env.ps1` also keeps the builder's folders out of the binary: `RUSTFLAGS` remaps the Rust
+paths (`--remap-path-prefix`), `CXXFLAGS` gives every C++ build (cxx-qt-lib's too)
+`QT_NO_DEBUG`, `NDEBUG` and `/d1trimfile:` for the profile and repository folders, and the
+build scripts add the same for our own C++. Check any binary before it leaves the computer:
+
+```powershell
+.\scripts\check-binary.ps1           # the release asobia-ui.exe; exit code 0 = clean
+```
 
 Tests of the plain-Rust parts: `cargo test --release` (same environment; it builds the Qt
 parts too). The protocol itself is tested in the root workspace (`cargo test -p asobia-rpc`).
@@ -78,8 +89,16 @@ Settings by environment: `ASOBIA_LANG=ru|en` (default: the system language),
 `scripts/smoke.ps1` runs the window with `QT_QPA_PLATFORM=offscreen` (Qt renders in memory; no
 window appears, nothing takes focus) and `ASOBIA_SMOKE=1`, which loads `qml/Smoke.qml`. It
 checks that the backend answered over the protocol, the grid has a card per game, fonts and
-translations loaded, the window took the start game's colours, a filter and its reset work,
-and the game page opens and closes. Every check prints `PASS` or `FAIL`.
+translations loaded, titles are plain text, the window took the start game's colours, the
+arrow, Home, End and Tab keys work, a filter and its reset work, and the game page opens and
+closes. Every check prints `PASS` or `FAIL`.
+
+`-Fake` runs it against a fake daemon that misbehaves (`ASOBIA_FAKE`, see
+`src/fake_daemon.rs`): `slow` (filters chosen while loading must apply), `fail` (the error is
+shown in words with Try again, which must work), `hostile` (markup, control characters, a
+5000-character title, a duplicate id, an unknown provider) and `big` (`ASOBIA_FAKE_GAMES`
+games, default 30000, over many pages). `-All` runs every scenario in English and Russian.
+`ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library and the game page.
 
 ### Translations
 
@@ -87,6 +106,21 @@ Strings in QML are `qsTrId("area.name")` with the English text in a `//%` commen
 `scripts/update-translations.ps1` (Qt's `lupdate`) adds new ids to `i18n/*.ts`; translate them
 there. `build.rs` compiles the `.ts` files with Qt's `lrelease` into the exe. Both tools only
 run at build time.
+
+## Keyboard
+
+| Where | Key | Does |
+|---|---|---|
+| anywhere | Tab, Shift+Tab | moves the focus; turns on focus rings (a mouse move or press turns them off) |
+| anywhere | Ctrl+F (Cmd+F on macOS) | goes to the search (leaves the game page first) |
+| anywhere | Ctrl+T | light or dark theme |
+| anywhere | Esc | closes the game page, or clears the search |
+| library grid | arrows | moves the current card |
+| library grid | Home, End, PageUp, PageDown | first card, last card, a screen up or down |
+| library grid | Enter | opens the game page |
+| library grid | Ctrl+Enter | plays the current game (the card's quick-play button) |
+| library grid | typing | starts a search |
+| game page | Enter | plays |
 
 ## Rules for the QML
 
@@ -101,7 +135,22 @@ The QML rules of the agent notes apply; the short version:
 - Every string through `qsTrId`; the kit takes its texts as properties from the app.
 - **The flying cover keeps a constant size** and only moves and scales (`pages/Game.qml`).
   Resizing an image-filled `Shape` every frame leaks several MB per open in Qt 6.11.3 and
-  still in 6.12.0 (spike S1). The same goes for any animated image-filled `Shape`.
+  still in 6.12.0 (spike S1). The same goes for any animated image-filled `Shape`: the cards
+  of the grid keep their size while the navigation rail grows or shrinks, and take the new
+  size once it stops (`layoutWidth` in `pages/Library.qml`).
+- Text that comes from the daemon is plain text, always (`M3Text` sets
+  `textFormat: Text.PlainText`): rich text would render markup and fetch `<img>` URLs.
+
+Accepted exceptions to the rules:
+
+- `LoadingIndicator` turns on a `FrameAnimation` (a constant rotation, not a spring); it
+  advances by the real frame time like `Spring` and stops with the indicator.
+- Flickable physics (`flickDeceleration`, `maximumFlickVelocity`) are Qt's own scrolling,
+  not an animation of ours.
+- `positionViewAtBeginning()` after a sort change jumps without motion, on purpose: the cards
+  play their entrance wave instead.
+- Layout sizes in pixels (paddings, the card width range) stay in the screens; colours,
+  corners, durations, font sizes and weights are tokens.
 
 ## Licenses
 
@@ -113,8 +162,21 @@ The QML rules of the agent notes apply; the short version:
   Graphs, Charts, Virtual Keyboard, Lottie and others) must never be imported.
 - Qt's build tools (`qmake`, `moc`, `qmlcachegen`, `rcc`, `lrelease`, `lupdate`) run during the
   build and are not shipped.
-- cxx-qt, cxx-qt-lib, cxx-qt-build: `MIT OR Apache-2.0`; material-colors: `MIT OR Apache-2.0`.
+- cxx-qt, cxx-qt-lib, cxx-qt-build, material-colors, unicode-normalization:
+  `MIT OR Apache-2.0`.
+- `kit/qml/Shapes.qml` holds shape data ported from AndroidX Compose Material3
+  (`MaterialShapes.kt`, Copyright 2024 The Android Open Source Project): that file is under
+  **Apache-2.0 only**, marked with an SPDX header and the upstream notice.
 - Fonts: Roboto Flex under the SIL Open Font License 1.1, Material Symbols Rounded under
-  Apache-2.0; their license texts are in `kit/assets/fonts/` and must ship with the window.
+  Apache-2.0. Both are subset (see `kit/assets/fonts/NOTICE.txt`); the license texts and the
+  notice are in `kit/assets/fonts/` and must ship with the window.
 - A release bundle (`windeployqt`, the allowlist of Qt DLLs, the LGPL package with the Qt
   sources link) is not set up yet.
+
+## Not yet
+
+- A CI job for `client/` (it needs Qt in CI).
+- `cargo deny` and `cargo xtask check-deps` over `client/` (they cover the root workspace
+  only; the client's dependencies are listed with their licenses in `Cargo.toml`).
+- Live events (job progress, game state) in the window, the bridge split of the client plan,
+  real covers from the daemon's media cache.

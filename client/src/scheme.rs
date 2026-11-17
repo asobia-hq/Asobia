@@ -79,14 +79,15 @@ pub fn next_variant(name: &str) -> &'static str {
     VARIANTS[next]
 }
 
-/// `#rrggbb` (as the daemon sends it) to a colour; `None` for anything else.
+/// `#rrggbb`, or `#aarrggbb` as Qt writes it (the alpha is ignored: a source colour is
+/// opaque). Exactly 6 or 8 hex digits, nothing else (no sign, no spaces).
 pub fn parse_hex(text: &str) -> Option<Argb> {
     let hex = text.strip_prefix('#')?;
-    if hex.len() != 6 {
+    if !(hex.len() == 6 || hex.len() == 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let rgb = u32::from_str_radix(hex, 16).ok()?;
-    Some(Argb::from_u32(0xFF00_0000 | rgb))
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    Some(Argb::from_u32(0xFF00_0000 | (value & 0x00FF_FFFF)))
 }
 
 /// A saturated mid-tone source for a hue in 0..1 (games without a source colour).
@@ -182,6 +183,11 @@ mod tests {
         assert_eq!(parse_hex("1e50a2"), None);
         assert_eq!(parse_hex("#1e50a"), None);
         assert_eq!(parse_hex("#zzzzzz"), None);
+        assert_eq!(parse_hex("#+12345"), None);
+        assert_eq!(parse_hex("#-12345"), None);
+        assert_eq!(parse_hex("# 12345"), None);
+        assert_eq!(parse_hex("#801e50a2"), Some(brand_seed()));
+        assert_eq!(parse_hex("#1e50a2ff0"), None);
     }
 
     #[test]

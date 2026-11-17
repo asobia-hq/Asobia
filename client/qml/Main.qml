@@ -11,10 +11,14 @@ import Asobia.App
 Window {
     id: app
 
-    // ASOBIA_WINDOW=WxH for responsive checks (default 1600x900, the shared measuring size).
+    // ASOBIA_WINDOW=WxH for responsive checks (default 1600x900, the shared measuring size),
+    // kept within the minimum size and 8K.
     readonly property var startSize: {
-        const m = /^(\d+)x(\d+)$/.exec(backend.env("ASOBIA_WINDOW"))
-        return m ? [parseInt(m[1]), parseInt(m[2])] : [1600, 900]
+        const m = /^(\d{1,5})x(\d{1,5})$/.exec(appBackend.env("ASOBIA_WINDOW"))
+        if (!m)
+            return [1600, 900]
+        return [Math.max(minimumWidth, Math.min(7680, parseInt(m[1]))),
+                Math.max(minimumHeight, Math.min(4320, parseInt(m[2])))]
     }
     width: startSize[0]
     height: startSize[1]
@@ -27,7 +31,7 @@ Window {
     // The smoke test (ASOBIA_SMOKE=1) runs headless (QT_QPA_PLATFORM=offscreen). Should it ever
     // run on a real screen, the window still stays out of the way: far off-screen, without
     // focus, activation or a taskbar button.
-    readonly property bool smoke: backend.env("ASOBIA_SMOKE") === "1"
+    readonly property bool smoke: appBackend.env("ASOBIA_SMOKE") === "1"
     readonly property bool offscreen: smoke
     x: offscreen ? -30000 : Math.round((Screen.desktopAvailableWidth - width) / 2)
     y: offscreen ? 60 : Math.round((Screen.desktopAvailableHeight - height) / 2)
@@ -49,28 +53,31 @@ Window {
     property bool animateReflow: false
     property bool entranceOpen: true
     readonly property alias grid: libraryPage.grid
+    readonly property Item libraryView: libraryPage
     readonly property int destination: rail.current
 
     Backend {
-        id: backend
+        id: appBackend
         onLoaded: {
-            if (backend.status === "ready") {
+            if (appBackend.status === "ready") {
                 // The window opens wearing the colours of the last game played.
-                app.tintTo(backend.startId)
-                backend.log("qml: library ready, " + backend.count + " games from " + backend.serverName)
+                app.tintTo(appBackend.startId)
+                appBackend.log("qml: library ready, " + appBackend.count + " games from " + appBackend.serverName)
             } else {
-                //% "Could not reach the Asobia service (%1)"
-                app.notify(qsTrId("shell.daemon_failed").arg(backend.errorKind), "info")
-                backend.log("qml: library failed: " + backend.errorKind)
+                // The library page shows the failure; a reload that fails over a library
+                // already on screen is told in the snackbar.
+                if (appBackend.total > 0)
+                    app.notify(Format.errorKind(appBackend.errorKind), "info")
+                appBackend.log("qml: library failed: " + appBackend.errorKind)
             }
         }
     }
 
     Component.onCompleted: {
-        Theme.setScheme(backend.brandScheme(), false)
-        if (backend.env("ASOBIA_THEME") === "light")
+        Theme.setScheme(appBackend.brandScheme(), false)
+        if (appBackend.env("ASOBIA_THEME") === "light")
             Theme.setDark(false, false)
-        backend.load()
+        appBackend.load()
         entranceClose.start()
         grid.forceActiveFocus()
     }
@@ -101,7 +108,7 @@ Window {
     function applyFilter() {
         animateReflow = true
         reflowClose.restart()
-        backend.setFilter(libraryPage.search.query, filterFlags, sort)
+        appBackend.setFilter(libraryPage.search.query, filterFlags, sort)
     }
     function searchChanged() {
         if (rail.current !== 0)
@@ -113,7 +120,7 @@ Window {
             return
         sort = s
         playEntrance()
-        backend.setFilter(libraryPage.search.query, filterFlags, sort)
+        appBackend.setFilter(libraryPage.search.query, filterFlags, sort)
         grid.positionViewAtBeginning()
     }
     function resetFilters() {
@@ -134,7 +141,7 @@ Window {
         if (id === "")
             return
         tintId = id
-        const s = backend.requestScheme(id)
+        const s = appBackend.requestScheme(id)
         if (s !== "")
             Theme.setScheme(s, true)
     }
@@ -150,8 +157,8 @@ Window {
         }
     }
     function cycleVariant() {
-        const name = backend.cycleVariant()
-        const s = tintId !== "" ? backend.requestScheme(tintId) : backend.brandScheme()
+        const name = appBackend.cycleVariant()
+        const s = tintId !== "" ? appBackend.requestScheme(tintId) : appBackend.brandScheme()
         if (s !== "")
             Theme.setScheme(s, true)
         const labels = {
@@ -177,7 +184,7 @@ Window {
         const g = {
             gameId: card.gameId, name: card.name, cover: card.cover, hue: card.hue,
             playtime: card.playtime, lastPlayed: card.lastPlayed, installed: card.installed,
-            protection: card.protection, provider: card.provider
+            protection: card.protection, provider: card.provider, providerName: card.providerName
         }
         // Start from the card's tonal container as it is on screen right now (grown or not).
         const box = card.containerItem
@@ -195,7 +202,7 @@ Window {
     function closeDetail() {
         if (!detailOpen)
             return
-        const row = selected ? backend.indexOf(selected.gameId) : -1
+        const row = selected ? appBackend.indexOf(selected.gameId) : -1
         const item = row >= 0 ? grid.itemAtIndex(row) : null
         let target = null
         if (item) {
@@ -209,7 +216,7 @@ Window {
         } else {
             // The card scrolled away (or was filtered out): shrink towards the middle.
             const w = grid.cardW, h = grid.cardW * 1.5
-            detail.cardRect = Qt.rect(detail.width / 2 - w / 2, detail.height / 2 - h / 2, w, h + 54)
+            detail.cardRect = Qt.rect(detail.width / 2 - w / 2, detail.height / 2 - h / 2, w, h + Theme.cardTextHeight)
             detail.coverRect = Qt.rect(detail.width / 2 - w / 2, detail.height / 2 - h / 2, w, h)
         }
         detail.cardRadius = Theme.cornerLarge
@@ -229,20 +236,40 @@ Window {
         snackbar.show(text, icon)
     }
 
-    // ---- input mode: focus rings only while the keyboard drives
-    onActiveFocusItemChanged: {
-        const it = activeFocusItem
-        if (it && (it.focusReason === Qt.TabFocusReason || it.focusReason === Qt.BacktabFocusReason))
-            Theme.keyboard = true
-    }
+    // ---- input mode: focus rings only while the keyboard drives. Keys reach `shellKeys`
+    // (below) when the focused item does not take them; Tab and Backtab are the shortcuts
+    // below; the grid sets the mode itself for the arrows. Moving or pressing the mouse ends it.
     HoverHandler {
         enabled: !app.offscreen
         onPointChanged: if (Theme.keyboard) Theme.keyboard = false
     }
 
+    // Tab and Backtab never reach `shellKeys`: Qt moves the focus before the key could
+    // bubble up. So the shell takes them as shortcuts, turns on keyboard mode and moves the
+    // focus along the same chain itself.
     Shortcut {
+        sequences: ["Tab"]
+        onActivated: app.tabFocus(true)
+    }
+    Shortcut {
+        sequences: ["Backtab"]
+        onActivated: app.tabFocus(false)
+    }
+    function tabFocus(forward) {
+        Theme.keyboard = true
+        const from = activeFocusItem || contentItem
+        const next = from.nextItemInFocusChain(forward)
+        if (next)
+            next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+    }
+
+    Shortcut {
+        id: findShortcut
         sequences: [StandardKey.Find]
         onActivated: {
+            // The search belongs to the library page: leave the game page first.
+            if (app.detailOpen)
+                app.closeDetail()
             rail.current = 0
             libraryPage.search.focusSearch()
         }
@@ -263,146 +290,165 @@ Window {
         color: Theme.surfaceContainer
     }
 
-    NavRail {
-        id: rail
-        x: 0
-        y: 0
-        height: app.height
-        expanded: app.width >= 1800
-        destinations: [
-            //% "Library"
-            { icon: "stadia_controller", label: qsTrId("nav.library") },
-            //% "Saves"
-            { icon: "cloud_sync", label: qsTrId("nav.saves") },
-            //% "Mods"
-            { icon: "layers", label: qsTrId("nav.mods") },
-            //% "Stores"
-            { icon: "storefront", label: qsTrId("nav.stores") }
-        ]
-        //% "Continue"
-        continueLabel: qsTrId("nav.continue")
-        continueTip: backend.startName !== ""
-                     //% "Continue: %1"
-                     ? qsTrId("nav.continue_game").arg(backend.startName)
-                     : qsTrId("nav.continue")
-        //% "Expand the rail"
-        expandTip: qsTrId("nav.expand")
-        //% "Collapse the rail"
-        collapseTip: qsTrId("nav.collapse")
-        //% "Light theme"
-        lightThemeTip: qsTrId("nav.theme_light")
-        //% "Dark theme"
-        darkThemeTip: qsTrId("nav.theme_dark")
-        //% "Settings"
-        settingsTip: qsTrId("nav.settings")
-        onNavigate: index => {
-            if (app.detailOpen)
-                app.closeDetail()
-            rail.current = index
-            if (index === 0)
-                grid.forceActiveFocus()
+    // Everything below sits in this item, so keys nobody took bubble up to it.
+    Item {
+        id: shellKeys
+        anchors.fill: parent
+        Keys.onPressed: event => {
+            const navigation = [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up,
+                                Qt.Key_Down, Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown]
+            if (navigation.indexOf(event.key) >= 0)
+                Theme.keyboard = true
+            event.accepted = false
         }
-        onContinueRequested: {
-            //% "the last game"
-            app.play({ gameId: backend.startId, name: backend.startName || qsTrId("nav.last_game") })
-        }
-        onThemeToggled: Theme.setDark(!Theme.dark, true)
-    }
-
-    // The content pane: one big extra-large-cornered surface, as in Google's desktop apps.
-    Surface {
-        id: pane
-        role: "surface"
-        x: rail.width
-        y: 12
-        width: app.width - rail.width - 12
-        height: app.height - 24
-        radius: Theme.cornerExtraLarge
-        clip: true
-
-        readonly property real side: Math.round(Math.max(28, Math.min(56, width * 0.028)))
-
-        // ------------------------------------------------ library page
-        Library {
-            id: libraryPage
-            anchors.fill: parent
-            shell: app
-            backend: backend
-            side: pane.side
-            opacity: libFade.value
-            visible: opacity > 0.001 && !detail.covering
-            Spring {
-                id: libFade
-                motion: "effectsDefault"
-                target: rail.current === 0 ? 1 : 0
-            }
+        PointHandler {
+            acceptedButtons: Qt.AllButtons
+            onActiveChanged: if (active) Theme.keyboard = false
         }
 
-        // ------------------------------------------------ other destinations (not built yet)
-        EmptyState {
-            id: elsewhere
-            anchors.fill: parent
-            opacity: elseFade.value
-            visible: opacity > 0.001
-            Spring {
-                id: elseFade
-                motion: "effectsDefault"
-                target: rail.current !== 0 ? 1 : 0
-            }
-            readonly property var pages: [
-                null,
-                {
-                    shape: "cookie12", icon: "cloud_sync",
-                    //% "Saves under protection"
-                    title: qsTrId("soon.saves.title"),
-                    //% "A snapshot before every launch, rollback in one click and moving between computers through your own drive."
-                    body: qsTrId("soon.saves.body")
-                },
-                {
-                    shape: "clover4", icon: "layers",
-                    //% "Mods in layers"
-                    title: qsTrId("soon.mods.title"),
-                    //% "A mod profile is put together at launch and taken apart after exit. The game folder stays clean."
-                    body: qsTrId("soon.mods.body")
-                },
-                {
-                    shape: "sunny", icon: "storefront",
-                    //% "Every store in one library"
-                    title: qsTrId("soon.stores.title"),
-                    //% "Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves."
-                    body: qsTrId("soon.stores.body")
-                },
-                {
-                    shape: "flower", icon: "tune",
-                    //% "Settings"
-                    title: qsTrId("nav.settings"),
-                    //% "Theme, grid density and the Feather mode for modest hardware."
-                    body: qsTrId("soon.settings.body")
-                }
+        NavRail {
+            id: rail
+            x: 0
+            y: 0
+            height: app.height
+            expanded: app.width >= 1800
+            destinations: [
+                //% "Library"
+                { icon: "stadia_controller", label: qsTrId("nav.library") },
+                //% "Saves"
+                { icon: "cloud_sync", label: qsTrId("nav.saves") },
+                //% "Mods"
+                { icon: "layers", label: qsTrId("nav.mods") },
+                //% "Stores"
+                { icon: "storefront", label: qsTrId("nav.stores") }
             ]
-            readonly property var page: pages[Math.max(1, rail.current)] || pages[1]
-            shape: page.shape
-            icon: page.icon
-            title: page.title
-            body: page.body
+            //% "Continue"
+            continueLabel: qsTrId("nav.continue")
+            continueTip: appBackend.startName !== ""
+                         //% "Continue: %1"
+                         ? qsTrId("nav.continue_game").arg(appBackend.startName)
+                         : qsTrId("nav.continue")
+            //% "Expand the rail"
+            expandTip: qsTrId("nav.expand")
+            //% "Collapse the rail"
+            collapseTip: qsTrId("nav.collapse")
+            //% "Light theme"
+            lightThemeTip: qsTrId("nav.theme_light")
+            //% "Dark theme"
+            darkThemeTip: qsTrId("nav.theme_dark")
+            //% "Settings"
+            settingsTip: qsTrId("nav.settings")
+            onNavigate: index => {
+                if (app.detailOpen)
+                    app.closeDetail()
+                rail.current = index
+                if (index === 0)
+                    grid.forceActiveFocus()
+            }
+            onContinueRequested: {
+                //% "the last game"
+                app.play({ gameId: appBackend.startId, name: appBackend.startName || qsTrId("nav.last_game") })
+            }
+            onThemeToggled: Theme.setDark(!Theme.dark, true)
         }
 
-        // ------------------------------------------------ game page
-        Game {
-            id: detail
-            anchors.fill: parent
-            game: app.selected
-            open: app.detailOpen
-            shell: app
-            onClosed: app.flyingId = ""
-        }
+        // The content pane: one big extra-large-cornered surface, as in Google's desktop apps.
+        Surface {
+            id: pane
+            role: "surface"
+            x: rail.width
+            y: 12
+            width: app.width - rail.width - 12
+            height: app.height - 24
+            radius: Theme.cornerExtraLarge
+            clip: true
 
-        Snackbar {
-            id: snackbar
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 24
-            z: 60
+            readonly property real side: Math.round(Math.max(28, Math.min(56, width * 0.028)))
+
+            // ------------------------------------------------ library page
+            Library {
+                id: libraryPage
+                anchors.fill: parent
+                shell: app
+                backend: appBackend
+                side: pane.side
+                railMoving: rail.moving
+                findHint: findShortcut.nativeText
+                opacity: libFade.value
+                visible: opacity > 0.001 && !detail.covering
+                Spring {
+                    id: libFade
+                    motion: "effectsDefault"
+                    target: rail.current === 0 ? 1 : 0
+                }
+            }
+
+            // ------------------------------------------------ other destinations (not built yet)
+            EmptyState {
+                id: elsewhere
+                anchors.fill: parent
+                opacity: elseFade.value
+                visible: opacity > 0.001
+                Spring {
+                    id: elseFade
+                    motion: "effectsDefault"
+                    target: rail.current !== 0 ? 1 : 0
+                }
+                readonly property var pages: [
+                    null,
+                    {
+                        shape: "cookie12", icon: "cloud_sync",
+                        //% "Saves under protection"
+                        title: qsTrId("soon.saves.title"),
+                        //% "A snapshot before every launch, rollback in one click and moving between computers through your own drive."
+                        body: qsTrId("soon.saves.body")
+                    },
+                    {
+                        shape: "clover4", icon: "layers",
+                        //% "Mods in layers"
+                        title: qsTrId("soon.mods.title"),
+                        //% "A mod profile is put together at launch and taken apart after exit. The game folder stays clean."
+                        body: qsTrId("soon.mods.body")
+                    },
+                    {
+                        shape: "sunny", icon: "storefront",
+                        //% "Every store in one library"
+                        title: qsTrId("soon.stores.title"),
+                        //% "Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves."
+                        body: qsTrId("soon.stores.body")
+                    },
+                    {
+                        shape: "flower", icon: "tune",
+                        //% "Settings"
+                        title: qsTrId("nav.settings"),
+                        //% "Theme, grid density and the Feather mode for modest hardware."
+                        body: qsTrId("soon.settings.body")
+                    }
+                ]
+                readonly property var page: pages[Math.max(1, rail.current)] || pages[1]
+                shape: page.shape
+                icon: page.icon
+                title: page.title
+                body: page.body
+            }
+
+            // ------------------------------------------------ game page
+            Game {
+                id: detail
+                anchors.fill: parent
+                game: app.selected
+                open: app.detailOpen
+                shell: app
+                onClosed: app.flyingId = ""
+            }
+
+            Snackbar {
+                id: snackbar
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 24
+                z: 60
+            }
         }
     }
 
@@ -411,7 +457,7 @@ Window {
         active: app.smoke
         sourceComponent: Smoke {
             shell: app
-            backend: backend
+            backend: appBackend
         }
     }
 }

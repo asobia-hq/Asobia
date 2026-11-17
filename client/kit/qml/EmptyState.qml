@@ -70,7 +70,7 @@ Item {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             role: "headlineMedium"
-            weight: 700
+            weight: Theme.weightEmptyTitle
             widthAxis: 108
             text: es.title
             wrapMode: Text.WordWrap

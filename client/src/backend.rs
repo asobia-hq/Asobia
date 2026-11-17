@@ -94,6 +94,12 @@ pub mod qobject {
         /// One line to stderr (and to `ASOBIA_LOG`, see `main.rs`).
         #[qinvokable]
         fn log(self: &Backend, message: &QString);
+
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): types one key
+        /// into the window, with Qt key and modifier codes.
+        #[qinvokable]
+        #[cxx_name = "smokeKey"]
+        fn smoke_key(self: &Backend, key: i32, modifiers: i32);
     }
 
     extern "RustQt" {
@@ -162,6 +168,12 @@ const ROLE_LAST_PLAYED: i32 = 0x0106;
 const ROLE_HUE: i32 = 0x0107;
 const ROLE_PROTECTION: i32 = 0x0108;
 const ROLE_PROVIDER: i32 = 0x0109;
+const ROLE_PROVIDER_NAME: i32 = 0x010A;
+
+unsafe extern "C" {
+    /// `cpp/app_support.cpp`.
+    fn asobia_send_key(key: std::ffi::c_int, modifiers: std::ffi::c_int);
+}
 
 pub struct BackendRust {
     status: QString,
@@ -175,6 +187,10 @@ pub struct BackendRust {
     rows: Vec<Row>,
     /// Indices into `rows` of the rows currently exposed to QML.
     visible: Vec<usize>,
+    /// The search, chips and sort the window asked for last (`setFilter`), kept so the
+    /// rows that arrive later show the same view.
+    query: String,
+    flags: i32,
     sort: i32,
     /// Kept open for the calls the window will make next (game page, snapshots).
     link: Option<Link>,
@@ -193,14 +209,18 @@ impl Default for BackendRust {
             variant: QString::from(scheme::VARIANTS[0]),
             rows: Vec::new(),
             visible: Vec::new(),
+            query: String::new(),
+            flags: 0,
             sort: SORT_BY_NAME,
             link: None,
         }
     }
 }
 
-/// What the background thread hands back to the Qt thread.
-type LoadResult = Result<(Link, Vec<Row>), String>;
+/// What the background thread hands back to the Qt thread: the connection (when it could
+/// be opened, kept even if the listing failed, so Try again reuses it) and the rows or the
+/// error kind.
+type LoadResult = (Option<Link>, Result<Vec<Row>, String>);
 
 fn to_i32(n: usize) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
@@ -226,26 +246,45 @@ impl qobject::Backend {
                     Some(link) => Ok(link),
                     None => daemon_link::connect(),
                 };
-                let result: LoadResult = link
-                    .and_then(|link| daemon_link::library(&link).map(|list| (link, list)))
-                    .map(|(link, list)| (link, library_rows::rows(&list.games)))
-                    .map_err(|e| {
-                        // Only the machine key: the Display text may quote daemon data.
-                        let kind = e.kind();
+                let listing = link
+                    .as_ref()
+                    .map_err(|e| e.kind())
+                    .and_then(|link| daemon_link::library(link).map_err(|e| e.kind()));
+                let rows = listing
+                    .map(|list| {
+                        let (rows, duplicates) = library_rows::rows(&list.games);
+                        // Events newer than this seq will update the rows (next step).
+                        crate::log(&format!(
+                            "library: {} games at state_seq {}",
+                            rows.len(),
+                            list.state_seq
+                        ));
+                        if duplicates > 0 {
+                            crate::log(&format!(
+                                "library: {duplicates} duplicate game ids dropped"
+                            ));
+                        }
+                        rows
+                    })
+                    .inspect_err(|kind| {
+                        // Only the machine key: the display text may quote daemon data.
                         crate::log(&format!("daemon link failed: {kind}"));
-                        kind
                     });
+                let result: LoadResult = (link.ok(), rows);
                 // Err only when the Backend is already gone; then nobody waits.
                 let _ = qt.queue(move |this| this.apply_load(result));
             });
         if spawned.is_err() {
-            self.apply_load(Err("link.connect_failed".into()));
+            self.apply_load((None, Err("link.connect_failed".into())));
         }
     }
 
-    fn apply_load(mut self: Pin<&mut Self>, result: LoadResult) {
-        let (link, rows) = match result {
-            Ok(ok) => ok,
+    fn apply_load(mut self: Pin<&mut Self>, (link, result): LoadResult) {
+        if link.is_some() {
+            self.as_mut().rust_mut().link = link;
+        }
+        let rows = match result {
+            Ok(rows) => rows,
             Err(kind) => {
                 self.as_mut().set_error_kind(QString::from(&kind));
                 self.as_mut().set_status(QString::from("failed"));
@@ -253,26 +292,33 @@ impl qobject::Backend {
                 return;
             }
         };
+        let server = self
+            .link
+            .as_ref()
+            .map(|link| crate::plain_text(&link.hello.server.name, 64))
+            .unwrap_or_default();
+        let server = QString::from(&server);
         let n = rows.len();
         let start = rows
             .iter()
             .filter(|r| r.last_played > 0.0)
             .max_by(|a, b| a.last_played.total_cmp(&b.last_played))
             .map(|r| (QString::from(&r.id), QString::from(&r.name)));
-        let server = QString::from(&link.hello.server.name);
+        // The view the window asked for, even while the rows were still on their way.
+        let view = library_rows::view(&rows, &self.query, self.flags, self.sort, unix_now());
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
             let mut r = self.as_mut().rust_mut();
             r.rows = rows;
-            r.visible = (0..n).collect();
-            r.sort = SORT_BY_NAME;
-            r.link = Some(link);
+            r.visible = view.visible;
         }
         // SAFETY: see begin_reset_model above.
         unsafe { self.as_mut().end_reset_model() };
         self.as_mut().set_total(to_i32(n));
-        self.as_mut().set_count(to_i32(n));
+        let count = to_i32(self.visible.len());
+        self.as_mut().set_count(count);
+        self.as_mut().set_error_kind(QString::default());
         if let Some((id, name)) = start {
             self.as_mut().set_start_id(id);
             self.as_mut().set_start_name(name);
@@ -283,9 +329,15 @@ impl qobject::Backend {
     }
 
     pub fn set_filter(mut self: Pin<&mut Self>, query: &QString, flags: i32, sort: i32) {
-        let view = library_rows::view(&self.rows, &query.to_string(), flags, sort, unix_now());
+        let query = query.to_string();
+        let view = library_rows::view(&self.rows, &query, flags, sort, unix_now());
         let same_order = self.sort == sort;
-        self.as_mut().rust_mut().sort = sort;
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.query = query;
+            r.flags = flags;
+            r.sort = sort;
+        }
         if same_order {
             self.as_mut().apply_diff(view.visible, &view.rank);
         } else {
@@ -380,8 +432,20 @@ impl qobject::Backend {
             .map_or(-1, to_i32)
     }
 
+    /// Only `ASOBIA_*` variables: QML has no business reading the rest of the environment.
     pub fn env(&self, name: &QString) -> QString {
-        QString::from(&std::env::var(name.to_string()).unwrap_or_default())
+        let name = name.to_string();
+        if !name.starts_with("ASOBIA_") {
+            return QString::default();
+        }
+        QString::from(&std::env::var(name).unwrap_or_default())
+    }
+
+    pub fn smoke_key(&self, key: i32, modifiers: i32) {
+        if std::env::var("ASOBIA_SMOKE").as_deref() == Ok("1") {
+            // SAFETY: a plain Qt call on the GUI thread (QML calls this).
+            unsafe { asobia_send_key(key, modifiers) };
+        }
     }
 
     pub fn log(&self, message: &QString) {
@@ -407,6 +471,7 @@ impl qobject::Backend {
             ROLE_HUE => QVariant::from(&row.hue),
             ROLE_PROTECTION => QVariant::from(&QString::from(row.protection)),
             ROLE_PROVIDER => QVariant::from(&QString::from(&row.provider)),
+            ROLE_PROVIDER_NAME => QVariant::from(&QString::from(&row.provider_name)),
             _ => QVariant::default(),
         }
     }
@@ -423,6 +488,7 @@ impl qobject::Backend {
             (ROLE_HUE, "hue"),
             (ROLE_PROTECTION, "protection"),
             (ROLE_PROVIDER, "provider"),
+            (ROLE_PROVIDER_NAME, "providerName"),
         ] {
             roles.insert(role, QByteArray::from(name));
         }

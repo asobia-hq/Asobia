@@ -26,7 +26,7 @@ Rectangle {
         anchors.margins: 14
         role: "headlineSmall"
         sizeOverride: root.titleSize
-        weight: 760
+        weight: Theme.weightFallbackTitle
         widthAxis: 110
         text: root.name
         color: Theme.fallbackText

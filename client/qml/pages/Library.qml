@@ -14,15 +14,30 @@ Item {
     required property var backend
     // Side margin of the content pane.
     required property real side
+    // True while the navigation rail grows or shrinks.
+    property bool railMoving: false
+    // The platform's spelling of the search shortcut (Ctrl+F, or Cmd+F on macOS).
+    property string findHint: ""
 
-    readonly property alias grid: grid
+    // The grid lays out for this width. It follows the page, except while the rail grows or
+    // shrinks: cards would then change size every frame, and an image-filled Shape (a cover)
+    // must never change size every frame (it leaks in Qt 6.11 and 6.12, spike S1).
+    property real layoutWidth: width
+    onWidthChanged: if (!railMoving) layoutWidth = width
+    onRailMovingChanged: if (!railMoving) layoutWidth = width
+
+    readonly property bool loadingShown: loading.visible
+    readonly property bool failureShown: failure.visible
+    readonly property bool noGamesShown: noGames.visible
+
+    readonly property alias grid: cards
     readonly property alias search: search
-    readonly property bool scrolling: grid.moving || scrollSpring.running
+    readonly property bool scrolling: cards.moving || scrollSpring.running
 
     GridView {
-        id: grid
+        id: cards
         anchors.fill: parent
-        anchors.topMargin: 88
+        anchors.topMargin: Theme.topBarHeight
         focus: true
         activeFocusOnTab: true
         clip: true
@@ -30,11 +45,11 @@ Item {
         Accessible.name: qsTrId("library.grid")
         Accessible.role: Accessible.List
 
-        readonly property real gap: 24
-        readonly property real target: Math.max(148, Math.min(220, width / 9.5))
-        readonly property int columns: Math.max(2, Math.floor((width - 2 * page.side + gap) / (target + gap)))
-        readonly property real cardW: Math.floor((width - 2 * page.side - (columns - 1) * gap) / columns)
-        readonly property real cardH: Math.round(cardW * 1.5) + 54
+        readonly property real gap: Theme.gridGap
+        readonly property real target: Math.max(148, Math.min(220, page.layoutWidth / 9.5))
+        readonly property int columns: Math.max(2, Math.floor((page.layoutWidth - 2 * page.side + gap) / (target + gap)))
+        readonly property real cardW: Math.floor((page.layoutWidth - 2 * page.side - (columns - 1) * gap) / columns)
+        readonly property real cardH: Math.round(cardW * 1.5) + Theme.cardTextHeight
         leftMargin: page.side
         rightMargin: page.side - gap
         topMargin: 0
@@ -53,8 +68,8 @@ Item {
         highlightFollowsCurrentItem: false
 
         header: Item {
-            width: grid.width - 2 * page.side
-            height: 148
+            width: cards.width - 2 * page.side
+            height: Theme.libraryHeaderHeight
             Row {
                 id: headline
                 y: 4
@@ -63,14 +78,14 @@ Item {
                     id: title
                     role: "displaySmall"
                     sizeOverride: Theme.pageTitleSize
-                    weight: 760
+                    weight: Theme.weightPageTitle
                     widthAxis: 112
                     text: search.query !== ""
                           //% "Search"
                           ? qsTrId("library.search_title")
                           //% "Library"
                           : qsTrId("library.title")
-                    font.letterSpacing: -0.4
+                    font.letterSpacing: Theme.pageTitleTracking
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
                 }
@@ -129,7 +144,7 @@ Item {
 
         delegate: GameCard {
             shell: page.shell
-            cardWidth: grid.cardW
+            cardWidth: cards.cardW
         }
 
         onCurrentIndexChanged: if (Theme.keyboard && activeFocus) ensureVisible(currentIndex)
@@ -145,15 +160,31 @@ Item {
             scrollSpring.target = after
             scrollSpring.kick()
         }
+        // Keys: arrows move (GridView), Home/End/PageUp/PageDown jump, Enter opens the game
+        // page, Ctrl+Enter plays, typing starts a search.
         Keys.onPressed: event => {
-            const nav = [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown,
-                         Qt.Key_Home, Qt.Key_End]
-            if (nav.indexOf(event.key) >= 0) {
+            const arrows = [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down]
+            if (arrows.indexOf(event.key) >= 0) {
                 Theme.keyboard = true
                 event.accepted = false
                 return
             }
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            const jumps = [Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown]
+            if (jumps.indexOf(event.key) >= 0) {
+                Theme.keyboard = true
+                currentIndex = page.jumpTarget(event.key)
+                event.accepted = true
+                return
+            }
+            const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            if (enter && (event.modifiers & Qt.ControlModifier)) {
+                Theme.keyboard = true
+                if (currentItem)
+                    page.shell.play({ gameId: currentItem.gameId, name: currentItem.name })
+                event.accepted = true
+                return
+            }
+            if (enter) {
                 Theme.keyboard = true
                 if (currentItem)
                     page.shell.openDetail(currentItem)
@@ -168,14 +199,14 @@ Item {
 
         // Thin scroll indicator, only while moving.
         Rectangle {
-            parent: grid
-            x: grid.width - 8
+            parent: cards
+            x: cards.width - 8
             width: 4
             radius: Theme.cornerHairline
             color: Theme.outline
-            readonly property real ratio: grid.height / Math.max(1, grid.contentHeight + grid.topMargin + grid.bottomMargin + 148)
-            height: Math.max(40, grid.height * ratio)
-            y: Math.max(0, (grid.contentY - grid.originY) * ratio)
+            readonly property real ratio: cards.height / Math.max(1, cards.contentHeight + cards.topMargin + cards.bottomMargin + Theme.libraryHeaderHeight)
+            height: Math.max(40, cards.height * ratio)
+            y: Math.max(0, (cards.contentY - cards.originY) * ratio)
             opacity: barFade.value
             visible: ratio < 1 && opacity > 0.01
             Spring {
@@ -185,19 +216,33 @@ Item {
             }
         }
     }
+    // Where Home, End, PageUp and PageDown move the current card.
+    function jumpTarget(key) {
+        const n = cards.count
+        if (n === 0)
+            return 0
+        const step = cards.columns * Math.max(1, Math.floor(cards.height / cards.cellHeight))
+        switch (key) {
+        case Qt.Key_Home: return 0
+        case Qt.Key_End: return n - 1
+        case Qt.Key_PageUp: return Math.max(0, cards.currentIndex - step)
+        default: return Math.min(n - 1, cards.currentIndex + step)
+        }
+    }
+
     // Keyboard-driven scrolling glides on a spring instead of jumping.
     Spring {
         id: scrollSpring
         motion: "spatialDefault"
         epsilon: 0.5
-        onValueChanged: if (running) grid.contentY = value
+        onValueChanged: if (running) cards.contentY = value
     }
 
     // Nothing matched: say so and offer the way back.
     EmptyState {
-        anchors.fill: grid
-        anchors.topMargin: 148
-        visible: page.backend.count === 0 && page.backend.total > 0
+        anchors.fill: cards
+        anchors.topMargin: Theme.libraryHeaderHeight
+        visible: page.backend.count === 0 && page.backend.total > 0 && page.backend.status !== "connecting"
         shape: "softBurst"
         icon: "search"
         title: search.query !== ""
@@ -215,14 +260,55 @@ Item {
         onActionTriggered: page.shell.resetFilters()
     }
 
+    // While the library is on its way.
+    LoadingIndicator {
+        id: loading
+        anchors.centerIn: cards
+        visible: page.backend.status === "connecting" && page.backend.total === 0
+        contained: true
+        size: 64
+        //% "Loading the library"
+        label: qsTrId("library.loading")
+    }
+
+    // The library could not be loaded: say why in words, and offer to try again.
+    EmptyState {
+        id: failure
+        anchors.fill: cards
+        anchors.topMargin: Theme.libraryHeaderHeight
+        visible: page.backend.status === "failed" && page.backend.total === 0
+        shape: "softBurst"
+        icon: "info"
+        //% "The library could not be loaded"
+        title: qsTrId("library.failed.title")
+        body: Format.errorKind(page.backend.errorKind)
+        //% "Try again"
+        action: qsTrId("library.failed.retry")
+        onActionTriggered: page.backend.load()
+    }
+
+    // A library without games.
+    EmptyState {
+        id: noGames
+        anchors.fill: cards
+        anchors.topMargin: Theme.libraryHeaderHeight
+        visible: page.backend.status === "ready" && page.backend.total === 0
+        shape: "cookie12"
+        icon: "stadia_controller"
+        //% "No games yet"
+        title: qsTrId("library.empty.none_title")
+        //% "Games from Steam and the games you add yourself will show up here."
+        body: qsTrId("library.empty.none_body")
+    }
+
     // Top bar: the search sits on the pane; once the grid scrolls under it, the bar takes the
     // surface-container tone (the M3 "scrolled app bar" cue).
     Shape {
         id: topBar
         width: page.width
-        height: 88
+        height: Theme.topBarHeight
         preferredRendererType: Shape.CurveRenderer
-        readonly property bool lifted: grid.contentY - grid.originY > 4
+        readonly property bool lifted: cards.contentY - cards.originY > 4
         Spring {
             id: barTone
             motion: "effectsDefault"
@@ -250,8 +336,11 @@ Item {
         placeholder: qsTrId("library.search.placeholder")
         //% "Clear"
         clearTip: qsTrId("library.search.clear")
+        shortcutHint: page.findHint
+        //% "Esc"
+        leaveHint: qsTrId("library.search.leave_hint")
         onQueryChanged: page.shell.searchChanged()
-        onLeaveDown: grid.forceActiveFocus()
+        onLeaveDown: cards.forceActiveFocus()
     }
     Row {
         anchors.right: parent.right
