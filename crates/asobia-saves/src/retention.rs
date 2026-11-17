@@ -11,7 +11,7 @@
 //!
 //! | Reason | Kept when |
 //! |---|---|
-//! | `UnfinishedRestore` | a pending restore journal names it (set by [`Vault::plan_retention`], not by [`decide`]) |
+//! | `UnfinishedRestore` | a pending or abandoned restore journal names it (set by [`Vault::plan_retention`], not by [`decide`]) |
 //! | `Pinned` | the snapshot has a pin |
 //! | `Manual` | the user took it by hand |
 //! | `UnknownKind` | its kind comes from a newer Asobia |
@@ -19,7 +19,7 @@
 //! | `RecentPreRestore` | a `pre_restore` younger than `pre_restore_days` |
 //! | `Newest` | the newest snapshot of the game, of any kind |
 //! | `NewestComplete` | the newest complete snapshot |
-//! | `LastPreRestore` | one of the `keep_pre_restore` newest `pre_restore` snapshots |
+//! | `LastPreRestore` | one of the `keep_pre_restore` newest `pre_restore` snapshots, and always the newest |
 //! | `LastN` | one of the `keep_last` newest automatic snapshots |
 //! | `Daily` | the best automatic one of its UTC day, `daily_days` back |
 //! | `Weekly` | the best automatic one of its week, `weekly_weeks` back |
@@ -53,7 +53,8 @@ pub struct RetentionPolicy {
     /// The newest `pre_restore` snapshots kept whatever their age. A floor
     /// under `pre_restore_days`: with the clock set far ahead, every
     /// `pre_restore` would look old, and the way back from the last
-    /// restores would be dropped.
+    /// restores would be dropped. Never fewer than 1: a value of 0 still
+    /// keeps the newest one, so "undo the last restore" always works.
     pub keep_pre_restore: usize,
 }
 
@@ -83,7 +84,8 @@ pub struct SnapshotFacts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeepReason {
     /// An unfinished restore names it (as its target or its `pre_restore`
-    /// snapshot). Set by [`Vault::plan_retention`], which reads the
+    /// snapshot): a pending journal, or an abandoned one the user has not
+    /// forgotten yet. Set by [`Vault::plan_retention`], which reads the
     /// journals; [`decide`] never gives it.
     UnfinishedRestore,
     Pinned,
@@ -135,7 +137,9 @@ pub fn decide(
     let pre_restore = by_age
         .iter()
         .filter(|&&i| snapshots[i].kind == SnapshotKind::PreRestore);
-    for &index in pre_restore.take(policy.keep_pre_restore) {
+    // At least one, whatever the policy: "undo the last restore" is never
+    // switched off.
+    for &index in pre_restore.take(policy.keep_pre_restore.max(1)) {
         keep(index, KeepReason::LastPreRestore);
     }
 
@@ -284,9 +288,9 @@ impl<F: Fs> Vault<F> {
     /// touching anything.
     ///
     /// A game is skipped as a whole when any of its manifests, its pins or
-    /// its unfinished restore journals cannot be read: a manifest we cannot
-    /// read could be the only good snapshot, or a pinned one, and a journal
-    /// could name any snapshot.
+    /// its restore journals (pending or abandoned) cannot be read: a
+    /// manifest we cannot read could be the only good snapshot, or a
+    /// pinned one, and a journal could name any snapshot.
     ///
     /// Snapshots an unfinished restore names are kept before any rule of
     /// [`decide`] is asked ([`KeepReason::UnfinishedRestore`]).
@@ -529,6 +533,36 @@ mod tests {
             ]
         );
         assert_eq!(RetentionPolicy::default().keep_pre_restore, 3);
+    }
+
+    /// Decision of the author: "undo the last restore" is never switched
+    /// off by policy. The newest `pre_restore` snapshot is kept even with
+    /// `keep_pre_restore: 0`, however old it is; older ones follow the
+    /// policy.
+    #[test]
+    fn the_newest_pre_restore_is_kept_whatever_the_policy() {
+        let facts = [
+            snap("2020-01-01T00:00:00Z", PreRestore),
+            snap("2020-01-02T00:00:00Z", PreRestore),
+            snap("2020-01-03T00:00:00Z", PreLaunch),
+        ];
+        assert_eq!(
+            decide(&facts, &zero(), at(NOW)),
+            [Drop, Keep(R::LastPreRestore), Keep(R::Newest)]
+        );
+        // A larger count is still honoured.
+        let two = RetentionPolicy {
+            keep_pre_restore: 2,
+            ..zero()
+        };
+        assert_eq!(
+            decide(&facts, &two, at(NOW)),
+            [
+                Keep(R::LastPreRestore),
+                Keep(R::LastPreRestore),
+                Keep(R::Newest)
+            ]
+        );
     }
 
     #[test]
@@ -784,8 +818,10 @@ mod tests {
                 prop_assert!(kept[i], "one of the last {} was dropped", policy.keep_last);
             }
             let pre_restore = order.iter().filter(|&&i| facts[i].kind == PreRestore);
-            for &i in pre_restore.take(policy.keep_pre_restore) {
-                prop_assert!(kept[i], "one of the last {} pre_restore was dropped", policy.keep_pre_restore);
+            // Never fewer than one: undo of the last restore stays.
+            let floor = policy.keep_pre_restore.max(1);
+            for &i in pre_restore.take(floor) {
+                prop_assert!(kept[i], "one of the last {} pre_restore was dropped", floor);
             }
             check_buckets(&facts, &kept, day_number, policy.daily_days)?;
             check_buckets(&facts, &kept, week_number, policy.weekly_weeks)?;
@@ -918,6 +954,92 @@ mod tests {
             vault.list_manifests().unwrap(),
             [target, pre_restore, newest]
         );
+    }
+
+    /// Decision of the author: an abandoned restore was never finished,
+    /// and its leftovers may still need the `pre_restore` snapshot. Its
+    /// journal holds the target and the `pre_restore` snapshot exactly
+    /// like a pending one, until the user forgets it; then the usual
+    /// rules apply.
+    #[test]
+    fn an_abandoned_restore_keeps_its_snapshots_until_it_is_forgotten() {
+        let (dir, mut vault) = new_vault();
+        let target = snapshot_at(&vault, "2026-01-01T00:00:00Z", PreLaunch, &[("a", b"1")]);
+        let old_pre = snapshot_at(&vault, "2026-01-15T00:00:00Z", PreRestore, &[("a", b"0")]);
+        let pre_restore = snapshot_at(&vault, "2026-02-01T00:00:00Z", PreRestore, &[("a", b"2")]);
+        // A later restore: its `pre_restore` is the newest one, held by
+        // the floor, so the abandoned one has no rule but its journal.
+        let later_pre = snapshot_at(&vault, "2026-02-10T00:00:00Z", PreRestore, &[("a", b"5")]);
+        let other = snapshot_at(&vault, "2026-02-15T00:00:00Z", PreLaunch, &[("a", b"3")]);
+        let newest = snapshot_at(&vault, "2026-03-01T00:00:00Z", PreLaunch, &[("a", b"4")]);
+        let op = crate::test_support::pending_restore(&vault, &target, &pre_restore);
+        let abandoned = vault.abandon_restore(&target.game, op).unwrap();
+        assert_eq!(abandoned.op, op);
+        assert!(vault.pending_restores().unwrap().is_empty());
+        assert_eq!(
+            vault.abandoned_restores().unwrap(),
+            [crate::restore::PendingRestore {
+                game: target.game.clone(),
+                op
+            }]
+        );
+
+        let plan = vault.plan_retention(&zero(), at(NOW)).unwrap();
+        assert_eq!(plan.drop, [old_pre, other]);
+        assert_eq!(
+            plan.keep,
+            [
+                (target.clone(), R::UnfinishedRestore),
+                (pre_restore.clone(), R::UnfinishedRestore),
+                (later_pre.clone(), R::LastPreRestore),
+                (newest.clone(), R::Newest),
+            ]
+        );
+        vault.apply_retention(&zero(), at(NOW)).unwrap();
+        assert_eq!(
+            vault.list_manifests().unwrap(),
+            [
+                target.clone(),
+                pre_restore.clone(),
+                later_pre.clone(),
+                newest.clone()
+            ]
+        );
+
+        vault.forget_abandoned_restore(&target.game, op).unwrap();
+        assert!(vault.abandoned_restores().unwrap().is_empty());
+        assert!(files_under(&dir.path().join("restores")).is_empty());
+        let plan = vault.apply_retention(&zero(), at(NOW)).unwrap();
+        assert_eq!(plan.drop, [target, pre_restore]);
+        assert_eq!(vault.list_manifests().unwrap(), [later_pre, newest]);
+    }
+
+    /// An abandoned journal that cannot be read (the usual reason to
+    /// abandon one) might name any snapshot: its game is skipped, as for
+    /// a pending one, until the user forgets the journal.
+    #[test]
+    fn a_game_with_an_unreadable_abandoned_journal_is_skipped() {
+        let (dir, mut vault) = new_vault();
+        let old = snapshot_at(&vault, "2026-01-01T00:00:00Z", PreLaunch, &[("a", b"1")]);
+        snapshot_at(&vault, "2026-02-01T00:00:00Z", PreLaunch, &[("a", b"2")]);
+        let folder = dir.path().join("restores").join(old.game.as_str());
+        std::fs::create_dir_all(&folder).unwrap();
+        let op = uuid::Uuid::from_u128(0x0e57);
+        std::fs::write(folder.join(format!("{op}.json")), b"{ broken").unwrap();
+        vault.abandon_restore(&old.game, op).unwrap();
+
+        let plan = vault.apply_retention(&zero(), at(NOW)).unwrap();
+        assert!(plan.drop.is_empty() && plan.keep.is_empty());
+        assert_eq!(plan.skipped_games.len(), 1);
+        assert_eq!(plan.skipped_games[0].game, old.game);
+        assert!(plan.skipped_games[0].reason.contains(&op.to_string()));
+        assert_eq!(vault.list_manifests().unwrap().len(), 2);
+
+        // The way out: forgetting it lets retention judge the game again.
+        vault.forget_abandoned_restore(&old.game, op).unwrap();
+        let plan = vault.apply_retention(&zero(), at(NOW)).unwrap();
+        assert!(plan.skipped_games.is_empty());
+        assert_eq!(plan.drop, [old]);
     }
 
     /// A journal that cannot be read might name any snapshot of its game.

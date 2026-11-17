@@ -112,7 +112,8 @@ pub enum SavesError {
     #[error("restore journal {op} is unreadable: {reason}")]
     BadJournal { op: String, reason: String },
 
-    /// `abandon_restore` was given a restore that has no pending journal.
+    /// `abandon_restore` was given a restore that has no pending journal,
+    /// or `forget_abandoned_restore` one that has no abandoned journal.
     #[error("no unfinished restore {0} for this game")]
     RestoreNotFound(String),
 

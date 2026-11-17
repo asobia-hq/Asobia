@@ -22,7 +22,7 @@ Code: `crates/asobia-saves/src/retention.rs`, `gc.rs`, `vault/pins.rs`,
 
 ### The policy
 
-Defaults (decision D17 in the plan, plus a floor for `pre_restore`):
+Defaults (decision D17 in the plan, plus floors for `pre_restore`):
 
 | Rule | Default | Field of `RetentionPolicy` |
 |---|---|---|
@@ -30,24 +30,28 @@ Defaults (decision D17 in the plan, plus a floor for `pre_restore`):
 | plus the best snapshot of each day | for 14 days | `daily_days` |
 | plus the best snapshot of each week | for 8 weeks | `weekly_weeks` |
 | `pre_restore` snapshots | at least 30 days | `pre_restore_days` |
-| plus the newest `pre_restore` snapshots, whatever their age | 3 | `keep_pre_restore` |
+| plus the newest `pre_restore` snapshots, whatever their age | 3, never fewer than 1 | `keep_pre_restore` |
 | pinned snapshots | forever | (pins) |
 | snapshots an unfinished restore names | until the restore is settled | (journals) |
+| snapshots an abandoned restore names | until its journal is forgotten | (journals) |
 | snapshots dated in the future | until their time has passed | (always) |
 | the only snapshot of a game | forever | (always) |
 
 A snapshot is kept if **any** of these reasons applies. They are checked in
 this order, and the first one is reported (`KeepReason`):
 
-0. `UnfinishedRestore`: a pending restore journal
-   (`restores/<game key>/<op id>.json`, see `restore.md`) names it as its
-   target or its `pre_restore` snapshot. Recovery deletes a user's
-   moved-away file only while the vault holds its content, and the
+0. `UnfinishedRestore`: a restore journal names it as its target or its
+   `pre_restore` snapshot. This counts a pending journal
+   (`restores/<game key>/<op id>.json`, see `restore.md`) and an
+   abandoned one (`<op id>.abandoned.json`) alike. Recovery deletes a
+   user's moved-away file only while the vault holds its content, and the
    `pre_restore` snapshot is the way back, so neither may go while the
-   restore is unfinished, whatever the policy. `Vault::plan_retention`
-   sets this from the journals before asking the rules below; the pure
-   `decide` does not know about journals. An abandoned journal
-   (`<op id>.abandoned.json`) holds nothing.
+   restore is unfinished, whatever the policy. An abandoned restore was
+   never finished either: its leftovers may still need the `pre_restore`
+   snapshot. Its journal holds the two snapshots until the user removes
+   it with `Vault::forget_abandoned_restore`. `Vault::plan_retention`
+   sets this reason from the journals before asking the rules below; the
+   pure `decide` does not know about journals.
 1. `Pinned`: it has a pin.
 2. `Manual`: its kind is `manual`. The user took it on purpose, so only the
    user removes it. (The plan counts only "automatic" snapshots; this makes
@@ -67,9 +71,11 @@ this order, and the first one is reported (`KeepReason`):
    this rule, a game whose save file is always busy could end up with only
    incomplete snapshots once the complete ones age out.
 8. `LastPreRestore`: one of the `keep_pre_restore` newest `pre_restore`
-   snapshots. A floor under rule 5: with the clock set far ahead, every
+   snapshots, and always the newest one, even with `keep_pre_restore`
+   set to 0. A floor under rule 5: with the clock set far ahead, every
    `pre_restore` looks old, and the way back from the last restores would
-   be lost.
+   be lost. The floor of 1 is like rules 6 and 7: "undo the last restore"
+   cannot be switched off by policy.
 9. `LastN`: one of the `keep_last` newest automatic snapshots.
 10. `Daily`: the best automatic snapshot of its UTC day, for days less than
     `daily_days` days back (today is day 0).
@@ -114,8 +120,10 @@ plan and moves each dropped manifest into one quarantine batch. It never
 deletes a manifest.
 
 A game is skipped as a whole (nothing of it is dropped, and the plan says
-why) when any of its manifests, its pins or its pending restore journals
-cannot be read (a journal could name any snapshot). A manifest we
+why) when any of its manifests, its pins or its restore journals (pending
+or abandoned) cannot be read (a journal could name any snapshot). An
+abandoned journal that cannot be read keeps its game skipped until it is
+forgotten: that is the price of not guessing. A manifest we
 cannot read might be the only good snapshot or a pinned one; guessing is
 not allowed. A copy left by a sync tool (`...sync-conflict-....json`) is
 such a manifest, so a game with one is skipped until it is cleaned up.

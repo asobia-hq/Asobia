@@ -114,8 +114,11 @@ pub trait Fs {
     fn list_dir(&self, path: &Path) -> io::Result<Vec<DirItem>>;
 
     /// Deletes one file. Only for files this crate created itself: drafts,
-    /// export drafts, pins on unpin, and quarantine entries whose 7 days
-    /// are over. Never for game files.
+    /// export drafts, pins on unpin, restore journals (finished, or
+    /// abandoned and forgotten), a restore's drafts and the old files it
+    /// moved aside once their content is proven to be in the vault, and
+    /// quarantine entries whose 7 days are over. Never for game files in
+    /// place.
     fn remove_file(&self, path: &Path) -> io::Result<()>;
 
     /// Makes a rename inside `path` durable (`fsync` on the folder).
@@ -490,6 +493,27 @@ mod tests {
         let err = StdFs.move_no_replace(&from, &link).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert!(from.exists());
+    }
+
+    /// A hard link the system refuses for another reason than "exists"
+    /// falls back to check-then-rename. A folder is the portable way to
+    /// get such a refusal: no OS hard-links folders. (Found by mutation
+    /// testing: returning every hard link error went unseen.)
+    #[test]
+    fn a_refused_hard_link_falls_back_to_a_checked_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("inside"), b"mine").unwrap();
+        assert_eq!(StdFs.move_no_replace(&from, &to).unwrap(), Moved::Renamed);
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(to.join("inside")).unwrap(), b"mine");
+
+        // The check still holds on that path.
+        std::fs::create_dir(&from).unwrap();
+        let err = StdFs.move_no_replace(&from, &to).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(from.exists() && to.join("inside").exists());
     }
 
     #[test]

@@ -192,9 +192,12 @@ the states and the recovery rules are in `restore.md`. A reader that only
 wants snapshots can ignore this folder; a vault that has a journal here
 may have save folders in a half-restored state until Asobia recovers it.
 
-Files in `restores/<game key>/` not named `<uuid>.json` are ignored; a
-journal given up by `Vault::abandon_restore` is renamed to
-`<op id>.abandoned.json` and kept for a human. A vault from
+Files in `restores/<game key>/` not named `<uuid>.json` are not pending
+restores. A journal given up by `Vault::abandon_restore` is renamed to
+`<op id>.abandoned.json` and kept for a human. It keeps its target and its
+`pre_restore` snapshot from retention until
+`Vault::forget_abandoned_restore` deletes it. Other files there are
+ignored. A vault from
 before this folder existed gets it the next time it is opened.
 
 ### Game passports and devices
