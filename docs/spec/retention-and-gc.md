@@ -32,12 +32,22 @@ Defaults (decision D17 in the plan, plus a floor for `pre_restore`):
 | `pre_restore` snapshots | at least 30 days | `pre_restore_days` |
 | plus the newest `pre_restore` snapshots, whatever their age | 3 | `keep_pre_restore` |
 | pinned snapshots | forever | (pins) |
+| snapshots an unfinished restore names | until the restore is settled | (journals) |
 | snapshots dated in the future | until their time has passed | (always) |
 | the only snapshot of a game | forever | (always) |
 
 A snapshot is kept if **any** of these reasons applies. They are checked in
 this order, and the first one is reported (`KeepReason`):
 
+0. `UnfinishedRestore`: a pending restore journal
+   (`restores/<game key>/<op id>.json`, see `restore.md`) names it as its
+   target or its `pre_restore` snapshot. Recovery deletes a user's
+   moved-away file only while the vault holds its content, and the
+   `pre_restore` snapshot is the way back, so neither may go while the
+   restore is unfinished, whatever the policy. `Vault::plan_retention`
+   sets this from the journals before asking the rules below; the pure
+   `decide` does not know about journals. An abandoned journal
+   (`<op id>.abandoned.json`) holds nothing.
 1. `Pinned`: it has a pin.
 2. `Manual`: its kind is `manual`. The user took it on purpose, so only the
    user removes it. (The plan counts only "automatic" snapshots; this makes
@@ -104,7 +114,8 @@ plan and moves each dropped manifest into one quarantine batch. It never
 deletes a manifest.
 
 A game is skipped as a whole (nothing of it is dropped, and the plan says
-why) when any of its manifests or its pins cannot be read. A manifest we
+why) when any of its manifests, its pins or its pending restore journals
+cannot be read (a journal could name any snapshot). A manifest we
 cannot read might be the only good snapshot or a pinned one; guessing is
 not allowed. A copy left by a sync tool (`...sync-conflict-....json`) is
 such a manifest, so a game with one is skipped until it is cleaned up.

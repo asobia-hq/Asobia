@@ -831,4 +831,51 @@ mod tests {
         assert_eq!(in_trash(dir.path()).len(), 0);
         assert_clean(&vault);
     }
+
+    /// Found when restore and GC were merged. An unfinished restore needs
+    /// the objects of its `pre_restore` snapshot: recovery deletes the
+    /// user's moved-away files only while this vault holds their content.
+    /// Retention keeps the snapshots a journal names, so their objects
+    /// survive any number of GC runs, also once a quarantine batch is due.
+    #[test]
+    fn an_unfinished_restore_keeps_its_objects_through_retention_and_gc() {
+        let (dir, mut vault) = new_vault();
+        let target = snapshot_at(
+            &vault,
+            "2026-08-01T00:00:00Z",
+            SnapshotKind::PreLaunch,
+            &[("a", b"target")],
+        );
+        let pre_restore = snapshot_at(
+            &vault,
+            "2026-09-01T00:00:00Z",
+            SnapshotKind::PreRestore,
+            &[("a", b"undo")],
+        );
+        snapshot_at(&vault, T0, SnapshotKind::PreLaunch, &[("a", b"now")]);
+        crate::test_support::pending_restore(&vault, &target, &pre_restore);
+        let journals = files_under(&dir.path().join("restores"));
+        let keep_nothing = crate::retention::RetentionPolicy {
+            keep_last: 0,
+            daily_days: 0,
+            weekly_weeks: 0,
+            pre_restore_days: 0,
+            keep_pre_restore: 0,
+        };
+
+        for now in [T0, T1, T8] {
+            vault.apply_retention(&keep_nothing, at(now)).unwrap();
+            gc(&mut vault, now);
+        }
+        assert_eq!(vault.list_manifests().unwrap().len(), 3);
+        for content in [&b"target"[..], b"undo", b"now"] {
+            assert!(vault.has_object(ObjectId::of(content)).unwrap());
+        }
+        assert_eq!(
+            files_under(&dir.path().join("restores")),
+            journals,
+            "GC never touches restore journals"
+        );
+        assert_clean(&vault);
+    }
 }

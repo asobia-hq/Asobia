@@ -334,6 +334,11 @@ one game at a time. One journal that cannot be settled is reported in its
 - `committed`: the checks of "What is deleted", then clean up;
 - `cleared`: remove the empty work folders.
 
+While a journal is pending, retention keeps its target and its
+`pre_restore` snapshot, so garbage collection keeps their objects
+(`retention-and-gc.md`, reason `UnfinishedRestore`). Neither ever touches
+`restores/`; the work folders are outside the vault.
+
 A journal that cannot be settled blocks restores and snapshots of its game
 only. `Vault::abandon_restore(game, op)` is the way out: it changes no
 save file and deletes nothing, keeps every work folder and draft, renames

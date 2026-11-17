@@ -275,6 +275,34 @@ pub fn snapshot_at<F: Fs>(
     }
 }
 
+/// Leaves an unfinished restore of `target` in the vault, as a crash in
+/// the middle of a restore would: a journal in state `swapping` that names
+/// `target` and `pre_restore`. Written as plain JSON, in the format of
+/// `docs/spec/restore.md`, so the test does not lean on restore's code.
+pub fn pending_restore(
+    vault: &crate::vault::Vault,
+    target: &crate::vault::ManifestRef,
+    pre_restore: &crate::vault::ManifestRef,
+) -> uuid::Uuid {
+    let op = Uuid::from_u128(0x0e57);
+    let target_id = vault.read_manifest(target).unwrap().id;
+    let pre_restore_id = vault.read_manifest(pre_restore).unwrap().id;
+    let folder = vault.dir().join("restores").join(target.game.as_str());
+    std::fs::create_dir_all(&folder).unwrap();
+    let journal = serde_json::json!({
+        "format": 1,
+        "op": op,
+        "game": target.game.as_str(),
+        "target": target_id,
+        "pre_restore": pre_restore_id,
+        "state": "swapping",
+        "roots": {},
+        "steps": [],
+    });
+    std::fs::write(folder.join(format!("{op}.json")), journal.to_string()).unwrap();
+    op
+}
+
 /// Every file under `dir`, as paths relative to it with `/`, sorted.
 pub fn files_under(dir: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {

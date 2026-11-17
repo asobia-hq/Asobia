@@ -11,6 +11,7 @@
 //!
 //! | Reason | Kept when |
 //! |---|---|
+//! | `UnfinishedRestore` | a pending restore journal names it (set by [`Vault::plan_retention`], not by [`decide`]) |
 //! | `Pinned` | the snapshot has a pin |
 //! | `Manual` | the user took it by hand |
 //! | `UnknownKind` | its kind comes from a newer Asobia |
@@ -26,6 +27,7 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
+use uuid::Uuid;
 
 use crate::error::SavesError;
 use crate::fs::Fs;
@@ -80,6 +82,10 @@ pub struct SnapshotFacts {
 /// list is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeepReason {
+    /// An unfinished restore names it (as its target or its `pre_restore`
+    /// snapshot). Set by [`Vault::plan_retention`], which reads the
+    /// journals; [`decide`] never gives it.
+    UnfinishedRestore,
     Pinned,
     Manual,
     UnknownKind,
@@ -277,9 +283,13 @@ impl<F: Fs> Vault<F> {
     /// Works out what [`Vault::apply_retention`] would do, without
     /// touching anything.
     ///
-    /// A game is skipped as a whole when any of its manifests or its pins
-    /// cannot be read: a manifest we cannot read could be the only good
-    /// snapshot, or a pinned one.
+    /// A game is skipped as a whole when any of its manifests, its pins or
+    /// its unfinished restore journals cannot be read: a manifest we cannot
+    /// read could be the only good snapshot, or a pinned one, and a journal
+    /// could name any snapshot.
+    ///
+    /// Snapshots an unfinished restore names are kept before any rule of
+    /// [`decide`] is asked ([`KeepReason::UnfinishedRestore`]).
     pub fn plan_retention(
         &self,
         policy: &RetentionPolicy,
@@ -287,8 +297,11 @@ impl<F: Fs> Vault<F> {
     ) -> Result<RetentionPlan, SavesError> {
         let mut plan = RetentionPlan::default();
         for (game, refs) in group_by_game(self.list_manifests()?) {
-            let facts = match self.facts_of(&game, &refs) {
-                Ok(facts) => facts,
+            let read = self
+                .facts_of(&game, &refs)
+                .and_then(|facts| Ok((facts, self.snapshots_held_by_restores(&game)?)));
+            let ((ids, facts), held) = match read {
+                Ok(read) => read,
                 Err(err) => {
                     plan.skipped_games.push(SkippedGame {
                         game,
@@ -297,7 +310,13 @@ impl<F: Fs> Vault<F> {
                     continue;
                 }
             };
-            for (manifest_ref, verdict) in refs.into_iter().zip(decide(&facts, policy, now)) {
+            let verdicts = decide(&facts, policy, now);
+            for ((manifest_ref, id), verdict) in refs.into_iter().zip(ids).zip(verdicts) {
+                let verdict = if held.contains(&id) {
+                    Verdict::Keep(KeepReason::UnfinishedRestore)
+                } else {
+                    verdict
+                };
                 match verdict {
                     Verdict::Keep(reason) => plan.keep.push((manifest_ref, reason)),
                     Verdict::Drop => plan.drop.push(manifest_ref),
@@ -333,22 +352,23 @@ impl<F: Fs> Vault<F> {
         Ok(plan)
     }
 
-    /// The facts of one game's snapshots, in the order of `refs`.
+    /// The ids and facts of one game's snapshots, in the order of `refs`.
     fn facts_of(
         &self,
         game: &GameKey,
         refs: &[ManifestRef],
-    ) -> Result<Vec<SnapshotFacts>, SavesError> {
+    ) -> Result<(Vec<Uuid>, Vec<SnapshotFacts>), SavesError> {
         let pinned = self.pinned_snapshots(game)?;
         refs.iter()
             .map(|manifest_ref| {
                 let manifest = self.read_manifest(manifest_ref)?;
-                Ok(SnapshotFacts {
+                let facts = SnapshotFacts {
                     created_at: manifest.created_at,
                     kind: manifest.kind,
                     complete: manifest.complete,
                     pinned: pinned.contains(&manifest_ref.file_name),
-                })
+                };
+                Ok((manifest.id, facts))
             })
             .collect()
     }
@@ -866,6 +886,56 @@ mod tests {
         assert_eq!(plan.skipped_games[0].game, old.game);
         assert!(plan.skipped_games[0].reason.contains("zzz.json"));
         assert_eq!(vault.list_manifests().unwrap().len(), 3);
+    }
+
+    // ----- unfinished restores (found when restore and GC were merged) ---------
+
+    /// A crashed restore keeps a journal until recovery settles it. Its
+    /// `pre_restore` snapshot is the way back, and recovery deletes the
+    /// user's moved-away files only while the vault holds their content;
+    /// so retention must not drop it, however old it is and whatever the
+    /// policy. The target is kept too, so the restore can be tried again.
+    #[test]
+    fn an_unfinished_restore_keeps_its_snapshots() {
+        let (_dir, mut vault) = new_vault();
+        let target = snapshot_at(&vault, "2026-01-01T00:00:00Z", PreLaunch, &[("a", b"1")]);
+        let pre_restore = snapshot_at(&vault, "2026-02-01T00:00:00Z", PreRestore, &[("a", b"2")]);
+        let other = snapshot_at(&vault, "2026-02-15T00:00:00Z", PreLaunch, &[("a", b"3")]);
+        let newest = snapshot_at(&vault, "2026-03-01T00:00:00Z", PreLaunch, &[("a", b"4")]);
+        crate::test_support::pending_restore(&vault, &target, &pre_restore);
+
+        let plan = vault.apply_retention(&zero(), at(NOW)).unwrap();
+        assert_eq!(plan.drop, [other]);
+        assert_eq!(
+            plan.keep,
+            [
+                (target.clone(), R::UnfinishedRestore),
+                (pre_restore.clone(), R::UnfinishedRestore),
+                (newest.clone(), R::Newest),
+            ]
+        );
+        assert_eq!(
+            vault.list_manifests().unwrap(),
+            [target, pre_restore, newest]
+        );
+    }
+
+    /// A journal that cannot be read might name any snapshot of its game.
+    #[test]
+    fn a_game_with_an_unreadable_restore_journal_is_skipped() {
+        let (dir, mut vault) = new_vault();
+        let old = snapshot_at(&vault, "2026-01-01T00:00:00Z", PreLaunch, &[("a", b"1")]);
+        snapshot_at(&vault, "2026-02-01T00:00:00Z", PreLaunch, &[("a", b"2")]);
+        let folder = dir.path().join("restores").join(old.game.as_str());
+        std::fs::create_dir_all(&folder).unwrap();
+        let op = uuid::Uuid::from_u128(0x0e57);
+        std::fs::write(folder.join(format!("{op}.json")), b"{ broken").unwrap();
+
+        let plan = vault.apply_retention(&zero(), at(NOW)).unwrap();
+        assert!(plan.drop.is_empty() && plan.keep.is_empty());
+        assert_eq!(plan.skipped_games.len(), 1);
+        assert_eq!(plan.skipped_games[0].game, old.game);
+        assert_eq!(vault.list_manifests().unwrap().len(), 2);
     }
 
     #[test]

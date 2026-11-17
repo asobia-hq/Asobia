@@ -35,7 +35,7 @@ mod work;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -310,6 +310,31 @@ impl<F: Fs> Vault<F> {
             .into_iter()
             .map(|(game, op)| PendingRestore { game, op })
             .collect())
+    }
+
+    /// The snapshots the unfinished restores of `game` still name: the
+    /// target and the `pre_restore` snapshot of each pending journal.
+    /// Retention keeps them, and so garbage collection keeps their
+    /// objects: recovery deletes a user's moved-away file only while this
+    /// vault holds its content. A journal that cannot be read is an error,
+    /// because it could name any snapshot. Abandoned journals hold nothing.
+    pub(crate) fn snapshots_held_by_restores(
+        &self,
+        game: &GameKey,
+    ) -> Result<BTreeSet<Uuid>, SavesError> {
+        let mut held = BTreeSet::new();
+        for op in self.restore_journals_of(game)? {
+            let journal: Journal = self.read_restore_journal(game, op)?;
+            if journal.format != JOURNAL_FORMAT {
+                return Err(SavesError::BadJournal {
+                    op: op.to_string(),
+                    reason: format!("format {}", journal.format),
+                });
+            }
+            held.insert(journal.target);
+            held.insert(journal.pre_restore);
+        }
+        Ok(held)
     }
 
     /// Settles every unfinished restore: rolls back one that crashed in
