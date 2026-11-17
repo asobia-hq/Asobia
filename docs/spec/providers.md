@@ -42,9 +42,13 @@ Rules every real host keeps (the one in `asobia-platform` must too):
   paths from store files themselves first (the Steam provider does), but
   the host must not rely on that.
 
+The same rules are written on the `HostApi` trait itself, and
+`HostPath::is_local_absolute` is the shared check.
+
 Tests use `FakeHost` from `asobia-api` (feature `fake-host`): files,
 folders, links and registry values in memory. Like a real system, it
-treats `\` as a separator only on Windows.
+treats `\` as a separator only on Windows, and it refuses paths that are
+not local and absolute with `invalid_path`.
 
 **Synchronous.** The architecture plan sketched `async` calls. In v0.1
 every call is a local read, the core calls providers on a worker thread,
@@ -66,6 +70,14 @@ matter (network, later), an async variant can be added next to it.
 
 Permissions are declared (and shown to the user under "Sources"); checking
 each host call against them comes with the plugin host.
+
+Be plain about what `ReadStoreFolders` means: the provider may read any
+path that the store's own files name, not only the store's install
+folder. `libraryfolders.vdf` names library folders anywhere on the
+computer, and that file is user-writable. What keeps this safe is the
+host, not the permission: it opens only local absolute paths and only
+regular files (the rules above), so a store file cannot send a read to a
+network share, a device or a pipe.
 
 ### Whole failures and partial answers
 
@@ -166,9 +178,23 @@ account comes first.
 **The limit.** The save engine expands one rule into at most 64
 combinations of values. A Steam rule has one `<storeUserId>` and one
 `<storeGameId>`, so the provider gives at most 64 `<storeUserId>`
-values (32 accounts). With more, the rest are left out and an issue
-(`too_large`, subject `accounts: <storeUserId> values`) says so. Without
-the cut, every rule would be unresolved and every snapshot incomplete.
+values (32 accounts, taken whole: both forms or none). Without the cut,
+every rule would be unresolved and every snapshot incomplete. With more
+accounts:
+
+- the accounts that did not fit are listed in
+  `report.accounts_left_out` (their ids; `Debug` hides them), and an
+  issue (`too_large`, subject `accounts: <storeUserId> values`) says so;
+- while that list is not empty, the core marks every snapshot of a game
+  with a `<storeUserId>` rule incomplete: the saves of those accounts
+  were not looked at.
+
+The cut of 64 assumes one placeholder with several values per rule
+(`<storeUserId>`; `<storeGameId>` and the folder placeholders have one
+value). A rule that combined `<storeUserId>` with another multi-valued
+placeholder could still go over. The provider cannot see rules, so the
+core must check the engine's combination limit itself (the engine
+reports such a rule as unresolved with "too many combinations").
 
 ## The Steam provider
 
@@ -215,16 +241,23 @@ Rules for the data:
   list belongs to library 0, and if it spells the same folder differently
   (the registry gives lower case), its spelling is used. It never adds a
   library and never moves library 0: a copy of Steam on another drive
-  still names the original folder there, and the user's choice wins. On
-  Linux, `.steam/steam` as a link to the real folder is therefore not
-  scanned twice.
-- **Library paths** from the file must be local absolute paths. A
-  network share, a device path, a relative path or one with `..` is a
+  still names the original folder there, and the user's choice wins.
+  When entry `"0"` names another folder, it is left out whole, its app
+  list too (that list describes the other folder). On Linux,
+  `.steam/steam` as a link to the real folder is therefore not scanned
+  twice.
+- **Library paths** from the file must be local absolute paths whose
+  every part is a plain name (the same rule as for `installdir` below:
+  no `...`, no device names, no trailing dot or space, no `.` part, no
+  empty part except one trailing separator). A network share, a device
+  path, a relative path, one with `..` or with such a part is a
   `refused_path` issue; the host is never asked to open it, and the apps
   it lists become `unavailable` copies.
 - **The same folder spelled twice** (`D:\Lib`, `d:/lib/`, `D:\Lib\.`,
-  `D:\Lib.`) is one library. Only the spelling is compared: a junction or
-  an 8.3 short name (`PROGRA~2`) to the same folder is not caught.
+  `D:\Lib.`) is one library: a later spelling of an accepted library is
+  dropped quietly. A refused spelling does not hide a good one after it.
+  Only the spelling is compared: a junction or an 8.3 short name
+  (`PROGRA~2`) to the same folder is not caught.
 - **Ids are strict:** digits only, no sign, no leading zero, not 0. So
   `appmanifest_+7.acf`, `appmanifest_07.acf` and an inner `appid` of
   `7x` are not app 7.
@@ -234,12 +267,20 @@ Rules for the data:
   missing or differs from its file name, or if `installdir` is not one
   plain folder name: empty, `.`, `..`, `...`, ending in a dot or a space
   (Windows drops those: `Game.` opens `Game`), with a separator, a drive
-  colon, `* ? < > | "` or a control character, or a Windows device name
-  (`NUL`, `CON`, `AUX`, `PRN`, `COM0`-`COM9`, `LPT0`-`LPT9`, also with an
-  extension). This holds on every OS: the disk may come from Windows.
+  colon, `* ? < > | "`, a control character or an invisible format
+  character (Unicode category Cf, such as the right-to-left override
+  U+202E or the marks U+200E, U+200F, U+2066-U+2069), a Windows device
+  name (`NUL`, `CON`, `AUX`, `PRN`, `COM0`-`COM9`, `LPT0`-`LPT9`, also
+  with an extension), or longer than 255 UTF-16 units (the Windows
+  limit, so 128 emoji are too long). This holds on every OS: the disk may
+  come from Windows.
 - **The same app in two libraries:** the library whose `apps` list names
   it wins; if none or several do, the first library in Steam's order.
-  The other manifest is an issue.
+  The other manifest is an issue. If the manifest in the library that
+  lists the app is broken, a good leftover elsewhere does **not** win (it
+  would give the wrong folder as `<base>`): no copy is made, and the
+  broken manifest's issue names the app, so the core keeps the card as
+  "unknown".
 - **An app a reachable library lists without a manifest** there is a
   `missing` issue.
 - **A library that cannot be reached:** an issue, and the apps it lists
@@ -274,7 +315,8 @@ All of Steam's files are user-writable and may be garbage. The provider:
   parser builds no tree and never copies a key (the string table shrinks
   to one byte per string), and sizes no list from a count in the file.
   A test with a counting allocator checks that a hostile file costs less
-  than four times its size plus 8 MiB;
+  than four times its size plus 8 MiB, and that a scan at the cap of
+  20 000 unavailable copies with 256 accounts stays under 40 MB;
 - parses text VDF with its own parser: nesting deeper than 32 is refused,
   a cut-off file is refused as a whole (it may be missing exactly the
   entries that matter), invalid UTF-8 is read lossily, conditions like

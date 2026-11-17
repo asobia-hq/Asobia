@@ -69,6 +69,11 @@ pub struct ScanReport {
     /// accounts with their own data folder here give values, and the list
     /// is cut so the save engine can expand it (an issue says so).
     pub store_user_ids: Vec<StoreUserId>,
+    /// Accounts with their own data folder whose `<storeUserId>` values
+    /// were cut. Their saves are not looked at, so a snapshot of any game
+    /// with a `<storeUserId>` rule must be marked incomplete while this is
+    /// not empty.
+    pub accounts_left_out: Vec<AccountId>,
     pub health: ProviderHealth,
 }
 

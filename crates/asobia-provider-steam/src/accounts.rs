@@ -107,18 +107,32 @@ pub(crate) fn store_user_ids(account_id: u32) -> Vec<StoreUserId> {
 /// under its id on this computer). The most recent account comes first.
 ///
 /// At most [`MAX_STORE_USER_IDS`] values, so the save engine can expand
-/// them; if there are more, the rest are left out with an issue.
-pub(crate) fn placeholder_values(accounts: &[Account], issues: &mut Issues) -> Vec<StoreUserId> {
+/// them. Accounts are taken whole (both forms or none); the accounts that
+/// no longer fit are returned too, with an issue, so the core can mark
+/// their snapshots incomplete.
+pub(crate) struct PlaceholderValues {
+    pub(crate) values: Vec<StoreUserId>,
+    pub(crate) left_out: Vec<AccountId>,
+}
+
+pub(crate) fn placeholder_values(accounts: &[Account], issues: &mut Issues) -> PlaceholderValues {
     let mut local: Vec<&Account> = accounts.iter().filter(|a| a.has_local_data).collect();
     local.sort_by_key(|a| !a.most_recent);
-    let values: Vec<StoreUserId> = local
-        .iter()
-        .flat_map(|a| a.store_user_ids.iter().cloned())
-        .collect();
-    if values.len() > MAX_STORE_USER_IDS {
+    let mut out = PlaceholderValues {
+        values: Vec::new(),
+        left_out: Vec::new(),
+    };
+    for account in local {
+        if out.values.len() + account.store_user_ids.len() <= MAX_STORE_USER_IDS {
+            out.values.extend(account.store_user_ids.iter().cloned());
+        } else {
+            out.left_out.push(account.id.clone());
+        }
+    }
+    if !out.left_out.is_empty() {
         issues.add(IssueKind::TooLarge, "accounts: <storeUserId> values");
     }
-    values.into_iter().take(MAX_STORE_USER_IDS).collect()
+    out
 }
 
 fn pick_most_recent(found: &BTreeMap<u32, Found>) -> Option<u32> {
@@ -237,6 +251,7 @@ mod tests {
         ];
         let mut issues = Issues::default();
         let values: Vec<String> = placeholder_values(&accounts, &mut issues)
+            .values
             .into_iter()
             .map(|v| v.value)
             .collect();
@@ -256,8 +271,11 @@ mod tests {
     fn too_many_values_are_cut_with_an_issue() {
         let accounts: Vec<Account> = (1..=40).map(|id| account(id, true, false)).collect();
         let mut issues = Issues::default();
-        let values = placeholder_values(&accounts, &mut issues);
-        assert_eq!(values.len(), MAX_STORE_USER_IDS);
+        let cut = placeholder_values(&accounts, &mut issues);
+        assert_eq!(cut.values.len(), MAX_STORE_USER_IDS);
+        // Accounts 1..=32 fit (two values each); 33..=40 are named.
+        let left_out: Vec<&str> = cut.left_out.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(left_out, ["33", "34", "35", "36", "37", "38", "39", "40"]);
         let issues = issues.into_vec();
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].kind, IssueKind::TooLarge);

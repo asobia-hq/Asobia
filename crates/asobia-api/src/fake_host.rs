@@ -163,7 +163,12 @@ impl FakeHost {
     }
 
     /// Finds the node at `path`, following links anywhere on the way.
+    /// Like a real host, a path that is not local and absolute is refused
+    /// before anything is looked up (see the rules on [`HostApi`]).
     fn resolve(&self, path: &str) -> Result<(String, &Node), HostError> {
+        if !HostPath::new(path).is_local_absolute(self.os) {
+            return Err(HostError::InvalidPath);
+        }
         let full = self.key(path);
         let mut hops = 0;
         let mut current = String::new();
@@ -298,6 +303,31 @@ mod tests {
         );
         let list = host.list_dir(&HostPath::new("/srv/a"), 10);
         assert_eq!(list.as_deref().map(names), Ok(vec!["b", "d.txt"]));
+    }
+
+    #[test]
+    fn paths_that_are_not_local_are_refused() {
+        let mut host = FakeHost::new(HostOs::Windows);
+        for path in [
+            r"\\attacker\share",
+            r"\\?\C:\x",
+            r"relative\x",
+            r"C:\a\..\x",
+        ] {
+            host.add_file(&format!(r"{path}\f"), b"1".to_vec());
+            let file = HostPath::new(format!(r"{path}\f"));
+            assert_eq!(
+                host.read_file(&file, 10),
+                Err(HostError::InvalidPath),
+                "{path}"
+            );
+            assert_eq!(host.stat(&file), Err(HostError::InvalidPath), "{path}");
+            assert_eq!(
+                host.list_dir(&HostPath::new(path), 10),
+                Err(HostError::InvalidPath),
+                "{path}"
+            );
+        }
     }
 
     #[test]

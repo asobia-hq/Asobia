@@ -49,7 +49,7 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
     // The Steam folder as library 0 spells it (the same folder).
     let steam = libraries.first().map_or(steam, |lib| &lib.path);
     let accounts = read_accounts(host, steam, &mut issues);
-    let store_user_ids = placeholder_values(&accounts, &mut issues);
+    let user_ids = placeholder_values(&accounts, &mut issues);
     let appinfo = read_appinfo(host, steam, &mut issues);
     let cached = cached_app_ids(host, steam, &mut issues);
     let shared = Shared {
@@ -60,8 +60,10 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
     };
 
     let mut copies: BTreeMap<u32, CopyRecord> = BTreeMap::new();
-    for (appid, found_in) in manifests_by_app(host, &libraries, &mut issues) {
-        if let Some(record) = pick_installed_copy(&shared, appid, found_in, &mut issues) {
+    let found = manifests_by_app(host, &libraries, &mut issues);
+    for (appid, found_in) in found.by_app {
+        let broken = found.broken_where_listed.contains(&appid);
+        if let Some(record) = pick_installed_copy(&shared, appid, found_in, broken, &mut issues) {
             copies.insert(appid, record);
         }
     }
@@ -73,52 +75,82 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
     ScanReport {
         copies: copies.into_values().collect(),
         accounts,
-        store_user_ids,
+        store_user_ids: user_ids.values,
+        accounts_left_out: user_ids.left_out,
         health: ProviderHealth::from_issues(issues.into_vec()),
     }
 }
 
-/// The manifests of every reachable library, grouped by app id. An app a
-/// library lists without a manifest file there is an issue.
+/// The manifests of every reachable library.
+struct FoundManifests<'l> {
+    /// The good manifests, grouped by app id.
+    by_app: BTreeMap<u32, Vec<(&'l Library, AppManifest)>>,
+    /// Apps whose manifest in the library that lists them is there but
+    /// could not be read or trusted (an issue already names them).
+    broken_where_listed: BTreeSet<u32>,
+}
+
+/// The manifests of every reachable library. An app a library lists
+/// without a manifest file there is an issue.
 fn manifests_by_app<'l>(
     host: &dyn HostApi,
     libraries: &'l [Library],
     issues: &mut Issues,
-) -> BTreeMap<u32, Vec<(&'l Library, AppManifest)>> {
-    let mut by_app: BTreeMap<u32, Vec<(&Library, AppManifest)>> = BTreeMap::new();
+) -> FoundManifests<'l> {
+    let mut out = FoundManifests {
+        by_app: BTreeMap::new(),
+        broken_where_listed: BTreeSet::new(),
+    };
     for library in libraries.iter().filter(|l| l.reachable) {
         let found = read_manifests(host, library, issues);
         for &appid in library.listed_apps.difference(&found.files) {
             let subject = library.subject(&format!("steamapps/appmanifest_{appid}.acf"));
             issues.push(Issue::new(IssueKind::Missing, subject).for_game(game(appid)));
         }
+        let good: BTreeSet<u32> = found.manifests.iter().map(|m| m.appid).collect();
+        out.broken_where_listed.extend(
+            found
+                .files
+                .iter()
+                .filter(|id| library.listed_apps.contains(id) && !good.contains(id)),
+        );
         for manifest in found.manifests {
-            by_app
+            out.by_app
                 .entry(manifest.appid)
                 .or_default()
                 .push((library, manifest));
         }
     }
-    by_app
+    out
 }
 
 /// One copy from the manifests of one app. Steam uses one; another is a
 /// leftover. The library whose `apps` list in `libraryfolders.vdf` names
 /// the app wins; if none or several do, the first library in Steam's
 /// order. Every other manifest is an issue.
+///
+/// If the manifest in the listing library is broken (`broken_where_listed`)
+/// and only leftovers elsewhere are good, no copy is made: a leftover
+/// would claim the wrong folder as `<base>`. The broken manifest's issue
+/// names the app, so the core keeps its card as "unknown".
 fn pick_installed_copy(
     shared: &Shared<'_>,
     appid: u32,
     found_in: Vec<(&Library, AppManifest)>,
+    broken_where_listed: bool,
     issues: &mut Issues,
 ) -> Option<CopyRecord> {
-    let pick = found_in
+    let listed = found_in
         .iter()
-        .position(|(library, _)| library.listed_apps.contains(&appid))
-        .unwrap_or(0);
+        .position(|(library, _)| library.listed_apps.contains(&appid));
+    let pick = match (listed, broken_where_listed) {
+        (Some(i), _) => Some(i),
+        (None, false) => Some(0),
+        (None, true) => None,
+    };
     let mut picked = None;
     for (i, (library, manifest)) in found_in.into_iter().enumerate() {
-        if i == pick {
+        if Some(i) == pick {
             picked = Some(installed_copy(shared, library, &manifest, issues));
         } else {
             let subject = library.subject(&format!("steamapps/appmanifest_{appid}.acf"));

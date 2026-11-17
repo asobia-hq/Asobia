@@ -183,3 +183,28 @@ fn many_accounts_and_unreachable_apps_stay_small() {
     // Before the fix every copy carried all 512 account values: ~300 MB.
     assert!(peak < bound(len), "file {len} bytes, peak {peak} bytes");
 }
+
+/// The cap on copies from unreachable libraries (20 000 in the provider).
+const MAX_UNAVAILABLE_COPIES: usize = 20_000;
+
+#[test]
+fn the_most_unavailable_copies_with_the_most_accounts_stay_under_40_mb() {
+    let _one = ONE_AT_A_TIME.lock();
+    let mut apps = String::new();
+    for id in 0..MAX_UNAVAILABLE_COPIES + 500 {
+        apps.push_str(&format!(r#" "{}" "1""#, 100_000 + id));
+    }
+    let folders =
+        format!(r#""libraryfolders" {{ "1" {{ "path" "E:\\Gone" "apps" {{ {apps} }} }} }}"#);
+    let mut host = steam_with(r"steamapps\libraryfolders.vdf", folders.into_bytes());
+    for account in 1..=256 {
+        host.add_dir(&format!(r"{STEAM}\userdata\{account}"));
+    }
+    let peak = peak_during(|| {
+        let report = provider().scan(&host, &ScanRequest::default()).unwrap();
+        assert_eq!(report.copies.len(), MAX_UNAVAILABLE_COPIES);
+    });
+    // An absolute bound: the report at the cap must stay small whatever
+    // the file holds.
+    assert!(peak < 40 * MIB, "peak {peak} bytes");
+}

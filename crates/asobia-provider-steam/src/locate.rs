@@ -13,7 +13,7 @@ use asobia_api::{
 };
 
 use crate::issues::Issues;
-use crate::paths::is_local_absolute;
+use crate::paths::is_safe_folder_path;
 
 /// The registry value Steam writes with its own folder.
 pub(crate) fn steam_path_key() -> RegistryKey {
@@ -106,7 +106,7 @@ fn registry_dir(host: &dyn HostApi, issues: &mut Issues) -> Option<HostPath> {
 /// absolute path (a network share, a device path, a relative path; the
 /// registry value is user-writable) is refused before the host sees it.
 fn is_steam_dir(host: &dyn HostApi, dir: &HostPath, issues: &mut Issues) -> bool {
-    if !is_local_absolute(dir, host.os()) {
+    if !is_safe_folder_path(dir, host.os()) {
         issues.add(IssueKind::RefusedPath, "Steam folder");
         return false;
     }

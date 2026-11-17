@@ -76,6 +76,31 @@ impl HostPath {
         HostPath(self.0.replace(['/', '\\'], &sep.to_string()))
     }
 
+    /// Whether this is an ordinary absolute path on a local disk of `os`,
+    /// the only kind a host opens (see [`HostApi`](crate::host::HostApi)):
+    /// on Windows `X:\...` (or `X:/...`); elsewhere `/...`.
+    ///
+    /// Refused: network shares (`\\server\share`, `//server/share`; opening
+    /// one makes Windows send the user's NTLM hash to that server), device
+    /// and verbatim paths (`\\?\`, `\\.\`, `\??\`), relative paths, any
+    /// `..` part, and NUL characters.
+    pub fn is_local_absolute(&self, os: HostOs) -> bool {
+        let text = self.0.as_str();
+        if text.contains('\0') || text.split(['/', '\\']).any(|part| part == "..") {
+            return false;
+        }
+        match os {
+            HostOs::Windows => {
+                let bytes = text.as_bytes();
+                bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && matches!(bytes[2], b'\\' | b'/')
+            }
+            HostOs::Linux | HostOs::MacOs => text.starts_with('/') && !text.starts_with("//"),
+        }
+    }
+
     /// A key that is equal for two spellings of the same folder on `os`.
     /// Used to drop duplicates, never to open files.
     ///
@@ -186,6 +211,40 @@ mod tests {
             "/srv/a/b",
             "on Linux `\\` is part of a name"
         );
+    }
+
+    #[test]
+    fn only_local_absolute_paths_are_local() {
+        let ok = |p: &str, os| HostPath::new(p).is_local_absolute(os);
+        let w = HostOs::Windows;
+        assert!(ok(r"D:\SteamLibrary", w));
+        assert!(ok("c:/program files (x86)/steam", w));
+        for bad in [
+            r"\\attacker\share",
+            "//attacker/share",
+            r"\\?\C:\Steam",
+            r"\\.\C:\Steam",
+            r"\??\C:\Steam",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1",
+            "SteamLibrary",
+            r"\SteamLibrary",
+            "C:SteamLibrary",
+            r"D:\Lib\..\..\Windows",
+            "",
+        ] {
+            assert!(!ok(bad, w), "{bad}");
+        }
+        let l = HostOs::Linux;
+        assert!(ok("/srv/steam", l));
+        for bad in [
+            "srv/steam",
+            "//srv/steam",
+            "/srv/../etc",
+            "./steam",
+            "/srv/a\0b",
+        ] {
+            assert!(!ok(bad, l), "{bad:?}");
+        }
     }
 
     #[test]

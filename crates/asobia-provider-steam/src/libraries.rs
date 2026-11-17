@@ -13,9 +13,11 @@
 //!
 //! The Steam folder we found (or the user chose) is always library 0, even
 //! if the file is missing or broken. Entry `"0"` of the file is Steam's
-//! own record of that same folder, so it never adds a library and never
-//! moves the Steam folder somewhere else: a copy of Steam on another drive
-//! still names the original folder there, and the user's choice wins.
+//! own record of its folder. It never adds a library and never moves the
+//! Steam folder somewhere else: a copy of Steam on another drive still
+//! names the original folder there, and the user's choice wins. Only when
+//! it names our folder (in any spelling) does its app list count; naming
+//! another folder, it is left out whole.
 
 use std::collections::BTreeSet;
 
@@ -25,7 +27,7 @@ use crate::issues::{Issues, with_vdf_or_report};
 use crate::kv::Kv;
 use crate::limits::{MAX_LIBRARIES, SMALL_VDF_MAX_BYTES};
 use crate::numbers::parse_id;
-use crate::paths::is_local_absolute;
+use crate::paths::is_safe_folder_path;
 
 pub(crate) const LIBRARY_FOLDERS_FILE: &str = "steamapps/libraryfolders.vdf";
 
@@ -71,23 +73,32 @@ pub(crate) fn read_libraries(
     let mut others = Vec::new();
     for entry in read_listed(host, steam, issues) {
         let same = entry.path.comparison_key(os) == steam_key;
-        if !same && !entry.is_first {
+        if same {
+            if entry.is_first {
+                // Steam's own spelling of the same folder (the registry
+                // gives it in lower case): nicer to show, same place.
+                steam_library.path = entry.path;
+            }
+            steam_library.listed_apps.extend(entry.apps);
+        } else if !entry.is_first {
             others.push(entry);
-            continue;
         }
-        if same && entry.is_first {
-            // Steam's own spelling of the same folder (the registry gives
-            // it in lower case): nicer to show, same place.
-            steam_library.path = entry.path;
-        }
-        steam_library.listed_apps.extend(entry.apps);
+        // Entry "0" naming another folder (the original of a copied Steam
+        // folder, or the target of a link) describes that folder, not
+        // ours: it is left out, its app list too.
     }
 
     let mut seen = BTreeSet::from([steam_key]);
     let mut libraries = vec![steam_library];
     for entry in others {
-        if !seen.insert(entry.path.comparison_key(os)) {
+        let key = entry.path.comparison_key(os);
+        if seen.contains(&key) {
             continue;
+        }
+        // Only an accepted spelling hides later ones: a refused `D:\Lib.`
+        // must not hide a good `D:\Lib` after it.
+        if is_safe_folder_path(&entry.path, os) {
+            seen.insert(key);
         }
         if libraries.len() >= MAX_LIBRARIES {
             issues.add(IssueKind::TooLarge, LIBRARY_FOLDERS_FILE);
@@ -108,7 +119,7 @@ pub(crate) fn read_libraries(
 /// Whether the library can be read. A path that is not a plain local
 /// absolute path is refused before the host sees it.
 fn check_reachable(host: &dyn HostApi, library: &Library, issues: &mut Issues) -> bool {
-    if !is_local_absolute(&library.path, host.os()) {
+    if !is_safe_folder_path(&library.path, host.os()) {
         issues.add(IssueKind::RefusedPath, library.name());
         return false;
     }

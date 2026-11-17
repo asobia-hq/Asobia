@@ -141,9 +141,26 @@ pub enum HostError {
 /// blocking on its pipe; if waiting ever matters (network in a later
 /// version), an async variant can sit next to this one.
 ///
-/// Rules every host keeps: reads only; listings report links without
-/// following them; limits given by the caller are enforced by the host,
-/// so a huge or endless file never reaches the provider.
+/// # Rules every host keeps
+///
+/// Providers read paths that store files name (a library folder from
+/// `libraryfolders.vdf`), and those files are user-writable. So the host
+/// itself, not only the provider, keeps these rules:
+///
+/// - **Reads only.** There is no write call.
+/// - **Local paths only.** Every call with a path refuses, with
+///   `InvalidPath` and without touching the path, anything that is not
+///   [`HostPath::is_local_absolute`]: network shares (`\\server\share`,
+///   `//server/share`), device and verbatim paths (`\\?\`, `\\.\`,
+///   `\??\`), relative paths and `..` parts.
+/// - **Regular files only.** `read_file` refuses devices, pipes and
+///   sockets (a FIFO or `/dev/zero` never ends).
+/// - **Limits are counted, not trusted.** The host counts the bytes it
+///   actually reads and stops past `max_bytes`, whatever size the file
+///   system reported before (a file can grow in between); a listing stops
+///   past `max_entries`.
+/// - **Links:** listings report them without following; `stat` and
+///   reads follow them, like opening the path would.
 pub trait HostApi: Send + Sync {
     /// The operating system the host runs on.
     fn os(&self) -> HostOs;
@@ -153,14 +170,18 @@ pub trait HostApi: Send + Sync {
     fn known_dir(&self, which: KnownDir) -> Result<HostPath, HostError>;
 
     /// What is at `path`. Follows links, like opening the path would.
+    /// `InvalidPath` for a path that is not local and absolute.
     fn stat(&self, path: &HostPath) -> Result<FsStat, HostError>;
 
     /// The entries of a folder. `TooManyEntries` if it has more than
-    /// `max_entries`.
+    /// `max_entries`. `InvalidPath` for a path that is not local and
+    /// absolute.
     fn list_dir(&self, dir: &HostPath, max_entries: u32) -> Result<Vec<DirEntry>, HostError>;
 
-    /// The whole content of a file. `TooLarge` if it is bigger than
-    /// `max_bytes`.
+    /// The whole content of a regular file. `TooLarge` if more than
+    /// `max_bytes` can be read from it (counted while reading).
+    /// `InvalidPath` for a path that is not local and absolute, or that
+    /// is not a regular file.
     fn read_file(&self, path: &HostPath, max_bytes: u64) -> Result<Vec<u8>, HostError>;
 
     /// A registry value, or `None` if the key or value does not exist.

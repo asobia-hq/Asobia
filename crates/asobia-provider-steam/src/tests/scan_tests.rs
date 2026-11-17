@@ -479,6 +479,9 @@ fn library_paths_that_are_not_local_are_refused() {
         r"\\\\?\\GLOBALROOT\\Device\\HarddiskVolume9",
         r"relative\\Lib",
         r"D:\\Lib\\..\\..\\Windows",
+        r"D:\\...\\Lib",
+        r"D:\\NUL\\Lib",
+        r"D:\\Lib. \\x",
     ];
     let mut text = String::from("\"libraryfolders\" {");
     for (i, path) in bad.iter().enumerate() {
@@ -501,7 +504,7 @@ fn library_paths_that_are_not_local_are_refused() {
         .filter(|i| i.kind == IssueKind::RefusedPath)
         .count();
     assert_eq!(refused, bad.len());
-    for id in ["900", "901", "902", "903"] {
+    for id in ["900", "901", "902", "903", "904", "905", "906"] {
         assert_eq!(
             copy(&report.copies, id).install,
             InstallState::Unavailable,
@@ -600,8 +603,9 @@ fn the_same_folder_spelled_differently_is_one_library() {
     host.add_file(
         &format!(r"{STEAM}\steamapps\libraryfolders.vdf"),
         format!(
-            r#""libraryfolders" {{ "0" {{ "path" "{0}" }} "1" {{ "path" "{1}\\." }} "2" {{ "path" "{1}." }}
-               "3" {{ "path" "{2}" }} "4" {{ "path" "{0}\\\\" }} }}"#,
+            r#""libraryfolders" {{ "0" {{ "path" "{0}" }} "1" {{ "path" "{1}" }} "2" {{ "path" "{1}\\" }}
+               "3" {{ "path" "{2}" }} "4" {{ "path" "{0}\\\\" }} "5" {{ "path" "{1}." }}
+               "6" {{ "path" "{1}\\." }} }}"#,
             STEAM.replace('\\', r"\\"),
             LIBRARY_D.replace('\\', r"\\"),
             LIBRARY_D.to_lowercase().replace('\\', "/"),
@@ -609,6 +613,14 @@ fn the_same_folder_spelled_differently_is_one_library() {
     );
     let report = scan(&host, ScanRequest::default());
     assert_eq!(ids(&report), ["10", "20", "40", "228980"]);
+    assert!(
+        !report
+            .health
+            .issues
+            .iter()
+            .any(|i| i.kind == IssueKind::RefusedPath),
+        "a later odd spelling of an accepted library is a duplicate, not a refusal"
+    );
     assert!(
         !report
             .health
@@ -686,4 +698,104 @@ fn issues_on_linux_carry_no_paths() {
     let report = scan(&host, ScanRequest::default());
     assert!(report.health.issues.len() >= 3);
     assert_no_paths_in_subjects(&report);
+}
+
+#[test]
+fn accounts_past_the_value_limit_are_named_in_the_report() {
+    let mut host = windows_host();
+    // 1001 and 1002 from the fixtures, plus 38 more: 40 accounts with a
+    // folder, 80 values; 32 accounts fit.
+    for id in 2_001..2_039 {
+        host.add_dir(&format!(r"{STEAM}\userdata\{id}"));
+    }
+    let report = scan(&host, ScanRequest::default());
+    assert_eq!(report.store_user_ids.len(), 64);
+    assert_eq!(report.accounts_left_out.len(), 8);
+    let kept: std::collections::BTreeSet<&str> = report
+        .store_user_ids
+        .iter()
+        .filter(|u| u.form == UserIdForm::StoreFolder)
+        .map(|u| u.value.as_str())
+        .collect();
+    assert!(kept.contains("1002"), "the most recent account is kept");
+    for left in &report.accounts_left_out {
+        assert!(
+            !kept.contains(left.0.as_str()),
+            "an account is kept or left out, not both"
+        );
+    }
+    assert!(
+        !format!("{:?}", report.accounts_left_out).contains("20"),
+        "Debug hides the ids"
+    );
+}
+
+#[test]
+fn a_broken_manifest_where_listed_is_not_replaced_by_a_leftover() {
+    let mut host = windows_host();
+    // Library 1 lists app 10, and its manifest of app 10 is broken.
+    // Library 0 holds a good leftover manifest of app 10 (not listed).
+    host.add_file(
+        &format!(r"{STEAM}\steamapps\libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "0" {{ "path" "{0}" "apps" {{ "228980" "1" }} }}
+               "1" {{ "path" "{1}" "apps" {{ "10" "1" "20" "1" "40" "1" }} }} }}"#,
+            STEAM.replace('\\', r"\\"),
+            LIBRARY_D.replace('\\', r"\\"),
+        ),
+    );
+    host.add_file(
+        &format!(r"{LIBRARY_D}\steamapps\appmanifest_10.acf"),
+        b"{ broken".to_vec(),
+    );
+    let report = scan(&host, ScanRequest::default());
+    assert!(
+        !ids(&report).contains(&"10"),
+        "no copy with the leftover's folder"
+    );
+    let issues = issue_set(&report);
+    assert!(issues.contains(&(
+        IssueKind::Malformed,
+        "library 1: steamapps/appmanifest_10.acf".to_owned(),
+        Some("10".to_owned())
+    )));
+    assert!(issues.contains(&(
+        IssueKind::EntrySkipped,
+        "library 0: steamapps/appmanifest_10.acf".to_owned(),
+        Some("10".to_owned())
+    )));
+}
+
+#[test]
+fn entry_zero_naming_another_folder_is_left_out_with_its_apps() {
+    let mut host = windows_host();
+    // Entry "0" names another folder and lists app 555, which has no
+    // manifest here. Its list is not ours: no "missing" issue for 555.
+    host.add_file(
+        &format!(r"{STEAM}\steamapps\libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "0" {{ "path" "F:\\OtherSteam" "apps" {{ "555" "1" "10" "1" }} }}
+               "1" {{ "path" "{0}" "apps" {{ "20" "1" "40" "1" }} }} }}"#,
+            LIBRARY_D.replace('\\', r"\\"),
+        ),
+    );
+    let report = scan(&host, ScanRequest::default());
+    assert!(
+        !report
+            .health
+            .issues
+            .iter()
+            .any(|i| i.external_id == Some(ExternalId("555".into()))),
+        "{:?}",
+        report.health.issues
+    );
+    assert!(!ids(&report).contains(&"555"));
+    // Library 0 keeps the registry's spelling: entry "0" did not name it.
+    assert_eq!(
+        copy(&report.copies, "10")
+            .install
+            .installation()
+            .map(|i| i.library.as_str()),
+        Some(STEAM.to_lowercase().as_str())
+    );
 }

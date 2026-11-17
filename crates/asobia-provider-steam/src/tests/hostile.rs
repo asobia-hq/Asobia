@@ -107,13 +107,16 @@ fn a_file_over_the_limit_is_not_read() {
         IssueKind::TooLarge,
         "library 0: steamapps/appmanifest_10.acf"
     ));
-    // The leftover copy in library 1 takes its place.
-    let ten = report
-        .copies
+    // Library 0 lists app 10, so the leftover in library 1 does not take
+    // its place; the issue names the game instead.
+    assert!(report.copies.iter().all(|c| c.external_id.0 != "10"));
+    let issue = report
+        .health
+        .issues
         .iter()
-        .find(|c| c.external_id.0 == "10")
+        .find(|i| i.kind == IssueKind::TooLarge)
         .unwrap();
-    assert_eq!(ten.title.as_deref(), Some("Game Ten (old copy)"));
+    assert_eq!(issue.external_id.as_ref().map(|g| g.0.as_str()), Some("10"));
 }
 
 #[test]

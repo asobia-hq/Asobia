@@ -11,13 +11,35 @@ fn sample() -> Vec<Record> {
     ]
 }
 
-/// A record body: the 64-byte record header, then KeyValues.
+/// The 60 bytes between a record's size and its KeyValues, written out
+/// field by field from the format, never from the parser's own constant.
+/// The bytes are not zero, so a parser that skips too few or too many
+/// lands on garbage and the hand-written tests fail.
+fn record_header() -> Vec<u8> {
+    let mut header = Vec::new();
+    header.extend([0x02, 0x00, 0x00, 0x00]); // state u32
+    header.extend([0x10, 0x20, 0x30, 0x40]); // last update u32
+    header.extend([0x11; 8]); // token u64
+    header.extend([0xAA; 20]); // sha1 of the text form
+    header.extend([0x05, 0x00, 0x00, 0x00]); // change number u32
+    header.extend([0xBB; 20]); // sha1 of the binary data
+    header
+}
+
+/// A record: app id, size, the 60-byte header, then KeyValues.
 fn record(appid: u32, kv: &[u8]) -> Vec<u8> {
+    let header = record_header();
     let mut out = appid.to_le_bytes().to_vec();
-    out.extend(((RECORD_HEADER + kv.len()) as u32).to_le_bytes());
-    out.extend([0u8; RECORD_HEADER]);
+    out.extend(((header.len() + kv.len()) as u32).to_le_bytes());
+    out.extend(header);
     out.extend(kv);
     out
+}
+
+#[test]
+fn the_record_header_is_sixty_bytes() {
+    assert_eq!(record_header().len(), 4 + 4 + 8 + 20 + 4 + 20);
+    assert_eq!(record_header().len(), 60);
 }
 
 #[test]
