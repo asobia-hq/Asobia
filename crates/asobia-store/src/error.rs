@@ -1,0 +1,138 @@
+//! Errors of the store, as stable codes.
+//!
+//! Messages never carry a path or a user's text: the database file lives
+//! in the user's profile, and rows hold titles and account names.
+
+use asobia_saves::SavesError;
+
+/// Why a store call failed.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// SQLite itself failed (a full disk, a locked file, a broken file).
+    #[error("database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    /// The file was made by a newer Asobia. Nothing was changed.
+    #[error("the database has schema version {found}; this build knows up to {known}")]
+    NewerSchema { found: i64, known: i64 },
+
+    /// The file is an SQLite database, but not one of Asobia's.
+    #[error("the file is not an Asobia database")]
+    NotAsobia,
+
+    /// A migration failed; the file stays at version `from`.
+    #[error("migration to version {to} failed: {source}")]
+    Migration {
+        to: i64,
+        #[source]
+        source: rusqlite::Error,
+    },
+
+    /// The copy of the file before migrating could not be made, so the
+    /// migration did not run.
+    #[error("could not copy the database before migrating: {0}")]
+    Backup(String),
+
+    /// The connection could not be set up as the store needs it (WAL
+    /// refused, a path that is not UTF-8).
+    #[error("the database cannot be set up: {0}")]
+    Setup(String),
+
+    /// The row a call names does not exist.
+    #[error("{what} not found")]
+    NotFound { what: &'static str },
+
+    /// A value the caller passed breaks a rule of the store.
+    #[error("invalid {what}: {reason}")]
+    Invalid { what: &'static str, reason: String },
+
+    /// A row in the file does not read back as the type it should be.
+    #[error("a row of {table} cannot be read: {reason}")]
+    BadRow { table: &'static str, reason: String },
+
+    /// The game still has snapshot rows; its snapshots are in the vault.
+    #[error("the game still has snapshots")]
+    GameHasSnapshots,
+
+    /// The writer thread is gone (the store is closing).
+    #[error("the database writer has stopped")]
+    WriterGone,
+
+    /// A write closure panicked. Its transaction was rolled back and the
+    /// writer goes on.
+    #[error("a database write failed unexpectedly and was rolled back")]
+    WriterPanicked,
+
+    /// Reading a file next to the database failed (the command line's
+    /// files when importing them).
+    #[error("could not {action} {file}: {source}")]
+    Io {
+        action: &'static str,
+        /// A file name, never a full path.
+        file: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// Reading the vault failed as a whole.
+    #[error("vault: {0}")]
+    Vault(#[from] SavesError),
+}
+
+impl StoreError {
+    /// The numeric code (11xx: the store, inside the core's 1xxx range).
+    pub fn code(&self) -> i32 {
+        match self {
+            StoreError::Sqlite(_) => 1101,
+            StoreError::NewerSchema { .. } => 1102,
+            StoreError::NotAsobia => 1103,
+            StoreError::Migration { .. } => 1104,
+            StoreError::Backup(_) => 1105,
+            StoreError::Setup(_) => 1106,
+            StoreError::NotFound { .. } => 1107,
+            StoreError::Invalid { .. } => 1108,
+            StoreError::BadRow { .. } => 1109,
+            StoreError::GameHasSnapshots => 1110,
+            StoreError::WriterGone => 1111,
+            StoreError::WriterPanicked => 1112,
+            StoreError::Io { .. } => 1113,
+            StoreError::Vault(_) => 1114,
+        }
+    }
+
+    /// The stable machine key, also the translation key.
+    pub fn key(&self) -> &'static str {
+        match self {
+            StoreError::Sqlite(_) => "store.sqlite",
+            StoreError::NewerSchema { .. } => "store.newer_schema",
+            StoreError::NotAsobia => "store.not_asobia",
+            StoreError::Migration { .. } => "store.migration",
+            StoreError::Backup(_) => "store.backup",
+            StoreError::Setup(_) => "store.setup",
+            StoreError::NotFound { .. } => "store.not_found",
+            StoreError::Invalid { .. } => "store.invalid",
+            StoreError::BadRow { .. } => "store.bad_row",
+            StoreError::GameHasSnapshots => "store.game_has_snapshots",
+            StoreError::WriterGone => "store.writer_gone",
+            StoreError::WriterPanicked => "store.writer_panicked",
+            StoreError::Io { .. } => "store.io",
+            StoreError::Vault(_) => "store.vault",
+        }
+    }
+
+    pub(crate) fn invalid(what: &'static str, reason: impl Into<String>) -> Self {
+        StoreError::Invalid {
+            what,
+            reason: reason.into(),
+        }
+    }
+
+    pub(crate) fn bad_row(table: &'static str, reason: impl ToString) -> Self {
+        StoreError::BadRow {
+            table,
+            reason: reason.to_string(),
+        }
+    }
+}
+
+pub type Result<T, E = StoreError> = std::result::Result<T, E>;

@@ -1,0 +1,301 @@
+//! The snapshot index (`snapshot`): one row per manifest in the vault.
+//!
+//! A row is a summary of its manifest, made by one function,
+//! [`SnapshotRow::from_manifest`]. The normal path ([`Writer::record_snapshot`],
+//! right after the manifest is written) and the rebuild (`rebuild.rs`) both
+//! use it, so a rebuild gives exactly the rows the normal path wrote.
+
+use std::collections::BTreeMap;
+
+use asobia_saves::{GameInfo, GameKey, ManifestRef, SnapshotKind, SnapshotManifest};
+use jiff::Timestamp;
+use rusqlite::{OptionalExtension, Row, params};
+use uuid::Uuid;
+
+use crate::access::{Reader, Writer};
+use crate::codec::{
+    count_from_db, count_to_db, json_from_db, json_to_db, opt_time_from_db, opt_time_to_db,
+    opt_uuid_from_db, time_from_db, time_to_db, uuid_from_db, word_from_db, word_to_db,
+};
+use crate::error::{Result, StoreError};
+use crate::games::Game;
+
+const TABLE: &str = "snapshot";
+
+/// One snapshot, as the index knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotRow {
+    /// The manifest's id.
+    pub id: Uuid,
+    pub game: GameKey,
+    /// The manifest's file name in `snapshots/<game>/`.
+    pub file_name: String,
+    pub device: Uuid,
+    pub created_at: Timestamp,
+    pub kind: SnapshotKind,
+    pub session: Option<Uuid>,
+    pub parent: Option<Uuid>,
+    pub label: Option<String>,
+    pub complete: bool,
+    /// Stored files.
+    pub file_count: u64,
+    /// Their size, uncompressed.
+    pub bytes: u64,
+    /// Files that should have been stored and were not.
+    pub failed_count: u64,
+    /// A pin in the vault keeps it from retention.
+    pub pinned: bool,
+    pub context: BTreeMap<String, String>,
+    /// The last time a check found the saves equal to this snapshot.
+    /// Database only: a rebuild cannot bring it back.
+    pub verified_at: Option<Timestamp>,
+}
+
+impl SnapshotRow {
+    /// The row for a manifest. The only place a manifest becomes a row.
+    pub fn from_manifest(manifest: &SnapshotManifest, pinned: bool) -> SnapshotRow {
+        SnapshotRow {
+            id: manifest.id,
+            game: manifest.game.key.clone(),
+            file_name: manifest.file_name(),
+            device: manifest.device,
+            created_at: manifest.created_at,
+            kind: manifest.kind,
+            session: manifest.session,
+            parent: manifest.parent,
+            label: manifest.label.clone(),
+            complete: manifest.complete,
+            file_count: manifest.entries.len() as u64,
+            bytes: manifest
+                .entries
+                .iter()
+                .fold(0u64, |sum, e| sum.saturating_add(e.size)),
+            failed_count: manifest
+                .skipped
+                .iter()
+                .filter(|s| s.reason.is_failure())
+                .count() as u64,
+            pinned,
+            context: manifest.context.clone(),
+            verified_at: None,
+        }
+    }
+
+    /// Where its manifest is in the vault.
+    pub fn manifest_ref(&self) -> ManifestRef {
+        ManifestRef {
+            game: self.game.clone(),
+            file_name: self.file_name.clone(),
+        }
+    }
+
+    /// Whether two rows say the same about the vault: equal in everything
+    /// but the database-only `verified_at`.
+    pub(crate) fn same_in_vault(&self, other: &SnapshotRow) -> bool {
+        SnapshotRow {
+            verified_at: None,
+            ..self.clone()
+        } == SnapshotRow {
+            verified_at: None,
+            ..other.clone()
+        }
+    }
+}
+
+impl Writer<'_> {
+    /// Indexes a snapshot that was just written to the vault. The game row
+    /// is added if missing (as the manifest names the game). Recording the
+    /// same manifest twice changes nothing.
+    pub fn record_snapshot(&self, manifest: &SnapshotManifest, now: Timestamp) -> Result<()> {
+        self.ensure_vault_game(&manifest.game, now)?;
+        let pinned = self
+            .reader()
+            .snapshot(manifest.id)?
+            .is_some_and(|r| r.pinned);
+        self.put_snapshot_row(&SnapshotRow::from_manifest(manifest, pinned))
+    }
+
+    /// Mirrors a pin or unpin made in the vault.
+    pub fn set_snapshot_pinned(&self, id: Uuid, pinned: bool) -> Result<()> {
+        self.update_one(
+            "UPDATE snapshot SET pinned = ?2 WHERE id = ?1",
+            params![id.to_string(), pinned],
+        )
+    }
+
+    /// Notes that a check found the saves equal to this snapshot.
+    pub fn set_snapshot_verified(&self, id: Uuid, at: Timestamp) -> Result<()> {
+        self.update_one(
+            "UPDATE snapshot SET verified_at = ?2 WHERE id = ?1",
+            params![id.to_string(), time_to_db(at)?],
+        )
+    }
+
+    /// Drops the row of a snapshot whose manifest left the vault (retention
+    /// moved it to the quarantine). Returns whether there was a row.
+    pub fn forget_snapshot(&self, id: Uuid) -> Result<bool> {
+        let n = self
+            .conn()
+            .execute("DELETE FROM snapshot WHERE id = ?1", [id.to_string()])?;
+        Ok(n > 0)
+    }
+
+    /// Adds the game row for a game the vault knows, if it has none.
+    pub(crate) fn ensure_vault_game(&self, info: &GameInfo, now: Timestamp) -> Result<bool> {
+        self.add_game_if_missing(&Game::from_vault(info, now))
+    }
+
+    /// Inserts the row, or updates every column the vault decides
+    /// (`verified_at` is kept).
+    pub(crate) fn put_snapshot_row(&self, row: &SnapshotRow) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO snapshot (id, game_key, file_name, device, created_at, kind, session,
+                 parent, label, complete, file_count, bytes, failed_count, pinned,
+                 context_json, verified_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT (id) DO UPDATE SET
+                 game_key = excluded.game_key, file_name = excluded.file_name,
+                 device = excluded.device, created_at = excluded.created_at,
+                 kind = excluded.kind, session = excluded.session, parent = excluded.parent,
+                 label = excluded.label, complete = excluded.complete,
+                 file_count = excluded.file_count, bytes = excluded.bytes,
+                 failed_count = excluded.failed_count, pinned = excluded.pinned,
+                 context_json = excluded.context_json",
+            params![
+                row.id.to_string(),
+                row.game.as_str(),
+                row.file_name,
+                row.device.to_string(),
+                time_to_db(row.created_at)?,
+                word_to_db("snapshot kind", &row.kind)?,
+                row.session.map(|s| s.to_string()),
+                row.parent.map(|p| p.to_string()),
+                row.label,
+                row.complete,
+                count_to_db("file count", row.file_count)?,
+                count_to_db("bytes", row.bytes)?,
+                count_to_db("failed count", row.failed_count)?,
+                row.pinned,
+                json_to_db("context", &row.context)?,
+                opt_time_to_db(row.verified_at)?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn update_one(&self, sql: &str, params: impl rusqlite::Params) -> Result<()> {
+        match self.conn().execute(sql, params)? {
+            0 => Err(StoreError::NotFound { what: "snapshot" }),
+            _ => Ok(()),
+        }
+    }
+}
+
+const COLUMNS: &str = "id, game_key, file_name, device, created_at, kind, session, parent,
+    label, complete, file_count, bytes, failed_count, pinned, context_json, verified_at";
+
+struct RawSnapshot {
+    id: String,
+    game_key: String,
+    file_name: String,
+    device: String,
+    created_at: i64,
+    kind: String,
+    session: Option<String>,
+    parent: Option<String>,
+    label: Option<String>,
+    complete: bool,
+    file_count: i64,
+    bytes: i64,
+    failed_count: i64,
+    pinned: bool,
+    context_json: String,
+    verified_at: Option<i64>,
+}
+
+impl RawSnapshot {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<RawSnapshot> {
+        Ok(RawSnapshot {
+            id: row.get(0)?,
+            game_key: row.get(1)?,
+            file_name: row.get(2)?,
+            device: row.get(3)?,
+            created_at: row.get(4)?,
+            kind: row.get(5)?,
+            session: row.get(6)?,
+            parent: row.get(7)?,
+            label: row.get(8)?,
+            complete: row.get(9)?,
+            file_count: row.get(10)?,
+            bytes: row.get(11)?,
+            failed_count: row.get(12)?,
+            pinned: row.get(13)?,
+            context_json: row.get(14)?,
+            verified_at: row.get(15)?,
+        })
+    }
+
+    fn into_row(self) -> Result<SnapshotRow> {
+        Ok(SnapshotRow {
+            id: uuid_from_db(TABLE, &self.id)?,
+            game: GameKey::new(self.game_key).map_err(|e| StoreError::bad_row(TABLE, e))?,
+            file_name: self.file_name,
+            device: uuid_from_db(TABLE, &self.device)?,
+            created_at: time_from_db(TABLE, self.created_at)?,
+            kind: word_from_db(TABLE, self.kind)?,
+            session: opt_uuid_from_db(TABLE, self.session)?,
+            parent: opt_uuid_from_db(TABLE, self.parent)?,
+            label: self.label,
+            complete: self.complete,
+            file_count: count_from_db(TABLE, self.file_count)?,
+            bytes: count_from_db(TABLE, self.bytes)?,
+            failed_count: count_from_db(TABLE, self.failed_count)?,
+            pinned: self.pinned,
+            context: json_from_db(TABLE, &self.context_json)?,
+            verified_at: opt_time_from_db(TABLE, self.verified_at)?,
+        })
+    }
+}
+
+impl Reader<'_> {
+    pub fn snapshot(&self, id: Uuid) -> Result<Option<SnapshotRow>> {
+        self.conn()
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM snapshot WHERE id = ?1"),
+                [id.to_string()],
+                RawSnapshot::from_row,
+            )
+            .optional()?
+            .map(RawSnapshot::into_row)
+            .transpose()
+    }
+
+    /// The snapshots of one game, oldest first (the vault's order).
+    pub fn snapshots_of_game(&self, game: &GameKey) -> Result<Vec<SnapshotRow>> {
+        self.snapshot_rows("WHERE game_key = ?1", [game.as_str()])
+    }
+
+    /// The newest snapshot of a game.
+    pub fn latest_snapshot(&self, game: &GameKey) -> Result<Option<SnapshotRow>> {
+        Ok(self.snapshots_of_game(game)?.pop())
+    }
+
+    /// Every snapshot row, by game and then by time.
+    pub fn all_snapshots(&self) -> Result<Vec<SnapshotRow>> {
+        self.snapshot_rows("", [])
+    }
+
+    fn snapshot_rows(
+        &self,
+        filter: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<SnapshotRow>> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT {COLUMNS} FROM snapshot {filter} ORDER BY game_key, created_at, file_name"
+        ))?;
+        let raws = stmt
+            .query_map(params, RawSnapshot::from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        raws.into_iter().map(RawSnapshot::into_row).collect()
+    }
+}

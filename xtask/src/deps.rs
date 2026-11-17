@@ -38,7 +38,11 @@ fn rule_for(krate: &str) -> Option<Allowed> {
     let allowed = match krate {
         "asobia-api" => Allowed::Only(&[]),
         "asobia-core" => Allowed::Only(&[API]),
-        "asobia-store" => Allowed::Only(&[API, "asobia-core"]),
+        // The store indexes the vault: a snapshot row is a projection of a
+        // snapshot manifest, and a rebuild reads manifests. Depending on
+        // the save engine keeps that projection next to the schema. The
+        // save engine itself never sees SQLite (see docs/spec/store.md).
+        "asobia-store" => Allowed::Only(&[API, "asobia-core", SAVES]),
         "asobia-platform" => Allowed::Only(&[API]),
         "asobia-saves" => Allowed::Only(&[API]),
         "asobia-cli" => Allowed::Any,
