@@ -277,7 +277,10 @@ fn an_excluded_helper_does_not_keep_the_session_alive() {
 #[test]
 fn a_game_running_outside_its_folder_keeps_the_session_alive() {
     let (_root, game_dir, stub) = game_folder(&this_exe_name());
-    let plan = format!("stubexe:{}|{}", this_exe().display(), CHILD_SLEEP_MS * 2);
+    // The game sleeps far longer than any check below and is ended by
+    // the test itself: with a short sleep, a loaded machine (the whole
+    // workspace testing in parallel) let it exit before the checks ran.
+    let plan = format!("stubexe:{}|60000", this_exe().display());
     let mut tree = TrackedTree::spawn(&helper_spec(&stub, &plan))
         .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
     let game = InstallDirMatcher::new([&game_dir]);
@@ -285,6 +288,7 @@ fn a_game_running_outside_its_folder_keeps_the_session_alive() {
     assert!(tree.live_count().unwrap_or(0) == 1);
     // Nothing runs from the folder any more; the game still counts.
     assert_eq!(session_count(&mut tree, &game), 1);
+    tree.terminate();
     assert!(eventually(|| session_count(&mut tree, &game) == 0));
 }
 
