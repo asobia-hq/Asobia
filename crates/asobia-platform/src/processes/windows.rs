@@ -287,11 +287,16 @@ pub(super) fn spawn_tracked(command: &Command) -> Result<(Child, Tree), ProcessE
 impl Tree {
     /// The pids of the processes of the tree that are alive now.
     pub(super) fn live_pids(&self, _root: &mut Child) -> Result<Vec<u32>, ProcessError> {
+        self.live_pids_with_room_for(64)
+    }
+
+    /// [`Tree::live_pids`], starting with room for `room` pids and growing
+    /// until the list fits. Separate so that tests can start small.
+    fn live_pids_with_room_for(&self, mut room: usize) -> Result<Vec<u32>, ProcessError> {
         // The answer is a header of two u32 followed by an array of pids
         // stored as `usize`. A buffer of `usize` keeps it aligned.
         let header = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
             / size_of::<usize>();
-        let mut room = 64_usize;
         loop {
             let mut buffer = vec![0_usize; header + room];
             let bytes = u32::try_from(buffer.len() * size_of::<usize>()).unwrap_or(u32::MAX);
@@ -340,6 +345,12 @@ impl Tree {
     #[cfg(test)]
     pub(super) fn limit_flags(&self) -> u32 {
         job_limit_flags(self.job.as_raw_handle()).unwrap_or(0)
+    }
+
+    /// [`Tree::live_pids`] with almost no room at first. Only for tests.
+    #[cfg(test)]
+    pub(super) fn live_pids_starting_small(&self) -> Result<Vec<u32>, ProcessError> {
+        self.live_pids_with_room_for(1)
     }
 
     /// Ends every process of the tree. Only for tests: they clean up the
@@ -423,19 +434,19 @@ pub(super) fn outer_job() -> Option<OuterJob> {
     if !ok || inside == 0 {
         return None;
     }
-    let Some(flags) = job_limit_flags(ptr::null_mut()) else {
-        // In a job whose limits cannot be read: assume the worst.
-        return Some(OuterJob {
-            kills_on_close: true,
-            breakaway_ok: false,
-            silent_breakaway_ok: false,
-        });
-    };
-    Some(OuterJob {
-        kills_on_close: flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0,
-        breakaway_ok: flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0,
-        silent_breakaway_ok: flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK != 0,
-    })
+    // In a job whose limits cannot be read: assume the worst.
+    let flags = job_limit_flags(ptr::null_mut()).unwrap_or(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+    Some(OuterJob::from_flags(flags))
+}
+
+impl OuterJob {
+    fn from_flags(flags: u32) -> Self {
+        Self {
+            kills_on_close: flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0,
+            breakaway_ok: flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0,
+            silent_breakaway_ok: flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK != 0,
+        }
+    }
 }
 
 /// How to start a game given the job Asobia runs in.
@@ -665,6 +676,40 @@ mod tests {
         assert!(matches!(error, ProcessError::NeedsElevation));
         let other = spawn_error(io::Error::from_raw_os_error(2));
         assert!(matches!(other, ProcessError::Spawn(_)));
+    }
+
+    #[test]
+    fn the_outer_job_is_read_from_its_flags() {
+        let all = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        let job = |kills, ok, silent| OuterJob {
+            kills_on_close: kills,
+            breakaway_ok: ok,
+            silent_breakaway_ok: silent,
+        };
+        assert_eq!(OuterJob::from_flags(0), job(false, false, false));
+        assert_eq!(OuterJob::from_flags(all), job(true, true, true));
+        let kills = OuterJob::from_flags(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+        assert_eq!(kills, job(true, false, false));
+        let ok = OuterJob::from_flags(JOB_OBJECT_LIMIT_BREAKAWAY_OK);
+        assert_eq!(ok, job(false, true, false));
+        let silent = OuterJob::from_flags(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK);
+        assert_eq!(silent, job(false, false, true));
+    }
+
+    /// Whether this test runs in a job depends on how it was started; the
+    /// answer must agree with what the job itself says.
+    #[test]
+    fn the_job_of_this_process_is_found_when_there_is_one() {
+        let flags = job_limit_flags(ptr::null_mut());
+        assert_eq!(outer_job(), flags.map(OuterJob::from_flags));
+    }
+
+    #[test]
+    fn access_denied_is_told_apart() {
+        assert!(is_access_denied(&io::Error::from_raw_os_error(5)));
+        assert!(!is_access_denied(&io::Error::from_raw_os_error(2)));
     }
 
     #[test]

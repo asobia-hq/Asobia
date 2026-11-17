@@ -328,6 +328,23 @@ mod windows_only {
     }
 
     #[test]
+    fn the_pid_list_of_the_job_grows_until_it_fits() {
+        let plan = format!("also:{}|60000|60000", this_exe().display());
+        let mut tree = spawn_tree(&plan);
+        assert!(eventually(|| tree.live_count().unwrap_or(0) == 2));
+        let mut small = tree
+            .os_tree()
+            .live_pids_starting_small()
+            .unwrap_or_default();
+        let mut normal = tree.live_pids().unwrap_or_default();
+        small.sort_unstable();
+        normal.sort_unstable();
+        tree.terminate();
+        assert_eq!(small.len(), 2);
+        assert_eq!(small, normal);
+    }
+
+    #[test]
     fn the_outer_job_warning_follows_the_job_this_test_runs_in() {
         let mut tree = spawn_tree("100");
         let expected = breakaway_plan(outer_job()).game_dies_with_asobia;
