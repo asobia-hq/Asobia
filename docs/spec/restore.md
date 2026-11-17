@@ -277,6 +277,9 @@ test crashes the recovery itself at every step and recovers again.
 - Between the plan and the swap, a folder on the way could be swapped for
   a link by another program and a rename would follow it. Opening by file
   id needs `asobia-platform`, as for the scan.
+- A work folder kept for a human sits in the root folder, so a rule that
+  takes the whole root (`<home>/**`) would back it up like any other file.
+  The scan does not know the name yet.
 - Free disk space is not checked before staging; a full disk fails the
   staging and rolls back.
 - A root folder that is a link (AppData moved with a junction) is refused,

@@ -195,7 +195,19 @@ impl Ready {
         let fx = Fixture::new();
         let target = then_and_now(&fx);
         let (_, pre) = fx.pre_restore();
-        Self { fx, target, pre }
+        let ready = Self { fx, target, pre };
+        // A restore that cannot finish even without a crash would send
+        // the crash loops through every step up to their limit; fail fast
+        // instead (this also keeps mutation testing quick).
+        let probe = ready.copy();
+        let scan = probe.fx.scan();
+        probe
+            .fx
+            .vault()
+            .restore(&probe.target, &probe.pre, &scan, &probe.fx.places)
+            .unwrap();
+        assert_eq!(probe.fx.files(), as_map(THEN));
+        ready
     }
 
     /// The same, in new folders. Much faster than taking the snapshots
@@ -707,6 +719,7 @@ fn skipped_paths_and_other_roots_are_left_alone() {
         ("Game/a.sav", b"now"),
         ("Game/busy.sav", b"busy"),
         ("Game/logs/today.log", b"log"),
+        ("Game/logs.sav", b"not under the skipped folder"),
     ]);
     let other = tempfile::tempdir().unwrap();
     fs::write(other.path().join("other.sav"), b"other").unwrap();
@@ -733,27 +746,60 @@ fn skipped_paths_and_other_roots_are_left_alone() {
             ("Game/logs/today.log", LeftAlone::SkippedInSnapshot),
         ]
     );
-    assert!(plan.remove.is_empty());
+    assert_eq!(names(&plan.remove), ["Game/logs.sav"]);
     assert!(!plan.snapshot_complete);
 }
 
 // ----- the check after the swap, and recovery --------------------------------
 
-/// The real file system, except that right after a restored file is moved
-/// into place, the next read of it returns other bytes once. That is how
-/// the test makes the check after the swap fail.
-#[derive(Clone, Default)]
-struct LyingFs {
+/// What [`MeddlingFs`] does behind the restore's back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Meddle {
+    /// Right after the restored `Game/a.sav` is moved into place, the
+    /// next read of it returns other bytes, once: the check after the swap
+    /// fails.
+    LieAboutA,
+    /// Right after the restore makes `Game/sub`, another program puts a
+    /// `b.sav` into it: the place of a file to add is taken.
+    FileIntoNewFolder,
+    /// Looking at `Game/a.sav` fails with "access denied".
+    DenyLookAtA,
+    /// Removing a folder whose name starts with this fails with "access
+    /// denied".
+    DenyRemoveDir(&'static str),
+}
+
+/// The real file system, plus some meddling.
+#[derive(Clone)]
+struct MeddlingFs {
+    meddles: Vec<Meddle>,
     armed: Rc<Cell<bool>>,
 }
 
-impl Fs for LyingFs {
+impl MeddlingFs {
+    fn new(meddles: &[Meddle]) -> Self {
+        Self {
+            meddles: meddles.to_vec(),
+            armed: Rc::default(),
+        }
+    }
+
+    fn does(&self, meddle: Meddle) -> bool {
+        self.meddles.contains(&meddle)
+    }
+}
+
+impl Fs for MeddlingFs {
     type File = fs::File;
     type Reader = Box<dyn Read>;
     type Lock = fs::File;
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        StdFs.create_dir_all(path)
+        StdFs.create_dir_all(path)?;
+        if self.does(Meddle::FileIntoNewFolder) && path.ends_with("Game/sub") {
+            fs::write(path.join("b.sav"), b"foreign")?;
+        }
+        Ok(())
     }
     fn create_new(&self, path: &Path) -> io::Result<fs::File> {
         StdFs.create_new(path)
@@ -767,7 +813,7 @@ impl Fs for LyingFs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         let staged = from.to_string_lossy().contains("~asobia-restore-");
         StdFs.rename(from, to)?;
-        if staged && to.ends_with("Game/a.sav") {
+        if self.does(Meddle::LieAboutA) && staged && to.ends_with("Game/a.sav") {
             self.armed.set(true);
         }
         Ok(())
@@ -791,12 +837,23 @@ impl Fs for LyingFs {
         StdFs.list_save_dir(path)
     }
     fn metadata(&self, path: &Path) -> io::Result<EntryMeta> {
+        if self.does(Meddle::DenyLookAtA) && path.ends_with("Game/a.sav") {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         StdFs.metadata(path)
     }
     fn canonical(&self, path: &Path) -> io::Result<PathBuf> {
         StdFs.canonical(path)
     }
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        for meddle in &self.meddles {
+            if let Meddle::DenyRemoveDir(prefix) = meddle
+                && name.starts_with(prefix)
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+        }
         StdFs.remove_dir(path)
     }
 }
@@ -805,16 +862,77 @@ impl Fs for LyingFs {
 fn a_result_that_does_not_match_is_rolled_back() {
     let fx = Fixture::new();
     let target = then_and_now(&fx);
+    // An empty folder the user already has: the restore does not make it,
+    // so the rollback must not remove it.
+    fs::create_dir_all(fx.path("Game/sub/deeper")).unwrap();
     let (report, pre) = fx.pre_restore();
-    let vault = Vault::open_with(LyingFs::default(), fx.vault_dir.path()).unwrap();
+    let vault =
+        Vault::open_with(MeddlingFs::new(&[Meddle::LieAboutA]), fx.vault_dir.path()).unwrap();
     let result = vault.restore(&target, &pre, &report, &fx.places);
     assert!(
         matches!(&result, Err(SavesError::RestoreMismatch(path)) if path == "<home>/Game/a.sav"),
         "{result:?}"
     );
     assert_eq!(fx.files(), as_map(NOW), "everything is put back");
+    assert!(
+        fx.path("Game/sub/deeper").is_dir(),
+        "the user's folder stays"
+    );
     assert!(fx.work_folders().is_empty());
     assert!(vault.pending_restores().unwrap().is_empty());
+}
+
+/// A file appears where the restore is about to add one: it is never
+/// renamed over, the restore rolls back, and the other program's file and
+/// the folder holding it stay.
+#[test]
+fn a_file_that_appears_in_the_way_is_never_overwritten() {
+    let fx = Fixture::new();
+    let target = then_and_now(&fx);
+    let (report, pre) = fx.pre_restore();
+    let meddling = MeddlingFs::new(&[Meddle::FileIntoNewFolder]);
+    let vault = Vault::open_with(meddling, fx.vault_dir.path()).unwrap();
+    let result = vault.restore(&target, &pre, &report, &fx.places);
+    assert!(
+        matches!(&result, Err(SavesError::AlreadyExists(path)) if path == "<home>/Game/sub/b.sav"),
+        "{result:?}"
+    );
+    let mut expected = as_map(NOW);
+    expected.insert("Game/sub/b.sav".into(), b"foreign".to_vec());
+    assert_eq!(fx.files(), expected);
+    assert!(
+        !fx.path("Game/sub/deeper").exists(),
+        "an empty made folder goes"
+    );
+    assert!(fx.work_folders().is_empty());
+    assert!(vault.pending_restores().unwrap().is_empty());
+}
+
+/// Found by mutation testing: a rollback that fails part way (a folder it
+/// made, or its work folder, cannot be removed) keeps its journal, and
+/// recovery finishes the job later.
+#[test]
+fn a_rollback_that_cannot_finish_leaves_its_journal_for_recovery() {
+    for blocked in ["deeper", "~asobia-restore-"] {
+        let fx = Fixture::new();
+        let target = then_and_now(&fx);
+        let (report, pre) = fx.pre_restore();
+        let meddling = MeddlingFs::new(&[Meddle::LieAboutA, Meddle::DenyRemoveDir(blocked)]);
+        let vault = Vault::open_with(meddling, fx.vault_dir.path()).unwrap();
+        let result = vault.restore(&target, &pre, &report, &fx.places);
+        assert!(
+            matches!(result, Err(SavesError::RestoreMismatch(_))),
+            "{blocked}: {result:?}"
+        );
+        assert_eq!(vault.pending_restores().unwrap().len(), 1, "{blocked}");
+        drop(vault);
+
+        let recovered = fx.vault().recover_restores(&fx.places).unwrap();
+        assert_eq!(recovered[0].settled, Settled::RolledBack, "{blocked}");
+        assert_eq!(fx.files(), as_map(NOW), "{blocked}");
+        assert!(!fx.path("Game/sub").exists(), "{blocked}");
+        assert!(fx.work_folders().is_empty(), "{blocked}");
+    }
 }
 
 /// The state of the journal the crashed restore left, if any.
@@ -858,6 +976,33 @@ fn a_restore_waits_for_recovery_and_recovery_rolls_back() {
     assert!(recovered[0].kept.is_empty());
     assert_eq!(fx.files(), as_map(NOW));
     assert!(fx.work_folders().is_empty());
+    assert!(vault.pending_restores().unwrap().is_empty());
+}
+
+/// Found by mutation testing: recovery deletes only files it made. A file
+/// in the work folder that no step of the journal names stays, and so
+/// does the folder.
+#[test]
+fn a_strangers_file_in_a_work_folder_is_never_deleted() {
+    let fx = crashed_in_the_swap();
+    let vault = fx.vault();
+    let op = vault.pending_restores().unwrap()[0];
+    let journal: Journal = vault.read_restore_journal(op).unwrap();
+    let stage = fx
+        .home
+        .path()
+        .join(format!("~asobia-restore-{op}"))
+        .join("stage");
+    // Named like the step after the last one, and not like a step at all.
+    let stray = [journal.steps.len().to_string(), "notes.txt".to_owned()];
+    for name in &stray {
+        fs::write(stage.join(name), b"not the restore's").unwrap();
+    }
+    vault.recover_restores(&fx.places).unwrap();
+    assert_eq!(fx.files().len(), NOW.len() + stray.len());
+    for name in &stray {
+        assert_eq!(fs::read(stage.join(name)).unwrap(), b"not the restore's");
+    }
     assert!(vault.pending_restores().unwrap().is_empty());
 }
 
@@ -935,7 +1080,12 @@ fn an_unknown_journal_format_blocks_recovery() {
         target: Uuid::nil(),
         pre_restore: Uuid::nil(),
         state: State::Swapping,
-        roots: BTreeMap::new(),
+        roots: BTreeMap::from([(
+            RootToken::new("home").unwrap(),
+            crate::manifest::RootInfo {
+                resolved: "<home>".into(),
+            },
+        )]),
         steps: vec![Step::MakeDir {
             root: RootToken::new("home").unwrap(),
             path: RelPath::new("Game").unwrap(),
@@ -947,6 +1097,66 @@ fn an_unknown_journal_format_blocks_recovery() {
         Err(SavesError::BadJournal { .. })
     ));
     assert_eq!(vault.pending_restores().unwrap(), vec![op]);
+
+    // Found by mutation testing: a journal under another restore's name
+    // (a copy made by hand or by a sync tool) is not trusted either.
+    let copied = Journal {
+        format: JOURNAL_FORMAT,
+        op: Uuid::now_v7(),
+        ..journal
+    };
+    vault.remove_restore_journal(op).unwrap();
+    vault.write_restore_journal(op, &copied).unwrap();
+    assert!(matches!(
+        vault.recover_restores(&fx.places),
+        Err(SavesError::BadJournal { .. })
+    ));
+    assert_eq!(vault.pending_restores().unwrap(), vec![op]);
+}
+
+/// Found by mutation testing: a name that is "the same" by the computer's
+/// rule (`case_key` joins `ſ` and `s`) but another file on disk (NTFS
+/// keeps the two apart) is two files: one added, one removed, and undo
+/// gives both back.
+#[test]
+fn a_file_with_a_name_the_rule_joins_but_the_disk_does_not_is_another_file() {
+    let fx = Fixture::new();
+    fx.set_files(&[("Game/save.sav", b"then")]);
+    let target = fx.snapshot(&fx.scan(), SnapshotKind::Manual);
+    fx.set_files(&[("Game/\u{17f}ave.sav", b"now")]);
+    let (report, pre) = fx.pre_restore();
+    let plan = fx
+        .vault()
+        .plan_restore(&target, &report, &fx.places)
+        .unwrap();
+    assert_eq!(names(&plan.add), ["Game/save.sav"]);
+    assert_eq!(names(&plan.remove), ["Game/\u{17f}ave.sav"]);
+
+    fx.vault()
+        .restore(&target, &pre, &report, &fx.places)
+        .unwrap();
+    assert_eq!(fx.files(), as_map(&[("Game/save.sav", b"then")]));
+    let (report, pre_undo) = fx.pre_restore();
+    fx.vault()
+        .restore(&pre, &pre_undo, &report, &fx.places)
+        .unwrap();
+    assert_eq!(fx.files(), as_map(&[("Game/\u{17f}ave.sav", b"now")]));
+}
+
+/// Found by mutation testing: a file that cannot even be looked at is an
+/// error, never "nothing is there" (which would plan to add over it).
+#[test]
+fn a_file_that_cannot_be_looked_at_stops_the_plan() {
+    let fx = Fixture::new();
+    let target = then_and_now(&fx);
+    let report = fx.scan();
+    let vault =
+        Vault::open_with(MeddlingFs::new(&[Meddle::DenyLookAtA]), fx.vault_dir.path()).unwrap();
+    let result = vault.plan_restore(&target, &report, &fx.places);
+    assert!(
+        matches!(&result, Err(SavesError::Io { op: "look at", path, .. }) if path == "<home>/Game/a.sav"),
+        "{result:?}"
+    );
 }
 
 #[test]

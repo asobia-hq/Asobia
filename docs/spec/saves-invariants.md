@@ -125,3 +125,19 @@ survive:
   character behind: the next round of the loop catches up, so the result
   is the same (equivalent mutants).
 - The `.`/`..` check in `name_problem`, as above.
+
+Third run (17.11.2026), on the code added for restore only (`--in-diff`):
+157 mutants, 25 of them do not compile. Of the 132 working ones, 113 made
+a test fail and 5 made the tests hang (a restore that is always refused
+sends the crash loops to their limit; the crash tests now try a plain
+restore first and fail fast). 14 survived. Tests were added for 13 of them
+(a journal under another restore's name, a file that cannot be looked at,
+a name the computer's rule joins but the disk keeps apart, a rollback that
+cannot remove a folder, a stranger's file in a work folder, a file next to
+a skipped folder, an empty folder the user already had); a second run over
+those functions, and the last one applied by hand, showed them caught:
+131 of 132. The one that survives:
+
+- `live_of` in `restore/work.rs` replaced by an empty path: it only
+  chooses which folders get synced after the swap. No test can see
+  durability without pulling the power (as with `fsync` above).
