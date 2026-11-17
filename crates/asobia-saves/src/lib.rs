@@ -10,6 +10,7 @@
 //! # The path of a snapshot
 //!
 //! ```text
+//! ludusavi manifest  --LudusaviManifest::parse-->  FileRule (a SaveRule + tags)
 //! "<winAppData>/Game"  --SaveRule::parse-->  SaveRule
 //! SaveRule + Placeholders (real folders from asobia-platform)
 //!     --scan-->  ScanReport (files, skips, warnings; nothing read yet)
@@ -43,6 +44,12 @@
 //! | [`restore`] | puts a snapshot back into the save folders, with a journal; undo and crash recovery |
 //! | [`verify`] | checks that every manifest and object is intact |
 //! | `hashing` | stream adapters that hash and remember which side failed |
+//! | [`ludusavi`] | reads the ludusavi manifest (where games keep saves) into save rules |
+//!
+//! "Manifest" means two different things here. Alone, or in `manifest`,
+//! `vault` and `verify`, it is a *snapshot manifest*: the list of files in
+//! one snapshot, written by us. In `ludusavi` it is the *ludusavi
+//! manifest*: the community list of save locations, downloaded by the user.
 //!
 //! # How features are added
 //!
@@ -67,6 +74,7 @@ pub mod export;
 pub mod fs;
 mod glob;
 mod hashing;
+pub mod ludusavi;
 pub mod manifest;
 pub mod names;
 pub mod object_id;
@@ -88,6 +96,9 @@ pub use capture::ReadOptions;
 pub use error::SavesError;
 pub use export::ExportSummary;
 pub use fs::{Fs, StdFs};
+// Only the ludusavi manifest itself: its parts (`Tag`, `Store`, `Os`...)
+// have short names that read well only as `ludusavi::Store`.
+pub use ludusavi::LudusaviManifest;
 pub use manifest::{
     Entry, GameInfo, RootInfo, SkipReason, Skipped, SnapshotKind, SnapshotManifest,
 };

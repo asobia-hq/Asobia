@@ -34,6 +34,7 @@ blake3 = "1.8.7"                                                          # CC0-
 jiff = { version = "1.0.0", default-features = false, features = ["std", "serde"] }  # Unlicense OR MIT
 serde = { version = "1.0.229", features = ["derive"] }                    # MIT OR Apache-2.0
 serde_json = "1.0.154"                                                    # MIT OR Apache-2.0
+serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }  # MIT OR Apache-2.0 (YAML, ludusavi manifest)
 thiserror = "2.0.21"                                                      # MIT OR Apache-2.0
 uuid = { version = "1.29.2", features = ["v7", "serde"] }                 # Apache-2.0 OR MIT
 zstd = "0.14.4"                                                           # MIT (bundled C zstd: BSD-3-Clause)
