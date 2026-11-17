@@ -495,6 +495,27 @@ mod tests {
         assert!(from.exists());
     }
 
+    /// A hard link the system refuses for another reason than "exists"
+    /// falls back to check-then-rename. A folder is the portable way to
+    /// get such a refusal: no OS hard-links folders. (Found by mutation
+    /// testing: returning every hard link error went unseen.)
+    #[test]
+    fn a_refused_hard_link_falls_back_to_a_checked_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("inside"), b"mine").unwrap();
+        assert_eq!(StdFs.move_no_replace(&from, &to).unwrap(), Moved::Renamed);
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(to.join("inside")).unwrap(), b"mine");
+
+        // The check still holds on that path.
+        std::fs::create_dir(&from).unwrap();
+        let err = StdFs.move_no_replace(&from, &to).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(from.exists() && to.join("inside").exists());
+    }
+
     #[test]
     fn a_read_only_file_is_renamed() {
         let dir = tempfile::tempdir().unwrap();

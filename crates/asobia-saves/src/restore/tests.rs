@@ -321,6 +321,7 @@ fn restore_puts_the_snapshot_back_and_undo_takes_it_back() {
     );
     assert!(summary.kept.is_empty());
     assert!(summary.cleaned_up);
+    assert_eq!(summary.unguarded_moves, 0, "every move was a hard link");
     assert!(fx.work_folders().is_empty());
     assert!(fx.vault().pending_restores().unwrap().is_empty());
 
@@ -332,6 +333,38 @@ fn restore_puts_the_snapshot_back_and_undo_takes_it_back() {
     assert_eq!(fx.files(), as_map(NOW), "invariant 5");
     assert!(fx.work_folders().is_empty());
     assert!(fx.vault().verify().unwrap().is_clean());
+}
+
+/// A read-only file cannot be moved by hard link and unlink (Windows
+/// refuses to remove its old name), so it is renamed after a check, and
+/// the summary counts that move as unguarded. (Found by mutation testing:
+/// the count was never looked at.)
+#[test]
+fn a_read_only_file_is_moved_unguarded_and_counted() {
+    let fx = Fixture::new();
+    let target = then_and_now(&fx);
+    let live = fx.path("Game/a.sav");
+    let set_read_only = |path: &Path, on: bool| {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(on);
+        fs::set_permissions(path, permissions).unwrap();
+    };
+    set_read_only(&live, true);
+    let (report, pre) = fx.pre_restore();
+
+    let summary = fx
+        .vault()
+        .restore(&target, &pre, &report, &fx.places)
+        .unwrap();
+    assert_eq!(summary.unguarded_moves, 1);
+    let mut files = fx.files();
+    files.retain(|path, _| !path.contains(WORK_PREFIX));
+    assert_eq!(files, as_map(THEN));
+    // Where the system kept the old read-only file aside, let the test
+    // folder go.
+    for kept in &summary.kept {
+        set_read_only(&fx.home.path().join(&kept.work_file), false);
+    }
 }
 
 #[test]
@@ -939,6 +972,9 @@ enum Meddle {
     /// Removing a folder whose name starts with this fails with "access
     /// denied".
     DenyRemoveDir(&'static str),
+    /// Moving a file from a work file to a path ending like this fails
+    /// with "access denied".
+    DenyMoveFromWork(&'static str),
 }
 
 /// The real file system, plus some meddling.
@@ -1028,6 +1064,12 @@ impl Fs for MeddlingFs {
             {
                 fs::write(to, b"foreign")?;
             }
+            if let Meddle::DenyMoveFromWork(suffix) = meddle
+                && from_work
+                && to.ends_with(suffix)
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
         }
         let moved = StdFs.move_no_replace(from, to)?;
         if self.does(Meddle::LieAboutA) && from_work && to.ends_with("Game/a.sav") {
@@ -1085,6 +1127,54 @@ fn finding_3_a_move_never_replaces_a_file_written_in_between() {
     );
     assert!(fx.work_folders().is_empty());
     assert!(vault.pending_restores().unwrap().is_empty());
+}
+
+/// A move that fails for another reason than "a file is there" is
+/// reported as what it is, not as a file in the way, and the restore
+/// rolls back. (Found by mutation testing.)
+#[test]
+fn a_move_that_fails_otherwise_is_reported_as_it_is_and_rolled_back() {
+    let fx = Fixture::new();
+    let target = then_and_now(&fx);
+    let (report, pre) = fx.pre_restore();
+    let meddling = MeddlingFs::new(&[Meddle::DenyMoveFromWork("Game/sub/b.sav")]);
+    let vault = Vault::open_with(meddling, fx.vault_dir.path()).unwrap();
+    let result = vault.restore(&target, &pre, &report, &fx.places);
+    assert!(
+        matches!(&result, Err(SavesError::Io { op: "move", path, source })
+            if path == "<home>/Game/sub/b.sav"
+                && source.kind() == io::ErrorKind::PermissionDenied),
+        "{result:?}"
+    );
+    assert_eq!(fx.files(), as_map(NOW), "everything is put back");
+    assert!(fx.work_folders().is_empty());
+    assert!(vault.pending_restores().unwrap().is_empty());
+}
+
+/// A rollback that cannot move the user's file back (other than "a file
+/// is there") fails instead of passing over it: the journal stays, and
+/// recovery puts the file back later. (Found by mutation testing: such a
+/// failure was taken for "a file is there" and the file left aside.)
+#[test]
+fn a_file_that_cannot_be_moved_back_keeps_the_journal_for_recovery() {
+    let fx = Fixture::new();
+    let target = then_and_now(&fx);
+    let (report, pre) = fx.pre_restore();
+    let meddling = MeddlingFs::new(&[Meddle::DenyMoveFromWork("Game/a.sav")]);
+    let vault = Vault::open_with(meddling, fx.vault_dir.path()).unwrap();
+    let result = vault.restore(&target, &pre, &report, &fx.places);
+    assert!(
+        matches!(&result, Err(SavesError::Io { op: "move", path, .. }) if path == "<home>/Game/a.sav"),
+        "{result:?}"
+    );
+    assert_eq!(vault.pending_restores().unwrap().len(), 1);
+    assert!(!fx.path("Game/a.sav").exists(), "still aside, not lost");
+    drop(vault);
+
+    let recovered = fx.vault().recover_restores(&fx.places).unwrap();
+    assert!(matches!(recovered[0].outcome, Ok(Settled::RolledBack)));
+    assert_eq!(fx.files(), as_map(NOW));
+    assert!(fx.work_folders().is_empty());
 }
 
 /// Finding 7: a rollback that has to keep a file says so in its error.
@@ -1489,6 +1579,17 @@ fn finding_6_a_stuck_journal_blocks_only_its_game_and_can_be_abandoned() {
             .leftovers
             .contains(&format!("<home>/{WORK_PREFIX}{}", journal.op))
     );
+    // Drafts sit next to their targets, so their folders are listed too
+    // (found by mutation testing).
+    let draft_in = |folder: &str| {
+        let start = format!("<home>/{folder}/{WORK_PREFIX}{}-", journal.op);
+        abandoned
+            .leftovers
+            .iter()
+            .any(|place| place.starts_with(&start) && place.ends_with(".part"))
+    };
+    assert!(draft_in("Game"), "{:?}", abandoned.leftovers);
+    assert!(draft_in("Game/sub/deeper"), "{:?}", abandoned.leftovers);
     assert!(vault.pending_restores().unwrap().is_empty());
     assert!(matches!(
         vault.abandon_restore(&journal.game, journal.op),

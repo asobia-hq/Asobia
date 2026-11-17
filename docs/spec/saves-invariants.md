@@ -224,3 +224,58 @@ those functions, and the last one applied by hand, showed them caught:
 - `live_of` in `restore/work.rs` replaced by an empty path: it only
   chooses which folders get synced after the swap. No test can see
   durability without pulling the power (as with `fsync` above).
+
+Fifth run (18.11.2026), the first since restore and GC were merged, with
+the retention floor of this branch: `--in-diff` against the last commit
+before the merge, so all code of restore, retention, pins, GC and the
+quarantine, and the fixes made while merging. A run of the whole crate
+(1294 mutants) would take over 10 hours at `-j 2`; the code before the
+merge was covered by the runs above. 465 mutants, 65 of them do not
+compile. Of the 400 working ones, 357 made a test fail and 19 made the
+tests hang: 376 of 400. 24 survived. Tests were added for 19 of them, and
+a second run over exactly those 24 showed the 19 caught: 395 of 400
+(98.8 %). The tests added:
+
+- GC: a pin that is there before GC starts, a pin that arrives during
+  the sweep, files other than `*.json` in a snapshot folder, a rotten
+  fresh copy healed from the quarantine (and counted in the report), an
+  entry of `snapshots/` that cannot be looked at
+  (`gc::tests::a_pin_there_before_gc_keeps_the_objects_out_of_the_quarantine`,
+  `gc::tests::a_pin_that_arrives_during_gc_brings_its_manifest_back_in_the_same_run`,
+  `gc::tests::other_files_in_a_snapshot_folder_do_not_stop_gc`,
+  `gc::tests::a_rotten_fresh_copy_is_healed_from_the_quarantine_and_counted`,
+  `gc::tests::an_entry_in_snapshots_that_cannot_be_looked_at_stops_gc`).
+- The quarantine: a stranger's file next to the markers of an emptied
+  batch (`vault::trash::tests::the_marker_clean_up_leaves_a_strangers_file_alone`).
+  This one was a real gap: with `&&` turned into `||`, emptying would
+  delete any file at the top of a batch.
+- Restore: a read-only file moved unguarded and counted, a move that
+  fails with another error than "a file is there", a file that cannot be
+  moved back (the journal stays for recovery), the drafts listed when a
+  restore is abandoned
+  (`restore::tests::a_read_only_file_is_moved_unguarded_and_counted`,
+  `restore::tests::a_move_that_fails_otherwise_is_reported_as_it_is_and_rolled_back`,
+  `restore::tests::a_file_that_cannot_be_moved_back_keeps_the_journal_for_recovery`,
+  `restore::tests::finding_6_a_stuck_journal_blocks_only_its_game_and_can_be_abandoned`).
+- `move_no_replace`: a hard link the system refuses falls back to a
+  checked rename (`fs::tests::a_refused_hard_link_falls_back_to_a_checked_rename`).
+
+The five that survive, and why that is accepted:
+
+- `move_no_replace` with "already exists" from the hard link treated like
+  any other error: the fallback looks at the target first and returns
+  "already exists" too (equivalent, except for a file that appears
+  between the two calls).
+- `move_no_replace` taking every error from looking at the target as
+  "nothing there": the rename that follows fails the same way in every
+  case a test can make. It needs a file system that fails with chosen
+  error kinds on that one call.
+- `live_of` in `restore/work.rs`, as in the fourth run.
+- `step_files` in `restore/work.rs` with `<` turned into `<=`: a step
+  number one past the end is dropped right after by `steps.get(n)`
+  (equivalent).
+- `read_marker` in `vault/trash.rs` taking every error on opening a
+  "first seen" marker for "no marker": the marker is then written again
+  with today's date, which only delays emptying, never brings it
+  forward. Catching it needs an open error that the write right after
+  does not hit.
