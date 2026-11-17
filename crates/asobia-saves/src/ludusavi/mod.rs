@@ -4,56 +4,93 @@
 //! The manifest (github.com/mtkennerly/ludusavi-manifest) is one large YAML
 //! file that maps game names to save paths, registry keys, install folder
 //! names and store ids. Its path syntax is the one [`SaveRule`] reads, so
-//! most paths become rules as they are.
+//! almost all paths become rules as they are. Where the two differ is
+//! listed in `docs/spec/save-paths.md`.
 //!
 //! # Where the file comes from
 //!
 //! The data is collected from PCGamingWiki under CC BY-NC-SA. It is never
 //! part of the repository or a release: the user's computer downloads it
-//! (decision D10). This module only reads bytes the caller hands over; it
-//! never touches the disk or the network.
+//! (decision D10). This module reads bytes or a reader the caller hands
+//! over; it never opens files or the network itself.
+//!
+//! Reading the full manifest takes two to three seconds and about 120 MB of
+//! memory. Do it on a worker thread, never on the thread that answers the
+//! window (RPC) or draws it, and keep the result instead of reading again.
 //!
 //! # What is kept, and what is not
 //!
 //! - File paths become [`FileRule`]s, with their tags and conditions.
-//! - A path [`SaveRule::parse`] refuses becomes a [`RefusedRule`] with the
-//!   reason. Nothing is dropped silently: a game whose only path we refuse
-//!   must show up as "paths unknown", not as "nothing to back up".
-//! - Registry keys become [`RegistryRule`]s. They are recognised and
-//!   counted, never read or written here.
+//! - A path [`SaveRule::parse`] refuses becomes a [`RefusedPath`] with the
+//!   reason. Nothing is dropped silently: a game whose only paths are
+//!   refused must show up as "paths unknown", not as "nothing to back up".
+//! - Registry keys become [`RegistryRule`]s, also the ones written by
+//!   mistake under `files` (they start with `HKEY_`). They are recognised
+//!   and counted, never read or written here.
+//! - A game with a value that does not fit the schema becomes a
+//!   [`RefusedGame`]; the rest of the file is still read. Which problems
+//!   cost a game and which cost the whole file is listed in `format.rs`.
 //! - Launch commands and fields this module does not know are ignored, as
 //!   the manifest's README asks.
 //!
-//! The YAML shapes are in `format`; [`Stats`] counts what a manifest holds.
+//! # Finding a game
+//!
+//! By Steam app id ([`LudusaviManifest::games_by_steam_id`]), or by the
+//! exact name ([`LudusaviManifest::game`]). Known limits of the name
+//! lookup: letter case must match, and names are not Unicode-normalised
+//! ("é" written as one or two characters are different names). The
+//! manifest has about 56 pairs of names that differ only in case, so
+//! ignoring case would need a rule for which one wins. Matching manual
+//! games by a cleaned-up name or by install folder is a later feature.
+//!
+//! The YAML is read in `yaml` (any value, as a tree) and checked in
+//! `format` (the manifest's schema); [`Stats`] counts what a manifest holds.
 
 mod format;
 mod stats;
+mod yaml;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io::Read;
 
 use crate::error::SavesError;
 use crate::rules::{RuleError, SaveRule};
 
 use format::{RawCondition, RawEntry, RawGame, RawManifest};
 
-pub use stats::{RefusalGroup, Stats};
+pub use stats::{GameProblemGroup, RefusalGroup, Stats};
 
 /// The largest manifest this module reads.
 ///
 /// The real one is about 18 MB (November 2026). The cap leaves room to
 /// grow and keeps a broken download from eating the computer's memory:
-/// reading takes about four times the file size.
+/// reading takes about six times the file size.
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
+
+/// The longest game name kept, in bytes. The real manifest's longest is
+/// about 250. A longer name refuses the game.
+pub const MAX_NAME_BYTES: usize = 1024;
+
+/// The most extra ids one game may list per store (`steamExtra`,
+/// `gogExtra`). More refuses the game.
+pub const MAX_IDS_PER_GAME: usize = format::MAX_IDS_PER_GAME;
+
+/// How much of a too-long name a [`RefusedGame`] keeps.
+const SHORT_NAME_CHARS: usize = 64;
 
 /// The parsed manifest, with lookups by name and by Steam app id.
 #[derive(Debug, Clone, Default)]
 pub struct LudusaviManifest {
-    games: BTreeMap<String, GameEntry>,
-    /// Steam app id to the names of the games that list it.
-    by_steam_id: BTreeMap<u64, Vec<String>>,
+    /// Sorted by name, so a name is found by binary search.
+    entries: Vec<GameEntry>,
+    refused_games: Vec<RefusedGame>,
+    /// Steam app id to positions in `entries`. Positions, not names: a
+    /// game with thousands of ids must not copy its name thousands of times.
+    by_steam_id: BTreeMap<u64, Vec<usize>>,
 }
 
-/// One game of the manifest.
+/// One entry of the manifest: a game, or an alias of one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GameEntry {
     /// The name the manifest knows the game by (the PCGamingWiki title).
@@ -64,14 +101,15 @@ pub struct GameEntry {
     /// Paths that became save rules.
     pub files: Vec<FileRule>,
     /// Paths that could not become save rules, with the reason.
-    pub refused: Vec<RefusedRule>,
+    pub refused_files: Vec<RefusedPath>,
     /// Registry keys (Windows). Recognised, not executed.
     pub registry: Vec<RegistryRule>,
-    /// Folder names the game installs into (what `<game>` stands for).
+    /// The `installDir` names: folders the game installs into. Some games
+    /// have several. See [`GameEntry::game_placeholder_values`].
     pub install_dirs: Vec<String>,
-    /// Steam app ids: the main one first, then the extra ones.
+    /// Steam app ids: the main one first, then the extra ones, no repeats.
     pub steam_ids: Vec<u64>,
-    /// GOG ids: the main one first, then the extra ones.
+    /// GOG ids: the main one first, then the extra ones, no repeats.
     pub gog_ids: Vec<u64>,
     /// Stores that keep this game's saves in their own cloud.
     pub cloud: Vec<Store>,
@@ -84,7 +122,7 @@ pub struct GameEntry {
 pub struct FileRule {
     pub rule: SaveRule,
     pub tags: Vec<Tag>,
-    /// When the rule applies; see [`conditions_hold`].
+    /// When the rule applies; see [`FileRule::applies_on`].
     pub when: Vec<Condition>,
 }
 
@@ -93,20 +131,49 @@ pub struct FileRule {
 /// The path is kept as written, so the user can see it and point at the
 /// folder by hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RefusedRule {
+pub struct RefusedPath {
     pub text: String,
     pub error: RuleError,
     pub tags: Vec<Tag>,
     pub when: Vec<Condition>,
 }
 
-/// A registry key, such as `HKEY_CURRENT_USER/Software/Game`. Kept as
-/// written; reading the registry is a later feature.
+/// A registry key, such as `HKEY_CURRENT_USER/Software/Game`, kept as
+/// written.
+///
+/// The key is **not checked** in any way: it may name any hive, hold `..`
+/// or odd characters, or point at keys no game owns. Code that reads or
+/// restores registry keys later must validate it itself and must not
+/// trust it because it came from this list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryRule {
     pub key: String,
     pub tags: Vec<Tag>,
     pub when: Vec<Condition>,
+    /// True when the manifest listed it under `files` by mistake.
+    pub listed_under_files: bool,
+}
+
+/// A game left out because one of its values does not fit the schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedGame {
+    /// The game's name; a name over [`MAX_NAME_BYTES`] is shortened.
+    pub name: String,
+    pub problem: GameProblem,
+}
+
+/// What is wrong with a game: a field and what is wrong with it. Both are
+/// fixed texts, so problems can be counted and grouped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GameProblem {
+    pub field: &'static str,
+    pub problem: &'static str,
+}
+
+impl fmt::Display for GameProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "`{}` {}", self.field, self.problem)
+    }
 }
 
 /// What a path holds. The schema allows values we do not know yet.
@@ -140,7 +207,9 @@ pub enum Store {
     Other(String),
 }
 
-/// One condition of a rule: every field that is set must hold.
+/// One condition of a rule: every field that is set must hold. A condition
+/// with no field set (only fields we do not know, or none) holds
+/// everywhere.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Condition {
     pub os: Option<Os>,
@@ -150,68 +219,110 @@ pub struct Condition {
 impl LudusaviManifest {
     /// Reads a manifest from its bytes (UTF-8 YAML).
     ///
-    /// The whole file is refused only when it is not YAML, does not have
-    /// the manifest's shape, or is too large. A single path we cannot use
-    /// does not fail the file; it ends up in [`GameEntry::refused`].
+    /// The whole file is refused only for structural problems (see
+    /// `format.rs`); a game with a bad value becomes a [`RefusedGame`], and
+    /// a path we cannot use a [`RefusedPath`].
     pub fn parse(bytes: &[u8]) -> Result<LudusaviManifest, SavesError> {
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(SavesError::LudusaviTooLarge {
                 limit: MAX_MANIFEST_BYTES,
             });
         }
-        let raw: RawManifest = serde_saphyr::from_slice_with_options(bytes, yaml_options())
-            .map_err(|e| SavesError::BadLudusavi(e.to_string()))?;
-        let games = raw
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, game)| (name.clone(), GameEntry::from_raw(name, game)))
-            .collect();
-        Ok(LudusaviManifest::from_games(games))
-    }
-
-    fn from_games(games: BTreeMap<String, GameEntry>) -> LudusaviManifest {
-        let mut by_steam_id: BTreeMap<u64, Vec<String>> = BTreeMap::new();
-        for game in games.values() {
-            for id in &game.steam_ids {
-                by_steam_id.entry(*id).or_default().push(game.name.clone());
+        let raw: Option<RawManifest> =
+            serde_saphyr::from_slice_with_options(bytes, yaml_options()).map_err(yaml_error)?;
+        let mut manifest = LudusaviManifest::default();
+        for (name, outcome) in raw.map(|r| r.games).unwrap_or_default() {
+            if name.len() > MAX_NAME_BYTES {
+                manifest.refused_games.push(RefusedGame {
+                    name: shorten(&name),
+                    problem: GameProblem {
+                        field: "name",
+                        problem: "is too long",
+                    },
+                });
+                continue;
+            }
+            match outcome {
+                Ok(raw) => manifest.entries.push(GameEntry::from_raw(name, raw)),
+                Err(problem) => manifest.refused_games.push(RefusedGame { name, problem }),
             }
         }
-        LudusaviManifest { games, by_steam_id }
+        manifest.index();
+        Ok(manifest)
     }
 
-    /// The number of entries, aliases included.
+    /// Reads a manifest from a reader, stopping one byte past
+    /// [`MAX_MANIFEST_BYTES`]: a huge or endless source is refused without
+    /// being read into memory first. Callers that open a file should also
+    /// check its size before reading.
+    pub fn from_reader(reader: impl Read) -> Result<LudusaviManifest, SavesError> {
+        let mut bytes = Vec::new();
+        let limit = u64::try_from(MAX_MANIFEST_BYTES).unwrap_or(u64::MAX);
+        reader
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(SavesError::LudusaviRead)?;
+        LudusaviManifest::parse(&bytes)
+    }
+
+    /// Sorts the entries and builds the Steam id index.
+    fn index(&mut self) {
+        self.entries.sort_by(|a, b| a.name.cmp(&b.name));
+        for (position, entry) in self.entries.iter().enumerate() {
+            for id in &entry.steam_ids {
+                self.by_steam_id.entry(*id).or_default().push(position);
+            }
+        }
+    }
+
+    /// The number of entries, aliases included, refused games not.
     pub fn len(&self) -> usize {
-        self.games.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.games.is_empty()
+        self.entries.is_empty()
     }
 
     /// Every entry, aliases included, sorted by name.
-    pub fn games(&self) -> impl Iterator<Item = &GameEntry> {
-        self.games.values()
+    pub fn entries(&self) -> impl Iterator<Item = &GameEntry> {
+        self.entries.iter()
     }
 
-    /// The game with exactly this name. An alias leads to the game it
-    /// names (one step only: the manifest never chains aliases, and a
-    /// chain must not loop). An alias to a missing game gives `None`.
+    /// Games left out because a value did not fit the schema.
+    pub fn refused_games(&self) -> &[RefusedGame] {
+        &self.refused_games
+    }
+
+    /// The game with exactly this name (letter case included).
+    ///
+    /// An alias leads to the game it names, one step only. The README lets
+    /// tools refuse recursive aliases, and the main manifest never chains
+    /// them; one step cannot loop. An alias to a missing game, or to
+    /// another alias, gives `None`.
     pub fn game(&self, name: &str) -> Option<&GameEntry> {
-        let entry = self.games.get(name)?;
+        let entry = self.entry(name)?;
         match &entry.alias_of {
-            Some(target) => self.games.get(target).filter(|g| g.alias_of.is_none()),
+            Some(target) => self.entry(target).filter(|g| g.alias_of.is_none()),
             None => Some(entry),
         }
     }
 
+    fn entry(&self, name: &str) -> Option<&GameEntry> {
+        self.entries
+            .binary_search_by(|e| e.name.as_str().cmp(name))
+            .ok()
+            .and_then(|i| self.entries.get(i))
+    }
+
     /// The games that list this Steam app id, main or extra. Usually one;
-    /// the manifest does not promise that ids are unique.
+    /// the manifest does not promise that ids are unique (170 are shared).
     pub fn games_by_steam_id(&self, app_id: u64) -> impl Iterator<Item = &GameEntry> {
         self.by_steam_id
             .get(&app_id)
             .into_iter()
             .flatten()
-            .filter_map(|name| self.games.get(name))
+            .filter_map(|&position| self.entries.get(position))
     }
 
     /// Counts what the manifest holds; see [`Stats`].
@@ -220,21 +331,59 @@ impl LudusaviManifest {
     }
 }
 
-/// Limits for the YAML reader. Its defaults are made for config files
-/// (one million parser events); the real manifest has about 2.6 million
-/// events and 1.9 million nodes. The limits leave room to grow, in step
-/// with [`MAX_MANIFEST_BYTES`], and still stop a hostile file.
+/// Settings for the YAML reader.
 fn yaml_options() -> serde_saphyr::Options {
     serde_saphyr::options! {
+        // Its defaults are made for config files (one million parser
+        // events); the real manifest has about 2.6 million events and 1.9
+        // million nodes. These leave room to grow, in step with
+        // MAX_MANIFEST_BYTES, and still stop a hostile file.
         budget: serde_saphyr::budget! {
             max_events: 16_000_000,
             max_nodes: 12_000_000,
             max_total_scalar_bytes: MAX_MANIFEST_BYTES,
         },
-        // The error then says only line, column and what was wrong, without
-        // an excerpt of the file.
+        // Repeated keys reach our own code, which decides: a game name
+        // listed twice fails the file, a key repeated inside a game costs
+        // that game (see format.rs).
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::PassThrough,
+        // Plain values are typed by guessing (`1942` is a number). Keep the
+        // guesses narrow: only true/false are booleans (not yes/no), and
+        // `007` or `1_000` stay text.
+        strict_booleans: true,
+        leading_zero_numbers_as_strings: true,
+        underscored_numbers_as_strings: true,
+        // The error then says line, column and what was wrong, without an
+        // excerpt of the file.
         with_snippet: false,
     }
+}
+
+/// The longest reason kept from the YAML reader's message.
+const MAX_REASON_CHARS: usize = 200;
+
+/// Turns the YAML reader's error into ours: "line L, column C: reason".
+///
+/// Its message ends with " at line L, column C" and sometimes carries
+/// advice for programmers (", set DuplicateKeyPolicy in Options ..."),
+/// which means nothing to a user. Both are cut; the place is added back
+/// in our own words.
+fn yaml_error(error: serde_saphyr::Error) -> SavesError {
+    let text = error.to_string();
+    let reason = text.split(" at line ").next().unwrap_or(&text);
+    let reason = reason.split(", set ").next().unwrap_or(reason);
+    let reason: String = reason.chars().take(MAX_REASON_CHARS).collect();
+    let message = match error.location().filter(|l| l.line() > 0) {
+        Some(at) => format!("line {}, column {}: {reason}", at.line(), at.column()),
+        None => reason,
+    };
+    SavesError::BadLudusavi(message)
+}
+
+fn shorten(name: &str) -> String {
+    let mut short: String = name.chars().take(SHORT_NAME_CHARS).collect();
+    short.push_str("...");
+    short
 }
 
 impl GameEntry {
@@ -248,57 +397,106 @@ impl GameEntry {
         }
         let mut game = GameEntry {
             name,
-            install_dirs: raw.install_dir.into_keys().collect(),
-            steam_ids: ids(raw.steam.id, raw.id.steam_extra),
-            gog_ids: ids(raw.gog.id, raw.id.gog_extra),
-            cloud: raw
-                .cloud
-                .into_iter()
-                .filter(|(_, synced)| *synced)
-                .map(|(store, _)| Store::from_name(&store))
-                .collect(),
-            notes: raw.notes.into_iter().map(|n| n.message).collect(),
+            install_dirs: raw.install_dirs,
+            steam_ids: unique_ids(raw.steam_id, raw.steam_extra),
+            gog_ids: unique_ids(raw.gog_id, raw.gog_extra),
+            cloud: raw.cloud.iter().map(|s| Store::from_name(s)).collect(),
+            notes: raw.notes,
             ..GameEntry::default()
         };
         for (text, entry) in raw.files {
-            let (tags, when) = tags_and_conditions(entry);
-            match SaveRule::parse(&text) {
-                Ok(rule) => game.files.push(FileRule { rule, tags, when }),
-                Err(error) => game.refused.push(RefusedRule {
-                    text,
-                    error,
-                    tags,
-                    when,
-                }),
-            }
+            game.add_file(text, entry);
         }
         for (key, entry) in raw.registry {
             let (tags, when) = tags_and_conditions(entry);
-            game.registry.push(RegistryRule { key, tags, when });
+            game.registry.push(RegistryRule {
+                key,
+                tags,
+                when,
+                listed_under_files: false,
+            });
         }
         game
     }
 
-    /// True when the manifest says where the saves are, in any form we
-    /// keep: a rule, a refused path, or a registry key.
-    pub fn has_any_rules(&self) -> bool {
-        !(self.files.is_empty() && self.refused.is_empty() && self.registry.is_empty())
+    fn add_file(&mut self, text: String, entry: RawEntry) {
+        let (tags, when) = tags_and_conditions(entry);
+        // The wiki sometimes lists a registry key among the files. Counted
+        // as what it is, so its refusal reason is not a confusing "must
+        // start with a folder placeholder".
+        if text.starts_with("HKEY_") {
+            self.registry.push(RegistryRule {
+                key: text,
+                tags,
+                when,
+                listed_under_files: true,
+            });
+            return;
+        }
+        match SaveRule::parse(&text) {
+            Ok(rule) => self.files.push(FileRule { rule, tags, when }),
+            Err(error) => self.refused_files.push(RefusedPath {
+                text,
+                error,
+                tags,
+                when,
+            }),
+        }
+    }
+
+    /// True when the manifest names any place at all for this game: a
+    /// rule, a refused path, or a registry key. False means the manifest
+    /// knows nothing about its saves.
+    pub fn lists_any_location(&self) -> bool {
+        !(self.files.is_empty() && self.refused_files.is_empty() && self.registry.is_empty())
+    }
+
+    /// True when at least one path became a rule we can scan. A game with
+    /// only registry keys or only refused paths has none.
+    pub fn has_usable_rules(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    /// The values of the `<game>` placeholder for this game.
+    ///
+    /// Per the manifest's README, `<game>` is the `installDir`, or the
+    /// game's name when there is none. A game with several install folders
+    /// gives several values; a rule then expands once per value.
+    pub fn game_placeholder_values(&self) -> Vec<&str> {
+        if self.install_dirs.is_empty() {
+            vec![self.name.as_str()]
+        } else {
+            self.install_dirs.iter().map(String::as_str).collect()
+        }
+    }
+}
+
+impl FileRule {
+    /// True when the rule should be scanned on `os`, for a game from
+    /// `store` (`None`: not from a store). See [`conditions_hold`].
+    pub fn applies_on(&self, os: &Os, store: Option<&Store>) -> bool {
+        conditions_hold(&self.when, os, store)
+    }
+}
+
+impl RegistryRule {
+    /// True when the key should be read for a game from `store`; see
+    /// [`conditions_hold`].
+    pub fn applies_on(&self, os: &Os, store: Option<&Store>) -> bool {
+        conditions_hold(&self.when, os, store)
     }
 }
 
 /// The main id first, then the extra ones, without repeats.
-fn ids(main: Option<u64>, extra: Vec<u64>) -> Vec<u64> {
-    let mut all: Vec<u64> = main.into_iter().collect();
-    for id in extra {
-        if !all.contains(&id) {
-            all.push(id);
-        }
-    }
-    all
+fn unique_ids(main: Option<u64>, extra: Vec<u64>) -> Vec<u64> {
+    let mut seen = BTreeSet::new();
+    main.into_iter()
+        .chain(extra)
+        .filter(|id| seen.insert(*id))
+        .collect()
 }
 
-fn tags_and_conditions(entry: Option<RawEntry>) -> (Vec<Tag>, Vec<Condition>) {
-    let entry = entry.unwrap_or_default();
+fn tags_and_conditions(entry: RawEntry) -> (Vec<Tag>, Vec<Condition>) {
     let tags = entry.tags.iter().map(|t| Tag::from_name(t)).collect();
     let when = entry.when.into_iter().map(Condition::from_raw).collect();
     (tags, when)
@@ -308,9 +506,11 @@ fn tags_and_conditions(entry: Option<RawEntry>) -> (Vec<Tag>, Vec<Condition>) {
 /// from `store` (`None`: not from a store).
 ///
 /// The manifest's meaning: no conditions means "always"; otherwise at
-/// least one condition must hold. The README allows checking a path even
-/// when its conditions do not hold (the data is often incomplete), so this
-/// is a hint for ordering and display, not a filter that hides saves.
+/// least one condition must hold. We use it as a filter: a rule marked
+/// only `os: linux` is not scanned on Windows. The README allows checking
+/// such paths anyway (the data is often incomplete); we do not, because
+/// thousands of `<home>` rules are marked Linux or Mac only, and scanning
+/// them on Windows would mostly find unrelated folders.
 pub fn conditions_hold(when: &[Condition], os: &Os, store: Option<&Store>) -> bool {
     when.is_empty() || when.iter().any(|c| c.holds(os, store))
 }

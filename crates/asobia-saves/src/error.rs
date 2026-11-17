@@ -92,6 +92,10 @@ pub enum SavesError {
     #[error("the ludusavi manifest is larger than {limit} bytes")]
     LudusaviTooLarge { limit: usize },
 
+    /// Reading the manifest from the caller's reader failed.
+    #[error("reading the ludusavi manifest failed")]
+    LudusaviRead(#[source] io::Error),
+
     // ----- the disk ----------------------------------------------------------------
     #[error("{op} failed on {path}")]
     Io {

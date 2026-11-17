@@ -177,29 +177,69 @@ normal and does not.
 
 ## Paths from the ludusavi manifest
 
-Module `ludusavi` reads the manifest (bytes the caller downloaded; the
-data is never part of the repository or a release). Each file path goes
-through `SaveRule::parse` unchanged. A path it refuses is kept with the
-reason, never dropped, so a game whose paths are all refused shows up as
-"paths unknown" and not as "nothing to back up". Registry keys are kept
-and counted, not read.
+Module `ludusavi` reads the manifest from bytes or a reader the caller
+hands over (the data is downloaded on the user's computer and is never
+part of the repository or a release). Reading the full file takes a few
+seconds, so it runs on a worker thread, never on the thread that answers
+the window, and the result is kept.
 
-Where our rules and ludusavi's paths differ (counts from the manifest of
-November 2026, about 45 000 file paths):
+- Each file path goes through `SaveRule::parse` unchanged. A path it
+  refuses is kept with the reason, never dropped, so a game whose paths
+  are all refused shows up as "paths unknown", not as "nothing to back up".
+- A path under `files` that starts with `HKEY_` is a registry key listed
+  in the wrong place. It is counted as a registry key, not refused.
+- Registry keys are kept and counted, not read. Their text is not checked;
+  whatever reads the registry later must check it.
+- A game whose value does not fit the manifest's schema (a list where a
+  map belongs, a negative id, a key listed twice) is left out on its own,
+  with the reason. Missing and null values mean "empty". Only a file that
+  is not YAML, is not a map of games, lists a game name twice, uses a
+  non-text key, or breaks the size limits is refused as a whole.
+- `when` is a filter: a rule whose every condition names another
+  operating system or store is not scanned (thousands of `<home>` rules
+  are marked Linux or Mac only). A condition without a field we know holds
+  everywhere. The manifest's README allows checking such paths anyway; we
+  do not.
+- `<game>` is the game's `installDir`, or its name when it has none. A
+  game may have several install folders; the rule is then tried with each.
+- Finding a game: by Steam app id (main and extra ids), or by the exact
+  name. Names are compared exactly: letter case counts and Unicode is not
+  normalised (about 56 names in the manifest differ from another only in
+  case). An alias is followed one step.
 
-- **Absolute paths** (`C:/Games/x`, `/usr/share/x`): ludusavi accepts
-  them, we refuse them (about 100). A rule must start with a placeholder,
-  so a snapshot never records a path with a user name in it.
-- **`.` and `..` parts** (`<winAppData>/../LocalLow/Game`): ludusavi
-  resolves them, we refuse them (about 25).
-- **Text glued to a placeholder** (`<winLocalAppData>Low/Game`): ludusavi
-  replaces the placeholder as text, so this one works there by accident;
-  we refuse it (about 30).
-- **`[...]`**: ludusavi's glob reads it as a character class (`[0-3]`),
-  we read it as plain characters. Most of these paths are notes written
-  into the path (`[profile name]`) that match nothing either way; a few are
+### Refused paths
+
+Counts from the manifest of November 2026: about 45 000 file paths, of
+which about 300 are refused (under 1%). Almost all are mistakes in the
+data, not gaps in our syntax:
+
+| About | What | Made-up example |
+|---|---|---|
+| 105 | an absolute Windows path | `C:/Games/Game/save.dat` |
+| 75 | text that is not a path, or a path without a placeholder | `Not confirmed`, `Documents/Game` |
+| 30 | two paths in one, or a placeholder in the middle | `<base>/a.ini or <base>/b.ini` |
+| 30 | text glued to a placeholder | `<winLocalAppData>Low/Game` |
+| 25 | `.` or `..` parts | `<winAppData>/../LocalLow/Game` |
+| 20 | an environment variable or `~` | `$HOME/.game` |
+| 10 | an absolute Unix path | `/usr/share/game` |
+| 10 | quotes in the path | `<base>/"saves"` |
+
+About 20 more were registry keys under `files`; they are now counted as
+registry keys.
+
+### Where our rules and ludusavi's paths differ
+
+- **Absolute paths:** ludusavi accepts them, we refuse them. A rule must
+  start with a placeholder, so a snapshot never records a path with a
+  user name in it.
+- **`.` and `..` parts:** ludusavi resolves them, we refuse them.
+- **Text glued to a placeholder:** ludusavi replaces placeholders as text,
+  so `<winLocalAppData>Low/Game` works there by accident; we refuse it.
+- **`[...]`:** ludusavi's glob reads it as a character class (`[0-3]`),
+  we read it as plain characters. Most such paths are notes written into
+  the path (`[profile name]`) that match nothing either way; a few are
   real folder names with brackets, which only our reading matches.
-- **`<storeUserId>`**: ludusavi puts `*` there; we fill in the real
+- **`<storeUserId>`:** ludusavi puts `*` there; we fill in the real
   account ids, and a rule with no known id is unresolved.
 
 ## Reading the files

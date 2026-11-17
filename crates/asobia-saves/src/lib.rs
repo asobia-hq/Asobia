@@ -37,7 +37,12 @@
 //! | [`export`] | lays a snapshot out as plain folders |
 //! | [`verify`] | checks that every manifest and object is intact |
 //! | `hashing` | stream adapters that hash and remember which side failed |
-//! | [`ludusavi`] | reads the ludusavi manifest into save rules, refusals and counts |
+//! | [`ludusavi`] | reads the ludusavi manifest (where games keep saves) into save rules |
+//!
+//! "Manifest" means two different things here. Alone, or in `manifest`,
+//! `vault` and `verify`, it is a *snapshot manifest*: the list of files in
+//! one snapshot, written by us. In `ludusavi` it is the *ludusavi
+//! manifest*: the community list of save locations, downloaded by the user.
 //!
 //! # How features are added
 //!
@@ -83,8 +88,8 @@ pub use capture::ReadOptions;
 pub use error::SavesError;
 pub use export::ExportSummary;
 pub use fs::{Fs, StdFs};
-// Only the manifest itself: its parts (`Tag`, `Store`, `Os`...) have short
-// names that read well only as `ludusavi::Store`.
+// Only the ludusavi manifest itself: its parts (`Tag`, `Store`, `Os`...)
+// have short names that read well only as `ludusavi::Store`.
 pub use ludusavi::LudusaviManifest;
 pub use manifest::{
     Entry, GameInfo, RootInfo, SkipReason, Skipped, SnapshotKind, SnapshotManifest,
