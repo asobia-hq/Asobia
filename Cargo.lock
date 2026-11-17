@@ -70,6 +70,8 @@ name = "asobia-platform"
 version = "0.1.0"
 dependencies = [
  "asobia-api",
+ "tempfile",
+ "thiserror",
  "windows-sys",
 ]
 
