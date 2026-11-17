@@ -1,0 +1,329 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Effects
+import Asobia.Kit
+import Asobia.App
+
+// One game in the library grid: cover + title + one supporting fact. (From the prototype.)
+//
+// Hover (or keyboard focus) makes a tonal container grow out from behind the cover on a
+// spatial spring, the cover's corners spring from large to Theme.cornerCardActive with a
+// little wobble, and a quick-play button pops in as a circle that morphs into a nine-sided
+// cookie under the pointer. The whole window re-tints to the game's dynamic scheme (the
+// shell decides when). The hit area never moves, so the growing card cannot run away from the
+// cursor. When the grid reflows (search, chips) the card glides to its new cell on springs.
+Item {
+    id: card
+
+    required property int index
+    required property string gameId
+    required property string name
+    required property string cover
+    required property bool installed
+    required property real playtime
+    required property real lastPlayed
+    required property real hue
+    required property string protection
+    required property string provider
+    required property string providerName
+
+    property var shell
+    property real cardWidth: 180
+    readonly property real coverHeight: Math.round(cardWidth * 1.5)
+    readonly property real cardHeight: coverHeight + Theme.cardTextHeight
+    readonly property alias coverItem: coverSlot
+    readonly property alias body: body
+    readonly property alias containerItem: container
+    readonly property alias titleItem: titleText
+
+    readonly property bool keyboardCurrent: GridView.isCurrentItem && GridView.view.activeFocus && Theme.keyboard
+    readonly property bool active: !shell.detailOpen
+                                   && ((hit.hovered && !shell.scrolling && !shell.offscreen)
+                                       || keyboardCurrent)
+    readonly property string fact: playtime > 0
+                                   //% "%1 played"
+                                   ? qsTrId("card.played").arg(Format.playtime(playtime))
+                                   //% "Installed"
+                                   : (installed ? qsTrId("card.installed")
+                                                //% "Not launched yet"
+                                                : qsTrId("card.never_launched"))
+
+    width: cardWidth
+    height: cardHeight
+    z: lift.value > 0.01 ? 2 : 0
+
+    // ---- springs
+    Spring {
+        id: lift
+        motion: "spatialDefault"
+        epsilon: 0.002
+        target: card.active ? 1 : 0
+    }
+    Spring {
+        id: corner
+        motion: "spatialFast"
+        epsilon: 0.05
+        target: card.active ? Theme.cornerCardActive : Theme.cornerLarge
+    }
+    Spring {
+        id: tone
+        motion: "effectsDefault"
+        target: card.active ? 1 : 0
+    }
+    // Reflow (FLIP): the slot moves at once, the body springs over from where it was.
+    Spring { id: moveX; motion: "spatialDefault"; epsilon: 0.5 }
+    Spring { id: moveY; motion: "spatialDefault"; epsilon: 0.5 }
+    // Entrance (startup, sort change, inserted rows). Starts at 0 when the shell is running an
+    // entrance wave, so the order of onCompleted handlers does not matter.
+    property bool entered: !shell.entranceOpen
+    Spring { id: enter; motion: "spatialDefault"; epsilon: 0.003; target: card.entered ? 1 : 0 }
+
+    property real _lx: NaN
+    property real _ly: NaN
+    property string _lastId: ""
+    function _moved() {
+        if (shell.animateReflow && _lastId === gameId && !isNaN(_lx)) {
+            moveX.value += _lx - x
+            moveY.value += _ly - y
+            moveX.kick()
+            moveY.kick()
+        }
+        _lx = x
+        _ly = y
+        _lastId = gameId
+    }
+    onXChanged: _moved()
+    onYChanged: _moved()
+
+    function playEnter(delay) {
+        entered = false
+        enter.snap()
+        enterDelay.interval = Math.max(1, delay)
+        enterDelay.restart()
+    }
+    Timer {
+        id: enterDelay
+        onTriggered: card.entered = true
+    }
+    Component.onCompleted: {
+        if (!entered)
+            playEnter(shell.entranceDelay(card))
+    }
+
+    onActiveChanged: active ? shell.cardActivated(card) : shell.cardDeactivated(card)
+
+    GridView.onAdd: playEnter(1)
+    GridView.onPooled: {
+        enterDelay.stop()
+        entered = true
+        lift.snap(); corner.snap(); tone.snap(); moveX.snap(); moveY.snap(); enter.snap()
+        _lx = NaN
+        _lastId = ""
+    }
+    GridView.onReused: {
+        _lx = x
+        _ly = y
+        _lastId = gameId
+        if (shell.entranceOpen)
+            playEnter(shell.entranceDelay(card))
+    }
+
+    // For screen readers: one list item per game, "Title, 61 h played, Saves protected".
+    // The grid itself is the tab stop; arrows move between cards (see Library.qml).
+    Accessible.role: Accessible.ListItem
+    Accessible.name: name + ", " + fact + ", " + Format.protection(protection)
+    Accessible.focusable: true
+    // The current card is announced when the grid has focus.
+    Accessible.focused: GridView.isCurrentItem && GridView.view.activeFocus
+    Accessible.onPressAction: shell.openDetail(card)
+
+    // ---- hit area (static)
+    Item {
+        id: hit
+        width: card.cardWidth
+        height: card.cardHeight
+        property alias hovered: hover.hovered
+        HoverHandler {
+            id: hover
+            cursorShape: Qt.PointingHandCursor
+        }
+        TapHandler {
+            id: tap
+            onTapped: card.shell.openDetail(card)
+        }
+    }
+
+    // ---- visible body
+    Item {
+        id: body
+        x: moveX.value - moveX.target
+        y: moveY.value - moveY.target + (1 - enter.value) * 28
+        width: card.cardWidth
+        height: card.cardHeight
+        opacity: Math.max(0, Math.min(1, enter.value)) * (card.shell.flyingId === card.gameId ? 0 : 1)
+        scale: 0.94 + 0.06 * enter.value
+        visible: opacity > 0.001
+
+        readonly property real pad: 10 * lift.value
+
+        // Tonal container that grows from behind the cover, in the secondary container colour of
+        // the scheme the window is re-tinting to (the hovered game's own colours).
+        Surface {
+            id: container
+            role: "secondaryContainer"
+            x: -body.pad
+            y: -body.pad
+            width: card.cardWidth + 2 * body.pad
+            height: card.cardHeight + 2 * body.pad - 4 * lift.value
+            radius: corner.value + body.pad
+            opacity: Math.max(0, Math.min(1, tone.value))
+            visible: opacity > 0.005
+        }
+        StateLayer {
+            anchors.fill: undefined
+            x: container.x
+            y: container.y
+            width: container.width
+            height: container.height
+            radius: container.radius
+            color: Theme.contentSecondaryContainer
+            hovered: card.active && !card.keyboardCurrent
+            pressed: tap.pressed
+            pressX: tap.point.pressPosition.x - container.x
+            pressY: tap.point.pressPosition.y - container.y
+        }
+        FocusRing {
+            target: container
+            x: container.x - gap - thickness
+            y: container.y - gap - thickness
+            targetRadius: container.radius
+            shown: card.keyboardCurrent
+        }
+
+        // The cover keeps its size and only scales (see the flying cover in Game.qml).
+        Item {
+            id: coverSlot
+            width: card.cardWidth
+            height: card.coverHeight
+            readonly property real radius: corner.value
+            scale: 1 + 0.02 * lift.value
+
+            Surface {
+                anchors.fill: parent
+                role: "surfaceContainerHighest"
+                radius: corner.value
+            }
+            Loader {
+                anchors.fill: parent
+                sourceComponent: card.cover !== "" ? coverComp : fallbackComp
+            }
+
+            // Quick play: a circle that pops in, then morphs into a cookie under the pointer.
+            Item {
+                id: quick
+                z: 3
+                width: 48
+                height: 48
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 10
+                scale: Math.max(0, pop.value)
+                visible: scale > 0.01
+                readonly property bool hot: quickHover.hovered
+                // Reachable without a mouse: Ctrl+Enter on the card, or Play on its page.
+                Accessible.role: Accessible.Button
+                //% "Play %1"
+                Accessible.name: qsTrId("card.play_named").arg(card.name)
+                Accessible.onPressAction: card.shell.play({ gameId: card.gameId, name: card.name })
+                Spring {
+                    id: pop
+                    motion: "spatialFast"
+                    epsilon: 0.003
+                    target: card.active ? 1 : 0
+                }
+                Spring {
+                    id: quickMorph
+                    motion: "spatialFast"
+                    epsilon: 0.003
+                    target: quickTap.pressed ? 2 : (quick.hot ? 1 : 0)
+                }
+                RectangularShadow {
+                    anchors.fill: parent
+                    radius: width / 2
+                    offset.y: 3
+                    blur: 12
+                    color: Theme.alpha(Theme.shadow, 0.35)
+                }
+                MorphShape {
+                    anchors.fill: parent
+                    from: quickMorph.value <= 1 ? "circle" : "cookie9"
+                    to: quickMorph.value <= 1 ? "cookie9" : "sunny"
+                    progress: Math.max(0, quickMorph.value <= 1 ? quickMorph.value : quickMorph.value - 1)
+                    rotationDeg: quickMorph.value * 24
+                    color: Theme.primaryContainer
+                }
+                Icon {
+                    anchors.centerIn: parent
+                    name: "play_arrow"
+                    filled: true
+                    size: Theme.iconPlay
+                    color: Theme.contentPrimaryContainer
+                }
+                Tooltip {
+                    //% "Play"
+                    text: qsTrId("game.play")
+                    shown: quick.hot
+                }
+                HoverHandler {
+                    id: quickHover
+                    cursorShape: Qt.PointingHandCursor
+                }
+                TapHandler {
+                    id: quickTap
+                    onTapped: card.shell.play({ gameId: card.gameId, name: card.name })
+                }
+            }
+        }
+
+        Column {
+            y: card.coverHeight + 10
+            width: card.cardWidth
+            spacing: 2
+            M3Text {
+                id: titleText
+                width: parent.width
+                role: "titleSmall"
+                emphasized: card.active
+                text: card.name
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                color: Theme.over(Theme.contentSurface, Theme.contentSecondaryContainer, Math.max(0, Math.min(1, tone.value)))
+            }
+            M3Text {
+                width: parent.width
+                role: "bodySmall"
+                text: card.fact
+                elide: Text.ElideRight
+                color: Theme.over(Theme.contentSurfaceVariant, Theme.contentSecondaryContainer, Math.max(0, Math.min(1, tone.value)))
+            }
+        }
+    }
+
+    Component {
+        id: coverComp
+        RoundedImage {
+            source: card.cover
+            radius: corner.value
+            // Steam portraits are at least 300 px wide.
+            decodeWidth: Math.min(300, Math.ceil(card.cardWidth))
+        }
+    }
+    Component {
+        id: fallbackComp
+        FallbackCover {
+            name: card.name
+            hue: card.hue
+            radius: corner.value
+        }
+    }
+}

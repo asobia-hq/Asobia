@@ -1,0 +1,58 @@
+//! Protocol v1: the methods and events of Asobia v0.1.
+//!
+//! These are wire types. They describe what travels between the daemon and
+//! its clients and nothing else; the engine's own types live in their
+//! crates and are converted at the daemon's edge. The full table, with the
+//! errors of each method, is in `docs/spec/ipc.md`, "Methods".
+//!
+//! Compatibility rules (within one major version):
+//! - only additions: new methods, new events, new optional fields;
+//! - both sides ignore fields they do not know (no `deny_unknown_fields`);
+//! - an enum value a client does not know reads as `unknown`, so a newer
+//!   daemon never breaks an older window.
+//!
+//! | Method | Params | Result |
+//! |---|---|---|
+//! | `core.hello` | [`handshake::HelloParams`] | [`handshake::HelloResult`] |
+//! | `library.list` | [`library::LibraryListParams`] | [`library::LibraryListResult`] (paged) |
+//! | `game.get` | [`GameRef`] | [`library::GameDetails`] |
+//! | `saves.list` | [`GameRef`] | [`saves::SavesListResult`] |
+//! | `saves.snapshot` | [`saves::SnapshotParams`] | [`jobs::JobTicket`] |
+//! | `saves.restore.plan` | [`saves::RestoreTarget`] | [`saves::RestorePlan`] |
+//! | `saves.restore` | [`saves::RestoreParams`] | [`jobs::JobTicket`] |
+//! | `saves.undo` | [`GameRef`] | [`jobs::JobTicket`] |
+//! | `jobs.cancel` | [`jobs::JobRef`] | [`NoResult`](crate::method::NoResult) |
+//!
+//! | Event | Payload |
+//! |---|---|
+//! | `job.progress` | [`events::JobProgress`] |
+//! | `game.state` | [`events::GameStateChanged`] |
+
+use serde::{Deserialize, Serialize};
+
+pub mod events;
+pub mod handshake;
+pub mod jobs;
+pub mod library;
+pub mod saves;
+
+/// The protocol version this crate speaks. See `core.hello`.
+pub const PROTOCOL_VERSION: handshake::ProtocolVersion =
+    handshake::ProtocolVersion { major: 1, minor: 0 };
+
+/// A game of the library: the vault's game key, such as `steam-1245620`
+/// or `local-<uuid>`. Stable across devices.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GameId(pub String);
+
+/// A snapshot: the UUID of its manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SnapshotId(pub String);
+
+/// Params of the methods that name only a game.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameRef {
+    pub game: GameId,
+}

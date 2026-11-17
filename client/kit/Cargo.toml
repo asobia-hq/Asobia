@@ -1,0 +1,17 @@
+[package]
+name = "asobia-ui-kit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+description = "Asobia design system for Qt Quick: the QML module Asobia.Kit (Theme, Surface, Spring and components)."
+publish = false
+# cxx-qt-build passes the module to the app crate through this links key.
+links = "asobia_ui_kit"
+
+[dependencies]
+# Pre-1.0 and its API changes between minors: pinned exactly (same as the app crate).
+cxx-qt = "=0.10.0"
+
+[build-dependencies]
+cxx-qt-build = "=0.10.0"

@@ -1,0 +1,193 @@
+import QtQuick
+import Asobia.Kit
+import Asobia.App
+
+// The headless smoke test (ASOBIA_SMOKE=1, run by scripts/smoke.ps1). Loaded by Main.qml only
+// in that mode. It walks the window through one short session and exits with 0 when every
+// check passed, 1 otherwise. Each check prints "PASS name" or "FAIL name" through the
+// backend's log.
+//
+// ASOBIA_FAKE picks the fake daemon's behaviour (see src/fake_daemon.rs); some scenarios add
+// their own checks before the common walk:
+//   slow     filters chosen while loading are kept, a loading indicator shows meanwhile
+//   fail     the failure is shown in words with Try again, and trying again works
+//   hostile  titles with markup stay plain text; duplicates and junk do not break the grid
+//   big      ASOBIA_FAKE_GAMES games (default 30000) arrive over many pages
+Item {
+    id: smoke
+
+    required property var shell
+    required property var backend
+
+    readonly property string fake: backend.env("ASOBIA_FAKE")
+    readonly property var page: shell.libraryView
+    property int failures: 0
+    property int passes: 0
+    property int step: 0
+    property bool retried: false
+
+    function check(name, ok) {
+        backend.log((ok ? "PASS " : "FAIL ") + name)
+        if (ok)
+            passes += 1
+        else
+            failures += 1
+    }
+
+    // ASOBIA_SMOKE_SHOT=<file.png>: also save what the window shows (rendered offscreen),
+    // with `suffix` added before ".png".
+    function shot(suffix) {
+        const path = backend.env("ASOBIA_SMOKE_SHOT")
+        if (path !== "")
+            shell.contentItem.grabToImage(r => r.saveToFile(path.replace(/\.png$/, suffix + ".png")))
+    }
+
+    function finish() {
+        backend.log("smoke " + (failures === 0 ? "ok" : "failed") + " (" + (fake || "normal") + "): "
+                    + passes + " passed, " + failures + " failed")
+        Qt.exit(failures === 0 ? 0 : 1)
+    }
+
+    // Nothing may hang: the whole walk has a deadline.
+    Timer {
+        interval: 60000
+        running: true
+        onTriggered: {
+            smoke.check("finished within 60 s (stuck at step " + smoke.step + ")", false)
+            smoke.finish()
+        }
+    }
+
+    Component.onCompleted: {
+        if (fake === "slow") {
+            // Chosen before the library arrives: must still apply when it does.
+            shell.chipInstalled = true
+            shell.applyFilter()
+            loadingCheck.start()
+        }
+    }
+    Timer {
+        id: loadingCheck
+        interval: 500
+        onTriggered: smoke.check("loading indicator while the library is on its way",
+                                 smoke.backend.status === "connecting" && smoke.page.loadingShown)
+    }
+
+    Connections {
+        target: smoke.backend
+        function onLoaded() {
+            const b = smoke.backend
+            if (smoke.fake === "fail" && !smoke.retried) {
+                smoke.check("failure reported: status " + b.status, b.status === "failed")
+                smoke.check("failure shown on the page with Try again", smoke.page.failureShown)
+                smoke.check("failure told in words, not as a key",
+                            Format.errorKind(b.errorKind) !== b.errorKind && Format.errorKind(b.errorKind) !== "")
+                smoke.shot("-failed")
+                smoke.retried = true
+                retry.start() // then what Try again does
+                return
+            }
+            smoke.check("backend answered: status " + b.status, b.status === "ready")
+            smoke.check("server is the fake daemon", b.serverName === "asobia-fake-daemon")
+            smoke.check("library has games: " + b.total, b.total > 0)
+            smoke.check("start game known", b.startId !== "")
+            if (smoke.fake === "slow") {
+                smoke.check("filter chosen while loading applies: " + b.count + " of " + b.total,
+                            smoke.shell.chipInstalled && b.count > 0 && b.count < b.total)
+                smoke.shell.resetFilters()
+            }
+            smoke.check("all games shown", b.count === b.total)
+            if (smoke.fake === "hostile")
+                smoke.check("duplicate id dropped: " + b.total, b.total === 12)
+            if (smoke.fake === "big") {
+                const want = parseInt(b.env("ASOBIA_FAKE_GAMES") || "30000")
+                smoke.check("big library complete: " + b.total, b.total === want)
+            }
+            walk.start()
+        }
+    }
+
+    // The fail scenario tries again a tick later, so the failure page gets drawn first.
+    Timer {
+        id: retry
+        interval: 400
+        onTriggered: smoke.backend.load()
+    }
+
+    // Then a few steps, one per tick, so the grid and the springs get frames in between.
+    Timer {
+        id: walk
+        interval: 400
+        repeat: true
+        onTriggered: {
+            const grid = smoke.shell.grid
+            const b = smoke.backend
+            smoke.step += 1
+            switch (smoke.step) {
+            case 1: {
+                smoke.check("fonts loaded", Theme.fontsReady)
+                //% "Library"
+                smoke.check("translations loaded", qsTrId("library.title") !== "library.title")
+                smoke.check("grid has a row per game: " + grid.count, grid.count === b.count)
+                const first = grid.itemAtIndex(0)
+                smoke.check("first card created", first !== null && first.gameId !== "")
+                smoke.check("titles are plain text", first !== null && first.titleItem.textFormat === Text.PlainText)
+                smoke.check("window wears the start game's colours", Theme.sourceColor !== "#1e50a2")
+                if (smoke.fake === "hostile") {
+                    const row = b.indexOf("local-hostile-markup")
+                    const card = row >= 0 ? grid.itemAtIndex(row) : null
+                    smoke.check("markup in a title is shown as text",
+                                card !== null && card.titleItem.text.indexOf("<img") === 0
+                                && card.titleItem.textFormat === Text.PlainText)
+                }
+                smoke.shot("")
+                // Keyboard: an arrow moves the current card and turns on keyboard mode.
+                grid.forceActiveFocus()
+                Theme.keyboard = false
+                b.smokeKey(Qt.Key_Right, 0)
+                break
+            }
+            case 2:
+                smoke.check("arrow key: keyboard mode and next card", Theme.keyboard && grid.currentIndex === 1
+                            && grid.currentItem !== null && grid.currentItem.keyboardCurrent)
+                b.smokeKey(Qt.Key_End, 0)
+                break
+            case 3:
+                smoke.check("End goes to the last card", grid.currentIndex === grid.count - 1)
+                b.smokeKey(Qt.Key_Home, 0)
+                break
+            case 4:
+                smoke.check("Home goes to the first card", grid.currentIndex === 0)
+                Theme.keyboard = false
+                b.smokeKey(Qt.Key_Tab, 0)
+                break
+            case 5:
+                smoke.check("Tab turns on keyboard mode (focus rings)", Theme.keyboard)
+                grid.forceActiveFocus()
+                smoke.shell.chipInstalled = true
+                smoke.shell.applyFilter()
+                break
+            case 6:
+                smoke.check("installed filter hides games: " + b.count, b.count > 0 && b.count < b.total)
+                smoke.shell.resetFilters()
+                break
+            case 7:
+                smoke.check("reset shows all games again", b.count === b.total)
+                smoke.shell.openDetail(grid.itemAtIndex(0))
+                break
+            case 8:
+                smoke.check("game page opened", smoke.shell.detailOpen && smoke.shell.selected !== null)
+                break
+            case 9:
+                smoke.shot("-game")
+                smoke.shell.closeDetail()
+                break
+            case 10:
+                smoke.check("game page closed", !smoke.shell.detailOpen)
+                walk.stop()
+                smoke.finish()
+                break
+            }
+        }
+    }
+}

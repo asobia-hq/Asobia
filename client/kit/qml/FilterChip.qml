@@ -1,0 +1,114 @@
+import QtQuick
+import QtQuick.Shapes
+
+// M3 filter chip: 32 px, small corners, outline when off; when on it fills with secondary
+// container and a check mark springs in from the leading edge (the chip widens to make room).
+Item {
+    id: chip
+
+    property string label: ""
+    property string icon: ""        // leading icon while unselected (optional)
+    property bool selected: false
+    signal toggled()
+
+    implicitHeight: 32
+    implicitWidth: text.x + text.implicitWidth + 16
+    activeFocusOnTab: true
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: label
+    Accessible.checkable: true
+    Accessible.checked: selected
+    Accessible.onToggleAction: chip.toggled()
+    Accessible.onPressAction: chip.toggled()
+
+    Spring {
+        id: sel
+        motion: "spatialFast"
+        epsilon: 0.003
+        target: chip.selected ? 1 : 0
+    }
+    Spring {
+        id: tone
+        motion: "effectsDefault"
+        target: chip.selected ? 1 : 0
+    }
+
+    Shape {
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeWidth: 1
+            strokeColor: Theme.alpha(Theme.outlineVariant, 1 - tone.value)
+            fillColor: Theme.alpha(Theme.secondaryContainer, tone.value)
+            PathRectangle {
+                x: 0.5
+                y: 0.5
+                width: chip.width - 1
+                height: chip.height - 1
+                radius: Theme.cornerSmall
+            }
+        }
+    }
+    StateLayer {
+        radius: Theme.cornerSmall
+        color: chip.selected ? Theme.contentSecondaryContainer : Theme.contentSurfaceVariant
+        hovered: hover.hovered
+        pressed: tap.pressed
+        pressX: tap.point.pressPosition.x
+        pressY: tap.point.pressPosition.y
+    }
+
+    // Leading slot: the check grows in when selected, the optional icon otherwise.
+    Item {
+        id: lead
+        x: 8
+        anchors.verticalCenter: parent.verticalCenter
+        height: 18
+        width: chip.icon !== "" ? 18 : 18 * Math.max(0, sel.value)
+        clip: chip.icon === ""
+        Icon {
+            anchors.centerIn: parent
+            name: "check"
+            size: Theme.iconExtraSmall
+            weight: 600
+            scale: Math.max(0, sel.value)
+            color: Theme.contentSecondaryContainer
+            visible: sel.value > 0.01
+        }
+        Icon {
+            anchors.centerIn: parent
+            visible: chip.icon !== "" && sel.value < 0.99
+            name: chip.icon
+            size: Theme.iconExtraSmall
+            scale: 1 - Math.max(0, Math.min(1, sel.value))
+            color: Theme.contentSurfaceVariant
+        }
+    }
+    M3Text {
+        id: text
+        x: lead.width > 0 ? lead.x + lead.width + 8 : 16
+        anchors.verticalCenter: parent.verticalCenter
+        role: "labelLarge"
+        text: chip.label
+        color: Theme.over(Theme.contentSurfaceVariant, Theme.contentSecondaryContainer, tone.value)
+    }
+
+    FocusRing {
+        targetRadius: Theme.cornerSmall
+        shown: chip.activeFocus && Theme.keyboard
+    }
+    HoverHandler {
+        id: hover
+        cursorShape: Qt.PointingHandCursor
+    }
+    TapHandler {
+        id: tap
+        onTapped: chip.toggled()
+    }
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            chip.toggled()
+            event.accepted = true
+        }
+    }
+}
