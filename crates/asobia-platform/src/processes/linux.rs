@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Child;
 use std::time::{Duration, SystemTime};
 
 use super::{LaunchSpec, ListedProcess, ProcessError, ProcessInfo};
@@ -179,7 +179,7 @@ impl Tree {
     /// harmless children they started when an assertion fails.
     #[cfg(test)]
     pub(super) fn terminate(&self) {
-        let _ = Command::new("kill")
+        let _ = std::process::Command::new("kill")
             .args(["-KILL", "--", &format!("-{}", self.group)])
             .status();
     }
