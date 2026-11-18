@@ -164,6 +164,7 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
             cover: None,
             seed_color: None,
             protection: asobia_rpc::methods::library::Protection::Off,
+            trailer: None,
         };
         Ok(LibraryListResult {
             games: vec![game],

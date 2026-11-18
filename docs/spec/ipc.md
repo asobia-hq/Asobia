@@ -320,6 +320,7 @@ type GameSummary = {
   cover?: string,              // key in the local media cache, never a path
   seed_color?: string,         // "#rrggbb": the cover's source colour, for the window's scheme
   protection: Protection,
+  trailer?: string,            // a short video the window plays muted, see below
 }
 type Protection = "protected" | "stale" | "partial" | "unknown_paths" | "no_saves"
                 | "needs_confirm" | "error" | "off"
@@ -346,6 +347,15 @@ type RestorePlan = {
 type PlannedChange = { root: string, path: string, action: "replace" | "add" | "remove" }
 type Notice = { kind: string, params: object }   // same rules as error params
 ```
+
+**Trailers.** `GameSummary.trailer` (an optional field: a daemon that
+knows no trailers leaves it out, and the window treats a missing value as
+no trailer, so it needs no new minor version) names a short video the window plays without sound as a lit card's preview
+and behind the game page's title: an absolute local path or `file:` URL of
+a file in the daemon's media cache, or an `https:` URL. The window plays
+nothing else (other schemes, relative paths) and never plays sound. The
+daemon decides where trailers come from (the Steam store data, through its
+network module); a game without one leaves the field out.
 
 **Paging.** `library.list` answers one page of at most 2000 games.
 `limit` asks for fewer: 1 to 2000; more is cut to 2000, and 0 is

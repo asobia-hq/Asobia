@@ -88,6 +88,12 @@ pub struct GameSummary {
     #[serde(default)]
     pub seed_color: Option<String>,
     pub protection: Protection,
+    /// A short trailer the window plays muted (a lit card's preview, the game
+    /// page's hero): an absolute local path or `file:` URL of a video in the
+    /// daemon's media cache, or an `https:` URL. The window ignores anything
+    /// else. `None` (or missing, from daemons before this field): no trailer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailer: Option<String>,
 }
 
 /// How well the game's saves are protected. The window shows it as text
@@ -140,4 +146,31 @@ pub enum PlayState {
     Exiting,
     #[serde(other)]
     Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_trailer_is_optional_both_ways() {
+        // A daemon from before the field: no trailer.
+        let old = r#"{"id":"steam-1","title":"T","sort_title":"t","provider":"steam",
+                      "installed":true,"protection":"protected"}"#;
+        let game: GameSummary = serde_json::from_str(old).unwrap();
+        assert_eq!(game.trailer, None);
+        // Without a trailer nothing new goes over the wire: older windows read the same.
+        let sent = serde_json::to_value(&game).unwrap();
+        assert!(sent.get("trailer").is_none());
+        let with: GameSummary = serde_json::from_value(serde_json::json!({
+            "id": "steam-1", "title": "T", "sort_title": "t", "provider": "steam",
+            "installed": true, "protection": "protected",
+            "trailer": "file:///media/trailers/steam-1.mp4",
+        }))
+        .unwrap();
+        assert_eq!(
+            with.trailer.as_deref(),
+            Some("file:///media/trailers/steam-1.mp4")
+        );
+    }
 }
