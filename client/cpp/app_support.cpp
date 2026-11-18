@@ -2,9 +2,12 @@
 #include <QtCore/QCoreApplication>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QIcon>
+#include <QtGui/QImage>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QWindow>
+#include <QtQuick/QQuickWindow>
+#include <QtCore/QtMath>
 
 // How many top-level windows exist. Zero after loading Main.qml means it failed to load.
 extern "C" int asobia_window_count()
@@ -46,6 +49,23 @@ extern "C" void asobia_send_pointer(int kind, double x, double y)
     const Qt::MouseButtons held = kind == 1 ? Qt::MouseButtons(Qt::LeftButton) : Qt::MouseButtons();
     QMouseEvent event(type, local, local, window->mapToGlobal(local), button, held, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &event);
+}
+
+// The colour the first top-level window shows at `x`, `y` (window coordinates) as 0xRRGGBB,
+// or -1 outside it. Renders the window into an image first (QQuickWindow::grabWindow), so it
+// is slow: only for the smoke test (Backend.smokePixel), a few calls per run.
+extern "C" int asobia_pixel_at(double x, double y)
+{
+    const auto windows = QGuiApplication::topLevelWindows();
+    auto *window = windows.isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(windows.first());
+    if (!window)
+        return -1;
+    const QImage image = window->grabWindow();
+    const qreal ratio = image.devicePixelRatio();
+    const QPoint at(qFloor(x * ratio), qFloor(y * ratio));
+    if (!image.rect().contains(at))
+        return -1;
+    return static_cast<int>(image.pixel(at) & 0xffffff);
 }
 
 // The logo as the icon of every window (title, taskbar, Alt+Tab). On Windows the exe also

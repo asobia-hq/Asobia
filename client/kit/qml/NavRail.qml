@@ -25,8 +25,7 @@ Item {
     // Index the settings button navigates to.
     property int settingsIndex: destinations.length
     readonly property real e: Math.max(0, Math.min(1.08, morph.value))
-    // True while the rail grows or shrinks. Content beside it should not re-lay out every
-    // frame meanwhile (see the library grid).
+    // True while the rail grows or shrinks.
     readonly property bool moving: morph.moving
     readonly property real collapsedWidth: 96
     readonly property real expandedWidth: 232

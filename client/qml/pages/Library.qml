@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Effects
 import Asobia.Kit
 import Asobia.App
 
@@ -13,38 +14,66 @@ Item {
     required property var backend
     // Side margin of the content pane.
     required property real side
-    // True while the navigation rail grows or shrinks.
-    property bool railMoving: false
     // The platform's spelling of the search shortcut (Ctrl+F, or Cmd+F on macOS).
     property string findHint: ""
     // Room kept free at the right end of the top bar (the window buttons sit there).
     property real trailingInset: 0
 
-    // The grid lays out for this width and side margin. A single change (maximise, snap) is
-    // taken at once. During a live resize (changes coming faster than Theme.resizeRest) and
-    // while the rail grows or shrinks, they wait until the width rests: cards would otherwise
-    // change size every frame, a relayout of the whole grid per frame (the jerky resize), and
-    // an image-filled Shape (a cover) must never change size every frame (it leaks in Qt 6.11
-    // and 6.12, spike S1). Meanwhile the cards keep their size and the grid only moves whole
-    // columns as its width passes them.
-    property real layoutWidth: width
-    property real layoutSide: side
+    // ---- the grid's layout, in steps
+    //
+    // The column count and the card width come from the page width, quantised: the card width
+    // is a multiple of `cardWidthStep`, and what is left of a row stays on the right. The grid
+    // takes a new layout as one step: the cards fly to their new places and change size on
+    // springs (GameCard), the same motion as after a filter change. A step that comes alone
+    // (maximise, snap, the rail growing) is taken at once. While the width keeps changing (a
+    // live resize) the steps are taken at most once per Theme.layoutStep, each from the latest
+    // width, so the grid follows the window without ever relaying out its cards per pixel.
+    // Covers keep a constant size and only scale (GameCard): an image-filled Shape must never
+    // change size every frame (it leaks in Qt 6.11 and 6.12, spike S1).
+    readonly property real cardWidthStep: 4
+    property var layout: ({ columns: 2, cardW: 148 })
+    function layoutFor(w, side) {
+        const gap = Theme.gridGap
+        const target = Math.max(148, Math.min(220, w / 9.5))
+        const room = w - 2 * side
+        const columns = Math.max(2, Math.floor((room + gap) / (target + gap)))
+        const exact = (room - (columns - 1) * gap) / columns
+        return { columns: columns, cardW: Math.max(cardWidthStep, Math.floor(exact / cardWidthStep) * cardWidthStep) }
+    }
+    // Takes the layout for the current width now. True when it changed.
     function takeLayout() {
-        layoutWidth = width
-        layoutSide = side
+        const next = layoutFor(width, side)
+        if (next.columns === layout.columns && next.cardW === layout.cardW)
+            return false
+        if (cards.count > 0)
+            shell.allowReflow()
+        layout = next
+        return true
     }
-    onWidthChanged: {
-        if (railMoving)
+    function widthMoved() {
+        if (width <= 0)
             return
-        if (!resizeRest.running)
-            takeLayout()
-        resizeRest.restart()
+        if (layoutStep.running) {
+            layoutStep.pending = true
+            return
+        }
+        takeLayout()
+        layoutStep.start()
     }
-    onRailMovingChanged: if (!railMoving) takeLayout()
+    onWidthChanged: widthMoved()
+    onSideChanged: widthMoved()
+    Component.onCompleted: layout = layoutFor(width, side)
     Timer {
-        id: resizeRest
-        interval: Theme.resizeRest
-        onTriggered: if (!page.railMoving) page.takeLayout()
+        id: layoutStep
+        property bool pending: false
+        interval: Theme.layoutStep
+        onTriggered: {
+            if (!pending)
+                return
+            pending = false
+            page.takeLayout()
+            restart()
+        }
     }
 
     readonly property bool loadingShown: loading.visible
@@ -53,12 +82,26 @@ Item {
 
     readonly property alias grid: cards
     readonly property alias search: search
+    readonly property alias topBar: topBar
+    readonly property alias barButtons: buttons
     readonly property bool scrolling: cards.moving || scrollSpring.running
+    // The grid's position when it is scrolled to the top (its content starts below the top bar).
+    readonly property real scrollTop: cards.originY - cards.topMargin
+    // To the top, without motion. (GridView's positionViewAtBeginning() leaves out the top
+    // margin: the headline would stay under the top bar.)
+    function scrollToTop() {
+        scrollSpring.stop()
+        cards.cancelFlick()
+        cards.contentY = scrollTop
+    }
+    // Something scrolled in under the top bar: the bar's pills then stand out with a shadow.
+    readonly property bool underBar: cards.contentY > scrollTop + 1
 
+    // The grid fills the page; the top bar floats over it, and the cards scroll on under the
+    // search bar and the buttons (there is no band or clip below the bar).
     GridView {
         id: cards
         anchors.fill: parent
-        anchors.topMargin: Theme.topBarHeight
         focus: true
         activeFocusOnTab: true
         clip: true
@@ -67,13 +110,14 @@ Item {
         Accessible.role: Accessible.List
 
         readonly property real gap: Theme.gridGap
-        readonly property real target: Math.max(148, Math.min(220, page.layoutWidth / 9.5))
-        readonly property int columns: Math.max(2, Math.floor((page.layoutWidth - 2 * page.layoutSide + gap) / (target + gap)))
-        readonly property real cardW: Math.floor((page.layoutWidth - 2 * page.layoutSide - (columns - 1) * gap) / columns)
+        readonly property int columns: page.layout.columns
+        readonly property real cardW: page.layout.cardW
         readonly property real cardH: Math.round(cardW * 1.5) + Theme.cardTextHeight
-        leftMargin: page.layoutSide
-        rightMargin: page.layoutSide - gap
-        topMargin: 0
+        leftMargin: page.side
+        // Exactly `columns` cells fit between the margins: GridView counts its columns itself
+        // from the width, and between two steps of the layout the width moves on its own.
+        rightMargin: width - page.side - columns * cellWidth
+        topMargin: Theme.topBarHeight
         bottomMargin: 40
         cellWidth: cardW + gap
         cellHeight: cardH + gap + 8
@@ -89,7 +133,7 @@ Item {
         highlightFollowsCurrentItem: false
 
         header: Item {
-            width: cards.width - 2 * page.layoutSide
+            width: cards.width - 2 * page.side
             height: Theme.libraryHeaderHeight
             Row {
                 id: headline
@@ -172,6 +216,14 @@ Item {
         function ensureVisible(i) {
             const before = contentY
             positionViewAtIndex(i, GridView.Contain)
+            // Contain counts the strip under the top bar as visible: a card there goes lower,
+            // out from under the bar.
+            // The first row shows the headline above it too.
+            const item = itemAtIndex(i)
+            if (i < columns)
+                contentY = page.scrollTop
+            else if (item && item.y < contentY + topMargin)
+                contentY = Math.max(page.scrollTop, item.y - topMargin)
             const after = contentY
             if (Math.abs(after - before) < 1)
                 return
@@ -218,16 +270,17 @@ Item {
             }
         }
 
-        // Thin scroll indicator, only while moving.
+        // Thin scroll indicator, only while moving, in the part of the page below the top bar.
         Rectangle {
             parent: cards
             x: cards.width - 8
             width: 4
             radius: Theme.cornerHairline
             color: Theme.outline
-            readonly property real ratio: cards.height / Math.max(1, cards.contentHeight + cards.topMargin + cards.bottomMargin + Theme.libraryHeaderHeight)
-            height: Math.max(40, cards.height * ratio)
-            y: Math.max(0, (cards.contentY - cards.originY) * ratio)
+            readonly property real track: cards.height - cards.topMargin
+            readonly property real ratio: track / Math.max(1, cards.contentHeight + cards.bottomMargin + Theme.libraryHeaderHeight)
+            height: Math.max(40, track * ratio)
+            y: cards.topMargin + Math.max(0, (cards.contentY - page.scrollTop) * ratio)
             opacity: barFade.value
             visible: ratio < 1 && opacity > 0.01
             Spring {
@@ -242,7 +295,7 @@ Item {
         const n = cards.count
         if (n === 0)
             return 0
-        const step = cards.columns * Math.max(1, Math.floor(cards.height / cards.cellHeight))
+        const step = cards.columns * Math.max(1, Math.floor((cards.height - cards.topMargin) / cards.cellHeight))
         switch (key) {
         case Qt.Key_Home: return 0
         case Qt.Key_End: return n - 1
@@ -262,7 +315,7 @@ Item {
     // Nothing matched: say so and offer the way back.
     EmptyState {
         anchors.fill: cards
-        anchors.topMargin: Theme.libraryHeaderHeight
+        anchors.topMargin: Theme.topBarHeight + Theme.libraryHeaderHeight
         visible: page.backend.count === 0 && page.backend.total > 0 && page.backend.status !== "connecting"
         shape: "softBurst"
         icon: "search"
@@ -281,10 +334,17 @@ Item {
         onActionTriggered: page.shell.resetFilters()
     }
 
+    // The page below the top bar.
+    Item {
+        id: belowBar
+        anchors.fill: parent
+        anchors.topMargin: Theme.topBarHeight
+    }
+
     // While the library is on its way.
     LoadingIndicator {
         id: loading
-        anchors.centerIn: cards
+        anchors.centerIn: belowBar
         visible: page.backend.status === "connecting" && page.backend.total === 0
         contained: true
         size: 64
@@ -296,7 +356,7 @@ Item {
     EmptyState {
         id: failure
         anchors.fill: cards
-        anchors.topMargin: Theme.libraryHeaderHeight
+        anchors.topMargin: Theme.topBarHeight + Theme.libraryHeaderHeight
         visible: page.backend.status === "failed" && page.backend.total === 0
         shape: "softBurst"
         icon: "info"
@@ -312,7 +372,7 @@ Item {
     EmptyState {
         id: noGames
         anchors.fill: cards
-        anchors.topMargin: Theme.libraryHeaderHeight
+        anchors.topMargin: Theme.topBarHeight + Theme.libraryHeaderHeight
         visible: page.backend.status === "ready" && page.backend.total === 0
         shape: "cookie12"
         icon: "stadia_controller"
@@ -322,45 +382,99 @@ Item {
         body: qsTrId("library.empty.none_body")
     }
 
-    // The search bar sits on the pane itself, also while the grid scrolls (the grid is clipped
-    // below it), with no bar of its own.
-    SearchBar {
-        id: search
-        x: page.side - 8
-        y: 16
-        restWidth: Math.min(520, page.width * 0.42)
-        focusWidth: Math.min(720, page.width * 0.6)
-        //% "Search the library"
-        placeholder: qsTrId("library.search.placeholder")
-        //% "Clear"
-        clearTip: qsTrId("library.search.clear")
-        shortcutHint: page.findHint
-        //% "Esc"
-        leaveHint: qsTrId("library.search.leave_hint")
-        onQueryChanged: page.shell.searchChanged()
-        onLeaveDown: cards.forceActiveFocus()
-    }
-    Row {
-        anchors.right: parent.right
-        anchors.rightMargin: page.side - 8 + page.trailingInset
-        y: 20
-        spacing: 4
-        IconButton {
-            size: 48
-            icon: "palette"
-            //% "Dynamic scheme variant"
-            tip: qsTrId("shell.palette")
-            onClicked: page.shell.cycleVariant()
+    // ---- the top bar: the search bar and the buttons float over the grid
+    //
+    // No band of its own: the cards scroll on under it and show around the pills. Once
+    // something has scrolled in under the bar, the pills cast a soft shadow, and the buttons on
+    // the right get a pill of their own (they have no container at rest), so both stay
+    // readable over covers. The bar is the window's drag area too (Main.qml): its empty parts
+    // move the window, the pills and buttons stay the app's. It takes the hover from what lies
+    // under it, so a card half under the bar does not light up through it.
+    Item {
+        id: topBar
+        width: page.width
+        height: Theme.topBarHeight
+        HoverHandler {
+            blocking: true
         }
-        IconButton {
-            size: 48
-            icon: Theme.dark ? "light_mode" : "dark_mode"
-            tip: Theme.dark
-                 //% "Light theme (Ctrl+T)"
-                 ? qsTrId("shell.theme_light_shortcut")
-                 //% "Dark theme (Ctrl+T)"
-                 : qsTrId("shell.theme_dark_shortcut")
-            onClicked: Theme.setDark(!Theme.dark, true)
+        Spring {
+            id: barLift
+            motion: "effectsDefault"
+            target: page.underBar ? 1 : 0
+        }
+        RectangularShadow {
+            x: search.x
+            y: search.y
+            width: search.width
+            height: search.height
+            radius: search.height / 2
+            offset.y: 2
+            blur: 10
+            color: Theme.alpha(Theme.shadow, 0.3 * barLift.value)
+            visible: barLift.value > 0.01
+        }
+        RectangularShadow {
+            x: buttonsPill.x
+            y: buttonsPill.y
+            width: buttonsPill.width
+            height: buttonsPill.height
+            radius: buttonsPill.radius
+            offset.y: 2
+            blur: 10
+            color: Theme.alpha(Theme.shadow, 0.3 * barLift.value)
+            visible: barLift.value > 0.01
+        }
+        Surface {
+            id: buttonsPill
+            role: "surfaceContainerHigh"
+            x: buttons.x - 4
+            y: search.y
+            width: buttons.width + 8
+            height: search.height
+            radius: height / 2
+            opacity: barLift.value
+            visible: opacity > 0.01
+        }
+
+        SearchBar {
+            id: search
+            x: page.side - 8
+            y: 16
+            restWidth: Math.min(520, page.width * 0.42)
+            focusWidth: Math.min(720, page.width * 0.6)
+            //% "Search the library"
+            placeholder: qsTrId("library.search.placeholder")
+            //% "Clear"
+            clearTip: qsTrId("library.search.clear")
+            shortcutHint: page.findHint
+            //% "Esc"
+            leaveHint: qsTrId("library.search.leave_hint")
+            onQueryChanged: page.shell.searchChanged()
+            onLeaveDown: cards.forceActiveFocus()
+        }
+        Row {
+            id: buttons
+            anchors.right: parent.right
+            anchors.rightMargin: page.side - 8 + page.trailingInset
+            y: 20
+            spacing: 4
+            IconButton {
+                size: 48
+                icon: "palette"
+                //% "Dynamic scheme variant"
+                tip: qsTrId("shell.palette")
+                onClicked: page.shell.cycleVariant()
+            }
+            IconButton {
+                size: 48
+                icon: Theme.dark ? "light_mode" : "dark_mode"
+                tip: Theme.dark
+                     //% "Light theme (Ctrl+T)"
+                     ? qsTrId("shell.theme_light_shortcut")
+                     //% "Dark theme (Ctrl+T)"
+                     : qsTrId("shell.theme_dark_shortcut")
+                onClicked: Theme.setDark(!Theme.dark, true)
+            }
         }
     }
 }

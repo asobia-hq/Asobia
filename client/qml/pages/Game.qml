@@ -198,7 +198,6 @@ FocusScope {
                 lineHeight: 0.98
                 verticalAlignment: Text.AlignBottom
                 font.letterSpacing: Theme.gameTitleTracking
-                renderType: Text.CurveRendering
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
             }

@@ -155,8 +155,9 @@ fn windows_icon_and_libraries() {
     println!("cargo::rerun-if-changed=asobia-ui.rc");
     println!("cargo::rerun-if-changed=../assets/logo/asobia.ico");
     // cpp/window_frame.cpp: user32 (windows, messages, metrics), dwmapi
-    // (DwmSetWindowAttribute), shell32 (SHAppBarMessage).
+    // (DwmSetWindowAttribute), shell32 (SHAppBarMessage), gdi32 (the background brush).
     println!("cargo::rustc-link-lib=user32");
+    println!("cargo::rustc-link-lib=gdi32");
     println!("cargo::rustc-link-lib=dwmapi");
     println!("cargo::rustc-link-lib=shell32");
     #[cfg(windows)]

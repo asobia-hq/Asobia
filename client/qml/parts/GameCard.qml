@@ -31,11 +31,19 @@ Item {
     property real cardWidth: 180
     readonly property real coverHeight: Math.round(cardWidth * 1.5)
     readonly property real cardHeight: coverHeight + Theme.cardTextHeight
+    // The cover image's own layout width (the widest card) and decode width. The game page's
+    // flying cover asks for the same decode width, so it starts from the pixmap cache.
+    readonly property real coverBaseWidth: 220
+    readonly property int coverDecodeWidth: 220
     readonly property alias coverItem: coverSlot
     readonly property alias body: body
     readonly property alias containerItem: container
     readonly property alias titleItem: titleText
     readonly property alias quickItem: quick
+    // The size on screen over the laid-out size (1 at rest), and the cover art (an image or a
+    // generated cover).
+    readonly property real shownScale: resize.value
+    readonly property Item coverArt: coverLoader.item
 
     readonly property bool keyboardCurrent: GridView.isCurrentItem && GridView.view.activeFocus && Theme.keyboard
     readonly property bool active: !shell.detailOpen
@@ -74,6 +82,18 @@ Item {
     // Reflow (FLIP): the slot moves at once, the body springs over from where it was.
     Spring { id: moveX; motion: "spatialDefault"; epsilon: 0.5 }
     Spring { id: moveY; motion: "spatialDefault"; epsilon: 0.5 }
+    // Resize (FLIP too): a new card width is laid out at once, and the body springs over from
+    // the size it had by scaling (the width on screen over the laid-out width). Nothing is
+    // laid out again per frame, and the cover never changes size.
+    Spring { id: resize; motion: "spatialDefault"; epsilon: 0.001; target: 1 }
+    property real _lw: NaN
+    onCardWidthChanged: {
+        if (shell.animateReflow && _lastId === gameId && _lw > 0) {
+            resize.value = resize.value * _lw / cardWidth
+            resize.kick()
+        }
+        _lw = cardWidth
+    }
     // Entrance (startup, sort change, inserted rows). Starts at 0 when the shell is running an
     // entrance wave, so the order of onCompleted handlers does not matter.
     property bool entered: !shell.entranceOpen
@@ -107,6 +127,7 @@ Item {
         onTriggered: card.entered = true
     }
     Component.onCompleted: {
+        _lw = cardWidth
         if (!entered)
             playEnter(shell.entranceDelay(card))
     }
@@ -117,13 +138,15 @@ Item {
     GridView.onPooled: {
         enterDelay.stop()
         entered = true
-        lift.snap(); corner.snap(); tone.snap(); moveX.snap(); moveY.snap(); enter.snap()
+        lift.snap(); corner.snap(); tone.snap(); moveX.snap(); moveY.snap(); enter.snap(); resize.snap()
         _lx = NaN
+        _lw = NaN
         _lastId = ""
     }
     GridView.onReused: {
         _lx = x
         _ly = y
+        _lw = cardWidth
         _lastId = gameId
         if (shell.entranceOpen)
             playEnter(shell.entranceDelay(card))
@@ -166,6 +189,7 @@ Item {
         height: card.cardHeight
         opacity: Math.max(0, Math.min(1, enter.value)) * (card.shell.flyingId === card.gameId ? 0 : 1)
         scale: 0.94 + 0.06 * enter.value
+        transform: Scale { xScale: resize.value; yScale: resize.value }
         visible: opacity > 0.001
 
         // A lit card's cover grows by 2 %; its edges move out by growX and growY.
@@ -228,7 +252,7 @@ Item {
                 radius: corner.value
             }
             Loader {
-                anchors.fill: parent
+                id: coverLoader
                 sourceComponent: card.cover !== "" ? coverComp : fallbackComp
             }
 
@@ -348,21 +372,38 @@ Item {
         }
     }
 
+    // The cover image is laid out once at the widest card size and scaled to the card: an
+    // image-filled Shape never changes size, also not when the grid's layout steps (see
+    // `resize` above and Library.qml). Its corner is divided by the scale, so it looks the same.
     Component {
         id: coverComp
         RoundedImage {
+            width: card.coverBaseWidth
+            height: Math.round(card.coverBaseWidth * 1.5)
+            scale: card.cardWidth / card.coverBaseWidth
+            transformOrigin: Item.TopLeft
             source: card.cover
-            radius: corner.value
-            // Steam portraits are at least 300 px wide.
-            decodeWidth: Math.min(300, Math.ceil(card.cardWidth))
+            radius: corner.value / scale
+            decodeWidth: card.coverDecodeWidth
         }
     }
+    // A generated cover is no Shape, but it is laid out and scaled the same way: its title is
+    // then not set again at a new size on every layout step. Its margins and the play button's
+    // corner are given in its own units. The title moves up out of the play button's way
+    // while the card is lit.
     Component {
         id: fallbackComp
         FallbackCover {
+            width: card.coverBaseWidth
+            height: Math.round(card.coverBaseWidth * 1.5)
+            scale: card.cardWidth / card.coverBaseWidth
+            transformOrigin: Item.TopLeft
             name: card.name
             hue: card.hue
-            radius: corner.value
+            radius: corner.value / scale
+            titleMargin: 14 / scale
+            buttonBox: (quick.width + quick.anchors.margins) / scale
+            keepClear: Math.max(0, Math.min(1, pop.value))
         }
     }
 }

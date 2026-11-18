@@ -19,6 +19,8 @@ Text {
     // Plain text, always: titles come from the daemon, and rich text would render markup
     // and even fetch <img> URLs.
     textFormat: Text.PlainText
+    // Distance-field text for every role; why: Theme.textRenderType.
+    renderType: Theme.textRenderType
     font.family: Theme.flex
     // Vertical-only hinting keeps glyph spacing even (without it the software renderer and
     // Linux draw gaps inside words).

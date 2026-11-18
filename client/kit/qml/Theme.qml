@@ -230,6 +230,21 @@ QtObject {
     readonly property bool fontsReady: _flexFont.status === FontLoader.Ready
                                        && _symbolsFont.status === FontLoader.Ready
                                        && _symbolsFilledFont.status === FontLoader.Ready
+    // How text is drawn, every role alike: Qt's distance-field text. Compared on the GPU
+    // (D3D11) at 100, 125 and 150 % on 18.11.2026, Roboto Flex at the type roles:
+    // - curve rendering (Text.CurveRendering) leaves thin seams inside big glyphs at fractional
+    //   scales and positions: Roboto Flex is variable, its letters are overlapping contours
+    //   (the bar and stem of a "t", the bowl of an "a"), and the curve renderer smooths the
+    //   edge of each contour, also where it lies inside another one. That was the striped game
+    //   page title;
+    // - native rendering with vertical hinting moves overlapping contours apart at display
+    //   sizes (a broken "t" at 76 px), and full hinting spaces small text unevenly;
+    // - distance fields draw every size clean, and they scale without a new rasterisation,
+    //   which the page transitions and the card resize do all the time. Small text looks the
+    //   same as native.
+    // The software renderer (QT_QUICK_BACKEND=software, the headless smoke test) ignores this
+    // and rasterises every glyph itself.
+    readonly property int textRenderType: Text.QtRendering
     // [size, line height, tracking, weight, emphasized weight]
     readonly property var typeScale: ({
         displayLarge: [57, 64, -0.25, 400, 500],
@@ -320,7 +335,8 @@ QtObject {
     readonly property real windowGlyph: 10             // box of a window button's glyph (px)
     readonly property real windowGlyphStroke: 1.5      // its line width
     readonly property real windowGlyphCorner: 2        // corners of the maximise square
-    // A window whose width has not changed for this long has stopped resizing: the library
-    // grid then takes the new card size (a wait, not motion).
-    readonly property int resizeRest: 150
+    // While the window is being resized, the library grid takes a new layout (column count,
+    // card size) at most this often; the cards then glide into it on springs (a wait between
+    // steps, not motion).
+    readonly property int layoutStep: 120
 }

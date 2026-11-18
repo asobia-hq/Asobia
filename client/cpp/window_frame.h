@@ -11,6 +11,7 @@
 #include <QtCore/QList>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
+#include <QtGui/QColor>
 #include <QtQml/qqmlregistration.h>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
@@ -40,13 +41,17 @@ class WindowFrame : public QObject, public QAbstractNativeEventFilter
     Q_PROPERTY(bool maximizePressed READ maximizePressed NOTIFY maximizePressedChanged)
     // The system asks for less motion (Windows: "Animation effects" off).
     Q_PROPERTY(bool reducedMotion READ reducedMotion CONSTANT)
+    // The colour the system paints parts of the window with before Qt has drawn them: the
+    // strips a live resize uncovers, and the window before its first frame (Windows, both
+    // frames). Bind it to the window's own colour, so those strips never flash white.
+    Q_PROPERTY(QColor background READ background WRITE setBackground NOTIFY backgroundChanged)
 
 public:
     explicit WindowFrame(QObject *parent = nullptr);
     ~WindowFrame() override;
 
     bool custom() const { return m_custom; }
-    bool isNative() const { return m_hwnd != nullptr; }
+    bool isNative() const { return m_hwnd != nullptr && m_custom; }
     QQuickWindow *window() const { return m_window; }
     void setWindow(QQuickWindow *window);
     QList<QObject *> dragAreas() const;
@@ -56,6 +61,8 @@ public:
     bool maximizeHovered() const { return m_maximizeHovered; }
     bool maximizePressed() const { return m_maximizePressed; }
     bool reducedMotion() const { return m_reducedMotion; }
+    QColor background() const { return m_background; }
+    void setBackground(const QColor &color);
 
     // What the pointer at a scene position is over: "maximize", "caption" or "client".
     // The hit test of the system uses the same answer; the smoke test asks it directly.
@@ -70,6 +77,7 @@ signals:
     void maximizeButtonChanged();
     void maximizeHoveredChanged();
     void maximizePressedChanged();
+    void backgroundChanged();
     // A click on the maximise button that the system delivered (see maximizeButton).
     void maximizeClicked();
 
@@ -78,6 +86,7 @@ private:
     Hit hitTest(QPointF scenePos) const;
     void setMaximizeHovered(bool hovered);
     void setMaximizePressed(bool pressed);
+    void applyBackground();
 
     bool m_custom = false;
     bool m_reducedMotion = false;
@@ -86,5 +95,8 @@ private:
     QPointer<QQuickItem> m_maximizeButton;
     bool m_maximizeHovered = false;
     bool m_maximizePressed = false;
-    void *m_hwnd = nullptr; // HWND of the managed window, only while the frame is native
+    QColor m_background;
+    void *m_brush = nullptr; // HBRUSH in m_background, made on the first WM_ERASEBKGND after a change
+    int m_darkFrame = -1;    // the dark mode last asked of the system frame (-1: not yet)
+    void *m_hwnd = nullptr;  // HWND of the managed window (Windows platform, either frame)
 };

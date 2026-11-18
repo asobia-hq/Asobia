@@ -18,6 +18,12 @@
 // - Over HTMAXBUTTON the pointer is in the "non-client" area: Qt sees no hover or clicks there,
 //   so hover and press of that button are tracked here (WM_NCMOUSEMOVE, WM_NCMOUSELEAVE,
 //   WM_NCLBUTTONDOWN/UP) and handed to QML through properties and maximizeClicked().
+// - WM_ERASEBKGND (either frame): a live resize uncovers strips of the window before Qt has
+//   drawn them, and Windows shows them in whatever the window's background holds, white by
+//   default (Qt answers the message without painting). They are painted in `background`, the
+//   window's own colour, instead. The swapchain Qt renders with (D3D11, flip model, no
+//   scaling) covers only the size of its last frame, so during a resize the strips beyond
+//   it show this background until the next frame.
 #include "window_frame.h"
 
 #include <QtCore/QCoreApplication>
@@ -80,6 +86,7 @@ QQuickItem *topChildAt(const QQuickItem *parent, QPointF scenePos)
 // Windows 11 attribute and value (dwmapi.h of SDK 22000+), spelled out for older SDKs.
 constexpr DWORD kWindowCornerPreference = 33; // DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD kCornerRound = 2;             // DWMWCP_ROUND
+constexpr DWORD kImmersiveDarkMode = 20;      // DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 10 20H1+)
 // A self-hiding taskbar shows itself when the pointer touches its screen edge; a maximised
 // window covering that edge would block it, so the window leaves this many pixels free.
 constexpr int kAutoHideTaskbarGap = 2;
@@ -136,6 +143,10 @@ WindowFrame::~WindowFrame()
 {
     if (m_hwnd)
         QCoreApplication::instance()->removeNativeEventFilter(this);
+#ifdef Q_OS_WIN
+    if (m_brush)
+        DeleteObject(static_cast<HBRUSH>(m_brush));
+#endif
 }
 
 void WindowFrame::setWindow(QQuickWindow *window)
@@ -147,12 +158,15 @@ void WindowFrame::setWindow(QQuickWindow *window)
 #ifdef Q_OS_WIN
     // The offscreen platform (smoke test) has no real window: the buttons are drawn, the
     // frame stays a plain Qt window.
-    if (!m_custom || QGuiApplication::platformName() != QLatin1String("windows"))
+    if (QGuiApplication::platformName() != QLatin1String("windows"))
         return;
     const QSize size = window->size();
     const HWND hwnd = reinterpret_cast<HWND>(window->winId()); // creates the native window
     m_hwnd = hwnd;
     QCoreApplication::instance()->installNativeEventFilter(this);
+    applyBackground();
+    if (!m_custom)
+        return; // the system frame: only the background (WM_ERASEBKGND) is ours
     // Windows 11 rounds the corners of normal windows anyway; asked for explicitly so a frame
     // without a title bar never comes out square. Older Windows ignore the attribute.
     DwmSetWindowAttribute(hwnd, kWindowCornerPreference, &kCornerRound, sizeof(kCornerRound));
@@ -233,6 +247,36 @@ void WindowFrame::setMaximizeHovered(bool hovered)
     emit maximizeHoveredChanged();
 }
 
+void WindowFrame::setBackground(const QColor &color)
+{
+    if (m_background == color)
+        return;
+    m_background = color;
+    applyBackground();
+    emit backgroundChanged();
+}
+
+// Runs on every colour step of a re-tint, so it stays cheap: no repaint, and the brush is
+// made only when the system next asks for it (WM_ERASEBKGND).
+void WindowFrame::applyBackground()
+{
+#ifdef Q_OS_WIN
+    if (m_brush) {
+        DeleteObject(static_cast<HBRUSH>(m_brush));
+        m_brush = nullptr;
+    }
+    if (!m_hwnd || !m_background.isValid())
+        return;
+    // The system's own parts of the frame (the 1 px top border on Windows 10, the whole title
+    // bar with ASOBIA_FRAME=system) go dark with a dark background.
+    const BOOL dark = m_background.lightnessF() < 0.5;
+    if (dark != m_darkFrame) {
+        m_darkFrame = dark;
+        DwmSetWindowAttribute(static_cast<HWND>(m_hwnd), kImmersiveDarkMode, &dark, sizeof(dark));
+    }
+#endif
+}
+
 void WindowFrame::setMaximizePressed(bool pressed)
 {
     if (m_maximizePressed == pressed)
@@ -258,6 +302,19 @@ bool WindowFrame::nativeEventFilter(const QByteArray &eventType, void *message, 
             *result = value;
         return true;
     };
+
+    if (msg->message == WM_ERASEBKGND) {
+        if (!m_background.isValid())
+            return false;
+        if (!m_brush)
+            m_brush = CreateSolidBrush(RGB(m_background.red(), m_background.green(), m_background.blue()));
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        FillRect(reinterpret_cast<HDC>(msg->wParam), &client, static_cast<HBRUSH>(m_brush));
+        return answer(1); // erased
+    }
+    if (!m_custom)
+        return false;
 
     switch (msg->message) {
     case WM_NCCALCSIZE: {
