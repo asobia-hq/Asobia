@@ -1126,8 +1126,6 @@ Item {
         property var steps: []
         property var card: null
         property var under: null
-        property int titled: -1
-        property point titleCorner
         property real h0: 0
         property real w0: 0
         property string firstStore: ""
@@ -1487,69 +1485,12 @@ Item {
                     shell.height = h0
                 },
                 400,
-                // A generated cover whose title runs into the play button's corner: lit, the
-                // title shrinks from its bottom left corner until the lines beside the button
-                // end left of it (or, if that would take less than the minimum scale, stays
-                // full size); unlit, it is full size again.
-                () => {
-                    titled = -1
-                    for (let k = 0; k < grid.count && titled < 0; k++) {
-                        const c = grid.itemAtIndex(k)
-                        if (c && c.cover === "" && c.coverArt && c.coverArt.titleMeetsButton)
-                            titled = k
-                    }
-                    if (titled < 0)
-                        return
-                    const t = grid.itemAtIndex(titled).coverArt.titleItem
-                    const c = grid.itemAtIndex(titled)
-                    titleCorner = t.mapToItem(c.coverItem, 0, t.height)
-                    Theme.keyboard = true
-                    smoke.page.focusCards()
-                    grid.currentIndex = titled
-                },
-                900,
-                () => {
-                    if (titled < 0) {
-                        smoke.backend.log("no generated cover's title reaches the play button at this card width")
-                        return
-                    }
-                    const c = grid.itemAtIndex(titled)
-                    const art = c.coverArt
-                    const t = art.titleItem
-                    const q = c.quickItem
-                    // How far each line keeps from the button's resting box: to its left, or
-                    // above it (the larger of the two counts); the smallest over all lines.
-                    let gap = 1e9
-                    for (const line of art.lines) {
-                        const end = t.mapToItem(c.coverItem, line.right, line.bottom)
-                        gap = Math.min(gap, Math.max(q.x - end.x, q.y - end.y))
-                    }
-                    const corner = t.mapToItem(c.coverItem, 0, t.height)
-                    const fits = art.fitScale < 1
-                    smoke.check("a lit card's generated title shrinks to " + art.titleScale.toFixed(3) + " (fit "
-                                + art.fitScale.toFixed(2) + ", minimum " + art.minTitleScale + ")",
-                                c.active && Math.abs(art.titleScale - art.fitScale) < 0.01
-                                && (art.fitScale === 1 || art.fitScale >= art.minTitleScale))
-                    smoke.check("a lit card's shrunk title keeps its bottom left corner (moved "
-                                + Math.hypot(corner.x - titleCorner.x, corner.y - titleCorner.y).toFixed(2) + " px)",
-                                Math.hypot(corner.x - titleCorner.x, corner.y - titleCorner.y) < 0.5)
-                    if (fits)
-                        smoke.check("a lit card's shrunk title ends left of the play button (" + gap.toFixed(1)
-                                    + " px clear)", gap >= 0)
-                    else
-                        smoke.backend.log("the title would get too small to clear the button: it stays full size")
-                    smoke.shot("-lit-title")
-                    Theme.keyboard = false
-                    grid.currentIndex = 0
-                },
-                700,
-                () => {
-                    if (titled < 0)
-                        return
-                    const art = grid.itemAtIndex(titled).coverArt
-                    smoke.check("unlit, the generated title is full size again (" + art.titleScale.toFixed(3) + ")",
-                                Math.abs(art.titleScale - 1) < 0.002)
-                },
+                // Generated covers whose title runs into the play button's corner, at three card
+                // widths (164, 192 and 220 px; at 192 one-line titles need the most room): lit,
+                // every such title in view shrinks from its bottom left corner until its lines
+                // beside the button end left of it, or (only if that takes less than the
+                // minimum scale) stays full size; unlit, it is full size again.
+                () => titleFit.begin([1280, 2080, 2300]),
                 // Sort changes, the first two with the keyboard focus on the third card, the
                 // last from the sort buttons (as a person does it): the rows move (no reset),
                 // every card in view starts its flight from where it was, the ones that move
@@ -1693,6 +1634,149 @@ Item {
         Timer {
             id: extraPause
             onTriggered: extra.next()
+        }
+
+        // Lit generated covers, card by card (see the steps above). At each width, every card in
+        // view with a generated cover is checked: a title clear of the play button at full size
+        // stays so; one that runs under it is lit (the keyboard's current card) and must shrink
+        // from its bottom left corner until its lines beside the button end left of it, or stay
+        // full size only when clearing the button takes less than minTitleScale. Then all go
+        // dark and must be full size again. `begin` holds the walk and continues it at the end.
+        Item {
+            id: titleFit
+            property var queue: []
+            property var card: null
+            property string cardId: ""
+            property int cardIndex: -1
+            property point corner
+            property int litCount: 0
+
+            function begin(widths) {
+                litCount = 0
+                queue = []
+                for (const w of widths)
+                    queue.push(() => { smoke.shell.width = w; smoke.page.scrollToTop() }, 800, () => scan())
+                queue.push(() => { smoke.shell.width = extra.w0 }, 600, () => {
+                    if (smoke.fake === "")
+                        smoke.check("lit generated titles checked: " + litCount, litCount > 0)
+                    else
+                        smoke.backend.log("lit generated titles checked: " + litCount)
+                    extra.next()
+                })
+                run()
+                return "wait"
+            }
+            function run() {
+                while (queue.length > 0) {
+                    const s = queue.shift()
+                    if (typeof s === "number") {
+                        titlePause.interval = s
+                        titlePause.restart()
+                        return
+                    }
+                    s()
+                }
+            }
+            Timer {
+                id: titlePause
+                onTriggered: titleFit.run()
+            }
+
+            function label(c) {
+                return c.cardWidth + " px card " + JSON.stringify(c.name.slice(0, 32))
+            }
+            // How far the title's lines keep from the play button's resting box, in the card's
+            // pixels: to its left or above it (the larger counts); the smallest over all lines.
+            function gap(c) {
+                const art = c.coverArt
+                const t = art.titleItem
+                const q = c.quickItem
+                let g = 1e9
+                for (const line of art.lines) {
+                    const end = t.mapToItem(c.coverItem, line.right, line.bottom)
+                    g = Math.min(g, Math.max(q.x - end.x, q.y - end.y))
+                }
+                return g
+            }
+            // The cards in view with a generated cover (the title and the button are at the
+            // cover's bottom, so that is what must be on screen).
+            function inView() {
+                const grid = smoke.shell.grid
+                const found = []
+                for (let k = 0; k < grid.count; k++) {
+                    const c = grid.itemAtIndex(k)
+                    if (!c || c.cover !== "" || !c.coverArt)
+                        continue
+                    const bottom = c.coverItem.mapToItem(grid, 0, c.coverHeight).y
+                    if (bottom >= c.coverHeight / 2 && bottom <= grid.height)
+                        found.push(k)
+                }
+                return found
+            }
+            function scan() {
+                const grid = smoke.shell.grid
+                const more = []
+                let clear = 0
+                let worst = 1e9
+                for (const k of inView()) {
+                    const c = grid.itemAtIndex(k)
+                    if (c.coverArt.titleMeetsButton) {
+                        more.push(() => light(k), 500, () => measure())
+                    } else {
+                        clear += 1
+                        worst = Math.min(worst, gap(c))
+                    }
+                }
+                if (clear > 0)
+                    smoke.check(grid.cardW + " px cards: " + clear + " generated titles in view keep clear of the play button"
+                                + " at full size (" + worst.toFixed(1) + " px at least)", worst >= 0)
+                more.push(() => {
+                    Theme.keyboard = false
+                    smoke.shell.grid.currentIndex = 0
+                }, 700, () => {
+                    const scales = inView().map(k => grid.itemAtIndex(k).coverArt.titleScale)
+                    smoke.check(grid.cardW + " px cards: unlit, every generated title is full size again ("
+                                + scales.length + " in view)", scales.every(s => Math.abs(s - 1) < 0.002))
+                })
+                queue.unshift(...more)
+            }
+            function light(k) {
+                const grid = smoke.shell.grid
+                card = grid.itemAtIndex(k)
+                cardIndex = k
+                cardId = card.gameId
+                const t = card.coverArt.titleItem
+                corner = t.mapToItem(card.coverItem, 0, t.height)
+                Theme.keyboard = true
+                smoke.page.focusCards()
+                grid.currentIndex = k
+            }
+            function measure() {
+                const c = card
+                if (c === null || c.gameId !== cardId) {
+                    smoke.check("the lit card kept its game", false)
+                    return
+                }
+                const art = c.coverArt
+                const t = art.titleItem
+                const now = t.mapToItem(c.coverItem, 0, t.height)
+                const moved = Math.hypot(now.x - corner.x, now.y - corner.y)
+                const g = gap(c)
+                litCount += 1
+                if (art.fitScale < 1)
+                    smoke.check(label(c) + ": lit, the title shrinks to " + art.titleScale.toFixed(3) + " (fit "
+                                + art.fitScale.toFixed(2) + ", minimum " + art.minTitleScale + "), keeps its bottom left"
+                                + " corner (moved " + moved.toFixed(2) + " px) and ends left of the play button ("
+                                + g.toFixed(1) + " px clear)",
+                                c.active && Math.abs(art.titleScale - art.fitScale) < 0.01
+                                && art.fitScale >= art.minTitleScale - 1e-9 && moved < 0.5 && g >= 0)
+                else
+                    smoke.check(label(c) + ": lit, the title stays full size under the play button, as clearing it"
+                                + " takes less than " + art.minTitleScale + " (scale " + art.titleScale.toFixed(3) + ")",
+                                c.active && Math.abs(art.titleScale - 1) < 0.002
+                                && !art.clearsAt(art.minTitleScale, art.lines, t.height, art.buttonBox))
+                smoke.shot("-lit-title-" + c.cardWidth + "-" + cardIndex)
+            }
         }
 
         // Frame by frame during a flight of the game page: is the card or the flying cover on
