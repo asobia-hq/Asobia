@@ -123,11 +123,26 @@ Item {
     // Something scrolled in under the top bar: the bar's pills then stand out with a shadow.
     readonly property bool underBar: cards.contentY > scrollTop + 1
 
-    // The grid fills the page; the top bar floats over it, and the cards scroll on under the
-    // search bar and the buttons (there is no band or clip below the bar).
+    // The grid fills the page's height; the top bar floats over it, and the cards scroll on
+    // under the search bar and the buttons (there is no band or clip below the bar).
+    //
+    // Its width comes from the layout, not from the page. GridView counts its columns itself,
+    // as floor((width - leftMargin - rightMargin) / cellWidth), and only when its width or
+    // its cellWidth changes, never when a margin does. A right margin bound to the live width
+    // (as it was) was always one change behind: when the width changed, GridView counted with
+    // the old margin, so a narrower frame counted a column less, and with nothing changing
+    // afterwards the grid kept one column too few (two cards and an empty third in a 715 px
+    // pane, 18.11.2026). Now the width holds the layout's columns and half a cell more: the
+    // count is the layout's whatever order the bindings update in, with the side margin a
+    // step behind and however the floating point rounds. It changes only with the layout, so
+    // between two steps of a live resize the grid never counts again on its own. It is as wide
+    // as the page or a little wider (the content pane clips), so flicks and the wheel reach it
+    // up to the right edge.
     GridView {
         id: cards
-        anchors.fill: parent
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: page.side + (columns + 0.5) * cellWidth
         focus: true
         activeFocusOnTab: true
         clip: true
@@ -140,9 +155,6 @@ Item {
         readonly property real cardW: page.layout.cardW
         readonly property real cardH: Math.round(cardW * 1.5) + Theme.cardTextHeight
         leftMargin: page.side
-        // Exactly `columns` cells fit between the margins: GridView counts its columns itself
-        // from the width, and between two steps of the layout the width moves on its own.
-        rightMargin: width - page.side - columns * cellWidth
         topMargin: Theme.topBarHeight
         bottomMargin: 40
         cellWidth: cardW + gap
@@ -165,7 +177,7 @@ Item {
             id: header
             readonly property alias controls: controls
             readonly property alias filtersButton: filtersButton
-            width: cards.width - 2 * page.side
+            width: page.width - 2 * page.side
             height: controls.y + controls.height + 36
             Row {
                 id: headline
@@ -246,7 +258,9 @@ Item {
             if (Theme.keyboard && currentItem && currentItem.activeFocus)
                 ensureVisible(currentIndex)
         }
-        function ensureVisible(i) {
+        // Scrolls the card at `i` into view on a spring, or at once with `jump`.
+        function ensureVisible(i, jump) {
+            scrollSpring.stop()
             const before = contentY
             positionViewAtIndex(i, GridView.Contain)
             // Contain counts the strip under the top bar as visible: a card there goes lower,
@@ -258,7 +272,7 @@ Item {
             else if (item && item.y < contentY + topMargin)
                 contentY = Math.max(page.scrollTop, item.y - topMargin)
             const after = contentY
-            if (Math.abs(after - before) < 1)
+            if (jump || Math.abs(after - before) < 1)
                 return
             contentY = before
             scrollSpring.value = before
@@ -303,10 +317,12 @@ Item {
             }
         }
 
-        // Thin scroll indicator, only while moving, in the part of the page below the top bar.
+        // Thin scroll indicator, only while moving, in the part of the page below the top bar,
+        // at the page's right edge (the grid may reach a little past it).
         Rectangle {
-            parent: cards
-            x: cards.width - 8
+            parent: page
+            z: 1
+            x: page.width - 8
             width: 4
             radius: Theme.cornerHairline
             color: Theme.outline
@@ -347,7 +363,7 @@ Item {
 
     // Nothing matched: say so and offer the way back.
     EmptyState {
-        anchors.fill: cards
+        anchors.fill: parent
         anchors.topMargin: Theme.topBarHeight + page.headerHeight
         visible: page.backend.count === 0 && page.backend.total > 0 && page.backend.status !== "connecting"
         shape: "softBurst"
@@ -388,7 +404,7 @@ Item {
     // The library could not be loaded: say why in words, and offer to try again.
     EmptyState {
         id: failure
-        anchors.fill: cards
+        anchors.fill: parent
         anchors.topMargin: Theme.topBarHeight + page.headerHeight
         visible: page.backend.status === "failed" && page.backend.total === 0
         shape: "softBurst"
@@ -404,7 +420,7 @@ Item {
     // A library without games.
     EmptyState {
         id: noGames
-        anchors.fill: cards
+        anchors.fill: parent
         anchors.topMargin: Theme.topBarHeight + page.headerHeight
         visible: page.backend.status === "ready" && page.backend.total === 0
         shape: "cookie12"

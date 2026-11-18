@@ -132,20 +132,29 @@ the focus goes back to the Filters button; scrolled, a card's cover shows under 
 `Backend.smokePixel`), the search bar stays opaque over it, the bar still drags the window
 there and the card does not light up through the bar; a lit generated cover's title shrinks
 from its bottom left corner until its lines beside the play button end left of it (not below
-`minTitleScale`) and is full size again when the card goes dark; the scrim of the game page ends in the colour under it; on the way to the
-game page and back the card or its flying cover is on screen at every frame, the page's
-container never reaches past the pane and its corners stay concentric with the pane's, the
-cover lands on the card's slot and the card is back on that frame (a card scrolled away gets a
-fading cover instead); and in a live resize (80 frames) the grid follows in layout steps, at most one per
+`minTitleScale`) and is full size again when the card goes dark; a sort change moves the rows
+(no model reset; the big library is reset instead and must take at most 300 ms), every card in
+view starts its flight from where it was and lands in the new order, and the current card keeps
+its game and the focus where it was (on the card, or on the sort buttons), with every frame of
+the change in the log (`sort frame` lines); the scrim of the game page ends in the colour under
+it; on the way to the game page and back the card or its flying cover is on screen at every
+frame, the page's container never reaches past the pane and its corners stay concentric with
+the pane's, the cover lands on the card's slot and the card is back on that frame (a card
+scrolled away gets a fading cover instead); and in a live resize (80 frames) the grid follows
+in layout steps, at most one per
 `Theme.layoutStep`, with card widths on the step, the cards gliding and scaling into each, and
-the layout fitting the width at rest. Every check prints `PASS` or `FAIL`.
+the layout fitting the width at rest; then ten random drags (seeded by `ASOBIA_SMOKE_SEED`, or
+the clock; the seed is logged) stop at random widths and moments, and at rest the grid must
+show the layout computed fresh for the final width: the page's layout, the columns GridView
+really lays out and every card's slot (one `settle:` line per drag in the log). Every check
+prints `PASS` or `FAIL`.
 
 `-Fake` runs it against a fake daemon that misbehaves (`ASOBIA_FAKE`, see
 `src/fake_daemon.rs`): `slow` (filters chosen while loading must apply), `fail` (the error is
 shown in words with Try again, which must work), `hostile` (markup, control characters, a
 5000-character title, a duplicate id, an unknown provider, trailers the window must not play)
-and `big` (`ASOBIA_FAKE_GAMES`
-games, default 30000, over many pages). `-All` runs every scenario in English and Russian.
+and `big` (`ASOBIA_FAKE_GAMES` games, default 30000, over many pages, played ones each with a
+playtime of their own). `-All` runs every scenario in English and Russian.
 `ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library, the game page and the
 window buttons at rest and hovered, the library at each checked width, the filter sheet open
 and applied, the scrolled grid under the top bar, a lit card and the game page with a trailer,
@@ -361,7 +370,17 @@ The QML rules of the agent notes apply; the short version:
   keeps changing; the cards fly to their new places and change size on springs (FLIP: laid out
   at once, then scaled and moved from where they were), as after a filter change. Relaying out
   the grid every frame made the resize jerky; holding the old layout until the width rested
-  (before 18.11.2026) felt laggy.
+  (before 18.11.2026) felt laggy. GridView counts its columns itself and only when its width or
+  cell width changes, so its width comes from the layout (the columns and half a cell more),
+  never from the page: a right margin that made up for the live width (before 18.11.2026)
+  left the grid a column short at rest now and then.
+- **A new sort moves the rows** (`src/backend.rs`, `library_rows::sort_moves`): the rows of the
+  longest run already in the new order stay, every other row moves once, in blocks where they
+  stand together; the cards in view fly to their new places like after a filter change, the
+  ones that come into view rise in. More than `MAX_SORT_MOVES` (2000) moves are a reset with the
+  entrance wave instead: past that, the moves cost more than the reset (measurements next to
+  the constant), and a big library in a scattered new order (30000 games, about as many moves
+  at some 35 us each) would stall the window for about a second.
 - **Text is drawn with distance fields** (`Theme.textRenderType`, set by `M3Text`): Roboto Flex
   has overlapping contours, which curve rendering draws with thin seams at fractional scales
   (the striped game title) and native rendering with hinting breaks apart at display sizes.
@@ -386,8 +405,9 @@ Accepted exceptions to the rules:
   advances by the real frame time like `Spring` and stops with the indicator.
 - Flickable physics (`flickDeceleration`, `maximumFlickVelocity`) are Qt's own scrolling,
   not an animation of ours.
-- A sort change jumps to the top without motion (`scrollToTop()` in `pages/Library.qml`), on
-  purpose: the cards play their entrance wave instead.
+- A sort change jumps to the top without motion (`scrollToTop()` in `pages/Library.qml`), or,
+  with the focus on a card, to that card: a glide through games of the old order would show
+  nothing of the new one. The cards fly instead.
 - Layout sizes in pixels (paddings, the card width range) stay in the screens; colours,
   corners, durations, font sizes and weights are tokens.
 

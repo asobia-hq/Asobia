@@ -283,6 +283,142 @@ pub fn diff_batches(old: &[usize], new: &[usize], rank: &[usize]) -> usize {
     batches
 }
 
+/// One move of rows, as `QAbstractItemModel::beginMoveRows` takes it: the rows
+/// `first..first + count` go before row `to` of the list as it is before this move (`to` is
+/// never inside `first..=first + count`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Move {
+    pub first: usize,
+    pub count: usize,
+    pub to: usize,
+}
+
+/// Applies one [`Move`] to a list, the way the model does.
+pub fn apply_move<T>(list: &mut Vec<T>, m: Move) {
+    let block: Vec<T> = list.drain(m.first..m.first + m.count).collect();
+    let at = if m.to > m.first { m.to - m.count } else { m.to };
+    list.splice(at..at, block);
+}
+
+/// The moves that turn the shown rows `old` into `new`, the same rows in another order (a
+/// new sort), so the grid can fly every card that stays in view to its new place instead of
+/// starting over. `None` when the two lists do not hold the same rows, or when it takes more
+/// than `max` moves (each move is a model signal the grid handles on its own; past a point a
+/// reset is faster, see the bridge).
+///
+/// The rows of the longest run that is already in the new order (the longest increasing
+/// subsequence of their new positions) stay put; every other row moves once, right after
+/// the row that comes before it in the new order. Rows that move together and stand together
+/// move as one block.
+pub fn sort_moves(old: &[usize], new: &[usize], max: usize) -> Option<Vec<Move>> {
+    if old.len() != new.len() {
+        return None;
+    }
+    let n = new.len();
+    let size = old.iter().chain(new).max().map_or(0, |&m| m + 1);
+    let mut target = vec![usize::MAX; size];
+    for (pos, &row) in new.iter().enumerate() {
+        if target[row] != usize::MAX {
+            return None; // a row twice
+        }
+        target[row] = pos;
+    }
+    let mut seen = vec![false; size];
+    for &row in old {
+        if target[row] == usize::MAX || seen[row] {
+            return None;
+        }
+        seen[row] = true;
+    }
+    // Every place where the next row of the new order is not the next row of the old one
+    // must be mended, and one move mends at most three of them (it takes a block out between
+    // two rows and puts it between two others): so far too many moves show here, in one pass,
+    // before working out the moves (which costs n per move).
+    let mut old_pos = vec![0usize; size];
+    for (pos, &row) in old.iter().enumerate() {
+        old_pos[row] = pos;
+    }
+    let breaks = new
+        .windows(2)
+        .filter(|w| old_pos[w[1]] != old_pos[w[0]] + 1)
+        .count()
+        + usize::from(new.first().is_some_and(|&r| old_pos[r] != 0));
+    if breaks.div_ceil(3) > max {
+        return None;
+    }
+    let stay = longest_in_order(old, &target, size);
+    let mut cur = old.to_vec();
+    let mut moves = Vec::new();
+    let mut j = 0;
+    while j < n {
+        let row = new[j];
+        if stay[row] {
+            j += 1;
+            continue;
+        }
+        let at = position(&cur, row);
+        let mut count = 1;
+        while j + count < n
+            && !stay[new[j + count]]
+            && at + count < cur.len()
+            && cur[at + count] == new[j + count]
+        {
+            count += 1;
+        }
+        let to = if j == 0 {
+            0
+        } else {
+            position(&cur, new[j - 1]) + 1
+        };
+        if to != at {
+            let m = Move {
+                first: at,
+                count,
+                to,
+            };
+            apply_move(&mut cur, m);
+            moves.push(m);
+            if moves.len() > max {
+                return None;
+            }
+        }
+        j += count;
+    }
+    debug_assert_eq!(cur, new);
+    Some(moves)
+}
+
+fn position(list: &[usize], row: usize) -> usize {
+    list.iter().position(|&r| r == row).unwrap_or(list.len())
+}
+
+/// For every row id: whether it is in the longest run of `old` whose `target` positions
+/// increase (patience sorting, n log n).
+fn longest_in_order(old: &[usize], target: &[usize], size: usize) -> Vec<bool> {
+    // tails[k]: index into `old` of the smallest tail of a run of length k + 1.
+    let mut tails: Vec<usize> = Vec::new();
+    let mut before = vec![usize::MAX; old.len()];
+    for (i, &row) in old.iter().enumerate() {
+        let t = target[row];
+        let k = tails.partition_point(|&e| target[old[e]] < t);
+        if k > 0 {
+            before[i] = tails[k - 1];
+        }
+        if k == tails.len() {
+            tails.push(i);
+        } else {
+            tails[k] = i;
+        }
+    }
+    let mut stay = vec![false; size];
+    let mut i = tails.last().copied().unwrap_or(usize::MAX);
+    while i != usize::MAX {
+        stay[old[i]] = true;
+        i = before[i];
+    }
+    stay
+}
+
 pub fn protection_name(p: Protection) -> &'static str {
     match p {
         Protection::Protected => "protected",
@@ -505,6 +641,100 @@ mod tests {
         assert_eq!(diff_batches(&[0, 1, 3], &[0, 2, 3], &rank), 2);
         assert_eq!(diff_batches(&[], &[0, 1], &rank), 1);
         assert_eq!(diff_batches(&[0, 1], &[], &rank), 1);
+    }
+
+    fn moved(old: &[usize], moves: &[Move]) -> Vec<usize> {
+        let mut list = old.to_vec();
+        for &m in moves {
+            assert!(
+                m.count > 0 && m.first + m.count <= list.len() && m.to <= list.len(),
+                "{m:?}"
+            );
+            assert!(
+                m.to < m.first || m.to > m.first + m.count,
+                "a move onto itself: {m:?}"
+            );
+            apply_move(&mut list, m);
+        }
+        list
+    }
+
+    #[test]
+    fn sort_moves_turn_the_old_order_into_the_new() {
+        // Nothing to do.
+        assert_eq!(sort_moves(&[3, 1, 2], &[3, 1, 2], 10), Some(Vec::new()));
+        // One row from the end to the front, and from the front to the end: one move each.
+        let m = sort_moves(&[1, 2, 3, 4, 0], &[0, 1, 2, 3, 4], 10).expect("moves");
+        assert_eq!(m.len(), 1);
+        assert_eq!(moved(&[1, 2, 3, 4, 0], &m), [0, 1, 2, 3, 4]);
+        let m = sort_moves(&[4, 0, 1, 2, 3], &[0, 1, 2, 3, 4], 10).expect("moves");
+        assert_eq!(
+            m,
+            [Move {
+                first: 0,
+                count: 1,
+                to: 5
+            }]
+        );
+        // Two rows that stand together and move together: one block.
+        let m = sort_moves(&[5, 6, 0, 1, 2], &[0, 1, 5, 6, 2], 10).expect("moves");
+        assert_eq!(m.len(), 1);
+        assert_eq!(moved(&[5, 6, 0, 1, 2], &m), [0, 1, 5, 6, 2]);
+        // Reversed: all but one row move.
+        let old: Vec<usize> = (0..6).collect();
+        let new: Vec<usize> = (0..6).rev().collect();
+        let m = sort_moves(&old, &new, 10).expect("moves");
+        assert_eq!(moved(&old, &m), new);
+        assert!(m.len() <= 5);
+    }
+
+    #[test]
+    fn sort_moves_hold_for_random_orders() {
+        // xorshift: the same orders every run.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..300 {
+            let n = (next() % 60) as usize;
+            let old: Vec<usize> = (0..n).map(|i| i * 3 + 1).collect();
+            let mut new = old.clone();
+            // A shuffle, or only a few rows swapped (a sort close to the last one).
+            let swaps = if round % 2 == 0 { n } else { 3 };
+            for _ in 0..swaps {
+                if n > 1 {
+                    let a = (next() % n as u64) as usize;
+                    let b = (next() % n as u64) as usize;
+                    new.swap(a, b);
+                }
+            }
+            let m = sort_moves(&old, &new, usize::MAX / 16).expect("moves");
+            assert_eq!(moved(&old, &m), new, "round {round}");
+            let mut target = vec![usize::MAX; 3 * n + 2];
+            for (p, &r) in new.iter().enumerate() {
+                target[r] = p;
+            }
+            let stay = longest_in_order(&old, &target, target.len());
+            let staying = stay.iter().filter(|&&s| s).count();
+            assert!(
+                m.len() <= n - staying,
+                "round {round}: more moves than rows that move"
+            );
+        }
+    }
+
+    #[test]
+    fn sort_moves_refuse_other_rows_and_too_many_moves() {
+        assert_eq!(sort_moves(&[0, 1, 2], &[0, 1], 10), None);
+        assert_eq!(sort_moves(&[0, 1, 2], &[0, 1, 3], 10), None);
+        assert_eq!(sort_moves(&[0, 1, 1], &[1, 0, 1], 10), None);
+        let old: Vec<usize> = (0..40).collect();
+        let new: Vec<usize> = (0..40).map(|i| (i * 7) % 40).collect();
+        assert_eq!(sort_moves(&old, &new, 3), None);
+        assert!(sort_moves(&old, &new, 40).is_some());
     }
 
     #[test]
