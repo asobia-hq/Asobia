@@ -10,6 +10,7 @@
 //! - `ASOBIA_LOG`: also append the log lines to this file.
 //! - `ASOBIA_WINDOW=WxH`, `ASOBIA_THEME=light`: start size and theme.
 //! - `ASOBIA_FRAME=system`: keep the system title bar (Windows; elsewhere it always stays).
+//! - `ASOBIA_FEATHER=1`: the Feather mode (no trailers), until the settings page exists.
 
 mod backend;
 mod daemon_link;
@@ -88,8 +89,19 @@ fn install_translator() {
     }
 }
 
+/// The protocols Qt's FFmpeg backend may open for trailers: local files and HTTPS (over TLS
+/// and TCP), the only locations the protocol allows (`docs/spec/ipc.md`, "Trailers"). FFmpeg
+/// can follow a playlist or a nested URL to other protocols (http, ftp, udp, concat ...);
+/// Qt passes this list to it as `protocol_whitelist`.
+const FFMPEG_PROTOCOLS: &str = "file,https,tls,tcp";
+
 fn main() {
     START.get_or_init(Instant::now);
+    if std::env::var_os("QT_FFMPEG_PROTOCOL_WHITELIST").is_none() {
+        // SAFETY: the first thing main does, before Qt or any other thread starts, so nothing
+        // reads the environment concurrently.
+        unsafe { std::env::set_var("QT_FFMPEG_PROTOCOL_WHITELIST", FFMPEG_PROTOCOLS) };
+    }
     let mut app = QGuiApplication::new();
     install_translator();
     // SAFETY: a plain Qt call on the GUI thread, after the application exists.

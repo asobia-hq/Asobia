@@ -15,6 +15,7 @@ use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 const QML_FILES: &[&str] = &[
     "qml/Main.qml",
     "qml/Smoke.qml",
+    "qml/VideoBench.qml",
     "qml/pages/Library.qml",
     "qml/pages/Game.qml",
     "qml/parts/GameCard.qml",
@@ -48,12 +49,19 @@ fn main() {
         .cpp_file("cpp/app_support.cpp")
         // A QObject in C++: moc runs on the header, QML_ELEMENT puts it into Asobia.App.
         .cpp_file("cpp/window_frame.h")
-        .cpp_file("cpp/window_frame.cpp");
+        .cpp_file("cpp/window_frame.cpp")
+        // The smoke test's offscreen GPU renderer (its probes and benches only).
+        .cpp_file("cpp/render_bench.h")
+        .cpp_file("cpp/render_bench.cpp");
     let release = std::env::var("PROFILE").as_deref() == Ok("release");
     let trims = trimmed_prefixes();
-    // SAFETY: only adds compiler flags and a define to cxx-qt's cc::Build.
+    let rhi_headers = rhi_include_dir();
+    // SAFETY: only adds compiler flags, an include folder and defines to cxx-qt's cc::Build.
     let builder = unsafe {
         builder.cc_builder(|cc| {
+            if let Some(dir) = &rhi_headers {
+                cc.include(dir);
+            }
             // qmlcachegen writes UTF-8 string literals; without /utf-8 MSVC reads them in the
             // ANSI code page and non-ASCII text in compiled bindings turns into mojibake.
             cc.flag_if_supported("/utf-8");
@@ -167,6 +175,26 @@ fn windows_icon_and_libraries() {
     {
         panic!("cannot compile asobia-ui.rc: {e}");
     }
+}
+
+/// Qt's folder holding `rhi/qrhi.h` (`<headers>/QtGui/<version>/QtGui`): QRhi is public with
+/// limited compatibility promises and sits with the private headers. Only the smoke test's
+/// `cpp/render_bench.cpp` uses it. Asked from `qmake -query`.
+fn rhi_include_dir() -> Option<PathBuf> {
+    let qmake = std::env::var_os("QMAKE").unwrap_or_else(|| "qmake".into());
+    let query = |key: &str| {
+        Command::new(&qmake)
+            .args(["-query", key])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|text| text.trim().to_string())
+    };
+    let headers = PathBuf::from(query("QT_INSTALL_HEADERS")?);
+    let version = query("QT_VERSION")?;
+    let dir = headers.join("QtGui").join(version).join("QtGui");
+    dir.join("rhi").join("qrhi.h").is_file().then_some(dir)
 }
 
 /// `lrelease` next to the `qmake` that cxx-qt-build uses, else from `PATH`.

@@ -46,6 +46,9 @@ pub struct Row {
     pub seed: Argb,
     /// The protection state as its wire name (`protected`, `stale`, ...).
     pub protection: &'static str,
+    /// The trailer as a URL the player takes (`file:///...` or `https://...`), empty when
+    /// there is none or the daemon sent something the window does not play ([`trailer_url`]).
+    pub trailer: String,
 }
 
 impl Row {
@@ -77,6 +80,11 @@ impl Row {
             hue,
             seed,
             protection: protection_name(game.protection),
+            trailer: game
+                .trailer
+                .as_deref()
+                .and_then(trailer_url)
+                .unwrap_or_default(),
         }
     }
 
@@ -97,6 +105,52 @@ impl Row {
 
 /// The longest title the window keeps (a daemon could send megabytes).
 pub const MAX_TITLE_CHARS: usize = 300;
+
+/// The longest trailer location the window takes.
+pub const MAX_TRAILER_CHARS: usize = 2048;
+
+/// The daemon's trailer location as a URL the player may open, or `None`: an `https://` URL
+/// with a host, a `file:///` URL, or an absolute local path (made a `file:` URL here, with
+/// the characters that would end or change a URL percent-encoded). Anything else (other
+/// schemes such as `http:` or `qrc:`, relative paths, control characters, more than
+/// [`MAX_TRAILER_CHARS`]) is not played: the protocol allows only these
+/// (`docs/spec/ipc.md`, "Trailers").
+pub fn trailer_url(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw.chars().count() > MAX_TRAILER_CHARS
+        || raw.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("https://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        return (!host.is_empty() && !raw.contains(char::is_whitespace)).then(|| raw.to_string());
+    }
+    if lower.starts_with("file:///") {
+        return Some(raw.to_string());
+    }
+    // Not a URL, not relative, not a network share (\\server\share): the media cache is local.
+    if lower.contains("://")
+        || raw.starts_with("\\\\")
+        || raw.starts_with("//")
+        || !std::path::Path::new(raw).is_absolute()
+    {
+        return None;
+    }
+    let mut url = String::from("file:///");
+    for c in raw.trim_start_matches(['/', '\\']).chars() {
+        match c {
+            '\\' => url.push('/'),
+            '%' => url.push_str("%25"),
+            '#' => url.push_str("%23"),
+            '?' => url.push_str("%3F"),
+            ' ' => url.push_str("%20"),
+            _ => url.push(c),
+        }
+    }
+    Some(url)
+}
 
 /// Text folded for search, on both sides of the comparison: decomposed (NFD), combining
 /// marks removed (so "ё" finds "е" and "é" finds "e"), lower case.
@@ -278,6 +332,7 @@ mod tests {
             cover: None,
             seed_color: None,
             protection: Protection::Protected,
+            trailer: None,
         }
     }
 
@@ -466,5 +521,55 @@ mod tests {
         assert_eq!(a, hue_of("steam-900001"));
         assert!((0.0..1.0).contains(&a));
         assert_ne!(a, hue_of("steam-900002"));
+    }
+
+    #[test]
+    fn trailers_are_local_files_or_https_only() {
+        let ok =
+            |raw: &str, want: &str| assert_eq!(trailer_url(raw).as_deref(), Some(want), "{raw:?}");
+        let no = |raw: &str| assert_eq!(trailer_url(raw), None, "{raw:?}");
+        ok(
+            "https://cdn.example/t/1.mp4?x=1",
+            "https://cdn.example/t/1.mp4?x=1",
+        );
+        ok("HTTPS://cdn.example/a.webm", "HTTPS://cdn.example/a.webm");
+        ok("file:///media/t.mp4", "file:///media/t.mp4");
+        #[cfg(windows)]
+        ok(
+            r"D:\media cache\50% #1?.mp4",
+            "file:///D:/media%20cache/50%25%20%231%3F.mp4",
+        );
+        #[cfg(not(windows))]
+        ok(
+            "/media cache/50% #1?.mp4",
+            "file:///media%20cache/50%25%20%231%3F.mp4",
+        );
+        for bad in [
+            "",
+            "http://127.0.0.1:9/beacon.mp4",
+            "https://",
+            "https:///no-host",
+            "https://a b/c.mp4",
+            "qrc:/qt/qml/Asobia/Kit/qml/VideoLayer.qml",
+            "javascript:alert(1)",
+            "file://server/share/t.mp4",
+            r"\\server\share\t.mp4",
+            "//server/share/t.mp4",
+            "media/t.mp4",
+            "t.mp4",
+            "file:///media/t\n.mp4",
+        ] {
+            no(bad);
+        }
+        no(&format!(
+            "https://cdn.example/{}",
+            "a".repeat(MAX_TRAILER_CHARS)
+        ));
+        // From the protocol into the row.
+        let mut g = game("a", "A", "steam", true, 0, None);
+        g.trailer = Some("http://example.com/t.mp4".into());
+        assert_eq!(Row::new(&g).trailer, "");
+        g.trailer = Some("file:///t.mp4".into());
+        assert_eq!(Row::new(&g).trailer, "file:///t.mp4");
     }
 }

@@ -6,7 +6,7 @@ import Asobia.App
 
 // The window: navigation rail, the content pane with the library page, the game page that
 // opens over it, and the snackbar. Holds the state the pages share. (From the prototype's
-// Main.qml; the library page moved to pages/Library.qml, trailers and the measuring scenarios
+// Main.qml; the library page moved to pages/Library.qml, the measuring scenarios
 // stayed in the prototype.)
 Window {
     id: app
@@ -108,6 +108,8 @@ Window {
         x = x
         y = y
         Theme.reducedMotion = frame.reducedMotion
+        // The Feather mode, until the settings page exists: no trailers (later: light effects).
+        Theme.feather = appBackend.env("ASOBIA_FEATHER") === "1"
         Theme.setScheme(appBackend.brandScheme(), false)
         if (appBackend.env("ASOBIA_THEME") === "light")
             Theme.setDark(false, false)
@@ -245,7 +247,8 @@ Window {
         const g = {
             gameId: card.gameId, name: card.name, cover: card.cover, hue: card.hue,
             playtime: card.playtime, lastPlayed: card.lastPlayed, installed: card.installed,
-            protection: card.protection, provider: card.provider, providerName: card.providerName
+            protection: card.protection, provider: card.provider, providerName: card.providerName,
+            trailer: card.trailer
         }
         // Start from the card's tonal container as it is on screen right now (grown or not).
         const box = card.containerItem

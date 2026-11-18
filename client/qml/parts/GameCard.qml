@@ -10,8 +10,9 @@ import Asobia.App
 // spatial spring, the cover's corners spring from large to Theme.cornerCardActive with a
 // little wobble, and a quick-play button pops in as a circle that morphs into a nine-sided
 // cookie under the pointer. The whole window re-tints to the game's dynamic scheme (the
-// shell decides when). The hit area never moves, so the growing card cannot run away from the
-// cursor. When the grid reflows (search, chips) the card glides to its new cell on springs.
+// shell decides when). A card lit for a moment plays its trailer over the cover. The hit area
+// never moves, so the growing card cannot run away from the cursor. When the grid reflows
+// (search, chips) the card glides to its new cell on springs.
 Item {
     id: card
 
@@ -26,6 +27,8 @@ Item {
     required property string protection
     required property string provider
     required property string providerName
+    // The trailer's URL, "" for none (the backend keeps only locations the window may play).
+    required property string trailer
 
     property var shell
     property real cardWidth: 180
@@ -44,6 +47,19 @@ Item {
     // generated cover).
     readonly property real shownScale: resize.value
     readonly property Item coverArt: coverLoader.item
+    readonly property alias previewItem: preview
+
+    // ---- trailer preview: once the card has been lit for Theme.trailerDelay (skimming the
+    // grid starts nothing), until it goes dark. Off in the Feather mode and with reduced
+    // motion (VideoSurface). Only lit cards play, so at most the card under the pointer and
+    // the keyboard's current card do, never the grid.
+    property bool previewing: false
+    Timer {
+        id: previewDelay
+        interval: Theme.trailerDelay
+        running: card.active && card.trailer !== "" && Theme.videoAllowed && !card.previewing
+        onTriggered: card.previewing = true
+    }
 
     // The card itself holds the focus (the grid passes it to its current card), not a control
     // in the grid's header: with the focus on the Filters or sort buttons no card lights up.
@@ -134,12 +150,18 @@ Item {
             playEnter(shell.entranceDelay(card))
     }
 
-    onActiveChanged: active ? shell.cardActivated(card) : shell.cardDeactivated(card)
+    onActiveChanged: {
+        if (!active)
+            previewing = false
+        active ? shell.cardActivated(card) : shell.cardDeactivated(card)
+    }
+    onTrailerChanged: previewing = false
 
     GridView.onAdd: playEnter(1)
     GridView.onPooled: {
         enterDelay.stop()
         entered = true
+        previewing = false
         lift.snap(); corner.snap(); tone.snap(); moveX.snap(); moveY.snap(); enter.snap(); resize.snap()
         _lx = NaN
         _lw = NaN
@@ -256,6 +278,16 @@ Item {
             Loader {
                 id: coverLoader
                 sourceComponent: card.cover !== "" ? coverComp : fallbackComp
+            }
+            // The trailer over the cover, which stays underneath as its poster: the video
+            // fades in on its first frame, clipped to the cover's springing corner, and scales
+            // with the cover.
+            VideoSurface {
+                id: preview
+                anchors.fill: parent
+                source: card.trailer
+                radius: corner.value
+                active: card.previewing
             }
 
             // Quick play: a circle that pops in, then morphs into a cookie under the pointer.

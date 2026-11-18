@@ -10,8 +10,13 @@
 //! | (unset) | eight ordinary games |
 //! | `slow` | the first page of `library.list` takes 3 s |
 //! | `fail` | the first `library.list` fails with `rpc.internal`; later ones work |
-//! | `hostile` | adds games with markup, control characters and a 5000-character title, a duplicate id, an unknown provider, a broken colour and the largest playtime |
+//! | `hostile` | adds games with markup, control characters and a 5000-character title, a duplicate id, an unknown provider, a broken colour, the largest playtime and trailers the window must not play |
 //! | `big` | `ASOBIA_FAKE_GAMES` generated games (default 30000), over many pages |
+//!
+//! Trailers: with `ASOBIA_FAKE_TRAILERS` set to a folder (the synthetic clips of
+//! `assets/trailers`, made by `scripts/make-trailers.ps1`; `scripts/env.ps1` sets it), a few
+//! games get a trailer there, as the absolute path a daemon's media cache would give. Unset,
+//! no game has one. The folder is only named, never read here.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -278,6 +283,26 @@ const GAMES: &[Row] = &[
     ),
 ];
 
+/// The games with a trailer and its clip in `ASOBIA_FAKE_TRAILERS`.
+const TRAILERS: &[(&str, &str)] = &[
+    ("steam-900001", "dusk.mp4"),
+    ("steam-900002", "ember.mp4"),
+    ("steam-900003", "pattern.mp4"),
+    ("local-0193a5e2-0001", "dusk.mp4"),
+];
+
+/// The trailer of a made-up game: a path in the `ASOBIA_FAKE_TRAILERS` folder, if set.
+fn trailer_for(id: &str) -> Option<String> {
+    let folder = std::env::var_os("ASOBIA_FAKE_TRAILERS").filter(|f| !f.is_empty())?;
+    let (_, clip) = TRAILERS.iter().find(|(game, _)| *game == id)?;
+    Some(
+        std::path::Path::new(&folder)
+            .join(clip)
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
 /// Ids of the hostile mode's extra games (the smoke test looks for them).
 pub const HOSTILE_MARKUP_ID: &str = "local-hostile-markup";
 
@@ -298,6 +323,7 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 cover: None,
                 seed_color: seed.map(str::to_string),
                 protection,
+                trailer: trailer_for(id),
             },
         )
         .collect();
@@ -328,13 +354,17 @@ fn hostile(base: &[GameSummary]) -> Vec<GameSummary> {
     );
     markup.sort_title = "aaa markup".into();
     markup.seed_color = Some("#+12345".into());
+    // Trailers the window must not play: plain http, a script, its own resources.
+    markup.trailer = Some("http://127.0.0.1:9/beacon.mp4".into());
     let mut long = make("local-hostile-long", "W".repeat(5000));
     long.sort_title = "aab long".into();
+    long.trailer = Some("javascript:alert(1)".into());
     let mut control = make(
         "local-hostile-control",
         "Line\nbreak\u{0}and\u{7}bell".into(),
     );
     control.sort_title = "aac control".into();
+    control.trailer = Some("qrc:/qt/qml/Asobia/Kit/qml/VideoLayer.qml".into());
     let mut duplicate = base[1 % base.len()].clone();
     duplicate.title = "Duplicate id".into();
     let mut future = make("plugin-x-1", "Ёлка Café".into());

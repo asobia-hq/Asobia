@@ -11,12 +11,13 @@ import Asobia.App
 // page content fades through (it appears once the container is a third of the way, scaled to
 // the container's width so it never spills out). Back runs the same spring in reverse into
 // wherever the card is now. Interruptible in both directions. The container itself never
-// overshoots the pane (see `g`). (From the prototype's DetailView.qml, without the trailer:
-// video is not part of v0.1.)
+// overshoots the pane (see `g`). Once open, the game's trailer plays behind the title.
+// (From the prototype's DetailView.qml.)
 FocusScope {
     id: detail
 
-    // { gameId, name, cover, hue, playtime, lastPlayed, installed, protection, provider }
+    // { gameId, name, cover, hue, playtime, lastPlayed, installed, protection, provider,
+    //   providerName, trailer }
     property var game: null
     property bool open: false
     property var shell
@@ -37,6 +38,9 @@ FocusScope {
     // not a second spring: interruptions and the landing on the card stay on the same frame.
     readonly property real g: settle(p)
     readonly property alias containerItem: container
+    readonly property alias heroVideo: heroVideo
+    readonly property alias heroItem: hero
+    readonly property alias heroScrim: scrim
     readonly property bool covering: p > 0.999 && Math.abs(grow.velocity) < 0.05
     readonly property real contentIn: Math.max(0, Math.min(1, (p - 0.32) / 0.5))
 
@@ -167,12 +171,29 @@ FocusScope {
                     }
                 }
             }
+            // The trailer, over the colour (which stays as its poster) and under the scrim. It
+            // starts once the page covers the pane (decoding never competes with the flight),
+            // fades in on its first frame and fades out on Back while the page shrinks. Its top
+            // corners are the page's, and it ends where the colour ends, inside the part where
+            // the scrim is already opaque: its bottom edge never shows.
+            VideoSurface {
+                id: heroVideo
+                width: hero.width
+                height: Math.round(hero.height * 0.95)
+                source: detail.game ? detail.game.trailer || "" : ""
+                active: detail.open && detail.g > 0.999
+                topLeftRadius: Theme.cornerExtraLarge
+                topRightRadius: Theme.cornerExtraLarge
+                bottomLeftRadius: 0
+                bottomRightRadius: 0
+            }
             // Scrim into the page tone: the title and the poster sit on it. A plain Rectangle
             // with whole-pixel edges, one screen pixel wider than the colour on each side: it
             // covers the colour's antialiased side edges completely, which would otherwise show
             // as a 1 px line of the colour beside the scrim while the page scales. (Outside the
             // colour it draws the container's own colour, over the container's edge.)
             Rectangle {
+                id: scrim
                 readonly property real overhang: Math.ceil(1 / Math.max(0.05, page.scale))
                 x: -overhang
                 width: parent.width + 2 * overhang

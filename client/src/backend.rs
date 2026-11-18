@@ -4,7 +4,7 @@
 //! Ported from the prototype's `GameLibrary` (`experiments/qt-material-ui/src/bridge.rs`):
 //! the same roles, the same filter, sort and row diff, so the approved grid behaves the same.
 //! What changed: the data comes from the daemon protocol instead of a Steam scan, games are
-//! keyed by their string id, and trailers are gone (not in v0.1).
+//! keyed by their string id, and a trailer is a location the daemon gives (`trailer` role).
 //!
 //! Later this splits into the bridge objects of the client plan (`Session`, `LibraryModel`,
 //! `GameView`, ...); one object is enough for the skeleton.
@@ -154,6 +154,18 @@ pub mod qobject {
             h: f64,
             zoom: i32,
         ) -> bool;
+
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise -1): the process's private memory in
+        /// MB, to see leaks over repeated cycles.
+        #[qinvokable]
+        #[cxx_name = "smokeMemoryMb"]
+        fn smoke_memory_mb(self: &Backend) -> f64;
+
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise -1): how many threads the process has
+        /// (a video decoder that was not freed keeps its threads).
+        #[qinvokable]
+        #[cxx_name = "smokeThreads"]
+        fn smoke_threads(self: &Backend) -> i32;
     }
 
     extern "RustQt" {
@@ -228,6 +240,7 @@ const ROLE_HUE: i32 = 0x0107;
 const ROLE_PROTECTION: i32 = 0x0108;
 const ROLE_PROVIDER: i32 = 0x0109;
 const ROLE_PROVIDER_NAME: i32 = 0x010A;
+const ROLE_TRAILER: i32 = 0x010B;
 
 unsafe extern "C" {
     /// `cpp/app_support.cpp`.
@@ -245,6 +258,10 @@ unsafe extern "C" {
         h: f64,
         zoom: std::ffi::c_int,
     ) -> bool;
+    /// `cpp/app_support.cpp`.
+    fn asobia_private_mb() -> f64;
+    /// `cpp/app_support.cpp`.
+    fn asobia_thread_count() -> std::ffi::c_int;
 }
 
 pub struct BackendRust {
@@ -574,6 +591,22 @@ impl qobject::Backend {
         unsafe { asobia_grab(path.as_ptr(), x, y, w, h, zoom) }
     }
 
+    pub fn smoke_memory_mb(&self) -> f64 {
+        if std::env::var("ASOBIA_SMOKE").as_deref() != Ok("1") {
+            return -1.0;
+        }
+        // SAFETY: a plain system query, no arguments.
+        unsafe { asobia_private_mb() }
+    }
+
+    pub fn smoke_threads(&self) -> i32 {
+        if std::env::var("ASOBIA_SMOKE").as_deref() != Ok("1") {
+            return -1;
+        }
+        // SAFETY: a plain system query, no arguments.
+        unsafe { asobia_thread_count() }
+    }
+
     pub fn count_matching(&self, query: &QString, flags: i32, stores: &QStringList) -> i32 {
         let filter = filter_of(flags, stores);
         to_i32(library_rows::count(
@@ -617,6 +650,7 @@ impl qobject::Backend {
             ROLE_PROTECTION => QVariant::from(&QString::from(row.protection)),
             ROLE_PROVIDER => QVariant::from(&QString::from(&row.provider)),
             ROLE_PROVIDER_NAME => QVariant::from(&QString::from(&row.provider_name)),
+            ROLE_TRAILER => QVariant::from(&QString::from(&row.trailer)),
             _ => QVariant::default(),
         }
     }
@@ -634,6 +668,7 @@ impl qobject::Backend {
             (ROLE_PROTECTION, "protection"),
             (ROLE_PROVIDER, "provider"),
             (ROLE_PROVIDER_NAME, "providerName"),
+            (ROLE_TRAILER, "trailer"),
         ] {
             roles.insert(role, QByteArray::from(name));
         }
