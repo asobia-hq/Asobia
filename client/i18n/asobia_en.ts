@@ -365,5 +365,21 @@
             <source>Play %1</source>
             <translation>Play %1</translation>
         </message>
+        <message id="window.minimize">
+            <source>Minimise</source>
+            <translation>Minimise</translation>
+        </message>
+        <message id="window.restore">
+            <source>Restore</source>
+            <translation>Restore</translation>
+        </message>
+        <message id="window.maximize">
+            <source>Maximise</source>
+            <translation>Maximise</translation>
+        </message>
+        <message id="window.close">
+            <source>Close</source>
+            <translation>Close</translation>
+        </message>
     </context>
 </TS>

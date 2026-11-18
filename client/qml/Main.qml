@@ -58,8 +58,21 @@ Window {
     property bool entranceOpen: true
     readonly property alias grid: libraryPage.grid
     readonly property alias snackbar: snackbar
+    readonly property alias gamePage: detail
     readonly property Item libraryView: libraryPage
     readonly property int destination: rail.current
+    readonly property alias windowFrame: frame
+    readonly property alias windowControls: windowControls
+    readonly property alias titleBand: titleBand
+
+    // No system title bar (Windows): the window draws its own buttons, and the system still
+    // moves, snaps and resizes it (cpp/window_frame.h). Elsewhere the system frame stays.
+    WindowFrame {
+        id: frame
+        window: app
+        dragAreas: [titleBand]
+        maximizeButton: windowControls.maximizeButton
+    }
 
     Backend {
         id: appBackend
@@ -79,6 +92,11 @@ Window {
     }
 
     Component.onCompleted: {
+        // Placed once. Left as bindings, x and y would re-centre the window whenever it is
+        // resized from an edge or moved to another screen.
+        x = x
+        y = y
+        Theme.reducedMotion = frame.reducedMotion
         Theme.setScheme(appBackend.brandScheme(), false)
         if (appBackend.env("ASOBIA_THEME") === "light")
             Theme.setDark(false, false)
@@ -198,6 +216,7 @@ Window {
         detail.cardRadius = box.radius
         detail.coverRadius = card.coverItem.radius
         detail.cardCoverDecode = Math.ceil(card.cardWidth)
+        detail.landsOnCard = true
         selected = g
         flyingId = card.gameId
         tintDwell.stop()
@@ -215,6 +234,7 @@ Window {
             if (r.y + r.height > 0 && r.y < detail.height)
                 target = r
         }
+        detail.landsOnCard = target !== null
         if (target) {
             detail.cardRect = target
             detail.coverRect = item.coverItem.mapToItem(detail, 0, 0, item.cardWidth, item.coverHeight)
@@ -311,6 +331,15 @@ Window {
             onActiveChanged: if (active) Theme.keyboard = false
         }
 
+        // Where the window can be dragged like a title bar: the strip above the pane and the
+        // pane's top bar, wherever no control sits (WindowFrame finds the controls itself).
+        Item {
+            id: titleBand
+            width: app.width
+            height: pane.y + Theme.topBarHeight
+            visible: frame.custom
+        }
+
         NavRail {
             id: rail
             x: 0
@@ -379,6 +408,7 @@ Window {
                 side: pane.side
                 railMoving: rail.moving
                 findHint: findShortcut.nativeText
+                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
                 opacity: libFade.value
                 visible: opacity > 0.001 && !detail.covering
                 Spring {
@@ -454,6 +484,18 @@ Window {
                 anchors.bottomMargin: 24
                 z: 60
             }
+        }
+
+        // Minimise, maximise, close: top right of the pane, in line with the library's top
+        // bar buttons, and above the game page too.
+        WindowControls {
+            id: windowControls
+            visible: frame.custom
+            window: app
+            frame: frame
+            x: pane.x + pane.width - (pane.side - 8) - width
+            y: pane.y + 24
+            z: 70
         }
     }
 

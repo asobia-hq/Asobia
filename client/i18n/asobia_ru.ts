@@ -367,5 +367,21 @@
             <source>Play %1</source>
             <translation>Играть: %1</translation>
         </message>
+        <message id="window.minimize">
+            <source>Minimise</source>
+            <translation>Свернуть</translation>
+        </message>
+        <message id="window.restore">
+            <source>Restore</source>
+            <translation>Свернуть в окно</translation>
+        </message>
+        <message id="window.maximize">
+            <source>Maximise</source>
+            <translation>Развернуть</translation>
+        </message>
+        <message id="window.close">
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
     </context>
 </TS>

@@ -26,6 +26,7 @@ const COMPONENTS: &[&str] = &[
     "qml/RoundedImage.qml",
     "qml/EmptyState.qml",
     "qml/Snackbar.qml",
+    "qml/WindowButton.qml",
 ];
 
 fn main() {

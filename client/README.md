@@ -23,7 +23,9 @@ client/
     library_rows.rs         rows of the grid: search, filter chips, sort (plain Rust)
     scheme.rs               Material colour schemes from a source colour
   cpp/translations.cpp      loads the .qm translation
-  cpp/app_support.cpp       window count after loading, keys and mouse for the smoke test
+  cpp/app_support.cpp       window count, window icon, keys and mouse for the smoke test
+  cpp/window_frame.*        WindowFrame: no system title bar, the system's window behaviour kept
+  asobia-ui.rc              the exe icon (Windows resource)
   qml/
     Main.qml                the window: rail, pane, shared state, colour, game page
     Format.qml              numbers, dates and states in words (singleton)
@@ -32,6 +34,7 @@ client/
     pages/Game.qml          the game page and the flying cover
     parts/GameCard.qml      one card of the grid
     parts/FallbackCover.qml generated cover for games without art
+    parts/WindowControls.qml minimise, maximise or restore, close
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
     qml/Theme.qml           every token: colour roles, corners, motion, type, timing
     qml/Spring.qml          the only way anything moves
@@ -82,7 +85,8 @@ Tests of the plain-Rust parts: `cargo test --release` (same environment; it buil
 parts too). The protocol itself is tested in the root workspace (`cargo test -p asobia-rpc`).
 
 Settings by environment: `ASOBIA_LANG=ru|en` (default: the system language),
-`ASOBIA_THEME=light`, `ASOBIA_WINDOW=1280x800`, `ASOBIA_LOG=<file>` (log lines also go there).
+`ASOBIA_THEME=light`, `ASOBIA_WINDOW=1280x800`, `ASOBIA_LOG=<file>` (log lines also go there),
+`ASOBIA_FRAME=system` (the system title bar instead of the window's own, Windows).
 
 ### The smoke test
 
@@ -94,15 +98,22 @@ arrow, Home, End and Tab keys work, a filter and its reset work, and the game pa
 closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
 walks over a card: on the cover, onto the play button, along its edges, straight from outside
 onto it; frame by frame the card must stay lit and the button hovered without flipping back
-and forth, and a click on Play must play without opening the page. Every check prints `PASS`
-or `FAIL`.
+and forth, and a click on Play must play without opening the page. Last come the window
+buttons: they are there with names, answer the hit test (maximise, the drag areas, the
+controls), morph on hover (close in the error colour) and maximise and restore the window.
+At the end: no bar slides in behind the search bar when the grid scrolls; the scrim of the game
+page ends in the colour under it; on the way to the game page and back the card or its flying
+cover is on screen at every frame, the cover lands on the card's slot and the card is back on
+that frame (a card scrolled away gets a fading cover instead); and in a live resize (80 frames)
+the cards keep their size until it stops. Every check prints `PASS` or `FAIL`.
 
 `-Fake` runs it against a fake daemon that misbehaves (`ASOBIA_FAKE`, see
 `src/fake_daemon.rs`): `slow` (filters chosen while loading must apply), `fail` (the error is
 shown in words with Try again, which must work), `hostile` (markup, control characters, a
 5000-character title, a duplicate id, an unknown provider) and `big` (`ASOBIA_FAKE_GAMES`
 games, default 30000, over many pages). `-All` runs every scenario in English and Russian.
-`ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library and the game page.
+`ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library, the game page and the
+window buttons at rest and hovered.
 
 ### Translations
 
@@ -119,12 +130,72 @@ run at build time.
 | anywhere | Ctrl+F (Cmd+F on macOS) | goes to the search (leaves the game page first) |
 | anywhere | Ctrl+T | light or dark theme |
 | anywhere | Esc | closes the game page, or clears the search |
+| anywhere | Alt+Space | the window menu (move, size, minimise, maximise, close) |
+| anywhere | Alt+F4, Win+arrows | the system's: close, snap, maximise, minimise |
+| window buttons | Enter, Space | minimise, maximise or restore, close |
 | library grid | arrows | moves the current card |
 | library grid | Home, End, PageUp, PageDown | first card, last card, a screen up or down |
 | library grid | Enter | opens the game page |
 | library grid | Ctrl+Enter | plays the current game (the card's quick-play button) |
 | library grid | typing | starts a search |
 | game page | Enter | plays |
+
+## Window frame
+
+On Windows the window has no system title bar: minimise, maximise and close are drawn in the
+window (`kit/qml/WindowButton.qml`, `qml/parts/WindowControls.qml`), and the system still
+does everything a title bar does. `ASOBIA_FRAME=system` brings the system title bar back.
+
+The choice, compared in November 2026 (Qt 6.12.0):
+
+| Way | Keeps | Costs |
+|---|---|---|
+| a. [QWindowKit](https://github.com/stdware/qwindowkit) 1.5.0 (Apache-2.0) | everything, on Windows, macOS and Linux | a C++ library built with CMake from build.rs, about 2400 lines for Windows alone, Qt private APIs, a window procedure hook |
+| **b. our own native event filter** | everything on Windows (see below) | about 400 lines of C++ with comments (`cpp/window_frame.*`), public Qt and Win32 APIs only |
+| c. `Qt.FramelessWindowHint` + `startSystemMove`/`startSystemResize` | moving, resizing, Aero Snap by dragging | the shadow, rounded corners, Snap Layouts, double-click to maximise, the minimise and maximise animations |
+| d. Qt's own `Qt.ExpandedClientAreaHint` (6.9+) | the shadow, rounded corners | Snap Layouts only while the button is pressed, its own button layout, a child title bar window over the content |
+
+**b** keeps the most for the least code. How it works (`cpp/window_frame.cpp`, the same
+approach as Windows Terminal and Microsoft's "Support snap layouts" guide):
+
+- The window keeps its normal style, so Windows still does Aero Snap, Win+arrows, Alt+Space
+  (Qt shows the system menu), Alt+F4, the shadow, the Windows 11 rounded corners
+  (`DWMWA_WINDOW_CORNER_PREFERENCE` is also asked for) and the animations.
+- `WM_NCCALCSIZE` takes away only the title bar; the invisible resize borders on the left,
+  right and bottom stay the system's. A maximised window keeps its content off the screen
+  edges and leaves 2 px for a taskbar that hides itself. Qt reads the frame from the result of
+  this message, so its geometry stays right.
+- `WM_NCHITTEST` answers: the system's borders, then the top resize strip, then `HTMAXBUTTON`
+  over our maximise button (that is what shows Snap Layouts), `HTCAPTION` over the empty
+  background of the drag areas (dragging, double-click to maximise, right-click menu) and the
+  app everywhere else. Anything in a drag area that takes the keyboard focus, mouse buttons
+  or has a tap, drag, pinch or wheel handler stays the app's. The drag areas are the strip
+  above the content pane and its top bar (the library's, or the game page's header).
+- Over `HTMAXBUTTON` the pointer belongs to the system, so the button's hover and press come
+  from `WM_NCMOUSEMOVE`, `WM_NCMOUSELEAVE` and `WM_NCLBUTTONDOWN`/`UP` instead of Qt.
+
+The code lives in the client, not in `asobia-platform`: it works on Qt's own window and
+messages. On Linux and macOS the system frame stays for now (`WindowFrame.custom` is false and
+the buttons are hidden): it is what the desktop expects, and nothing there could be checked
+yet. Not checked by the smoke test (it runs offscreen): real dragging and snapping, Snap
+Layouts, the shadow, the corners, Win+arrows, Alt+Space, DPI changes, several monitors, a
+self-hiding taskbar, Windows 10 (its 1 px top border may be missing there). Snap Layouts
+zones narrower than the window's minimum width (960 px) cannot hold it; Microsoft suggests a
+minimum of at most 500.
+
+`Theme.reducedMotion` comes from the system ("Animation effects" off on Windows): the window
+buttons then keep their colour changes and drop the shape morph.
+
+## The icon
+
+`assets/logo/build-ico.py` renders `assets/logo/asobia-icon.svg` (made by `generate.py`) into
+`assets/logo/icon/asobia-<size>.png` and `assets/logo/asobia.ico` with
+[resvg](https://github.com/linebender/resvg) (`cargo install resvg`; Apache-2.0 OR MIT). The
+results are committed, so a build needs neither. `build.rs` embeds the `.ico` into the exe
+(`asobia-ui.rc`, through the `embed-resource` crate, MIT) and the PNGs into the window icon.
+At 16 to 24 px the spiral turns into a pink blot; a simpler small variant would go into
+`asobia-icon-small.svg` (made by `generate.py`), which `build-ico.py` already picks up for
+those sizes. None exists until the author picks one.
 
 ## Rules for the QML
 
@@ -140,8 +211,9 @@ The QML rules of the agent notes apply; the short version:
 - **The flying cover keeps a constant size** and only moves and scales (`pages/Game.qml`).
   Resizing an image-filled `Shape` every frame leaks several MB per open in Qt 6.11.3 and
   still in 6.12.0 (spike S1). The same goes for any animated image-filled `Shape`: the cards
-  of the grid keep their size while the navigation rail grows or shrinks, and take the new
-  size once it stops (`layoutWidth` in `pages/Library.qml`).
+  of the grid keep their size while the navigation rail grows or shrinks and during a live
+  resize of the window, and take the new size once it stops (`layoutWidth` in
+  `pages/Library.qml`; a resize relaid the whole grid every frame before, which made it jerky).
 - Text that comes from the daemon is plain text, always (`M3Text` sets
   `textFormat: Text.PlainText`): rich text would render markup and fetch `<img>` URLs.
 
@@ -167,7 +239,9 @@ Accepted exceptions to the rules:
 - Qt's build tools (`qmake`, `moc`, `qmlcachegen`, `rcc`, `lrelease`, `lupdate`) run during the
   build and are not shipped.
 - cxx-qt, cxx-qt-lib, cxx-qt-build, material-colors, unicode-normalization:
-  `MIT OR Apache-2.0`.
+  `MIT OR Apache-2.0`. embed-resource (build only, Windows): `MIT`.
+- resvg renders the icon PNGs when `assets/logo/build-ico.py` runs (`Apache-2.0 OR MIT`); it
+  is not part of the build.
 - `kit/qml/Shapes.qml` holds shape data ported from AndroidX Compose Material3
   (`MaterialShapes.kt`, Copyright 2024 The Android Open Source Project): that file is under
   **Apache-2.0 only**, marked with an SPDX header and the upstream notice.

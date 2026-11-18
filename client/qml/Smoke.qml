@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Asobia.Kit
 import Asobia.App
 
@@ -32,6 +33,17 @@ Item {
             passes += 1
         else
             failures += 1
+    }
+
+    // Moves the pointer to the middle of an item, so its hover handlers see it.
+    function pointAt(item) {
+        const p = item.mapToItem(null, item.width / 2, item.height / 2)
+        backend.smokePointer(0, p.x, p.y)
+    }
+    // What the window frame's hit test says at the middle of an item.
+    function hitOver(item) {
+        const p = item.mapToItem(null, item.width / 2, item.height / 2)
+        return shell.windowFrame.hitAt(p.x, p.y)
     }
 
     // ASOBIA_SMOKE_SHOT=<file.png>: also save what the window shows (rendered offscreen),
@@ -179,14 +191,105 @@ Item {
                 smoke.check("game page opened", smoke.shell.detailOpen && smoke.shell.selected !== null)
                 break
             case 9:
+                if (smoke.shell.windowFrame.custom) {
+                    // The game page's header drags the window too, except its back button.
+                    const top = smoke.page.mapToItem(null, 0, 0)
+                    smoke.check("hit test: game page header drags the window",
+                                smoke.shell.windowFrame.hitAt(top.x + smoke.page.width / 2, top.y + 40) === "caption")
+                    smoke.check("hit test: game page back button is the app's",
+                                smoke.shell.windowFrame.hitAt(top.x + 44, top.y + 44) === "client")
+                }
                 smoke.shot("-game")
                 smoke.shell.closeDetail()
                 break
-            case 10:
+            case 10: {
                 smoke.check("game page closed", !smoke.shell.detailOpen)
+                // The window's own title bar buttons (WindowFrame, parts/WindowControls.qml).
+                const frame = smoke.shell.windowFrame
+                const controls = smoke.shell.windowControls
+                if (!frame.custom) {
+                    // The system frame stays on this platform: nothing of ours to check.
+                    walk.stop()
+                    pointer.start()
+                    break
+                }
+                const buttons = [controls.minimizeButton, controls.maximizeButton, controls.closeButton]
+                smoke.check("window buttons shown", controls.visible && buttons.every(btn => btn.visible && btn.width > 0))
+                const names = buttons.map(btn => btn.Accessible.name)
+                smoke.check("window buttons have names: " + names.join(" | "),
+                            names.every(n => n !== "" && n.indexOf("window.") !== 0)
+                            && new Set(names).size === 3)
+                smoke.check("window buttons take the keyboard focus", buttons.every(btn => btn.activeFocusOnTab))
+                smoke.check("hit test: maximise button", smoke.hitOver(controls.maximizeButton) === "maximize")
+                smoke.check("hit test: close button is the app's", smoke.hitOver(controls.closeButton) === "client")
+                smoke.check("hit test: search bar is the app's", smoke.hitOver(smoke.page.search) === "client")
+                const searchStart = smoke.page.search.mapToItem(null, 6, smoke.page.search.height / 2)
+                smoke.check("hit test: search bar edge is the app's",
+                            frame.hitAt(searchStart.x, searchStart.y) === "client")
+                const pane = smoke.page.mapToItem(null, 0, 0)
+                smoke.check("hit test: strip above the pane drags the window",
+                            frame.hitAt(pane.x + smoke.page.width / 2, pane.y / 2) === "caption")
+                const searchEnd = smoke.page.search.mapToItem(null, smoke.page.search.width, 0).x
+                const gapX = (searchEnd + smoke.page.mapToItem(null, smoke.page.width / 2, 0).x) / 2
+                smoke.check("hit test: empty top bar drags the window",
+                            frame.hitAt(gapX, pane.y + Theme.topBarHeight / 2) === "caption")
+                smoke.check("hit test: the grid is the app's", smoke.hitOver(smoke.shell.grid) === "client")
+                smoke.shot("-chrome")
+                smoke.pointAt(controls.minimizeButton)
+                break
+            }
+            case 11: {
+                const controls = smoke.shell.windowControls
+                const btn = controls.minimizeButton
+                smoke.check("minimise: hover morphs the circle",
+                            btn.hovered && btn.morphTarget === (Theme.reducedMotion ? 0 : 1))
+                smoke.shot("-hover-minimize")
+                smoke.pointAt(controls.maximizeButton)
+                break
+            }
+            case 12: {
+                const controls = smoke.shell.windowControls
+                const btn = controls.maximizeButton
+                smoke.check("maximise: hover morphs the circle",
+                            btn.hovered && btn.morphTarget === (Theme.reducedMotion ? 0 : 1)
+                            && !controls.minimizeButton.hovered)
+                smoke.shot("-hover-maximize")
+                smoke.pointAt(controls.closeButton)
+                break
+            }
+            case 13: {
+                const controls = smoke.shell.windowControls
+                const btn = controls.closeButton
+                smoke.check("close: hover morphs and turns to the error colour",
+                            btn.hovered && btn.morphTarget === (Theme.reducedMotion ? 0 : 1)
+                            && Qt.colorEqual(btn.hotContainer, Theme.error))
+                // The screenshot is taken at the next frame: maximise only on the next step.
+                smoke.shot("-hover-close")
+                break
+            }
+            case 14: {
+                const controls = smoke.shell.windowControls
+                const btn = controls.closeButton
+                smoke.pointAt(smoke.shell.grid)
+                smoke.check("pointer away: no window button hot", !btn.hovered && btn.morphTarget === 0)
+                controls.toggleMaximized()
+                break
+            }
+            case 15: {
+                const controls = smoke.shell.windowControls
+                smoke.check("maximise: window maximised, the button shows restore",
+                            smoke.shell.visibility === Window.Maximized && controls.maximizeButton.kind === "restore")
+                controls.toggleMaximized()
+                break
+            }
+            case 16: {
+                const controls = smoke.shell.windowControls
+                smoke.check("restore: window back to normal",
+                            smoke.shell.visibility !== Window.Maximized && controls.maximizeButton.kind === "maximize")
                 walk.stop()
                 pointer.start()
                 break
+            }
             }
         }
     }
@@ -263,7 +366,7 @@ Item {
                 () => click(cover()), 500,
                 () => smoke.check("a click on the cover opens the game page", shell.detailOpen),
                 () => shell.closeDetail(), 500,
-                () => { shell.pointerTest = false; smoke.finish() }
+                () => { shell.pointerTest = false; extra.start() }
             ]
             next()
         }
@@ -299,6 +402,235 @@ Item {
                     p.flipsHot += now.hot !== p.last.hot ? 1 : 0
                 }
                 p.last = now
+            }
+        }
+    }
+
+    // ---- scrolling, the game page's flight there and back, a live resize
+    //
+    // Runs after the mouse walk. Steps are functions and pauses (ms), as in `pointer`; a
+    // function that returns "wait" holds the walk until a frame watcher below calls next().
+    Item {
+        id: extra
+
+        property var steps: []
+        property var card: null
+
+        function start() {
+            const shell = smoke.shell
+            const page = smoke.page
+            const grid = shell.grid
+            const detail = shell.gamePage
+            // The pointer leaves the grid, so no card is lit meanwhile.
+            smoke.backend.smokePointer(0, 40, shell.height - 140)
+            steps = [
+                // Scrolled: the pane stays as it is behind the search bar, no bar slides in.
+                () => grid.contentY = grid.originY + Math.min(160, Math.max(0, grid.contentHeight - grid.height)), 600,
+                () => {
+                    smoke.check("scrolled: the grid moved", grid.contentY - grid.originY > 4)
+                    smoke.check("scrolled: no bar over the pane behind the search bar",
+                                page.childAt(page.width * 0.75, Theme.topBarHeight / 2) === null)
+                    smoke.shot("-scrolled")
+                },
+                300,
+                () => grid.contentY = grid.originY, 400,
+                // The flight to the game page and back: at every frame either the flying cover or
+                // the card is on screen, and the card is back on the frame the cover lands.
+                () => {
+                    card = grid.itemAtIndex(1)
+                    flight.watch(card, "opening")
+                    shell.openDetail(card)
+                },
+                80, () => smoke.shot("-opening-1"),
+                80,
+                () => {
+                    smoke.shot("-opening-2")
+                    smoke.check("opening: the scrim ends in the colour under it (no edge at the hero's bottom)",
+                                Qt.colorEqual(detail.scrimEnd, detail.containerColor))
+                },
+                80, () => smoke.shot("-opening-3"),
+                120, () => smoke.shot("-opening-4"),
+                160, () => smoke.shot("-opening-5"),
+                1300,
+                () => {
+                    flight.stop()
+                    smoke.check("opening: the card or its flying cover on screen at every frame (gaps: "
+                                + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
+                    flight.watch(card, "closing")
+                    shell.closeDetail()
+                    flight.target = detail.coverRect
+                    return "wait" // flight calls next() once the page has closed
+                },
+                () => {
+                    smoke.check("closing: the card or its flying cover on screen at every frame (gaps: "
+                                + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
+                    smoke.check("closing: the card is back on the frame the cover lands ("
+                                + flight.lateFrames + " frames late)", flight.lateFrames === 0)
+                    smoke.backend.log("closing: card back " + flight.backMs + " ms after Back")
+                    const now = card.coverItem.mapToItem(detail, 0, 0)
+                    smoke.check("closing: the cover lands on the card's slot (off by "
+                                + Math.round(Math.hypot(now.x - flight.target.x, now.y - flight.target.y)) + " px)",
+                                Math.hypot(now.x - flight.target.x, now.y - flight.target.y) < 1)
+                },
+                300,
+                // A card scrolled away while the page was open: the cover shrinks to the middle
+                // and fades instead of landing on nothing.
+                () => {
+                    if (grid.count < 60)
+                        return
+                    card = grid.itemAtIndex(0)
+                    shell.openDetail(card)
+                },
+                1300,
+                () => {
+                    if (grid.count < 60)
+                        return
+                    grid.contentY = grid.originY + 3 * grid.height
+                    flight.watch(null, "closing off-screen")
+                    shell.closeDetail()
+                    return "wait"
+                },
+                () => {
+                    if (grid.count < 60)
+                        return
+                    smoke.check("closing to a card scrolled away: the cover fades out (last opacity "
+                                + flight.lastOpacity.toFixed(2) + ")", flight.lastOpacity < 0.2)
+                    grid.contentY = grid.originY
+                },
+                400,
+                // A live resize, one step per frame: the cards keep their size while the window
+                // moves, and take the new one once it stops.
+                () => { resize.begin(); return "wait" },
+                600,
+                () => {
+                    const c = grid.itemAtIndex(0)
+                    smoke.backend.log("resize: " + resize.frames + " frames, frame time mean "
+                                      + resize.mean().toFixed(1) + " ms, max " + resize.max() + " ms")
+                    smoke.check("live resize: cards keep their size while it goes on ("
+                                + resize.cardResizes + " size changes)", resize.cardResizes <= 1)
+                    smoke.check("live resize: cards fit the new width once it stops",
+                                c !== null && Math.abs(c.cardWidth - grid.cardW) < 0.5 && Math.abs(page.layoutWidth - page.width) < 0.5)
+                    shell.width = resize.w0
+                },
+                600,
+                () => smoke.finish()
+            ]
+            next()
+        }
+        function next() {
+            while (steps.length > 0) {
+                const s = steps.shift()
+                if (typeof s === "number") {
+                    extraPause.interval = s
+                    extraPause.restart()
+                    return
+                }
+                if (s() === "wait")
+                    return
+            }
+        }
+        Timer {
+            id: extraPause
+            onTriggered: extra.next()
+        }
+
+        // Frame by frame during a flight of the game page: is the card or the flying cover on
+        // screen? When closing, it continues the walk once the page has closed.
+        FrameAnimation {
+            id: flight
+            property var card: null
+            property string phase: ""
+            property int frames: 0
+            property int gaps: 0
+            property int lateFrames: 0
+            property real lastOpacity: 1
+            property real started: 0
+            property real backMs: -1
+            property rect target
+            property bool flyerWasShown: false
+            running: false
+
+            function watch(c, name) {
+                card = c
+                phase = name
+                frames = 0
+                gaps = 0
+                lateFrames = 0
+                lastOpacity = 1
+                backMs = -1
+                flyerWasShown = false
+                started = Date.now()
+                start()
+            }
+            onTriggered: {
+                const detail = smoke.shell.gamePage
+                frames += 1
+                const flyer = detail.flyerShown
+                if (flyer)
+                    lastOpacity = detail.flyerOpacity
+                const cardShown = card !== null && card.body.visible && card.body.opacity > 0.99
+                if (card !== null && !flyer && !cardShown)
+                    gaps += 1
+                if (flyer)
+                    flyerWasShown = true
+                if (phase.indexOf("closing") === 0 && !smoke.shell.detailOpen && smoke.shell.flyingId === "") {
+                    // Closed. If the flyer went away on an earlier frame than the card came
+                    // back, those frames were counted as gaps; count the delay too.
+                    if (card !== null && !cardShown)
+                        lateFrames += 1
+                    backMs = Date.now() - started
+                    stop()
+                    extra.next()
+                    return
+                }
+                if (frames > 600) {
+                    smoke.check(phase + ": finished within 600 frames", false)
+                    stop()
+                    extra.next()
+                }
+            }
+        }
+
+        // The live resize: 80 frames, 8 px narrower each.
+        FrameAnimation {
+            id: resize
+            property real w0: 0
+            property int frames: 0
+            property var times: []
+            property real last: 0
+            property int cardResizes: 0
+            property real lastCardW: 0
+            running: false
+
+            function begin() {
+                w0 = smoke.shell.width
+                frames = 0
+                times = []
+                cardResizes = 0
+                const c = smoke.shell.grid.itemAtIndex(0)
+                lastCardW = c ? c.cardWidth : 0
+                last = Date.now()
+                start()
+            }
+            function mean() { return times.length ? times.reduce((a, b) => a + b, 0) / times.length : 0 }
+            function max() { return times.length ? Math.max.apply(null, times) : 0 }
+            onTriggered: {
+                const now = Date.now()
+                if (frames > 0)
+                    times.push(now - last)
+                last = now
+                const c = smoke.shell.grid.itemAtIndex(0)
+                if (c && Math.abs(c.cardWidth - lastCardW) > 0.01) {
+                    cardResizes += 1
+                    lastCardW = c.cardWidth
+                }
+                if (frames >= 80) {
+                    stop()
+                    extra.next()
+                    return
+                }
+                frames += 1
+                smoke.shell.width = w0 - 8 * frames
             }
         }
     }

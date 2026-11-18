@@ -1,6 +1,7 @@
 // Small pieces of Qt that cxx-qt-lib does not expose, called from main.rs and backend.rs.
 #include <QtCore/QCoreApplication>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QIcon>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QWindow>
@@ -45,4 +46,15 @@ extern "C" void asobia_send_pointer(int kind, double x, double y)
     const Qt::MouseButtons held = kind == 1 ? Qt::MouseButtons(Qt::LeftButton) : Qt::MouseButtons();
     QMouseEvent event(type, local, local, window->mapToGlobal(local), button, held, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &event);
+}
+
+// The logo as the icon of every window (title, taskbar, Alt+Tab). On Windows the exe also
+// carries it as a resource (asobia-ui.rc) for Explorer; this one is for the running window,
+// on every system. The PNGs are rendered by assets/logo/build-ico.py and compiled in by build.rs.
+extern "C" void asobia_set_window_icon()
+{
+    QIcon icon;
+    for (const int size : {16, 20, 24, 32, 40, 48, 64, 96, 128, 256})
+        icon.addFile(QStringLiteral(":/icons/asobia-%1.png").arg(size), QSize(size, size));
+    QGuiApplication::setWindowIcon(icon);
 }

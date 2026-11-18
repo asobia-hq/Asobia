@@ -1,0 +1,3 @@
+// Windows resources of asobia-ui.exe, compiled by build.rs (embed-resource).
+// IDI_ICON1 is also the name Qt looks for as the default icon of its windows.
+IDI_ICON1 ICON "../assets/logo/asobia.ico"
