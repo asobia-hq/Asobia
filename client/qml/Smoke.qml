@@ -185,8 +185,120 @@ Item {
             case 10:
                 smoke.check("game page closed", !smoke.shell.detailOpen)
                 walk.stop()
-                smoke.finish()
+                pointer.start()
                 break
+            }
+        }
+    }
+
+    // ---- the mouse over a card and its play button
+    //
+    // A synthetic mouse (Backend.smokePointer) walks over the third card. Every frame the
+    // check notes whether the card is lit (`active`) and its play button hovered (`hot`); a
+    // phase passes when it ends in the expected state and neither flipped more often than the
+    // phase allows. This is what caught the blinking play button: the button under the pointer
+    // took the hover away from the card, the card went dark, the button shrank away from under
+    // the pointer, the card lit up again, and round again every quarter of a second.
+    Item {
+        id: pointer
+
+        property var card: null
+        property var steps: []
+        property string phase: ""
+        property int flipsActive: 0
+        property int flipsHot: 0
+        property var last: null
+        // A glide moves the pointer once per frame from `from` to `to`.
+        property point from
+        property point to
+        property int glideFrames: 0
+        property int glideAt: 0
+
+        function at(item, x, y) { return item.mapToItem(null, x, y) }
+        // A point of the play button's resting 48 x 48 box, `dx`, `dy` from its top left.
+        function button(dx, dy) { const q = card.quickItem; return at(q.parent, q.x + dx, q.y + dy) }
+        function cover() { const c = card.coverItem; return at(c, c.width / 2, c.height / 3) }
+        function away() { return at(card, card.width / 2, -12) }
+        function send(kind, p) { smoke.backend.smokePointer(kind, p.x, p.y) }
+        function moveTo(p) { send(0, p) }
+        function click(p) { send(1, p); send(2, p) }
+        function glide(a, b, frames) { from = a; to = b; glideFrames = frames; glideAt = 0 }
+        function watch(name) { phase = name; flipsActive = 0; flipsHot = 0; last = null }
+        // Ends the phase: the card must be `lit` and the button `hot` (or not), after at most
+        // `maxActive` and `maxHot` flips on the way.
+        function expect(lit, hot, maxActive, maxHot) {
+            smoke.check("mouse " + phase + ": card " + (lit ? "lit" : "dark") + ", play button "
+                        + (hot ? "hovered" : "not hovered") + " (flips: card " + flipsActive + ", button " + flipsHot + ")",
+                        card.active === lit && card.quickItem.hot === hot && flipsActive <= maxActive && flipsHot <= maxHot)
+            phase = ""
+        }
+
+        function start() {
+            const shell = smoke.shell
+            Theme.keyboard = false // as a real mouse move does
+            // In the normal fake library the third card shows a played time ("61 h played").
+            card = shell.grid.itemAtIndex(2)
+            shell.pointerTest = true
+            steps = [
+                () => watch("away from the card"), () => moveTo(away()), 700, () => expect(false, false, 1, 0),
+                () => watch("on the cover"), () => moveTo(cover()), 800, () => expect(true, false, 1, 0),
+                () => smoke.shot("-hover"),
+                () => watch("gliding from the cover onto the play button"), () => glide(cover(), button(24, 24), 30), 1300,
+                () => expect(true, true, 0, 1),
+                () => smoke.shot("-hover-play"),
+                () => watch("at the play button's right edge"), () => moveTo(button(46, 24)), 500, () => expect(true, true, 0, 0),
+                () => watch("at the play button's top edge"), () => moveTo(button(24, 2)), 500, () => expect(true, true, 0, 0),
+                () => watch("just right of the play button"), () => moveTo(button(50, 24)), 500, () => expect(true, false, 0, 1),
+                () => watch("in the corner of the play button's box, off its circle"), () => moveTo(button(3, 3)), 500,
+                () => expect(true, false, 0, 0),
+                () => watch("away from the card again"), () => moveTo(away()), 900, () => expect(false, false, 1, 1),
+                () => watch("from outside straight onto the play button"), () => moveTo(button(24, 24)), 1000,
+                () => expect(true, true, 1, 1),
+                () => watch("away from the card once more"), () => moveTo(away()), 900, () => expect(false, false, 1, 1),
+                () => watch("from outside straight onto the play button's edge"), () => moveTo(button(45, 24)), 1000,
+                () => expect(true, true, 1, 1),
+                () => click(button(24, 24)), 400,
+                () => smoke.check("a click on the play button plays, and does not open the page",
+                                  !shell.detailOpen && shell.snackbar.shown && shell.snackbar.message.indexOf(card.name) >= 0),
+                () => click(cover()), 500,
+                () => smoke.check("a click on the cover opens the game page", shell.detailOpen),
+                () => shell.closeDetail(), 500,
+                () => { shell.pointerTest = false; smoke.finish() }
+            ]
+            next()
+        }
+        function next() {
+            while (steps.length > 0) {
+                const s = steps.shift()
+                if (typeof s === "number") {
+                    pause.interval = s
+                    pause.restart()
+                    return
+                }
+                s()
+            }
+        }
+        Timer {
+            id: pause
+            onTriggered: pointer.next()
+        }
+        FrameAnimation {
+            running: pointer.card !== null
+            onTriggered: {
+                const p = pointer
+                if (p.glideAt < p.glideFrames) {
+                    p.glideAt += 1
+                    const t = p.glideAt / p.glideFrames
+                    p.moveTo(Qt.point(p.from.x + (p.to.x - p.from.x) * t, p.from.y + (p.to.y - p.from.y) * t))
+                }
+                if (p.phase === "")
+                    return
+                const now = { active: p.card.active, hot: p.card.quickItem.hot }
+                if (p.last !== null) {
+                    p.flipsActive += now.active !== p.last.active ? 1 : 0
+                    p.flipsHot += now.hot !== p.last.hot ? 1 : 0
+                }
+                p.last = now
             }
         }
     }
