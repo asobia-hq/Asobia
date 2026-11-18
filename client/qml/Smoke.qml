@@ -193,7 +193,7 @@ Item {
 
     // ---- the mouse over a card and its play button
     //
-    // A synthetic mouse (Backend.smokePointer) walks over the second card. Every frame the
+    // A synthetic mouse (Backend.smokePointer) walks over the third card. Every frame the
     // check notes whether the card is lit (`active`) and its play button hovered (`hot`); a
     // phase passes when it ends in the expected state and neither flipped more often than the
     // phase allows. This is what caught the blinking play button: the button under the pointer
@@ -236,7 +236,8 @@ Item {
         function start() {
             const shell = smoke.shell
             Theme.keyboard = false // as a real mouse move does
-            card = shell.grid.itemAtIndex(1)
+            // In the normal fake library the third card shows a played time ("61 h played").
+            card = shell.grid.itemAtIndex(2)
             shell.pointerTest = true
             steps = [
                 () => watch("away from the card"), () => moveTo(away()), 700, () => expect(false, false, 1, 0),

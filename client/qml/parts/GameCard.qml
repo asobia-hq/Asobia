@@ -168,18 +168,28 @@ Item {
         scale: 0.94 + 0.06 * enter.value
         visible: opacity > 0.001
 
-        readonly property real pad: 10 * lift.value
+        // A lit card's cover grows by 2 %; its edges move out by growX and growY.
+        readonly property real coverScaleLit: 1.02
+        readonly property real coverScale: 1 + (coverScaleLit - 1) * lift.value
+        readonly property real growX: card.cardWidth * (coverScale - 1) / 2
+        readonly property real growY: card.coverHeight * (coverScale - 1) / 2
+        // The container's padding around the cover (the same on all three sides), and around
+        // the caption: the caption moves in by Theme.cardCaptionInset, so its text keeps as far
+        // from the container's edge at the side as at the bottom, well inside the corner's curve.
+        readonly property real pad: Theme.cardActivePad * lift.value
+        readonly property real captionPad: (Theme.cardActivePad + Theme.cardCaptionInset) * lift.value
 
         // Tonal container that grows from behind the cover, in the secondary container colour of
-        // the scheme the window is re-tinting to (the hovered game's own colours).
+        // the scheme the window is re-tinting to (the hovered game's own colours). Concentric
+        // with the cover: its corner is the cover's corner plus the padding.
         Surface {
             id: container
             role: "secondaryContainer"
-            x: -body.pad
-            y: -body.pad
-            width: card.cardWidth + 2 * body.pad
-            height: card.cardHeight + 2 * body.pad - 4 * lift.value
-            radius: corner.value + body.pad
+            x: -body.pad - body.growX
+            y: -body.pad - body.growY
+            width: card.cardWidth + 2 * (body.pad + body.growX)
+            height: caption.y + caption.height + body.captionPad - y
+            radius: corner.value * body.coverScale + body.pad
             opacity: Math.max(0, Math.min(1, tone.value))
             visible: opacity > 0.005
         }
@@ -210,7 +220,7 @@ Item {
             width: card.cardWidth
             height: card.coverHeight
             readonly property real radius: corner.value
-            scale: 1 + 0.02 * lift.value
+            scale: body.coverScale
 
             Surface {
                 anchors.fill: parent
@@ -310,9 +320,13 @@ Item {
             }
         }
 
+        // The caption follows the cover's bottom edge and the container's padding. Its width is
+        // the one it has on a lit card, always: text that re-elided every frame would jitter.
         Column {
-            y: card.coverHeight + 10
-            width: card.cardWidth
+            id: caption
+            x: container.x + body.captionPad
+            y: card.coverHeight + body.growY + Theme.cardCaptionGap
+            width: card.cardWidth * body.coverScaleLit - 2 * Theme.cardCaptionInset
             spacing: 2
             M3Text {
                 id: titleText
