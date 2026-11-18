@@ -10,8 +10,9 @@ import Asobia.App
 // its corners and colour blend into the page's, the cover flies to the poster slot, and the
 // page content fades through (it appears once the container is a third of the way, scaled to
 // the container's width so it never spills out). Back runs the same spring in reverse into
-// wherever the card is now. Interruptible in both directions. (From the prototype's
-// DetailView.qml, without the trailer: video is not part of v0.1.)
+// wherever the card is now. Interruptible in both directions. The container itself never
+// overshoots the pane (see `g`). (From the prototype's DetailView.qml, without the trailer:
+// video is not part of v0.1.)
 FocusScope {
     id: detail
 
@@ -28,6 +29,14 @@ FocusScope {
 
     readonly property real p: grow.value
     readonly property real pc: Math.max(0, Math.min(1, p))
+    // The container's own progress: `p` until 0.8, then eased into the pane so it arrives with
+    // no speed at 1 and stays there while `p` swings past 1 and back. The spring overshoots
+    // (that is the cover's and the content's expressive feel), but the container must never:
+    // the pane clips it as a rectangle, and a container grown past the pane lost its rounded
+    // corners at the pane's edges (the author's screenshot, 18.11.2026). A function of `p`,
+    // not a second spring: interruptions and the landing on the card stay on the same frame.
+    readonly property real g: settle(p)
+    readonly property alias containerItem: container
     readonly property bool covering: p > 0.999 && Math.abs(grow.velocity) < 0.05
     readonly property real contentIn: Math.max(0, Math.min(1, (p - 0.32) / 0.5))
 
@@ -68,6 +77,17 @@ FocusScope {
     onOpenChanged: if (open) forceActiveFocus()
 
     function lerp(a, b, t) { return a + (b - a) * t }
+    // `p` below 0.8; from there a cubic (Hermite) that keeps the slope at 0.8 and reaches 1
+    // with slope 0, monotonic; 1 from p = 1 on. Continuous in value and speed.
+    function settle(v) {
+        const k = 0.8
+        if (v <= k)
+            return v
+        if (v >= 1)
+            return 1
+        const t = (v - k) / (1 - k)
+        return k + (1 - k) * (t + t * t - t * t * t)
+    }
 
     // Swallow pointer input so the grid underneath does not react.
     MouseArea {
@@ -83,14 +103,21 @@ FocusScope {
     }
 
     // ---- the container
+    // Its geometry follows `g`, so it never grows past the pane. Its corner is concentric with
+    // the pane's: never smaller than the pane's corner minus the container's distance to the
+    // pane's nearest edge, so near the edges its corners follow the pane's curve instead of
+    // poking out of it (the pane is `Theme.cornerExtraLarge`, see Main.qml).
     Surface {
         id: container
         role: "surface"
-        x: detail.lerp(detail.cardRect.x, 0, detail.p)
-        y: detail.lerp(detail.cardRect.y, 0, detail.p)
-        width: Math.max(1, detail.lerp(detail.cardRect.width, detail.width, detail.p))
-        height: Math.max(1, detail.lerp(detail.cardRect.height, detail.height, detail.p))
-        radius: detail.lerp(detail.cardRadius, Theme.cornerExtraLarge, detail.pc)
+        readonly property real gap: Math.max(0, Math.min(x, y, detail.width - x - width, detail.height - y - height))
+        x: detail.lerp(detail.cardRect.x, 0, detail.g)
+        y: detail.lerp(detail.cardRect.y, 0, detail.g)
+        width: Math.max(1, detail.lerp(detail.cardRect.width, detail.width, detail.g))
+        height: Math.max(1, detail.lerp(detail.cardRect.height, detail.height, detail.g))
+        radius: Math.min(Math.max(detail.lerp(detail.cardRadius, Theme.cornerExtraLarge, detail.g),
+                                  Theme.cornerExtraLarge - gap),
+                         width / 2, height / 2)
         color: Theme.over(Theme.secondaryContainer, Theme.surface, detail.pc)
     }
 

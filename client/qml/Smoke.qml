@@ -1050,6 +1050,7 @@ Item {
                     flight.stop()
                     smoke.check("opening: the card or its flying cover on screen at every frame (gaps: "
                                 + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
+                    flight.checkContainer()
                     flight.watch(card, "closing")
                     shell.closeDetail()
                     flight.target = detail.coverRect
@@ -1060,6 +1061,7 @@ Item {
                                 + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
                     smoke.check("closing: the card is back on the frame the cover lands ("
                                 + flight.lateFrames + " frames late)", flight.lateFrames === 0)
+                    flight.checkContainer()
                     smoke.backend.log("closing: card back " + flight.backMs + " ms after Back")
                     const now = card.coverItem.mapToItem(detail, 0, 0)
                     smoke.check("closing: the cover lands on the card's slot (off by "
@@ -1152,6 +1154,12 @@ Item {
             property real backMs: -1
             property rect target
             property bool flyerWasShown: false
+            // The game page's container against the pane (pages/Game.qml): how far it reached
+            // past the pane's edges, and how far its corner fell short of concentric with the
+            // pane's corner (the pane's radius minus the container's distance to its edge).
+            property real maxOutside: 0
+            property real maxCornerShort: 0
+            property int measured: 0
             running: false
 
             function watch(c, name) {
@@ -1163,12 +1171,29 @@ Item {
                 lastOpacity = 1
                 backMs = -1
                 flyerWasShown = false
+                maxOutside = 0
+                maxCornerShort = 0
+                measured = 0
                 started = Date.now()
                 start()
+            }
+            // "opening: ..." / "closing: ..." checks of the container's frames so far.
+            function checkContainer() {
+                smoke.check(phase + ": the page never grows past the pane (largest overreach "
+                            + maxOutside.toFixed(2) + " px in " + measured + " frames)", measured > 0 && maxOutside <= 0.01)
+                smoke.check(phase + ": the page's corners stay concentric with the pane's (largest shortfall "
+                            + maxCornerShort.toFixed(2) + " px)", measured > 0 && maxCornerShort <= 0.01)
             }
             onTriggered: {
                 const detail = smoke.shell.gamePage
                 frames += 1
+                const box = detail.containerItem
+                if (detail.visible && box.width > 1) {
+                    const gap = Math.min(box.x, box.y, detail.width - box.x - box.width, detail.height - box.y - box.height)
+                    maxOutside = Math.max(maxOutside, -gap)
+                    maxCornerShort = Math.max(maxCornerShort, Theme.cornerExtraLarge - Math.max(0, gap) - box.radius)
+                    measured += 1
+                }
                 const flyer = detail.flyerShown
                 if (flyer)
                     lastOpacity = detail.flyerOpacity

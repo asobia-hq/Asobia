@@ -115,9 +115,10 @@ the focus goes back to the Filters button; scrolled, a card's cover shows under 
 there and the card does not light up through the bar; a lit generated cover's title shrinks
 from its bottom left corner until its lines beside the play button end left of it (not below
 `minTitleScale`) and is full size again when the card goes dark; the scrim of the game page ends in the colour under it; on the way to the
-game page and back the card or its flying cover is on screen at every frame, the cover lands on
-the card's slot and the card is back on that frame (a card scrolled away gets a fading cover
-instead); and in a live resize (80 frames) the grid follows in layout steps, at most one per
+game page and back the card or its flying cover is on screen at every frame, the page's
+container never reaches past the pane and its corners stay concentric with the pane's, the
+cover lands on the card's slot and the card is back on that frame (a card scrolled away gets a
+fading cover instead); and in a live resize (80 frames) the grid follows in layout steps, at most one per
 `Theme.layoutStep`, with card widths on the step, the cards gliding and scaling into each, and
 the layout fitting the width at rest. Every check prints `PASS` or `FAIL`.
 
@@ -270,6 +271,9 @@ The QML rules of the agent notes apply; the short version:
   (`kit/qml/MorphShape.qml`), not by the curve renderer: on these outlines the curve renderer
   leaves single dark pixels and short hairline stripes inside the fill, next to the concave
   turns (the seam in the save badge, 18.11.2026; `ASOBIA_PROBE=shapes` above).
+- **The game page's container never overshoots the pane** (`g` in `pages/Game.qml`): the pane
+  clips it as a rectangle, so a container past the pane lost its rounded corners at the pane's
+  edges. The cover's flight and the content keep the spring's overshoot.
 - **The library's header is measured, never assumed**: its height comes from its laid-out
   controls, so when they wrap the cards move down with them.
 - Text that comes from the daemon is plain text, always (`M3Text` sets
