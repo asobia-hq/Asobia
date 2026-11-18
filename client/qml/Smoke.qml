@@ -75,11 +75,107 @@ Item {
 
     // Nothing may hang: the whole walk has a deadline.
     Timer {
-        interval: 90000
+        // The walk's 90 s, 60 s for the trailers (a run takes 95 to 120 s on a busy machine),
+        // and more when ASOBIA_TRAILER_CYCLES asks for more than 50 trailer cycles.
+        interval: 150000 + Math.max(0, trailers.cycles - 50) * 400
         running: true
         onTriggered: {
-            smoke.check("finished within 90 s (stuck at step " + smoke.step + ")", false)
+            smoke.check("finished within " + Math.round(interval / 1000) + " s (stuck at step " + smoke.step + ")", false)
             smoke.finish()
+        }
+    }
+
+    // The synthetic trailers (assets/trailers, ASOBIA_FAKE_TRAILERS) as file URLs.
+    function clipUrl(name) {
+        const folder = backend.env("ASOBIA_FAKE_TRAILERS").replace(/\\/g, "/").replace(/^\/+/, "")
+        return folder === "" ? "" : "file:///" + folder.split("/").map(encodeURIComponent).join("/")
+                                    .replace(/^([A-Za-z])%3A/, "$1:") + "/" + name
+    }
+
+    // ---- ASOBIA_PROBE=video and ASOBIA_PROBE=videobench: clipped video on the GPU
+    //
+    // The window stays hidden; RenderBench (cpp/render_bench.h) renders qml/VideoBench.qml
+    // offscreen with the real graphics API (Direct3D 11 on Windows) and one device for the whole
+    // run. `video` plays the flat magenta probe clip in the four tiles of each way of clipping,
+    // at 100, 125 and 150 %, and counts magenta pixels more than a device pixel outside each
+    // tile's rounded rectangle: the kit's way (VideoSurface) must leave none. Saves
+    // ASOBIA_SMOKE_SHOT with "-video-<way>-<scale>". `videobench` measures each way for 600
+    // frames, animated (corners and scale on the move) and still: CPU and GPU time per frame,
+    // and how often the still scene asks to be drawn again. Numbers go to the log
+    // ("video bench ...", with ASOBIA_SMOKE_SHOT also each run's last frame as "-bench-<way>");
+    // the comparison is in client/README.md, "Trailers".
+    Item {
+        id: videoProbe
+        readonly property url scene: "qrc:/qt/qml/Asobia/App/qml/VideoBench.qml"
+        property var runs: []
+        property var run: null
+
+        RenderBench {
+            id: renderBench
+            onFinished: stats => videoProbe.done(stats)
+        }
+
+        function begin() {
+            const ways = ["shader", "mask", "shape", "plain"]
+            runs = []
+            if (smoke.probe === "video") {
+                for (const scale of [1, 1.25, 1.5])
+                    for (const way of ways)
+                        runs.push({ way: way, scale: scale, animate: true, frames: 30, clip: "probe.mp4" })
+            } else {
+                for (const animate of [true, false])
+                    for (const way of ways)
+                        runs.push({ way: way, scale: 1, animate: animate, frames: 600, clip: "pattern.mp4" })
+            }
+            next()
+        }
+        function next() {
+            renderBench.stop()
+            if (runs.length === 0) {
+                smoke.finish()
+                return
+            }
+            run = runs.shift()
+            const ok = renderBench.start(scene, { variant: run.way, animate: run.animate, source: smoke.clipUrl(run.clip) },
+                                         980, 380, run.scale, run.frames, smoke.probe === "video" ? 16 : 6)
+            if (!ok) {
+                smoke.check("video " + run.way + ": the offscreen GPU renderer starts", false)
+                Qt.callLater(next)
+            }
+        }
+        function done(stats) {
+            const name = run.way + " " + Math.round(run.scale * 100) + " %" + (run.animate ? "" : " still")
+            if (!stats.ready) {
+                smoke.check("video " + name + ": the clips play", false)
+                Qt.callLater(next)
+                return
+            }
+            if (smoke.probe === "video") {
+                const shot = smoke.backend.env("ASOBIA_SMOKE_SHOT")
+                if (shot !== "")
+                    renderBench.save(shot.replace(/\.png$/, "-video-" + run.way + "-" + Math.round(run.scale * 100) + ".png"))
+                const shapes = renderBench.root.shapes()
+                // Outside: any magenta tint at all; inside: the clip's colour itself.
+                const outside = shapes.map(s => renderBench.countNear(s.x, s.y, s.w, s.h, s.r, "#ff00ff", -1, false))
+                const inside = shapes.map(s => renderBench.countNear(s.x, s.y, s.w, s.h, s.r, "#ff00ff", 48, true))
+                const line = "video probe " + name + ": magenta outside the shape " + outside.join(" / ")
+                             + ", inside " + inside.join(" / ") + " (at rest, lit, springing corner, scaling)"
+                if (run.way === "shader")
+                    smoke.check(line, outside.every(n => n === 0) && inside.every(n => n > 20000 * run.scale * run.scale))
+                else
+                    smoke.backend.log(line)
+            } else {
+                const shot = smoke.backend.env("ASOBIA_SMOKE_SHOT")
+                if (shot !== "")
+                    renderBench.save(shot.replace(/\.png$/, "-bench-" + run.way + (run.animate ? "" : "-still") + ".png"))
+                const f = (s, k) => s && s[k] !== undefined ? s[k].toFixed(3) : "-"
+                smoke.backend.log("video bench " + name + ": cpu ms mean " + f(stats.cpuMs, "mean") + " p95 " + f(stats.cpuMs, "p95")
+                                  + ", gpu ms mean " + f(stats.gpuMs, "mean") + " p95 " + f(stats.gpuMs, "p95")
+                                  + " (" + (stats.gpuMs.count || 0) + " samples)"
+                                  + (run.animate ? "" : ", redraws asked " + stats.requests.toFixed(1) + "/s")
+                                  + " over " + stats.seconds.toFixed(2) + " s on " + stats.device)
+            }
+            Qt.callLater(next)
         }
     }
 
@@ -270,6 +366,8 @@ Item {
     }
 
     Component.onCompleted: {
+        if (probe === "video" || probe === "videobench")
+            videoProbe.begin()
         if (probe !== "")
             return
         if (fake === "slow") {
@@ -659,7 +757,7 @@ Item {
                 () => click(cover()), 500,
                 () => smoke.check("a click on the cover opens the game page", shell.detailOpen),
                 () => shell.closeDetail(), 500,
-                () => { shell.pointerTest = false; extra.start() }
+                () => { shell.pointerTest = false; trailers.start() }
             ]
             next()
         }
@@ -695,6 +793,325 @@ Item {
                     p.flipsHot += now.hot !== p.last.hot ? 1 : 0
                 }
                 p.last = now
+            }
+        }
+    }
+
+    // ---- trailers (kit/qml/VideoSurface.qml): a lit card's preview and the game page's hero
+    //
+    // Runs after the mouse walk, before `extra`, on the first card with a trailer (the fake
+    // daemon gives Lantern Tide one). Nothing plays before Theme.trailerDelay; then the video's first
+    // frame arrives and it fades in over the cover; when the card goes dark the player is
+    // destroyed; the Feather mode and reduced motion play nothing; 50 more cycles leave no
+    // player, memory or threads behind; the game page plays the trailer under its scrim, whose
+    // bottom stays seamless, and stops it on Back. The software renderer of this test draws
+    // no video (it needs the GPU): what the clip looks like is ASOBIA_PROBE=video's job.
+    Item {
+        id: trailers
+
+        property var steps: []
+        property var card: null
+        property real litAt: 0
+        property bool reducedBefore: false
+        // waitFor(): a condition checked every frame until it holds or the time is up.
+        property var until: null
+        property real deadline: 0
+        property bool ok: false
+        property real waitedMs: 0
+        property real waitStart: 0
+        // The hover cycles.
+        property int cycle: 0
+        property string cyclePhase: ""
+        property real phaseStart: 0
+        property real memBefore: 0
+        property int threadsBefore: 0
+        property real memAfter: 0
+        property int threadsAfter: 0
+        property int stuck: 0
+        property var samples: []
+        property var threadSamples: []
+        // Measured play and stop cycles (ASOBIA_TRAILER_CYCLES, default 50), after `warmup`.
+        readonly property int cycles: Math.max(20, parseInt(smoke.backend.env("ASOBIA_TRAILER_CYCLES")) || 50)
+        readonly property int warmup: 80
+
+        function coverPoint() {
+            const c = card.coverItem
+            return c.mapToItem(null, c.width / 2, c.height / 3)
+        }
+        function pointAtCover() {
+            const p = coverPoint()
+            smoke.backend.smokePointer(0, p.x, p.y)
+        }
+        function away() {
+            smoke.backend.smokePointer(0, 40, smoke.shell.height - 140)
+        }
+        function waitFor(condition, ms) {
+            until = condition
+            ok = false
+            waitStart = Date.now()
+            deadline = waitStart + ms
+            waiter.start()
+            return "wait"
+        }
+
+        function start() {
+            const shell = smoke.shell
+            const grid = shell.grid
+            const detail = shell.gamePage
+            // The first card on screen with a trailer (the fake daemon gives Lantern Tide one).
+            card = null
+            for (let i = 0; i < Math.min(grid.count, 12) && card === null; i++) {
+                const c = grid.itemAtIndex(i)
+                if (c && c.trailer !== "")
+                    card = c
+            }
+            if (smoke.fake === "hostile") {
+                // Trailers the window must not play arrive as no trailer at all.
+                const bad = ["local-hostile-markup", "local-hostile-long", "local-hostile-control"]
+                const kept = bad.filter(id => {
+                    const row = smoke.backend.indexOf(id)
+                    const c = row >= 0 ? grid.itemAtIndex(row) : null
+                    return c === null || c.trailer !== ""
+                })
+                smoke.check("trailers: http, script and qrc trailers from the daemon are dropped"
+                            + (kept.length ? " (not: " + kept.join(", ") + ")" : ""), kept.length === 0)
+            }
+            if (card === null && smoke.fake === "big") {
+                // The first screen of the big library is all copies of a game without one.
+                smoke.backend.log("trailers: no card on the first screen has a trailer in the big library, skipped")
+                extra.start()
+                return
+            }
+            if (card === null || card.trailer === "") {
+                smoke.check("trailers: a card on screen has a trailer from the fake daemon (ASOBIA_FAKE_TRAILERS set?)", false)
+                extra.start()
+                return
+            }
+            shell.pointerTest = true
+            steps = [
+                () => {
+                    smoke.check("trailers: the daemon's trailer path reaches the card as a file URL",
+                                card.trailer.indexOf("file:///") === 0)
+                    pointAtCover()
+                    litAt = Date.now()
+                },
+                Math.round(Theme.trailerDelay * 0.6),
+                () => smoke.check("trailers: a lit card loads nothing before the hover delay ("
+                                  + Theme.trailerDelay + " ms)", card.active && !card.previewing && !card.previewItem.loaded),
+                () => waitFor(() => card.previewItem.playing && card.previewItem.shown > 0.99, 5000),
+                () => {
+                    const v = card.previewItem
+                    smoke.backend.log("trailers: first frame " + v.firstFrameMs + " ms after the delay, faded in "
+                                      + Math.round(Date.now() - litAt) + " ms after the card lit")
+                    smoke.check("trailers: a lit card plays its trailer after the delay and fades it in", ok && card.previewing)
+                    smoke.check("trailers: the player has no audio output", v.loaded && v.silent)
+                    smoke.check("trailers: the cover stays under the video as its poster",
+                                card.coverArt !== null && card.coverArt.visible)
+                    smoke.shot("-trailer-card")
+                    away()
+                },
+                () => waitFor(() => !card.previewItem.loaded, 3000),
+                () => smoke.check("trailers: the card goes dark, the video fades out and its player is destroyed ("
+                                  + Math.round(waitedMs) + " ms)", ok && !card.previewing),
+                // The Feather mode and reduced motion: no video at all.
+                () => { Theme.feather = true; pointAtCover() },
+                Theme.trailerDelay + 700,
+                () => {
+                    smoke.check("trailers: in the Feather mode a lit card plays nothing",
+                                card.active && !card.previewing && !card.previewItem.loaded)
+                    away()
+                    Theme.feather = false
+                    reducedBefore = Theme.reducedMotion
+                    Theme.reducedMotion = true
+                },
+                300,
+                () => pointAtCover(),
+                Theme.trailerDelay + 700,
+                () => {
+                    smoke.check("trailers: with reduced motion a lit card plays nothing",
+                                card.active && !card.previewing && !card.previewItem.loaded)
+                    away()
+                    Theme.reducedMotion = reducedBefore
+                },
+                300,
+                // Cycles (see `cycler`): play to the first frame, stop, wait until the player is
+                // gone. Memory and threads must come back.
+                () => {
+                    cycle = 0
+                    stuck = 0
+                    samples = []
+                    threadSamples = []
+                    cyclePhase = "on"
+                    phaseStart = Date.now()
+                    card.previewing = true
+                    cycler.start()
+                    return "wait"
+                },
+                () => {
+                    const grid = smoke.shell.grid
+                    let players = 0
+                    for (let i = 0; i < grid.count; i++) {
+                        const c = grid.itemAtIndex(i)
+                        if (c && c.previewItem.loaded)
+                            players += 1
+                    }
+                    // A decoder that is not freed keeps 5 MB or more (its frames and threads); after
+                    // the warm-up the heap only wanders: allow 30 MB over the measured cycles (0.6
+                    // MB a cycle over 50; ASOBIA_TRAILER_CYCLES=250 makes the check finer).
+                    const mem = memAfter - memBefore
+                    smoke.backend.log("trailers: " + cycles + " cycles after " + warmup + " to warm up: private memory "
+                                      + memBefore.toFixed(1) + " -> " + memAfter.toFixed(1) + " MB (means of ten cycles), threads "
+                                      + threadsBefore + " -> " + threadsAfter)
+                    smoke.check("trailers: " + cycles + " play and stop cycles all reach a first frame and free the player ("
+                                + stuck + " stuck, " + players + " players left)", stuck === 0 && players === 0)
+                    smoke.check("trailers: " + cycles + " cycles leave no memory behind (" + (mem >= 0 ? "+" : "")
+                                + mem.toFixed(1) + " MB, at most 30)",
+                                memBefore > 0 && mem < 30)
+                    // A decoder that is not freed keeps its threads: 50 of them would add dozens;
+                    // the pools alone moved the most by up to 8 over four smoke -All runs.
+                    smoke.check("trailers: " + cycles + " cycles leave no decoder threads behind (most of the first"
+                                + " and of the last ten cycles: " + threadsBefore + " -> " + threadsAfter + ", at most +20)",
+                                threadsBefore > 0 && threadsAfter <= threadsBefore + 20)
+                    smoke.shell.pointerTest = false
+                    smoke.shell.openDetail(card)
+                },
+                // The game page: the trailer behind the title, under the scrim.
+                () => waitFor(() => smoke.shell.gamePage.heroVideo.playing && smoke.shell.gamePage.heroVideo.shown > 0.99, 6000),
+                () => {
+                    const detail = smoke.shell.gamePage
+                    const video = detail.heroVideo
+                    const hero = detail.heroItem
+                    const scrim = detail.heroScrim
+                    smoke.check("hero: the trailer plays once the page is open (first frame "
+                                + video.firstFrameMs + " ms after it started)", ok)
+                    const kids = Array.from(hero.children)
+                    smoke.check("hero: the video lies under the scrim", kids.indexOf(video) >= 0 && kids.indexOf(video) < kids.indexOf(scrim))
+                    smoke.check("hero: the video ends inside the scrim's opaque part (" + Math.round(video.height) + " of "
+                                + Math.round(hero.height) + " px)", video.height >= hero.height * 0.9 && video.height <= hero.height)
+                    smoke.check("hero: the video's top corners are the page's",
+                                video.topLeftRadius === Theme.cornerExtraLarge && video.topRightRadius === Theme.cornerExtraLarge
+                                && video.bottomLeftRadius === 0)
+                    // Across the video's bottom edge, everything is the colour under the hero.
+                    // In the side margins, where nothing but the scrim lies (the poster and the
+                    // title stand between them).
+                    const xs = [detail.side / 2, hero.width - detail.side / 2]
+                    const ys = [video.height - 1.5, video.height + 0.5, hero.height - 0.5, hero.height + 0.5]
+                    let seams = []
+                    for (const x of xs) {
+                        for (const y of ys) {
+                            const p = hero.mapToItem(null, x, y)
+                            const px = smoke.backend.smokePixel(p.x, p.y)
+                            if (!smoke.near(px, detail.containerColor))
+                                seams.push(smoke.hex(px) + " at " + Math.round(y))
+                        }
+                    }
+                    smoke.check("hero: no edge at the scrim's bottom with the video playing (pixels "
+                                + (seams.length ? seams.join(", ") : "all " + detail.containerColor) + ")", seams.length === 0)
+                    smoke.check("hero: the player has no audio output", video.silent)
+                    smoke.shot("-trailer-hero")
+                    smoke.shell.closeDetail()
+                },
+                () => waitFor(() => !smoke.shell.gamePage.heroVideo.loaded && smoke.shell.flyingId === "", 4000),
+                () => smoke.check("hero: Back fades the trailer out and destroys its player", ok),
+                () => { Theme.feather = true; smoke.shell.openDetail(card) },
+                1600,
+                () => {
+                    const video = smoke.shell.gamePage.heroVideo
+                    smoke.check("hero: in the Feather mode the page plays no trailer", !video.loaded && video.shown === 0)
+                    smoke.shell.closeDetail()
+                },
+                1200,
+                () => { Theme.feather = false; extra.start() }
+            ]
+            next()
+        }
+        function next() {
+            while (steps.length > 0) {
+                const s = steps.shift()
+                if (typeof s === "number") {
+                    trailerPause.interval = s
+                    trailerPause.restart()
+                    return
+                }
+                if (s() === "wait")
+                    return
+            }
+        }
+        Timer {
+            id: trailerPause
+            onTriggered: trailers.next()
+        }
+        FrameAnimation {
+            id: waiter
+            running: false
+            onTriggered: {
+                const t = trailers
+                const now = Date.now()
+                const met = t.until()
+                if (!met && now < t.deadline)
+                    return
+                stop()
+                t.ok = met
+                t.waitedMs = now - t.waitStart
+                Qt.callLater(t.next)
+            }
+        }
+        // Play and stop the preview directly (no hover delay): `warmup` cycles, then `cycles`
+        // measured ones. The private memory is sampled after every measured cycle; what counts
+        // is the mean of the last ten samples against the mean of the first ten (a single
+        // sample swings by 10 to 20 MB as the heap is trimmed). Over 150 and 250 cycles
+        // (18.11.2026) it rose for the first 80 or so (the allocator, FFmpeg and the driver fill
+        // their pools) and then stayed level.
+        FrameAnimation {
+            id: cycler
+            running: false
+            onTriggered: {
+                const t = trailers
+                const v = t.card.previewItem
+                const now = Date.now()
+                if (t.cyclePhase === "on") {
+                    if (!v.playing && now - t.phaseStart < 4000)
+                        return
+                    if (!v.playing)
+                        t.stuck += 1
+                    t.card.previewing = false
+                    t.cyclePhase = "off"
+                    t.phaseStart = now
+                    return
+                }
+                if (v.loaded && now - t.phaseStart < 4000)
+                    return
+                if (v.loaded)
+                    t.stuck += 1
+                t.cycle += 1
+                // Collect the destroyed players' JavaScript garbage every cycle, so memory shows
+                // what is really kept.
+                gc()
+                const measured = t.cycle - t.warmup
+                if (measured > 0) {
+                    t.samples.push(smoke.backend.smokeMemoryMb())
+                    t.threadSamples.push(smoke.backend.smokeThreads())
+                    if (measured % 10 === 0)
+                        smoke.backend.log("trailers: cycle " + measured + ", private memory "
+                                          + t.samples[t.samples.length - 1].toFixed(1) + " MB, threads "
+                                          + smoke.backend.smokeThreads())
+                }
+                if (measured >= t.cycles) {
+                    stop()
+                    const mean = list => list.reduce((a, b) => a + b, 0) / Math.max(1, list.length)
+                    t.memBefore = mean(t.samples.slice(0, 10))
+                    t.memAfter = mean(t.samples.slice(-10))
+                    // Threads: the most of the first and of the last ten cycles. Thread pools
+                    // (Qt's, FFmpeg's, the driver's) start and retire threads on their own, so
+                    // one sample swings between 17 and 31 here.
+                    t.threadsBefore = Math.max.apply(null, t.threadSamples.slice(0, 10))
+                    t.threadsAfter = Math.max.apply(null, t.threadSamples.slice(-10))
+                    Qt.callLater(t.next)
+                    return
+                }
+                t.card.previewing = true
+                t.cyclePhase = "on"
+                t.phaseStart = now
             }
         }
     }
@@ -1139,8 +1556,11 @@ Item {
                 // glide to their new places, the current card keeps its game and the focus
                 // stays where it was. The big library (30000 games in a scattered order) is
                 // reset instead, and must stay quick. Each change is logged frame by frame
-                // (sort frame lines).
+                // (sort frame lines). Video is off meanwhile (the Feather mode): the lit third
+                // card would start its trailer, and decoding must not blur the timing checks
+                // (the trailers have their own walk, `trailers`). Back on after the settle drags.
                 () => {
+                    Theme.feather = true
                     page.scrollToTop()
                     Theme.keyboard = true
                     page.focusCards()
@@ -1180,6 +1600,7 @@ Item {
                     flight.stop()
                     smoke.check("opening: the card or its flying cover on screen at every frame (gaps: "
                                 + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
+                    flight.checkContainer()
                     flight.watch(card, "closing")
                     shell.closeDetail()
                     flight.target = detail.coverRect
@@ -1190,6 +1611,7 @@ Item {
                                 + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
                     smoke.check("closing: the card is back on the frame the cover lands ("
                                 + flight.lateFrames + " frames late)", flight.lateFrames === 0)
+                    flight.checkContainer()
                     smoke.backend.log("closing: card back " + flight.backMs + " ms after Back")
                     const now = card.coverItem.mapToItem(detail, 0, 0)
                     smoke.check("closing: the cover lands on the card's slot (off by "
@@ -1250,7 +1672,7 @@ Item {
                 // Random drags that stop anywhere, at any time inside a layout step: once at
                 // rest, the grid shows the layout computed fresh for the final width.
                 () => { settle.begin(); return "wait" },
-                () => { shell.width = resize.w0 },
+                () => { shell.width = resize.w0; Theme.feather = false },
                 600,
                 () => smoke.finish()
             ]
@@ -1287,6 +1709,12 @@ Item {
             property real backMs: -1
             property rect target
             property bool flyerWasShown: false
+            // The game page's container against the pane (pages/Game.qml): how far it reached
+            // past the pane's edges, and how far its corner fell short of concentric with the
+            // pane's corner (the pane's radius minus the container's distance to its edge).
+            property real maxOutside: 0
+            property real maxCornerShort: 0
+            property int measured: 0
             running: false
 
             function watch(c, name) {
@@ -1298,12 +1726,29 @@ Item {
                 lastOpacity = 1
                 backMs = -1
                 flyerWasShown = false
+                maxOutside = 0
+                maxCornerShort = 0
+                measured = 0
                 started = Date.now()
                 start()
+            }
+            // "opening: ..." / "closing: ..." checks of the container's frames so far.
+            function checkContainer() {
+                smoke.check(phase + ": the page never grows past the pane (largest overreach "
+                            + maxOutside.toFixed(2) + " px in " + measured + " frames)", measured > 0 && maxOutside <= 0.01)
+                smoke.check(phase + ": the page's corners stay concentric with the pane's (largest shortfall "
+                            + maxCornerShort.toFixed(2) + " px)", measured > 0 && maxCornerShort <= 0.01)
             }
             onTriggered: {
                 const detail = smoke.shell.gamePage
                 frames += 1
+                const box = detail.containerItem
+                if (detail.visible && box.width > 1) {
+                    const gap = Math.min(box.x, box.y, detail.width - box.x - box.width, detail.height - box.y - box.height)
+                    maxOutside = Math.max(maxOutside, -gap)
+                    maxCornerShort = Math.max(maxCornerShort, Theme.cornerExtraLarge - Math.max(0, gap) - box.radius)
+                    measured += 1
+                }
                 const flyer = detail.flyerShown
                 if (flyer)
                     lastOpacity = detail.flyerOpacity

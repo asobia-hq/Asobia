@@ -108,3 +108,49 @@ extern "C" void asobia_set_window_icon()
         icon.addFile(QStringLiteral(":/icons/asobia-%1.png").arg(size), QSize(size, size));
     QGuiApplication::setWindowIcon(icon);
 }
+
+#ifdef Q_OS_WIN
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 2
+#endif
+#include <windows.h>
+#include <psapi.h>
+#include <tlhelp32.h>
+#endif
+
+// The process's private memory in MB (committed and not shared), or -1 where unknown. Only for
+// the smoke test (Backend.smokeMemoryMb): a leak shows as growth over repeated cycles.
+extern "C" double asobia_private_mb()
+{
+#ifdef Q_OS_WIN
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&counters),
+                             sizeof(counters)))
+        return double(counters.PrivateUsage) / (1024.0 * 1024.0);
+#endif
+    return -1;
+}
+
+// How many threads the process has, or -1 where unknown. Only for the smoke test
+// (Backend.smokeThreads): a video decoder that is not freed keeps its threads.
+extern "C" int asobia_thread_count()
+{
+#ifdef Q_OS_WIN
+    const DWORD self = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return -1;
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    int count = 0;
+    for (BOOL ok = Thread32First(snap, &entry); ok; ok = Thread32Next(snap, &entry)) {
+        if (entry.th32OwnerProcessID == self)
+            count += 1;
+    }
+    CloseHandle(snap);
+    return count;
+#else
+    return -1;
+#endif
+}

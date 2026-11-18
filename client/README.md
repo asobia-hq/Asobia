@@ -25,11 +25,13 @@ client/
   cpp/translations.cpp      loads the .qm translation
   cpp/app_support.cpp       window count, window icon, keys, mouse and pixels for the smoke test
   cpp/window_frame.*        WindowFrame: no system title bar, the system's window behaviour kept
+  cpp/render_bench.*        RenderBench: offscreen GPU rendering for the smoke test's probes
   asobia-ui.rc              the exe icon (Windows resource)
   qml/
     Main.qml                the window: rail, pane, shared state, colour, game page
     Format.qml              numbers, dates and states in words (singleton)
     Smoke.qml               the headless smoke test
+    VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     pages/Library.qml       the library grid with search, sort and filters
     pages/Game.qml          the game page and the flying cover
     parts/GameCard.qml      one card of the grid
@@ -40,10 +42,15 @@ client/
     qml/Theme.qml           every token: colour roles, corners, motion, type, timing
     qml/Spring.qml          the only way anything moves
     qml/Surface.qml         every pane and container
+    qml/VideoSurface.qml    muted looping video clipped to a rounded shape (trailers)
+    qml/VideoLayer.qml      its player, loaded on demand (the kit's only Qt Multimedia import)
+    shaders/roundclip.frag  the clip, compiled with Qt's qsb by kit/build.rs
     qml/...                 buttons, chips, badge, rail, search bar, sheet, snackbar, shapes
     assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0), subset
+  assets/trailers/          synthetic trailers for the fake daemon and the smoke test
   i18n/asobia_{en,ru}.ts    translations (strings are qsTrId ids)
-  scripts/                  env.ps1, smoke.ps1, check-binary.ps1, update-translations.ps1
+  scripts/                  env.ps1, smoke.ps1, check-binary.ps1, update-translations.ps1,
+                            make-trailers.ps1
 ```
 
 Two QML modules on purpose: `Asobia.Kit` knows nothing about games, and an edit in the app's
@@ -56,7 +63,8 @@ small workspace (the app and the kit) with its own `Cargo.lock`.
 ## Building
 
 Needs Windows with the MSVC build tools, Rust from `rust-toolchain.toml` and Qt 6.12 for
-`msvc2022_64` (the base modules are enough; Qt Multimedia is not used yet). The project's Qt
+`msvc2022_64` with the modules `qtmultimedia` (trailers, at run time) and `qtshadertools` (its
+`qsb` compiles the kit's shader at build time). The project's Qt
 lives under `%LOCALAPPDATA%\asobia-lab\tools\Qt\<version>\msvc2022_64` (installed with
 aqtinstall, see the agent notes); any other Qt kit works through `ASOBIA_QT_DIR`.
 
@@ -87,7 +95,10 @@ parts too). The protocol itself is tested in the root workspace (`cargo test -p 
 
 Settings by environment: `ASOBIA_LANG=ru|en` (default: the system language),
 `ASOBIA_THEME=light`, `ASOBIA_WINDOW=1280x800`, `ASOBIA_LOG=<file>` (log lines also go there),
-`ASOBIA_FRAME=system` (the system title bar instead of the window's own, Windows).
+`ASOBIA_FRAME=system` (the system title bar instead of the window's own, Windows),
+`ASOBIA_FEATHER=1` (the Feather mode: no trailers, until the settings page exists),
+`ASOBIA_FAKE_TRAILERS=<folder>` (where the fake daemon's trailers are; `env.ps1` points it at
+`assets/trailers`).
 
 ### The smoke test
 
@@ -100,7 +111,14 @@ arrow, Home, End and Tab keys work, a filter and its reset work (and the Filters
 badge counts it), and the game page opens and closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
 walks over a card: on the cover, onto the play button, along its edges, straight from outside
 onto it; frame by frame the card must stay lit and the button hovered without flipping back
-and forth, and a click on Play must play without opening the page. Last come the window
+and forth, and a click on Play must play without opening the page. Trailers next (see
+"Trailers" below): a lit card loads nothing before `Theme.trailerDelay`, then plays (first frame,
+faded in, no audio output, the cover still under it), and destroys its player when it goes
+dark; the Feather mode and reduced motion play nothing; 80 play and stop cycles to warm up and
+50 more leave no player, no threads and no growing memory behind (`ASOBIA_TRAILER_CYCLES`
+measures more); the game page plays the trailer under its scrim, the scrim's bottom stays the
+colour under it in pixels, and Back destroys the player (the `big` scenario skips these: its
+first screen has no game with a trailer). Last come the window
 buttons: they are there with names, answer the hit test (maximise, the drag areas of the top
 bar and of the rail, the controls and the rail's buttons), morph on hover (close in the error
 colour) and maximise and restore the window. At the end: the grid starts below the top bar; at
@@ -118,10 +136,12 @@ from its bottom left corner until its lines beside the play button end left of i
 (no model reset; the big library is reset instead and must take at most 300 ms), every card in
 view starts its flight from where it was and lands in the new order, and the current card keeps
 its game and the focus where it was (on the card, or on the sort buttons), with every frame of
-the change in the log (`sort frame` lines); the scrim of the game page ends in the colour under it; on the way to the
-game page and back the card or its flying cover is on screen at every frame, the cover lands on
-the card's slot and the card is back on that frame (a card scrolled away gets a fading cover
-instead); and in a live resize (80 frames) the grid follows in layout steps, at most one per
+the change in the log (`sort frame` lines); the scrim of the game page ends in the colour under
+it; on the way to the game page and back the card or its flying cover is on screen at every
+frame, the page's container never reaches past the pane and its corners stay concentric with
+the pane's, the cover lands on the card's slot and the card is back on that frame (a card
+scrolled away gets a fading cover instead); and in a live resize (80 frames) the grid follows
+in layout steps, at most one per
 `Theme.layoutStep`, with card widths on the step, the cards gliding and scaling into each, and
 the layout fitting the width at rest; then ten random drags (seeded by `ASOBIA_SMOKE_SEED`, or
 the clock; the seed is logged) stop at random widths and moments, and at rest the grid must
@@ -132,11 +152,13 @@ prints `PASS` or `FAIL`.
 `-Fake` runs it against a fake daemon that misbehaves (`ASOBIA_FAKE`, see
 `src/fake_daemon.rs`): `slow` (filters chosen while loading must apply), `fail` (the error is
 shown in words with Try again, which must work), `hostile` (markup, control characters, a
-5000-character title, a duplicate id, an unknown provider) and `big` (`ASOBIA_FAKE_GAMES`
-games, default 30000, over many pages, played ones each with a playtime of their own). `-All` runs every scenario in English and Russian.
+5000-character title, a duplicate id, an unknown provider, trailers the window must not play)
+and `big` (`ASOBIA_FAKE_GAMES` games, default 30000, over many pages, played ones each with a
+playtime of their own). `-All` runs every scenario in English and Russian.
 `ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library, the game page and the
 window buttons at rest and hovered, the library at each checked width, the filter sheet open
-and applied, the scrolled grid under the top bar and every eighth frame of the live resize.
+and applied, the scrolled grid under the top bar, a lit card and the game page with a trailer,
+and every eighth frame of the live resize. `smoke.ps1` gives a run 180 s (`-Seconds`).
 
 The smoke test renders in software, which draws shapes and text its own way. `ASOBIA_PROBE=shapes`
 with `QT_QUICK_BACKEND=rhi` (and `ASOBIA_SMOKE=1`, `QT_QPA_PLATFORM=offscreen`) instead keeps the
@@ -144,6 +166,17 @@ window hidden and saves one picture of the kit's morph shapes (`<ASOBIA_SMOKE_SH
 in device pixels) as the GPU draws them: a hidden window is rendered offscreen by the real
 graphics API (`Backend.smokeGrab`). `QT_SCALE_FACTOR=1.25` and `1.5` check other scales. This
 is how the seam in the morph shapes was found and checked (`kit/qml/MorphShape.qml`).
+
+`ASOBIA_PROBE=video` and `ASOBIA_PROBE=videobench` (same environment) check clipped video on the
+GPU. The software renderer draws no video, and a grab of a hidden window makes a new graphics
+device every time, so these render `qml/VideoBench.qml` (four card-sized videos: at rest, lit,
+with a springing corner, scaling) through `RenderBench` (`cpp/render_bench.*`): a
+`QQuickRenderControl` with one Direct3D 11 device for the whole run, no window anywhere.
+`video` plays the flat magenta clip `assets/trailers/probe.mp4` at 100, 125 and 150 % and counts
+pixels with any magenta tint more than a device pixel outside each rounded rectangle (the kit's
+way must leave none) and saves `<ASOBIA_SMOKE_SHOT>-video-<way>-<scale>.png`; `videobench`
+logs the CPU and GPU time per frame and how often a still scene asks to be redrawn, for each
+way of clipping (`video bench ...` lines and `-bench-<way>.png`).
 
 `ASOBIA_BENCH=resize` replaces the walk with a scripted window drag (6 px per frame: 1600 to
 1100, to 1900, to 1500 px) and logs a `bench frame` line per frame (time since the last frame,
@@ -249,6 +282,73 @@ At 16 to 24 px the spiral turns into a pink blot; a simpler small variant would 
 `asobia-icon-small.svg` (made by `generate.py`), which `build-ico.py` already picks up for
 those sizes. None exists until the author picks one.
 
+## Trailers
+
+A game's trailer plays without sound in two places: over the cover of a card that has been lit
+(hovered or the keyboard's current card) for `Theme.trailerDelay` (500 ms), and behind the game
+page's title once the page covers the pane. Both use the kit's `VideoSurface`
+(`kit/qml/VideoSurface.qml`): the cover or the hero colour stays underneath as the poster; the
+video fades in on its first decoded frame, so no black, half-loaded or sharp-edged frame ever
+shows; when it is no longer wanted it fades out and its player (`VideoLayer.qml`) is destroyed,
+which frees the demuxer, the decoder and the textures. Qt Multimedia and FFmpeg load only on
+the first trailer. There is no audio output anywhere. The Feather mode and the system's reduced
+motion (`Theme.videoAllowed`) turn video off entirely: nothing loads.
+
+Where trailers come from: the daemon sends `GameSummary.trailer` (`docs/spec/ipc.md`,
+"Trailers"): an absolute local path or `file:` URL from its media cache, or an `https:` URL.
+`library_rows.rs` keeps only those (`trailer_url`, unit-tested) and turns paths into `file:`
+URLs; other schemes and relative paths are dropped. `main.rs` also limits Qt's FFmpeg to the
+protocols `file,https,tls,tcp` (`QT_FFMPEG_PROTOCOL_WHITELIST`), so a playlist cannot lead
+FFmpeg anywhere else. Real Steam trailers come later from the daemon's network module; until
+then the fake daemon gives four games the synthetic clips of `assets/trailers`, which
+`scripts/make-trailers.ps1` makes from FFmpeg's own test patterns (H.264 High in MP4, 640 x
+360, 30 fps, 3 to 4 s, no audio, 5 to 200 KB; the same ffmpeg build makes the same bytes).
+
+### Clipping a playing video, compared (18.11.2026, Qt 6.12.0)
+
+A `VideoOutput` draws a rectangle; nothing in Qt Quick clips it to rounded corners directly.
+Every antialiased way renders the video into a texture first (a layer) and draws that texture
+clipped. Compared with `ASOBIA_PROBE=video` and `videobench` on Direct3D 11 (RTX 3070 Ti),
+four 220 x 330 videos (`qml/VideoBench.qml`):
+
+| Way | Edge error, mean / max (100, 125, 150 %) | Video outside the shape | GPU ms per frame (4 videos) | A springing corner costs |
+|---|---|---|---|---|
+| **a. shader**: the layer drawn by `shaders/roundclip.frag` (distance field, `fwidth` antialiasing) | 0.004 / 0.13 | none | 0.03 | a uniform |
+| b. `MultiEffect` with `maskEnabled` and a rounded `Rectangle` as `maskSource` | 0.03 to 0.04 / 0.5 to 0.73 | none | 0.04 to 0.06 | re-rendering the mask layer |
+| c. a `Shape` (curve renderer) with the layer as `fillItem` | 0.004 / 0.18 to 0.36 | none | 0.02 to 0.03 | a new tessellation on the CPU |
+| d. no clip (reference) | 0.07 / 1 | 144 to 951 px | 0.02 | |
+| e. the prototype's corner caps (shapes in the background colour over the corners) | not measured: the author saw its hard straight edges | the edges | | |
+
+Edge error: how far each pixel within two device pixels of the edge is from its exact coverage
+(16 x 16 supersampling), 0 to 1. CPU time per frame was 0.5 to 0.8 ms for every way, within
+the noise of a shared machine; the GPU differences are a few hundredths of a millisecond. So
+cost does not decide; the edge and the behaviour do:
+
+- **Chosen: a, the shader.** As clean as the curve renderer, a corner that springs or differs
+  per corner (the hero's top corners) is only a uniform, and it stays clean while a card scales
+  by 2 %. Its quad reaches 2 units past the video: a quad the size of the video got no
+  fragments for pixels whose centres lie just outside it, and an edge at a fraction of a pixel
+  came out hard (half a pixel's coverage off; the first version of the shader measured like b).
+- b has exactly that hard edge (`MultiEffect` draws a quad the size of its source) and renders
+  the mask again whenever the corner changes.
+- c is as clean, but tessellates the outline again on every frame the corner springs, and an
+  image-filled `Shape` is the thing that leaked when its size changed (see the rules below).
+- The prototype's caps cost nothing but leave the straight edges hard and need the exact colour
+  behind the video; the author rejected them.
+- Not possible from QML in Qt 6.12: a clip without a layer. Qt Quick clips to rectangles only
+  (or binary stencil shapes, without antialiasing), and `VideoOutput` is no texture provider.
+
+**Known cost of any layer:** a still scene with a playing video asks to be drawn twice per video
+frame (480 requests a second for four 30 fps videos against 240 without a layer): Qt redraws the
+layer one frame after the video frame arrived. On a 165 Hz screen a 30 fps trailer so makes
+about 60 window frames a second instead of 30, each about half a millisecond of CPU here. The
+prototype measured the same with its first, layered version. Only one or two trailers play at a
+time, and never while a game runs (the window is unloaded then).
+
+The software renderer (the plain smoke test) draws no video at all; its checks cover timing,
+the player's life and the scrim around the video, and the GPU probes cover what the clip looks
+like.
+
 ## Rules for the QML
 
 The QML rules of the agent notes apply; the short version:
@@ -288,6 +388,12 @@ The QML rules of the agent notes apply; the short version:
   (`kit/qml/MorphShape.qml`), not by the curve renderer: on these outlines the curve renderer
   leaves single dark pixels and short hairline stripes inside the fill, next to the concave
   turns (the seam in the save badge, 18.11.2026; `ASOBIA_PROBE=shapes` above).
+- **Video only through `VideoSurface`**, never a bare `MediaPlayer` or `VideoOutput` in a
+  screen: it keeps the sound off, the Feather mode, the fade on the first frame, the clip and
+  the player's end. Keep its size steady while it plays (move and scale it instead).
+- **The game page's container never overshoots the pane** (`g` in `pages/Game.qml`): the pane
+  clips it as a rectangle, so a container past the pane lost its rounded corners at the pane's
+  edges. The cover's flight and the content keep the spring's overshoot.
 - **The library's header is measured, never assumed**: its height comes from its laid-out
   controls, so when they wrap the cards move down with them.
 - Text that comes from the daemon is plain text, always (`M3Text` sets
@@ -310,11 +416,42 @@ Accepted exceptions to the rules:
 - This code: `MIT OR Apache-2.0`, like the rest of Asobia.
 - **Qt is used under LGPL-3.0, linked dynamically only** (the Qt DLLs next to the exe, so a user
   can swap in their own Qt build). Allowed Qt modules: Core, Gui, Qml, Quick (with Shapes and
-  Effects), later Multimedia and Svg. The window imports only `QtQuick`, `QtQuick.Window`,
-  `QtQuick.Shapes` and `QtQuick.Effects`. Modules available only under the GPL (Quick 3D,
-  Graphs, Charts, Virtual Keyboard, Lottie and others) must never be imported.
-- Qt's build tools (`qmake`, `moc`, `qmlcachegen`, `rcc`, `lrelease`, `lupdate`) run during the
-  build and are not shipped.
+  Effects), Multimedia (trailers, decision D8), later Svg. The window imports only `QtQuick`,
+  `QtQuick.Window`, `QtQuick.Shapes`, `QtQuick.Effects` and `QtMultimedia` (in
+  `kit/qml/VideoLayer.qml` and the smoke test's `qml/VideoBench.qml` only). Modules available
+  only under the GPL (Quick 3D, Graphs, Charts, Virtual Keyboard, Lottie and others) must never
+  be imported. The exe links none of Qt Multimedia: QML loads it at the first trailer.
+- Qt's build tools (`qmake`, `moc`, `qmlcachegen`, `rcc`, `lrelease`, `lupdate`, `qsb`) run
+  during the build and are not shipped (`qsb`, from qtshadertools, is GPL with the Qt exception
+  for its output, like the others).
+- **What video adds to a release** (all dynamic libraries, loaded at run time; checked on the
+  Qt 6.12.0 `msvc2022_64` kit, 18.11.2026):
+
+  | File | What | License |
+  |---|---|---|
+  | `Qt6Multimedia.dll`, `Qt6MultimediaQuick.dll` | Qt Multimedia | LGPL-3.0 (Qt) |
+  | `Qt6Network.dll` | needed by Qt6Multimedia.dll | LGPL-3.0 (Qt) |
+  | `qml/QtMultimedia/` (`quickmultimediaplugin.dll`, `qmldir`, `plugins.qmltypes`, `Video.qml`) | the QML import | LGPL-3.0 (Qt) |
+  | `plugins/multimedia/ffmpegmediaplugin.dll` | Qt's FFmpeg backend | LGPL-3.0 (Qt) |
+  | `avcodec-63.dll`, `avformat-63.dll`, `avutil-61.dll`, `swresample-7.dll`, `swscale-10.dll` | FFmpeg 9.0.1 as Qt builds it | LGPL-2.1-or-later |
+
+  The FFmpeg DLLs say so themselves (`libavcodec license: LGPL version 2.1 or later`), and their
+  configuration has no `--enable-gpl` or `--enable-nonfree` (`--enable-shared --disable-static`,
+  `--disable-programs`, `--enable-network`; the full line is in `avcodec-63.dll`). The
+  `windowsmediaplugin.dll` backend is not needed. Linked dynamically, so a user can replace each
+  DLL. FFmpeg also uses system DLLs (Media Foundation, D3D11, DXVA2, Schannel for HTTPS) and
+  loads `nvml.dll` from the NVIDIA driver when present; none of them ship.
+
+  The `licenses/` folder of a release must then also carry: the LGPL-2.1 text and FFmpeg's
+  notice (which FFmpeg, its exact configuration line, where its sources are: the
+  `n9.0.1` tag, or the archive Qt built it from, kept as long as we ship the build); Qt
+  Multimedia and Qt Network under the same LGPL-3.0 and Qt source offer as the rest of Qt; and
+  any third-party notices Qt Multimedia lists for its FFmpeg plugin (Qt's "Licenses used in Qt
+  Multimedia" page of 6.12). `packaging/qt-allowlist.txt` (not made yet) must list the files
+  above and nothing else of Qt Multimedia. No packaging is set up yet.
+- The synthetic trailers in `assets/trailers` are ours (made from FFmpeg's test patterns by
+  `scripts/make-trailers.ps1`, `MIT OR Apache-2.0` like this code). The ffmpeg used to make them
+  is a build tool and is not shipped; no third-party trailer is in the repository.
 - cxx-qt, cxx-qt-lib, cxx-qt-build, material-colors, unicode-normalization:
   `MIT OR Apache-2.0`. embed-resource (build only, Windows): `MIT`.
 - resvg renders the icon PNGs when `assets/logo/build-ico.py` runs (`Apache-2.0 OR MIT`); it
@@ -334,4 +471,8 @@ Accepted exceptions to the rules:
 - `cargo deny` and `cargo xtask check-deps` over `client/` (they cover the root workspace
   only; the client's dependencies are listed with their licenses in `Cargo.toml`).
 - Live events (job progress, game state) in the window, the bridge split of the client plan,
-  real covers from the daemon's media cache.
+  real covers and trailers from the daemon's media cache.
+- FFmpeg prints a file's details (with its path) to the window's stderr when a trailer opens;
+  nothing of ours logs it, but a daemon that keeps the window's stderr must filter it.
+- Trailers that skip a publisher's logo intro (the prototype started 4 s in); the daemon can
+  cut that when it caches a trailer.
