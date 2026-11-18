@@ -1,0 +1,82 @@
+import QtQuick
+import QtMultimedia
+
+// The player of a VideoSurface: made by its Loader when the surface starts to play, destroyed
+// when it stops (with it go the demuxer, the decoder and the frame textures). Not for use on
+// its own. The only file of the kit that imports Qt Multimedia, so the module and its FFmpeg
+// libraries load on the first trailer, not at start-up.
+Item {
+    id: videoLayer
+
+    // The VideoSurface this plays for (set by its Loader).
+    property Item surface: null
+    // Frames seen so far (counted up to 2): the surface fades in after the first.
+    property int frames: 0
+    readonly property bool playing: frames > 0 && player.playbackState === MediaPlayer.PlayingState
+    // No audio output is attached (checked by the smoke test).
+    readonly property bool silent: player.audioOutput === null
+
+    MediaPlayer {
+        id: player
+        source: videoLayer.surface ? videoLayer.surface.source : ""
+        videoOutput: out
+        loops: MediaPlayer.Infinite
+        // No audioOutput on purpose: a player without one plays no sound at all, whatever the
+        // file holds. Trailers stay silent in the launcher.
+        onSourceChanged: {
+            videoLayer.frames = 0
+            if (source.toString() !== "")
+                play()
+        }
+        onErrorOccurred: (error, text) => {
+            if (!videoLayer.surface)
+                return
+            const kinds = {}
+            kinds[MediaPlayer.FormatError] = "format"
+            kinds[MediaPlayer.ResourceError] = "resource"
+            kinds[MediaPlayer.NetworkError] = "network"
+            kinds[MediaPlayer.AccessDeniedError] = "access"
+            videoLayer.surface.error = kinds[error] || "other"
+        }
+    }
+
+    // The first decoded frame: only then is there something to show.
+    Connections {
+        target: out.videoSink
+        enabled: videoLayer.frames < 2
+        function onVideoFrameChanged() {
+            videoLayer.frames += 1
+        }
+    }
+
+    VideoOutput {
+        id: out
+        anchors.fill: parent
+        fillMode: videoLayer.surface && videoLayer.surface.fill === "fit" ? VideoOutput.PreserveAspectFit
+                                                                 : VideoOutput.PreserveAspectCrop
+        // Drawn only into a texture of its own size (a hidden layered item is still a texture
+        // provider); `clip` below draws that texture.
+        visible: false
+        layer.enabled: true
+        layer.smooth: true
+    }
+
+    // The clip: the video's texture through kit/shaders/roundclip.frag, on a quad `pad` units
+    // larger than the video on every side, so the antialiased edge also gets the pixels whose
+    // centres lie just outside it.
+    ShaderEffect {
+        id: clip
+        readonly property real pad: 2
+        readonly property Item source: out
+        readonly property vector2d size: Qt.vector2d(videoLayer.width, videoLayer.height)
+        readonly property vector4d radii: videoLayer.surface
+            ? Qt.vector4d(videoLayer.surface.bottomRightRadius, videoLayer.surface.topRightRadius,
+                          videoLayer.surface.bottomLeftRadius, videoLayer.surface.topLeftRadius)
+            : Qt.vector4d(0, 0, 0, 0)
+        x: -pad
+        y: -pad
+        width: videoLayer.width + 2 * pad
+        height: videoLayer.height + 2 * pad
+        fragmentShader: "qrc:/qt/qml/Asobia/Kit/shaders/roundclip.frag.qsb"
+    }
+}

@@ -2,6 +2,9 @@
 //! daemon or Rust objects; it is QML and fonts only. Being its own crate (and so its own
 //! module) keeps rebuilds short: an edit in the app's QML does not recompile the kit.
 
+use std::path::PathBuf;
+use std::process::Command;
+
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
 /// Every component of the kit. Singletons are listed separately below.
@@ -30,9 +33,15 @@ const COMPONENTS: &[&str] = &[
     "qml/Snackbar.qml",
     "qml/ModalSheet.qml",
     "qml/WindowButton.qml",
+    "qml/VideoSurface.qml",
+    "qml/VideoLayer.qml",
 ];
 
+/// Shaders compiled with Qt's `qsb` into `qrc:/qt/qml/Asobia/Kit/shaders/<name>.qsb`.
+const SHADERS: &[&str] = &["roundclip.frag"];
+
 fn main() {
+    let shaders = compile_shaders();
     let module = QmlModule::new("Asobia.Kit")
         .qml_files(COMPONENTS.iter().copied())
         .qml_file(QmlFile::from("qml/Theme.qml").singleton(true))
@@ -45,6 +54,7 @@ fn main() {
             "assets/fonts/MaterialSymbolsRounded.ttf",
             "assets/fonts/MaterialSymbolsRoundedFilled.ttf",
         ])
+        .qrc(shaders)
         .qt_module("Quick");
     let release = std::env::var("PROFILE").as_deref() == Ok("release");
     let trims = trimmed_prefixes();
@@ -66,6 +76,56 @@ fn main() {
         })
     };
     builder.build().export();
+}
+
+/// Runs Qt's `qsb` (next to `qmake`, from the qtshadertools module) on every shader in
+/// `shaders/` into `OUT_DIR` and writes a `.qrc` file that puts the results under
+/// `/qt/qml/Asobia/Kit/shaders`. `--qt6` makes the variants Qt Quick needs: SPIR-V, GLSL (ES 100,
+/// 120, 150), HLSL 5.0 for Direct3D and MSL 1.2 for Metal. `qsb` is a build tool (GPL with the
+/// Qt exception for its output): it runs here and is not shipped. Returns the `.qrc` path.
+fn compile_shaders() -> PathBuf {
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
+    let qsb = tool_path("qsb");
+    let mut entries = String::new();
+    for name in SHADERS {
+        let source = format!("shaders/{name}");
+        println!("cargo::rerun-if-changed={source}");
+        let output = format!("{name}.qsb");
+        let status = Command::new(&qsb)
+            .args(["--qt6", "-o"])
+            .arg(out_dir.join(&output))
+            .arg(&source)
+            .status();
+        match status {
+            Ok(s) if s.success() => {}
+            Ok(s) => panic!("qsb failed on {source}: {s}"),
+            Err(e) => panic!("cannot run qsb ({}): {e}", qsb.display()),
+        }
+        entries.push_str(&format!("    <file>{output}</file>\n"));
+    }
+    let qrc = out_dir.join("shaders.qrc");
+    let text = format!(
+        "<RCC>\n  <qresource prefix=\"/qt/qml/Asobia/Kit/shaders\">\n{entries}  </qresource>\n</RCC>\n"
+    );
+    if let Err(e) = std::fs::write(&qrc, text) {
+        panic!("cannot write {}: {e}", qrc.display());
+    }
+    qrc
+}
+
+/// A Qt tool next to the `qmake` that cxx-qt-build uses, else from `PATH`.
+fn tool_path(name: &str) -> PathBuf {
+    println!("cargo::rerun-if-env-changed=QMAKE");
+    let exe = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    std::env::var_os("QMAKE")
+        .map(PathBuf::from)
+        .and_then(|qmake| qmake.parent().map(|dir| dir.join(&exe)))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(exe))
 }
 
 /// The user's profile and the repository root, each with a trailing backslash, for

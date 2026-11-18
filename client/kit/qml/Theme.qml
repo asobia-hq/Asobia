@@ -317,6 +317,7 @@ QtObject {
     readonly property int loadingMorphInterval: 650
     readonly property int loadingSpinPeriod: 4666      // one full turn of the loading indicator
     readonly property int loadingGrace: 300            // before a loading indicator shows at all
+    readonly property int trailerDelay: 500            // a card lit this long plays its trailer
 
     // ------------------------------------------------------------------ generated covers
     // A two-tone field in the game's own hue (0..1), for games without cover art.
@@ -331,7 +332,13 @@ QtObject {
     // Less motion: the app sets it from the system setting (later the Feather mode too).
     // Components that honour it keep their colour changes and drop the shape morphs.
     property bool reducedMotion: false
-    readonly property real windowGlyph: 10             // box of a window button's glyph (px)
+    // The Feather mode ("Пёрышко"): for modest hardware. Today it turns off video (trailers);
+    // later it also swaps the heavy effects for light ones. The app sets it (ASOBIA_FEATHER=1
+    // until settings exist).
+    property bool feather: false
+    // Trailers may play: not in the Feather mode, not with reduced motion (VideoSurface).
+    readonly property bool videoAllowed: !feather && !reducedMotion
+    readonly property real windowGlyph: 10            // box of a window button's glyph (px)
     readonly property real windowGlyphStroke: 1.5      // its line width
     readonly property real windowGlyphCorner: 2        // corners of the maximise square
     // While the window is being resized, the library grid takes a new layout (column count,
