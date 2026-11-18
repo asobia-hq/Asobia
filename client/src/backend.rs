@@ -180,6 +180,19 @@ pub mod qobject {
         #[cxx_name = "endRemoveRows"]
         unsafe fn end_remove_rows(self: Pin<&mut Backend>);
         #[inherit]
+        #[cxx_name = "beginMoveRows"]
+        unsafe fn begin_move_rows(
+            self: Pin<&mut Backend>,
+            source_parent: &QModelIndex,
+            source_first: i32,
+            source_last: i32,
+            destination_parent: &QModelIndex,
+            destination_child: i32,
+        ) -> bool;
+        #[inherit]
+        #[cxx_name = "endMoveRows"]
+        unsafe fn end_move_rows(self: Pin<&mut Backend>);
+        #[inherit]
         #[cxx_name = "beginResetModel"]
         unsafe fn begin_reset_model(self: Pin<&mut Backend>);
         #[inherit]
@@ -217,6 +230,17 @@ use crate::scheme;
 
 /// The most remove and insert batches a filter change is shown with; more make a reset.
 const MAX_DIFF_BATCHES: usize = 200;
+
+/// The most row moves a sort change is shown with; more make a reset (and the entrance wave).
+///
+/// Measured 18.11.2026 (smoke test, software rendering, the big fake library at 250 to 30000
+/// games): the grid takes a sort as moves in about 15 ms plus 35 us a move (730 moves 32 ms,
+/// 1500 moves 55 ms, 2900 moves 110 ms), rising with the moves; a reset costs 80 to 150 ms
+/// whatever the size, as every card in view is built again. Working the moves out costs up to
+/// 22 ms more in a library of 30000 games. Up to 2000 moves the cards fly and the change is
+/// still quicker than the reset it replaces; a library of thousands of games in a new,
+/// scattered order (30000 games: about as many moves) is reset and stays as quick as before.
+const MAX_SORT_MOVES: usize = 2000;
 
 const ROLE_ID: i32 = 0x0101;
 const ROLE_NAME: i32 = 0x0102;
@@ -437,18 +461,61 @@ impl qobject::Backend {
             r.filter = filter;
             r.sort = sort;
         }
+        let moves = if same_order {
+            None
+        } else {
+            library_rows::sort_moves(&self.visible, &view.visible, MAX_SORT_MOVES)
+        };
         if same_order && small_change {
             self.as_mut().apply_diff(view.visible, &view.rank);
+        } else if let Some(moves) = moves {
+            // A new sort of the same rows: every card in view flies to its new place.
+            self.as_mut().apply_moves(&moves, view.visible);
         } else {
-            // A new order is a new list: reset, and the grid plays its entrance wave.
-            // SAFETY: begin/end reset bracket the change of `visible`, on the Qt thread.
-            unsafe { self.as_mut().begin_reset_model() };
-            self.as_mut().rust_mut().visible = view.visible;
-            // SAFETY: see above.
-            unsafe { self.as_mut().end_reset_model() };
+            // Too many pieces, or a new order of other rows: reset, and the grid plays its
+            // entrance wave.
+            self.as_mut().reset_visible(view.visible);
         }
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
+    }
+
+    fn reset_visible(mut self: Pin<&mut Self>, visible: Vec<usize>) {
+        // SAFETY: begin/end reset bracket the change of `visible`, on the Qt thread.
+        unsafe { self.as_mut().begin_reset_model() };
+        self.as_mut().rust_mut().visible = visible;
+        // SAFETY: see above.
+        unsafe { self.as_mut().end_reset_model() };
+    }
+
+    /// Moves the shown rows, one model move per [`library_rows::Move`], into `new` (the same
+    /// rows in the order the moves make).
+    fn apply_moves(mut self: Pin<&mut Self>, moves: &[library_rows::Move], new: Vec<usize>) {
+        let root = QModelIndex::default();
+        crate::log(&format!(
+            "library: a new sort in {} row moves of {} rows",
+            moves.len(),
+            new.len()
+        ));
+        for &m in moves {
+            let last = to_i32(m.first + m.count) - 1;
+            // SAFETY: rows first..=last exist and `to` is outside them (sort_moves); the move
+            // of `visible` below is exactly what begin/end announce.
+            let ok = unsafe {
+                self.as_mut()
+                    .begin_move_rows(&root, to_i32(m.first), last, &root, to_i32(m.to))
+            };
+            if !ok {
+                // Qt refused the move (it never should): show the new order as a new list.
+                crate::log("library: a sort move was refused; the grid starts over");
+                self.as_mut().reset_visible(new);
+                return;
+            }
+            library_rows::apply_move(&mut self.as_mut().rust_mut().visible, m);
+            // SAFETY: see begin_move_rows above.
+            unsafe { self.as_mut().end_move_rows() };
+        }
+        debug_assert!(self.visible == new);
     }
 
     /// Turns the shown rows into `new` with the fewest contiguous remove and insert batches.

@@ -75,10 +75,10 @@ Item {
 
     // Nothing may hang: the whole walk has a deadline.
     Timer {
-        interval: 60000
+        interval: 90000
         running: true
         onTriggered: {
-            smoke.check("finished within 60 s (stuck at step " + smoke.step + ")", false)
+            smoke.check("finished within 90 s (stuck at step " + smoke.step + ")", false)
             smoke.finish()
         }
     }
@@ -285,8 +285,13 @@ Item {
                                  smoke.backend.status === "connecting" && smoke.page.loadingShown)
     }
 
+    // Model resets so far (the sort check counts them).
+    property int resets: 0
     Connections {
         target: smoke.backend
+        function onModelReset() {
+            smoke.resets += 1
+        }
         function onLoaded() {
             const b = smoke.backend
             if (smoke.probe !== "")
@@ -731,6 +736,106 @@ Item {
             smoke.shot("-width-" + w)
         }
 
+        // The cards the grid holds now (in view and in its cache), by game id.
+        function cardsNow() {
+            const grid = smoke.shell.grid
+            const found = {}
+            for (const c of grid.contentItem.children)
+                if (c.gameId !== undefined && c.gameId !== "" && c.visible && c.body.visible)
+                    found[c.gameId] = c
+            return found
+        }
+        readonly property var sortNames: ["by name", "recent", "most played"]
+        property string sortCurrent: ""
+        property int sortResets: 0
+        // A sort change, checked on the spot: before any frame, every card that was there and
+        // still is shows where it was (slot plus the spring's offset).
+        function sortTo(s) {
+            const shell = smoke.shell
+            const grid = shell.grid
+            const name = sortNames[s]
+            const before = cardsNow()
+            const was = {}
+            for (const id in before) {
+                const c = before[id]
+                was[id] = { x: c.x + c.body.x, y: c.y + c.body.y, slotX: c.x, slotY: c.y }
+            }
+            sortCurrent = grid.currentItem ? grid.currentItem.gameId : ""
+            sortResets = smoke.resets
+            const focusWas = shell.activeFocusItem
+            const onCard = grid.currentItem !== null && grid.currentItem.activeFocus
+            sortWatch.watch(name, before)
+            const t0 = Date.now()
+            shell.setSort(s)
+            const ms = Date.now() - t0
+            const after = cardsNow()
+            let stayed = 0, off = 0, moved = 0, worst = 0
+            for (const id in after) {
+                if (!was[id])
+                    continue
+                const c = after[id]
+                stayed += 1
+                const d = Math.hypot(c.x + c.body.x - was[id].x, c.y + c.body.y - was[id].y)
+                worst = Math.max(worst, d)
+                if (d > 1) {
+                    off += 1
+                    smoke.backend.log("sort " + name + ": " + id + " starts " + Math.round(d) + " px away from where it was")
+                }
+                if (Math.abs(c.x - was[id].slotX) > 0.5 || Math.abs(c.y - was[id].slotY) > 0.5)
+                    moved += 1
+            }
+            const resets = smoke.resets - sortResets
+            smoke.backend.log("sort " + name + ": setSort took " + ms + " ms, " + resets + " reset(s), "
+                              + stayed + " cards stayed, " + moved + " of them move")
+            if (smoke.fake === "big") {
+                // As quick as the reset before row moves (80 to 150 ms here, software
+                // rendering); with the focus on a card the grid also builds the cards around
+                // it, far down.
+                smoke.check("sort " + name + " (big library): a reset, in " + ms + " ms (at most 300)",
+                            resets === 1 && ms <= 300)
+            } else {
+                smoke.check("sort " + name + ": rows move, no reset (" + resets + "), in " + ms + " ms (at most 100)",
+                            resets === 0 && ms <= 100)
+                smoke.check("sort " + name + ": every card in view starts from its old place (" + off + " of " + stayed
+                            + " off, worst " + worst.toFixed(1) + " px; " + moved + " move)",
+                            stayed > 0 && off === 0 && moved > 0)
+            }
+            const cur = grid.currentItem
+            const focusNow = shell.activeFocusItem
+            smoke.check("sort " + name + ": the current card keeps its game (" + (cur ? cur.gameId : "none")
+                        + "), the focus stays " + (onCard ? "on it" : "on the sort buttons")
+                        + (focusNow === focusWas ? "" : " (was " + focusWas + ", now " + focusNow + ")"),
+                        cur !== null && cur.gameId === sortCurrent
+                        && (onCard ? cur.activeFocus : focusNow === focusWas && focusNow !== null))
+        }
+        // A moment later: the cards have landed in their slots, and the grid is in the new order.
+        function sortSettled(s) {
+            const shell = smoke.shell
+            const grid = shell.grid
+            const b = smoke.backend
+            let flying = 0
+            const now = cardsNow()
+            for (const id in now) {
+                const c = now[id]
+                if (Math.abs(c.body.x) > 0.5 || Math.abs(c.body.y) > 0.5 || c.body.opacity < 0.99)
+                    flying += 1
+            }
+            const first = grid.itemAtIndex(0)
+            let ordered = true
+            for (let i = 1; i < Math.min(grid.count, 40); i++) {
+                const p = grid.itemAtIndex(i - 1), q = grid.itemAtIndex(i)
+                if (!p || !q)
+                    continue
+                if (s === 1 && p.lastPlayed < q.lastPlayed)
+                    ordered = false
+                if (s === 2 && p.playtime < q.playtime)
+                    ordered = false
+            }
+            smoke.check("sort " + sortNames[s] + ": settled, in the new order (" + flying + " cards still moving)",
+                        flying === 0 && ordered && grid.count === b.count && grid.currentItem !== null
+                        && grid.currentItem.gameId === sortCurrent)
+        }
+
         function start() {
             const shell = smoke.shell
             const page = smoke.page
@@ -1028,6 +1133,31 @@ Item {
                     smoke.check("unlit, the generated title is full size again (" + art.titleScale.toFixed(3) + ")",
                                 Math.abs(art.titleScale - 1) < 0.002)
                 },
+                // Sort changes, the first two with the keyboard focus on the third card, the
+                // last from the sort buttons (as a person does it): the rows move (no reset),
+                // every card in view starts its flight from where it was, the ones that move
+                // glide to their new places, the current card keeps its game and the focus
+                // stays where it was. The big library (30000 games in a scattered order) is
+                // reset instead, and must stay quick. Each change is logged frame by frame
+                // (sort frame lines).
+                () => {
+                    page.scrollToTop()
+                    Theme.keyboard = true
+                    page.focusCards()
+                    grid.currentIndex = Math.min(2, grid.count - 1)
+                },
+                700,
+                () => sortTo(1), 1400, () => sortSettled(1),
+                () => sortTo(2), 1400, () => sortSettled(2),
+                () => page.headerControls.children[0].forceActiveFocus(), 100,
+                () => sortTo(0), 1400, () => sortSettled(0),
+                () => {
+                    Theme.keyboard = false
+                    grid.currentIndex = 0
+                    page.scrollToTop()
+                    page.focusCards()
+                },
+                300,
                 // The flight to the game page and back: at every frame either the flying cover or
                 // the card is on screen, and the card is back on the frame the cover lands.
                 () => {
@@ -1116,6 +1246,11 @@ Item {
                                 grid.columns * grid.cardW + (grid.columns - 1) * Theme.gridGap <= page.width - 2 * page.side + 0.5)
                     shell.width = resize.w0
                 },
+                600,
+                // Random drags that stop anywhere, at any time inside a layout step: once at
+                // rest, the grid shows the layout computed fresh for the final width.
+                () => { settle.begin(); return "wait" },
+                () => { shell.width = resize.w0 },
                 600,
                 () => smoke.finish()
             ]
@@ -1257,6 +1392,176 @@ Item {
                 }
                 frames += 1
                 smoke.shell.width = w0 - 8 * frames
+            }
+        }
+
+        // A sort change frame by frame, for the log: where the first eight cards of the old
+        // order are shown (x, y in the grid's content, opacity), 45 frames from the change.
+        // "-" is a card the grid does not show (gone, or not built yet).
+        FrameAnimation {
+            id: sortWatch
+            property var ids: []
+            property string name: ""
+            property int frames: 0
+            property real last: 0
+            running: false
+            function watch(n, cards) {
+                name = n
+                const list = Object.keys(cards).map(id => cards[id])
+                list.sort((a, b) => a.y - b.y || a.x - b.x)
+                ids = list.slice(0, 8).map(c => c.gameId)
+                smoke.backend.log("sort frame " + name + ": cards " + ids.join(", "))
+                frames = 0
+                last = Date.now()
+                log()
+                start()
+            }
+            function log() {
+                const now = extra.cardsNow()
+                const parts = ids.map(id => {
+                    const c = now[id]
+                    if (!c)
+                        return "-"
+                    return Math.round(c.x + c.body.x) + "," + Math.round(c.y + c.body.y) + "," + c.body.opacity.toFixed(2)
+                })
+                const t = Date.now()
+                smoke.backend.log("sort frame " + name + " " + frames + " dt " + (t - last) + " | " + parts.join(" | "))
+                last = t
+            }
+            onTriggered: {
+                frames += 1
+                log()
+                if (frames >= 45)
+                    stop()
+            }
+        }
+
+        // Random drags (seeded: ASOBIA_SMOKE_SEED, or the clock; the seed is logged). Each of
+        // `runs` drags goes through one to three widths between the window's minimum and
+        // 2200 px (up to 700 px apart) at 3 to 40 px a frame, with pauses of 1 to 12 frames now and then, so the last
+        // change lands anywhere inside a layout step. Then it rests and compares what the grid
+        // shows with the layout computed fresh for the final width: the page's layout, the
+        // columns the grid really lays out (cards of the first row, side by side) and every
+        // card's slot. One line per drag goes to the log (the settled-layout table).
+        FrameAnimation {
+            id: settle
+            readonly property int runs: 10
+            property int run: 0
+            property var legs: []
+            property int hold: 0
+            property real restUntil: 0
+            property int frames: 0
+            property int bad: 0
+            property int seed: 0
+            property real w: 0
+            running: false
+
+            function random() {
+                // mulberry32
+                seed = (seed + 0x6D2B79F5) | 0
+                let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+            }
+            function between(a, b) { return a + Math.floor(random() * (b - a + 1)) }
+            function begin() {
+                const given = parseInt(smoke.backend.env("ASOBIA_SMOKE_SEED"))
+                seed = isNaN(given) ? (Date.now() & 0x7fffffff) : given
+                smoke.backend.log("settle: seed " + seed)
+                smoke.backend.log("settle: run | final w | page w | side | want cols x card | layout cols x card | grid cols | slots off")
+                run = 0
+                bad = 0
+                smoke.page.scrollToTop()
+                plan()
+                start()
+            }
+            function plan() {
+                const lo = smoke.shell.minimumWidth
+                const n = between(1, 3)
+                const next = []
+                let at = smoke.shell.width
+                for (let i = 0; i < n; i++) {
+                    at = Math.max(lo, Math.min(2200, at + between(-700, 700)))
+                    next.push({ to: at, speed: between(3, 40) })
+                }
+                legs = next
+                w = smoke.shell.width
+                hold = 0
+                restUntil = 0
+                frames = 0
+            }
+            // The columns the grid really lays out: cards of the first row side by side.
+            function gridColumns() {
+                const grid = smoke.shell.grid
+                const first = grid.itemAtIndex(0)
+                if (!first)
+                    return -1
+                let n = 0
+                for (let i = 0; i < Math.min(grid.count, 64); i++) {
+                    const c = grid.itemAtIndex(i)
+                    if (!c || Math.abs(c.y - first.y) > 0.5)
+                        break
+                    n += 1
+                }
+                return n
+            }
+            function compare() {
+                const page = smoke.page
+                const grid = smoke.shell.grid
+                const want = page.layoutFor(page.width, page.side)
+                const shown = gridColumns()
+                const wantShown = Math.min(want.columns, grid.count)
+                let off = 0
+                for (let i = 0; i < Math.min(grid.count, 3 * want.columns); i++) {
+                    const c = grid.itemAtIndex(i)
+                    if (!c)
+                        continue
+                    const x = page.side + (i % want.columns) * (want.cardW + Theme.gridGap)
+                    if (Math.abs(c.mapToItem(page, 0, 0).x - x) > 0.5 || c.cardWidth !== want.cardW)
+                        off += 1
+                }
+                const ok = page.layout.columns === want.columns && page.layout.cardW === want.cardW
+                           && shown === wantShown && off === 0
+                if (!ok)
+                    bad += 1
+                smoke.backend.log("settle: " + run + " | " + Math.round(smoke.shell.width) + " | " + page.width.toFixed(1)
+                                  + " | " + page.side + " | " + want.columns + " x " + want.cardW + " | "
+                                  + page.layout.columns + " x " + page.layout.cardW + " | " + shown + " | " + off
+                                  + (ok ? "" : "  <- wrong"))
+            }
+            onTriggered: {
+                if (restUntil > 0) {
+                    if (Date.now() < restUntil)
+                        return
+                    compare()
+                    run += 1
+                    if (run >= runs) {
+                        stop()
+                        smoke.check("random drags: at rest the grid shows the layout for the final width ("
+                                    + (runs - bad) + " of " + runs + " right)", bad === 0)
+                        extra.next()
+                        return
+                    }
+                    plan()
+                    return
+                }
+                frames += 1
+                if (hold > 0) {
+                    hold -= 1
+                    return
+                }
+                if (legs.length === 0) {
+                    // Rest: two layout steps for the trailing step, then the springs.
+                    restUntil = Date.now() + 2 * Theme.layoutStep + 120
+                    return
+                }
+                const leg = legs[0]
+                w = leg.to > w ? Math.min(leg.to, w + leg.speed) : Math.max(leg.to, w - leg.speed)
+                smoke.shell.width = w
+                if (w === leg.to)
+                    legs = legs.slice(1)
+                if (random() < 0.15)
+                    hold = between(1, 12)
             }
         }
     }
