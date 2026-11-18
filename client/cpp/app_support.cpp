@@ -68,6 +68,36 @@ extern "C" int asobia_pixel_at(double x, double y)
     return static_cast<int>(image.pixel(at) & 0xffffff);
 }
 
+// Saves the part `x`, `y`, `w`, `h` (window coordinates) of the first top-level window to the
+// PNG file `path` (UTF-8), each pixel blown up `zoom` times without smoothing. Only for the
+// smoke test (Backend.smokeGrab). A hidden window is rendered offscreen with the graphics API
+// in use (QQuickWindow::grabWindow), so with QT_QUICK_BACKEND=rhi it shows what the GPU
+// renderers (the curve renderer of Shapes, distance-field text) draw, without any window on
+// a screen.
+extern "C" bool asobia_grab(const char *path, double x, double y, double w, double h, int zoom)
+{
+    const auto windows = QGuiApplication::topLevelWindows();
+    auto *window = windows.isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(windows.first());
+    if (!window || !path)
+        return false;
+    if (!window->isVisible() && !window->handle())
+        window->create();
+    const QImage image = window->grabWindow();
+    if (image.isNull())
+        return false;
+    const qreal ratio = image.devicePixelRatio();
+    const QRect part = QRect(qFloor(x * ratio), qFloor(y * ratio), qCeil(w * ratio), qCeil(h * ratio))
+                           .intersected(image.rect());
+    if (part.isEmpty())
+        return false;
+    QImage cut = image.copy(part);
+    cut.setDevicePixelRatio(1);
+    const int z = qBound(1, zoom, 16);
+    if (z > 1)
+        cut = cut.scaled(cut.size() * z, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+    return cut.save(QString::fromUtf8(path), "PNG");
+}
+
 // The logo as the icon of every window (title, taskbar, Alt+Tab). On Windows the exe also
 // carries it as a resource (asobia-ui.rc) for Explorer; this one is for the running window,
 // on every system. The PNGs are rendered by assets/logo/build-ico.py and compiled in by build.rs.

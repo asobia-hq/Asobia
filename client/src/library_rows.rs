@@ -1,5 +1,6 @@
 //! The rows behind the library grid, without Qt: what each row holds, and which rows a search,
-//! the filter chips and the sort buttons show, in which order.
+//! the filters and the sort buttons show, in which order. The window's filter sheet asks here
+//! too: which stores the library has games from, and how many games a choice would show.
 //!
 //! The bridge (`backend.rs`) turns the result into fine-grained model signals so the grid can
 //! animate the cards that stay.
@@ -9,12 +10,10 @@ use material_colors::color::Argb;
 
 use crate::scheme;
 
-/// Filter chip: installed games only.
+/// Filter flag: installed games only.
 pub const FILTER_INSTALLED: i32 = 1;
-/// Filter chip: played in the last [`RECENT_DAYS`] days.
+/// Filter flag: played in the last [`RECENT_DAYS`] days.
 pub const FILTER_RECENT: i32 = 2;
-/// Filter chip "Steam" switched off: hide games from Steam.
-pub const FILTER_NO_STEAM: i32 = 4;
 
 /// Sort buttons: 0 by name, 1 last played first, 2 most played first.
 pub const SORT_BY_NAME: i32 = 0;
@@ -81,8 +80,9 @@ impl Row {
         }
     }
 
-    fn matches(&self, tokens: &[String], flags: i32, recent_after: f64) -> bool {
-        if flags & FILTER_NO_STEAM != 0 && self.provider == "steam" {
+    fn matches(&self, tokens: &[String], filter: &Filter, recent_after: f64) -> bool {
+        let flags = filter.flags;
+        if !filter.stores.is_empty() && !filter.stores.contains(&self.provider) {
             return false;
         }
         if flags & FILTER_INSTALLED != 0 && !self.installed {
@@ -123,7 +123,53 @@ pub fn rows(games: &[GameSummary]) -> (Vec<Row>, usize) {
     (rows, duplicates)
 }
 
-/// What the grid shows for one search, chip set and sort.
+/// The filters of the library: flags ([`FILTER_INSTALLED`], [`FILTER_RECENT`]) and the stores
+/// (provider ids) whose games are shown. No stores means every store, as no flags means every
+/// game.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Filter {
+    pub flags: i32,
+    pub stores: Vec<String>,
+}
+
+/// The stores (providers) the library has games from, as (id, name): the most games first,
+/// then by id. The name is the daemon's (plain text), empty when it sent none.
+pub fn stores(rows: &[Row]) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String, usize)> = Vec::new();
+    for row in rows {
+        match found.iter_mut().find(|(id, _, _)| *id == row.provider) {
+            Some((_, name, games)) => {
+                *games += 1;
+                if name.is_empty() {
+                    name.clone_from(&row.provider_name);
+                }
+            }
+            None => found.push((row.provider.clone(), row.provider_name.clone(), 1)),
+        }
+    }
+    found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    found.into_iter().map(|(id, name, _)| (id, name)).collect()
+}
+
+/// How many games a search and filters would show (the sort does not change it).
+pub fn count(rows: &[Row], query: &str, filter: &Filter, now: i64) -> usize {
+    let tokens = tokens_of(query);
+    let after = recent_after(now);
+    rows.iter()
+        .filter(|r| r.matches(&tokens, filter, after))
+        .count()
+}
+
+fn tokens_of(query: &str) -> Vec<String> {
+    fold(query).split_whitespace().map(str::to_owned).collect()
+}
+
+/// Unix seconds: games last played after this count as played recently.
+fn recent_after(now: i64) -> f64 {
+    now.saturating_sub(RECENT_DAYS * 24 * 3600) as f64
+}
+
+/// What the grid shows for one search, set of filters and sort.
 pub struct View {
     /// Indices into the rows, in display order.
     pub visible: Vec<usize>,
@@ -133,9 +179,9 @@ pub struct View {
 }
 
 /// `now` is Unix seconds.
-pub fn view(rows: &[Row], query: &str, flags: i32, sort: i32, now: i64) -> View {
-    let tokens: Vec<String> = fold(query).split_whitespace().map(str::to_owned).collect();
-    let recent_after = now.saturating_sub(RECENT_DAYS * 24 * 3600) as f64;
+pub fn view(rows: &[Row], query: &str, filter: &Filter, sort: i32, now: i64) -> View {
+    let tokens = tokens_of(query);
+    let after = recent_after(now);
 
     let mut order: Vec<usize> = (0..rows.len()).collect();
     match sort {
@@ -149,9 +195,38 @@ pub fn view(rows: &[Row], query: &str, flags: i32, sort: i32, now: i64) -> View 
     }
     let visible = order
         .into_iter()
-        .filter(|&i| rows[i].matches(&tokens, flags, recent_after))
+        .filter(|&i| rows[i].matches(&tokens, filter, after))
         .collect();
     View { visible, rank }
+}
+
+/// How many contiguous remove and insert batches turn the shown rows `old` into `new` (both
+/// ordered by `rank`), counted the way the bridge's diff makes them. Each batch is a model
+/// signal the grid handles on its own, so a change that cuts the list into thousands of
+/// pieces (one store of two that alternate, in a big library) is better shown as a reset.
+pub fn diff_batches(old: &[usize], new: &[usize], rank: &[usize]) -> usize {
+    let (mut i, mut j, mut batches) = (0usize, 0usize, 0usize);
+    // The kind of the batch being made: Some(true) removing, Some(false) inserting.
+    let mut run: Option<bool> = None;
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            i += 1;
+            j += 1;
+            run = None;
+            continue;
+        }
+        let remove = j >= new.len() || (i < old.len() && rank[old[i]] < rank[new[j]]);
+        if run != Some(remove) {
+            batches += 1;
+            run = Some(remove);
+        }
+        if remove {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    batches
 }
 
 pub fn protection_name(p: Protection) -> &'static str {
@@ -223,7 +298,7 @@ mod tests {
             game("a", "Ёлка Café", "steam", true, 0, None),
             game("b", "ELKA", "steam", true, 0, None),
         ]);
-        let find = |q: &str| names(&r, &view(&r, q, 0, SORT_BY_NAME, NOW));
+        let find = |q: &str| names(&r, &view(&r, q, &Filter::default(), SORT_BY_NAME, NOW));
         assert_eq!(find("елка"), ["Ёлка Café"]);
         assert_eq!(find("ЁЛКА cafe"), ["Ёлка Café"]);
         assert_eq!(find("CAFÉ"), ["Ёлка Café"]);
@@ -253,43 +328,134 @@ mod tests {
         v.visible.iter().map(|&i| rows[i].name.clone()).collect()
     }
 
+    fn flags(flags: i32) -> Filter {
+        Filter {
+            flags,
+            stores: Vec::new(),
+        }
+    }
+
+    fn only(stores: &[&str]) -> Filter {
+        Filter {
+            flags: 0,
+            stores: stores.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
     #[test]
     fn sorts_and_filters() {
         let r = sample();
+        let all = Filter::default();
         assert_eq!(
-            names(&r, &view(&r, "", 0, SORT_BY_NAME, NOW)),
+            names(&r, &view(&r, "", &all, SORT_BY_NAME, NOW)),
             ["Alpha", "Bravo", "Charlie Bravo"]
         );
         assert_eq!(
-            names(&r, &view(&r, "", 0, SORT_RECENT, NOW)),
+            names(&r, &view(&r, "", &all, SORT_RECENT, NOW)),
             ["Bravo", "Alpha", "Charlie Bravo"]
         );
         assert_eq!(
-            names(&r, &view(&r, "", 0, SORT_PLAYTIME, NOW)),
+            names(&r, &view(&r, "", &all, SORT_PLAYTIME, NOW)),
             ["Alpha", "Bravo", "Charlie Bravo"]
         );
         assert_eq!(
-            names(&r, &view(&r, "bra", 0, SORT_BY_NAME, NOW)),
+            names(&r, &view(&r, "bra", &all, SORT_BY_NAME, NOW)),
             ["Bravo", "Charlie Bravo"]
         );
         assert_eq!(
-            names(&r, &view(&r, "", FILTER_INSTALLED, SORT_BY_NAME, NOW)),
+            names(
+                &r,
+                &view(&r, "", &flags(FILTER_INSTALLED), SORT_BY_NAME, NOW)
+            ),
             ["Bravo"]
         );
         assert_eq!(
-            names(&r, &view(&r, "", FILTER_RECENT, SORT_BY_NAME, NOW)),
+            names(&r, &view(&r, "", &flags(FILTER_RECENT), SORT_BY_NAME, NOW)),
             ["Bravo"]
         );
         assert_eq!(
-            names(&r, &view(&r, "", FILTER_NO_STEAM, SORT_BY_NAME, NOW)),
+            names(&r, &view(&r, "", &only(&["manual"]), SORT_BY_NAME, NOW)),
             ["Alpha"]
         );
+        assert_eq!(
+            names(
+                &r,
+                &view(&r, "", &only(&["steam", "manual"]), SORT_BY_NAME, NOW)
+            ),
+            ["Alpha", "Bravo", "Charlie Bravo"]
+        );
+        assert!(
+            view(&r, "", &only(&["gone"]), SORT_BY_NAME, NOW)
+                .visible
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn count_is_the_length_of_the_view() {
+        let r = sample();
+        for filter in [
+            Filter::default(),
+            flags(FILTER_INSTALLED),
+            flags(FILTER_INSTALLED | FILTER_RECENT),
+            only(&["steam"]),
+            Filter {
+                flags: FILTER_INSTALLED,
+                stores: vec!["manual".into()],
+            },
+        ] {
+            for query in ["", "bra", "zzz"] {
+                assert_eq!(
+                    count(&r, query, &filter, NOW),
+                    view(&r, query, &filter, SORT_RECENT, NOW).visible.len(),
+                    "{query:?} {filter:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stores_come_from_the_data_most_games_first() {
+        let mut games = vec![
+            game("a", "A", "manual", true, 0, None),
+            game("b", "B", "steam", true, 0, None),
+            game("c", "C", "steam", true, 0, None),
+            game("d", "D", "plugin.example", true, 0, None),
+        ];
+        games[3].provider_name = Some("Example".into());
+        let (r, _) = rows(&games);
+        assert_eq!(
+            stores(&r),
+            [
+                ("steam".to_owned(), String::new()),
+                ("manual".to_owned(), String::new()),
+                ("plugin.example".to_owned(), "Example".to_owned()),
+            ]
+        );
+        assert!(stores(&[]).is_empty());
+    }
+
+    #[test]
+    fn diff_batches_count_runs_of_removes_and_inserts() {
+        let rank: Vec<usize> = (0..10).collect();
+        assert_eq!(diff_batches(&[0, 1, 2], &[0, 1, 2], &rank), 0);
+        assert_eq!(diff_batches(&[0, 1, 2, 3], &[0, 3], &rank), 1);
+        assert_eq!(diff_batches(&[0, 3], &[0, 1, 2, 3], &rank), 1);
+        // Every other row back: one insert per gap.
+        assert_eq!(
+            diff_batches(&[0, 2, 4, 6], &[0, 1, 2, 3, 4, 5, 6, 7], &rank),
+            4
+        );
+        // A removal right before an insertion at the same place: two batches.
+        assert_eq!(diff_batches(&[0, 1, 3], &[0, 2, 3], &rank), 2);
+        assert_eq!(diff_batches(&[], &[0, 1], &rank), 1);
+        assert_eq!(diff_batches(&[0, 1], &[], &rank), 1);
     }
 
     #[test]
     fn rank_covers_hidden_rows_too() {
         let r = sample();
-        let v = view(&r, "alpha", 0, SORT_BY_NAME, NOW);
+        let v = view(&r, "alpha", &Filter::default(), SORT_BY_NAME, NOW);
         assert_eq!(v.rank, [0, 1, 2]);
         assert_eq!(v.visible, [0]);
     }

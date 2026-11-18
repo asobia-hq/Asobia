@@ -20,7 +20,7 @@ client/
     backend.rs              Backend: the QML list model + the door to the daemon (cxx-qt bridge)
     daemon_link.rs          connect, hello, library.list (plain Rust, background thread)
     fake_daemon.rs          the stand-in daemon with made-up games
-    library_rows.rs         rows of the grid: search, filter chips, sort (plain Rust)
+    library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
     scheme.rs               Material colour schemes from a source colour
   cpp/translations.cpp      loads the .qm translation
   cpp/app_support.cpp       window count, window icon, keys, mouse and pixels for the smoke test
@@ -34,12 +34,13 @@ client/
     pages/Game.qml          the game page and the flying cover
     parts/GameCard.qml      one card of the grid
     parts/FallbackCover.qml generated cover for games without art
+    parts/FilterSheet.qml   the library's filters in a modal bottom sheet
     parts/WindowControls.qml minimise, maximise or restore, close
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
     qml/Theme.qml           every token: colour roles, corners, motion, type, timing
     qml/Spring.qml          the only way anything moves
     qml/Surface.qml         every pane and container
-    qml/...                 buttons, chips, rail, search bar, snackbar, shapes
+    qml/...                 buttons, chips, badge, rail, search bar, sheet, snackbar, shapes
     assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0), subset
   i18n/asobia_{en,ru}.ts    translations (strings are qsTrId ids)
   scripts/                  env.ps1, smoke.ps1, check-binary.ps1, update-translations.ps1
@@ -95,18 +96,25 @@ window appears, nothing takes focus) and `ASOBIA_SMOKE=1`, which loads `qml/Smok
 checks that the backend answered over the protocol, the grid has a card per game, fonts and
 translations loaded, titles are plain text, the window took the start game's colours, the
 window's resize background follows a theme change, generated covers measured their title, the
-arrow, Home, End and Tab keys work, a filter and its reset work, and the game page opens and
-closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
+arrow, Home, End and Tab keys work, a filter and its reset work (and the Filters button's
+badge counts it), and the game page opens and closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
 walks over a card: on the cover, onto the play button, along its edges, straight from outside
 onto it; frame by frame the card must stay lit and the button hovered without flipping back
 and forth, and a click on Play must play without opening the page. Last come the window
 buttons: they are there with names, answer the hit test (maximise, the drag areas of the top
 bar and of the rail, the controls and the rail's buttons), morph on hover (close in the error
-colour) and maximise and restore the window. At the end: the grid starts below the top bar, and
-scrolled, a card's cover shows under the bar (a pixel read from the rendered window,
+colour) and maximise and restore the window. At the end: the grid starts below the top bar; at
+960, 1100, 1280 and 1920 px (and at 600 px, where the sort and Filters buttons must wrap) the
+first row of cards starts below those buttons; the filter sheet, driven by the keyboard, opens
+from the Filters button with the focus inside, has a store option for every store in the
+library, counts the games of its draft live (the backend's own count), applies nothing before
+Show, keeps Tab and Shift+Tab inside, applies on Show, the badge then counts the filters,
+Clear all clears only the draft, Esc and a click on the scrim close it without applying, and
+the focus goes back to the Filters button; scrolled, a card's cover shows under the bar (a pixel read from the rendered window,
 `Backend.smokePixel`), the search bar stays opaque over it, the bar still drags the window
-there and the card does not light up through the bar; a lit generated cover's title keeps clear
-of the play button; the scrim of the game page ends in the colour under it; on the way to the
+there and the card does not light up through the bar; a lit generated cover's title shrinks
+from its bottom left corner until its lines beside the play button end left of it (not below
+`minTitleScale`) and is full size again when the card goes dark; the scrim of the game page ends in the colour under it; on the way to the
 game page and back the card or its flying cover is on screen at every frame, the cover lands on
 the card's slot and the card is back on that frame (a card scrolled away gets a fading cover
 instead); and in a live resize (80 frames) the grid follows in layout steps, at most one per
@@ -119,8 +127,15 @@ shown in words with Try again, which must work), `hostile` (markup, control char
 5000-character title, a duplicate id, an unknown provider) and `big` (`ASOBIA_FAKE_GAMES`
 games, default 30000, over many pages). `-All` runs every scenario in English and Russian.
 `ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library, the game page and the
-window buttons at rest and hovered, the scrolled grid under the top bar and every eighth frame
-of the live resize.
+window buttons at rest and hovered, the library at each checked width, the filter sheet open
+and applied, the scrolled grid under the top bar and every eighth frame of the live resize.
+
+The smoke test renders in software, which draws shapes and text its own way. `ASOBIA_PROBE=shapes`
+with `QT_QUICK_BACKEND=rhi` (and `ASOBIA_SMOKE=1`, `QT_QPA_PLATFORM=offscreen`) instead keeps the
+window hidden and saves one picture of the kit's morph shapes (`<ASOBIA_SMOKE_SHOT>-shapes.png`,
+in device pixels) as the GPU draws them: a hidden window is rendered offscreen by the real
+graphics API (`Backend.smokeGrab`). `QT_SCALE_FACTOR=1.25` and `1.5` check other scales. This
+is how the seam in the morph shapes was found and checked (`kit/qml/MorphShape.qml`).
 
 `ASOBIA_BENCH=resize` replaces the walk with a scripted window drag (6 px per frame: 1600 to
 1100, to 1900, to 1500 px) and logs a `bench frame` line per frame (time since the last frame,
@@ -142,7 +157,7 @@ run at build time.
 | anywhere | Tab, Shift+Tab | moves the focus; turns on focus rings (a mouse move or press turns them off) |
 | anywhere | Ctrl+F (Cmd+F on macOS) | goes to the search (leaves the game page first) |
 | anywhere | Ctrl+T | light or dark theme |
-| anywhere | Esc | closes the game page, or clears the search |
+| anywhere | Esc | closes the filter sheet or the game page, or clears the search |
 | anywhere | Alt+Space | the window menu (move, size, minimise, maximise, close) |
 | anywhere | Alt+F4, Win+arrows | the system's: close, snap, maximise, minimise |
 | window buttons | Enter, Space | minimise, maximise or restore, close |
@@ -151,6 +166,11 @@ run at build time.
 | library grid | Enter | opens the game page |
 | library grid | Ctrl+Enter | plays the current game (the card's quick-play button) |
 | library grid | typing | starts a search |
+| sort buttons | Left, Right | another sort |
+| Filters button | Enter, Space | opens the filter sheet |
+| filter sheet | Tab, Shift+Tab | moves between its controls only |
+| filter sheet | Space, Enter | turns an option on or off; on Show, applies and closes |
+| filter sheet | Esc | closes without applying (the focus goes back to the Filters button) |
 | game page | Enter | plays |
 
 ## Window frame
@@ -246,6 +266,12 @@ The QML rules of the agent notes apply; the short version:
 - **Text is drawn with distance fields** (`Theme.textRenderType`, set by `M3Text`): Roboto Flex
   has overlapping contours, which curve rendering draws with thin seams at fractional scales
   (the striped game title) and native rendering with hinting breaks apart at display sizes.
+- **Morph shapes are drawn by the geometry renderer in a 4x multisampled layer**
+  (`kit/qml/MorphShape.qml`), not by the curve renderer: on these outlines the curve renderer
+  leaves single dark pixels and short hairline stripes inside the fill, next to the concave
+  turns (the seam in the save badge, 18.11.2026; `ASOBIA_PROBE=shapes` above).
+- **The library's header is measured, never assumed**: its height comes from its laid-out
+  controls, so when they wrap the cards move down with them.
 - Text that comes from the daemon is plain text, always (`M3Text` sets
   `textFormat: Text.PlainText`): rich text would render markup and fetch `<img>` URLs.
 

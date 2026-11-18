@@ -291,14 +291,6 @@
             <source>Most played</source>
             <translation>Наиграно</translation>
         </message>
-        <message id="library.chip.installed">
-            <source>Installed</source>
-            <translation>Установленные</translation>
-        </message>
-        <message id="library.chip.month">
-            <source>This month</source>
-            <translation>За месяц</translation>
-        </message>
         <message id="library.empty.query_title">
             <source>No games match “%1”</source>
             <translation>Нет игр по запросу «%1»</translation>
@@ -382,6 +374,58 @@
         <message id="window.close">
             <source>Close</source>
             <translation>Закрыть</translation>
+        </message>
+        <message id="library.filters">
+            <source>Filters</source>
+            <translation>Фильтры</translation>
+        </message>
+        <message id="library.filters_on" numerus="yes">
+            <source>Filters, %n on</source>
+            <translation>
+                <numerusform>Фильтры, включён %n</numerusform>
+                <numerusform>Фильтры, включено %n</numerusform>
+                <numerusform>Фильтры, включено %n</numerusform>
+            </translation>
+        </message>
+        <message id="filters.title">
+            <source>Filters</source>
+            <translation>Фильтры</translation>
+        </message>
+        <message id="filters.close">
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
+        <message id="filters.store">
+            <source>Store</source>
+            <translation>Магазин</translation>
+        </message>
+        <message id="filters.state">
+            <source>State</source>
+            <translation>Состояние</translation>
+        </message>
+        <message id="filters.installed">
+            <source>Installed</source>
+            <translation>Установленные</translation>
+        </message>
+        <message id="filters.playtime">
+            <source>Playtime</source>
+            <translation>Время в игре</translation>
+        </message>
+        <message id="filters.recent">
+            <source>Played this month</source>
+            <translation>Играли в этом месяце</translation>
+        </message>
+        <message id="filters.clear">
+            <source>Clear all</source>
+            <translation>Сбросить всё</translation>
+        </message>
+        <message id="filters.show" numerus="yes">
+            <source>Show %n game(s)</source>
+            <translation>
+                <numerusform>Показать %n игру</numerusform>
+                <numerusform>Показать %n игры</numerusform>
+                <numerusform>Показать %n игр</numerusform>
+            </translation>
         </message>
     </context>
 </TS>

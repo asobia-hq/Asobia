@@ -289,14 +289,6 @@
             <source>Most played</source>
             <translation>Most played</translation>
         </message>
-        <message id="library.chip.installed">
-            <source>Installed</source>
-            <translation>Installed</translation>
-        </message>
-        <message id="library.chip.month">
-            <source>This month</source>
-            <translation>This month</translation>
-        </message>
         <message id="library.empty.query_title">
             <source>No games match “%1”</source>
             <translation>No games match “%1”</translation>
@@ -380,6 +372,56 @@
         <message id="window.close">
             <source>Close</source>
             <translation>Close</translation>
+        </message>
+        <message id="library.filters">
+            <source>Filters</source>
+            <translation>Filters</translation>
+        </message>
+        <message id="library.filters_on" numerus="yes">
+            <source>Filters, %n on</source>
+            <translation>
+                <numerusform>Filters, %n on</numerusform>
+                <numerusform>Filters, %n on</numerusform>
+            </translation>
+        </message>
+        <message id="filters.title">
+            <source>Filters</source>
+            <translation>Filters</translation>
+        </message>
+        <message id="filters.close">
+            <source>Close</source>
+            <translation>Close</translation>
+        </message>
+        <message id="filters.store">
+            <source>Store</source>
+            <translation>Store</translation>
+        </message>
+        <message id="filters.state">
+            <source>State</source>
+            <translation>State</translation>
+        </message>
+        <message id="filters.installed">
+            <source>Installed</source>
+            <translation>Installed</translation>
+        </message>
+        <message id="filters.playtime">
+            <source>Playtime</source>
+            <translation>Playtime</translation>
+        </message>
+        <message id="filters.recent">
+            <source>Played this month</source>
+            <translation>Played this month</translation>
+        </message>
+        <message id="filters.clear">
+            <source>Clear all</source>
+            <translation>Clear all</translation>
+        </message>
+        <message id="filters.show" numerus="yes">
+            <source>Show %n game(s)</source>
+            <translation>
+                <numerusform>Show %n game</numerusform>
+                <numerusform>Show %n games</numerusform>
+            </translation>
         </message>
     </context>
 </TS>

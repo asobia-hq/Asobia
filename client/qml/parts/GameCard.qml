@@ -45,7 +45,9 @@ Item {
     readonly property real shownScale: resize.value
     readonly property Item coverArt: coverLoader.item
 
-    readonly property bool keyboardCurrent: GridView.isCurrentItem && GridView.view.activeFocus && Theme.keyboard
+    // The card itself holds the focus (the grid passes it to its current card), not a control
+    // in the grid's header: with the focus on the Filters or sort buttons no card lights up.
+    readonly property bool keyboardCurrent: GridView.isCurrentItem && activeFocus && Theme.keyboard
     readonly property bool active: !shell.detailOpen
                                    && ((hit.hovered && !shell.scrolling && shell.hoverLive)
                                        || keyboardCurrent)
@@ -158,7 +160,7 @@ Item {
     Accessible.name: name + ", " + fact + ", " + Format.protection(protection)
     Accessible.focusable: true
     // The current card is announced when the grid has focus.
-    Accessible.focused: GridView.isCurrentItem && GridView.view.activeFocus
+    Accessible.focused: GridView.isCurrentItem && activeFocus
     Accessible.onPressAction: shell.openDetail(card)
 
     // ---- hit area (static)
@@ -389,8 +391,8 @@ Item {
     }
     // A generated cover is no Shape, but it is laid out and scaled the same way: its title is
     // then not set again at a new size on every layout step. Its margins and the play button's
-    // corner are given in its own units. The title moves up out of the play button's way
-    // while the card is lit.
+    // corner are given in its own units. While the card is lit, a title that would run under
+    // the play button shrinks out of its way (FallbackCover).
     Component {
         id: fallbackComp
         FallbackCover {
@@ -402,8 +404,9 @@ Item {
             hue: card.hue
             radius: corner.value / scale
             titleMargin: 14 / scale
+            lit: card.active
             buttonBox: (quick.width + quick.anchors.margins) / scale
-            keepClear: Math.max(0, Math.min(1, pop.value))
+            buttonGap: 6 / scale
         }
     }
 }

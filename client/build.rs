@@ -19,6 +19,7 @@ const QML_FILES: &[&str] = &[
     "qml/pages/Game.qml",
     "qml/parts/GameCard.qml",
     "qml/parts/FallbackCover.qml",
+    "qml/parts/FilterSheet.qml",
     "qml/parts/WindowControls.qml",
 ];
 

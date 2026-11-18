@@ -26,6 +26,8 @@ pub mod qobject {
         type QModelIndex = cxx_qt_lib::QModelIndex;
         include!("cxx-qt-lib/qhash.h");
         type QHash_i32_QByteArray = cxx_qt_lib::QHash<cxx_qt_lib::QHashPair_i32_QByteArray>;
+        include!("cxx-qt-lib/qstringlist.h");
+        type QStringList = cxx_qt_lib::QStringList;
     }
 
     extern "RustQt" {
@@ -46,6 +48,9 @@ pub mod qobject {
         #[qproperty(QString, start_name, cxx_name = "startName")]
         // Dynamic scheme variant: content (default), tonalspot, vibrant, expressive, fidelity.
         #[qproperty(QString, variant)]
+        // The stores (provider ids) the library has games from, the most games first: the
+        // filter sheet's store options come from here, not from a list in the window.
+        #[qproperty(QStringList, stores)]
         type Backend = super::BackendRust;
     }
 
@@ -63,10 +68,29 @@ pub mod qobject {
         #[qinvokable]
         fn load(self: Pin<&mut Backend>);
 
-        /// Search text + filter chips + sort (see `library_rows` for the values).
+        /// Search text + filters + sort (see `library_rows` for the values). `stores` are the
+        /// provider ids to show; empty shows every store.
         #[qinvokable]
         #[cxx_name = "setFilter"]
-        fn set_filter(self: Pin<&mut Backend>, query: &QString, flags: i32, sort: i32);
+        fn set_filter(
+            self: Pin<&mut Backend>,
+            query: &QString,
+            flags: i32,
+            stores: &QStringList,
+            sort: i32,
+        );
+
+        /// How many games `setFilter` with these values would show, without showing them
+        /// (the filter sheet's "Show N games").
+        #[qinvokable]
+        #[cxx_name = "countMatching"]
+        fn count_matching(self: &Backend, query: &QString, flags: i32, stores: &QStringList)
+        -> i32;
+
+        /// The daemon's name of a store in `stores` (plain text), "" when it sent none.
+        #[qinvokable]
+        #[cxx_name = "storeName"]
+        fn store_name(self: &Backend, id: &QString) -> QString;
 
         /// Packed M3 scheme of the game (see `scheme.rs`), "" for an unknown id.
         #[qinvokable]
@@ -113,6 +137,23 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "smokePixel"]
         fn smoke_pixel(self: &Backend, x: f64, y: f64) -> i32;
+
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise false): renders the window and saves
+        /// the part `x`, `y`, `w`, `h` (window coordinates) to the PNG file `path`, each pixel
+        /// blown up `zoom` times (nearest neighbour, to see single pixels). A hidden window is
+        /// rendered offscreen by the graphics API in use (QQuickWindow::grabWindow), so this
+        /// also shows the GPU renderers' output headless.
+        #[qinvokable]
+        #[cxx_name = "smokeGrab"]
+        fn smoke_grab(
+            self: &Backend,
+            path: &QString,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+            zoom: i32,
+        ) -> bool;
     }
 
     extern "RustQt" {
@@ -166,11 +207,16 @@ pub mod qobject {
 use core::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
+use cxx_qt_lib::{
+    QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QStringList, QVariant,
+};
 
 use crate::daemon_link::{self, Link};
-use crate::library_rows::{self, Row, SORT_BY_NAME};
+use crate::library_rows::{self, Filter, Row, SORT_BY_NAME};
 use crate::scheme;
+
+/// The most remove and insert batches a filter change is shown with; more make a reset.
+const MAX_DIFF_BATCHES: usize = 200;
 
 const ROLE_ID: i32 = 0x0101;
 const ROLE_NAME: i32 = 0x0102;
@@ -190,6 +236,15 @@ unsafe extern "C" {
     fn asobia_send_pointer(kind: std::ffi::c_int, x: f64, y: f64);
     /// `cpp/app_support.cpp`.
     fn asobia_pixel_at(x: f64, y: f64) -> std::ffi::c_int;
+    /// `cpp/app_support.cpp`.
+    fn asobia_grab(
+        path: *const std::ffi::c_char,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        zoom: std::ffi::c_int,
+    ) -> bool;
 }
 
 pub struct BackendRust {
@@ -201,13 +256,14 @@ pub struct BackendRust {
     start_id: QString,
     start_name: QString,
     variant: QString,
+    stores: QStringList,
     rows: Vec<Row>,
     /// Indices into `rows` of the rows currently exposed to QML.
     visible: Vec<usize>,
-    /// The search, chips and sort the window asked for last (`setFilter`), kept so the
+    /// The search, filters and sort the window asked for last (`setFilter`), kept so the
     /// rows that arrive later show the same view.
     query: String,
-    flags: i32,
+    filter: Filter,
     sort: i32,
     /// Kept open for the calls the window will make next (game page, snapshots).
     link: Option<Link>,
@@ -224,10 +280,11 @@ impl Default for BackendRust {
             start_id: QString::default(),
             start_name: QString::default(),
             variant: QString::from(scheme::VARIANTS[0]),
+            stores: QStringList::default(),
             rows: Vec::new(),
             visible: Vec::new(),
             query: String::new(),
-            flags: 0,
+            filter: Filter::default(),
             sort: SORT_BY_NAME,
             link: None,
         }
@@ -245,6 +302,14 @@ fn to_i32(n: usize) -> i32 {
 
 fn unix_now() -> i64 {
     jiff::Timestamp::now().as_second()
+}
+
+/// The filters as the window sends them: flags and a list of store ids.
+fn filter_of(flags: i32, stores: &QStringList) -> Filter {
+    Filter {
+        flags,
+        stores: stores.iter().map(QString::to_string).collect(),
+    }
 }
 
 impl qobject::Backend {
@@ -322,7 +387,11 @@ impl qobject::Backend {
             .max_by(|a, b| a.last_played.total_cmp(&b.last_played))
             .map(|r| (QString::from(&r.id), QString::from(&r.name)));
         // The view the window asked for, even while the rows were still on their way.
-        let view = library_rows::view(&rows, &self.query, self.flags, self.sort, unix_now());
+        let view = library_rows::view(&rows, &self.query, &self.filter, self.sort, unix_now());
+        let stores: QStringList = library_rows::stores(&rows)
+            .into_iter()
+            .map(|(id, _)| QString::from(&id))
+            .collect();
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -333,6 +402,7 @@ impl qobject::Backend {
         // SAFETY: see begin_reset_model above.
         unsafe { self.as_mut().end_reset_model() };
         self.as_mut().set_total(to_i32(n));
+        self.as_mut().set_stores(stores);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
         self.as_mut().set_error_kind(QString::default());
@@ -345,17 +415,29 @@ impl qobject::Backend {
         self.loaded();
     }
 
-    pub fn set_filter(mut self: Pin<&mut Self>, query: &QString, flags: i32, sort: i32) {
+    pub fn set_filter(
+        mut self: Pin<&mut Self>,
+        query: &QString,
+        flags: i32,
+        stores: &QStringList,
+        sort: i32,
+    ) {
         let query = query.to_string();
-        let view = library_rows::view(&self.rows, &query, flags, sort, unix_now());
+        let filter = filter_of(flags, stores);
+        let view = library_rows::view(&self.rows, &query, &filter, sort, unix_now());
+        // The cards glide to their new places when the change comes in a few pieces; a change
+        // in thousands of pieces (one of two alternating stores in a big library) took seconds
+        // as model signals, and is a reset instead, like a new order.
+        let small_change = library_rows::diff_batches(&self.visible, &view.visible, &view.rank)
+            <= MAX_DIFF_BATCHES;
         let same_order = self.sort == sort;
         {
             let mut r = self.as_mut().rust_mut();
             r.query = query;
-            r.flags = flags;
+            r.filter = filter;
             r.sort = sort;
         }
-        if same_order {
+        if same_order && small_change {
             self.as_mut().apply_diff(view.visible, &view.rank);
         } else {
             // A new order is a new list: reset, and the grid plays its entrance wave.
@@ -478,6 +560,37 @@ impl qobject::Backend {
         }
         // SAFETY: a plain Qt call on the GUI thread (QML calls this).
         unsafe { asobia_pixel_at(x, y) }
+    }
+
+    pub fn smoke_grab(&self, path: &QString, x: f64, y: f64, w: f64, h: f64, zoom: i32) -> bool {
+        if std::env::var("ASOBIA_SMOKE").as_deref() != Ok("1") {
+            return false;
+        }
+        let Ok(path) = std::ffi::CString::new(path.to_string()) else {
+            return false;
+        };
+        // SAFETY: a NUL-terminated string that outlives the call; a plain Qt call on the GUI
+        // thread (QML calls this).
+        unsafe { asobia_grab(path.as_ptr(), x, y, w, h, zoom) }
+    }
+
+    pub fn count_matching(&self, query: &QString, flags: i32, stores: &QStringList) -> i32 {
+        let filter = filter_of(flags, stores);
+        to_i32(library_rows::count(
+            &self.rows,
+            &query.to_string(),
+            &filter,
+            unix_now(),
+        ))
+    }
+
+    pub fn store_name(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.provider == id && !r.provider_name.is_empty())
+            .map(|r| QString::from(&r.provider_name))
+            .unwrap_or_default()
     }
 
     pub fn log(&self, message: &QString) {
