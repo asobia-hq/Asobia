@@ -8,6 +8,15 @@
 # Qt is looked up under %LOCALAPPDATA%\asobia-lab\tools\Qt (where aqtinstall put it) unless
 # ASOBIA_QT_DIR points at a Qt kit folder (the one that holds bin\qmake.exe).
 $lab = Join-Path $env:LOCALAPPDATA 'asobia-lab'
+# A tool running inside a packaged (MSIX) app writes %LOCALAPPDATA% into the package's own
+# LocalCache instead; a plain terminal sees that folder only under Packages\<app>\LocalCache.
+# So when the plain folder is missing, look for the redirected one.
+if (-not (Test-Path $lab)) {
+    $redirected = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName 'LocalCache\Local\asobia-lab' } |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($redirected) { $lab = $redirected }
+}
 if (-not $env:ASOBIA_QT_DIR) {
     $qtRoot = Join-Path $lab 'tools\Qt'
     $newest = Get-ChildItem $qtRoot -Directory -Filter '6.12.*' -ErrorAction SilentlyContinue |
