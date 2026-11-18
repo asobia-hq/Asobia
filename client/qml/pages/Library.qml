@@ -18,6 +18,8 @@ Item {
     property bool railMoving: false
     // The platform's spelling of the search shortcut (Ctrl+F, or Cmd+F on macOS).
     property string findHint: ""
+    // Room kept free at the right end of the top bar (the window buttons sit there).
+    property real trailingInset: 0
 
     // The grid lays out for this width. It follows the page, except while the rail grows or
     // shrinks: cards would then change size every frame, and an image-filled Shape (a cover)
@@ -344,7 +346,7 @@ Item {
     }
     Row {
         anchors.right: parent.right
-        anchors.rightMargin: page.side - 8
+        anchors.rightMargin: page.side - 8 + page.trailingInset
         y: 20
         spacing: 4
         IconButton {

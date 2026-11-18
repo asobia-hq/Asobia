@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Asobia.Kit
 import Asobia.App
 
@@ -32,6 +33,17 @@ Item {
             passes += 1
         else
             failures += 1
+    }
+
+    // Moves the pointer to the middle of an item, so its hover handlers see it.
+    function pointAt(item) {
+        const p = item.mapToItem(null, item.width / 2, item.height / 2)
+        backend.smokePointer(p.x, p.y)
+    }
+    // What the window frame's hit test says at the middle of an item.
+    function hitOver(item) {
+        const p = item.mapToItem(null, item.width / 2, item.height / 2)
+        return shell.windowFrame.hitAt(p.x, p.y)
     }
 
     // ASOBIA_SMOKE_SHOT=<file.png>: also save what the window shows (rendered offscreen),
@@ -179,14 +191,105 @@ Item {
                 smoke.check("game page opened", smoke.shell.detailOpen && smoke.shell.selected !== null)
                 break
             case 9:
+                if (smoke.shell.windowFrame.custom) {
+                    // The game page's header drags the window too, except its back button.
+                    const top = smoke.page.mapToItem(null, 0, 0)
+                    smoke.check("hit test: game page header drags the window",
+                                smoke.shell.windowFrame.hitAt(top.x + smoke.page.width / 2, top.y + 40) === "caption")
+                    smoke.check("hit test: game page back button is the app's",
+                                smoke.shell.windowFrame.hitAt(top.x + 44, top.y + 44) === "client")
+                }
                 smoke.shot("-game")
                 smoke.shell.closeDetail()
                 break
-            case 10:
+            case 10: {
                 smoke.check("game page closed", !smoke.shell.detailOpen)
+                // The window's own title bar buttons (WindowFrame, parts/WindowControls.qml).
+                const frame = smoke.shell.windowFrame
+                const controls = smoke.shell.windowControls
+                if (!frame.custom) {
+                    // The system frame stays on this platform: nothing of ours to check.
+                    walk.stop()
+                    smoke.finish()
+                    break
+                }
+                const buttons = [controls.minimizeButton, controls.maximizeButton, controls.closeButton]
+                smoke.check("window buttons shown", controls.visible && buttons.every(btn => btn.visible && btn.width > 0))
+                const names = buttons.map(btn => btn.Accessible.name)
+                smoke.check("window buttons have names: " + names.join(" | "),
+                            names.every(n => n !== "" && n.indexOf("window.") !== 0)
+                            && new Set(names).size === 3)
+                smoke.check("window buttons take the keyboard focus", buttons.every(btn => btn.activeFocusOnTab))
+                smoke.check("hit test: maximise button", smoke.hitOver(controls.maximizeButton) === "maximize")
+                smoke.check("hit test: close button is the app's", smoke.hitOver(controls.closeButton) === "client")
+                smoke.check("hit test: search bar is the app's", smoke.hitOver(smoke.page.search) === "client")
+                const searchStart = smoke.page.search.mapToItem(null, 6, smoke.page.search.height / 2)
+                smoke.check("hit test: search bar edge is the app's",
+                            frame.hitAt(searchStart.x, searchStart.y) === "client")
+                const pane = smoke.page.mapToItem(null, 0, 0)
+                smoke.check("hit test: strip above the pane drags the window",
+                            frame.hitAt(pane.x + smoke.page.width / 2, pane.y / 2) === "caption")
+                const searchEnd = smoke.page.search.mapToItem(null, smoke.page.search.width, 0).x
+                const gapX = (searchEnd + smoke.page.mapToItem(null, smoke.page.width / 2, 0).x) / 2
+                smoke.check("hit test: empty top bar drags the window",
+                            frame.hitAt(gapX, pane.y + Theme.topBarHeight / 2) === "caption")
+                smoke.check("hit test: the grid is the app's", smoke.hitOver(smoke.shell.grid) === "client")
+                smoke.shot("-chrome")
+                smoke.pointAt(controls.minimizeButton)
+                break
+            }
+            case 11: {
+                const controls = smoke.shell.windowControls
+                const btn = controls.minimizeButton
+                smoke.check("minimise: hover morphs the circle",
+                            btn.hovered && btn.morphTarget === (Theme.reducedMotion ? 0 : 1))
+                smoke.shot("-hover-minimize")
+                smoke.pointAt(controls.maximizeButton)
+                break
+            }
+            case 12: {
+                const controls = smoke.shell.windowControls
+                const btn = controls.maximizeButton
+                smoke.check("maximise: hover morphs the circle",
+                            btn.hovered && btn.morphTarget === (Theme.reducedMotion ? 0 : 1)
+                            && !controls.minimizeButton.hovered)
+                smoke.shot("-hover-maximize")
+                smoke.pointAt(controls.closeButton)
+                break
+            }
+            case 13: {
+                const controls = smoke.shell.windowControls
+                const btn = controls.closeButton
+                smoke.check("close: hover morphs and turns to the error colour",
+                            btn.hovered && btn.morphTarget === (Theme.reducedMotion ? 0 : 1)
+                            && Qt.colorEqual(btn.hotContainer, Theme.error))
+                // The screenshot is taken at the next frame: maximise only on the next step.
+                smoke.shot("-hover-close")
+                break
+            }
+            case 14: {
+                const controls = smoke.shell.windowControls
+                const btn = controls.closeButton
+                smoke.pointAt(smoke.shell.grid)
+                smoke.check("pointer away: no window button hot", !btn.hovered && btn.morphTarget === 0)
+                controls.toggleMaximized()
+                break
+            }
+            case 15: {
+                const controls = smoke.shell.windowControls
+                smoke.check("maximise: window maximised, the button shows restore",
+                            smoke.shell.visibility === Window.Maximized && controls.maximizeButton.kind === "restore")
+                controls.toggleMaximized()
+                break
+            }
+            case 16: {
+                const controls = smoke.shell.windowControls
+                smoke.check("restore: window back to normal",
+                            smoke.shell.visibility !== Window.Maximized && controls.maximizeButton.kind === "maximize")
                 walk.stop()
                 smoke.finish()
                 break
+            }
             }
         }
     }

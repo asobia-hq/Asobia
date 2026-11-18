@@ -1,5 +1,5 @@
 //! Builds the QML module `Asobia.App` (the window's pages and parts), the Rust `Backend`
-//! object, and the translations.
+//! object, the C++ `WindowFrame`, the translations and the app icon.
 //!
 //! Qt is found through `QMAKE` (or `qmake` in `PATH`); `scripts/env.ps1` sets it. The
 //! translations are compiled with Qt's `lrelease`, found next to that `qmake`. `lrelease` is a
@@ -19,13 +19,20 @@ const QML_FILES: &[&str] = &[
     "qml/pages/Game.qml",
     "qml/parts/GameCard.qml",
     "qml/parts/FallbackCover.qml",
+    "qml/parts/WindowControls.qml",
 ];
 
 /// One `.ts` file per language; each becomes `asobia_<lang>.qm` under `:/i18n`.
 const LANGUAGES: &[&str] = &["en", "ru"];
 
+/// Sizes of the logo PNGs (`assets/logo/icon/asobia-<size>.png`, made by
+/// `assets/logo/build-ico.py`); each goes to `:/icons/asobia-<size>.png` for the window icon.
+const ICON_SIZES: &[u32] = &[16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+
 fn main() {
     let qrc = compile_translations();
+    let icons = icon_resources();
+    windows_icon_and_libraries();
     let module = QmlModule::new("Asobia.App")
         .qml_files(QML_FILES.iter().copied())
         .qml_file(QmlFile::from("qml/Format.qml").singleton(true))
@@ -34,9 +41,13 @@ fn main() {
     let builder = CxxQtBuilder::new_qml_module(module)
         .files(["src/backend.rs"])
         .qrc(qrc)
+        .qrc(icons)
         .qt_module("Quick")
         .cpp_file("cpp/translations.cpp")
-        .cpp_file("cpp/app_support.cpp");
+        .cpp_file("cpp/app_support.cpp")
+        // A QObject in C++: moc runs on the header, QML_ELEMENT puts it into Asobia.App.
+        .cpp_file("cpp/window_frame.h")
+        .cpp_file("cpp/window_frame.cpp");
     let release = std::env::var("PROFILE").as_deref() == Ok("release");
     let trims = trimmed_prefixes();
     // SAFETY: only adds compiler flags and a define to cxx-qt's cc::Build.
@@ -110,6 +121,50 @@ fn compile_translations() -> PathBuf {
         panic!("cannot write {}: {e}", qrc.display());
     }
     qrc
+}
+
+/// Copies the logo PNGs into `OUT_DIR` and writes a `.qrc` file that puts them under
+/// `:/icons`. Returns the path of the `.qrc` file.
+fn icon_resources() -> PathBuf {
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
+    let mut entries = String::new();
+    for size in ICON_SIZES {
+        let name = format!("asobia-{size}.png");
+        let source = format!("../assets/logo/icon/{name}");
+        println!("cargo::rerun-if-changed={source}");
+        if let Err(e) = std::fs::copy(&source, out_dir.join(&name)) {
+            panic!("cannot copy {source}: {e}");
+        }
+        entries.push_str(&format!("    <file>{name}</file>\n"));
+    }
+    let qrc = out_dir.join("icons.qrc");
+    let text = format!("<RCC>\n  <qresource prefix=\"/icons\">\n{entries}  </qresource>\n</RCC>\n");
+    if let Err(e) = std::fs::write(&qrc, text) {
+        panic!("cannot write {}: {e}", qrc.display());
+    }
+    qrc
+}
+
+/// Windows: the logo as the exe's icon (Explorer, the taskbar, Alt+Tab), from
+/// `assets/logo/asobia.ico` through `asobia-ui.rc`; Qt also gives its windows the resource
+/// named `IDI_ICON1` as their class icon. Plus the system libraries the window frame uses.
+fn windows_icon_and_libraries() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    println!("cargo::rerun-if-changed=asobia-ui.rc");
+    println!("cargo::rerun-if-changed=../assets/logo/asobia.ico");
+    // cpp/window_frame.cpp: user32 (windows, messages, metrics), dwmapi
+    // (DwmSetWindowAttribute), shell32 (SHAppBarMessage).
+    println!("cargo::rustc-link-lib=user32");
+    println!("cargo::rustc-link-lib=dwmapi");
+    println!("cargo::rustc-link-lib=shell32");
+    #[cfg(windows)]
+    if let Err(e) =
+        embed_resource::compile("asobia-ui.rc", embed_resource::NONE).manifest_optional()
+    {
+        panic!("cannot compile asobia-ui.rc: {e}");
+    }
 }
 
 /// `lrelease` next to the `qmake` that cxx-qt-build uses, else from `PATH`.

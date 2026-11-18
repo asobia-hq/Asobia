@@ -300,4 +300,15 @@ QtObject {
     function fallbackTop(hue) { return Qt.hsla(hue, 0.38, dark ? 0.30 : 0.80, 1) }
     function fallbackBottom(hue) { return Qt.hsla((hue + 0.06) % 1, 0.45, dark ? 0.14 : 0.66, 1) }
     readonly property color fallbackText: dark ? "#f4f0ea" : "#1a1714"
+
+    // ------------------------------------------------------------------ window frame
+    // The window's own minimise, maximise and close buttons (kit/qml/WindowButton.qml), drawn
+    // instead of the system title bar. Kept in one block of their own.
+
+    // Less motion: the app sets it from the system setting (later the Feather mode too).
+    // Components that honour it keep their colour changes and drop the shape morphs.
+    property bool reducedMotion: false
+    readonly property real windowGlyph: 10             // box of a window button's glyph (px)
+    readonly property real windowGlyphStroke: 1.5      // its line width
+    readonly property real windowGlyphCorner: 2        // corners of the maximise square
 }

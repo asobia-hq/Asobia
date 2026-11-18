@@ -9,6 +9,7 @@
 //! - `ASOBIA_SMOKE=1`: run the headless smoke test (`qml/Smoke.qml`) and exit with its result.
 //! - `ASOBIA_LOG`: also append the log lines to this file.
 //! - `ASOBIA_WINDOW=WxH`, `ASOBIA_THEME=light`: start size and theme.
+//! - `ASOBIA_FRAME=system`: keep the system title bar (Windows; elsewhere it always stays).
 
 mod backend;
 mod daemon_link;
@@ -32,6 +33,8 @@ unsafe extern "C" {
     fn asobia_install_translator(lang: *const std::ffi::c_char) -> bool;
     /// `cpp/app_support.cpp`.
     fn asobia_window_count() -> std::ffi::c_int;
+    /// `cpp/app_support.cpp`.
+    fn asobia_set_window_icon();
 }
 
 /// The exit code when `Main.qml` could not be loaded.
@@ -89,6 +92,8 @@ fn main() {
     START.get_or_init(Instant::now);
     let mut app = QGuiApplication::new();
     install_translator();
+    // SAFETY: a plain Qt call on the GUI thread, after the application exists.
+    unsafe { asobia_set_window_icon() };
     let mut engine = QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {
         engine.load(&QUrl::from(MAIN_QML));

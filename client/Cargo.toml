@@ -28,6 +28,10 @@ unicode-normalization = "0.1"                                             # MIT 
 [build-dependencies]
 cxx-qt-build = "=0.10.0"                                                   # MIT OR Apache-2.0
 
+[target.'cfg(windows)'.build-dependencies]
+# Compiles asobia-ui.rc (the exe icon) with the Windows SDK's rc.exe and links it in.
+embed-resource = "3.0.12"                                                  # MIT
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
