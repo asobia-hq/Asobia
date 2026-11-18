@@ -11,7 +11,14 @@ import Asobia.App
 // it shrinks on a spring, from its bottom left corner, until those lines end left of the
 // button; at rest it is full size. The title is only scaled, never wrapped or laid out again,
 // so it does not jitter. A title that would need to get smaller than `minTitleScale` to clear
-// the button stays full size: the button then overlaps it (a small title is worse to read).
+// the button stays full size: the button then overlaps it (a tiny title is worse to read).
+//
+// Everything here is in the cover's own units (it is laid out at the widest card and scaled,
+// see GameCard), while the button and its margins keep their size on screen. So the narrower
+// the card, the larger the button is against the title, and the further a title must shrink.
+// One-line titles need the most: "Moss and Iron", which fits on one line from 188 px cards on,
+// needs 0.68 to 0.70 there, "Paper Comet" down to 0.61 on the narrowest cards (148 px). Hence
+// the low minimum: a smaller title beats a covered one.
 Rectangle {
     id: root
 
@@ -23,7 +30,7 @@ Rectangle {
     property real buttonBox: 0
     // Room kept between the title and the button.
     property real buttonGap: 6
-    property real minTitleScale: 0.7
+    property real minTitleScale: 0.6
     readonly property Item titleItem: title
     // The title's lines as laid out, in the title's coordinates: [{ top, bottom, right }].
     property var lines: []

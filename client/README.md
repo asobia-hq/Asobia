@@ -131,9 +131,11 @@ Show, keeps Tab and Shift+Tab inside, applies on Show, the badge then counts the
 Clear all clears only the draft, Esc and a click on the scrim close it without applying, and
 the focus goes back to the Filters button; scrolled, a card's cover shows under the bar (a pixel read from the rendered window,
 `Backend.smokePixel`), the search bar stays opaque over it, the bar still drags the window
-there and the card does not light up through the bar; a lit generated cover's title shrinks
-from its bottom left corner until its lines beside the play button end left of it (not below
-`minTitleScale`) and is full size again when the card goes dark; a sort change moves the rows
+there and the card does not light up through the bar; at three card widths (164, 192 and
+220 px) every card in view with a generated cover is lit in turn: a title that runs under the
+play button shrinks from its bottom left corner until its lines beside the button end left of
+it (its lines mapped onto the card), or stays full size only when that would take less than
+`minTitleScale`, and every title is full size again when the cards go dark; a sort change moves the rows
 (no model reset; the big library is reset instead and must take at most 300 ms), every card in
 view starts its flight from where it was and lands in the new order, and the current card keeps
 its game and the focus where it was (on the card, or on the sort buttons), with every frame of
