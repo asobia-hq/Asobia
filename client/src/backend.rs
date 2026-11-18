@@ -100,6 +100,13 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "smokeKey"]
         fn smoke_key(self: &Backend, key: i32, modifiers: i32);
+
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): one mouse event at
+        /// `x`, `y` in window coordinates; `kind` 0 moves (no button held), 1 presses the
+        /// left button, 2 releases it.
+        #[qinvokable]
+        #[cxx_name = "smokePointer"]
+        fn smoke_pointer(self: &Backend, kind: i32, x: f64, y: f64);
     }
 
     extern "RustQt" {
@@ -173,6 +180,8 @@ const ROLE_PROVIDER_NAME: i32 = 0x010A;
 unsafe extern "C" {
     /// `cpp/app_support.cpp`.
     fn asobia_send_key(key: std::ffi::c_int, modifiers: std::ffi::c_int);
+    /// `cpp/app_support.cpp`.
+    fn asobia_send_pointer(kind: std::ffi::c_int, x: f64, y: f64);
 }
 
 pub struct BackendRust {
@@ -445,6 +454,13 @@ impl qobject::Backend {
         if std::env::var("ASOBIA_SMOKE").as_deref() == Ok("1") {
             // SAFETY: a plain Qt call on the GUI thread (QML calls this).
             unsafe { asobia_send_key(key, modifiers) };
+        }
+    }
+
+    pub fn smoke_pointer(&self, kind: i32, x: f64, y: f64) {
+        if std::env::var("ASOBIA_SMOKE").as_deref() == Ok("1") {
+            // SAFETY: a plain Qt call on the GUI thread (QML calls this).
+            unsafe { asobia_send_pointer(kind, x, y) };
         }
     }
 

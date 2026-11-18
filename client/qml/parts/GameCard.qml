@@ -35,10 +35,11 @@ Item {
     readonly property alias body: body
     readonly property alias containerItem: container
     readonly property alias titleItem: titleText
+    readonly property alias quickItem: quick
 
     readonly property bool keyboardCurrent: GridView.isCurrentItem && GridView.view.activeFocus && Theme.keyboard
     readonly property bool active: !shell.detailOpen
-                                   && ((hit.hovered && !shell.scrolling && !shell.offscreen)
+                                   && ((hit.hovered && !shell.scrolling && shell.hoverLive)
                                        || keyboardCurrent)
     readonly property string fact: playtime > 0
                                    //% "%1 played"
@@ -138,15 +139,18 @@ Item {
     Accessible.onPressAction: shell.openDetail(card)
 
     // ---- hit area (static)
+    // The hover handler sits on the card itself, the parent of everything in it: Qt Quick gives
+    // hover only to the topmost item under the pointer and that item's parents, so a handler on
+    // a sibling (as it was) lost the hover whenever the pointer was over the play button.
+    HoverHandler {
+        id: hover
+        cursorShape: Qt.PointingHandCursor
+    }
     Item {
         id: hit
         width: card.cardWidth
         height: card.cardHeight
-        property alias hovered: hover.hovered
-        HoverHandler {
-            id: hover
-            cursorShape: Qt.PointingHandCursor
-        }
+        readonly property bool hovered: hover.hovered
         TapHandler {
             id: tap
             onTapped: card.shell.openDetail(card)
@@ -219,6 +223,7 @@ Item {
             }
 
             // Quick play: a circle that pops in, then morphs into a cookie under the pointer.
+            // This item only draws; the pointer hits `quickHit` below.
             Item {
                 id: quick
                 z: 3
@@ -230,11 +235,6 @@ Item {
                 scale: Math.max(0, pop.value)
                 visible: scale > 0.01
                 readonly property bool hot: quickHover.hovered
-                // Reachable without a mouse: Ctrl+Enter on the card, or Play on its page.
-                Accessible.role: Accessible.Button
-                //% "Play %1"
-                Accessible.name: qsTrId("card.play_named").arg(card.name)
-                Accessible.onPressAction: card.shell.play({ gameId: card.gameId, name: card.name })
                 Spring {
                     id: pop
                     motion: "spatialFast"
@@ -274,12 +274,37 @@ Item {
                     text: qsTrId("game.play")
                     shown: quick.hot
                 }
+            }
+            // What the pointer hits: the button's resting circle, which neither pops nor
+            // morphs. Were it the drawn button, the pop's overshoot would move its edge back and
+            // forth under a pointer that stands still, and the hover with it.
+            Item {
+                id: quickHit
+                z: 4
+                x: quick.x
+                y: quick.y
+                width: quick.width
+                height: quick.height
+                visible: card.active
+                containmentMask: QtObject {
+                    function contains(point: point): bool {
+                        return Math.hypot(point.x - quickHit.width / 2, point.y - quickHit.height / 2) <= quickHit.width / 2
+                    }
+                }
+                // Reachable without a mouse: Ctrl+Enter on the card, or Play on its page.
+                Accessible.role: Accessible.Button
+                //% "Play %1"
+                Accessible.name: qsTrId("card.play_named").arg(card.name)
+                Accessible.onPressAction: card.shell.play({ gameId: card.gameId, name: card.name })
                 HoverHandler {
                     id: quickHover
                     cursorShape: Qt.PointingHandCursor
                 }
                 TapHandler {
                     id: quickTap
+                    // Takes the press for itself (the default policy only watches it), so a
+                    // click on Play does not also reach the card's handler and open the page.
+                    gesturePolicy: TapHandler.ReleaseWithinBounds
                     onTapped: card.shell.play({ gameId: card.gameId, name: card.name })
                 }
             }

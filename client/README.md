@@ -23,7 +23,7 @@ client/
     library_rows.rs         rows of the grid: search, filter chips, sort (plain Rust)
     scheme.rs               Material colour schemes from a source colour
   cpp/translations.cpp      loads the .qm translation
-  cpp/app_support.cpp       window count after loading, keys for the smoke test
+  cpp/app_support.cpp       window count after loading, keys and mouse for the smoke test
   qml/
     Main.qml                the window: rail, pane, shared state, colour, game page
     Format.qml              numbers, dates and states in words (singleton)
@@ -91,7 +91,11 @@ window appears, nothing takes focus) and `ASOBIA_SMOKE=1`, which loads `qml/Smok
 checks that the backend answered over the protocol, the grid has a card per game, fonts and
 translations loaded, titles are plain text, the window took the start game's colours, the
 arrow, Home, End and Tab keys work, a filter and its reset work, and the game page opens and
-closes. Every check prints `PASS` or `FAIL`.
+closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
+walks over a card: on the cover, onto the play button, along its edges, straight from outside
+onto it; frame by frame the card must stay lit and the button hovered without flipping back
+and forth, and a click on Play must play without opening the page. Every check prints `PASS`
+or `FAIL`.
 
 `-Fake` runs it against a fake daemon that misbehaves (`ASOBIA_FAKE`, see
 `src/fake_daemon.rs`): `slow` (filters chosen while loading must apply), `fail` (the error is

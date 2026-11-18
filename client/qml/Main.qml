@@ -36,6 +36,10 @@ Window {
     x: offscreen ? -30000 : Math.round((Screen.desktopAvailableWidth - width) / 2)
     y: offscreen ? 60 : Math.round((Screen.desktopAvailableHeight - height) / 2)
     flags: offscreen ? (Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus) : Qt.Window
+    // Hover lights up cards only for a real pointer, or for the smoke test's synthetic one
+    // (Backend.smokePointer) while its hover check runs.
+    property bool pointerTest: false
+    readonly property bool hoverLive: !offscreen || pointerTest
 
     // ---- shell state shared with cards, the pages and the smoke test
     property bool detailOpen: false
@@ -53,6 +57,7 @@ Window {
     property bool animateReflow: false
     property bool entranceOpen: true
     readonly property alias grid: libraryPage.grid
+    readonly property alias snackbar: snackbar
     readonly property Item libraryView: libraryPage
     readonly property int destination: rail.current
 
