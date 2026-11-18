@@ -87,6 +87,11 @@ Window {
 
     Backend {
         id: appBackend
+        // A sort the backend shows as a new list: the new cards come in as a wave.
+        onModelAboutToBeReset: {
+            if (app.sortChanging)
+                app.playEntrance()
+        }
         onLoaded: {
             if (appBackend.status === "ready") {
                 // The window opens wearing the colours of the last game played.
@@ -178,13 +183,45 @@ Window {
             rail.current = 0
         applyFilter()
     }
+    // A new sort moves the rows (Backend.setFilter): the cards in view fly to their new places
+    // on their springs, as after a filter change, and the ones that come into view rise in.
+    // The current card stays on the same game, so the keyboard focus does too. With the focus
+    // on a card the grid scrolls to it; otherwise it goes to the top. A library too big to
+    // move row by row (Backend's MAX_SORT_MOVES) is reset instead and plays the entrance wave.
+    property bool sortChanging: false
+    property bool cardsArriving: false
     function setSort(s) {
         if (s === sort)
             return
         sort = s
-        playEntrance()
+        const was = grid.currentItem
+        const current = was ? was.gameId : ""
+        const focused = was !== null && was.activeFocus
+        // Elsewhere (the sort buttons) the focus stays: the grid gives it to its current card
+        // whenever that card's row moves.
+        const focusWas = activeFocusItem
+        allowReflow()
+        sortChanging = true
         appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), sort)
-        libraryPage.scrollToTop()
+        sortChanging = false
+        if (current !== "") {
+            const row = appBackend.indexOf(current)
+            if (row >= 0 && grid.currentIndex !== row)
+                grid.currentIndex = row
+        }
+        // Lay the grid out now, so the cards that come into view know they arrive. The view
+        // jumps: a glide through games of the old order would show nothing of the new one.
+        cardsArriving = true
+        if (focused && grid.currentItem)
+            grid.ensureVisible(grid.currentIndex, true)
+        else
+            libraryPage.scrollToTop()
+        grid.forceLayout()
+        cardsArriving = false
+        if (focused)
+            libraryPage.focusCards()
+        else if (focusWas && activeFocusItem !== focusWas)
+            focusWas.forceActiveFocus()
     }
     function resetFilters() {
         filters = []

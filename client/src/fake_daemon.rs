@@ -11,7 +11,7 @@
 //! | `slow` | the first page of `library.list` takes 3 s |
 //! | `fail` | the first `library.list` fails with `rpc.internal`; later ones work |
 //! | `hostile` | adds games with markup, control characters and a 5000-character title, a duplicate id, an unknown provider, a broken colour and the largest playtime |
-//! | `big` | `ASOBIA_FAKE_GAMES` generated games (default 30000), over many pages |
+//! | `big` | `ASOBIA_FAKE_GAMES` generated games (default 30000), over many pages; played ones with a playtime and last play of their own, so a sort scatters them |
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -344,7 +344,10 @@ fn hostile(base: &[GameSummary]) -> Vec<GameSummary> {
     vec![markup, long, control, duplicate, future]
 }
 
-/// `n` games made from the ordinary ones, with distinct ids and titles.
+/// `n` games made from the ordinary ones, with distinct ids and titles, and played games with
+/// a playtime and a last time played of their own (up to an hour off the original's), so a
+/// sort by either scatters the games as in a real library instead of keeping the copies of
+/// one game together.
 fn big(base: &[GameSummary], n: usize) -> Vec<GameSummary> {
     (0..n)
         .map(|i| {
@@ -352,6 +355,14 @@ fn big(base: &[GameSummary], n: usize) -> Vec<GameSummary> {
             game.id = GameId(format!("local-big-{i}"));
             game.title = format!("{} {i}", game.title);
             game.sort_title = sort_title(&game.title);
+            let offset = (i as u64).wrapping_mul(7919) % 3600;
+            if game.playtime_s > 0 {
+                game.playtime_s += offset;
+            }
+            game.last_played = game.last_played.map(|t| {
+                t.checked_sub(SignedDuration::from_secs(offset as i64))
+                    .unwrap_or(t)
+            });
             game
         })
         .collect()

@@ -130,8 +130,12 @@ Item {
     }
     Component.onCompleted: {
         _lw = cardWidth
+        // A card placed at 0, 0 gets no x or y change to note its place from (see onReused).
+        Qt.callLater(() => card._note())
         if (!entered)
             playEnter(shell.entranceDelay(card))
+        else if (shell.cardsArriving)
+            playEnter(1)
     }
 
     onActiveChanged: active ? shell.cardActivated(card) : shell.cardDeactivated(card)
@@ -145,13 +149,25 @@ Item {
         _lw = NaN
         _lastId = ""
     }
+    // The grid hands a reused card over before it places it: its x and y are still those of
+    // the slot it left, and taking them as its last place made it fly over from there. The
+    // first place it gets is taken as is (_moved), or, if it lands where it was, noted a
+    // moment later.
     GridView.onReused: {
-        _lx = x
-        _ly = y
+        _lx = NaN
+        _ly = NaN
         _lw = cardWidth
-        _lastId = gameId
+        _lastId = ""
+        // A closure of its own: callLater runs one function once, however many cards ask.
+        Qt.callLater(() => card._note())
         if (shell.entranceOpen)
             playEnter(shell.entranceDelay(card))
+        else if (shell.cardsArriving)
+            playEnter(1)
+    }
+    function _note() {
+        if (isNaN(_lx))
+            _moved()
     }
 
     // For screen readers: one list item per game, "Title, 61 h played, Saves protected".
