@@ -19,6 +19,9 @@ FrameAnimation {
     property real velocity: 0
     // Rest threshold in value units (use ~0.5 for pixels, ~0.002 for 0..1 progress).
     property real epsilon: 0.002
+    // Stop (and emit `settled`) on the frame the value reaches the target, with no overshoot:
+    // for a flight that must end exactly where something else takes over.
+    property bool landOnTarget: false
     readonly property bool moving: running
     property bool _ready: false
 
@@ -76,7 +79,9 @@ FrameAnimation {
             nx = (x + b * dt) * e
             nv = (v - w * b * dt) * e
         }
-        if (Math.abs(nx) < epsilon && Math.abs(nv) < epsilon * 10) {
+        // Lands on the frame it reaches the target instead of swinging past it.
+        const landed = landOnTarget && x !== 0 && (nx === 0 || (nx > 0) !== (x > 0))
+        if (landed || (Math.abs(nx) < epsilon && Math.abs(nv) < epsilon * 10)) {
             stop()
             velocity = 0
             value = target

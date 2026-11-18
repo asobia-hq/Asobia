@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Shapes
 import Asobia.Kit
 import Asobia.App
 
@@ -21,12 +20,32 @@ Item {
     // Room kept free at the right end of the top bar (the window buttons sit there).
     property real trailingInset: 0
 
-    // The grid lays out for this width. It follows the page, except while the rail grows or
-    // shrinks: cards would then change size every frame, and an image-filled Shape (a cover)
-    // must never change size every frame (it leaks in Qt 6.11 and 6.12, spike S1).
+    // The grid lays out for this width and side margin. A single change (maximise, snap) is
+    // taken at once. During a live resize (changes coming faster than Theme.resizeRest) and
+    // while the rail grows or shrinks, they wait until the width rests: cards would otherwise
+    // change size every frame, a relayout of the whole grid per frame (the jerky resize), and
+    // an image-filled Shape (a cover) must never change size every frame (it leaks in Qt 6.11
+    // and 6.12, spike S1). Meanwhile the cards keep their size and the grid only moves whole
+    // columns as its width passes them.
     property real layoutWidth: width
-    onWidthChanged: if (!railMoving) layoutWidth = width
-    onRailMovingChanged: if (!railMoving) layoutWidth = width
+    property real layoutSide: side
+    function takeLayout() {
+        layoutWidth = width
+        layoutSide = side
+    }
+    onWidthChanged: {
+        if (railMoving)
+            return
+        if (!resizeRest.running)
+            takeLayout()
+        resizeRest.restart()
+    }
+    onRailMovingChanged: if (!railMoving) takeLayout()
+    Timer {
+        id: resizeRest
+        interval: Theme.resizeRest
+        onTriggered: if (!page.railMoving) page.takeLayout()
+    }
 
     readonly property bool loadingShown: loading.visible
     readonly property bool failureShown: failure.visible
@@ -49,11 +68,11 @@ Item {
 
         readonly property real gap: Theme.gridGap
         readonly property real target: Math.max(148, Math.min(220, page.layoutWidth / 9.5))
-        readonly property int columns: Math.max(2, Math.floor((page.layoutWidth - 2 * page.side + gap) / (target + gap)))
-        readonly property real cardW: Math.floor((page.layoutWidth - 2 * page.side - (columns - 1) * gap) / columns)
+        readonly property int columns: Math.max(2, Math.floor((page.layoutWidth - 2 * page.layoutSide + gap) / (target + gap)))
+        readonly property real cardW: Math.floor((page.layoutWidth - 2 * page.layoutSide - (columns - 1) * gap) / columns)
         readonly property real cardH: Math.round(cardW * 1.5) + Theme.cardTextHeight
-        leftMargin: page.side
-        rightMargin: page.side - gap
+        leftMargin: page.layoutSide
+        rightMargin: page.layoutSide - gap
         topMargin: 0
         bottomMargin: 40
         cellWidth: cardW + gap
@@ -70,7 +89,7 @@ Item {
         highlightFollowsCurrentItem: false
 
         header: Item {
-            width: cards.width - 2 * page.side
+            width: cards.width - 2 * page.layoutSide
             height: Theme.libraryHeaderHeight
             Row {
                 id: headline
@@ -303,31 +322,8 @@ Item {
         body: qsTrId("library.empty.none_body")
     }
 
-    // Top bar: the search sits on the pane; once the grid scrolls under it, the bar takes the
-    // surface-container tone (the M3 "scrolled app bar" cue).
-    Shape {
-        id: topBar
-        width: page.width
-        height: Theme.topBarHeight
-        preferredRendererType: Shape.CurveRenderer
-        readonly property bool lifted: cards.contentY - cards.originY > 4
-        Spring {
-            id: barTone
-            motion: "effectsDefault"
-            target: topBar.lifted ? 1 : 0
-        }
-        ShapePath {
-            strokeWidth: -1
-            strokeColor: "transparent"
-            fillColor: Theme.over(Theme.surface, Theme.surfaceContainer, barTone.value)
-            PathRectangle {
-                width: topBar.width
-                height: topBar.height
-                topLeftRadius: Theme.cornerExtraLarge
-                topRightRadius: Theme.cornerExtraLarge
-            }
-        }
-    }
+    // The search bar sits on the pane itself, also while the grid scrolls (the grid is clipped
+    // below it), with no bar of its own.
     SearchBar {
         id: search
         x: page.side - 8

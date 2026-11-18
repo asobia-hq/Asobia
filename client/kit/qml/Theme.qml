@@ -311,7 +311,7 @@ QtObject {
 
     // ------------------------------------------------------------------ window frame
     // The window's own minimise, maximise and close buttons (kit/qml/WindowButton.qml), drawn
-    // instead of the system title bar. Kept in one block of their own.
+    // instead of the system title bar, and resizing. Kept in one block of their own.
 
     // Less motion: the app sets it from the system setting (later the Feather mode too).
     // Components that honour it keep their colour changes and drop the shape morphs.
@@ -319,4 +319,7 @@ QtObject {
     readonly property real windowGlyph: 10             // box of a window button's glyph (px)
     readonly property real windowGlyphStroke: 1.5      // its line width
     readonly property real windowGlyphCorner: 2        // corners of the maximise square
+    // A window whose width has not changed for this long has stopped resizing: the library
+    // grid then takes the new card size (a wait, not motion).
+    readonly property int resizeRest: 150
 }

@@ -101,7 +101,11 @@ onto it; frame by frame the card must stay lit and the button hovered without fl
 and forth, and a click on Play must play without opening the page. Last come the window
 buttons: they are there with names, answer the hit test (maximise, the drag areas, the
 controls), morph on hover (close in the error colour) and maximise and restore the window.
-Every check prints `PASS` or `FAIL`.
+At the end: no bar slides in behind the search bar when the grid scrolls; the scrim of the game
+page ends in the colour under it; on the way to the game page and back the card or its flying
+cover is on screen at every frame, the cover lands on the card's slot and the card is back on
+that frame (a card scrolled away gets a fading cover instead); and in a live resize (80 frames)
+the cards keep their size until it stops. Every check prints `PASS` or `FAIL`.
 
 `-Fake` runs it against a fake daemon that misbehaves (`ASOBIA_FAKE`, see
 `src/fake_daemon.rs`): `slow` (filters chosen while loading must apply), `fail` (the error is
@@ -207,8 +211,9 @@ The QML rules of the agent notes apply; the short version:
 - **The flying cover keeps a constant size** and only moves and scales (`pages/Game.qml`).
   Resizing an image-filled `Shape` every frame leaks several MB per open in Qt 6.11.3 and
   still in 6.12.0 (spike S1). The same goes for any animated image-filled `Shape`: the cards
-  of the grid keep their size while the navigation rail grows or shrinks, and take the new
-  size once it stops (`layoutWidth` in `pages/Library.qml`).
+  of the grid keep their size while the navigation rail grows or shrinks and during a live
+  resize of the window, and take the new size once it stops (`layoutWidth` in
+  `pages/Library.qml`; a resize relaid the whole grid every frame before, which made it jerky).
 - Text that comes from the daemon is plain text, always (`M3Text` sets
   `textFormat: Text.PlainText`): rich text would render markup and fetch `<img>` URLs.
 

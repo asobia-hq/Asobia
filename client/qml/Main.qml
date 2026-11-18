@@ -58,6 +58,7 @@ Window {
     property bool entranceOpen: true
     readonly property alias grid: libraryPage.grid
     readonly property alias snackbar: snackbar
+    readonly property alias gamePage: detail
     readonly property Item libraryView: libraryPage
     readonly property int destination: rail.current
     readonly property alias windowFrame: frame
@@ -215,6 +216,7 @@ Window {
         detail.cardRadius = box.radius
         detail.coverRadius = card.coverItem.radius
         detail.cardCoverDecode = Math.ceil(card.cardWidth)
+        detail.landsOnCard = true
         selected = g
         flyingId = card.gameId
         tintDwell.stop()
@@ -232,6 +234,7 @@ Window {
             if (r.y + r.height > 0 && r.y < detail.height)
                 target = r
         }
+        detail.landsOnCard = target !== null
         if (target) {
             detail.cardRect = target
             detail.coverRect = item.coverItem.mapToItem(detail, 0, 0, item.cardWidth, item.coverHeight)

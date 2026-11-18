@@ -38,15 +38,30 @@ FocusScope {
     readonly property real posterH: Math.round(posterW * 1.5)
     readonly property rect posterRect: Qt.rect(side, heroH - Math.round(posterH * 0.58), posterW, posterH)
 
+    // False when the card went out of view while the page was open: the cover then shrinks
+    // towards the middle and fades out instead of landing (set by the shell on Back).
+    property bool landsOnCard: true
+    // The scrim's end colour: what lies under the hero, see the hero below.
+    readonly property color scrimEnd: container.color
+    // For the smoke test: whether the flying cover is on screen, and the colour under the hero.
+    readonly property bool flyerShown: flyer.visible && flyer.opacity > 0.01
+    readonly property real flyerOpacity: flyer.opacity
+    readonly property color containerColor: container.color
+
     signal closed()
 
-    visible: p > 0.001 || open
+    visible: open || grow.moving || p > 0.001
 
     Spring {
         id: grow
         motion: "spatialSlow"
         epsilon: 0.001
         target: detail.open ? 1 : 0
+        // Back: the cover lands the moment the flight reaches the card. Overshooting, the
+        // spring would swing past it and back for most of a second with neither the cover nor
+        // the card on screen (the card stays hidden until `closed`). Landing, the card shows
+        // again on the same frame.
+        landOnTarget: !detail.open
         onSettled: if (!detail.open) detail.closed()
     }
 
@@ -97,6 +112,15 @@ FocusScope {
             width: page.width
             height: detail.heroH
 
+            // No edge may show at the hero's bottom, at any scale of the page while it grows:
+            // - the scrim ends in exactly the colour under the hero (the container, which blends
+            //   from the card's colour into the page's while the page opens), so its own bottom
+            //   edge cannot show;
+            // - the colour stops short of the bottom, inside the part where the scrim is already
+            //   opaque, so its antialiased edge is covered whole. (The colour's edge used to sit
+            //   at the bottom too, a fraction of a pixel off the scrim's while the page scales:
+            //   a 1 px line of the colour flashed there.)
+            // The scrim's alpha follows a smoothstep: no kink, no band.
             Shape {
                 anchors.fill: parent
                 preferredRendererType: Shape.CurveRenderer
@@ -110,22 +134,30 @@ FocusScope {
                     }
                     PathRectangle {
                         width: hero.width
-                        height: hero.height
+                        height: Math.round(hero.height * 0.95)
                         topLeftRadius: Theme.cornerExtraLarge
                         topRightRadius: Theme.cornerExtraLarge
                     }
                 }
             }
-            // Scrim into the page tone: the title and the poster sit on it.
+            // Scrim into the page tone: the title and the poster sit on it. A plain Rectangle
+            // with whole-pixel edges, one screen pixel wider than the colour on each side: it
+            // covers the colour's antialiased side edges completely, which would otherwise show
+            // as a 1 px line of the colour beside the scrim while the page scales. (Outside the
+            // colour it draws the container's own colour, over the container's edge.)
             Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                height: parent.height * 0.62
+                readonly property real overhang: Math.ceil(1 / Math.max(0.05, page.scale))
+                x: -overhang
+                width: parent.width + 2 * overhang
+                height: parent.height
                 gradient: Gradient {
-                    GradientStop { position: 0.0; color: Theme.alpha(Theme.surface, 0.0) }
-                    GradientStop { position: 0.55; color: Theme.alpha(Theme.surface, 0.55) }
-                    GradientStop { position: 1.0; color: Theme.surface }
+                    // Clear down to a third of the hero, then smoothstep to opaque at 90 %.
+                    GradientStop { position: 0.34; color: Theme.alpha(detail.scrimEnd, 0) }
+                    GradientStop { position: 0.452; color: Theme.alpha(detail.scrimEnd, 0.104) }
+                    GradientStop { position: 0.564; color: Theme.alpha(detail.scrimEnd, 0.352) }
+                    GradientStop { position: 0.676; color: Theme.alpha(detail.scrimEnd, 0.648) }
+                    GradientStop { position: 0.788; color: Theme.alpha(detail.scrimEnd, 0.896) }
+                    GradientStop { position: 0.90; color: detail.scrimEnd }
                 }
             }
         }
@@ -321,7 +353,10 @@ FocusScope {
         height: detail.posterH
         scale: s
         transformOrigin: Item.TopLeft
-        visible: detail.game !== null && detail.p > 0.001
+        // From the first frame of opening (the card hides on that frame) to the frame it lands
+        // (the card shows again on that frame): while the flight moves, even very close to 0.
+        visible: detail.game !== null && (detail.open || grow.moving)
+        opacity: detail.open || detail.landsOnCard ? 1 : detail.pc
 
         RectangularShadow {
             anchors.fill: parent
