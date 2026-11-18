@@ -1,6 +1,8 @@
 <div align="center">
 
-# 遊 Asobia
+<img src="assets/logo/asobia-icon.svg" width="96" height="96" alt="Asobia">
+
+# Asobia
 
 **Все игры в одном месте. Все игры равны.**
 
