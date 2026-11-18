@@ -64,14 +64,19 @@ Window {
     readonly property alias windowFrame: frame
     readonly property alias windowControls: windowControls
     readonly property alias titleBand: titleBand
+    readonly property Item navRail: rail
 
     // No system title bar (Windows): the window draws its own buttons, and the system still
     // moves, snaps and resizes it (cpp/window_frame.h). Elsewhere the system frame stays.
     WindowFrame {
         id: frame
         window: app
-        dragAreas: [titleBand]
+        // The strip above the pane with the library's top bar, and the navigation rail: their
+        // empty parts move the window (as in the Zen browser), their buttons stay the app's.
+        dragAreas: [titleBand, rail]
         maximizeButton: windowControls.maximizeButton
+        // What the system shows in strips a live resize uncovers, before Qt draws them.
+        background: app.color
     }
 
     Backend {
@@ -128,9 +133,14 @@ Window {
         interval: Theme.reflowWindow
         onTriggered: app.animateReflow = false
     }
-    function applyFilter() {
+    // For the next Theme.reflowWindow, cards that change place or size glide there on springs
+    // (filter changes, a new grid layout on resize).
+    function allowReflow() {
         animateReflow = true
         reflowClose.restart()
+    }
+    function applyFilter() {
+        allowReflow()
         appBackend.setFilter(libraryPage.search.query, filterFlags, sort)
     }
     function searchChanged() {
@@ -144,7 +154,7 @@ Window {
         sort = s
         playEntrance()
         appBackend.setFilter(libraryPage.search.query, filterFlags, sort)
-        grid.positionViewAtBeginning()
+        libraryPage.scrollToTop()
     }
     function resetFilters() {
         chipInstalled = false
@@ -215,7 +225,7 @@ Window {
         detail.coverRect = card.coverItem.mapToItem(detail, 0, 0, card.coverItem.width, card.coverItem.height)
         detail.cardRadius = box.radius
         detail.coverRadius = card.coverItem.radius
-        detail.cardCoverDecode = Math.ceil(card.cardWidth)
+        detail.cardCoverDecode = card.coverDecodeWidth
         detail.landsOnCard = true
         selected = g
         flyingId = card.gameId
@@ -406,7 +416,6 @@ Window {
                 shell: app
                 backend: appBackend
                 side: pane.side
-                railMoving: rail.moving
                 findHint: findShortcut.nativeText
                 trailingInset: windowControls.visible ? windowControls.width + 16 : 0
                 opacity: libFade.value

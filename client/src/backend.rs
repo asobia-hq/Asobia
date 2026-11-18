@@ -107,6 +107,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "smokePointer"]
         fn smoke_pointer(self: &Backend, kind: i32, x: f64, y: f64);
+
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise -1): the colour the window shows at
+        /// `x`, `y` in window coordinates, as 0xRRGGBB, rendered now.
+        #[qinvokable]
+        #[cxx_name = "smokePixel"]
+        fn smoke_pixel(self: &Backend, x: f64, y: f64) -> i32;
     }
 
     extern "RustQt" {
@@ -182,6 +188,8 @@ unsafe extern "C" {
     fn asobia_send_key(key: std::ffi::c_int, modifiers: std::ffi::c_int);
     /// `cpp/app_support.cpp`.
     fn asobia_send_pointer(kind: std::ffi::c_int, x: f64, y: f64);
+    /// `cpp/app_support.cpp`.
+    fn asobia_pixel_at(x: f64, y: f64) -> std::ffi::c_int;
 }
 
 pub struct BackendRust {
@@ -462,6 +470,14 @@ impl qobject::Backend {
             // SAFETY: a plain Qt call on the GUI thread (QML calls this).
             unsafe { asobia_send_pointer(kind, x, y) };
         }
+    }
+
+    pub fn smoke_pixel(&self, x: f64, y: f64) -> i32 {
+        if std::env::var("ASOBIA_SMOKE").as_deref() != Ok("1") {
+            return -1;
+        }
+        // SAFETY: a plain Qt call on the GUI thread (QML calls this).
+        unsafe { asobia_pixel_at(x, y) }
     }
 
     pub fn log(&self, message: &QString) {

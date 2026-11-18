@@ -46,6 +46,18 @@ Item {
         return shell.windowFrame.hitAt(p.x, p.y)
     }
 
+    // Pixels from Backend.smokePixel (0xRRGGBB) against theme colours.
+    function rgbOf(c) {
+        return (Math.round(c.r * 255) << 16) | (Math.round(c.g * 255) << 8) | Math.round(c.b * 255)
+    }
+    function near(px, c) {
+        const q = rgbOf(c)
+        return px >= 0 && [16, 8, 0].every(s => Math.abs(((px >> s) & 255) - ((q >> s) & 255)) <= 3)
+    }
+    function hex(px) {
+        return px < 0 ? "none" : "#" + px.toString(16).padStart(6, "0")
+    }
+
     // ASOBIA_SMOKE_SHOT=<file.png>: also save what the window shows (rendered offscreen),
     // with `suffix` added before ".png".
     function shot(suffix) {
@@ -148,6 +160,22 @@ Item {
                 smoke.check("first card created", first !== null && first.gameId !== "")
                 smoke.check("titles are plain text", first !== null && first.titleItem.textFormat === Text.PlainText)
                 smoke.check("window wears the start game's colours", Theme.sourceColor !== "#1e50a2")
+                // What the system paints into strips a live resize uncovers (WindowFrame).
+                const frame = smoke.shell.windowFrame
+                const before = frame.background.toString() // a copy: a colour read is a live reference
+                smoke.check("resize background is the window colour", Qt.colorEqual(before, smoke.shell.color))
+                Theme.setDark(!Theme.dark, false)
+                smoke.check("resize background follows a theme change: " + before + " to " + frame.background,
+                            !Qt.colorEqual(frame.background, before) && Qt.colorEqual(frame.background, Theme.surfaceContainer))
+                Theme.setDark(!Theme.dark, false)
+                const covers = []
+                for (let k = 0; k < grid.count; k++) {
+                    const c = grid.itemAtIndex(k)
+                    if (c && c.cover === "" && c.coverArt)
+                        covers.push(c.coverArt)
+                }
+                smoke.check("generated covers know the width of their title's last line",
+                            covers.length > 0 && covers.every(a => a.lastLineWidth > 0))
                 if (smoke.fake === "hostile") {
                     const row = b.indexOf("local-hostile-markup")
                     const card = row >= 0 ? grid.itemAtIndex(row) : null
@@ -237,6 +265,21 @@ Item {
                 smoke.check("hit test: empty top bar drags the window",
                             frame.hitAt(gapX, pane.y + Theme.topBarHeight / 2) === "caption")
                 smoke.check("hit test: the grid is the app's", smoke.hitOver(smoke.shell.grid) === "client")
+                // The navigation rail drags the window by its empty parts; its buttons stay ours.
+                const rail = smoke.shell.navRail
+                const onRail = (x, y) => { const p = rail.mapToItem(null, x, y); return frame.hitAt(p.x, p.y) }
+                const railMiddle = rail.width / 2
+                smoke.check("hit test: the rail's empty space drags the window",
+                            onRail(railMiddle, 210) === "caption" && onRail(railMiddle, (500 + rail.height - 124) / 2) === "caption"
+                            && onRail(railMiddle, 6) === "caption")
+                smoke.check("hit test: the rail's brand mark drags the window", onRail(48, 40) === "caption")
+                // [name, y of its middle] in the collapsed rail (kit/qml/NavRail.qml).
+                const railButtons = [["menu", 100], ["continue", 164], ["first destination", 260],
+                                     ["second destination", 328], ["theme", rail.height - 100],
+                                     ["settings", rail.height - 44]]
+                const lost = railButtons.filter(b => onRail(48, b[1]) !== "client").map(b => b[0])
+                smoke.check("hit test: the rail's buttons stay the app's" + (lost.length ? " (not: " + lost.join(", ") + ")" : ""),
+                            lost.length === 0)
                 smoke.shot("-chrome")
                 smoke.pointAt(controls.minimizeButton)
                 break
@@ -469,6 +512,9 @@ Item {
 
         property var steps: []
         property var card: null
+        property var under: null
+        property int titled: -1
+        property real h0: 0
 
         function start() {
             const shell = smoke.shell
@@ -478,16 +524,98 @@ Item {
             // The pointer leaves the grid, so no card is lit meanwhile.
             smoke.backend.smokePointer(0, 40, shell.height - 140)
             steps = [
-                // Scrolled: the pane stays as it is behind the search bar, no bar slides in.
-                () => grid.contentY = grid.originY + Math.min(160, Math.max(0, grid.contentHeight - grid.height)), 600,
                 () => {
-                    smoke.check("scrolled: the grid moved", grid.contentY - grid.originY > 4)
-                    smoke.check("scrolled: no bar over the pane behind the search bar",
-                                page.childAt(page.width * 0.75, Theme.topBarHeight / 2) === null)
-                    smoke.shot("-scrolled")
+                    page.scrollToTop()
+                    const header = grid.headerItem.mapToItem(page, 0, 0).y
+                    smoke.check("the grid fills the page, its top starts below the top bar (header at "
+                                + Math.round(header) + " px)",
+                                grid.y === 0 && grid.topMargin === Theme.topBarHeight
+                                && Math.abs(header - Theme.topBarHeight) < 0.5)
                 },
-                300,
-                () => grid.contentY = grid.originY, 400,
+                // Scrolled: the cards go on under the top bar, which floats over them. A short
+                // window, so even the small library scrolls far enough.
+                () => { h0 = shell.height; shell.height = shell.minimumHeight }, 400,
+                () => {
+                    // A card of the first row between the search bar and the buttons, with the
+                    // middle of its cover scrolled up to the middle of the top bar.
+                    const from = page.search.mapToItem(page, page.search.width, 0).x + 30
+                    const to = page.barButtons.mapToItem(page, 0, 0).x - 30
+                    under = null
+                    for (let i = 0; i < grid.columns && under === null; i++) {
+                        const c = grid.itemAtIndex(i)
+                        const x = c ? c.mapToItem(page, c.width / 2, 0).x : -1
+                        if (x > from && x < to)
+                            under = c
+                    }
+                    if (under !== null)
+                        grid.contentY += under.coverItem.mapToItem(page, 0, under.coverHeight / 2).y - Theme.topBarHeight / 2
+                },
+                600,
+                () => {
+                    const frame = shell.windowFrame
+                    smoke.check("scrolled: a card found between the search bar and the buttons", under !== null)
+                    if (under === null)
+                        return
+                    const p = under.coverItem.mapToItem(null, under.cardWidth / 2, under.coverHeight / 2)
+                    const top = page.mapToItem(null, 0, 0).y
+                    smoke.check("scrolled: the card's cover is under the top bar ("
+                                + Math.round(p.y - top) + " px from the pane's top)", Math.abs(p.y - top - Theme.topBarHeight / 2) < 2)
+                    const px = smoke.backend.smokePixel(p.x, p.y)
+                    smoke.check("scrolled: the cover shows under the top bar, no band or clip (pixel " + smoke.hex(px)
+                                + ", pane " + Theme.surface + ")", px >= 0 && !smoke.near(px, Theme.surface))
+                    const s = page.search.mapToItem(null, page.search.width * 0.6, page.search.height / 2)
+                    const spx = smoke.backend.smokePixel(s.x, s.y)
+                    smoke.check("scrolled: the search bar stays opaque over the cards (pixel " + smoke.hex(spx) + ")",
+                                smoke.near(spx, Theme.surfaceContainerHigh))
+                    smoke.check("scrolled: the top bar's pills stand out (shadow, the buttons' pill)", page.underBar)
+                    if (frame.custom)
+                        smoke.check("hit test: the top bar over a card still drags the window", frame.hitAt(p.x, p.y) === "caption")
+                    smoke.shot("-scrolled")
+                    // The pointer on the part of the card under the bar: the card stays dark.
+                    shell.pointerTest = true
+                    smoke.backend.smokePointer(0, p.x, p.y)
+                },
+                500,
+                () => {
+                    if (under !== null)
+                        smoke.check("a card under the top bar does not light up through it", !under.active)
+                    smoke.backend.smokePointer(0, 40, shell.height - 140)
+                    shell.pointerTest = false
+                    grid.contentY = page.scrollTop
+                    shell.height = h0
+                },
+                400,
+                // A generated cover whose title runs into the play button's corner: lit, the
+                // title moves up out of the button's way.
+                () => {
+                    titled = -1
+                    for (let k = 0; k < grid.count && titled < 0; k++) {
+                        const c = grid.itemAtIndex(k)
+                        if (c && c.cover === "" && c.coverArt && c.coverArt.titleUnderButton)
+                            titled = k
+                    }
+                    if (titled < 0)
+                        return
+                    Theme.keyboard = true
+                    grid.forceActiveFocus()
+                    grid.currentIndex = titled
+                },
+                900,
+                () => {
+                    if (titled < 0) {
+                        smoke.backend.log("no generated cover's title reaches the play button at this card width")
+                        return
+                    }
+                    const c = grid.itemAtIndex(titled)
+                    const t = c.coverArt.titleItem
+                    const gap = c.quickItem.y - t.mapToItem(c.coverItem, 0, t.height).y
+                    smoke.check("a lit card's generated title keeps clear of the play button (" + gap.toFixed(1)
+                                + " px above it)", c.active && gap >= -0.5)
+                    smoke.shot("-lit-title")
+                    Theme.keyboard = false
+                    grid.currentIndex = 0
+                },
+                400,
                 // The flight to the game page and back: at every frame either the flying cover or
                 // the card is on screen, and the card is back on the frame the cover lands.
                 () => {
@@ -539,7 +667,7 @@ Item {
                 () => {
                     if (grid.count < 60)
                         return
-                    grid.contentY = grid.originY + 3 * grid.height
+                    grid.contentY = page.scrollTop + 3 * grid.height
                     flight.watch(null, "closing off-screen")
                     shell.closeDetail()
                     return "wait"
@@ -549,21 +677,31 @@ Item {
                         return
                     smoke.check("closing to a card scrolled away: the cover fades out (last opacity "
                                 + flight.lastOpacity.toFixed(2) + ")", flight.lastOpacity < 0.2)
-                    grid.contentY = grid.originY
+                    grid.contentY = page.scrollTop
                 },
                 400,
-                // A live resize, one step per frame: the cards keep their size while the window
-                // moves, and take the new one once it stops.
+                // A live resize, one step per frame: the grid follows in layout steps, at most
+                // one per Theme.layoutStep, the cards glide and scale into each on springs, and
+                // at rest the layout fits the width.
                 () => { resize.begin(); return "wait" },
                 600,
                 () => {
                     const c = grid.itemAtIndex(0)
-                    smoke.backend.log("resize: " + resize.frames + " frames, frame time mean "
+                    const want = page.layoutFor(page.width, page.side)
+                    const allowed = Math.ceil(resize.elapsed / Theme.layoutStep) + 1
+                    smoke.backend.log("resize: " + resize.frames + " frames in " + resize.elapsed + " ms, frame time mean "
                                       + resize.mean().toFixed(1) + " ms, max " + resize.max() + " ms")
-                    smoke.check("live resize: cards keep their size while it goes on ("
-                                + resize.cardResizes + " size changes)", resize.cardResizes <= 1)
-                    smoke.check("live resize: cards fit the new width once it stops",
-                                c !== null && Math.abs(c.cardWidth - grid.cardW) < 0.5 && Math.abs(page.layoutWidth - page.width) < 0.5)
+                    smoke.check("live resize: the grid follows in steps (" + resize.steps + " in "
+                                + resize.elapsed + " ms, at most " + allowed + ")", resize.steps >= 2 && resize.steps <= allowed)
+                    smoke.check("live resize: card widths are whole steps of " + page.cardWidthStep + " px", !resize.offStep)
+                    smoke.check("live resize: cards glide and scale on springs (largest scale "
+                                + resize.maxScaleOff.toFixed(3) + " off, largest offset " + Math.round(resize.maxShift) + " px)",
+                                resize.maxScaleOff > 0.005 && resize.maxShift > 1)
+                    smoke.check("live resize: at rest the layout fits the width (" + grid.columns + " x " + grid.cardW + " px)",
+                                c !== null && grid.columns === want.columns && grid.cardW === want.cardW
+                                && c.cardWidth === grid.cardW && Math.abs(c.shownScale - 1) < 0.002 && Math.abs(c.body.x) < 0.5)
+                    smoke.check("live resize: the row fits between the side margins",
+                                grid.columns * grid.cardW + (grid.columns - 1) * Theme.gridGap <= page.width - 2 * page.side + 0.5)
                     shell.width = resize.w0
                 },
                 600,
@@ -645,25 +783,35 @@ Item {
             }
         }
 
-        // The live resize: 80 frames, 8 px narrower each.
+        // The live resize: 80 frames, 8 px narrower each. Counts the grid's layout steps and
+        // notes, over the first 30 cards, whether a card width was off the step and how far the
+        // cards were scaled and moved by their springs.
         FrameAnimation {
             id: resize
             property real w0: 0
             property int frames: 0
             property var times: []
             property real last: 0
-            property int cardResizes: 0
-            property real lastCardW: 0
+            property real began: 0
+            property real elapsed: 0
+            property int steps: 0
+            property var lastLayout: null
+            property bool offStep: false
+            property real maxScaleOff: 0
+            property real maxShift: 0
             running: false
 
             function begin() {
                 w0 = smoke.shell.width
                 frames = 0
                 times = []
-                cardResizes = 0
-                const c = smoke.shell.grid.itemAtIndex(0)
-                lastCardW = c ? c.cardWidth : 0
+                steps = 0
+                lastLayout = smoke.page.layout
+                offStep = false
+                maxScaleOff = 0
+                maxShift = 0
                 last = Date.now()
+                began = last
                 start()
             }
             function mean() { return times.length ? times.reduce((a, b) => a + b, 0) / times.length : 0 }
@@ -673,12 +821,24 @@ Item {
                 if (frames > 0)
                     times.push(now - last)
                 last = now
-                const c = smoke.shell.grid.itemAtIndex(0)
-                if (c && Math.abs(c.cardWidth - lastCardW) > 0.01) {
-                    cardResizes += 1
-                    lastCardW = c.cardWidth
+                if (smoke.page.layout !== lastLayout) {
+                    steps += 1
+                    lastLayout = smoke.page.layout
                 }
+                const grid = smoke.shell.grid
+                for (let i = 0; i < Math.min(30, grid.count); i++) {
+                    const c = grid.itemAtIndex(i)
+                    if (!c)
+                        continue
+                    if (c.cardWidth % smoke.page.cardWidthStep !== 0)
+                        offStep = true
+                    maxScaleOff = Math.max(maxScaleOff, Math.abs(c.shownScale - 1))
+                    maxShift = Math.max(maxShift, Math.hypot(c.body.x, c.body.y))
+                }
+                if (frames % 8 === 0)
+                    smoke.shot("-resize-" + String(frames).padStart(2, "0"))
                 if (frames >= 80) {
+                    elapsed = now - began
                     stop()
                     extra.next()
                     return

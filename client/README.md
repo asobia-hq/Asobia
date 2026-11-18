@@ -23,7 +23,7 @@ client/
     library_rows.rs         rows of the grid: search, filter chips, sort (plain Rust)
     scheme.rs               Material colour schemes from a source colour
   cpp/translations.cpp      loads the .qm translation
-  cpp/app_support.cpp       window count, window icon, keys and mouse for the smoke test
+  cpp/app_support.cpp       window count, window icon, keys, mouse and pixels for the smoke test
   cpp/window_frame.*        WindowFrame: no system title bar, the system's window behaviour kept
   asobia-ui.rc              the exe icon (Windows resource)
   qml/
@@ -94,18 +94,24 @@ Settings by environment: `ASOBIA_LANG=ru|en` (default: the system language),
 window appears, nothing takes focus) and `ASOBIA_SMOKE=1`, which loads `qml/Smoke.qml`. It
 checks that the backend answered over the protocol, the grid has a card per game, fonts and
 translations loaded, titles are plain text, the window took the start game's colours, the
+window's resize background follows a theme change, generated covers measured their title, the
 arrow, Home, End and Tab keys work, a filter and its reset work, and the game page opens and
 closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
 walks over a card: on the cover, onto the play button, along its edges, straight from outside
 onto it; frame by frame the card must stay lit and the button hovered without flipping back
 and forth, and a click on Play must play without opening the page. Last come the window
-buttons: they are there with names, answer the hit test (maximise, the drag areas, the
-controls), morph on hover (close in the error colour) and maximise and restore the window.
-At the end: no bar slides in behind the search bar when the grid scrolls; the scrim of the game
-page ends in the colour under it; on the way to the game page and back the card or its flying
-cover is on screen at every frame, the cover lands on the card's slot and the card is back on
-that frame (a card scrolled away gets a fading cover instead); and in a live resize (80 frames)
-the cards keep their size until it stops. Every check prints `PASS` or `FAIL`.
+buttons: they are there with names, answer the hit test (maximise, the drag areas of the top
+bar and of the rail, the controls and the rail's buttons), morph on hover (close in the error
+colour) and maximise and restore the window. At the end: the grid starts below the top bar, and
+scrolled, a card's cover shows under the bar (a pixel read from the rendered window,
+`Backend.smokePixel`), the search bar stays opaque over it, the bar still drags the window
+there and the card does not light up through the bar; a lit generated cover's title keeps clear
+of the play button; the scrim of the game page ends in the colour under it; on the way to the
+game page and back the card or its flying cover is on screen at every frame, the cover lands on
+the card's slot and the card is back on that frame (a card scrolled away gets a fading cover
+instead); and in a live resize (80 frames) the grid follows in layout steps, at most one per
+`Theme.layoutStep`, with card widths on the step, the cards gliding and scaling into each, and
+the layout fitting the width at rest. Every check prints `PASS` or `FAIL`.
 
 `-Fake` runs it against a fake daemon that misbehaves (`ASOBIA_FAKE`, see
 `src/fake_daemon.rs`): `slow` (filters chosen while loading must apply), `fail` (the error is
@@ -113,7 +119,14 @@ shown in words with Try again, which must work), `hostile` (markup, control char
 5000-character title, a duplicate id, an unknown provider) and `big` (`ASOBIA_FAKE_GAMES`
 games, default 30000, over many pages). `-All` runs every scenario in English and Russian.
 `ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library, the game page and the
-window buttons at rest and hovered.
+window buttons at rest and hovered, the scrolled grid under the top bar and every eighth frame
+of the live resize.
+
+`ASOBIA_BENCH=resize` replaces the walk with a scripted window drag (6 px per frame: 1600 to
+1100, to 1900, to 1500 px) and logs a `bench frame` line per frame (time since the last frame,
+width, card width, columns). With `QT_LOGGING_RULES=qt.scenegraph.time.renderloop=true` Qt adds
+its polish, sync and render times of the same frames. The offscreen platform renders in
+software: render times are higher than on a GPU, the JavaScript and layout work is the same.
 
 ### Translations
 
@@ -170,14 +183,25 @@ approach as Windows Terminal and Microsoft's "Support snap layouts" guide):
   background of the drag areas (dragging, double-click to maximise, right-click menu) and the
   app everywhere else. Anything in a drag area that takes the keyboard focus, mouse buttons
   or has a tap, drag, pinch or wheel handler stays the app's. The drag areas are the strip
-  above the content pane and its top bar (the library's, or the game page's header).
+  above the content pane and its top bar (the library's, or the game page's header), and the
+  navigation rail (its empty parts, as in the Zen browser; its buttons stay the app's). The
+  library's top bar is an item over the grid, so the bar's empty parts drag the window also
+  where cards have scrolled in under it.
+- `WM_ERASEBKGND` (also with the system frame): a live resize uncovers strips of the window
+  before Qt draws them. Qt answers this message without painting, so Windows showed them white;
+  they are painted in `WindowFrame.background`, bound to the window's colour (it follows the
+  theme and the game tints). The system's own frame parts are asked to be dark
+  (`DWMWA_USE_IMMERSIVE_DARK_MODE`) while that colour is dark. `WM_NCCALCSIZE` keeps the
+  system's answer for what stays valid of the old client area; the strips it uncovers get this
+  background too.
 - Over `HTMAXBUTTON` the pointer belongs to the system, so the button's hover and press come
   from `WM_NCMOUSEMOVE`, `WM_NCMOUSELEAVE` and `WM_NCLBUTTONDOWN`/`UP` instead of Qt.
 
 The code lives in the client, not in `asobia-platform`: it works on Qt's own window and
 messages. On Linux and macOS the system frame stays for now (`WindowFrame.custom` is false and
 the buttons are hidden): it is what the desktop expects, and nothing there could be checked
-yet. Not checked by the smoke test (it runs offscreen): real dragging and snapping, Snap
+yet. Not checked by the smoke test (it runs offscreen): the resize strips' colour, real
+dragging (from the top bar and the rail) and snapping, Snap
 Layouts, the shadow, the corners, Win+arrows, Alt+Space, DPI changes, several monitors, a
 self-hiding taskbar, Windows 10 (its 1 px top border may be missing there). Snap Layouts
 zones narrower than the window's minimum width (960 px) cannot hold it; Microsoft suggests a
@@ -210,10 +234,18 @@ The QML rules of the agent notes apply; the short version:
 - Every string through `qsTrId`; the kit takes its texts as properties from the app.
 - **The flying cover keeps a constant size** and only moves and scales (`pages/Game.qml`).
   Resizing an image-filled `Shape` every frame leaks several MB per open in Qt 6.11.3 and
-  still in 6.12.0 (spike S1). The same goes for any animated image-filled `Shape`: the cards
-  of the grid keep their size while the navigation rail grows or shrinks and during a live
-  resize of the window, and take the new size once it stops (`layoutWidth` in
-  `pages/Library.qml`; a resize relaid the whole grid every frame before, which made it jerky).
+  still in 6.12.0 (spike S1). The same goes for any image-filled `Shape`: a card's cover is
+  laid out once at the widest card size and scaled to the card (`parts/GameCard.qml`).
+- **The grid lays out in steps** (`pages/Library.qml`): the column count and a card width on a
+  4 px step come from the page width. A new layout is taken at once when it comes alone
+  (maximise, snap, the rail growing) and at most once per `Theme.layoutStep` while the width
+  keeps changing; the cards fly to their new places and change size on springs (FLIP: laid out
+  at once, then scaled and moved from where they were), as after a filter change. Relaying out
+  the grid every frame made the resize jerky; holding the old layout until the width rested
+  (before 18.11.2026) felt laggy.
+- **Text is drawn with distance fields** (`Theme.textRenderType`, set by `M3Text`): Roboto Flex
+  has overlapping contours, which curve rendering draws with thin seams at fractional scales
+  (the striped game title) and native rendering with hinting breaks apart at display sizes.
 - Text that comes from the daemon is plain text, always (`M3Text` sets
   `textFormat: Text.PlainText`): rich text would render markup and fetch `<img>` URLs.
 
@@ -223,8 +255,8 @@ Accepted exceptions to the rules:
   advances by the real frame time like `Spring` and stops with the indicator.
 - Flickable physics (`flickDeceleration`, `maximumFlickVelocity`) are Qt's own scrolling,
   not an animation of ours.
-- `positionViewAtBeginning()` after a sort change jumps without motion, on purpose: the cards
-  play their entrance wave instead.
+- A sort change jumps to the top without motion (`scrollToTop()` in `pages/Library.qml`), on
+  purpose: the cards play their entrance wave instead.
 - Layout sizes in pixels (paddings, the card width range) stay in the screens; colours,
   corners, durations, font sizes and weights are tokens.
 
