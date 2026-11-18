@@ -74,6 +74,7 @@ cd client
 cargo build --release
 .\scripts\smoke.ps1          # headless check, exit code 0 = passed
 & $AsobiaUiExe               # the real window
+.\scripts\try.ps1            # the real window from a copy, so the next build is never locked
 ```
 
 `env.ps1` changes only the current PowerShell session. Builds go to
