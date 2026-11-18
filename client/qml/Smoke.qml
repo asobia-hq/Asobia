@@ -115,7 +115,10 @@ Item {
                 const want = parseInt(b.env("ASOBIA_FAKE_GAMES") || "30000")
                 smoke.check("big library complete: " + b.total, b.total === want)
             }
-            walk.start()
+            if (b.env("ASOBIA_BENCH") === "resize")
+                resizeBench.begin()
+            else
+                walk.start()
         }
     }
 
@@ -291,6 +294,57 @@ Item {
                 break
             }
             }
+        }
+    }
+
+    // ---- ASOBIA_BENCH=resize: a scripted window drag instead of the walk
+    //
+    // The window width follows a drag, 6 px per frame (about 360 px a second at 60 Hz): 1600
+    // to 1100, to 1900, to 1500, then a second at rest. Every frame logs "bench frame" with
+    // the time since the last frame, the width, the card width and the column count, so runs
+    // of different builds can be compared frame by frame. Run with
+    // QT_LOGGING_RULES=qt.scenegraph.time.renderloop=true to get Qt's polish, sync and render
+    // times of the same frames.
+    FrameAnimation {
+        id: resizeBench
+        property var legs: [[1600, 1100], [1100, 1900], [1900, 1500]]
+        property int leg: 0
+        property real w: 0
+        property int frames: 0
+        property real last: 0
+        property int rest: 0
+        running: false
+
+        function begin() {
+            smoke.shell.width = legs[0][0]
+            w = legs[0][0]
+            last = Date.now()
+            smoke.backend.log("bench start")
+            start()
+        }
+        onTriggered: {
+            const now = Date.now()
+            const grid = smoke.shell.grid
+            const c = grid.itemAtIndex(0)
+            smoke.backend.log("bench frame " + frames + " dt " + (now - last) + " w " + Math.round(smoke.shell.width)
+                              + " card " + (c ? c.cardWidth.toFixed(1) : "-") + " cols " + grid.columns)
+            last = now
+            frames += 1
+            if (leg >= legs.length) {
+                rest += 1
+                if (rest > 60) {
+                    stop()
+                    smoke.backend.log("bench end")
+                    Qt.exit(0)
+                }
+                return
+            }
+            const to = legs[leg][1]
+            const dir = to > w ? 1 : -1
+            w = dir > 0 ? Math.min(to, w + 6) : Math.max(to, w - 6)
+            smoke.shell.width = w
+            if (w === to)
+                leg += 1
         }
     }
 
