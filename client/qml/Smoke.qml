@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import QtQuick.Effects
 import Asobia.Kit
 import Asobia.App
 
@@ -82,11 +83,198 @@ Item {
         }
     }
 
+    // ---- ASOBIA_PROBE=shapes: the kit's morph shapes as the GPU draws them, instead of the walk
+    //
+    // The window stays hidden (Main.qml), and Backend.smokeGrab renders it offscreen with the
+    // graphics API in use: with QT_QUICK_BACKEND=rhi that is the real window's GPU renderer
+    // (the software renderer of the plain smoke test draws shapes differently). Saves
+    // ASOBIA_SMOKE_SHOT with "-shapes" in device pixels: the game page's save badge at rest,
+    // half way and hovered, a card's play button hovered and pressed, a few bare shapes, a
+    // large badge, and 64 morph states on the right (x 460, y 20, 64 px cells) to zoom into or
+    // count flaws in (MorphShape.qml tells what was found). One grab per run: a second grab of
+    // the hidden window can come out without the shapes. QT_SCALE_FACTOR gives 125, 150 %.
+    readonly property string probe: backend.env("ASOBIA_PROBE")
+    Item {
+        id: shapeProbe
+        parent: smoke.shell.contentItem
+        width: smoke.shell.width
+        height: smoke.shell.height
+        z: 1000
+        visible: smoke.probe === "shapes"
+        readonly property var offsets: [0, 0.25, 0.5, 0.75]
+        Surface {
+            anchors.fill: parent
+            role: "surface"
+        }
+        Column {
+            x: 20
+            y: 20
+            spacing: 8
+            // The save badge of the game page as it is there (Game.qml): at rest, half way
+            // to its hover shape and hovered; each at four sub-pixel offsets.
+            Repeater {
+                model: [0, 0.5, 1]
+                delegate: Row {
+                    id: badgeRow
+                    required property real modelData
+                    spacing: 8
+                    Repeater {
+                        model: shapeProbe.offsets
+                        delegate: Surface {
+                            required property real modelData
+                            width: 96
+                            height: 96
+                            role: "surfaceContainer"
+                            radius: Theme.cornerExtraLarge
+                            MorphShape {
+                                id: badge
+                                x: 20 + parent.modelData
+                                y: 20 + parent.modelData
+                                width: 56
+                                height: 56
+                                from: "cookie12"
+                                to: "flower"
+                                progress: badgeRow.modelData
+                                rotationDeg: badgeRow.modelData * 30
+                                color: Theme.tertiaryContainer
+                            }
+                            Icon {
+                                anchors.centerIn: badge
+                                name: "cloud_sync"
+                                color: Theme.contentTertiaryContainer
+                            }
+                        }
+                    }
+                }
+            }
+            // A card's play button (GameCard.qml), hovered (the nine-bump cookie) and pressed
+            // half way, on a lit cover (scaled by 1.02), with its shadow.
+            Repeater {
+                model: [1, 1.5]
+                delegate: Row {
+                    id: playRow
+                    required property real modelData
+                    spacing: 8
+                    Repeater {
+                        model: shapeProbe.offsets
+                        delegate: Item {
+                            required property real modelData
+                            width: 96
+                            height: 72
+                            Item {
+                                x: 24 + parent.modelData
+                                y: 12 + parent.modelData
+                                width: 48
+                                height: 48
+                                scale: 1.02
+                                RectangularShadow {
+                                    anchors.fill: parent
+                                    radius: width / 2
+                                    offset.y: 3
+                                    blur: 12
+                                    color: Theme.alpha(Theme.shadow, 0.35)
+                                }
+                                MorphShape {
+                                    anchors.fill: parent
+                                    from: playRow.modelData <= 1 ? "circle" : "cookie9"
+                                    to: playRow.modelData <= 1 ? "cookie9" : "sunny"
+                                    progress: playRow.modelData <= 1 ? playRow.modelData : playRow.modelData - 1
+                                    rotationDeg: playRow.modelData * 24
+                                    color: Theme.primaryContainer
+                                }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "play_arrow"
+                                    filled: true
+                                    size: Theme.iconPlay
+                                    color: Theme.contentPrimaryContainer
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Bare shapes, and one badge four times as large (an edge flaw then shows more).
+            Row {
+                spacing: 8
+                Repeater {
+                    model: ["cookie4", "cookie7", "sunny", "softBurst"]
+                    delegate: Item {
+                        required property string modelData
+                        width: 96
+                        height: 64
+                        MorphShape {
+                            x: 20.3
+                            y: 4.6
+                            width: 56
+                            height: 56
+                            from: parent.modelData
+                            to: parent.modelData
+                            color: Theme.primaryContainer
+                        }
+                    }
+                }
+            }
+            MorphShape {
+                width: 224
+                height: 224
+                from: "cookie12"
+                to: "flower"
+                color: Theme.tertiaryContainer
+            }
+        }
+        // 64 morph states for counting flaws (see scripts in the report): a row per pair of
+        // shapes, columns half way to all the way, each turned and at its own sub-pixel offset.
+        Column {
+            x: 460
+            y: 20
+            Repeater {
+                model: [["cookie12", "flower", 3.7], ["circle", "cookie9", 5.3], ["cookie9", "sunny", 2.9],
+                        ["cookie12", "flower", 11.1]]
+                delegate: Row {
+                    id: gridRow
+                    required property var modelData
+                    Repeater {
+                        model: 16
+                        delegate: Item {
+                            id: cell
+                            required property int index
+                            width: 64
+                            height: 64
+                            MorphShape {
+                                x: 4 + (cell.index % 4) * 0.25
+                                y: 4 + (cell.index % 3) * 0.33
+                                width: 56
+                                height: 56
+                                from: gridRow.modelData[0]
+                                to: gridRow.modelData[1]
+                                progress: 0.25 + 0.75 * (cell.index % 8) / 7
+                                rotationDeg: cell.index * gridRow.modelData[2]
+                                color: Theme.tertiaryContainer
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Timer {
+            running: smoke.probe === "shapes"
+            interval: 800
+            onTriggered: {
+                const path = smoke.backend.env("ASOBIA_SMOKE_SHOT")
+                const base = path.replace(/\.png$/, "")
+                smoke.check("shape probe saved", smoke.backend.smokeGrab(base + "-shapes.png", 0, 0, 1500, 840, 1))
+                smoke.finish()
+            }
+        }
+    }
+
     Component.onCompleted: {
+        if (probe !== "")
+            return
         if (fake === "slow") {
             // Chosen before the library arrives: must still apply when it does.
-            shell.chipInstalled = true
-            shell.applyFilter()
+            shell.applyFilters(["installed"])
             loadingCheck.start()
         }
     }
@@ -101,6 +289,8 @@ Item {
         target: smoke.backend
         function onLoaded() {
             const b = smoke.backend
+            if (smoke.probe !== "")
+                return
             if (smoke.fake === "fail" && !smoke.retried) {
                 smoke.check("failure reported: status " + b.status, b.status === "failed")
                 smoke.check("failure shown on the page with Try again", smoke.page.failureShown)
@@ -117,7 +307,7 @@ Item {
             smoke.check("start game known", b.startId !== "")
             if (smoke.fake === "slow") {
                 smoke.check("filter chosen while loading applies: " + b.count + " of " + b.total,
-                            smoke.shell.chipInstalled && b.count > 0 && b.count < b.total)
+                            smoke.shell.filters.indexOf("installed") >= 0 && b.count > 0 && b.count < b.total)
                 smoke.shell.resetFilters()
             }
             smoke.check("all games shown", b.count === b.total)
@@ -174,8 +364,8 @@ Item {
                     if (c && c.cover === "" && c.coverArt)
                         covers.push(c.coverArt)
                 }
-                smoke.check("generated covers know the width of their title's last line",
-                            covers.length > 0 && covers.every(a => a.lastLineWidth > 0))
+                smoke.check("generated covers know their title's lines",
+                            covers.length > 0 && covers.every(a => a.lines.length > 0 && a.lines[a.lines.length - 1].right > 0))
                 if (smoke.fake === "hostile") {
                     const row = b.indexOf("local-hostile-markup")
                     const card = row >= 0 ? grid.itemAtIndex(row) : null
@@ -185,7 +375,7 @@ Item {
                 }
                 smoke.shot("")
                 // Keyboard: an arrow moves the current card and turns on keyboard mode.
-                grid.forceActiveFocus()
+                smoke.page.focusCards()
                 Theme.keyboard = false
                 b.smokeKey(Qt.Key_Right, 0)
                 break
@@ -206,12 +396,13 @@ Item {
                 break
             case 5:
                 smoke.check("Tab turns on keyboard mode (focus rings)", Theme.keyboard)
-                grid.forceActiveFocus()
-                smoke.shell.chipInstalled = true
-                smoke.shell.applyFilter()
+                smoke.page.focusCards()
+                smoke.shell.applyFilters(["installed"])
                 break
             case 6:
                 smoke.check("installed filter hides games: " + b.count, b.count > 0 && b.count < b.total)
+                smoke.check("the Filters button counts the filters in force: badge " + smoke.page.filtersButton.badge,
+                            smoke.page.filtersButton.badge === "1")
                 smoke.shell.resetFilters()
                 break
             case 7:
@@ -514,7 +705,31 @@ Item {
         property var card: null
         property var under: null
         property int titled: -1
+        property point titleCorner
         property real h0: 0
+        property real w0: 0
+        property string firstStore: ""
+
+        // At width `w`: the first row of cards starts below the header's controls (the sort
+        // buttons and the Filters button), however many lines they take.
+        function headerClear(w, mustWrap) {
+            const page = smoke.page
+            const grid = smoke.shell.grid
+            page.scrollToTop()
+            const controls = page.headerControls
+            const bottom = controls.mapToItem(page, 0, controls.height).y
+            const lines = Math.round((controls.height + controls.spacing) / (40 + controls.spacing))
+            let top = 1e9
+            for (let i = 0; i < Math.min(grid.columns, grid.count); i++) {
+                const c = grid.itemAtIndex(i)
+                if (c)
+                    top = Math.min(top, c.body.mapToItem(page, 0, 0).y)
+            }
+            smoke.check("width " + w + " px: the first row of cards starts below the sort and filter controls ("
+                        + lines + " line" + (lines === 1 ? "" : "s") + ", " + Math.round(top - bottom) + " px clear)",
+                        top < 1e9 && top >= bottom + 12 && (!mustWrap || lines >= 2))
+            smoke.shot("-width-" + w)
+        }
 
         function start() {
             const shell = smoke.shell
@@ -531,6 +746,171 @@ Item {
                                 + Math.round(header) + " px)",
                                 grid.y === 0 && grid.topMargin === Theme.topBarHeight
                                 && Math.abs(header - Theme.topBarHeight) < 0.5)
+                    w0 = shell.width
+                },
+                // The header's height follows its controls at every width: no card of the
+                // first row may reach into the sort buttons or the Filters button, also when
+                // they wrap (600 px is below the window's minimum width, but there they must
+                // wrap, so the case is checked even where a real window never gets). A pause
+                // after each, so its screenshot shows that width.
+                () => { shell.width = shell.minimumWidth }, 700, () => headerClear(shell.minimumWidth, false), 200,
+                () => { shell.width = 1100 }, 700, () => headerClear(1100, false), 200,
+                () => { shell.width = 1280 }, 700, () => headerClear(1280, false), 200,
+                () => { shell.width = 1920 }, 700, () => headerClear(1920, false), 200,
+                () => { shell.width = 600 }, 700, () => headerClear(600, true), 200,
+                () => { shell.width = w0 }, 700,
+                // The filter sheet, by keyboard: open, toggle, the live count, apply, the badge,
+                // clear, Esc, focus back on the button, Tab kept inside.
+                () => {
+                    const button = page.filtersButton
+                    Theme.keyboard = true
+                    button.forceActiveFocus()
+                    smoke.backend.smokeKey(Qt.Key_Return, 0)
+                },
+                800,
+                () => {
+                    const sheet = shell.filterSheet
+                    const b = smoke.backend
+                    smoke.check("filters: Enter on the Filters button opens the sheet", sheet.open && sheet.visible)
+                    const box = sheet.box.mapToItem(sheet, 0, 0)
+                    smoke.check("filters: the sheet stands at the bottom, at most 640 px wide ("
+                                + Math.round(sheet.box.width) + " x " + Math.round(sheet.box.height) + ")",
+                                Math.abs(box.y + sheet.box.height - sheet.height) < 1 && sheet.box.width <= 640)
+                    smoke.check("filters: the focus is in the sheet", sheet.holds(shell.activeFocusItem))
+                    const ids = b.stores
+                    const missing = []
+                    for (let i = 0; i < ids.length; i++)
+                        if (!sheet.chip("store:" + ids[i]))
+                            missing.push(ids[i])
+                    smoke.check("filters: a store option per store in the library (" + Array.from(ids).join(", ") + ")",
+                                ids.length > 0 && missing.length === 0)
+                    smoke.check("filters: sections with headings, data-driven (" + sheet.sections.map(s => s.title).join(" | ") + ")",
+                                sheet.sections.length === 3 && sheet.sections.every(s => s.title !== "" && s.title.indexOf("filters.") !== 0))
+                    smoke.check("filters: Show counts every game with no filters (" + sheet.showButton.label + ")",
+                                sheet.matching === b.total && sheet.showButton.label.indexOf(String(b.total)) >= 0)
+                    smoke.check("filters: Clear all is off with nothing chosen", !sheet.clearButton.enabled)
+                    if (shell.windowFrame.custom)
+                        smoke.check("hit test: the scrim over the top strip is the app's",
+                                    shell.windowFrame.hitAt(shell.width / 2, 6) === "client")
+                    smoke.shot("-filters")
+                },
+                200,
+                () => {
+                    // Space on the Installed chip.
+                    const sheet = shell.filterSheet
+                    const b = smoke.backend
+                    sheet.chip("installed").forceActiveFocus()
+                    b.smokeKey(Qt.Key_Space, 0)
+                },
+                300,
+                () => {
+                    const sheet = shell.filterSheet
+                    const b = smoke.backend
+                    const want = b.countMatching(page.search.query, 1, [])
+                    smoke.check("filters: Space toggles a chip, the count follows live (Show " + sheet.matching + ", "
+                                + sheet.showButton.label + ")",
+                                sheet.chip("installed").selected && sheet.matching === want && want < b.total
+                                && sheet.showButton.label.indexOf(String(want)) >= 0)
+                    smoke.check("filters: nothing applies before Show (" + b.count + " of " + b.total + " shown)",
+                                b.count === b.total && shell.filters.length === 0)
+                    firstStore = b.stores[0]
+                    sheet.chip("store:" + firstStore).toggled()
+                },
+                300,
+                () => {
+                    const sheet = shell.filterSheet
+                    const b = smoke.backend
+                    const want = b.countMatching(page.search.query, 1, [firstStore])
+                    smoke.check("filters: a store narrows the count (" + firstStore + ": " + sheet.matching + ")",
+                                sheet.matching === want && sheet.draft.length === 2)
+                    // Tab and Shift+Tab stay in the sheet: through the window's Tab shortcut and
+                    // through a Tab key that reaches the sheet itself.
+                    let inside = true
+                    for (let i = 0; i < 12; i++) {
+                        shell.tabFocus(i % 3 !== 2)
+                        inside = inside && sheet.holds(shell.activeFocusItem)
+                    }
+                    b.smokeKey(Qt.Key_Tab, 0)
+                    inside = inside && sheet.holds(shell.activeFocusItem)
+                    b.smokeKey(Qt.Key_Backtab, 0)
+                    inside = inside && sheet.holds(shell.activeFocusItem)
+                    smoke.check("filters: Tab and Shift+Tab keep the focus in the sheet", inside)
+                    sheet.showButton.forceActiveFocus()
+                    b.smokeKey(Qt.Key_Return, 0)
+                },
+                800,
+                () => {
+                    const sheet = shell.filterSheet
+                    const b = smoke.backend
+                    const button = page.filtersButton
+                    const want = b.countMatching(page.search.query, 1, [firstStore])
+                    smoke.check("filters: Show applies and closes (" + b.count + " shown, " + want + " counted)",
+                                !sheet.open && !sheet.visible && b.count === want && shell.filters.length === 2)
+                    smoke.check("filters: the badge counts 2 (" + button.badge + ", \"" + button.Accessible.name + "\")",
+                                button.badge === "2" && button.badgeItem.visible && button.Accessible.name.indexOf("2") >= 0)
+                    smoke.check("filters: the focus is back on the Filters button", button.activeFocus)
+                    smoke.shot("-filters-applied")
+                },
+                200,
+                () => shell.openFilters(),
+                700,
+                () => {
+                    const sheet = shell.filterSheet
+                    smoke.check("filters: reopened with the filters in force", sheet.open && sheet.draft.length === 2
+                                && sheet.chip("installed").selected && sheet.chip("store:" + firstStore).selected)
+                    sheet.clearButton.forceActiveFocus()
+                    smoke.backend.smokeKey(Qt.Key_Return, 0)
+                },
+                300,
+                () => {
+                    const sheet = shell.filterSheet
+                    const b = smoke.backend
+                    smoke.check("filters: Clear all clears the draft (Show " + sheet.matching + "), not yet the grid",
+                                sheet.draft.length === 0 && sheet.matching === b.total && shell.filters.length === 2)
+                    smoke.backend.smokeKey(Qt.Key_Escape, 0)
+                },
+                800,
+                () => {
+                    const sheet = shell.filterSheet
+                    smoke.check("filters: Esc closes and drops the draft (filters in force: " + shell.filters.length + ")",
+                                !sheet.open && shell.filters.length === 2)
+                    smoke.check("filters: after Esc the focus is back on the Filters button", page.filtersButton.activeFocus)
+                    shell.openFilters()
+                },
+                700,
+                () => {
+                    // A click on the scrim, away from the sheet, closes it too.
+                    const sheet = shell.filterSheet
+                    smoke.backend.smokePointer(1, 40, 40)
+                    smoke.backend.smokePointer(2, 40, 40)
+                },
+                700,
+                () => {
+                    const sheet = shell.filterSheet
+                    smoke.check("filters: a click on the scrim closes the sheet", !sheet.open)
+                    shell.openFilters()
+                },
+                500,
+                () => {
+                    const sheet = shell.filterSheet
+                    sheet.clearButton.clicked()
+                    sheet.showButton.clicked()
+                },
+                700,
+                () => {
+                    const b = smoke.backend
+                    const button = page.filtersButton
+                    smoke.check("filters: cleared and shown, every game is back and the badge is gone",
+                                b.count === b.total && shell.filters.length === 0 && button.badge === "" && !button.badgeItem.visible)
+                    // Rows coming back before the current card move its index, not the card:
+                    // the grid must not follow that index and build every card on the way
+                    // (it did, 3750 cards and a 10 s frame in the big library).
+                    const built = grid.contentItem.children.length
+                    smoke.check("filters: the grid stays put and builds only the cards in view (" + built + " items)",
+                                built < 300 && Math.abs(grid.contentY - page.scrollTop) < 1)
+                    Theme.keyboard = false
+                    smoke.page.focusCards()
+                    smoke.backend.smokePointer(0, 40, shell.height - 140)
                 },
                 // Scrolled: the cards go on under the top bar, which floats over them. A short
                 // window, so even the small library scrolls far enough.
@@ -586,18 +966,23 @@ Item {
                 },
                 400,
                 // A generated cover whose title runs into the play button's corner: lit, the
-                // title moves up out of the button's way.
+                // title shrinks from its bottom left corner until the lines beside the button
+                // end left of it (or, if that would take less than the minimum scale, stays
+                // full size); unlit, it is full size again.
                 () => {
                     titled = -1
                     for (let k = 0; k < grid.count && titled < 0; k++) {
                         const c = grid.itemAtIndex(k)
-                        if (c && c.cover === "" && c.coverArt && c.coverArt.titleUnderButton)
+                        if (c && c.cover === "" && c.coverArt && c.coverArt.titleMeetsButton)
                             titled = k
                     }
                     if (titled < 0)
                         return
+                    const t = grid.itemAtIndex(titled).coverArt.titleItem
+                    const c = grid.itemAtIndex(titled)
+                    titleCorner = t.mapToItem(c.coverItem, 0, t.height)
                     Theme.keyboard = true
-                    grid.forceActiveFocus()
+                    smoke.page.focusCards()
                     grid.currentIndex = titled
                 },
                 900,
@@ -607,15 +992,42 @@ Item {
                         return
                     }
                     const c = grid.itemAtIndex(titled)
-                    const t = c.coverArt.titleItem
-                    const gap = c.quickItem.y - t.mapToItem(c.coverItem, 0, t.height).y
-                    smoke.check("a lit card's generated title keeps clear of the play button (" + gap.toFixed(1)
-                                + " px above it)", c.active && gap >= -0.5)
+                    const art = c.coverArt
+                    const t = art.titleItem
+                    const q = c.quickItem
+                    // How far each line keeps from the button's resting box: to its left, or
+                    // above it (the larger of the two counts); the smallest over all lines.
+                    let gap = 1e9
+                    for (const line of art.lines) {
+                        const end = t.mapToItem(c.coverItem, line.right, line.bottom)
+                        gap = Math.min(gap, Math.max(q.x - end.x, q.y - end.y))
+                    }
+                    const corner = t.mapToItem(c.coverItem, 0, t.height)
+                    const fits = art.fitScale < 1
+                    smoke.check("a lit card's generated title shrinks to " + art.titleScale.toFixed(3) + " (fit "
+                                + art.fitScale.toFixed(2) + ", minimum " + art.minTitleScale + ")",
+                                c.active && Math.abs(art.titleScale - art.fitScale) < 0.01
+                                && (art.fitScale === 1 || art.fitScale >= art.minTitleScale))
+                    smoke.check("a lit card's shrunk title keeps its bottom left corner (moved "
+                                + Math.hypot(corner.x - titleCorner.x, corner.y - titleCorner.y).toFixed(2) + " px)",
+                                Math.hypot(corner.x - titleCorner.x, corner.y - titleCorner.y) < 0.5)
+                    if (fits)
+                        smoke.check("a lit card's shrunk title ends left of the play button (" + gap.toFixed(1)
+                                    + " px clear)", gap >= 0)
+                    else
+                        smoke.backend.log("the title would get too small to clear the button: it stays full size")
                     smoke.shot("-lit-title")
                     Theme.keyboard = false
                     grid.currentIndex = 0
                 },
-                400,
+                700,
+                () => {
+                    if (titled < 0)
+                        return
+                    const art = grid.itemAtIndex(titled).coverArt
+                    smoke.check("unlit, the generated title is full size again (" + art.titleScale.toFixed(3) + ")",
+                                Math.abs(art.titleScale - 1) < 0.002)
+                },
                 // The flight to the game page and back: at every frame either the flying cover or
                 // the card is on screen, and the card is back on the frame the cover lands.
                 () => {

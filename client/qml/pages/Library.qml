@@ -82,6 +82,32 @@ Item {
 
     readonly property alias grid: cards
     readonly property alias search: search
+    // The headline, the sort buttons and the Filters button above the cards, as laid out.
+    readonly property real headerHeight: cards.headerItem ? cards.headerItem.height : 0
+    readonly property Item headerControls: cards.headerItem ? cards.headerItem.controls : null
+    readonly property Item filtersButton: cards.headerItem ? cards.headerItem.filtersButton : null
+    // The item with the keyboard focus now and the one before it (see the grid's
+    // onCurrentItemChanged).
+    readonly property Item focused: Window.activeFocusItem
+    property Item focusNow: null
+    property Item focusBefore: null
+    onFocusedChanged: {
+        focusBefore = focusNow
+        focusNow = focused
+    }
+    // The keyboard focus to the cards (the current one). The grid's forceActiveFocus() alone
+    // would give it back to whatever in the grid had it last, the header's buttons included.
+    function focusCards() {
+        cards.forceActiveFocus()
+        if (cards.currentItem)
+            cards.currentItem.forceActiveFocus()
+    }
+    function inHeader(item) {
+        for (let p = item; p; p = p.parent)
+            if (p === cards.headerItem)
+                return true
+        return false
+    }
     readonly property alias topBar: topBar
     readonly property alias barButtons: buttons
     readonly property bool scrolling: cards.moving || scrollSpring.running
@@ -132,9 +158,15 @@ Item {
         currentIndex: 0
         highlightFollowsCurrentItem: false
 
+        // The header's height comes from its laid-out controls: when the sort buttons and
+        // the Filters button wrap to a second line (a narrow window, a long translation), the
+        // first row of cards moves down with them.
         header: Item {
+            id: header
+            readonly property alias controls: controls
+            readonly property alias filtersButton: filtersButton
             width: cards.width - 2 * page.side
-            height: Theme.libraryHeaderHeight
+            height: controls.y + controls.height + 36
             Row {
                 id: headline
                 y: 4
@@ -162,6 +194,7 @@ Item {
                 }
             }
             Flow {
+                id: controls
                 y: 72
                 width: parent.width
                 spacing: 12
@@ -177,32 +210,20 @@ Item {
                     current: page.shell.sort
                     onActivated: index => page.shell.setSort(index)
                 }
-                Item { width: 12; height: 40 }
-                Row {
-                    height: 40
-                    spacing: 8
-                    FilterChip {
-                        anchors.verticalCenter: parent.verticalCenter
-                        label: "Steam"
-                        selected: page.shell.chipSteam
-                        onToggled: { page.shell.chipSteam = !page.shell.chipSteam; page.shell.applyFilter() }
-                    }
-                    FilterChip {
-                        anchors.verticalCenter: parent.verticalCenter
-                        //% "Installed"
-                        label: qsTrId("library.chip.installed")
-                        icon: "download_done"
-                        selected: page.shell.chipInstalled
-                        onToggled: { page.shell.chipInstalled = !page.shell.chipInstalled; page.shell.applyFilter() }
-                    }
-                    FilterChip {
-                        anchors.verticalCenter: parent.verticalCenter
-                        //% "This month"
-                        label: qsTrId("library.chip.month")
-                        icon: "calendar_month"
-                        selected: page.shell.chipRecent
-                        onToggled: { page.shell.chipRecent = !page.shell.chipRecent; page.shell.applyFilter() }
-                    }
+                // The filters live in a sheet (parts/FilterSheet.qml); the badge counts the
+                // ones in force.
+                Button {
+                    id: filtersButton
+                    variant: "tonal"
+                    icon: "tune"
+                    //% "Filters"
+                    label: qsTrId("library.filters")
+                    badge: page.shell.filters.length > 0 ? String(page.shell.filters.length) : ""
+                    Accessible.name: page.shell.filters.length > 0
+                                     //% "Filters, %n on"
+                                     ? qsTrId("library.filters_on", page.shell.filters.length)
+                                     : label
+                    onClicked: page.shell.openFilters()
                 }
             }
         }
@@ -212,7 +233,19 @@ Item {
             cardWidth: cards.cardW
         }
 
-        onCurrentIndexChanged: if (Theme.keyboard && activeFocus) ensureVisible(currentIndex)
+        // Qt's item views give the focus to the current card whenever it changes, also when
+        // a filter or sort change replaced it while the focus was on a control in the header
+        // (the Filters button after the filter sheet, the sort buttons): it goes back there.
+        // Only a card that has the focus itself (keyboard navigation) scrolls into view: rows
+        // inserted or removed before the current card move its index but not the card, and
+        // following that index scrolled a big library through thousands of cards.
+        onCurrentItemChanged: {
+            const before = page.focusBefore
+            if (currentItem && page.focusNow === currentItem && before && page.inHeader(before))
+                before.forceActiveFocus()
+            if (Theme.keyboard && currentItem && currentItem.activeFocus)
+                ensureVisible(currentIndex)
+        }
         function ensureVisible(i) {
             const before = contentY
             positionViewAtIndex(i, GridView.Contain)
@@ -278,7 +311,7 @@ Item {
             radius: Theme.cornerHairline
             color: Theme.outline
             readonly property real track: cards.height - cards.topMargin
-            readonly property real ratio: track / Math.max(1, cards.contentHeight + cards.bottomMargin + Theme.libraryHeaderHeight)
+            readonly property real ratio: track / Math.max(1, cards.contentHeight + cards.bottomMargin + page.headerHeight)
             height: Math.max(40, track * ratio)
             y: cards.topMargin + Math.max(0, (cards.contentY - page.scrollTop) * ratio)
             opacity: barFade.value
@@ -315,7 +348,7 @@ Item {
     // Nothing matched: say so and offer the way back.
     EmptyState {
         anchors.fill: cards
-        anchors.topMargin: Theme.topBarHeight + Theme.libraryHeaderHeight
+        anchors.topMargin: Theme.topBarHeight + page.headerHeight
         visible: page.backend.count === 0 && page.backend.total > 0 && page.backend.status !== "connecting"
         shape: "softBurst"
         icon: "search"
@@ -356,7 +389,7 @@ Item {
     EmptyState {
         id: failure
         anchors.fill: cards
-        anchors.topMargin: Theme.topBarHeight + Theme.libraryHeaderHeight
+        anchors.topMargin: Theme.topBarHeight + page.headerHeight
         visible: page.backend.status === "failed" && page.backend.total === 0
         shape: "softBurst"
         icon: "info"
@@ -372,7 +405,7 @@ Item {
     EmptyState {
         id: noGames
         anchors.fill: cards
-        anchors.topMargin: Theme.topBarHeight + Theme.libraryHeaderHeight
+        anchors.topMargin: Theme.topBarHeight + page.headerHeight
         visible: page.backend.status === "ready" && page.backend.total === 0
         shape: "cookie12"
         icon: "stadia_controller"
@@ -450,7 +483,7 @@ Item {
             //% "Esc"
             leaveHint: qsTrId("library.search.leave_hint")
             onQueryChanged: page.shell.searchChanged()
-            onLeaveDown: cards.forceActiveFocus()
+            onLeaveDown: page.focusCards()
         }
         Row {
             id: buttons

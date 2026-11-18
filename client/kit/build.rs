@@ -15,6 +15,8 @@ const COMPONENTS: &[&str] = &[
     "qml/FocusRing.qml",
     "qml/Tooltip.qml",
     "qml/IconButton.qml",
+    "qml/Badge.qml",
+    "qml/Button.qml",
     "qml/TonalButton.qml",
     "qml/ExtendedFab.qml",
     "qml/ButtonGroup.qml",
@@ -26,6 +28,7 @@ const COMPONENTS: &[&str] = &[
     "qml/RoundedImage.qml",
     "qml/EmptyState.qml",
     "qml/Snackbar.qml",
+    "qml/ModalSheet.qml",
     "qml/WindowButton.qml",
 ];
 

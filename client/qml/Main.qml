@@ -24,7 +24,9 @@ Window {
     height: startSize[1]
     minimumWidth: 960
     minimumHeight: 600
-    visible: true
+    // ASOBIA_PROBE (smoke test only, see Smoke.qml) keeps the window hidden: grabbing a hidden
+    // window renders it offscreen with the GPU renderers too.
+    visible: !(smoke && appBackend.env("ASOBIA_PROBE") !== "")
     color: Theme.surfaceContainer
     title: "Asobia"
 
@@ -47,10 +49,14 @@ Window {
     property string flyingId: ""
     readonly property bool scrolling: libraryPage.scrolling
     property int sort: 0
-    property bool chipSteam: true
-    property bool chipInstalled: false
-    property bool chipRecent: false
-    readonly property int filterFlags: (chipInstalled ? 1 : 0) | (chipRecent ? 2 : 0) | (chipSteam ? 0 : 4)
+    // The library's filters, as the option keys of the filter sheet (parts/FilterSheet.qml):
+    // "store:<provider id>" (games from these stores only; none: every store), or a key of
+    // `filterBits`. Empty: every game.
+    property var filters: []
+    // Option keys that are flags of library_rows.rs (FILTER_INSTALLED, FILTER_RECENT).
+    readonly property var filterBits: ({ installed: 1, recent: 2 })
+    readonly property bool filtersOpen: filterSheet.open
+    readonly property alias filterSheet: filterSheet
     property Item activeCard: null
     property string tintId: ""
     property string pendingTint: ""
@@ -107,7 +113,7 @@ Window {
             Theme.setDark(false, false)
         appBackend.load()
         entranceClose.start()
-        grid.forceActiveFocus()
+        libraryPage.focusCards()
     }
 
     // ---- entrance wave (startup and sort changes): a diagonal ripple across the first screen
@@ -139,9 +145,33 @@ Window {
         animateReflow = true
         reflowClose.restart()
     }
+    function flagsOf(keys) {
+        let flags = 0
+        for (const key of keys)
+            flags |= filterBits[key] || 0
+        return flags
+    }
+    function storesOf(keys) {
+        return keys.filter(key => key.indexOf("store:") === 0).map(key => key.substring(6))
+    }
     function applyFilter() {
         allowReflow()
-        appBackend.setFilter(libraryPage.search.query, filterFlags, sort)
+        appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), sort)
+    }
+    // The filter sheet: opens with the filters in force as its draft; Show applies the draft.
+    function openFilters() {
+        if (detailOpen || filterSheet.open)
+            return
+        filterSheet.begin(filters)
+        filterSheet.open = true
+    }
+    function closeFilters() {
+        filterSheet.open = false
+    }
+    function applyFilters(keys) {
+        filters = keys.slice()
+        filterSheet.open = false
+        applyFilter()
     }
     function searchChanged() {
         if (rail.current !== 0)
@@ -153,13 +183,11 @@ Window {
             return
         sort = s
         playEntrance()
-        appBackend.setFilter(libraryPage.search.query, filterFlags, sort)
+        appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), sort)
         libraryPage.scrollToTop()
     }
     function resetFilters() {
-        chipInstalled = false
-        chipRecent = false
-        chipSteam = true
+        filters = []
         libraryPage.search.clearSearch()
         applyFilter()
     }
@@ -257,7 +285,7 @@ Window {
         detail.cardRadius = Theme.cornerLarge
         detail.coverRadius = Theme.cornerLarge
         detailOpen = false
-        grid.forceActiveFocus()
+        libraryPage.focusCards()
     }
 
     // ---- never launches anything (launching is the daemon's job, later)
@@ -293,7 +321,8 @@ Window {
     function tabFocus(forward) {
         Theme.keyboard = true
         const from = activeFocusItem || contentItem
-        const next = from.nextItemInFocusChain(forward)
+        // An open sheet keeps the focus inside.
+        const next = filterSheet.open ? filterSheet.nextFocus(from, forward) : from.nextItemInFocusChain(forward)
         if (next)
             next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
     }
@@ -302,7 +331,8 @@ Window {
         id: findShortcut
         sequences: [StandardKey.Find]
         onActivated: {
-            // The search belongs to the library page: leave the game page first.
+            // The search belongs to the library page: leave the game page and the filters first.
+            app.closeFilters()
             if (app.detailOpen)
                 app.closeDetail()
             rail.current = 0
@@ -311,7 +341,14 @@ Window {
     }
     Shortcut {
         sequence: "Esc"
-        onActivated: app.detailOpen ? app.closeDetail() : libraryPage.search.clearSearch()
+        onActivated: {
+            if (app.filtersOpen)
+                app.closeFilters()
+            else if (app.detailOpen)
+                app.closeDetail()
+            else
+                libraryPage.search.clearSearch()
+        }
     }
     Shortcut {
         sequence: "Ctrl+T"
@@ -387,7 +424,7 @@ Window {
                     app.closeDetail()
                 rail.current = index
                 if (index === 0)
-                    grid.forceActiveFocus()
+                    libraryPage.focusCards()
             }
             onContinueRequested: {
                 //% "the last game"
@@ -493,6 +530,18 @@ Window {
                 anchors.bottomMargin: 24
                 z: 60
             }
+        }
+
+        // The library's filters: a modal sheet over the whole window but the window buttons.
+        FilterSheet {
+            id: filterSheet
+            anchors.fill: parent
+            z: 65
+            shell: app
+            backend: appBackend
+            query: libraryPage.search.query
+            returnFocus: libraryPage.filtersButton
+            onDismissed: app.closeFilters()
         }
 
         // Minimise, maximise, close: top right of the pane, in line with the library's top

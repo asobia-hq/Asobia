@@ -289,7 +289,6 @@ QtObject {
     readonly property real cardActivePad: 8
     readonly property real cardCaptionInset: 2
     readonly property real topBarHeight: 88            // search bar strip of the library
-    readonly property real libraryHeaderHeight: 148    // headline, sort buttons, chips
     readonly property real gridGap: 24                 // between cards
 
     // ------------------------------------------------------------------ icons (glyph px)
