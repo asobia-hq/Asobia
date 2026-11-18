@@ -35,10 +35,11 @@ Item {
     readonly property alias body: body
     readonly property alias containerItem: container
     readonly property alias titleItem: titleText
+    readonly property alias quickItem: quick
 
     readonly property bool keyboardCurrent: GridView.isCurrentItem && GridView.view.activeFocus && Theme.keyboard
     readonly property bool active: !shell.detailOpen
-                                   && ((hit.hovered && !shell.scrolling && !shell.offscreen)
+                                   && ((hit.hovered && !shell.scrolling && shell.hoverLive)
                                        || keyboardCurrent)
     readonly property string fact: playtime > 0
                                    //% "%1 played"
@@ -138,15 +139,18 @@ Item {
     Accessible.onPressAction: shell.openDetail(card)
 
     // ---- hit area (static)
+    // The hover handler sits on the card itself, the parent of everything in it: Qt Quick gives
+    // hover only to the topmost item under the pointer and that item's parents, so a handler on
+    // a sibling (as it was) lost the hover whenever the pointer was over the play button.
+    HoverHandler {
+        id: hover
+        cursorShape: Qt.PointingHandCursor
+    }
     Item {
         id: hit
         width: card.cardWidth
         height: card.cardHeight
-        property alias hovered: hover.hovered
-        HoverHandler {
-            id: hover
-            cursorShape: Qt.PointingHandCursor
-        }
+        readonly property bool hovered: hover.hovered
         TapHandler {
             id: tap
             onTapped: card.shell.openDetail(card)
@@ -164,18 +168,28 @@ Item {
         scale: 0.94 + 0.06 * enter.value
         visible: opacity > 0.001
 
-        readonly property real pad: 10 * lift.value
+        // A lit card's cover grows by 2 %; its edges move out by growX and growY.
+        readonly property real coverScaleLit: 1.02
+        readonly property real coverScale: 1 + (coverScaleLit - 1) * lift.value
+        readonly property real growX: card.cardWidth * (coverScale - 1) / 2
+        readonly property real growY: card.coverHeight * (coverScale - 1) / 2
+        // The container's padding around the cover (the same on all three sides), and around
+        // the caption: the caption moves in by Theme.cardCaptionInset, so its text keeps as far
+        // from the container's edge at the side as at the bottom, well inside the corner's curve.
+        readonly property real pad: Theme.cardActivePad * lift.value
+        readonly property real captionPad: (Theme.cardActivePad + Theme.cardCaptionInset) * lift.value
 
         // Tonal container that grows from behind the cover, in the secondary container colour of
-        // the scheme the window is re-tinting to (the hovered game's own colours).
+        // the scheme the window is re-tinting to (the hovered game's own colours). Concentric
+        // with the cover: its corner is the cover's corner plus the padding.
         Surface {
             id: container
             role: "secondaryContainer"
-            x: -body.pad
-            y: -body.pad
-            width: card.cardWidth + 2 * body.pad
-            height: card.cardHeight + 2 * body.pad - 4 * lift.value
-            radius: corner.value + body.pad
+            x: -body.pad - body.growX
+            y: -body.pad - body.growY
+            width: card.cardWidth + 2 * (body.pad + body.growX)
+            height: caption.y + caption.height + body.captionPad - y
+            radius: corner.value * body.coverScale + body.pad
             opacity: Math.max(0, Math.min(1, tone.value))
             visible: opacity > 0.005
         }
@@ -206,7 +220,7 @@ Item {
             width: card.cardWidth
             height: card.coverHeight
             readonly property real radius: corner.value
-            scale: 1 + 0.02 * lift.value
+            scale: body.coverScale
 
             Surface {
                 anchors.fill: parent
@@ -219,6 +233,7 @@ Item {
             }
 
             // Quick play: a circle that pops in, then morphs into a cookie under the pointer.
+            // This item only draws; the pointer hits `quickHit` below.
             Item {
                 id: quick
                 z: 3
@@ -230,11 +245,6 @@ Item {
                 scale: Math.max(0, pop.value)
                 visible: scale > 0.01
                 readonly property bool hot: quickHover.hovered
-                // Reachable without a mouse: Ctrl+Enter on the card, or Play on its page.
-                Accessible.role: Accessible.Button
-                //% "Play %1"
-                Accessible.name: qsTrId("card.play_named").arg(card.name)
-                Accessible.onPressAction: card.shell.play({ gameId: card.gameId, name: card.name })
                 Spring {
                     id: pop
                     motion: "spatialFast"
@@ -274,20 +284,49 @@ Item {
                     text: qsTrId("game.play")
                     shown: quick.hot
                 }
+            }
+            // What the pointer hits: the button's resting circle, which neither pops nor
+            // morphs. Were it the drawn button, the pop's overshoot would move its edge back and
+            // forth under a pointer that stands still, and the hover with it.
+            Item {
+                id: quickHit
+                z: 4
+                x: quick.x
+                y: quick.y
+                width: quick.width
+                height: quick.height
+                visible: card.active
+                containmentMask: QtObject {
+                    function contains(point: point): bool {
+                        return Math.hypot(point.x - quickHit.width / 2, point.y - quickHit.height / 2) <= quickHit.width / 2
+                    }
+                }
+                // Reachable without a mouse: Ctrl+Enter on the card, or Play on its page.
+                Accessible.role: Accessible.Button
+                //% "Play %1"
+                Accessible.name: qsTrId("card.play_named").arg(card.name)
+                Accessible.onPressAction: card.shell.play({ gameId: card.gameId, name: card.name })
                 HoverHandler {
                     id: quickHover
                     cursorShape: Qt.PointingHandCursor
                 }
                 TapHandler {
                     id: quickTap
+                    // Takes the press for itself (the default policy only watches it), so a
+                    // click on Play does not also reach the card's handler and open the page.
+                    gesturePolicy: TapHandler.ReleaseWithinBounds
                     onTapped: card.shell.play({ gameId: card.gameId, name: card.name })
                 }
             }
         }
 
+        // The caption follows the cover's bottom edge and the container's padding. Its width is
+        // the one it has on a lit card, always: text that re-elided every frame would jitter.
         Column {
-            y: card.coverHeight + 10
-            width: card.cardWidth
+            id: caption
+            x: container.x + body.captionPad
+            y: card.coverHeight + body.growY + Theme.cardCaptionGap
+            width: card.cardWidth * body.coverScaleLit - 2 * Theme.cardCaptionInset
             spacing: 2
             M3Text {
                 id: titleText

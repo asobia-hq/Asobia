@@ -27,18 +27,25 @@ extern "C" void asobia_send_key(int key, int modifiers)
     QCoreApplication::sendEvent(window, &release);
 }
 
-// Moves the mouse pointer (no buttons held) to a point of the first top-level window, in
-// window coordinates, so hover handlers see it. Smoke test only (Backend.smokePointer).
-extern "C" void asobia_send_pointer_move(double x, double y)
+// Sends one mouse event to the first top-level window at `x`, `y` (window coordinates), as a
+// real mouse would: `kind` 0 moves with no button held, 1 presses the left button, 2 releases
+// it. Used only by the smoke test (Backend.smokePointer) to check hover and clicks: Qt Quick
+// keeps the last position and checks hover again every frame while things under it move,
+// the same as for a real pointer that stands still.
+extern "C" void asobia_send_pointer(int kind, double x, double y)
 {
     const auto windows = QGuiApplication::topLevelWindows();
     if (windows.isEmpty())
         return;
     QWindow *window = windows.first();
     const QPointF local(x, y);
-    QMouseEvent move(QEvent::MouseMove, local, local, window->mapToGlobal(local), Qt::NoButton,
-                     Qt::NoButton, Qt::NoModifier);
-    QCoreApplication::sendEvent(window, &move);
+    const QEvent::Type type = kind == 1   ? QEvent::MouseButtonPress
+                              : kind == 2 ? QEvent::MouseButtonRelease
+                                          : QEvent::MouseMove;
+    const Qt::MouseButton button = kind == 0 ? Qt::NoButton : Qt::LeftButton;
+    const Qt::MouseButtons held = kind == 1 ? Qt::MouseButtons(Qt::LeftButton) : Qt::MouseButtons();
+    QMouseEvent event(type, local, local, window->mapToGlobal(local), button, held, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &event);
 }
 
 // The logo as the icon of every window (title, taskbar, Alt+Tab). On Windows the exe also

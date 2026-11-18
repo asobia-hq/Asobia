@@ -264,6 +264,14 @@ QtObject {
 
     // ------------------------------------------------------------------ layout (px)
     readonly property real cardTextHeight: 54          // title and fact under a cover
+    readonly property real cardCaptionGap: 10          // from a cover down to its title
+    // A lit (hovered or focused) game card: its tonal container pads the cover by
+    // cardActivePad, and its corner is the cover's corner plus that padding (concentric,
+    // cornerCardActive + 12 = 36). The caption moves in by cardCaptionInset, so the text keeps
+    // cardActivePad + cardCaptionInset (18) from the container's edge at the side and at the
+    // bottom alike, well inside the curve of the big bottom corners.
+    readonly property real cardActivePad: 12
+    readonly property real cardCaptionInset: 6
     readonly property real topBarHeight: 88            // search bar strip of the library
     readonly property real libraryHeaderHeight: 148    // headline, sort buttons, chips
     readonly property real gridGap: 24                 // between cards
