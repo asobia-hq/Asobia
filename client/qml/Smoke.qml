@@ -75,9 +75,9 @@ Item {
 
     // Nothing may hang: the whole walk has a deadline.
     Timer {
-        // The walk's 90 s, 40 s for the trailers, and more when ASOBIA_TRAILER_CYCLES asks for
-        // more than 50 trailer cycles.
-        interval: 130000 + Math.max(0, trailers.cycles - 50) * 400
+        // The walk's 90 s, 60 s for the trailers (a run takes 95 to 120 s on a busy machine),
+        // and more when ASOBIA_TRAILER_CYCLES asks for more than 50 trailer cycles.
+        interval: 150000 + Math.max(0, trailers.cycles - 50) * 400
         running: true
         onTriggered: {
             smoke.check("finished within " + Math.round(interval / 1000) + " s (stuck at step " + smoke.step + ")", false)
@@ -829,6 +829,7 @@ Item {
         property int threadsAfter: 0
         property int stuck: 0
         property var samples: []
+        property var threadSamples: []
         // Measured play and stop cycles (ASOBIA_TRAILER_CYCLES, default 50), after `warmup`.
         readonly property int cycles: Math.max(20, parseInt(smoke.backend.env("ASOBIA_TRAILER_CYCLES")) || 50)
         readonly property int warmup: 80
@@ -939,6 +940,7 @@ Item {
                     cycle = 0
                     stuck = 0
                     samples = []
+                    threadSamples = []
                     cyclePhase = "on"
                     phaseStart = Date.now()
                     card.previewing = true
@@ -965,8 +967,11 @@ Item {
                     smoke.check("trailers: " + cycles + " cycles leave no memory behind (" + (mem >= 0 ? "+" : "")
                                 + mem.toFixed(1) + " MB, at most 30)",
                                 memBefore > 0 && mem < 30)
-                    smoke.check("trailers: " + cycles + " cycles leave no decoder threads behind (" + threadsBefore + " -> "
-                                + threadsAfter + ")", threadsBefore > 0 && threadsAfter <= threadsBefore + 2)
+                    // A decoder that is not freed keeps its threads: 50 of them would add dozens;
+                    // the pools alone moved the most by up to 8 over four smoke -All runs.
+                    smoke.check("trailers: " + cycles + " cycles leave no decoder threads behind (most of the first"
+                                + " and of the last ten cycles: " + threadsBefore + " -> " + threadsAfter + ", at most +20)",
+                                threadsBefore > 0 && threadsAfter <= threadsBefore + 20)
                     smoke.shell.pointerTest = false
                     smoke.shell.openDetail(card)
                 },
@@ -1083,10 +1088,9 @@ Item {
                 // what is really kept.
                 gc()
                 const measured = t.cycle - t.warmup
-                if (measured === 0)
-                    t.threadsBefore = smoke.backend.smokeThreads()
                 if (measured > 0) {
                     t.samples.push(smoke.backend.smokeMemoryMb())
+                    t.threadSamples.push(smoke.backend.smokeThreads())
                     if (measured % 10 === 0)
                         smoke.backend.log("trailers: cycle " + measured + ", private memory "
                                           + t.samples[t.samples.length - 1].toFixed(1) + " MB, threads "
@@ -1097,7 +1101,11 @@ Item {
                     const mean = list => list.reduce((a, b) => a + b, 0) / Math.max(1, list.length)
                     t.memBefore = mean(t.samples.slice(0, 10))
                     t.memAfter = mean(t.samples.slice(-10))
-                    t.threadsAfter = smoke.backend.smokeThreads()
+                    // Threads: the most of the first and of the last ten cycles. Thread pools
+                    // (Qt's, FFmpeg's, the driver's) start and retire threads on their own, so
+                    // one sample swings between 17 and 31 here.
+                    t.threadsBefore = Math.max.apply(null, t.threadSamples.slice(0, 10))
+                    t.threadsAfter = Math.max.apply(null, t.threadSamples.slice(-10))
                     Qt.callLater(t.next)
                     return
                 }
