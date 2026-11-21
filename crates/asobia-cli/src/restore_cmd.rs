@@ -1,6 +1,13 @@
 //! `asobia saves restore` and `asobia saves undo`: putting a snapshot
 //! back, in the order `docs/spec/restore.md` asks for: scan, show the
 //! plan, ask, take a `pre_restore` snapshot, restore.
+//!
+//! Two guards come first: the game's launch lock (no `asobia launch`
+//! follows the game, and none starts meanwhile) and a look at the running
+//! processes (nothing runs from the game's folders, also when the launch
+//! that started the game is gone). The vault is not held while the user
+//! reads the plan: it is closed for the question, reopened after it, and
+//! everything is checked again.
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
@@ -24,9 +31,8 @@ const SHOWN_FILES: usize = 30;
 /// `saves restore <game> <snapshot>`.
 pub fn restore(setup: &Setup, args: &Args, key: &str, wanted: &str) -> Outcome {
     let game = games::resolve(setup.data_dir(), args, key)?;
-    let vault = setup.open_vault()?;
-    let target = snapshots::find(&vault, &game.info.key, wanted)?;
-    put_back(setup, args, &vault, &game, &target)
+    let target = snapshots::find(&setup.open_vault()?, &game.info.key, wanted)?;
+    put_back(setup, args, &game, &target)
 }
 
 /// `saves undo <game>`: puts back the undo snapshot of the last restore
@@ -72,7 +78,8 @@ pub fn undo(setup: &Setup, args: &Args, key: &str) -> Outcome {
             newer.len()
         )));
     }
-    let done = put_back(setup, args, &vault, &game, &target)?;
+    drop(vault);
+    let done = put_back(setup, args, &game, &target)?;
     if older.is_empty() {
         Ok(done)
     } else {
@@ -85,21 +92,18 @@ pub fn undo(setup: &Setup, args: &Args, key: &str) -> Outcome {
 }
 
 /// The restore itself, shared by `restore` and `undo`.
-fn put_back(
-    setup: &Setup,
-    args: &Args,
-    vault: &Vault,
-    game: &Game,
-    target: &ManifestRef,
-) -> Outcome {
+fn put_back(setup: &Setup, args: &Args, game: &Game, target: &ManifestRef) -> Outcome {
     let key = &game.info.key;
     // Not while `asobia launch` follows the game, and no launch meanwhile.
     let _held = crate::launch_cmd::hold_game(setup.data_dir(), key)?;
-    refuse_if_pending(setup, vault, key)?;
+    // Not while the game runs, even if the launch that started it is gone.
+    crate::launch_cmd::refuse_if_game_runs(setup.data_dir(), key)?;
+    let vault = setup.open_vault()?;
+    refuse_if_pending(setup, &vault, key)?;
     let manifest = vault.read_manifest(target)?;
     println!("restore {} of {key}", snapshots::describe(&manifest));
 
-    let (mut report, plan) = scan_and_plan(setup, vault, game, target, true)?;
+    let (report, plan) = scan_and_plan(setup, &vault, game, target, true)?;
     print_plan(&plan);
     if plan.replace.is_empty() && plan.add.is_empty() && plan.remove.is_empty() {
         println!("nothing to change: the files already match the snapshot");
@@ -109,21 +113,35 @@ fn put_back(
             Done::Incomplete
         });
     }
-    if !args.switch("--yes") {
+    let (vault, report) = if args.switch("--yes") {
+        (vault, report)
+    } else {
+        // The vault is not held while the user reads: other commands, and
+        // a launch's snapshots, may need it meanwhile.
+        drop(vault);
         if !confirm("restore these files?")? {
             return Err(Fail::error("cancelled; nothing was changed"));
         }
-        // Time passed while the user read the plan. The undo snapshot must
+        // Time passed while the user read the plan. The game may have been
+        // started, the vault changed, the files too. The undo snapshot must
         // hold the files as they are now, and the user must have seen what
         // will really happen.
-        let (again, plan_again) = scan_and_plan(setup, vault, game, target, false)?;
+        crate::launch_cmd::refuse_if_game_runs(setup.data_dir(), key)?;
+        let vault = setup.open_vault()?;
+        refuse_if_pending(setup, &vault, key)?;
+        if vault.read_manifest(target)?.id != manifest.id {
+            return Err(Fail::error(
+                "the snapshot changed while the plan was shown; nothing was changed, run the command again",
+            ));
+        }
+        let (again, plan_again) = scan_and_plan(setup, &vault, game, target, false)?;
         if plan_again != plan {
             return Err(Fail::error(
                 "the save files changed while the plan was shown; nothing was changed, run the command again",
             ));
         }
-        report = again;
-    }
+        (vault, again)
+    };
 
     let label = format!("before restoring {}", manifest.id);
     let info = new_snapshot(setup, game, SnapshotKind::PreRestore, Some(&label))?;

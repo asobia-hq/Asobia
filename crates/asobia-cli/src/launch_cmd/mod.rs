@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 use asobia_api::{ExternalId, HostPath, LibraryProvider, ScanRequest};
 use asobia_core::launch::{
     CancelFlag, Clock, EventKind, Events, GameId, LaunchEvent, LaunchOptions, LaunchReport,
-    LaunchRequest, Note, Ports, PreSnapshot, SessionState, launch,
+    LaunchRequest, NEVER_THE_GAME, Note, Ports, PreSnapshot, Processes, SessionState, Watch,
+    launch, usable_dir,
 };
 use asobia_provider_manual::{ManualGame, ManualProvider};
 use asobia_saves::GameKey;
@@ -186,6 +187,47 @@ pub fn hold_game(data_dir: &Path, key: &GameKey) -> Result<File, Fail> {
     }
 }
 
+/// Refuses while a program runs from the game's folders: a restore under
+/// a running game would be overwritten by it on exit. The same check the
+/// launch makes before it starts. The folders come from `launch add` (the
+/// game's folder, or its program's); a game without them is not checked.
+/// Error key `saves.game_running` (`docs/spec/restore.md`).
+pub fn refuse_if_game_runs(data_dir: &Path, key: &GameKey) -> Result<(), Fail> {
+    let file = GamesFile::load(data_dir)?;
+    let Some(start) = file.games.get(key).and_then(|e| e.launch.clone()) else {
+        return Ok(());
+    };
+    let game = ManualGame {
+        id: ExternalId(key.as_str().to_owned()),
+        title: String::new(),
+        exe: HostPath::new(start.exe),
+        args: Vec::new(),
+        cwd: None,
+        install_dir: start.install_dir.map(HostPath::new),
+    };
+    let os = asobia_platform::host_os();
+    let dirs: Vec<HostPath> = game
+        .folder()
+        .into_iter()
+        .filter(|dir| usable_dir(dir, os))
+        .collect();
+    let watch = Watch {
+        dirs,
+        exclude: NEVER_THE_GAME.iter().map(|n| (*n).to_owned()).collect(),
+    };
+    match processes::OsProcesses.running_in(&watch) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(Fail::error(format!(
+            "{key} is running (a program from its folder runs); close it first, nothing was \
+             changed (saves.game_running)"
+        ))),
+        Err(e) => Err(Fail::error(format!(
+            "cannot tell whether {key} is running ({}); nothing was changed",
+            e.message
+        ))),
+    }
+}
+
 /// How the command ends, by the pipeline's final state.
 fn outcome(report: &LaunchReport) -> Outcome {
     match (report.state, &report.error) {
@@ -317,6 +359,7 @@ fn notice_text(note: &Note) -> String {
             )
         }
         Note::HeartbeatFailed { message } => format!("play time not saved for now: {message}"),
+        Note::VaultBusy { message } => format!("{message}; waiting for it"),
         Note::SessionEndFailed { message } => {
             format!("the session could not be closed ({message}); the next launch closes it")
         }

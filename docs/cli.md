@@ -153,7 +153,9 @@ restore never adds a file that the current rules do not cover.
     not count sleep;
   - after the exit (4 s without a game process) it waits until the save
     files stop changing (2 s, at most 30 s) and takes the "after" snapshot
-    (`post_exit`), even an incomplete one.
+    (`post_exit`), even an incomplete one;
+  - when another command holds the vault (a list, a GC, a restore), each
+    snapshot waits for it, up to 2 minutes, and says so.
   Exit codes: 0 finished; 3 finished, but the "after" snapshot is
   incomplete; 1 failed (the message ends with the error key, such as
   `launch.pre_snapshot_incomplete`). Ctrl+C ends `asobia` itself, never
@@ -178,7 +180,13 @@ restore never adds a file that the current rules do not cover.
   games file or from `--rule`. While `asobia launch` follows the game
   (or another restore or undo of it runs), the restore is refused: it
   holds the game's launch lock from the plan to the end, so no launch
-  starts in the middle of it either.
+  starts in the middle of it either. It is also refused while any program
+  runs from the game's folder (known from `launch add`), checked before
+  the plan and again after the answer, with the message ending in
+  `saves.game_running`: a game whose `asobia launch` was killed still
+  runs, and would overwrite the restored files when it exits. The vault
+  is not held while the question waits for an answer; it is opened again
+  afterwards and the plan made again.
 - **undo** puts back the undo snapshot of the last restore of the game
   that really ran. A `pre_restore` snapshot is taken before every restore,
   but the restore may then be refused or fail, so the newest one is not
@@ -219,9 +227,8 @@ file name. `saves list` shows ids just long enough to be unique.
 - `vault reindex` comes with the database.
 - `<root>`, `<base>` and value placeholders, until games come from the
   library and its providers.
-- Checking that the game is not running before a restore, when it was
-  started outside `asobia launch` (a restore is refused only while a
-  launch follows the game).
+- Checking that a game without a `launch add` entry is not running
+  before a restore (Asobia knows no folder of it).
 - Launching Steam games, and cancelling a launch other than by ending
   `asobia`.
 - `vault recover` does not update `restores.json`: after it settles an
