@@ -45,7 +45,13 @@ Rules every real host keeps (the one in `asobia-platform` must too):
   the host must not rely on that.
 
 The same rules are written on the `HostApi` trait itself, and
-`HostPath::is_local_absolute` is the shared check.
+`HostPath::is_local_absolute` is the shared check. The real host is
+`asobia_platform::LocalHost` (the daemon gives it to the Steam provider).
+On top of the shared check it refuses Windows paths with a device name in
+them (`C:\x\CON`, `nul.txt`: opening one opens the device), looks at a
+file before opening it (a folder, FIFO or device is never opened; on
+Linux the open does not wait on a FIFO either) and reads at most one byte
+past the limit.
 
 Tests use `FakeHost` from `asobia-api` (feature `fake-host`): files,
 folders, links and registry values in memory. Like a real system, it
