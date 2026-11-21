@@ -63,6 +63,9 @@ name = "asobia-core"
 version = "0.1.0"
 dependencies = [
  "asobia-api",
+ "jiff",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
