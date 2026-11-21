@@ -4,9 +4,10 @@
 //! through [`HostApi`] and returns plain data; it never writes, never
 //! launches anything and never sees the database.
 //!
-//! v0.1 has the read side only: health, accounts, the library scan and
-//! imported play time. The launch plan (architecture plan, section 8.2)
-//! comes with the launch pipeline.
+//! v0.1 has the read side (health, accounts, the library scan, imported
+//! play time) and the launch plan: how a copy starts and how to follow it
+//! (architecture plan, section 8.2; [`crate::launch`]). The provider only
+//! describes the launch; the pipeline in `asobia-core` runs it.
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,7 @@ use crate::error::ProviderError;
 use crate::health::ProviderHealth;
 use crate::host::{HostApi, RegistryKey};
 use crate::ids::{AccountId, ExternalId, ProviderId};
+use crate::launch::LaunchPlan;
 
 /// Who the provider is and what it may do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +36,8 @@ pub struct ProviderDescriptor {
 pub enum Capability {
     /// [`LibraryProvider::playtime`] gives the store's own play time.
     Playtime,
+    /// [`LibraryProvider::launch_plan`] says how to start a copy.
+    Launch,
 }
 
 /// One kind of host access a provider uses.
@@ -127,6 +131,21 @@ pub trait LibraryProvider: Send + Sync {
     /// [`Capability::Playtime`].
     fn playtime(&self, host: &dyn HostApi) -> Result<PlaytimeReport, ProviderError> {
         let _ = host;
+        Err(ProviderError::Unsupported)
+    }
+
+    /// How to start `copy` (one this provider's scan returned) and how to
+    /// tell that it runs. Only for providers with [`Capability::Launch`].
+    ///
+    /// Describes, never acts: the provider starts nothing. A copy it cannot
+    /// launch (not installed, unknown to it, an id it would have to pass on
+    /// unchecked) is [`ProviderError::NotLaunchable`].
+    fn launch_plan(
+        &self,
+        host: &dyn HostApi,
+        copy: &CopyRecord,
+    ) -> Result<LaunchPlan, ProviderError> {
+        let _ = (host, copy);
         Err(ProviderError::Unsupported)
     }
 }

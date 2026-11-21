@@ -90,6 +90,9 @@ Not numbered, but kept just as strictly:
   folder the computer has but cannot find, or no applicable rule at all
   (`scan::tests::a_missing_or_unavailable_root_is_lost`,
   `scan::tests::a_scan_where_no_rule_applies_is_not_complete`).
+- A rule whose value placeholder has no value (`<storeUserId>` without an
+  account id) makes the snapshot incomplete; it is never an empty
+  complete one (`scan::tests::a_value_placeholder_without_a_value_makes_the_scan_incomplete`).
 - Writing outside the vault never renames over an existing file. Restore
   moves by hard link and unlink, which cannot replace even a file written
   at that moment (`fs::tests::finding_3_move_no_replace_moves_but_never_replaces`,

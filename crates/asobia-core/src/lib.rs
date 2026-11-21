@@ -3,5 +3,11 @@
 //!
 //! The core sees providers, storage and the OS only through traits. It never
 //! depends on `asobia-store`, `asobia-platform` or any `asobia-provider-*`.
+//!
+//! | Module | What it holds |
+//! |---|---|
+//! | [`launch`] | the launch pipeline: stages, session states, saves rules, play time |
 
 #![forbid(unsafe_code)]
+
+pub mod launch;

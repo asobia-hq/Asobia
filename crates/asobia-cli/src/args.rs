@@ -15,15 +15,28 @@ const VALUE_FLAGS: &[&str] = &[
     "--exclude",
     "--title",
     "--label",
+    "--exe",
+    "--arg",
+    "--cwd",
+    "--install-dir",
 ];
 
 /// Value flags that may be given only once.
-const SINGLE_FLAGS: &[&str] = &["--vault", "--data", "--title", "--label"];
+const SINGLE_FLAGS: &[&str] = &[
+    "--vault",
+    "--data",
+    "--title",
+    "--label",
+    "--exe",
+    "--cwd",
+    "--install-dir",
+];
 
 /// Flags without a value.
 const SWITCHES: &[&str] = &[
     "--yes",
     "--allow-incomplete",
+    "--without-snapshot",
     "--apply",
     "--dry-run",
     "--version",

@@ -24,9 +24,32 @@ pub struct GamesFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameEntry {
     pub title: String,
+    /// Where the game keeps its saves. Empty for a game added only with
+    /// `launch add`: it can be launched only without a snapshot.
+    #[serde(default)]
     pub rules: Vec<String>,
     #[serde(default)]
     pub exclusions: Vec<String>,
+    /// How to start the game (`asobia launch add`). Holds absolute paths:
+    /// local data, never printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<LaunchEntry>,
+}
+
+/// The program that starts a game added by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchEntry {
+    /// The program, an absolute path.
+    pub exe: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// The working folder; none for the game's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The game's folder, where its programs run from; none for the
+    /// program's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_dir: Option<String>,
 }
 
 /// A game ready to scan: who it is and where its saves are.
@@ -112,6 +135,38 @@ pub fn parse_exclusion(text: &str) -> Result<Exclusion, Fail> {
     Exclusion::parse(text).map_err(|e| Fail::Usage(format!("{text}: {e}")))
 }
 
+/// The game as the launch sees it: its entry in the games file, and its
+/// rules if it has any (`None` when it has none: Asobia does not know where
+/// its saves are).
+pub fn resolve_for_launch(data_dir: &Path, key: &str) -> Result<(GameEntry, Option<Game>), Fail> {
+    let key = game_key(key)?;
+    let file = GamesFile::load(data_dir)?;
+    let Some(entry) = file.games.get(&key).cloned() else {
+        return Err(Fail::Usage(format!(
+            "{key} is not in the games file; add how it starts with `asobia launch add`"
+        )));
+    };
+    if entry.rules.is_empty() {
+        return Ok((entry, None));
+    }
+    let from_file =
+        |fail: Fail| Fail::error(format!("{GAMES_FILE}, game {key}: {}", fail.message()));
+    let rules = unique(&entry.rules)
+        .into_iter()
+        .map(|text| parse_rule(text).map_err(from_file))
+        .collect::<Result<_, _>>()?;
+    let exclusions = unique(&entry.exclusions)
+        .into_iter()
+        .map(|text| parse_exclusion(text).map_err(from_file))
+        .collect::<Result<_, _>>()?;
+    let game = Game {
+        info: game_info(&key, Some(entry.title.as_str())),
+        rules,
+        exclusions,
+    };
+    Ok((entry, Some(game)))
+}
+
 /// The game a command works on: from the games file, with `--rule` and
 /// `--exclude` replacing its rules and exclusions for this run. A game
 /// that is not in the file needs `--rule`.
@@ -142,6 +197,12 @@ pub fn resolve(data_dir: &Path, args: &Args, key: &str) -> Result<Game, Fail> {
             }
         },
     };
+    if rule_texts.is_empty() {
+        // A game added only with `launch add`.
+        return Err(Fail::Usage(format!(
+            "{key} has no rules: add them with `asobia saves add` or give --rule"
+        )));
+    }
     let exclusion_texts: Vec<String> = match args.values("--exclude") {
         given if !given.is_empty() => given.into_iter().map(str::to_owned).collect(),
         _ => entry.map(|e| e.exclusions.clone()).unwrap_or_default(),

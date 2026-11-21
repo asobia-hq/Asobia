@@ -15,6 +15,7 @@
 //! | `restore_cmd.rs` | `saves restore` and `saves undo` |
 //! | `vault_cmd.rs` | `vault info, gc, recover, abandon` |
 //! | `ludusavi_cmd.rs` | `saves ludusavi-stats` |
+//! | `launch_cmd/` | `launch add` and `launch`: the core's launch pipeline with its adapters |
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +23,7 @@ mod args;
 mod files;
 mod games;
 mod history;
+mod launch_cmd;
 mod ludusavi_cmd;
 mod outcome;
 mod restore_cmd;
@@ -37,6 +39,13 @@ use outcome::{Done, Fail, Outcome};
 use setup::Setup;
 
 const USAGE: &str = "usage: asobia [options] <command>
+
+launch (a game added by hand; waits until it has exited):
+  launch add <game> --exe <file> [--arg <text>]... [--cwd <dir>]
+                    [--install-dir <dir>] [--title <text>]
+                          remember how a game starts
+  launch <game> [--allow-incomplete] [--without-snapshot]
+                          snapshot, start, follow, snapshot again, count play time
 
 saves (one game; <game> is a key such as local-mygame or steam-1245620):
   saves add <game> --rule <rule>... [--exclude <pattern>...] [--title <text>]
@@ -156,6 +165,14 @@ fn run(args: &Args) -> Outcome {
         ["saves", "unpin", game, snapshot] => {
             with(&[])?;
             saves_cmd::pin(&setup, game, snapshot, false)
+        }
+        ["launch", "add", game] => {
+            with(&["--exe", "--arg", "--cwd", "--install-dir", "--title"])?;
+            launch_cmd::add(&setup, args, game)
+        }
+        ["launch", game] => {
+            with(&["--allow-incomplete", "--without-snapshot"])?;
+            launch_cmd::run(&setup, args, game)
         }
         ["vault", "info"] => {
             with(&[])?;

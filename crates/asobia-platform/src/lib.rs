@@ -11,3 +11,15 @@ pub mod known_folders;
 pub mod processes;
 
 pub use known_folders::{KnownFolders, asobia_data_dir, known_folders};
+
+/// The operating system this build runs on, in the words of the provider
+/// contract. Other crates ask here instead of using `cfg` themselves.
+pub fn host_os() -> asobia_api::HostOs {
+    if cfg!(windows) {
+        asobia_api::HostOs::Windows
+    } else if cfg!(target_os = "macos") {
+        asobia_api::HostOs::MacOs
+    } else {
+        asobia_api::HostOs::Linux
+    }
+}

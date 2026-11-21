@@ -487,7 +487,7 @@ fn under_root(dir: &Path, root: &RootToken, rel: &RelPath) -> Result<PathBuf, Sa
 }
 
 /// How a path is shown in errors and results: `<root>/<path>`.
-fn shown(root: &RootToken, rel: &RelPath) -> String {
+pub(crate) fn shown(root: &RootToken, rel: &RelPath) -> String {
     format!("<{root}>/{rel}")
 }
 
@@ -501,7 +501,7 @@ fn kind_of<F: Fs>(fs: &F, path: &Path, shown: &str) -> Result<Option<EntryKind>,
 }
 
 /// The object id the content of the file at `path` would have.
-fn hash_file<F: Fs>(fs: &F, path: &Path, shown: &str) -> Result<ObjectId, SavesError> {
+pub(crate) fn hash_file<F: Fs>(fs: &F, path: &Path, shown: &str) -> Result<ObjectId, SavesError> {
     let mut reader = fs.open(path).map_err(SavesError::io("open", shown))?;
     let mut hasher = blake3::Hasher::new();
     io::copy(&mut reader, &mut hasher).map_err(SavesError::io("read", shown))?;

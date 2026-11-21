@@ -13,7 +13,17 @@ invariants are 3, 4, 5, 6, 9 and 12 in `saves-invariants.md`.
 
 The caller (the daemon) does this, in order:
 
-1. Checks the game is not running (not the save engine's job).
+1. Checks the game is not running (not the save engine's job). The
+   command line holds the game's launch lock for the whole restore (so no
+   `asobia launch` follows the game and none starts meanwhile), and also
+   refuses while any process runs from the game's folders, the same check
+   a launch makes before it starts (`saves.game_running`). The lock alone
+   is not enough: it dies with the `asobia launch` process, and a launch
+   that stopped following the game (killed, `tracking_lost`,
+   `game_not_seen`, an exit it could not be sure of) leaves the game
+   running. A restore under a running game would be overwritten when the
+   game exits and writes its state. The folders are the game's own (from
+   `launch add`); a game Asobia knows no folder of cannot be checked.
 2. Scans the current state with the game's rules (`scan`).
 3. Shows the user the plan: `Vault::plan_restore(target, scan, places)`.
    Nothing is changed by a plan; it only lists folders and reads files.

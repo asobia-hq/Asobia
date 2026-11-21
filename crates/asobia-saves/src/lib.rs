@@ -36,6 +36,7 @@
 //! | `glob` | matching names against `*`, `?` and `**` |
 //! | [`mod@scan`] | finds the files the rules point at, without reading them |
 //! | [`capture`] | reads what a scan found into a snapshot |
+//! | [`compare`] | whether the files differ from a snapshot, and whether they stopped changing (read-only) |
 //! | [`object_id`] | the BLAKE3 name of a stored file |
 //! | [`manifest`] | the snapshot manifest: what one snapshot contains |
 //! | [`vault`] | the vault itself: opening, objects, manifests, passports, pins, the quarantine |
@@ -82,6 +83,7 @@
 #![forbid(unsafe_code)]
 
 pub mod capture;
+pub mod compare;
 pub mod error;
 pub mod export;
 pub mod fs;
@@ -108,6 +110,7 @@ mod test_support;
 
 // Every type a caller has to name is available from the crate root.
 pub use capture::ReadOptions;
+pub use compare::{Comparison, Fingerprint, fingerprint};
 pub use error::SavesError;
 pub use export::ExportSummary;
 pub use fs::{Fs, Moved, StdFs};

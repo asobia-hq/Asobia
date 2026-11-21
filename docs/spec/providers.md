@@ -2,10 +2,12 @@
 
 A *provider* is a source of games: a store (Steam), or the user's own list
 (manual games). It finds copies of games on this computer and describes
-them. It does not launch, write or decide anything; the core does.
+them. It does not launch, write or decide anything; the core does. For a
+launch it only describes how the game starts (the launch plan).
 
 Code: `crates/asobia-api` (the contract), `crates/asobia-provider-steam`
-(the built-in Steam provider).
+(the built-in Steam provider), `crates/asobia-provider-manual` (games
+added by hand).
 
 ## The contract
 
@@ -58,15 +60,16 @@ matter (network, later), an async variant can be added next to it.
 
 ### The provider
 
-`LibraryProvider` has five calls:
+`LibraryProvider` has six calls:
 
 | Call | Answer |
 |---|---|
-| `descriptor` | id (`steam`), optional capabilities (`playtime`), permissions it uses |
+| `descriptor` | id (`steam`), optional capabilities (`playtime`, `launch`), permissions it uses |
 | `health` | a quick check: is the store there? |
 | `accounts` | store accounts that used this computer, plus health |
 | `scan` | every copy found (`CopyRecord`), the accounts, the `<storeUserId>` values, plus health |
 | `playtime` | the store's own play time per account and game, plus health |
+| `launch_plan` | how to start one copy and how to tell it runs (`LaunchPlan`) |
 
 Permissions are declared (and shown to the user under "Sources"); checking
 each host call against them comes with the plugin host.
@@ -91,6 +94,7 @@ translates:
 | 4002 | `provider.host_failed` | a host call the provider cannot work without failed (access denied on the way to the store) | `unavailable` |
 | 4003 | `provider.unsupported` | the provider has no such capability | |
 | 4004 | `provider.protocol` | a call or answer did not survive the wire | |
+| 4005 | `provider.not_launchable` | the copy cannot be launched: not installed, unknown to the provider, its program missing, or an id the provider would not pass on | |
 
 Everything partial is an answer with a health and a list of issues. A
 game must never disappear without a word, so every file or entry the
@@ -345,6 +349,67 @@ and through `LoopbackProvider`, which sends every call and answer, in both
 directions (core to provider, provider to host), through JSON. The
 answers must be equal, for good files, broken files and a missing Steam.
 
+### The launch plan
+
+A provider answers "how does this copy start, and how do you tell it
+runs" with plain data; it never starts anything itself. The pipeline in
+`asobia-core` runs the plan (`docs/spec/launch.md`).
+
+```rust
+pub struct LaunchPlan {
+    pub steps: Vec<LaunchStep>,      // v0.1 runs exactly one
+    pub tracking: TrackingHint,
+    pub expect: LaunchExpectations,  // start_timeout_secs, client_may_prompt
+}
+pub enum LaunchStep {               // #[non_exhaustive]
+    Spawn { exe: HostPath, args: Vec<String>, cwd: Option<HostPath> },
+    ClientCommand { client: HostPath, args: Vec<String> },
+    Unknown,                        // a kind from a newer plugin; never written
+}
+pub enum TrackingHint {             // #[non_exhaustive]
+    ProcessTree,
+    InstallDir { dirs: Vec<HostPath>, exclude: Vec<String> },
+    Unknown,
+}
+```
+
+Both enums are `#[non_exhaustive]` and read a kind they do not know as
+`Unknown` (`#[serde(other)]`), so a plan from a newer plugin is refused by
+the core with `launch.unsupported_plan` instead of failing to parse or
+being guessed at. `OpenUri`, `ActivateApp` and `BrokeredTool` (Xbox,
+legendary, umu) are planned and not built.
+
+The call and its answer travel over the wire like every other call
+(`ProviderCall::LaunchPlan`, `ProviderReply::LaunchPlan`), and the loop
+tests compare the plan given directly and through JSON.
+
+| Provider | Plan | Refused (`provider.not_launchable`) |
+|---|---|---|
+| Steam | `ClientCommand`: `<Steam folder>/steam.exe` (`steam.sh` on Linux; macOS is `unsupported`) with `-silent steam://rungameid/<appid>`; `InstallDir` with the copy's folder; start timeout 300 s, the client may prompt | not `installed` (updating, broken, not there), an app id that is not one strict Steam id (`10 -shutdown`, `+10`, `010`), an install folder that is not a local absolute path |
+| manual | `Spawn` with the user's program, arguments and working folder (default the game's folder); `ProcessTree`; start timeout 60 s | a game it does not know, a program that is not a file or not a local absolute path |
+
+The Steam folder comes from the same search as the scan (`<root>`), not
+from the copy, and the client program must be a file there (otherwise
+`provider.store_not_found`). Steam is never started by the provider or by
+its tests.
+
+## The manual provider
+
+Games the user adds by hand (`crates/asobia-provider-manual`). Its list is
+its whole store: `ManualProvider::new(games)`, each with an id, a title,
+the program, arguments, an optional working folder and an optional game
+folder (default: the program's folder). It looks at the user's own paths
+only with `stat`.
+
+- `scan`: one copy per game, sorted by id: `installed` if the program is
+  a file, `incomplete` if only the game's folder is there, `unavailable`
+  otherwise (a drive that is not plugged in) or for a path that is not
+  local and absolute (a `refused_path` issue, never opened). `<base>` is
+  the game's folder for an installed or incomplete copy; no `<root>`, no
+  `<storeGameId>`, no accounts.
+- `launch_plan`: built from its own list, not from the copy's fields (the
+  copy only names the game).
+
 ## How the CLI and the core call it
 
 ```rust
@@ -365,8 +430,6 @@ for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
 
 ## Not done yet
 
-- **Launch plan** (`steam.exe -silent steam://rungameid/<id>` plus tracking
-  by install folder): comes with the launch pipeline.
 - **Real host:** `HostApi` for the real computer belongs in
   `asobia-platform` (registry read included), with the rules above. Until
   then the provider was checked on a real Steam folder with a throwaway

@@ -12,11 +12,13 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::copy::CopyRecord;
 use crate::error::ProviderError;
 use crate::health::ProviderHealth;
 use crate::host::{
     DirEntry, FsStat, HostApi, HostError, HostOs, KnownDir, RegistryKey, RegistryValue,
 };
+use crate::launch::LaunchPlan;
 use crate::path::HostPath;
 use crate::provider::{
     AccountsReport, LibraryProvider, PlaytimeReport, ProviderDescriptor, ScanReport, ScanRequest,
@@ -71,6 +73,7 @@ pub enum ProviderCall {
     Accounts,
     Scan(ScanRequest),
     Playtime,
+    LaunchPlan(Box<CopyRecord>),
 }
 
 /// The provider's answer to a [`ProviderCall`], one variant per call.
@@ -82,6 +85,7 @@ pub enum ProviderReply {
     Accounts(AccountsReport),
     Scan(ScanReport),
     Playtime(PlaytimeReport),
+    LaunchPlan(LaunchPlan),
 }
 
 /// Answers one provider call with a real provider and host.
@@ -96,5 +100,8 @@ pub fn serve_provider_call(
         ProviderCall::Accounts => ProviderReply::Accounts(provider.accounts(host)?),
         ProviderCall::Scan(request) => ProviderReply::Scan(provider.scan(host, request)?),
         ProviderCall::Playtime => ProviderReply::Playtime(provider.playtime(host)?),
+        ProviderCall::LaunchPlan(copy) => {
+            ProviderReply::LaunchPlan(provider.launch_plan(host, copy)?)
+        }
     })
 }

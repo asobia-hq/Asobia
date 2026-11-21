@@ -53,6 +53,9 @@ pub fn add(setup: &Setup, args: &Args, key: &str) -> Outcome {
         // An empty title would also be refused by the game library later.
         return Err(Fail::Usage("--title must not be empty".into()));
     }
+    let mut file = GamesFile::load(setup.data_dir())?;
+    // How the game starts (`launch add`) is not about saves: keep it.
+    let launch = file.games.get(&key).and_then(|e| e.launch.clone());
     let entry = GameEntry {
         title: title.to_owned(),
         rules: rules.into_iter().map(str::to_owned).collect(),
@@ -61,8 +64,8 @@ pub fn add(setup: &Setup, args: &Args, key: &str) -> Outcome {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+        launch,
     };
-    let mut file = GamesFile::load(setup.data_dir())?;
     let replaced = file.games.insert(key.clone(), entry).is_some();
     file.save(setup.data_dir())?;
     println!("{} {key}", if replaced { "updated" } else { "added" });
