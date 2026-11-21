@@ -124,7 +124,10 @@ buttons: they are there with names, answer the hit test (maximise, the drag area
 bar and of the rail, the controls and the rail's buttons), morph on hover (close in the error
 colour) and maximise and restore the window. At the end: the grid starts below the top bar; at
 960, 1100, 1280 and 1920 px (and at 600 px, where the sort and Filters buttons must wrap) the
-first row of cards starts below those buttons; the filter sheet, driven by the keyboard, opens
+first row of cards starts below those buttons; at the window's minimum height, with the rail
+collapsed and expanded, no two parts of the rail overlap and the gap above its bottom buttons
+still drags the window, and below that height (a maximised window on a small screen) its
+destinations scroll instead and the keyboard's focus brings each into view; the filter sheet, driven by the keyboard, opens
 from the Filters button with the focus inside, has a store option for every store in the
 library, counts the games of its draft live (the backend's own count), applies nothing before
 Show, keeps Tab and Shift+Tab inside, applies on Show, the badge then counts the filters,
@@ -159,7 +162,7 @@ shown in words with Try again, which must work), `hostile` (markup, control char
 and `big` (`ASOBIA_FAKE_GAMES` games, default 30000, over many pages, played ones each with a
 playtime of their own). `-All` runs every scenario in English and Russian.
 `ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library, the game page and the
-window buttons at rest and hovered, the library at each checked width, the filter sheet open
+window buttons at rest and hovered, the library at each checked width, the rail at each checked height, the filter sheet open
 and applied, the scrolled grid under the top bar, a lit card and the game page with a trailer,
 and every eighth frame of the live resize. `smoke.ps1` gives a run 180 s (`-Seconds`).
 
