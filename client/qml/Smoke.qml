@@ -1151,6 +1151,68 @@ Item {
             smoke.shot("-width-" + w)
         }
 
+        // The navigation rail at the window's height now: its parts (kit/qml/NavRail.qml,
+        // shownParts) stand one under the other without touching, inside the rail, with room
+        // between the destinations and the buttons at the bottom that still drags the window.
+        // `fits`: every destination is in view and nothing scrolls (from the window's minimum
+        // height up). Otherwise the destinations must scroll, and the keyboard's focus must
+        // bring the last and the first of them into view.
+        function railClear(label, fits) {
+            const rail = smoke.shell.navRail
+            const frame = smoke.shell.windowFrame
+            const measure = () => rail.shownParts().map(p => (
+                { name: p.name, top: p.rect.y, bottom: p.rect.y + p.rect.height, mid: p.rect.x + p.rect.width / 2,
+                  whole: Math.abs(p.rect.height - p.item.height) < 0.5 }))
+            const parts = measure()
+            const clashes = []
+            for (let i = 1; i < parts.length; i++) {
+                if (parts[i].top < parts[i - 1].bottom + 3.5)
+                    clashes.push(parts[i - 1].name + " / " + parts[i].name + " ("
+                                 + Math.round(parts[i].top - parts[i - 1].bottom) + " px)")
+            }
+            const last = parts[parts.length - 1]
+            if (parts[0].top < 0 || last.bottom > rail.height - 8)
+                clashes.push("outside the rail")
+            const names = parts.map(p => p.name)
+            const lastDest = parts.filter(p => p.name.indexOf("destination") === 0).pop()
+            const firstFoot = parts.find(p => p.name === "theme" || p.name === "settings")
+            const gap = lastDest && firstFoot ? firstFoot.top - lastDest.bottom : -1
+            const missing = ["menu", "continue", "theme", "settings"].filter(n => names.indexOf(n) < 0)
+            if (fits) {
+                for (let i = 0; i < rail.destinations.length; i++)
+                    if (names.indexOf("destination " + (i + 1)) < 0)
+                        missing.push("destination " + (i + 1))
+            }
+            let drags = true
+            let buttonsOurs = true
+            if (frame.custom) {
+                const hit = (x, y) => { const p = rail.mapToItem(null, x, y); return frame.hitAt(p.x, p.y) }
+                drags = gap >= 11.5 && hit(rail.width / 2, lastDest.bottom + gap / 2) === "caption"
+                buttonsOurs = parts.filter(p => p.name !== "brand")
+                    .every(p => hit(p.mid, (p.top + p.bottom) / 2) === "client")
+            }
+            smoke.check("rail, " + label + " at " + Math.round(rail.height) + " px: its parts do not overlap ("
+                        + (clashes.length ? clashes.join(", ") : Math.round(gap) + " px above the bottom buttons")
+                        + (missing.length ? "; hidden: " + missing.join(", ") : "")
+                        + (rail.destinationsScroll ? "; the destinations scroll" : "") + ")",
+                        !rail.moving && clashes.length === 0 && missing.length === 0 && gap >= 11.5
+                        && rail.destinationsScroll === !fits)
+            if (frame.custom)
+                smoke.check("rail, " + label + ": the gap above the bottom buttons drags the window, the buttons stay the app's",
+                            drags && buttonsOurs)
+            smoke.shot("-rail-" + label.replace(/ /g, "-") + "-" + Math.round(rail.height))
+            if (!fits) {
+                const shows = index => measure().some(p => p.name === "destination " + (index + 1) && p.whole)
+                const lastIndex = rail.destinations.length - 1
+                rail.destinationItem(lastIndex).forceActiveFocus(Qt.TabFocusReason)
+                const lastShown = shows(lastIndex)
+                rail.destinationItem(0).forceActiveFocus(Qt.BacktabFocusReason)
+                smoke.check("rail, " + label + ": the focus scrolls the last and the first destination into view",
+                            lastShown && shows(0))
+                smoke.page.focusCards()
+            }
+        }
+
         // The cards the grid holds now (in view and in its cache), by game id.
         function cardsNow() {
             const grid = smoke.shell.grid
@@ -1278,6 +1340,15 @@ Item {
                 () => { shell.width = 1280 }, 700, () => headerClear(1280, false), 200,
                 () => { shell.width = 1920 }, 700, () => headerClear(1920, false), 200,
                 () => { shell.width = 600 }, 700, () => headerClear(600, true), 200,
+                // The rail at the window's minimum height, collapsed (below 1800 px) and
+                // expanded, where everything fits; below the minimum (a maximised window on a
+                // small screen), where the destinations scroll; and back at the start height.
+                () => { shell.width = 1600; h0 = shell.height; shell.height = shell.minimumHeight }, 900,
+                () => railClear("collapsed", true), 200,
+                () => { shell.width = 1920 }, 900, () => railClear("expanded", true), 200,
+                () => { shell.width = 1600; shell.height = 420 }, 900, () => railClear("below the minimum", false), 200,
+                () => { shell.height = h0 }, 400,
+                () => railClear("collapsed", true), 200,
                 () => { shell.width = w0 }, 700,
                 // The filter sheet, by keyboard: open, toggle, the live count, apply, the badge,
                 // clear, Esc, focus back on the button, Tab kept inside.
