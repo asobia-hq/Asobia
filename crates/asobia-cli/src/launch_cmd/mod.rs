@@ -21,6 +21,7 @@ mod processes;
 mod saves;
 mod sessions;
 
+use std::fs::File;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,6 +32,7 @@ use asobia_core::launch::{
     LaunchRequest, Note, Ports, PreSnapshot, SessionState, launch,
 };
 use asobia_provider_manual::{ManualGame, ManualProvider};
+use asobia_saves::GameKey;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -168,6 +170,20 @@ pub fn run(setup: &Setup, args: &Args, key: &str) -> Outcome {
     let report = launch(ports, request);
     print_summary(&report);
     outcome(&report)
+}
+
+/// Holds the game's launch lock for a restore or an undo, so neither runs
+/// while `asobia launch` follows the game, and no launch starts in the
+/// middle of one. Held until the returned file is dropped.
+pub fn hold_game(data_dir: &Path, key: &GameKey) -> Result<File, Fail> {
+    match sessions::take_game_lock(data_dir, key) {
+        Ok(file) => Ok(file),
+        Err(sessions::LockRefused::Busy) => Err(Fail::error(format!(
+            "{key} is held by another asobia command (a launch that follows the game, \
+             or another restore); try again once it has ended"
+        ))),
+        Err(sessions::LockRefused::Failed(message)) => Err(Fail::error(message)),
+    }
 }
 
 /// How the command ends, by the pipeline's final state.

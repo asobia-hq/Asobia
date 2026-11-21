@@ -175,7 +175,10 @@ restore never adds a file that the current rules do not cover.
   meanwhile, it stops. Then it takes a `pre_restore` snapshot (labelled
   `before restoring <id>`) and restores (`docs/spec/restore.md`). A rule
   that takes a whole known folder is refused, whether it comes from the
-  games file or from `--rule`.
+  games file or from `--rule`. While `asobia launch` follows the game
+  (or another restore or undo of it runs), the restore is refused: it
+  holds the game's launch lock from the plan to the end, so no launch
+  starts in the middle of it either.
 - **undo** puts back the undo snapshot of the last restore of the game
   that really ran. A `pre_restore` snapshot is taken before every restore,
   but the restore may then be refused or fail, so the newest one is not
@@ -216,7 +219,9 @@ file name. `saves list` shows ids just long enough to be unique.
 - `vault reindex` comes with the database.
 - `<root>`, `<base>` and value placeholders, until games come from the
   library and its providers.
-- Checking that the game is not running before a restore.
+- Checking that the game is not running before a restore, when it was
+  started outside `asobia launch` (a restore is refused only while a
+  launch follows the game).
 - Launching Steam games, and cancelling a launch other than by ending
   `asobia`.
 - `vault recover` does not update `restores.json`: after it settles an

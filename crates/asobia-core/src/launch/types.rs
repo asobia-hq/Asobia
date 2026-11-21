@@ -313,3 +313,53 @@ pub struct LaunchReport {
     /// What happened, in order.
     pub journal: Vec<JournalEntry>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grace_stays_within_three_to_five_seconds() {
+        let with = |secs| Timings {
+            exit_grace: Duration::from_secs(secs),
+            ..Timings::default()
+        };
+        assert_eq!(with(0).exit_grace(), Duration::from_secs(3));
+        assert_eq!(with(4).exit_grace(), Duration::from_secs(4));
+        assert_eq!(with(60).exit_grace(), Duration::from_secs(5));
+        let zero = Timings {
+            poll: Duration::ZERO,
+            settle_step: Duration::ZERO,
+            ..Timings::default()
+        };
+        assert!(!zero.poll().is_zero() && !zero.settle_step().is_zero());
+    }
+
+    #[test]
+    fn nothing_comes_after_a_final_state() {
+        use SessionState::*;
+        let all = [
+            Preparing,
+            Starting,
+            WaitingProcess,
+            Running,
+            Exiting,
+            Finalizing,
+            Finished,
+            Failed,
+            Cancelled,
+        ];
+        for from in all.iter().filter(|s| s.is_final()) {
+            assert!(all.iter().all(|to| !from.may_become(*to)), "{from}");
+        }
+        // Once the game has exited, the launch can no longer be cancelled.
+        assert!(!Finalizing.may_become(Cancelled));
+        // Every state before finalizing can fail or be cancelled.
+        for from in [Preparing, Starting, WaitingProcess, Running, Exiting] {
+            assert!(
+                from.may_become(Failed) && from.may_become(Cancelled),
+                "{from}"
+            );
+        }
+    }
+}

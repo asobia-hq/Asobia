@@ -164,7 +164,8 @@ impl<'a> Run<'a> {
         self.set_state(SessionState::WaitingProcess);
 
         self.stage = Stage::Track;
-        let end = self.track(tracker, checked.tracking, &checked.expect);
+        let spawned = matches!(checked.step, LaunchStep::Spawn { .. });
+        let end = self.track(tracker, checked.tracking, spawned, &checked.expect);
         self.end_session();
         match end {
             TrackEnd::Exited => {
@@ -341,6 +342,7 @@ impl<'a> Run<'a> {
         &mut self,
         mut tracker: Box<dyn Tracker>,
         tracking: Tracking,
+        spawned: bool,
         expect: &LaunchExpectations,
     ) -> TrackEnd {
         let timings = self.request.options.timings;
@@ -350,7 +352,7 @@ impl<'a> Run<'a> {
             stub_window: timings.stub_window,
             handoff_wait: timings.handoff_wait,
         };
-        let mut presence = Presence::new(rules, tracking, self.monotonic());
+        let mut presence = Presence::new(rules, tracking, spawned, self.monotonic());
         let mut last_beat = self.monotonic();
         let mut failing_since: Option<Duration> = None;
         loop {

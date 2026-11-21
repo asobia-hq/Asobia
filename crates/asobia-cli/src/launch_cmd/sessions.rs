@@ -6,7 +6,9 @@
 //! when the process ends, however it ends, so a launch that died never
 //! blocks the next one; and while one is held, an open session row of the
 //! game belongs to it, so only an unheld lock lets the next launch close
-//! open rows as stale.
+//! open rows as stale. `saves restore` and `saves undo` hold the same lock
+//! ([`take_game_lock`]): a restore while the game runs, or a launch in the
+//! middle of a restore, would mix the game's files with the snapshot's.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -22,6 +24,35 @@ use crate::outcome::describe;
 /// The database file in the data folder (`docs/spec/store.md`).
 const DATABASE_FILE: &str = "asobia.db";
 const LOCKS_FOLDER: &str = "locks";
+
+/// Why the game's lock was not taken.
+pub enum LockRefused {
+    /// Another `asobia` process holds it.
+    Busy,
+    /// The lock file could not be made or locked. Never holds a path.
+    Failed(String),
+}
+
+/// Takes the game's launch lock; it is held while the returned file is
+/// open. Never waits.
+pub fn take_game_lock(data_dir: &Path, key: &GameKey) -> Result<File, LockRefused> {
+    let folder = data_dir.join(LOCKS_FOLDER);
+    let io = |what: &str, e: std::io::Error| {
+        LockRefused::Failed(format!("cannot {what} the launch lock: {}", describe(&e)))
+    };
+    std::fs::create_dir_all(&folder).map_err(|e| io("make the folder of", e))?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(format!("launch-{key}.lock")))
+        .map_err(|e| io("open", e))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(LockRefused::Busy),
+        Err(TryLockError::Error(e)) => Err(io("take", e)),
+    }
+}
 
 /// One game's sessions.
 pub struct StoreSessions {
@@ -60,27 +91,16 @@ impl StoreSessions {
 
 impl Sessions for StoreSessions {
     fn lock_game(&mut self, _game: &GameId) -> Result<(), PortError> {
-        let folder = self.data_dir.join(LOCKS_FOLDER);
-        let io = |what: &str, e: std::io::Error| {
-            PortError::failed(format!("cannot {what} the launch lock: {}", describe(&e)))
-        };
-        std::fs::create_dir_all(&folder).map_err(|e| io("make the folder of", e))?;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(folder.join(format!("launch-{}.lock", self.key)))
-            .map_err(|e| io("open", e))?;
-        match file.try_lock() {
-            Ok(()) => {
+        match take_game_lock(&self.data_dir, &self.key) {
+            Ok(file) => {
                 self.lock = Some(file);
                 Ok(())
             }
-            Err(TryLockError::WouldBlock) => Err(PortError::new(
+            Err(LockRefused::Busy) => Err(PortError::new(
                 PortErrorKind::Busy,
-                "another launch of this game is running",
+                "another asobia command holds this game (a launch, a restore or an undo)",
             )),
-            Err(TryLockError::Error(e)) => Err(io("take", e)),
+            Err(LockRefused::Failed(message)) => Err(PortError::failed(message)),
         }
     }
 

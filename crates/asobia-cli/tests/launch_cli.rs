@@ -304,7 +304,23 @@ fn a_game_whose_launch_is_held_is_not_launched_again() {
         !sandbox.data().join("vault").exists(),
         "a snapshot was taken"
     );
+
+    // A snapshot only reads the game's files: allowed. A restore is not,
+    // while the game is held.
+    sandbox.run(&["saves", "snapshot", GAME]).ok();
+    sandbox.write_save("v2");
+    let id = sandbox.snapshots()[0].0.clone();
+    let run = sandbox.run(&["saves", "restore", GAME, &id, "--yes"]);
+    assert_eq!(run.code(), Some(1), "{}", run.stdout());
+    assert!(
+        run.stderr().contains("held by another asobia command"),
+        "{}",
+        run.stderr()
+    );
+    assert_eq!(sandbox.read_save(), "v2");
     drop(held);
+    sandbox.run(&["saves", "restore", GAME, &id, "--yes"]).ok();
+    assert_eq!(sandbox.read_save(), "v1");
 }
 
 #[test]

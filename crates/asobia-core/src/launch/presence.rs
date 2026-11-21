@@ -66,15 +66,17 @@ pub struct Presence {
 }
 
 impl Presence {
-    /// Starts following a step that ran at `now`. `spawned` is true for a
-    /// process we started ourselves (its tree is followed).
-    pub fn new(rules: Rules, tracking: Tracking, now: Duration) -> Self {
+    /// Starts following a step that ran at `now`. `spawned` is true when
+    /// the step started a program itself (`Spawn`), so something of ours
+    /// ran even if nothing is ever seen; false for a store client's
+    /// command.
+    pub fn new(rules: Rules, tracking: Tracking, spawned: bool, now: Duration) -> Self {
         Self {
             rules,
             tracking,
             started_at: now,
             waiting_since: Some(now),
-            something_ran: tracking == Tracking::ProcessTree,
+            something_ran: spawned,
             gone_since: None,
             switched: false,
             exited: false,
@@ -185,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_tree_runs_until_it_is_empty_for_the_grace() {
-        let mut p = Presence::new(rules(), Tracking::ProcessTree, s(0));
+        let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
         assert_eq!(p.observe(&tree(1, false, 0), s(0)).0, Seen::Running);
         assert_eq!(p.observe(&tree(1, false, 0), s(30)).0, Seen::Running);
         assert_eq!(p.observe(&tree(0, true, 0), s(32)).0, Seen::Exiting);
@@ -197,7 +199,7 @@ mod tests {
 
     #[test]
     fn a_restart_within_the_grace_is_the_same_session() {
-        let mut p = Presence::new(rules(), Tracking::ProcessTree, s(0));
+        let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
         p.observe(&tree(1, false, 0), s(20));
         assert_eq!(p.observe(&tree(0, true, 0), s(22)).0, Seen::Exiting);
         assert_eq!(p.observe(&tree(0, true, 1), s(24)).0, Seen::Running);
@@ -208,7 +210,7 @@ mod tests {
 
     #[test]
     fn a_stub_that_hands_over_switches_to_the_folder() {
-        let mut p = Presence::new(rules(), Tracking::ProcessTree, s(0));
+        let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
         assert_eq!(p.observe(&tree(1, false, 0), s(0)).0, Seen::Running);
         // The stub exits at 2 s; the game is not in the folder yet.
         assert_eq!(p.observe(&tree(0, true, 0), s(2)), (Seen::NotSeenYet, true));
@@ -222,14 +224,14 @@ mod tests {
 
     #[test]
     fn a_stub_whose_children_stay_in_the_tree_is_not_a_hand_over() {
-        let mut p = Presence::new(rules(), Tracking::ProcessTree, s(0));
+        let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
         assert_eq!(p.observe(&tree(1, true, 0), s(2)), (Seen::Running, false));
         assert_eq!(p.tracking(), Tracking::ProcessTree);
     }
 
     #[test]
     fn a_late_exit_is_an_exit_not_a_hand_over() {
-        let mut p = Presence::new(rules(), Tracking::ProcessTree, s(0));
+        let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
         p.observe(&tree(1, false, 0), s(0));
         assert_eq!(p.observe(&tree(0, true, 0), s(11)), (Seen::Exiting, false));
         assert_eq!(p.tracking(), Tracking::ProcessTree);
@@ -237,7 +239,7 @@ mod tests {
 
     #[test]
     fn a_program_that_left_nothing_still_gets_its_after_snapshot() {
-        let mut p = Presence::new(rules(), Tracking::ProcessTree, s(0));
+        let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
         assert_eq!(p.observe(&tree(0, true, 0), s(0)).0, Seen::NotSeenYet);
         assert_eq!(p.observe(&tree(0, true, 0), s(9)).0, Seen::NotSeenYet);
         assert_eq!(p.observe(&tree(0, true, 0), s(10)).0, Seen::Exited);
@@ -245,14 +247,14 @@ mod tests {
 
     #[test]
     fn a_store_game_that_never_shows_up_is_never_seen() {
-        let mut p = Presence::new(rules(), Tracking::InstallDir, s(0));
+        let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
         assert_eq!(p.observe(&dirs(0), s(30)).0, Seen::NotSeenYet);
         assert_eq!(p.observe(&dirs(0), s(60)).0, Seen::NeverShowedUp);
     }
 
     #[test]
     fn a_store_game_is_followed_by_its_folder() {
-        let mut p = Presence::new(rules(), Tracking::InstallDir, s(0));
+        let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
         assert_eq!(p.observe(&dirs(0), s(10)).0, Seen::NotSeenYet);
         assert_eq!(p.observe(&dirs(2), s(20)).0, Seen::Running);
         assert_eq!(p.observe(&dirs(0), s(90)).0, Seen::Exiting);
@@ -261,7 +263,7 @@ mod tests {
 
     #[test]
     fn failed_looks_do_not_run_the_grace() {
-        let mut p = Presence::new(rules(), Tracking::InstallDir, s(0));
+        let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
         p.observe(&dirs(1), s(0));
         assert_eq!(p.observe(&dirs(0), s(2)).0, Seen::Exiting);
         p.missed();

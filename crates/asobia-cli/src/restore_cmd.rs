@@ -93,6 +93,8 @@ fn put_back(
     target: &ManifestRef,
 ) -> Outcome {
     let key = &game.info.key;
+    // Not while `asobia launch` follows the game, and no launch meanwhile.
+    let _held = crate::launch_cmd::hold_game(setup.data_dir(), key)?;
     refuse_if_pending(setup, vault, key)?;
     let manifest = vault.read_manifest(target)?;
     println!("restore {} of {key}", snapshots::describe(&manifest));
