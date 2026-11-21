@@ -408,7 +408,10 @@ does not know about the database.
   either fully there or not at all.
 - Sessions survive the daemon dying: the open session has `last_seen_at`
   (heartbeat); at start the open sessions are closed at that time
-  (`close_open_sessions`).
+  (`close_open_sessions`). A caller that knows no launch of one game runs
+  (it holds that game's launch lock, `docs/spec/launch.md`) closes only
+  that game's open sessions (`close_open_sessions_of_game`), so games
+  launched by another process stay open.
 
 ## Size
 

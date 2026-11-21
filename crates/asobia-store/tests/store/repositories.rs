@@ -550,6 +550,39 @@ fn open_sessions_are_closed_at_their_last_heartbeat() {
 }
 
 #[test]
+fn closing_the_sessions_of_one_game_leaves_the_others_open() {
+    let s = TempStore::new();
+    add_game(&s, "steam-1");
+    add_game(&s, "steam-2");
+    let (one, two) = (Uuid::now_v7(), Uuid::now_v7());
+    for (id, game) in [(one, "steam-1"), (two, "steam-2")] {
+        s.write(move |w| {
+            w.start_session(
+                id,
+                &key(game),
+                None,
+                SessionOrigin::Asobia,
+                at("2026-11-18T10:00:00Z"),
+            )
+        });
+    }
+    s.write(move |w| w.touch_session(one, at("2026-11-18T10:30:00Z"), 1800));
+    assert_eq!(
+        s.write(|w| w.close_open_sessions_of_game(&key("steam-1"))),
+        1
+    );
+    let closed = s.read(move |r| r.session(one)).unwrap();
+    assert_eq!(closed.ended_at, Some(at("2026-11-18T10:30:00Z")));
+    assert_eq!(closed.end_reason, Some(EndReason::ClosedAtStart));
+    let other = s.read(move |r| r.session(two)).unwrap();
+    assert_eq!(other.ended_at, None);
+    assert_eq!(
+        s.write(|w| w.close_open_sessions_of_game(&key("steam-1"))),
+        0
+    );
+}
+
+#[test]
 fn playtime_is_the_larger_count_never_the_sum() {
     let s = TempStore::new();
     add_game(&s, "steam-1");

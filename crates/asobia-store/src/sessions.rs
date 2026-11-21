@@ -187,6 +187,23 @@ impl Writer<'_> {
         Ok(n as u64)
     }
 
+    /// Closes the open session of one game at its last heartbeat, as
+    /// [`Writer::close_open_sessions`] does for all. For a caller that
+    /// knows no launch of this game runs now (it holds the game's launch
+    /// lock), while other games may still be running. Returns how many
+    /// were closed (0 or 1).
+    pub fn close_open_sessions_of_game(&self, game: &GameKey) -> Result<u64> {
+        let n = self.conn().execute(
+            "UPDATE play_session SET ended_at = last_seen_at, end_reason = ?1
+             WHERE ended_at IS NULL AND game_key = ?2",
+            params![
+                word_to_db("end reason", &EndReason::ClosedAtStart)?,
+                game.as_str()
+            ],
+        )?;
+        Ok(n as u64)
+    }
+
     /// Records the store's own playtime count for one game and account
     /// (minutes, as providers report it, stored as seconds).
     ///
