@@ -173,7 +173,11 @@ impl<'a> Run<'a> {
                 self.set_state(SessionState::Finalizing);
                 self.saves_post()
             }
-            TrackEnd::NeverShowedUp => Err(LaunchError::GameNotSeen),
+            TrackEnd::NeverShowedUp => {
+                // The client may still bring the game up after we stopped waiting.
+                self.game_may_still_run = true;
+                Err(LaunchError::GameNotSeen)
+            }
             TrackEnd::Cancelled => {
                 self.game_may_still_run = true;
                 Ok(SessionState::Cancelled)

@@ -148,7 +148,8 @@ The pipeline looks at the game every 2 s.
   plan says how long to wait (`start_timeout_secs`: 300 for Steam, 60 for
   manual games). A store game that never shows up fails with
   `launch.game_not_seen`; no "after" snapshot is taken (nothing was seen
-  running; the next launch's comparison catches any change).
+  running; the next launch's comparison catches any change), and the
+  report says the game may still run: the client may bring it up later.
 - **Launcher stubs.** If the program we started exits within 10 s and
   leaves nothing in its tree, it handed over to a program outside the
   tree (a service, a store client, a child that broke away from the job).

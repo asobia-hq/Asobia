@@ -129,6 +129,10 @@ fn a_store_game_that_never_shows_up_fails_without_an_after_snapshot() {
     let out = Launch::new(World::new(folder_between(10_000, 10_001)), client_plan()).run();
     assert_eq!(out.report.state, SessionState::Failed);
     assert_eq!(out.error_key(), Some("launch.game_not_seen"));
+    assert!(
+        out.report.game_may_still_run,
+        "the client may still start it"
+    );
     assert_eq!(out.world.snapshots(), [(SnapshotKind::PreLaunch, 1)]);
     assert_eq!(out.world.db.borrow().rows[0].played_s, 0);
     // It waited the plan's start timeout, not less.

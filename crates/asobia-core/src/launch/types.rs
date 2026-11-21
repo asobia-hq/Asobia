@@ -307,7 +307,8 @@ pub struct LaunchReport {
     /// read. Show [`Playtime::shown_seconds`].
     pub playtime: Option<Playtime>,
     /// The pipeline stopped following a game that may still run
-    /// (cancelled while it ran, or tracking lost): no "after" snapshot was
+    /// (cancelled while it ran, tracking lost, or a store game that never
+    /// showed up and that the client may still start): no "after" snapshot was
     /// taken, and the next launch's comparison will catch what changed.
     pub game_may_still_run: bool,
     /// What happened, in order.
