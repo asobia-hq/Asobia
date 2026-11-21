@@ -84,9 +84,13 @@ two `<storeUserId>` values); the rule then expands once per value, at most
 `vault-format.md`, one part only), so it can never add a `/`, a `..` or a
 wildcard to the rule.
 
-A value placeholder with no value makes the rule unresolved. It is never
-turned into `*`: `<winDocuments>/<game>` without a game name would
-otherwise back up every folder in Documents.
+A value placeholder with no value makes the rule unresolved, and the
+snapshot incomplete. It is never turned into `*`: `<winDocuments>/<game>`
+without a game name would otherwise back up every folder in Documents.
+And it is a failure, not "no saves": a Steam rule
+(`<root>/userdata/<storeUserId>/...`) whose account id was not given
+would otherwise give an empty snapshot that says it is complete. Whoever
+applies a rule with a value placeholder must give its values.
 
 ### Letter case
 

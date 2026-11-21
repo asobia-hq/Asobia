@@ -837,7 +837,19 @@ fn finding_1_a_snapshot_that_lost_a_root_removes_nothing() {
 fn finding_1_files_outside_the_snapshots_rules_are_never_removed() {
     let fx = Fixture::new();
     fx.set_files(&[("Game/a.sav", b"then")]);
-    let then = fx.scan_with(&["<home>/Game/*.sav", "<home>/<storeUserId>/saves"], &[]);
+    // Then the account was another one (`u0`, no folder on disk). A value
+    // placeholder with no value at all would make the snapshot incomplete
+    // (and an incomplete snapshot removes nothing), so the rule resolves
+    // to a pattern that does not reach what the account is now.
+    let mut places_then = fx.places.clone();
+    places_then
+        .add_value(crate::rules::Var::StoreUserId, "u0")
+        .unwrap();
+    let rules_then = [
+        SaveRule::parse("<home>/Game/*.sav").unwrap(),
+        SaveRule::parse("<home>/<storeUserId>/saves").unwrap(),
+    ];
+    let then = scan(&StdFs, &places_then, &rules_then, &ScanOptions::default());
     let target = fx.snapshot(&then, SnapshotKind::Manual);
     let manifest = fx.vault().read_manifest(&target).unwrap();
     let recorded: Vec<_> = manifest
@@ -850,7 +862,10 @@ fn finding_1_files_outside_the_snapshots_rules_are_never_removed() {
         recorded,
         [
             ("<home>/Game/*.sav", vec!["<home>/Game/*.sav".to_owned()]),
-            ("<home>/<storeUserId>/saves", vec![]),
+            (
+                "<home>/<storeUserId>/saves",
+                vec!["<home>/u0/saves".to_owned()]
+            ),
         ],
         "the manifest records what the scan covered"
     );
@@ -860,7 +875,7 @@ fn finding_1_files_outside_the_snapshots_rules_are_never_removed() {
         ("Game/b.sav", b"covered, so removed"),
         ("Game/notes.txt", b"only the wider rule now takes it"),
     ]);
-    fx.write("u1/saves/x.sav", b"the account had no value then");
+    fx.write("u1/saves/x.sav", b"the account was another one then");
     let mut places = fx.places.clone();
     places
         .add_value(crate::rules::Var::StoreUserId, "u1")

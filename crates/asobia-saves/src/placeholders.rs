@@ -53,13 +53,18 @@ pub enum Unresolved {
 
 impl Unresolved {
     /// Whether this means saves were probably missed, so a snapshot must
-    /// say it is incomplete. A folder or value this computer or game does
-    /// not have is normal (a Linux rule on Windows); too many combinations
-    /// is not: the rule did apply, and nothing of it was looked at.
+    /// say it is incomplete. A folder this computer does not have is
+    /// normal (a Linux rule on Windows). Not normal: too many combinations
+    /// (the rule did apply, and nothing of it was looked at), a folder that
+    /// cannot be found now, and a value placeholder with no value. Rules
+    /// with `<storeUserId>`, `<storeGameId>` or `<game>` belong to one game
+    /// in one store; whoever applies them must give their values, and a
+    /// value left out (no account found, a store id forgotten) would
+    /// otherwise make an empty snapshot that says it is complete.
     pub fn is_failure(&self) -> bool {
         matches!(
             self,
-            Unresolved::TooManyCombinations | Unresolved::Unavailable(_)
+            Unresolved::TooManyCombinations | Unresolved::Unavailable(_) | Unresolved::NoValue(_)
         )
     }
 }
@@ -495,7 +500,8 @@ mod tests {
     #[test]
     fn only_some_unresolved_rules_are_failures() {
         assert!(!Unresolved::NoFolder(Anchor::XdgData).is_failure());
-        assert!(!Unresolved::NoValue(Var::Game).is_failure());
+        assert!(Unresolved::NoValue(Var::Game).is_failure());
+        assert!(Unresolved::NoValue(Var::StoreUserId).is_failure());
         assert!(Unresolved::Unavailable(Anchor::WinDocuments).is_failure());
         assert!(Unresolved::TooManyCombinations.is_failure());
         let shown = format!("{:?}", p_expand_debug());

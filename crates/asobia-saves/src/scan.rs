@@ -699,6 +699,21 @@ mod tests {
         );
     }
 
+    /// Red team (forward risk): a Steam rule whose `<storeUserId>` has no
+    /// value finds nothing; that must not pass for a complete, empty
+    /// snapshot.
+    #[test]
+    fn a_value_placeholder_without_a_value_makes_the_scan_incomplete() {
+        let fx = Fixture::new();
+        let report = fx.scan(&["<home>/userdata/<storeUserId>/10/remote"]);
+        assert!(report.files.is_empty());
+        assert_eq!(
+            report.unresolved[0].reason,
+            Unresolved::NoValue(crate::rules::Var::StoreUserId)
+        );
+        assert!(!report.looks_complete());
+    }
+
     #[test]
     fn broad_rules_and_big_scans_are_warned_about() {
         let fx = Fixture::new();
