@@ -12,7 +12,8 @@
 //! |---|---|
 //! | [`host`] | [`HostApi`]: the provider's only door to files, folders and the registry |
 //! | [`path`] | [`HostPath`]: a path on the user's computer, as text |
-//! | [`provider`] | [`LibraryProvider`]: health, accounts, scan, play time; requests and reports |
+//! | [`provider`] | [`LibraryProvider`]: health, accounts, scan, play time, launch plan; requests and reports |
+//! | [`launch`] | [`LaunchPlan`]: the steps that start a game and how to follow it |
 //! | [`copy`] | [`CopyRecord`]: one copy of a game, its install state and save roots |
 //! | [`account`] | [`Account`] and the values of `<storeUserId>` |
 //! | [`health`] | [`ProviderHealth`]: `ok`, `degraded`, `needs_setup`, `unavailable`, with issues |
@@ -38,6 +39,7 @@ pub mod error;
 pub mod health;
 pub mod host;
 pub mod ids;
+pub mod launch;
 pub mod loopback;
 pub mod path;
 pub mod provider;
@@ -58,6 +60,7 @@ pub use host::{
     RegistryValue,
 };
 pub use ids::{AccountId, ExternalId, ProviderId};
+pub use launch::{LaunchExpectations, LaunchPlan, LaunchStep, TrackingHint};
 pub use path::HostPath;
 pub use provider::{
     AccountsReport, Capability, LibraryProvider, Permission, PlaytimeRecord, PlaytimeReport,

@@ -12,3 +12,6 @@ workspace = true
 
 [dependencies]
 asobia-api.workspace = true
+
+[dev-dependencies]
+asobia-api = { workspace = true, features = ["fake-host"] }

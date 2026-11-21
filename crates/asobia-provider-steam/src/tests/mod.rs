@@ -20,6 +20,7 @@
 //! | accounts 1001 (folder, play time), 1002 (folder, most recent), 1003 (login only) | |
 
 mod hostile;
+mod launch_tests;
 mod loop_test;
 mod scan_tests;
 

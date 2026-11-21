@@ -28,6 +28,11 @@ pub enum ProviderError {
     /// The call or the answer did not survive the trip over the wire.
     #[error("protocol error")]
     Protocol,
+    /// The provider cannot launch this copy: it is not installed, the
+    /// provider does not know it, its program is not there, or its id is
+    /// not one the provider would pass on to the store client.
+    #[error("this copy cannot be launched")]
+    NotLaunchable,
 }
 
 impl ProviderError {
@@ -38,6 +43,7 @@ impl ProviderError {
             ProviderError::Host { .. } => 4002,
             ProviderError::Unsupported => 4003,
             ProviderError::Protocol => 4004,
+            ProviderError::NotLaunchable => 4005,
         }
     }
 
@@ -48,6 +54,7 @@ impl ProviderError {
             ProviderError::Host { .. } => "provider.host_failed",
             ProviderError::Unsupported => "provider.unsupported",
             ProviderError::Protocol => "provider.protocol",
+            ProviderError::NotLaunchable => "provider.not_launchable",
         }
     }
 }

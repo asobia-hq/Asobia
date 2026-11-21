@@ -17,12 +17,14 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::copy::CopyRecord;
 use crate::error::ProviderError;
 use crate::health::{HealthState, ProviderHealth};
 use crate::host::{
     DirEntry, FsStat, HostApi, HostError, HostOs, KnownDir, RegistryKey, RegistryValue,
 };
 use crate::ids::ProviderId;
+use crate::launch::LaunchPlan;
 use crate::path::HostPath;
 use crate::provider::{
     AccountsReport, LibraryProvider, PlaytimeReport, ProviderDescriptor, ScanReport, ScanRequest,
@@ -178,6 +180,17 @@ impl<P: LibraryProvider> LibraryProvider for LoopbackProvider<P> {
     fn playtime(&self, host: &dyn HostApi) -> Result<PlaytimeReport, ProviderError> {
         match self.call(host, ProviderCall::Playtime)? {
             ProviderReply::Playtime(report) => Ok(report),
+            _ => Err(ProviderError::Protocol),
+        }
+    }
+
+    fn launch_plan(
+        &self,
+        host: &dyn HostApi,
+        copy: &CopyRecord,
+    ) -> Result<LaunchPlan, ProviderError> {
+        match self.call(host, ProviderCall::LaunchPlan(Box::new(copy.clone())))? {
+            ProviderReply::LaunchPlan(plan) => Ok(plan),
             _ => Err(ProviderError::Protocol),
         }
     }

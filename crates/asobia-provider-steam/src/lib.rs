@@ -3,7 +3,8 @@
 //! It talks to the outside world only through [`HostApi`], so it runs the
 //! same on a real computer, on the in-memory fake host of the tests, and
 //! through JSON in the loop test. It never writes a file, never starts
-//! Steam and never uses the network. What it reads, and how the result
+//! Steam and never uses the network. Its launch plan only describes how
+//! Steam starts a game; the core runs it. What it reads, and how the result
 //! maps to save rules, is in `docs/spec/providers.md`.
 //!
 //! # Map of the crate
@@ -17,6 +18,7 @@
 //! | `accounts` | accounts from `userdata/` and `config/loginusers.vdf` |
 //! | `assets` | pictures in `appcache/librarycache/<appid>/` |
 //! | `playtime` | play time from each account's `localconfig.vdf` |
+//! | `launch` | the launch plan: `steam -silent steam://rungameid/<id>`, followed by install folder |
 //! | `scan` | puts it all together into copy records |
 //! | `vdf_text` | the text KeyValues parser |
 //! | `kv` | the tree a text VDF file is read into |
@@ -42,6 +44,7 @@ mod appinfo;
 mod assets;
 mod issues;
 mod kv;
+mod launch;
 mod libraries;
 mod limits;
 mod locate;
@@ -56,9 +59,9 @@ mod vdf_text;
 mod tests;
 
 use asobia_api::{
-    AccountsReport, Capability, HealthState, HostApi, HostPath, Issue, IssueKind, LibraryProvider,
-    Permission, PlaytimeReport, ProviderDescriptor, ProviderError, ProviderHealth, ProviderId,
-    ScanReport, ScanRequest,
+    AccountsReport, Capability, CopyRecord, HealthState, HostApi, HostPath, Issue, IssueKind,
+    LaunchPlan, LibraryProvider, Permission, PlaytimeReport, ProviderDescriptor, ProviderError,
+    ProviderHealth, ProviderId, ScanReport, ScanRequest,
 };
 
 use crate::issues::Issues;
@@ -95,7 +98,7 @@ impl LibraryProvider for SteamProvider {
     fn descriptor(&self) -> ProviderDescriptor {
         ProviderDescriptor {
             id: ProviderId(STEAM_PROVIDER_ID.to_owned()),
-            capabilities: vec![Capability::Playtime],
+            capabilities: vec![Capability::Playtime, Capability::Launch],
             permissions: vec![
                 Permission::ReadRegistry {
                     key: locate::steam_path_key(),
@@ -140,6 +143,18 @@ impl LibraryProvider for SteamProvider {
             records,
             health: ProviderHealth::from_issues(issues.into_vec()),
         })
+    }
+
+    /// `steam -silent steam://rungameid/<id>`, with the Steam program from
+    /// the Steam folder this provider finds (the same `<root>` its scan
+    /// gives), and tracking by the copy's install folder.
+    fn launch_plan(
+        &self,
+        host: &dyn HostApi,
+        copy: &CopyRecord,
+    ) -> Result<LaunchPlan, ProviderError> {
+        let steam = self.find_steam(host)?;
+        launch::launch_plan(host, &steam, copy)
     }
 }
 
