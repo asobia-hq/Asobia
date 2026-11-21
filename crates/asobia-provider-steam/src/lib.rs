@@ -58,6 +58,14 @@ mod vdf_text;
 #[cfg(test)]
 mod tests;
 
+/// Test fixtures for other crates (feature `test-support`): writes
+/// synthetic `appinfo.vdf` files, so a test can build a fake Steam folder
+/// on disk. Never real files: those describe someone's library.
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    pub use crate::appinfo::writer::{Node, Record, app, file, with_cloud, with_parent, with_ufs};
+}
+
 use asobia_api::{
     AccountsReport, Capability, CopyRecord, HealthState, HostApi, HostPath, Issue, IssueKind,
     LaunchPlan, LibraryProvider, Permission, PlaytimeReport, ProviderDescriptor, ProviderError,

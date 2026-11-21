@@ -1,0 +1,365 @@
+//! The library the daemon serves: what a Steam scan finds goes into the
+//! store, and the store becomes the list `library.list` pages through.
+//!
+//! ```text
+//! SteamProvider::scan (through LocalHost, read-only)
+//!   -> sync_steam: games, copies, accounts, Steam's play time -> asobia.db
+//!   -> Library::refresh: asobia.db -> View { version, games }
+//!   -> library.list pages over the View
+//! ```
+//!
+//! Which games are shown: every game of the database that is not hidden
+//! and has a playable copy that the last scan still saw; a game without
+//! any copy (added through the command line, or brought back from the
+//! vault); and a game whose copies are gone but that has snapshots (its
+//! saves are still there). Tools, DLC and redistributables never become
+//! games.
+
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use asobia_api::{
+    AssetKind, HealthState, HostApi, HostOs, InstallState, LibraryProvider, LocalAsset,
+    ProviderError, ProviderId, ScanRequest,
+};
+use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamProvider};
+use asobia_rpc::methods::GameId;
+use asobia_rpc::methods::library::{GameSummary, Protection};
+use asobia_saves::GameKey;
+use asobia_store::{Game, Reader, Store, StoreError, StoredCopy};
+use jiff::Timestamp;
+
+/// The namespace of Steam app ids in a game's external ids.
+const STEAM_NAMESPACE: &str = "steam";
+
+/// What `library.list` pages over. A new version whenever the games
+/// change; cursors carry the version, so a listing that spans a change
+/// expires instead of mixing two states.
+#[derive(Debug, Default)]
+pub struct View {
+    pub version: u64,
+    /// Sorted by id, so pages follow one stable order.
+    pub games: Vec<GameSummary>,
+}
+
+/// The served library: the store, the current view and whether the first
+/// scan is in.
+pub struct Library {
+    store: Store,
+    os: HostOs,
+    view: RwLock<Arc<View>>,
+    ready: Mutex<bool>,
+    ready_changed: Condvar,
+}
+
+impl Library {
+    pub fn new(store: Store, os: HostOs) -> Self {
+        Self {
+            store,
+            os,
+            view: RwLock::new(Arc::new(View::default())),
+            ready: Mutex::new(false),
+            ready_changed: Condvar::new(),
+        }
+    }
+
+    pub fn view(&self) -> Arc<View> {
+        match self.view.read() {
+            Ok(view) => Arc::clone(&view),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
+        }
+    }
+
+    /// Builds the view again from the store; returns how many games it
+    /// has. The version moves only when the games changed.
+    pub fn refresh(&self) -> Result<usize, StoreError> {
+        let os = self.os;
+        let games = self.store.read(|r| build_games(r, os))?;
+        let count = games.len();
+        let mut view = match self.view.write() {
+            Ok(view) => view,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if view.games != games {
+            *view = Arc::new(View {
+                version: view.version + 1,
+                games,
+            });
+        }
+        Ok(count)
+    }
+
+    /// The first scan is in (or failed): listings stop waiting for it.
+    pub fn mark_ready(&self) {
+        if let Ok(mut ready) = self.ready.lock() {
+            *ready = true;
+        }
+        self.ready_changed.notify_all();
+    }
+
+    /// Waits until [`Library::mark_ready`], at most `timeout`; `stop` is
+    /// asked every 50 ms (a cancelled call). True when ready.
+    pub fn wait_ready(&self, timeout: Duration, stop: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        let Ok(mut ready) = self.ready.lock() else {
+            return false;
+        };
+        while !*ready {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || stop() {
+                return false;
+            }
+            ready = match self
+                .ready_changed
+                .wait_timeout(ready, left.min(Duration::from_millis(50)))
+            {
+                Ok((ready, _)) => ready,
+                Err(_) => return false,
+            };
+        }
+        true
+    }
+}
+
+/// What one Steam sync did, in numbers (for the log).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncSummary {
+    /// Playable copies written (one game each).
+    pub games: usize,
+    pub accounts: usize,
+    /// Steam play time counts written.
+    pub playtimes: usize,
+    /// Entries the store refused (an odd id or title); each alone.
+    pub skipped: usize,
+    /// Copies the scan no longer saw, marked removed.
+    pub removed: u64,
+    /// Issues the provider reported (files skipped, folders missing).
+    pub issues: usize,
+    pub health: Option<HealthState>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    #[error("{}", .0.key())]
+    Provider(ProviderError),
+    #[error("{}", .0.key())]
+    Store(StoreError),
+}
+
+impl SyncError {
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Provider(e) => e.key(),
+            Self::Store(e) => e.key(),
+        }
+    }
+}
+
+/// Scans Steam and writes what it found into the store, in one
+/// transaction. Read-only towards Steam: the provider only reads, through
+/// `host`.
+pub fn sync_steam(
+    store: &Store,
+    steam: &SteamProvider,
+    host: &dyn HostApi,
+) -> Result<SyncSummary, SyncError> {
+    let request = ScanRequest {
+        include_not_installed: true,
+    };
+    let report = steam.scan(host, &request).map_err(SyncError::Provider)?;
+    // Without Steam's own counts the library still works.
+    let playtime = steam.playtime(host).ok();
+    let now = Timestamp::now();
+    let mut summary = SyncSummary {
+        issues: report.health.issues.len(),
+        health: Some(report.health.state),
+        ..SyncSummary::default()
+    };
+    store
+        .write(move |w| {
+            let provider = ProviderId(STEAM_PROVIDER_ID.to_owned());
+            for account in &report.accounts {
+                match w.put_account(&provider, account, now) {
+                    Ok(()) => summary.accounts += 1,
+                    Err(e) if skippable(&e) => summary.skipped += 1,
+                    Err(e) => return Err(e),
+                }
+            }
+            for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
+                let Ok(key) = GameKey::new(format!("steam-{}", copy.external_id.0)) else {
+                    summary.skipped += 1;
+                    continue;
+                };
+                let title = copy
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map_or_else(|| key.as_str().to_owned(), str::to_owned);
+                let mut game = match w.reader().game(&key)? {
+                    Some(mut game) => {
+                        if !game.title_by_user {
+                            game.title = title;
+                        }
+                        game
+                    }
+                    None => Game::new(key.clone(), title, now),
+                };
+                game.ext
+                    .insert(STEAM_NAMESPACE.to_owned(), copy.external_id.0.clone());
+                if let Err(e) = w.put_game(&game) {
+                    if skippable(&e) {
+                        summary.skipped += 1;
+                        continue;
+                    }
+                    return Err(e);
+                }
+                match w.put_copy(&key, &provider, copy, now) {
+                    Ok(_) => summary.games += 1,
+                    Err(e) if skippable(&e) => summary.skipped += 1,
+                    Err(e) => return Err(e),
+                }
+            }
+            summary.removed = w.mark_unseen_copies_removed(&provider, now, now)?;
+            for record in playtime.iter().flat_map(|p| &p.records) {
+                match w.put_playtime_import(&provider, record, now) {
+                    Ok(()) => summary.playtimes += 1,
+                    // A count for a tool, or an app without a copy row.
+                    Err(e) if skippable(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(summary)
+        })
+        .map_err(SyncError::Store)
+}
+
+/// Errors that concern one entry only: it is skipped, the rest goes in.
+fn skippable(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Invalid { .. } | StoreError::NotFound { .. } | StoreError::BadExternalId
+    )
+}
+
+/// The games as the window gets them; see the module docs for which.
+fn build_games(r: &Reader<'_>, os: HostOs) -> Result<Vec<GameSummary>, StoreError> {
+    let mut out = Vec::new();
+    for game in r.games()? {
+        if game.hidden {
+            continue;
+        }
+        let copies = r.copies_of_game(&game.key)?;
+        let mut live: Vec<&StoredCopy> = copies
+            .iter()
+            .filter(|c| c.removed_at.is_none() && c.record.kind.is_playable())
+            .collect();
+        // Installed copies first: the card shows the copy one can play.
+        live.sort_by_key(|c| !matches!(c.record.install, InstallState::Installed(_)));
+        let has_snapshots = r.latest_snapshot(&game.key)?.is_some();
+        if live.is_empty() && !copies.is_empty() && !has_snapshots {
+            continue;
+        }
+        let provider = match live.first() {
+            Some(copy) => copy.provider.0.clone(),
+            None => game
+                .ext
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| "manual".to_owned()),
+        };
+        let playtime = r.playtime(&game.key)?;
+        out.push(GameSummary {
+            id: GameId(game.key.as_str().to_owned()),
+            sort_title: sort_title(&game.title),
+            title: game.title.clone(),
+            provider_name: (provider == STEAM_PROVIDER_ID).then(|| "Steam".to_owned()),
+            provider,
+            installed: live
+                .iter()
+                .any(|c| matches!(c.record.install, InstallState::Installed(_))),
+            playtime_s: playtime.shown_seconds(),
+            last_played: playtime.last_played_at,
+            cover: live
+                .iter()
+                .find_map(|c| cover_of(&c.record.local_assets, os)),
+            seed_color: None,
+            // Not checked against the files yet: a snapshot is the best
+            // sign there is, no snapshot means Asobia knows of no saves.
+            protection: if has_snapshots {
+                Protection::Protected
+            } else {
+                Protection::UnknownPaths
+            },
+            trailer: None,
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// Lower case, no trademark signs, single spaces, no leading "the".
+fn sort_title(title: &str) -> String {
+    let key = asobia_store::sort_title(title);
+    match key.strip_prefix("the ") {
+        Some(rest) if !rest.is_empty() => rest.to_owned(),
+        _ => key,
+    }
+}
+
+/// The cover the window shows: a portrait picture Steam keeps on disk, the
+/// default language before a localized one, the normal size before the
+/// double one (the card decodes it small anyway). Only a local absolute
+/// path; the window turns it into a `file:` URL.
+fn cover_of(assets: &[LocalAsset], os: HostOs) -> Option<String> {
+    assets
+        .iter()
+        .filter(|a| a.kind == AssetKind::Cover && a.path.is_local_absolute(os))
+        .min_by_key(|a| (a.language.is_some(), a.high_res))
+        .map(|a| a.path.as_str().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asobia_api::HostPath;
+
+    fn asset(language: Option<&str>, high_res: bool, path: &str) -> LocalAsset {
+        LocalAsset {
+            kind: AssetKind::Cover,
+            language: language.map(str::to_owned),
+            high_res,
+            path: HostPath::new(path),
+        }
+    }
+
+    #[test]
+    fn the_cover_is_the_plain_default_one() {
+        let os = HostOs::Windows;
+        let assets = vec![
+            asset(Some("russian"), false, r"C:\S\ru.jpg"),
+            asset(None, true, r"C:\S\big.jpg"),
+            asset(None, false, r"\\server\share\c.jpg"),
+            asset(None, false, r"C:\S\c.jpg"),
+            LocalAsset {
+                kind: AssetKind::Hero,
+                ..asset(None, false, r"C:\S\hero.jpg")
+            },
+        ];
+        assert_eq!(cover_of(&assets, os).as_deref(), Some(r"C:\S\c.jpg"));
+        assert_eq!(cover_of(&assets[..2], os).as_deref(), Some(r"C:\S\big.jpg"));
+        assert_eq!(
+            cover_of(&assets[2..3], os),
+            None,
+            "a share is never a cover"
+        );
+    }
+
+    #[test]
+    fn sort_titles_drop_the_leading_article() {
+        assert_eq!(sort_title("The Ninth  Lighthouse™"), "ninth lighthouse");
+        assert_eq!(sort_title("The"), "the");
+        assert_eq!(sort_title("Theme Park"), "theme park");
+    }
+}

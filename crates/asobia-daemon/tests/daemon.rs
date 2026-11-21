@@ -1,0 +1,392 @@
+//! The daemon against a fake Steam folder on disk, over the real channel.
+//!
+//! Every test uses a channel name of its own (never the user's), a data
+//! folder in a temporary folder and a Steam folder it builds there, so no
+//! test ever meets the real daemon or the real Steam. Steam is never
+//! started: the provider only reads files.
+//!
+//! The fake Steam (`fake_steam`):
+//!
+//! | App | What |
+//! |---|---|
+//! | 10 "Fake Ten" | installed, with a cover, 97 minutes of Steam play time |
+//! | 20 "The Fake Twenty" | installed, no pictures |
+//! | 70 "Fake Seventy" | not installed: a library cache folder and appinfo only |
+//! | 80 "Fake SDK" | an installed tool: never a game |
+
+// `allow-unwrap-in-tests` covers `#[test]` functions only, not the helpers
+// of an integration test.
+#![expect(clippy::unwrap_used, reason = "test helpers, a panic fails the test")]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use asobia_api::{HostApi, HostPath};
+use asobia_daemon::library::{Library, sync_steam};
+use asobia_daemon::{Config, Outcome, run_until};
+use asobia_platform::LocalHost;
+use asobia_platform::background::{Background, spawn_background};
+use asobia_platform::channel::{ChannelName, Stream};
+use asobia_provider_steam::test_support::{app, file};
+use asobia_provider_steam::{SteamConfig, SteamProvider};
+use asobia_rpc::methods::library::{LibraryList, LibraryListParams};
+use asobia_rpc::{Client, Limits, StreamTransport};
+use asobia_store::Store;
+
+fn write(path: &Path, content: impl AsRef<[u8]>) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+fn manifest(appid: u32, name: &str, dir: &str) -> String {
+    format!(
+        "\"AppState\"\n{{\n\t\"appid\"\t\t\"{appid}\"\n\t\"name\"\t\t\"{name}\"\n\
+         \t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"{dir}\"\n\t\"SizeOnDisk\"\t\t\"1000\"\n}}\n"
+    )
+}
+
+/// Builds the fake Steam folder under `root`; returns it.
+fn fake_steam(root: &Path) -> PathBuf {
+    let steam = root.join("Steam");
+    let escaped = steam.to_str().unwrap().replace('\\', "\\\\");
+    write(
+        &steam.join("steamapps/libraryfolders.vdf"),
+        format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{escaped}\"\n\
+             \t\t\"apps\"\n\t\t{{\n\t\t\t\"10\"\t\t\"1\"\n\t\t\t\"20\"\t\t\"1\"\n\
+             \t\t\t\"80\"\t\t\"1\"\n\t\t}}\n\t}}\n}}\n"
+        ),
+    );
+    for (appid, name, dir) in [
+        (10, "Fake Ten", "Fake Ten"),
+        (20, "The Fake Twenty", "Twenty"),
+        (80, "Fake SDK", "SDK"),
+    ] {
+        write(
+            &steam.join(format!("steamapps/appmanifest_{appid}.acf")),
+            manifest(appid, name, dir),
+        );
+        std::fs::create_dir_all(steam.join("steamapps/common").join(dir)).unwrap();
+    }
+    write(
+        &steam.join("appcache/appinfo.vdf"),
+        file(
+            29,
+            &[
+                app(10, "Fake Ten", "Game"),
+                app(20, "The Fake Twenty", "Game"),
+                app(70, "Fake Seventy", "Game"),
+                app(80, "Fake SDK", "Tool"),
+            ],
+        ),
+    );
+    write(
+        &steam.join("appcache/librarycache/10/library_600x900.jpg"),
+        b"not really a jpeg",
+    );
+    write(
+        &steam.join("appcache/librarycache/70/library_600x900.jpg"),
+        b"not really a jpeg",
+    );
+    write(&steam.join("appcache/librarycache/80/header.jpg"), b"x");
+    write(
+        &steam.join("config/loginusers.vdf"),
+        "\"users\"\n{\n\t\"76561197960266729\"\n\t{\n\t\t\"PersonaName\"\t\t\"Player\"\n\
+         \t\t\"MostRecent\"\t\t\"1\"\n\t\t\"Timestamp\"\t\t\"1700000500\"\n\t}\n}\n",
+    );
+    write(
+        &steam.join("userdata/1001/config/localconfig.vdf"),
+        "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"Apps\"\n{\n\
+         \"10\"\n{\n\"LastPlayed\"\t\"1700000000\"\n\"Playtime\"\t\"97\"\n}\n}\n}\n}\n}\n}\n",
+    );
+    steam
+}
+
+fn unique_channel(tag: &str) -> ChannelName {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    ChannelName::new(&format!(
+        "asobia-test-d-{tag}-{}-{n}-{nanos}",
+        std::process::id()
+    ))
+    .unwrap()
+}
+
+struct Setup {
+    _root: tempfile::TempDir,
+    data: PathBuf,
+    steam: PathBuf,
+    config: Config,
+}
+
+fn setup(tag: &str) -> Setup {
+    let root = tempfile::tempdir().unwrap();
+    let steam = fake_steam(root.path());
+    let data = root.path().join("data");
+    let config = Config {
+        channel: unique_channel(tag),
+        data_dir: data.clone(),
+        steam_dir: Some(steam.clone()),
+        linger: Duration::from_secs(60),
+        hello_within: Duration::from_secs(5),
+        max_connections: 16,
+    };
+    Setup {
+        _root: root,
+        data,
+        steam,
+        config,
+    }
+}
+
+fn steam_provider(steam: &Path) -> SteamProvider {
+    SteamProvider::new(SteamConfig {
+        steam_dir: Some(HostPath::new(steam.to_str().unwrap())),
+    })
+}
+
+/// Connects (retrying while the daemon starts) and greets.
+fn client(channel: &ChannelName, wait: Duration) -> Client {
+    let deadline = Instant::now() + wait;
+    let stream = loop {
+        match Stream::connect(channel, Duration::from_secs(2)) {
+            Ok(stream) => break stream,
+            Err(e) if Instant::now() < deadline => {
+                let _ = e;
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("no daemon on the channel: {}", e.kind()),
+        }
+    };
+    let (reader, writer, _closer) = stream.into_parts();
+    let (client, _events) =
+        Client::new(StreamTransport::new(reader, writer, Limits::default())).unwrap();
+    client.hello("asobia-test", "0").unwrap();
+    client
+}
+
+fn list(client: &Client) -> Vec<asobia_rpc::methods::library::GameSummary> {
+    client
+        .call::<LibraryList>(&LibraryListParams::default())
+        .unwrap()
+        .games
+}
+
+/// Runs the daemon in this process until the returned flag is set.
+fn start_in_process(config: &Config) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let config = config.clone();
+    let handle = thread::spawn(move || run_until(&config, false, &flag));
+    (stop, handle)
+}
+
+#[test]
+fn a_scan_fills_the_store_and_the_library_shows_only_games() {
+    let s = setup("scan");
+    std::fs::create_dir_all(&s.data).unwrap();
+    let store = Store::open(&s.data.join("asobia.db")).unwrap();
+    let host = LocalHost::new();
+    let library = Library::new(store.clone(), host.os());
+    let summary = sync_steam(&store, &steam_provider(&s.steam), &host).unwrap();
+    assert_eq!(summary.games, 3, "{summary:?}");
+    assert_eq!(summary.accounts, 1);
+    assert_eq!(summary.playtimes, 1);
+    assert_eq!(library.refresh().unwrap(), 3);
+    let view = library.view();
+    let ids: Vec<&str> = view.games.iter().map(|g| g.id.0.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["steam-10", "steam-20", "steam-70"],
+        "the tool is no game"
+    );
+    let ten = &view.games[0];
+    assert_eq!(ten.title, "Fake Ten");
+    assert_eq!(ten.provider, "steam");
+    assert_eq!(ten.provider_name.as_deref(), Some("Steam"));
+    assert!(ten.installed);
+    assert_eq!(ten.playtime_s, 97 * 60);
+    assert_eq!(ten.last_played.map(|t| t.as_second()), Some(1_700_000_000));
+    let cover = ten.cover.as_deref().unwrap();
+    assert!(
+        Path::new(cover).starts_with(&s.steam) && cover.ends_with("library_600x900.jpg"),
+        "the cover is Steam's own picture, by its local path"
+    );
+    assert_eq!(view.games[1].sort_title, "fake twenty");
+    assert_eq!(
+        view.games[1].cover, None,
+        "no picture: the window draws one"
+    );
+    assert!(!view.games[2].installed, "owned, not installed");
+    let first_version = view.version;
+
+    // The same scan again changes nothing, so cursors stay valid.
+    sync_steam(&store, &steam_provider(&s.steam), &host).unwrap();
+    library.refresh().unwrap();
+    assert_eq!(library.view().version, first_version);
+
+    // Game 20 is uninstalled and Steam forgot it: it leaves the library.
+    std::fs::remove_file(s.steam.join("steamapps/appmanifest_20.acf")).unwrap();
+    let summary = sync_steam(&store, &steam_provider(&s.steam), &host).unwrap();
+    assert_eq!(summary.removed, 1);
+    library.refresh().unwrap();
+    let view = library.view();
+    assert_eq!(view.games.len(), 2);
+    assert!(
+        view.version > first_version,
+        "a changed library has a new version"
+    );
+    store.close().unwrap();
+}
+
+#[test]
+fn the_daemon_serves_the_library_over_the_channel_and_stops_cleanly() {
+    let s = setup("serve");
+    let (stop, daemon) = start_in_process(&s.config);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    let games = list(&client);
+    assert_eq!(games.len(), 3);
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+    // The log says what happened, without a path or a title.
+    let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
+    assert!(log.contains("steam scan: 3 games"), "{log}");
+    assert!(log.contains("stopped"));
+    let root = s.data.parent().unwrap().to_str().unwrap();
+    assert!(!log.contains(root) && !log.contains("Fake"), "{log}");
+}
+
+#[test]
+fn a_second_daemon_on_the_same_channel_gives_up_at_once() {
+    let s = setup("second");
+    let (stop, daemon) = start_in_process(&s.config);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    let started = Instant::now();
+    let other_data = s.data.with_file_name("other-data");
+    let second = Config {
+        data_dir: other_data.clone(),
+        ..s.config.clone()
+    };
+    assert_eq!(
+        run_until(&second, false, &AtomicBool::new(false)),
+        Outcome::AlreadyRunning
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(!other_data.exists(), "the second one touched nothing");
+    // The first one still serves.
+    assert_eq!(list(&client).len(), 3);
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+}
+
+#[test]
+fn a_connection_that_never_greets_is_closed() {
+    let mut s = setup("silent");
+    s.config.hello_within = Duration::from_millis(300);
+    let (stop, daemon) = start_in_process(&s.config);
+    // A greeting client first, so the daemon is surely up.
+    let greeted = client(&s.config.channel, Duration::from_secs(10));
+    let (mut reader, _writer, _closer) = Stream::connect(&s.config.channel, Duration::from_secs(2))
+        .unwrap()
+        .into_parts();
+    let started = Instant::now();
+    let mut buf = [0u8; 16];
+    let n = std::io::Read::read(&mut reader, &mut buf).unwrap();
+    assert_eq!(n, 0, "closed without a word");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    // The greeted one is not touched.
+    assert_eq!(list(&greeted).len(), 3);
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+}
+
+#[test]
+fn connections_over_the_limit_are_closed() {
+    let mut s = setup("limit");
+    s.config.max_connections = 2;
+    let (stop, daemon) = start_in_process(&s.config);
+    let a = client(&s.config.channel, Duration::from_secs(10));
+    let b = client(&s.config.channel, Duration::from_secs(2));
+    let (mut reader, _w, _c) = Stream::connect(&s.config.channel, Duration::from_secs(2))
+        .unwrap()
+        .into_parts();
+    let mut buf = [0u8; 16];
+    assert_eq!(std::io::Read::read(&mut reader, &mut buf).unwrap(), 0);
+    assert_eq!(list(&a).len(), 3);
+    assert_eq!(list(&b).len(), 3);
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+}
+
+#[test]
+fn the_daemon_stays_while_a_client_is_there_and_stops_after_the_last() {
+    let mut s = setup("linger");
+    s.config.linger = Duration::from_millis(300);
+    let (_stop, daemon) = start_in_process(&s.config);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    thread::sleep(Duration::from_millis(900));
+    assert!(!daemon.is_finished(), "a connected client keeps it");
+    assert_eq!(list(&client).len(), 3);
+    client.close();
+    let closed = Instant::now();
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+    assert!(closed.elapsed() < Duration::from_secs(5));
+}
+
+/// Kills the child if the test fails before it ended (only our own child).
+struct Child(Background);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.wait_timeout(Duration::ZERO) {
+            let _ = self.0.kill();
+        }
+    }
+}
+
+fn start_program(s: &Setup, linger_ms: u32) -> Child {
+    let args: Vec<std::ffi::OsString> = vec![
+        "--channel".into(),
+        s.config.channel.as_str().into(),
+        "--data-dir".into(),
+        s.data.clone().into(),
+        "--steam-dir".into(),
+        s.steam.clone().into(),
+        "--linger-ms".into(),
+        linger_ms.to_string().into(),
+    ];
+    let exe = Path::new(env!("CARGO_BIN_EXE_asobia-daemon"));
+    Child(spawn_background(exe, &args, exe.parent()).unwrap())
+}
+
+#[test]
+fn the_program_serves_in_the_background_and_ends_on_its_own() {
+    let s = setup("program");
+    let mut first = start_program(&s, 500);
+    let client = client(&s.config.channel, Duration::from_secs(15));
+    assert_eq!(list(&client).len(), 3);
+    // A second program on the same channel ends at once with code 3.
+    let mut second = start_program(&s, 500);
+    assert_eq!(
+        second.0.wait_timeout(Duration::from_secs(15)).unwrap(),
+        Some(asobia_daemon::exit::ALREADY_RUNNING)
+    );
+    client.close();
+    assert_eq!(
+        first.0.wait_timeout(Duration::from_secs(15)).unwrap(),
+        Some(asobia_daemon::exit::STOPPED),
+        "no client for 0.5 s: a clean stop"
+    );
+}

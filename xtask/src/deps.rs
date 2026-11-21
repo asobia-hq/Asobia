@@ -51,6 +51,17 @@ fn rule_for(krate: &str) -> Option<Allowed> {
         // day shared contract types move there; today it uses none.
         "asobia-rpc" => Allowed::Only(&[API]),
         "asobia-cli" => Allowed::Any,
+        // The daemon wires the pieces together: the store, the providers
+        // (through the OS host), the protocol and the channel. It names
+        // each crate it may use, so a new dependency is a decision here.
+        "asobia-daemon" => Allowed::Only(&[
+            API,
+            "asobia-rpc",
+            STORE,
+            SAVES,
+            PLATFORM,
+            "asobia-provider-steam",
+        ]),
         "xtask" => Allowed::Only(&[]),
         _ => return None,
     };

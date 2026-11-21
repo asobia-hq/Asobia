@@ -1,0 +1,29 @@
+[package]
+name = "asobia-daemon"
+description = "The Asobia daemon: the library, the store and the providers, served to the window over the local channel."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "asobia-daemon"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+asobia-api.workspace = true
+asobia-platform.workspace = true
+asobia-provider-steam.workspace = true
+asobia-rpc.workspace = true
+asobia-saves.workspace = true
+asobia-store.workspace = true
+jiff.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+asobia-provider-steam = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
