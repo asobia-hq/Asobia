@@ -186,7 +186,7 @@ fn l3_the_after_snapshot_waits_for_the_grace_and_for_quiet_files() {
 /// the journal says so.
 #[test]
 fn l3_files_that_never_settle_are_snapshotted_after_the_limit() {
-    let world = World::new(tree_for(10));
+    let world = World::new(tree_for(20));
     world.vault.borrow_mut().changing_until = Some(secs(100_000));
     let out = Launch::new(world, spawn_plan()).run();
     assert_eq!(out.report.state, SessionState::Finished);
@@ -229,6 +229,73 @@ fn l4_a_failed_after_snapshot_keeps_the_session_and_the_before_snapshot() {
         .find(|e| matches!(e.note, Note::Failed(_)))
         .map(|e| e.stage);
     assert_eq!(failed_in, Some(Stage::Notify));
+}
+
+/// Red team H1: another command holds the vault while the game exits
+/// (`saves list`, `vault gc`, another game's launch, a restore waiting at
+/// its prompt). The "after" snapshot waits for it instead of failing.
+#[test]
+fn h1_a_vault_busy_at_the_exit_delays_the_after_snapshot_but_does_not_lose_it() {
+    let world = World::new(tree_for(30));
+    // Busy from 25 s to 100 s: over the exit, the grace and the settling.
+    world.clock.at(secs(25), Happening::HoldVault(secs(100)));
+    let out = Launch::new(world, spawn_plan()).run();
+    assert_eq!(
+        out.report.state,
+        SessionState::Finished,
+        "{:?}",
+        out.report.error
+    );
+    assert_eq!(
+        out.world.snapshots(),
+        [(SnapshotKind::PreLaunch, 1), (SnapshotKind::PostExit, 1)]
+    );
+    let vault = out.world.vault.borrow();
+    assert!(vault.busy_answers >= 2, "it was really busy");
+    assert!(vault.snapshots[1].at >= secs(100));
+    assert!(out.has_note(|n| matches!(n, Note::VaultBusy { .. })));
+    assert!(out.events.iter().any(|e| e.name() == "session.notice"));
+}
+
+/// H1: a vault busy before the launch is waited for too: the launch
+/// starts late, never without its snapshot.
+#[test]
+fn h1_a_vault_busy_before_the_launch_is_waited_for() {
+    let world = World::new(tree_for(30));
+    world.vault.borrow_mut().busy_until = Some(secs(40));
+    let out = Launch::new(world, spawn_plan()).run();
+    assert_eq!(out.report.state, SessionState::Finished);
+    let started = out.world.game.borrow().started_at.unwrap();
+    assert!(
+        started >= secs(40),
+        "started before the snapshot: {started:?}"
+    );
+    assert_eq!(
+        out.report.before.map(|b| b.kind),
+        Some(SnapshotKind::PreLaunch)
+    );
+}
+
+/// H1: a vault that stays busy fails the snapshot after the bounded wait,
+/// and says why.
+#[test]
+fn h1_a_vault_that_stays_busy_fails_after_the_bounded_wait() {
+    let world = World::new(tree_for(30));
+    world
+        .clock
+        .at(secs(25), Happening::HoldVault(secs(100_000)));
+    let out = Launch::new(world, spawn_plan()).run();
+    assert_eq!(out.error_key(), Some("launch.post_snapshot_failed"));
+    let Some(crate::launch::LaunchError::PostSnapshotFailed { message }) = &out.report.error else {
+        panic!("{:?}", out.report.error);
+    };
+    assert!(message.contains("still busy after"), "{message}");
+    let waited = out.world.clock.elapsed();
+    assert!(
+        waited >= secs(30 + 4 + 120) && waited < secs(30 + 4 + 30 + 130),
+        "{waited:?}"
+    );
+    assert_eq!(out.world.snapshots(), [(SnapshotKind::PreLaunch, 1)]);
 }
 
 /// L4: a failure to start leaves the "before" snapshot and a closed

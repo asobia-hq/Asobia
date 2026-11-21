@@ -100,6 +100,10 @@ pub struct TreeSample {
     /// Live processes of the tree, not counting excluded names. A process
     /// whose name is not known yet counts.
     pub live: usize,
+    /// Live processes of the tree, excluded names too (a store client a
+    /// launcher stub started). While any lives, a hand-over is still
+    /// going on.
+    pub all_live: usize,
     /// The first process has exited.
     pub root_exited: bool,
 }

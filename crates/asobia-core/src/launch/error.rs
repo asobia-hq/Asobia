@@ -15,9 +15,16 @@ pub enum LaunchError {
     #[error("the provider has no way to launch this game: {cause}")]
     NoPlan { cause: ProviderError },
     /// The plan has a step or a tracking kind this build cannot run, or
-    /// not exactly one step, or nothing to follow.
+    /// not exactly one step.
     #[error("the launch plan is not one this version can run")]
     UnsupportedPlan,
+    /// The plan names a path the core will not run or watch: not a local
+    /// absolute path (a network share, a device path, a relative or
+    /// drive-relative path), a drive root as a program or a folder to
+    /// watch, or folder tracking with no usable folder. `what` says which
+    /// part (`exe`, `cwd`, `client`, `tracking dir`).
+    #[error("the launch plan names a path that cannot be used: {what}")]
+    PlanInvalid { what: &'static str },
     /// A check before the launch could not be made (the process list, the
     /// launch lock).
     #[error("could not check the game before launching: {message}")]
@@ -71,6 +78,7 @@ impl LaunchError {
             LaunchError::GameNotSeen => 3011,
             LaunchError::TrackingLost => 3012,
             LaunchError::PostSnapshotFailed { .. } => 3013,
+            LaunchError::PlanInvalid { .. } => 3014,
         }
     }
 
@@ -90,6 +98,7 @@ impl LaunchError {
             LaunchError::GameNotSeen => "launch.game_not_seen",
             LaunchError::TrackingLost => "launch.tracking_lost",
             LaunchError::PostSnapshotFailed { .. } => "launch.post_snapshot_failed",
+            LaunchError::PlanInvalid { .. } => "launch.plan_invalid",
         }
     }
 

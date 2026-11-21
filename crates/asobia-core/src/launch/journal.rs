@@ -58,6 +58,13 @@ pub enum Note {
     HeartbeatFailed { message: String },
     /// No game process for the whole grace period.
     Exited,
+    /// A launcher stub handed over, but nothing showed up in the game's
+    /// folders within the wait (or a program of ours left nothing to
+    /// follow). Taken as an exit, not a sure one: the game may still come.
+    HandOverNotSeen,
+    /// The vault was busy (another `asobia` command holds it); the
+    /// pipeline waits and tries again.
+    VaultBusy { message: String },
     /// The save files stopped changing.
     Settled,
     /// The save files kept changing until the limit; the snapshot was

@@ -8,7 +8,7 @@ use asobia_api::LaunchStep;
 use super::fakes::{World, folder_between, tree_for};
 use super::{GAME_DIR, Launch, client_plan, secs, spawn_plan};
 use crate::launch::{
-    NEVER_THE_GAME, Note, PortError, Sample, SessionState, SnapshotKind, TreeSample,
+    NEVER_THE_GAME, Note, PortError, Sample, SessionState, SnapshotKind, Timings, TreeSample,
 };
 
 #[test]
@@ -48,6 +48,7 @@ fn a_restart_within_the_grace_keeps_the_session() {
         Ok(Sample {
             tree: Some(TreeSample {
                 live: usize::from(alive),
+                all_live: usize::from(alive),
                 root_exited: t >= secs(100),
             }),
             in_dirs: 0,
@@ -83,6 +84,7 @@ fn a_launcher_stub_hands_over_to_the_install_folder() {
         Ok(Sample {
             tree: Some(TreeSample {
                 live: usize::from(stub),
+                all_live: usize::from(stub),
                 root_exited: !stub,
             }),
             in_dirs: usize::from(t >= secs(8) && t < secs(308)),
@@ -145,6 +147,75 @@ fn a_program_that_exits_at_once_still_gets_its_after_snapshot() {
     let out = Launch::new(World::new(tree_for(0)), spawn_plan()).run();
     assert_eq!(out.report.state, SessionState::Finished);
     assert!(out.report.after.is_some());
+    // The pipeline only stopped waiting for a hand-over: not sure.
+    assert!(out.report.game_may_still_run);
+    assert!(out.has_note(|n| *n == Note::HandOverNotSeen));
+    assert!(out.world.clock.elapsed() >= Timings::HANDOFF_WAIT);
+}
+
+/// Red team M3: the stub exits at 1 s and the game shows up in its folder
+/// at 15 s (an update check, a UAC prompt). One session, not a false exit.
+#[test]
+fn m3_a_slow_hand_over_is_followed_not_taken_for_an_exit() {
+    let world = World::new(|t: Duration| {
+        let stub = t < secs(1);
+        Ok(Sample {
+            tree: Some(TreeSample {
+                live: usize::from(stub),
+                all_live: usize::from(stub),
+                root_exited: !stub,
+            }),
+            in_dirs: usize::from(t >= secs(15) && t < secs(315)),
+        })
+    });
+    let out = Launch::new(world, spawn_plan()).run();
+    assert_eq!(out.report.state, SessionState::Finished);
+    assert!(!out.report.game_may_still_run);
+    assert!(out.has_note(|n| *n == Note::Exited));
+    let played = out.report.played;
+    assert!(played >= secs(298) && played <= secs(304), "{played:?}");
+    assert_eq!(out.world.db.borrow().rows.len(), 1);
+}
+
+/// Red team M3: the stub starts Steam inside our tree (excluded, so not
+/// counted) and exits; Steam boots for three minutes, then the game runs.
+#[test]
+fn m3_a_store_client_booting_in_our_tree_is_part_of_the_hand_over() {
+    let world = World::new(|t: Duration| {
+        let stub = t < secs(1);
+        Ok(Sample {
+            tree: Some(TreeSample {
+                live: usize::from(stub),
+                // steam.exe from 1 s on, for hours.
+                all_live: 1,
+                root_exited: !stub,
+            }),
+            in_dirs: usize::from(t >= secs(180) && t < secs(480)),
+        })
+    });
+    let out = Launch::new(world, spawn_plan()).run();
+    assert_eq!(out.report.state, SessionState::Finished);
+    assert!(!out.report.game_may_still_run);
+    let vault = out.world.vault.borrow();
+    assert!(
+        vault.snapshots.last().unwrap().at >= secs(480),
+        "after snapshot before the game ran"
+    );
+}
+
+/// Red team M4: a `Spawn` step followed by its folder counts its own tree
+/// too: a game running from elsewhere in our tree is not "gone".
+#[test]
+fn m4_spawn_with_folder_tracking_counts_the_tree() {
+    let mut plan = spawn_plan();
+    plan.tracking = asobia_api::TrackingHint::InstallDir {
+        dirs: vec![asobia_api::HostPath::new(super::GAME_DIR)],
+        exclude: Vec::new(),
+    };
+    let out = Launch::new(World::new(tree_for(600)), plan).run();
+    assert_eq!(out.report.state, SessionState::Finished);
+    let played = out.report.played;
+    assert!(played >= secs(598) && played <= secs(602), "{played:?}");
 }
 
 #[test]

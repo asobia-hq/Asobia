@@ -92,6 +92,7 @@ pub(super) fn client_plan() -> LaunchPlan {
 /// One launch to run against a [`World`].
 pub(super) struct Launch {
     pub world: World,
+    pub copy: CopyRecord,
     pub plan: Result<LaunchPlan, ProviderError>,
     pub options: LaunchOptions,
     pub cancel: CancelFlag,
@@ -102,6 +103,7 @@ impl Launch {
         let cancel = world.clock.cancel_flag();
         Self {
             world,
+            copy: copy(),
             plan: Ok(plan),
             options: LaunchOptions::default(),
             cancel,
@@ -129,7 +131,7 @@ impl Launch {
         let request = LaunchRequest {
             game: GameId("local-fake".to_owned()),
             session: SESSION,
-            copy: copy(),
+            copy: self.copy,
             options: self.options,
             cancel: self.cancel,
         };

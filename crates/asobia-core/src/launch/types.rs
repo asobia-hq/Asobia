@@ -204,9 +204,13 @@ pub struct Timings {
     /// A process we started that exits this soon, leaving no process in
     /// its tree, is a launcher stub: tracking moves to the install folder.
     pub stub_window: Duration,
-    /// How long to wait for the game a launcher stub handed over to. A
-    /// program that simply exited is then taken as exited.
+    /// How long to watch the folders for the game a launcher stub handed
+    /// over to, once nothing at all is left in our tree. A program that
+    /// simply exited is then taken as exited (not a sure exit).
     pub handoff_wait: Duration,
+    /// How long a busy vault (another `asobia` command holds it) is waited
+    /// for before a snapshot fails.
+    pub vault_busy_wait: Duration,
     /// How often the save files are looked at while they settle.
     pub settle_step: Duration,
     /// How long the files must stay the same to count as settled.
@@ -228,7 +232,8 @@ impl Default for Timings {
             heartbeat: Duration::from_secs(60),
             exit_grace: Duration::from_secs(4),
             stub_window: Duration::from_secs(10),
-            handoff_wait: Duration::from_secs(10),
+            handoff_wait: Self::HANDOFF_WAIT,
+            vault_busy_wait: Self::VAULT_BUSY_WAIT,
             settle_step: Duration::from_secs(1),
             settle_quiet: Duration::from_secs(2),
             settle_max: Duration::from_secs(30),
@@ -239,6 +244,13 @@ impl Default for Timings {
 }
 
 impl Timings {
+    /// The default [`Timings::handoff_wait`]: a hand-over through an update
+    /// check, a UAC prompt or a store client starting up may take a while.
+    pub const HANDOFF_WAIT: Duration = Duration::from_secs(60);
+
+    /// The default [`Timings::vault_busy_wait`].
+    pub const VAULT_BUSY_WAIT: Duration = Duration::from_secs(120);
+
     /// The shortest and the longest grace period the plan allows.
     pub const GRACE_RANGE: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(5));
 
@@ -306,10 +318,11 @@ pub struct LaunchReport {
     /// The game's play time totals after this session, if they could be
     /// read. Show [`Playtime::shown_seconds`].
     pub playtime: Option<Playtime>,
-    /// The pipeline stopped following a game that may still run
-    /// (cancelled while it ran, tracking lost, or a store game that never
-    /// showed up and that the client may still start): no "after" snapshot was
-    /// taken, and the next launch's comparison will catch what changed.
+    /// The pipeline cannot be sure the game is gone: cancelled while it
+    /// ran, tracking lost, a store game that never showed up (the client
+    /// may still start it), or a launcher stub whose hand-over never
+    /// showed up (the "after" snapshot was taken, but the game may still
+    /// come). The next launch's comparison catches what changed.
     pub game_may_still_run: bool,
     /// What happened, in order.
     pub journal: Vec<JournalEntry>,

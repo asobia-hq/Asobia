@@ -28,6 +28,7 @@
 //! | File | What it holds |
 //! |---|---|
 //! | `pipeline.rs` | [`launch`]: the stages, in order |
+//! | `plan_check.rs` | checking a provider's plan before anything runs |
 //! | `ports.rs` | the traits the pipeline works through |
 //! | `presence.rs` | is the game running: grace, start timeout, the launcher stub rule |
 //! | `playtime.rs` | counting play time without counting sleep |
@@ -41,6 +42,7 @@ mod error;
 mod events;
 mod journal;
 mod pipeline;
+mod plan_check;
 mod playtime;
 pub mod ports;
 mod presence;
@@ -53,6 +55,7 @@ pub use error::LaunchError;
 pub use events::{EventKind, LaunchEvent};
 pub use journal::{Comparison, Journal, JournalEntry, Note, Tracking};
 pub use pipeline::{LaunchRequest, Ports, launch};
+pub use plan_check::usable_dir;
 pub use playtime::{Gap, PlayCounter};
 pub use ports::{
     Clock, Events, LastState, Playtime, PortError, PortErrorKind, Processes, Sample, Saves,

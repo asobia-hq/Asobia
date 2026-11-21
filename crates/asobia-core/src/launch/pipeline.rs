@@ -4,9 +4,7 @@
 
 use std::time::Duration;
 
-use asobia_api::{
-    CopyRecord, HostApi, LaunchExpectations, LaunchStep, LibraryProvider, TrackingHint,
-};
+use asobia_api::{CopyRecord, HostApi, LaunchExpectations, LaunchStep, LibraryProvider};
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -14,10 +12,11 @@ use super::NEVER_THE_GAME;
 use super::error::LaunchError;
 use super::events::{EventKind, LaunchEvent};
 use super::journal::{Comparison, Journal, Note, Tracking};
+use super::plan_check::{Checked, check_plan};
 use super::playtime::PlayCounter;
 use super::ports::{
-    Clock, Events, LastState, PortErrorKind, Processes, Saves, Sessions, SnapshotRequest, Taken,
-    Tracker, Watch,
+    Clock, Events, LastState, PortError, PortErrorKind, Processes, Saves, Sessions,
+    SnapshotRequest, Taken, Tracker,
 };
 use super::presence::{Presence, Rules, Seen};
 use super::types::{
@@ -75,23 +74,15 @@ pub fn launch(ports: Ports<'_>, request: LaunchRequest) -> LaunchReport {
 /// How following the game ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrackEnd {
-    /// The game exited: take the "after" snapshot.
-    Exited,
+    /// The game exited: take the "after" snapshot. `sure` is false when
+    /// the pipeline only stopped waiting for it (see `presence.rs`).
+    Exited { sure: bool },
     /// The store client never brought the game up.
     NeverShowedUp,
     /// The user asked to stop while the game might run.
     Cancelled,
     /// Looking at processes kept failing.
     Lost,
-}
-
-/// What a plan becomes once checked: the step, how to follow it, and what
-/// to expect.
-struct Checked {
-    step: LaunchStep,
-    tracking: Tracking,
-    watch: Watch,
-    expect: LaunchExpectations,
 }
 
 /// The state of one launch while it runs.
@@ -168,7 +159,10 @@ impl<'a> Run<'a> {
         let end = self.track(tracker, checked.tracking, spawned, &checked.expect);
         self.end_session();
         match end {
-            TrackEnd::Exited => {
+            TrackEnd::Exited { sure } => {
+                // Not sure the game is gone: say so, and take the "after"
+                // snapshot anyway (the game left nothing to follow).
+                self.game_may_still_run |= !sure;
                 self.stage = Stage::SavesPost;
                 self.set_state(SessionState::Finalizing);
                 self.saves_post()
@@ -197,48 +191,13 @@ impl<'a> Run<'a> {
             .provider
             .launch_plan(self.ports.host, &self.request.copy)
             .map_err(|cause| LaunchError::NoPlan { cause })?;
-        // v0.1 runs exactly one step of a kind it knows.
-        let step = match plan.single_step() {
-            Some(step @ (LaunchStep::Spawn { .. } | LaunchStep::ClientCommand { .. })) => {
-                step.clone()
-            }
-            _ => return Err(LaunchError::UnsupportedPlan),
-        };
-        let (tracking, mut watch) = match (&step, &plan.tracking) {
-            // The tree is the game; its install folder is the fallback for
-            // a stub that hands over.
-            (LaunchStep::Spawn { .. }, TrackingHint::ProcessTree) => {
-                let dirs = self
-                    .request
-                    .copy
-                    .install
-                    .installation()
-                    .map(|i| vec![i.dir.clone()])
-                    .unwrap_or_default();
-                (
-                    Tracking::ProcessTree,
-                    Watch {
-                        dirs,
-                        exclude: Vec::new(),
-                    },
-                )
-            }
-            (_, TrackingHint::InstallDir { dirs, exclude }) if !dirs.is_empty() => (
-                Tracking::InstallDir,
-                Watch {
-                    dirs: dirs.clone(),
-                    exclude: exclude.clone(),
-                },
-            ),
-            // A store client's own tree is never the game; an unknown kind
-            // or an empty folder list follows nothing.
-            _ => return Err(LaunchError::UnsupportedPlan),
-        };
-        watch
+        let mut checked = check_plan(&plan, &self.request.copy, self.ports.host.os())?;
+        checked
+            .watch
             .exclude
             .extend(NEVER_THE_GAME.iter().map(|name| (*name).to_owned()));
 
-        match self.ports.processes.running_in(&watch) {
+        match self.ports.processes.running_in(&checked.watch) {
             Ok(true) => return Err(LaunchError::AlreadyRunning),
             Ok(false) => {}
             Err(e) => return Err(LaunchError::Preflight { message: e.message }),
@@ -249,12 +208,7 @@ impl<'a> Run<'a> {
             Ok(n) => self.note(Note::StaleSessionsClosed(n)),
             Err(e) => return Err(LaunchError::SessionStore { message: e.message }),
         }
-        Ok(Checked {
-            step,
-            tracking,
-            watch,
-            expect: plan.expect,
-        })
+        Ok(checked)
     }
 
     /// The "before" snapshot: `external_change` if the files changed
@@ -267,7 +221,7 @@ impl<'a> Run<'a> {
             return Ok(None);
         }
         let game = self.request.game.clone();
-        let kind = match self.ports.saves.compare_with_last(&game) {
+        let kind = match self.while_vault_busy(|saves| saves.compare_with_last(&game)) {
             Ok(LastState::NoRules) => return Err(LaunchError::UnknownSavePaths),
             Ok(LastState::NoSnapshot) => {
                 self.note(Note::Compared(Comparison::NoSnapshot));
@@ -307,7 +261,7 @@ impl<'a> Run<'a> {
             session: self.request.session,
             allow_incomplete: policy == PreSnapshot::AllowIncomplete,
         };
-        match self.ports.saves.snapshot(&request) {
+        match self.while_vault_busy(|saves| saves.snapshot(&request)) {
             Err(e) => Err(LaunchError::PreSnapshotFailed { message: e.message }),
             Ok(Taken::NoRules) => Err(LaunchError::UnknownSavePaths),
             Ok(Taken::RefusedIncomplete) => {
@@ -407,9 +361,13 @@ impl<'a> Run<'a> {
                         Seen::Exiting if self.state == SessionState::Running => {
                             self.set_state(SessionState::Exiting);
                         }
-                        Seen::Exited => {
-                            self.note(Note::Exited);
-                            return TrackEnd::Exited;
+                        Seen::Exited { sure } => {
+                            self.note(if sure {
+                                Note::Exited
+                            } else {
+                                Note::HandOverNotSeen
+                            });
+                            return TrackEnd::Exited { sure };
                         }
                         Seen::NeverShowedUp => return TrackEnd::NeverShowedUp,
                         _ => {}
@@ -435,7 +393,7 @@ impl<'a> Run<'a> {
             session: self.request.session,
             allow_incomplete: true,
         };
-        match self.ports.saves.snapshot(&request) {
+        match self.while_vault_busy(|saves| saves.snapshot(&request)) {
             Ok(Taken::Snapshot(taken)) => {
                 self.after = Some(taken);
                 self.record_snapshot(taken);
@@ -530,6 +488,41 @@ impl<'a> Run<'a> {
     }
 
     // ----- helpers ---------------------------------------------------------
+
+    /// Calls `call` on the saves port, and while it answers "busy" (another
+    /// `asobia` command holds the vault: a list, a GC, another game's
+    /// snapshot, a restore), tries again with growing pauses for up to
+    /// [`Timings::vault_busy_wait`](super::Timings). A busy vault is a
+    /// moment, not a failure; only one that stays busy fails the call.
+    fn while_vault_busy<T>(
+        &mut self,
+        mut call: impl FnMut(&mut dyn Saves) -> Result<T, PortError>,
+    ) -> Result<T, PortError> {
+        let limit = self.request.options.timings.vault_busy_wait;
+        let start = self.monotonic();
+        let mut pause = Duration::from_millis(500);
+        let mut noted = false;
+        loop {
+            match call(&mut *self.ports.saves) {
+                Err(e) if e.kind == PortErrorKind::Busy => {
+                    let waited = self.monotonic().saturating_sub(start);
+                    if waited >= limit {
+                        return Err(PortError::new(
+                            PortErrorKind::Busy,
+                            format!("{}; still busy after {} s", e.message, waited.as_secs()),
+                        ));
+                    }
+                    if !noted {
+                        noted = true;
+                        self.notice(Note::VaultBusy { message: e.message });
+                    }
+                    self.ports.clock.sleep(pause.min(limit - waited));
+                    pause = (pause * 2).min(Duration::from_secs(10));
+                }
+                other => return other,
+            }
+        }
+    }
 
     /// Closes the session row if it is open, with the play time counted.
     /// A failure is noted; the next launch closes the row at its last

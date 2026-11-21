@@ -106,6 +106,7 @@ impl Tracker for OsTracker {
                 .count();
             Some(TreeSample {
                 live,
+                all_live: tree_pids.len(),
                 root_exited: self.tree.root_exited(),
             })
         } else {

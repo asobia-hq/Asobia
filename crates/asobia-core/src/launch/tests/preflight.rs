@@ -1,6 +1,6 @@
 //! Checks before anything happens: the lock, the plan, "already running".
 
-use asobia_api::{HostPath, LaunchStep, ProviderError, TrackingHint};
+use asobia_api::{HostPath, LaunchPlan, LaunchStep, ProviderError, TrackingHint};
 
 use super::fakes::{World, tree_for};
 use super::{Launch, client_plan, spawn_plan};
@@ -74,22 +74,101 @@ fn plans_this_version_cannot_run_are_refused_before_any_snapshot() {
     unknown_tracking.tracking = TrackingHint::Unknown;
     let mut client_tree = client_plan();
     client_tree.tracking = TrackingHint::ProcessTree;
-    let mut no_dirs = client_plan();
-    no_dirs.tracking = TrackingHint::InstallDir {
-        dirs: Vec::<HostPath>::new(),
-        exclude: Vec::new(),
-    };
     for plan in [
         unknown_step,
         two_steps,
         no_steps,
         unknown_tracking,
         client_tree,
-        no_dirs,
     ] {
         let out = Launch::new(World::new(tree_for(30)), plan).run();
         assert_refused_early(&out, "launch.unsupported_plan");
     }
+}
+
+fn with_exe(exe: &str) -> LaunchPlan {
+    let mut plan = spawn_plan();
+    plan.steps = vec![LaunchStep::Spawn {
+        exe: HostPath::new(exe),
+        args: Vec::new(),
+        cwd: None,
+    }];
+    plan
+}
+
+fn with_client(client: &str) -> LaunchPlan {
+    let mut plan = client_plan();
+    plan.steps = vec![LaunchStep::ClientCommand {
+        client: HostPath::new(client),
+        args: vec!["/c".to_owned(), "calc".to_owned()],
+    }];
+    plan
+}
+
+fn with_dirs(dirs: &[&str]) -> LaunchPlan {
+    let mut plan = client_plan();
+    plan.tracking = TrackingHint::InstallDir {
+        dirs: dirs.iter().map(|d| HostPath::new(*d)).collect(),
+        exclude: Vec::new(),
+    };
+    plan
+}
+
+/// Red team M5 and L6: a plan is plugin data, and every path in it is
+/// checked before anything runs or is watched.
+#[test]
+fn m5_plans_that_name_unusable_paths_are_refused_before_any_snapshot() {
+    let mut cwd_share = spawn_plan();
+    cwd_share.steps = vec![LaunchStep::Spawn {
+        exe: HostPath::new(r"C:\Games\Fake\game.exe"),
+        args: Vec::new(),
+        cwd: Some(HostPath::new(r"\\attacker\share")),
+    }];
+    let cases = [
+        (with_exe(r"\\attacker\share\game.exe"), "exe"),
+        (with_exe("game.exe"), "exe"),
+        (with_exe(r"bin\game.exe"), "exe"),
+        (with_exe(r"C:game.exe"), "exe"),
+        (with_exe(r"\\?\C:\Games\game.exe"), "exe"),
+        (with_exe(r"\\.\pipe\game"), "exe"),
+        (with_exe(r"C:\Games\..\Windows\System32\cmd.exe"), "exe"),
+        (with_exe(r"C:\"), "exe"),
+        (cwd_share, "cwd"),
+        (with_client("cmd.exe"), "client"),
+        (with_client(r"\\attacker\share\steam.exe"), "client"),
+        (with_dirs(&[]), "tracking dir"),
+        (with_dirs(&["Games"]), "tracking dir"),
+        (with_dirs(&[r"C:Games"]), "tracking dir"),
+        (with_dirs(&[r"C:\"]), "tracking dir"),
+        (
+            with_dirs(&[r"C:\Games\Fake", r"\\attacker\share"]),
+            "tracking dir",
+        ),
+        (with_dirs(&[r"\\?\C:\Games\Fake"]), "tracking dir"),
+    ];
+    for (plan, what) in cases {
+        let out = Launch::new(World::new(tree_for(30)), plan).run();
+        assert_refused_early(&out, "launch.plan_invalid");
+        assert_eq!(out.report.error, Some(LaunchError::PlanInvalid { what }));
+    }
+}
+
+/// Red team L6: a game whose program sits in a drive root has no folder to
+/// watch; it is followed by its tree alone, and its "already running"
+/// check has nothing to look at (never half the system).
+#[test]
+fn l6_a_game_in_a_drive_root_is_followed_by_its_tree_only() {
+    let mut launch = Launch::new(World::new(tree_for(60)), with_exe(r"C:\game.exe"));
+    launch.copy.install = asobia_api::InstallState::Installed(asobia_api::Installation {
+        library: HostPath::new(r"C:\"),
+        dir: HostPath::new(r"C:\"),
+        size_bytes: None,
+        build: None,
+    });
+    let out = launch.run();
+    assert_eq!(out.report.state, SessionState::Finished);
+    let watch = out.world.game.borrow().last_watch.clone().unwrap();
+    assert!(watch.dirs.is_empty(), "a drive root is never watched");
 }
 
 #[test]
@@ -120,6 +199,7 @@ fn every_error_has_its_own_code_in_the_launch_range() {
         LaunchError::PostSnapshotFailed {
             message: String::new(),
         },
+        LaunchError::PlanInvalid { what: "exe" },
     ];
     let mut codes: Vec<i32> = errors.iter().map(LaunchError::code).collect();
     let mut keys: Vec<&str> = errors.iter().map(LaunchError::key).collect();

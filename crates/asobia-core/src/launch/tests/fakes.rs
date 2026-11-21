@@ -31,6 +31,9 @@ pub enum Happening {
     Cancel,
     /// The game wrote its save files.
     WriteSaves,
+    /// Another command takes the vault and holds it until this time
+    /// (counted from the start of the test).
+    HoldVault(Duration),
 }
 
 #[derive(Debug)]
@@ -93,6 +96,9 @@ impl FakeClock {
                 }
                 Some(Happening::Cancel) => self.0.cancel.cancel(),
                 Some(Happening::WriteSaves) => self.0.vault.borrow_mut().version += 1,
+                Some(Happening::HoldVault(until)) => {
+                    self.0.vault.borrow_mut().busy_until = Some(until);
+                }
                 None => break,
             }
         }
@@ -171,6 +177,11 @@ pub struct FakeVault {
     pub failing: Vec<SnapshotKind>,
     pub compare_fails: bool,
     pub fingerprint_fails: bool,
+    /// Another command holds the vault until this time: every call that
+    /// needs the vault answers "busy".
+    pub busy_until: Option<Duration>,
+    /// Calls answered "busy".
+    pub busy_answers: u32,
     pub fingerprints: u32,
 }
 
@@ -272,6 +283,7 @@ pub fn tree_for(secs: u64) -> impl Fn(Duration) -> Result<Sample, PortError> {
         Ok(Sample {
             tree: Some(TreeSample {
                 live: usize::from(alive),
+                all_live: usize::from(alive),
                 root_exited: !alive,
             }),
             in_dirs: 0,
@@ -335,9 +347,14 @@ pub struct FakeSaves(World);
 
 impl Saves for FakeSaves {
     fn compare_with_last(&mut self, _game: &GameId) -> Result<LastState, PortError> {
-        let vault = self.0.vault.borrow();
+        let now = self.0.clock.elapsed();
+        let mut vault = self.0.vault.borrow_mut();
         if !vault.has_rules {
             return Ok(LastState::NoRules);
+        }
+        if vault.busy_until.is_some_and(|until| now < until) {
+            vault.busy_answers += 1;
+            return Err(PortError::new(PortErrorKind::Busy, "the vault is busy"));
         }
         if vault.compare_fails {
             return Err(PortError::failed("a manifest cannot be read"));
@@ -359,6 +376,10 @@ impl Saves for FakeSaves {
         let mut vault = self.0.vault.borrow_mut();
         if !vault.has_rules {
             return Ok(Taken::NoRules);
+        }
+        if vault.busy_until.is_some_and(|until| at < until) {
+            vault.busy_answers += 1;
+            return Err(PortError::new(PortErrorKind::Busy, "the vault is busy"));
         }
         if vault.failing.contains(&request.kind) {
             // The vault writes the manifest last: a failure leaves nothing.

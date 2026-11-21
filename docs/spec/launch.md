@@ -63,7 +63,7 @@ Other moves, and only these:
 |---|---|---|
 | `exiting` | `running` | the game came back within the grace period (it restarted itself) |
 | `running` | `waiting_process` | a launcher stub handed over (see "Following the game"); once per launch |
-| `waiting_process` | `finalizing` | a program we started left nothing to follow within the wait for a hand-over |
+| `waiting_process` | `finalizing` | a program we started left nothing to follow within the wait for a hand-over (an exit the pipeline is not sure of) |
 | `preparing`, `starting`, `waiting_process`, `running`, `exiting` | `failed`, `cancelled` | an error, or the user's request |
 | `finalizing` | `failed` | the "after" snapshot failed |
 
@@ -87,11 +87,34 @@ The provider describes, the core runs (`LibraryProvider::launch_plan`):
 | manual | `Spawn`: the user's program, arguments and working folder | `ProcessTree`, with the game's folder as the fallback |
 
 v0.1 runs exactly one step. A plan with no step, more than one, a step or
-tracking kind this build does not know (`Unknown`, from a newer plugin), a
-`ClientCommand` with `ProcessTree` (a store client's own tree is never the
-game) or `InstallDir` with no folder is refused before anything happens
-(`launch.unsupported_plan`). Later steps (`OpenUri`, `ActivateApp`,
-`BrokeredTool`) have room in the enum but are not built.
+tracking kind this build does not know (`Unknown`, from a newer plugin), or
+a `ClientCommand` with `ProcessTree` (a store client's own tree is never
+the game) is refused before anything happens (`launch.unsupported_plan`).
+Later steps (`OpenUri`, `ActivateApp`, `BrokeredTool`) have room in the
+enum but are not built.
+
+### Checking the paths of a plan
+
+A plan is plugin data: whatever it names, the core would start or watch.
+So before anything happens (`plan_check.rs`), every path is checked, with
+the host's rules (`HostPath::is_local_absolute`) and the process
+matcher's:
+
+| Part | Must be | Refused examples |
+|---|---|---|
+| `exe` of `Spawn`, `client` of `ClientCommand` | a local absolute path, not a root | `\\server\share\game.exe`, `game.exe` (would be looked up in `PATH`), `bin\game.exe`, `C:game.exe`, `\\?\C:\...`, `\\.\pipe\x`, a `..` part, `C:\`, `cmd.exe` as the client |
+| `cwd` of `Spawn` | a local absolute path | `\\server\share` |
+| every `InstallDir` folder | a local absolute path, not a drive or file system root; at least one | `Games`, `C:Games`, `C:\`, `/`, `\\server\share`, `\\?\C:\Games`, an empty list |
+
+Anything else is `launch.plan_invalid` (the error names the part). The
+fallback folder of `ProcessTree` (the copy's folder) is used only if it
+passes the same folder rule: a game whose program sits in a drive root is
+followed by its tree alone, and its "already running" check looks at
+nothing rather than at half the system.
+
+TODO (comes with the plugin host): a `Spawn` program must lie inside the
+copy's folder, and a `ClientCommand` must name a store client the provider
+is allowed to use. Today a provider could name any local program.
 
 To every plan's exclude list the core adds its own list of programs that
 never count as the game: store clients (a game may start `steam.exe`),
@@ -108,11 +131,13 @@ carry the invariant's number in their name.
 | L1 | **No snapshot before, no launch.** The game starts only after a complete "before" snapshot was written. A snapshot the scan already calls incomplete is not written and stops the launch; one written incomplete (a busy file) is kept and stops the launch. Only an explicit `AllowIncomplete` (an incomplete snapshot is enough) or `Skip` (no snapshot at all, written in the journal) from the user changes that. A game whose save folders are unknown needs `Skip`. | `l1_a_failed_before_snapshot_means_no_launch`, `l1_an_incomplete_before_snapshot_stops_the_launch_unless_allowed`, `l1_launching_without_a_snapshot_needs_the_flag_and_is_journaled`; end to end `unknown_save_folders_need_an_explicit_launch_without_a_snapshot` |
 | L2 | **Changes made outside Asobia are caught.** Before the "before" snapshot the files are compared, by content, with the last state Asobia knows. If they differ, the "before" snapshot has the kind `external_change`; otherwise `pre_launch`. One "before" snapshot per launch either way. A comparison that cannot be made still gets a `pre_launch` snapshot. | `l2_files_changed_outside_get_an_external_change_snapshot`, `l2_when_the_comparison_fails_a_before_snapshot_is_still_taken`; end to end `launch_snapshots_counts_and_the_saves_can_be_restored_and_undone` (after an undo, then after a hand edit) |
 | L3 | **The "after" snapshot waits for the game to be done writing.** No game process for the grace period (3 to 5 s, default 4), then the save files unchanged for 2 s, at most 30 s. Files that never settle are snapshotted at the limit, and the snapshot itself says which files changed while it read them. | `l3_the_after_snapshot_waits_for_the_grace_and_for_quiet_files`, `l3_files_that_never_settle_are_snapshotted_after_the_limit` |
+| L3b | **A busy vault is a moment, not a failure.** Another `asobia` command may hold the vault (a list, a GC, another game's snapshot, a restore); the comparison and both snapshots then wait and try again, with growing pauses (0.5 s up to 10 s), for up to 2 minutes (`Timings::VAULT_BUSY_WAIT`), with a notice. Only a vault still busy then fails the snapshot, saying so. The vault's lock does not say who holds it, so the message cannot name the command. | `h1_a_vault_busy_at_the_exit_delays_the_after_snapshot_but_does_not_lose_it`, `h1_a_vault_busy_before_the_launch_is_waited_for`, `h1_a_vault_that_stays_busy_fails_after_the_bounded_wait`; end to end `h1_a_vault_held_while_the_game_exits_delays_the_after_snapshot` |
 | L4 | **A failure never loses saves and never leaves half a snapshot.** A failed snapshot writes nothing (the vault writes the manifest last); a failure in any stage leaves the "before" snapshot in place and the game's files as the game left them, closes the session row it opened, gives the launch lock back, and says what failed. | `l4_a_failed_after_snapshot_keeps_the_session_and_the_before_snapshot`, `l4_a_failed_start_leaves_the_before_snapshot_and_a_closed_session`, `l4_a_session_that_cannot_be_recorded_starts_nothing`; every test checks the lock, the rows and the snapshots (`Outcome::check_always`) |
 | L5 | **A failed look is not an exit.** When looking at the processes fails, that look is skipped: it neither runs the grace period nor counts as play. After 5 minutes of failed looks the pipeline gives up (`launch.tracking_lost`) and takes no "after" snapshot, because the game may still be writing. | `a_poll_that_fails_is_not_an_exit`, `tracking_that_never_comes_back_gives_up_without_an_after_snapshot`; `presence::tests::failed_looks_do_not_run_the_grace` |
 | L6 | **Cancelling is honest.** It never ends the game. Before the step runs, nothing starts. While the game may run, the pipeline stops following it, closes the session with the play time so far, takes no "after" snapshot and says the game may still run. After the exit it only cuts the wait for the files short; the "after" snapshot is taken. | `tests/cancel.rs` |
 | L7 | **Sleep is not play.** See "Play time". | `sleep_and_hibernation_are_not_play_time`, `playtime::tests::*` |
-| L8 | **One launch of a game at a time, and no restore during it.** The launch lock is held from the first check to the end. A game already running (a process in its folders) or locked by another launch is refused before any snapshot. Only with the lock held are open session rows of the game closed as stale. The command line's `saves restore` and `saves undo` hold the same lock, so a restore never runs while a launch follows the game, and no launch starts in the middle of a restore. | `a_running_game_is_not_launched_again`, `a_game_another_launch_holds_is_not_launched`, `sessions_a_dead_launch_left_open_are_closed_first`; end to end `a_game_whose_launch_is_held_is_not_launched_again` (also the refused restore) |
+| L8 | **One launch of a game at a time, and no restore under a running game.** The launch lock is held from the first check to the end. A game already running (a process in its folders) or locked by another launch is refused before any snapshot. Only with the lock held are open session rows of the game closed as stale. The command line's `saves restore` and `saves undo` hold the same lock, and also refuse while any process runs from the game's folders (`saves.game_running`): the lock dies with the `asobia` process, the game does not. | `a_running_game_is_not_launched_again`, `a_game_another_launch_holds_is_not_launched`, `sessions_a_dead_launch_left_open_are_closed_first`; end to end `a_game_whose_launch_is_held_is_not_launched_again`, `h2_a_restore_is_refused_while_the_game_runs_even_without_its_launch` |
+| L9 | **Only usable paths run.** Every path of a plan is checked first (see "Checking the paths of a plan"). | `m5_plans_that_name_unusable_paths_are_refused_before_any_snapshot`, `l6_a_game_in_a_drive_root_is_followed_by_its_tree_only`, `plan_check::tests::*` |
 
 ### The last state Asobia knows
 
@@ -137,9 +162,12 @@ keeps the information, the vault keeps one manifest.
 
 The pipeline looks at the game every 2 s.
 
-- **Process tree** (`ProcessTree`, a program we started): the game runs
-  while its tree holds a process that is not excluded, or a process runs
-  from its folder outside the tree.
+- **Present** means: a process of the tree we started that is not
+  excluded, or a process from the watched folders. Both always count, so
+  a `Spawn` step with `InstallDir` tracking still counts its own tree (a
+  game that runs from elsewhere in our tree is not "gone").
+- **Process tree** (`ProcessTree`, a program we started): the watched
+  folder is the copy's folder, the fallback for a stub that hands over.
 - **Install folder** (`InstallDir`, a store client started it): the game
   runs while a process runs from one of the folders. The client's own
   process never counts.
@@ -151,17 +179,38 @@ The pipeline looks at the game every 2 s.
   running; the next launch's comparison catches any change), and the
   report says the game may still run: the client may bring it up later.
 - **Launcher stubs.** If the program we started exits within 10 s and
-  leaves nothing in its tree, it handed over to a program outside the
-  tree (a service, a store client, a child that broke away from the job).
+  leaves no counted process in its tree, it handed over to something else
+  (a service, a store client, a child that broke away from the job).
   Tracking switches to the game's folder for good (`SwitchedToInstallDir`,
-  a notice), and the session goes back to `waiting_process`. A hand-over
-  shows up within seconds, so the wait is 10 s, not the plan's start
-  timeout. If nothing shows up, the program simply exited (or crashed at
-  once); it ran, so it gets its "after" snapshot. A stub whose children
-  stay in the tree is no hand-over: the tree already follows them.
+  a notice), and the session goes back to `waiting_process`.
+  - While anything at all lives in our tree, even an excluded program
+    (`steam.exe` booting for the stub, which may take minutes), the
+    hand-over is still going on and its clock does not run. Nothing bounds
+    this wait while that program lives; the game's lock stays held, so no
+    restore can run meanwhile.
+  - Once the tree is really empty, the folders are watched for 60 s
+    (`Timings::HANDOFF_WAIT`: an update check or a UAC prompt before an
+    elevated game takes a while). If nothing shows up, the program simply
+    exited (or crashed at once); it ran, so it gets its "after" snapshot,
+    but the pipeline is not sure the game is gone: the report says
+    `game_may_still_run` (`HandOverNotSeen` in the journal). The price: a
+    program that exits within 10 s leaves its "after" snapshot a minute
+    late.
+  - A stub whose children stay in the tree is no hand-over: the tree
+    already follows them.
 - **Exit.** No game process for the whole grace period (3 to 5 s; a value
   outside is clamped). A game that comes back within it is the same
   session (`exiting -> running`). Exited is final.
+- **Exits that are not sure.** A game that restarts itself with a gap
+  longer than the grace period, or a hand-over slower than the waits
+  above, looks exited: the "after" snapshot is taken, the session ends,
+  and the launch lock is given back while the game may still run (or
+  start). Every case the pipeline knows it cannot be sure of (the
+  hand-over wait running out, `game_not_seen`, `tracking_lost`, a cancel
+  while the game ran) says `game_may_still_run`; the restart gap does not,
+  because it looks like a real exit. This is why a restore does not rely
+  on the lock alone: it also refuses while any process runs from the
+  game's folders (L8).
 
 ## Play time
 
@@ -219,13 +268,14 @@ against the code.
 | 3004 | `launch.preflight_failed` | the lock or the process list could not be checked | no |
 | 3005 | `launch.unknown_save_paths` | no save rules, and no request to launch without a snapshot | no |
 | 3006 | `launch.pre_snapshot_incomplete` | the "before" snapshot would be, or is, incomplete (a written one is kept and named) | no |
-| 3007 | `launch.pre_snapshot_failed` | the "before" snapshot failed (a full disk, an unfinished restore of the game) | no |
+| 3007 | `launch.pre_snapshot_failed` | the "before" snapshot failed (a full disk, an unfinished restore of the game, a vault busy for 2 minutes) | no |
 | 3008 | `launch.session_store_failed` | the session row could not be opened, or stale ones closed | no |
 | 3009 | `launch.spawn_failed` | the step could not start | no |
 | 3010 | `launch.needs_elevation` | the program asks for administrator rights | no |
 | 3011 | `launch.game_not_seen` | the store client never brought the game up | maybe |
 | 3012 | `launch.tracking_lost` | looking at processes kept failing; the game may still run | yes |
-| 3013 | `launch.post_snapshot_failed` | the "after" snapshot failed; the "before" one and the game's files are intact | yes |
+| 3013 | `launch.post_snapshot_failed` | the "after" snapshot failed (also: the vault stayed busy for 2 minutes); the "before" one and the game's files are intact | yes |
+| 3014 | `launch.plan_invalid` | the plan names a path that cannot be used (see "Checking the paths of a plan") | no |
 
 Messages from ports never hold a path; adapters keep them out (the save
 engine, the store and the process layer already do).
@@ -253,7 +303,10 @@ edit the save by hand and launch (an `external_change`).
   hidden (`or_by_name_when_hidden` is not fed yet).
 - **A game started again during `finalizing`** (after the grace) is not
   noticed; the "after" snapshot may then catch files mid-write and say so.
-  The guard will treat it as a new session.
+  The guard will treat it as a new session. A restore is safe either way:
+  it refuses while the game's processes run.
+- **A busy vault does not say who holds it**, so the notice cannot name
+  the command.
 - **Environment changes** (`EnvCompose`) and mod layers.
 - **Cancel from the command line** (needs the daemon or a signal handler).
 - **The guard** (launches outside Asobia) and the daemon's start-up

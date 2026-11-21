@@ -2,18 +2,23 @@
 //! should do, with the grace period, the start timeout and the launcher
 //! stub rule. Pure: no clock of its own, the caller passes the time.
 //!
-//! - **Process tree** (a game we started): the game runs while its tree
-//!   holds a process, or a process runs from its install folder.
-//! - **Install folder** (a store client started it): the game runs while a
-//!   process runs from its install folder.
+//! - **Present:** a process of the tree we started that is not excluded,
+//!   or a process from the watched folders. Both always count, whatever the
+//!   plan's tracking kind says (a `Spawn` step followed by its folder still
+//!   counts its own tree).
 //! - **Launcher stub:** if the process we started exits within
-//!   `stub_window` and leaves nothing in its tree, it handed over to a
-//!   program outside the tree. Tracking switches to the install folder for
+//!   `stub_window` and leaves no counted process in its tree, it handed
+//!   over to something else. Tracking switches to the install folder for
 //!   good, and the game is "not seen yet" again until it shows up there.
-//!   A hand-over shows up within seconds, so this wait is the short
-//!   `handoff_wait`, not the plan's start timeout; a program that simply
-//!   exited (or crashed at once) then counts as exited.
-//! - **Exit:** nothing runs for the whole grace period. Final.
+//!   While anything at all still lives in our tree, even an excluded
+//!   program such as `steam.exe` booting for the stub, the hand-over is
+//!   still going on and its clock does not run. Once the tree is really
+//!   empty, the folders are watched for `handoff_wait` (about a minute)
+//!   before the program counts as having exited without handing over.
+//!   That exit is not a sure one: the game may still come.
+//! - **Exit:** nothing present for the whole grace period. Final. A game
+//!   that restarts itself with a gap longer than the grace period looks
+//!   exited too (see `docs/spec/launch.md`).
 
 use std::time::Duration;
 
@@ -25,14 +30,15 @@ use super::ports::Sample;
 pub enum Seen {
     /// The game runs.
     Running,
-    /// Nothing has shown up yet, within the start timeout.
+    /// Nothing has shown up yet, within the start timeout or the wait for
+    /// a hand-over.
     NotSeenYet,
     /// Nothing runs now, for less than the grace period.
     Exiting,
-    /// Nothing ran for the whole grace period, or a program we started
-    /// left nothing behind within the start timeout. Take the "after"
-    /// snapshot.
-    Exited,
+    /// Take the "after" snapshot. `sure` is false when the pipeline only
+    /// stopped waiting (a hand-over that never showed up, a program of
+    /// ours that left nothing to follow): the game may still come.
+    Exited { sure: bool },
     /// Nothing ever showed up within the start timeout, and nothing we
     /// started ran: there is nothing to take an "after" snapshot of.
     NeverShowedUp,
@@ -55,7 +61,7 @@ pub struct Presence {
     /// When the step ran.
     started_at: Duration,
     /// Since when we wait for the game to show up (the start, or the
-    /// stub's hand-off); `None` once it showed up.
+    /// stub's hand-over); `None` once it showed up.
     waiting_since: Option<Duration>,
     /// Something of ours ran (a spawned process): its exit is worth an
     /// "after" snapshot even if nothing else ever shows up.
@@ -93,34 +99,33 @@ impl Presence {
     /// this look switched tracking to the install folder.
     pub fn observe(&mut self, sample: &Sample, now: Duration) -> (Seen, bool) {
         if self.exited {
-            return (Seen::Exited, false);
+            return (Seen::Exited { sure: true }, false);
         }
+        let tree_live = sample.tree.map_or(0, |t| t.live);
+        let tree_any = sample.tree.map_or(0, |t| t.all_live.max(t.live));
         let mut switched_now = false;
-        let running = match self.tracking {
-            Tracking::ProcessTree => {
-                let tree_live = sample.tree.map_or(0, |t| t.live);
-                let stub_left = sample.tree.is_some_and(|t| t.root_exited && t.live == 0);
-                let quick = now.saturating_sub(self.started_at) <= self.rules.stub_window;
-                if stub_left && quick && !self.switched {
-                    self.tracking = Tracking::InstallDir;
-                    self.switched = true;
-                    switched_now = true;
-                    // Wait for the handed-over game afresh.
-                    self.waiting_since = Some(now);
-                    self.gone_since = None;
-                    sample.in_dirs > 0
-                } else {
-                    tree_live > 0 || sample.in_dirs > 0
-                }
-            }
-            Tracking::InstallDir => sample.in_dirs > 0,
-        };
-        if running {
+        let stub_left = sample.tree.is_some_and(|t| t.root_exited && t.live == 0);
+        let quick = now.saturating_sub(self.started_at) <= self.rules.stub_window;
+        if stub_left && quick && !self.switched {
+            self.tracking = Tracking::InstallDir;
+            self.switched = true;
+            switched_now = true;
+            // Wait for the handed-over game afresh.
+            self.waiting_since = Some(now);
+            self.gone_since = None;
+        }
+        if tree_live > 0 || sample.in_dirs > 0 {
             self.waiting_since = None;
             self.gone_since = None;
             return (Seen::Running, switched_now);
         }
         if let Some(since) = self.waiting_since {
+            if self.switched && tree_any > 0 {
+                // Our tree still holds something (a store client the stub
+                // started): the hand-over goes on, its clock does not run.
+                self.waiting_since = Some(now);
+                return (Seen::NotSeenYet, switched_now);
+            }
             let limit = if self.switched {
                 self.rules.handoff_wait
             } else {
@@ -131,7 +136,7 @@ impl Presence {
             }
             self.exited = true;
             let seen = if self.something_ran {
-                Seen::Exited
+                Seen::Exited { sure: false }
             } else {
                 Seen::NeverShowedUp
             };
@@ -140,7 +145,7 @@ impl Presence {
         let since = *self.gone_since.get_or_insert(now);
         if now.saturating_sub(since) >= self.rules.grace {
             self.exited = true;
-            (Seen::Exited, switched_now)
+            (Seen::Exited { sure: true }, switched_now)
         } else {
             (Seen::Exiting, switched_now)
         }
@@ -167,13 +172,23 @@ mod tests {
             grace: s(4),
             start_timeout: s(60),
             stub_window: s(10),
-            handoff_wait: s(10),
+            handoff_wait: s(60),
         }
     }
 
+    /// A tree with `live` counted processes and as many in all.
     fn tree(live: usize, root_exited: bool, in_dirs: usize) -> Sample {
+        tree_with(live, live, root_exited, in_dirs)
+    }
+
+    /// A tree with `live` counted and `all_live` processes in all.
+    fn tree_with(live: usize, all_live: usize, root_exited: bool, in_dirs: usize) -> Sample {
         Sample {
-            tree: Some(TreeSample { live, root_exited }),
+            tree: Some(TreeSample {
+                live,
+                all_live,
+                root_exited,
+            }),
             in_dirs,
         }
     }
@@ -185,6 +200,9 @@ mod tests {
         }
     }
 
+    const SURE: Seen = Seen::Exited { sure: true };
+    const UNSURE: Seen = Seen::Exited { sure: false };
+
     #[test]
     fn a_tree_runs_until_it_is_empty_for_the_grace() {
         let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
@@ -192,9 +210,9 @@ mod tests {
         assert_eq!(p.observe(&tree(1, false, 0), s(30)).0, Seen::Running);
         assert_eq!(p.observe(&tree(0, true, 0), s(32)).0, Seen::Exiting);
         assert_eq!(p.observe(&tree(0, true, 0), s(34)).0, Seen::Exiting);
-        assert_eq!(p.observe(&tree(0, true, 0), s(36)).0, Seen::Exited);
+        assert_eq!(p.observe(&tree(0, true, 0), s(36)).0, SURE);
         // Final.
-        assert_eq!(p.observe(&tree(1, false, 0), s(38)).0, Seen::Exited);
+        assert_eq!(p.observe(&tree(1, false, 0), s(38)).0, SURE);
     }
 
     #[test]
@@ -205,7 +223,7 @@ mod tests {
         assert_eq!(p.observe(&tree(0, true, 1), s(24)).0, Seen::Running);
         assert_eq!(p.observe(&tree(0, true, 0), s(26)).0, Seen::Exiting);
         assert_eq!(p.observe(&tree(0, true, 0), s(28)).0, Seen::Exiting);
-        assert_eq!(p.observe(&tree(0, true, 0), s(30)).0, Seen::Exited);
+        assert_eq!(p.observe(&tree(0, true, 0), s(30)).0, SURE);
     }
 
     #[test]
@@ -215,11 +233,67 @@ mod tests {
         // The stub exits at 2 s; the game is not in the folder yet.
         assert_eq!(p.observe(&tree(0, true, 0), s(2)), (Seen::NotSeenYet, true));
         assert_eq!(p.tracking(), Tracking::InstallDir);
-        assert_eq!(p.observe(&tree(0, true, 0), s(11)).0, Seen::NotSeenYet);
-        assert_eq!(p.observe(&tree(0, true, 1), s(11)), (Seen::Running, false));
-        // From now on only the folder counts.
-        assert_eq!(p.observe(&tree(0, true, 0), s(24)).0, Seen::Exiting);
-        assert_eq!(p.observe(&tree(0, true, 0), s(28)).0, Seen::Exited);
+        assert_eq!(p.observe(&tree(0, true, 0), s(50)).0, Seen::NotSeenYet);
+        assert_eq!(p.observe(&tree(0, true, 1), s(51)), (Seen::Running, false));
+        assert_eq!(p.observe(&tree(0, true, 0), s(54)).0, Seen::Exiting);
+        assert_eq!(p.observe(&tree(0, true, 0), s(58)).0, SURE);
+    }
+
+    /// Red team M3: the stub exits at 1 s, the game shows up at 15 s.
+    #[test]
+    fn m3_a_slow_hand_over_is_not_an_exit() {
+        let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
+        p.observe(&tree(1, false, 0), s(0));
+        for t in (1..15).step_by(2) {
+            assert_eq!(
+                p.observe(&tree(0, true, 0), s(t)).0,
+                Seen::NotSeenYet,
+                "{t}"
+            );
+        }
+        assert_eq!(p.observe(&tree(0, true, 1), s(15)).0, Seen::Running);
+    }
+
+    /// Red team M3: Steam boots inside our tree for minutes (excluded, so
+    /// not counted), then brings the game up.
+    #[test]
+    fn m3_a_store_client_booting_in_our_tree_keeps_the_hand_over_open() {
+        let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
+        p.observe(&tree(1, false, 0), s(0));
+        assert_eq!(
+            p.observe(&tree_with(0, 1, true, 0), s(2)),
+            (Seen::NotSeenYet, true)
+        );
+        for t in (4..600).step_by(2) {
+            assert_eq!(
+                p.observe(&tree_with(0, 1, true, 0), s(t)).0,
+                Seen::NotSeenYet
+            );
+        }
+        assert_eq!(
+            p.observe(&tree_with(0, 1, true, 1), s(600)).0,
+            Seen::Running
+        );
+        // The game exits; steam.exe stays in our tree for hours: that is
+        // an exit, a sure one.
+        assert_eq!(
+            p.observe(&tree_with(0, 1, true, 0), s(900)).0,
+            Seen::Exiting
+        );
+        assert_eq!(p.observe(&tree_with(0, 1, true, 0), s(904)).0, SURE);
+    }
+
+    #[test]
+    fn the_hand_over_wait_starts_when_the_tree_is_really_empty() {
+        let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
+        p.observe(&tree(1, false, 0), s(0));
+        p.observe(&tree_with(0, 1, true, 0), s(2));
+        p.observe(&tree_with(0, 1, true, 0), s(100));
+        // Last seen holding something at 100 s, empty from then on: 60 s
+        // more of waiting, then an unsure exit.
+        assert_eq!(p.observe(&tree(0, true, 0), s(102)).0, Seen::NotSeenYet);
+        assert_eq!(p.observe(&tree(0, true, 0), s(159)).0, Seen::NotSeenYet);
+        assert_eq!(p.observe(&tree(0, true, 0), s(160)).0, UNSURE);
     }
 
     #[test]
@@ -238,11 +312,23 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_left_nothing_still_gets_its_after_snapshot() {
+    fn a_program_that_left_nothing_gets_an_unsure_exit_after_the_wait() {
         let mut p = Presence::new(rules(), Tracking::ProcessTree, true, s(0));
         assert_eq!(p.observe(&tree(0, true, 0), s(0)).0, Seen::NotSeenYet);
-        assert_eq!(p.observe(&tree(0, true, 0), s(9)).0, Seen::NotSeenYet);
-        assert_eq!(p.observe(&tree(0, true, 0), s(10)).0, Seen::Exited);
+        assert_eq!(p.observe(&tree(0, true, 0), s(59)).0, Seen::NotSeenYet);
+        assert_eq!(p.observe(&tree(0, true, 0), s(60)).0, UNSURE);
+    }
+
+    /// Red team M4: a `Spawn` step followed by its folder still counts its
+    /// own live tree.
+    #[test]
+    fn m4_a_spawned_tree_counts_under_folder_tracking() {
+        let mut p = Presence::new(rules(), Tracking::InstallDir, true, s(0));
+        // The game runs from elsewhere (not in the folder), in our tree.
+        for t in (0..300).step_by(2) {
+            assert_eq!(p.observe(&tree(1, false, 0), s(t)).0, Seen::Running, "{t}");
+        }
+        assert_eq!(p.observe(&tree(0, true, 0), s(300)).0, Seen::Exiting);
     }
 
     #[test]
@@ -258,7 +344,7 @@ mod tests {
         assert_eq!(p.observe(&dirs(0), s(10)).0, Seen::NotSeenYet);
         assert_eq!(p.observe(&dirs(2), s(20)).0, Seen::Running);
         assert_eq!(p.observe(&dirs(0), s(90)).0, Seen::Exiting);
-        assert_eq!(p.observe(&dirs(0), s(94)).0, Seen::Exited);
+        assert_eq!(p.observe(&dirs(0), s(94)).0, SURE);
     }
 
     #[test]
@@ -270,6 +356,6 @@ mod tests {
         p.missed();
         // The grace starts again at the next good look.
         assert_eq!(p.observe(&dirs(0), s(8)).0, Seen::Exiting);
-        assert_eq!(p.observe(&dirs(0), s(12)).0, Seen::Exited);
+        assert_eq!(p.observe(&dirs(0), s(12)).0, SURE);
     }
 }
