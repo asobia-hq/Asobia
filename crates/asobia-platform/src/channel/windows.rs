@@ -266,6 +266,7 @@ impl Drop for Descriptor {
 
 pub(super) struct Listener {
     path: Vec<u16>,
+    user: UserSid,
     descriptor: Descriptor,
     /// The instance that waits for the next client.
     waiting: Option<OwnedHandle>,
@@ -298,6 +299,7 @@ impl Listener {
         };
         Ok(Self {
             path,
+            user,
             descriptor,
             waiting: Some(first),
             connected: Event::new().map_err(ChannelError::Io)?,
@@ -312,15 +314,14 @@ impl Listener {
             }
             let instance = match self.waiting.take() {
                 Some(handle) => handle,
-                None => create_instance(&self.path, &self.descriptor, false)
-                    .map_err(ChannelError::Io)?,
+                None => self.next_instance()?,
             };
             match self.wait_for_client(&instance).map_err(ChannelError::Io)? {
                 Connect::Connected => {
                     // The next instance waits before this one is handed out,
                     // so the name stays ours. If it cannot be made now, the
                     // next accept tries again.
-                    self.waiting = create_instance(&self.path, &self.descriptor, false).ok();
+                    self.waiting = self.next_instance().ok();
                     let stream = Stream::new(instance, true).map_err(ChannelError::Io)?;
                     return Ok(super::Stream { inner: stream });
                 }
@@ -334,6 +335,20 @@ impl Listener {
                     return Err(ChannelError::Stopped);
                 }
             }
+        }
+    }
+
+    /// One more instance of our pipe. Made without the first-instance flag
+    /// (ours exist), so its owner is checked: had all of ours closed and
+    /// someone else made a pipe of the name meanwhile, letting us in, this
+    /// instance would belong to theirs. It is refused instead.
+    fn next_instance(&self) -> Result<OwnedHandle, ChannelError> {
+        let instance =
+            create_instance(&self.path, &self.descriptor, false).map_err(ChannelError::Io)?;
+        if owned_by(&instance, &self.user).map_err(ChannelError::Io)? {
+            Ok(instance)
+        } else {
+            Err(ChannelError::NotOurs)
         }
     }
 
@@ -724,13 +739,18 @@ mod tests {
         let server = std::thread::spawn(move || {
             let accepted = listener.accept();
             stop.stop();
-            accepted.is_ok()
+            // The instance made for the next client passed the same check.
+            let next_is_ours = listener
+                .waiting
+                .as_ref()
+                .map(|next| owned_by(next, &listener.user).unwrap());
+            (accepted.is_ok(), next_is_ours)
         });
         let client = Stream::connect(name.as_str(), Duration::from_secs(2)).unwrap();
         let me = UserSid::current().unwrap();
         let pipe = client.shared.pipe.read().unwrap();
         assert!(owned_by(pipe.as_ref().unwrap(), &me).unwrap());
         drop(pipe);
-        assert!(server.join().unwrap());
+        assert_eq!(server.join().unwrap(), (true, Some(true)));
     }
 }
