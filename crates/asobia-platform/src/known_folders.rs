@@ -106,6 +106,12 @@ pub fn asobia_data_dir() -> Option<PathBuf> {
     os::asobia_data_dir()
 }
 
+/// One Windows known folder by its id (for the provider host).
+#[cfg(windows)]
+pub(crate) fn windows_known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    os::known_folder(id)
+}
+
 #[cfg(windows)]
 mod os {
     use std::ffi::{OsString, c_void};
@@ -145,7 +151,7 @@ mod os {
 
     /// One known folder, or `None` if the shell cannot tell (for example a
     /// redirected folder whose target is offline).
-    fn known_folder(id: &GUID) -> Option<PathBuf> {
+    pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
         let mut raw: PWSTR = ptr::null_mut();
         // SAFETY: `id` is a valid GUID for the whole call, a null token
         // means "the current user", flags 0 is KF_FLAG_DEFAULT, and `raw`

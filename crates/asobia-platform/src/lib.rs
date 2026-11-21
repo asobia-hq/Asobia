@@ -1,5 +1,6 @@
 //! Everything that talks to the operating system: known folders, processes,
-//! job objects, registry reads, file operations, tray and autostart.
+//! job objects, the local channel to the daemon, the provider host (file
+//! and registry reads), background processes, later tray and autostart.
 //!
 //! This is the only crate allowed to use `windows`/`windows-sys` and
 //! OS-specific `cfg` attributes.
@@ -7,9 +8,13 @@
 //! Unlike the other crates, this one does not forbid `unsafe`: calling the
 //! Windows API needs it. Every `unsafe` block must say why it is sound.
 
+pub mod background;
+pub mod channel;
+pub mod host;
 pub mod known_folders;
 pub mod processes;
 
+pub use host::LocalHost;
 pub use known_folders::{KnownFolders, asobia_data_dir, known_folders};
 
 /// The operating system this build runs on, in the words of the provider
