@@ -12,7 +12,7 @@
 //! | host | exactly one of the hosts the [`HttpsUrl`] was made for, no port, no user part |
 //! | redirects | none followed (a 3xx is an error) |
 //! | connect | at most [`CONNECT_TIMEOUT`] |
-//! | whole request | at most [`REQUEST_TIMEOUT`], body included |
+//! | whole request | at most [`REQUEST_TIMEOUT`], body included; a streamed body ([`Fetch::get_into`]) at most [`STREAM_TIMEOUT`] and on average at least [`MIN_BODY_RATE`] after [`BODY_RATE_GRACE`] (the answer still within [`REQUEST_TIMEOUT`]) |
 //! | body | at most the caller's limit, refused beyond (`net.too_large`) |
 //! | certificates | the system's own verifier (`rustls-platform-verifier`), TLS 1.2 and 1.3 by rustls with *ring* |
 //! | proxy | none: always a direct connection, whatever `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` say (a proxy the module honours only in part would leak; a system-wide VPN is the way to hide the address) |
@@ -209,12 +209,26 @@ pub trait Fetch: Send + Sync {
 /// The most bytes [`Fetch::get_into`] holds at once.
 pub const CHUNK_BYTES: usize = 64 * 1024;
 
+/// How long one streamed body ([`Fetch::get_into`]) may take at most; a slow
+/// link gets that long as long as it keeps [`MIN_BODY_RATE`].
+pub const STREAM_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The slowest a streamed body may arrive on average, after
+/// [`BODY_RATE_GRACE`]: slower is [`NetError::Timeout`].
+pub const MIN_BODY_RATE: u64 = 16 * 1024;
+
+/// How long a streamed body may be slow before its rate counts.
+pub const BODY_RATE_GRACE: Duration = Duration::from_secs(10);
+
 /// Copies `body` to `sink` in pieces of [`CHUNK_BYTES`], at most `max_bytes`
-/// in all: one byte more is [`NetError::TooLarge`].
+/// in all: one byte more is [`NetError::TooLarge`]. Slower than
+/// [`MIN_BODY_RATE`] on average once `elapsed()` passed [`BODY_RATE_GRACE`]
+/// is [`NetError::Timeout`].
 fn copy_capped(
     body: &mut dyn std::io::Read,
     max_bytes: u64,
     sink: &mut dyn std::io::Write,
+    elapsed: &dyn Fn() -> Duration,
 ) -> Result<u64, NetError> {
     let mut buffer = vec![0u8; CHUNK_BYTES];
     let mut total = 0u64;
@@ -231,12 +245,19 @@ fn copy_capped(
         }
         let chunk = buffer.get(..n).ok_or(NetError::Failed)?;
         sink.write_all(chunk).map_err(|_| NetError::Failed)?;
+        let time = elapsed();
+        if time > BODY_RATE_GRACE && (total as f64) < MIN_BODY_RATE as f64 * time.as_secs_f64() {
+            return Err(NetError::Timeout);
+        }
     }
 }
 
 /// The real client: `ureq` with rustls, under the rules of the module docs.
 pub struct HttpsClient {
     agent: ureq::Agent,
+    /// The same rules, for streamed bodies: [`STREAM_TIMEOUT`] in all (an
+    /// answer must still start within [`REQUEST_TIMEOUT`]).
+    stream_agent: ureq::Agent,
 }
 
 impl Default for HttpsClient {
@@ -247,6 +268,13 @@ impl Default for HttpsClient {
 
 impl HttpsClient {
     pub fn new() -> Self {
+        Self {
+            agent: Self::agent(REQUEST_TIMEOUT),
+            stream_agent: Self::agent(STREAM_TIMEOUT),
+        }
+    }
+
+    fn agent(whole: Duration) -> ureq::Agent {
         use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
@@ -258,7 +286,8 @@ impl HttpsClient {
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_global(Some(REQUEST_TIMEOUT))
+            .timeout_recv_response(Some(REQUEST_TIMEOUT))
+            .timeout_global(Some(whole))
             .max_response_header_size(64 * 1024)
             .user_agent(concat!("Asobia/", env!("CARGO_PKG_VERSION")))
             .accept("*/*")
@@ -267,9 +296,7 @@ impl HttpsClient {
             .proxy(None)
             .tls_config(tls)
             .build();
-        Self {
-            agent: config.into(),
-        }
+        config.into()
     }
 }
 
@@ -294,7 +321,12 @@ impl Fetch for HttpsClient {
         max_bytes: u64,
         sink: &mut dyn std::io::Write,
     ) -> Result<u64, NetError> {
-        let mut response = self.agent.get(url.as_str()).call().map_err(error_of)?;
+        let started = Instant::now();
+        let mut response = self
+            .stream_agent
+            .get(url.as_str())
+            .call()
+            .map_err(error_of)?;
         let status = response.status().as_u16();
         if status != 200 {
             return Err(NetError::Status(status));
@@ -305,7 +337,7 @@ impl Fetch for HttpsClient {
             .with_config()
             .limit(max_bytes.saturating_add(1))
             .reader();
-        copy_capped(&mut body, max_bytes, sink)
+        copy_capped(&mut body, max_bytes, sink, &|| started.elapsed())
     }
 }
 
@@ -489,7 +521,8 @@ mod tests {
             writes: Vec::new(),
             fail: false,
         };
-        assert_eq!(copy_capped(&mut body.as_slice(), n, &mut sink), Ok(n));
+        let now = || Duration::ZERO;
+        assert_eq!(copy_capped(&mut body.as_slice(), n, &mut sink, &now), Ok(n));
         assert!(sink.writes.iter().all(|&w| w <= CHUNK_BYTES));
         assert_eq!(sink.writes.iter().sum::<usize>() as u64, n);
         // One byte over the cap is refused, without the whole body ever held.
@@ -498,7 +531,7 @@ mod tests {
             fail: false,
         };
         assert_eq!(
-            copy_capped(&mut body.as_slice(), n - 1, &mut sink),
+            copy_capped(&mut body.as_slice(), n - 1, &mut sink, &now),
             Err(NetError::TooLarge)
         );
         assert!((sink.writes.iter().sum::<usize>() as u64) < n);
@@ -507,9 +540,39 @@ mod tests {
             fail: true,
         };
         assert_eq!(
-            copy_capped(&mut body.as_slice(), n, &mut broken),
+            copy_capped(&mut body.as_slice(), n, &mut broken, &now),
             Err(NetError::Failed)
         );
+    }
+
+    /// Red team (22.11.2026, I5): a whole-download deadline failed slow links
+    /// that still kept up; what counts now is the body's average rate.
+    #[test]
+    fn a_body_that_trickles_is_a_timeout_but_a_slow_steady_one_is_not() {
+        let body = vec![7u8; 20 * CHUNK_BYTES];
+        let mut sink = Sink {
+            writes: Vec::new(),
+            fail: false,
+        };
+        // Each chunk "takes" 1 s: 64 KiB/s, above the floor, for 20 s (past the grace).
+        let ticks = std::cell::Cell::new(0u64);
+        let steady = || {
+            ticks.set(ticks.get() + 1);
+            Duration::from_secs(ticks.get())
+        };
+        assert_eq!(
+            copy_capped(&mut body.as_slice(), u64::MAX, &mut sink, &steady),
+            Ok(body.len() as u64)
+        );
+        // 64 KiB in 30 s: about 2 KiB/s, under the floor.
+        let slow = || Duration::from_secs(30);
+        assert_eq!(
+            copy_capped(&mut body.as_slice(), u64::MAX, &mut sink, &slow),
+            Err(NetError::Timeout)
+        );
+        // Within the grace any rate goes.
+        let early = || BODY_RATE_GRACE;
+        assert!(copy_capped(&mut body.as_slice(), u64::MAX, &mut sink, &early).is_ok());
     }
 
     #[test]

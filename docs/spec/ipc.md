@@ -498,7 +498,9 @@ connection at all: its FFmpeg may open only `file`
 C runtime's environment that Qt reads, and read back there; until
 22.11.2026 it was set with Rust's `std::env::set_var`, which Qt never saw:
 FFmpeg's own default for a local file, `file,crypto,data`, applied), also
-for the files a playlist names. (Red team H1, 22.11.2026: the window once played
+for the files a playlist names; the window also pins Qt Multimedia to its
+FFmpeg backend there (`QT_MEDIA_BACKEND=ffmpeg`), the one that honours the
+list. (Red team H1, 22.11.2026: the window once played
 Steam's https streams itself; Qt's FFmpeg checked no certificate, a
 self-signed one for any name played, and a playlist could pull local files,
 network shares and any host.)
@@ -548,10 +550,14 @@ and hands the window a local file:
    `video.cloudflare.steamstatic.com`) with a plain host (no port, no user
    part) and nothing but a path and a query, at most 2048 characters.
 2. **The download** (`crates/asobia-daemon/src/trailers/media.rs`), in
-   the background. One video variant: of those at most 2.7 Mbit/s, the
+   the background. One video variant: of those at most 2.7 Mbit/s (at most
+   four fifths of the rate of the last download, on a slow link), the
    tallest at most 720 lines (Steam's top H.264 variant, 2.6 Mbit/s at 940
-   x 528), and its audio rendition when the audio is separate. The init
-   piece and every piece of both. Every playlist and piece URL is resolved
+   x 528), and its audio rendition when the audio is separate. Its size is
+   known from its playlist before a piece is fetched (the length times the
+   variant's bandwidth): one that would not fit the cap gives way to the
+   next lighter variant (three tried at most), else `media.too_large`. The
+   init piece and every piece of both. Every playlist and piece URL is resolved
    against its playlist and checked again (https, the video hosts, no `.`
    or `..` part, no other scheme, no `//host`), all before the first piece
    is fetched; encryption (`EXT-X-KEY`, `EXT-X-SESSION-KEY`), byte ranges
@@ -561,12 +567,18 @@ and hands the window a local file:
    streamed into a draft file in pieces of 64 KiB (never whole in memory)
    and put into place by a rename; each must start with an ISO BMFF box of
    its kind (`styp`, `moof`, `sidx`, `emsg`, `prft`; an init piece `ftyp`
-   or `moov`), so no piece can be a playlist FFmpeg would follow. Limits:
-   80 MiB per trailer, 16 MiB per piece, 600 pieces per track, 256 KiB per
-   playlist, 180 s per download, two downloads at once; a download that
-   failed is not tried again for 10 minutes (`net.unavailable`), 30 s when
-   it was this computer's failure (`media.io`). Each request still has the
-   module's 5 s to connect and 10 s in all. Steam's old `mp4` field is not
+   or `moov`), so no piece can be a playlist FFmpeg would follow; an init
+   piece may describe only H.264 video (`avc1`, `avc3`) or AAC audio
+   (`mp4a`) in its `stsd`, anything else (an encrypted track included) is
+   `media.codec`. Limits: 80 MiB per trailer, 16 MiB per piece, 600 pieces
+   per track, 256 KiB per playlist, two downloads at once; a download goes
+   on as long as it keeps 64 KiB/s on average after its first minute, for
+   at most 30 minutes (a slow link that keeps up finishes; `media.too_slow`
+   otherwise). A download that failed is not tried again for 10 minutes
+   (`net.unavailable`), 30 s when it was this computer's failure
+   (`media.io`). Each request has the module's 5 s to connect and 10 s to
+   answer; a playlist 10 s in all, a piece 120 s as long as it comes at
+   16 KiB/s or more on average after 10 s. Steam's old `mp4` field is not
    read (gone since 2025; one big file would neither stream nor stay out
    of memory).
 3. **The cache.** `media/trailers/<appid>-v2-<16 hex>/` in the data
@@ -583,9 +595,14 @@ and hands the window a local file:
    `entry.json` is a download: only the run that is downloading it hands it
    out (never a later run), and it is removed once nothing wrote to it for
    5 minutes. The cache keeps at most 1 GiB counted on disk, at start and
-   after each download; the least recently played go first, but never one
-   handed out in the last 10 minutes; an entry another one of the game
-   replaced goes once it was not handed out for 10 minutes. Only names of
+   after each download; the least recently played go first (a `played`
+   mark, set by each answer that hands the entry or a view of it to a
+   window). Protected from that: the 3 entries last handed out within 10
+   minutes, and only while the cache is under twice its cap; an entry
+   never handed out is never protected. An entry another one of the game
+   replaced goes as soon as it is not protected. An evicted entry loses
+   `entry.json` first, so a file a window still holds open (Windows) leaves
+   a folder that is no entry and goes with a later trim. Only names of
    this layout are touched (and the first layout's `<appid>`,
    `<appid>.part-<n>`, `<appid>.old-<n>`, an hour old); a folder of another
    layout, or an `entry.json` of another version, is left alone.
@@ -610,10 +627,12 @@ and hands the window a local file:
    pieces before the end all the same, and waited out the skipped time
    before the first frame. Windows refuses a rename over a file another
    program reads (FFmpeg reads the playlists again and again): a rewrite is
-   tried again for 250 ms and otherwise written with the next piece. A view
-   that is past its start is written at most once a second; at most 8 views
-   per download (measured: 16 views written per piece slowed a 49 MB
-   download from 33 s to 107 s).
+   tried again for 250 ms and otherwise written with the next piece; the
+   end of a download for 3 s, and an end that still did not land is
+   written by a later answer or trim. These waits hold only the writing,
+   never the download's bookkeeping. A view that is past its start is
+   written at most once a second; at most 8 views per download (measured:
+   16 views written per piece slowed a 49 MB download from 33 s to 107 s).
 5. **The answer.** `{trailer: <master.m3u8>, complete: true}` for a whole
    trailer; `{trailer: <a view>, complete: false, progress}` while it
    downloads and plays (a new view for each answer, or the newest while it
@@ -626,12 +645,17 @@ and hands the window a local file:
    before it, which answered only whole trailers) means complete; a daemon
    before `playing` ignores it.
 
-The window asks again every 250 ms while the answer is pending and every
-second while it plays a view, with `playing`, for up to 150 s. It shows the
-kit's loading indicator on the hero meanwhile (with the progress), plays
-the view muted like any other trailer and starts it again when it ends (Qt
-does not loop a stream that was live when it opened); an error or `{}`
-(the download failed) puts the hero's colour back.
+The window asks on every opening of the page (so a trailer that plays is
+marked played and kept), again every 250 ms while the answer is pending
+and every second while it plays a view, with `playing`, for up to 150 s;
+it stops asking when the page closes or video goes off (the Feather mode,
+less motion). It shows the kit's loading indicator on the hero meanwhile
+(with the progress), plays the view muted like any other trailer and
+starts it again when it ends (Qt does not loop a stream that was live when
+it opened), later each time it ends at once, and after three such ends it
+gives up. An error, `{}` (the download failed), a player that cannot open
+the file, or a stream that keeps ending puts the hero's colour back; when
+150 s pass with no end, the indicator goes and what plays stays.
 
 The log gets no app id and no URL. Measured 22.11.2026 against a Steam
 trailer of 49 MB (150 s, 1280 x 720 at 2.6 Mbit/s), offscreen, on a home

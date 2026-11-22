@@ -78,8 +78,8 @@ impl Fetch for FakeStore {
             return match path {
                 "/hls_264_master.m3u8?t=1" => Ok(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\nv.m3u8\n".to_vec()),
                 "/v.m3u8" => Ok(b"#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-MAP:URI=\"i.m4s\"\n#EXTINF:3\nc1.m4s\n#EXT-X-ENDLIST\n".to_vec()),
-                // An init piece and a media piece: ISO BMFF boxes of 64 bytes.
-                "/i.m4s" => Ok([&[0, 0, 0, 64][..], b"ftyp", &[0; 56]].concat()),
+                // An init piece of one H.264 track and a media piece of 64 bytes.
+                "/i.m4s" => Ok(h264_init()),
                 "/c1.m4s" => Ok([&[0, 0, 0, 64][..], b"styp", &[0; 56]].concat()),
                 _ => Err(NetError::Status(404)),
             };
@@ -93,6 +93,23 @@ impl Fetch for FakeStore {
         }
         Err(NetError::Unreachable)
     }
+}
+
+/// An ISO BMFF box of `kind` around `body`.
+fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat()
+}
+
+/// `ftyp` and a `moov` with one track whose sample description is `avc1`.
+fn h264_init() -> Vec<u8> {
+    let stsd = mp4_box(
+        b"stsd",
+        &[&[0, 0, 0, 0, 0, 0, 0, 1][..], &mp4_box(b"avc1", &[0; 16])].concat(),
+    );
+    let stbl = mp4_box(b"stbl", &stsd);
+    let mdia = mp4_box(b"mdia", &mp4_box(b"minf", &stbl));
+    let moov = mp4_box(b"moov", &mp4_box(b"trak", &mdia));
+    [mp4_box(b"ftyp", b"iso5\0\0\0\0"), moov].concat()
 }
 
 /// The outside world of a test daemon: both fakes.

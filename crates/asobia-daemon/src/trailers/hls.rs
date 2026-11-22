@@ -213,25 +213,50 @@ pub fn parse_master(bytes: &[u8]) -> Result<Master, HlsError> {
 /// none is that low, the lowest. Its audio: the default rendition of its
 /// group with a playlist, else the first one.
 pub fn choose(master: &Master) -> Result<Choice, HlsError> {
+    ranked(master, MAX_BANDWIDTH)
+        .into_iter()
+        .next()
+        .ok_or(HlsError::NoVariant)
+}
+
+/// The variants to try, best first: [`choose`]'s pick under `max_bandwidth`
+/// (at most [`MAX_BANDWIDTH`]), then every lighter one, the heaviest first.
+/// A caller takes the first that fits its size and its link.
+pub fn ranked(master: &Master, max_bandwidth: u64) -> Vec<Choice> {
+    let max_bandwidth = max_bandwidth.min(MAX_BANDWIDTH);
     let height = |v: &Variant| v.resolution.map_or(0, |(_, h)| h);
-    let under: Vec<&Variant> = master
+    let best = master
         .variants
         .iter()
-        .filter(|v| v.bandwidth <= MAX_BANDWIDTH && height(v) <= PREFERRED_HEIGHT)
-        .collect();
-    let video = under
-        .iter()
+        .filter(|v| v.bandwidth <= max_bandwidth && height(v) <= PREFERRED_HEIGHT)
         .max_by_key(|v| (height(v), v.bandwidth))
-        .copied()
-        .or_else(|| master.variants.iter().min_by_key(|v| v.bandwidth))
-        .ok_or(HlsError::NoVariant)?
-        .clone();
-    let audio = video.audio_group.as_ref().and_then(|group| {
+        .or_else(|| master.variants.iter().min_by_key(|v| v.bandwidth));
+    let Some(best) = best else {
+        return Vec::new();
+    };
+    let mut lighter: Vec<&Variant> = master
+        .variants
+        .iter()
+        .filter(|v| v.bandwidth < best.bandwidth)
+        .collect();
+    lighter.sort_by_key(|v| std::cmp::Reverse(v.bandwidth));
+    std::iter::once(best)
+        .chain(lighter)
+        .map(|video| Choice {
+            video: video.clone(),
+            audio: audio_of(master, video),
+        })
+        .collect()
+}
+
+/// A variant's audio: the default rendition of its group with a playlist,
+/// else the first one.
+fn audio_of(master: &Master, video: &Variant) -> Option<Audio> {
+    video.audio_group.as_ref().and_then(|group| {
         let mut of_group = master.audio.iter().filter(|a| &a.group == group);
         let first = of_group.clone().next();
         of_group.find(|a| a.default).or(first).cloned()
-    });
-    Ok(Choice { video, audio })
+    })
 }
 
 pub fn parse_media(bytes: &[u8]) -> Result<Media, HlsError> {
@@ -419,6 +444,22 @@ hls_264_2_video.m3u8
             Some("avc1.640029,mp4a.40.2")
         );
         assert_eq!(choice.audio.unwrap().uri, "hls_264_3_audio.m3u8");
+    }
+
+    #[test]
+    fn lighter_variants_come_next_and_a_slow_link_starts_lower() {
+        let master = parse_master(MASTER.as_bytes()).unwrap();
+        let bandwidths = |max| {
+            ranked(&master, max)
+                .iter()
+                .map(|c| c.video.bandwidth)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bandwidths(MAX_BANDWIDTH), [2_600_000, 1_400_000, 1_000_000]);
+        assert_eq!(bandwidths(1_500_000), [1_400_000, 1_000_000]);
+        // Slower than the lightest: the lightest still.
+        assert_eq!(bandwidths(10), [1_000_000]);
+        assert!(ranked(&master, 10)[0].audio.is_some());
     }
 
     #[test]

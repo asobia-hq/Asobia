@@ -33,7 +33,7 @@ impl Fetch for Cdn {
             Some(b) => Ok(b),
             // Anything not planted: a generic piece (an init piece for a
             // `.mp4` name), so downloads go through.
-            None if url.path().ends_with(".mp4") => Ok(mp4_box(b"ftyp", 32)),
+            None if url.path().ends_with(".mp4") => Ok(super::media::mp4::make::init_of(b"avc1")),
             None => Ok(mp4_box(b"styp", 32)),
         }
     }

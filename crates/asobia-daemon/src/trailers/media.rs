@@ -31,9 +31,15 @@
 //! before the first piece is fetched. Each piece streams to its draft under
 //! the caps ([`Caps`]), never whole in memory, and must start with an ISO
 //! BMFF box of a piece (`styp`, `moof`, `sidx`, ...; an init piece `ftyp`
-//! or `moov`), so a piece can never be a playlist of its own. The local
-//! playlists are written from typed data only (the daemon's names, checked
-//! durations), so no URL, absolute path, `..` or other line can be in one.
+//! or `moov`), so a piece can never be a playlist of its own; an init piece
+//! may name only H.264 video and AAC audio (`mp4.rs`). The size is known
+//! before the first piece (the playlist's length times the variant's
+//! bandwidth): a variant too large gives way to a lighter one, and a link
+//! that was slow last time starts with a variant it keeps up with. A
+//! download goes on as long as it keeps [`Caps::min_rate`] on average, up
+//! to [`Caps::max_time`]. The local playlists are written from typed data
+//! only (the daemon's names, checked durations), so no URL, absolute path,
+//! `..` or other line can be in one.
 //!
 //! **Complete, partial, gone.** Only a folder with `entry.json` is an entry,
 //! and it is checked whenever it is read: every file with its recorded
@@ -46,9 +52,14 @@
 //! download). Nothing is renamed or replaced in place: a new download is a
 //! new folder, so a window playing an entry never has it moved away. The
 //! cache keeps at most [`Caps::cache_bytes`] counted on disk; the least
-//! recently played go first, but never one handed out in the last
-//! [`IN_USE`]. Only names of this layout are touched (and the first
-//! layout's leftovers, an hour old); another daemon's layout is skipped.
+//! recently played go first. Protected: the [`PROTECTED_MOST`] entries last
+//! handed out to a window, within [`IN_USE`] (the `played` mark, set by
+//! each answer: the window asks on every opening), and only while the cache
+//! is under twice its cap. An evicted entry loses `entry.json` first, so a
+//! file the window still holds open leaves no entry behind, only a folder
+//! that a later trim removes. Only names of this layout are touched (and
+//! the first layout's leftovers, an hour old); another daemon's layout is
+//! skipped.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -60,6 +71,11 @@ use asobia_net::{Fetch, HttpsUrl, NetError};
 use serde::{Deserialize, Serialize};
 
 use super::hls::{self, HlsError};
+
+pub(super) mod mp4;
+mod views;
+
+use views::{Live, Shape, TrackShape};
 
 /// The folder of the cache, under the data folder: its parts, joined one by one so the path
 /// has one kind of separator.
@@ -96,8 +112,18 @@ pub const VIEW_REFRESH: Duration = Duration::from_secs(1);
 /// download that will not end (a run that stopped): it is removed.
 pub const STALE_PARTIAL: Duration = Duration::from_secs(5 * 60);
 
-/// An entry handed out this recently may be playing: it is not removed.
+/// An entry handed out to a window this recently may be playing: it is not
+/// removed (only the [`PROTECTED_MOST`] most recent, and only while the cache
+/// is under twice its cap).
 pub const IN_USE: Duration = Duration::from_secs(10 * 60);
+
+/// The most entries [`IN_USE`] keeps from eviction.
+pub const PROTECTED_MOST: usize = 3;
+
+/// Set each time an entry (or a view of it) is handed out to a window: its
+/// change time is when it was last played. An entry never handed out has
+/// none and is never protected.
+const PLAYED_FILE: &str = "played";
 
 /// The first layout's folders (`<appid>`, `<appid>.part-<n>`, `<appid>.old-<n>`)
 /// are removed once untouched for this long.
@@ -110,12 +136,6 @@ const REWRITE_PATIENCE: Duration = Duration::from_millis(250);
 /// The same for the last write of a download, which must land.
 const FINAL_PATIENCE: Duration = Duration::from_secs(3);
 
-/// The first box an init piece may start with.
-const INIT_BOXES: [&[u8; 4]; 2] = [b"ftyp", b"moov"];
-
-/// The first box a media piece may start with.
-const PIECE_BOXES: [&[u8; 4]; 5] = [b"styp", b"moof", b"sidx", b"emsg", b"prft"];
-
 /// The limits of the cache.
 #[derive(Debug, Clone, Copy)]
 pub struct Caps {
@@ -125,8 +145,12 @@ pub struct Caps {
     pub segment_bytes: u64,
     /// The whole cache; the least recently played go first.
     pub cache_bytes: u64,
-    /// One whole download.
-    pub deadline: Duration,
+    /// The longest one download may take, however steadily it comes.
+    pub max_time: Duration,
+    /// The slowest a download may come on average (bytes a second), after
+    /// `rate_grace`: a slow link that keeps this up finishes.
+    pub min_rate: u64,
+    pub rate_grace: Duration,
     /// How long a new view holds back ([`VIEW_HOLD`]; tests make it short).
     pub view_hold: Duration,
 }
@@ -137,7 +161,9 @@ impl Default for Caps {
             trailer_bytes: 80 * 1024 * 1024,
             segment_bytes: 16 * 1024 * 1024,
             cache_bytes: 1024 * 1024 * 1024,
-            deadline: Duration::from_secs(180),
+            max_time: Duration::from_secs(30 * 60),
+            min_rate: 64 * 1024,
+            rate_grace: Duration::from_secs(60),
             view_hold: VIEW_HOLD,
         }
     }
@@ -159,6 +185,9 @@ pub enum MediaError {
     /// A piece that does not start like a piece of fragmented MP4.
     #[error("media.not_a_piece")]
     NotAPiece,
+    /// An init piece whose tracks are not H.264 video or AAC audio.
+    #[error("media.codec")]
+    Codec,
     #[error("media.io")]
     Io,
 }
@@ -172,6 +201,7 @@ impl MediaError {
             Self::TooLarge => "media.too_large",
             Self::TooSlow => "media.too_slow",
             Self::NotAPiece => "media.not_a_piece",
+            Self::Codec => "media.codec",
             Self::Io => "media.io",
         }
     }
@@ -300,219 +330,19 @@ fn codecs_ok(c: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b',')
 }
 
-/// What a download's playlists say, once its source's playlists were read:
-/// everything a view needs.
-#[derive(Debug, Clone)]
-struct Shape {
-    bandwidth: u64,
-    resolution: Option<(u32, u32)>,
-    codecs: Option<String>,
-    /// Video first, then the audio when it is separate.
-    tracks: Vec<TrackShape>,
-}
-
-#[derive(Debug, Clone)]
-struct TrackShape {
-    letter: char,
-    target_duration: u32,
-    has_init: bool,
-    /// Every piece's duration, as written.
-    durations: Vec<String>,
-    /// The same in seconds.
-    seconds: Vec<f64>,
-}
-
-impl TrackShape {
-    fn seconds_of(&self, pieces: usize) -> f64 {
-        self.seconds.iter().take(pieces).sum()
-    }
-    fn total(&self) -> f64 {
-        self.seconds.iter().sum()
-    }
-}
-
-/// One view: playlists of a download in progress, handed out by one answer.
-#[derive(Debug, Clone)]
-struct View {
-    n: u32,
-    made: Instant,
-    /// Pieces per track as last written (none yet: `None`).
-    listed: Option<Vec<usize>>,
-    ended: bool,
-    /// When it was last written.
-    written: Instant,
-}
-
-#[derive(Debug, Default)]
-struct LiveState {
-    shape: Option<Shape>,
-    /// The init pieces are there.
-    init_done: bool,
-    /// Pieces there, per track.
-    done: Vec<usize>,
-    views: Vec<View>,
-    next_view: u32,
-    /// The download ended (completed or failed): views were closed.
-    ended: bool,
-    /// [`Caps::view_hold`].
-    hold: Duration,
-}
-
-/// A download of this run, shared by its thread and the answers.
-struct Live {
-    dir: PathBuf,
-    source: String,
-    state: Mutex<LiveState>,
-}
-
-impl Live {
-    fn lock(&self) -> std::sync::MutexGuard<'_, LiveState> {
-        self.state.lock().unwrap_or_else(|p| p.into_inner())
-    }
-}
-
-impl LiveState {
-    fn progress(&self) -> Option<f32> {
-        let shape = self.shape.as_ref()?;
-        let total: f64 = shape.tracks.iter().map(TrackShape::total).sum();
-        let have: f64 = shape
-            .tracks
-            .iter()
-            .zip(&self.done)
-            .map(|(t, &n)| t.seconds_of(n))
-            .sum();
-        (total > 0.0).then(|| (have / total).clamp(0.0, 1.0) as f32)
-    }
-
-    /// Enough of every track to start: [`READY_AHEAD_S`], or all of it.
-    fn playable(&self) -> bool {
-        let Some(shape) = self.shape.as_ref() else {
-            return false;
-        };
-        self.init_done
-            && shape
-                .tracks
-                .iter()
-                .zip(&self.done)
-                .all(|(t, &n)| n > 0 && (n == t.seconds.len() || t.seconds_of(n) >= READY_AHEAD_S))
-    }
-
-    /// The pieces per track a view lists now.
-    fn listing(&self, view: &View, now: Instant) -> Vec<usize> {
-        let held = now.saturating_duration_since(view.made) < self.hold;
-        self.done
-            .iter()
-            .map(|&n| {
-                if held && !self.ended {
-                    n.min(VIEW_LEAD)
-                } else {
-                    n
-                }
-            })
-            .collect()
-    }
-
-    /// Writes what changed in each view. A playlist the window holds open
-    /// may refuse its rewrite: that view is written again next time.
-    fn refresh(&mut self, dir: &Path, now: Instant, patience: Duration) {
-        let Some(shape) = self.shape.clone() else {
-            return;
-        };
-        for i in 0..self.views.len() {
-            let listing = self.listing(&self.views[i], now);
-            let view = &mut self.views[i];
-            if view.listed.as_ref() == Some(&listing) && view.ended == self.ended {
-                continue;
-            }
-            // A view well ahead of its start is written at most every VIEW_REFRESH: each
-            // write is a new file, and every view would be written for every piece.
-            // (Not before its first full listing after the hold.)
-            let early = view.written.saturating_duration_since(view.made) < self.hold
-                || view
-                    .listed
-                    .as_ref()
-                    .is_none_or(|l| l.iter().any(|&n| n < VIEW_LEAD));
-            let due = now.saturating_duration_since(view.written) >= VIEW_REFRESH;
-            if !(self.ended || early || due) {
-                continue;
-            }
-            if write_view(dir, &shape, view.n, &listing, self.ended, patience).is_ok() {
-                view.listed = Some(listing);
-                view.ended = self.ended;
-                view.written = now;
-            }
-        }
-    }
-
-    /// The view an answer hands out: the newest while it still holds back
-    /// (any window may open it), else a new one.
-    fn view_for_answer(&mut self, dir: &Path, now: Instant) -> Option<u32> {
-        if let Some(view) = self.views.last()
-            && view.listed.is_some()
-            && (now.saturating_duration_since(view.made) < self.hold || self.next_view >= MAX_VIEWS)
-        {
-            return Some(view.n);
-        }
-        let shape = self.shape.clone()?;
-        let n = self.next_view;
-        self.next_view += 1;
-        let mut view = View {
-            n,
-            made: now,
-            listed: None,
-            ended: false,
-            written: now,
-        };
-        let listing = self.listing(&view, now);
-        write_view(dir, &shape, n, &listing, self.ended, REWRITE_PATIENCE).ok()?;
-        view.listed = Some(listing);
-        view.ended = self.ended;
-        self.views.push(view);
-        Some(n)
-    }
-}
-
-/// A view's playlists: its media playlists first, then its master, so a
-/// master that exists names playlists that exist. `ended`: the download is
-/// over (complete, or failed: then the view ends where the pieces end, and
-/// a window playing it reaches its end instead of waiting).
-fn write_view(
-    dir: &Path,
-    shape: &Shape,
-    n: u32,
-    listing: &[usize],
-    ended: bool,
-    patience: Duration,
-) -> Result<(), MediaError> {
-    for (t, &count) in shape.tracks.iter().zip(listing) {
-        let listed = t.durations.get(..count).unwrap_or(&t.durations);
-        let text = hls::render_media(t.letter, t.target_duration, t.has_init, listed, ended);
-        write_whole(
-            &dir.join(hls::playlist_name(t.letter, Some(n))),
-            text.as_bytes(),
-            patience,
-        )?;
-    }
-    let master = dir.join(hls::view_master_name(n));
-    if !master.exists() {
-        let text = hls::render_master(
-            shape.bandwidth,
-            shape.resolution,
-            shape.codecs.as_deref(),
-            shape.tracks.len() > 1,
-            Some(n),
-        );
-        write_whole(&master, text.as_bytes(), patience)?;
-    }
-    Ok(())
-}
-
 /// The cache of one data folder.
 pub struct MediaCache {
     root: PathBuf,
     caps: Caps,
     /// The downloads of this run, by app id.
     live: Mutex<HashMap<u32, Arc<Live>>>,
+    /// Downloads that ended with a view whose end did not land yet (the
+    /// window held the file): tried again on later answers and trims (red
+    /// team M2), so no view stays live for ever.
+    closing: Mutex<Vec<Arc<Live>>>,
+    /// The last download's rate (bytes a second): the next one picks a
+    /// variant this link keeps up with.
+    rate: Mutex<Option<f64>>,
 }
 
 impl MediaCache {
@@ -521,6 +351,8 @@ impl MediaCache {
             root: data_dir.join(MEDIA_FOLDER[0]).join(MEDIA_FOLDER[1]),
             caps,
             live: Mutex::new(HashMap::new()),
+            closing: Mutex::new(Vec::new()),
+            rate: Mutex::new(None),
         }
     }
 
@@ -528,35 +360,43 @@ impl MediaCache {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn closing(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Live>>> {
+        self.closing.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Writes the ends that did not land before; forgets those that did.
+    fn retry_ends(&self) {
+        let waiting: Vec<Arc<Live>> = self.closing().clone();
+        for live in &waiting {
+            live.refresh(Instant::now(), REWRITE_PATIENCE);
+        }
+        self.closing().retain(|live| !live.settled());
+    }
+
     /// What there is of `source`, the trailer of `appid`; see [`Answer`].
     /// A complete entry handed out is marked played now. `playing`: the asker already plays
     /// a view of this download and only wants to know how it stands, so no new view is made
     /// (the newest is named; each view costs a rewrite per piece).
     pub fn answer(&self, appid: u32, source: &str, playing: bool) -> Answer {
+        self.retry_ends();
         let live = self.live().get(&appid).cloned();
-        if let Some(live) = live {
-            let mut state = live.lock();
-            if !state.ended {
-                if live.source != source {
-                    // Another trailer of the game is downloading; this one comes after.
-                    return Answer::Pending { progress: None };
-                }
-                let now = Instant::now();
-                state.refresh(&live.dir, now, REWRITE_PATIENCE);
-                let progress = state.progress();
-                let view = match (state.playable(), playing) {
-                    (false, _) => None,
-                    (true, true) => state.views.last().map(|v| v.n),
-                    (true, false) => state.view_for_answer(&live.dir, now),
-                };
-                if let Some(n) = view {
-                    return Answer::Partial {
-                        path: live.dir.join(hls::view_master_name(n)),
-                        progress: progress.unwrap_or(0.0),
-                    };
-                }
-                return Answer::Pending { progress };
+        if let Some(live) = live
+            && !live.lock().ended
+        {
+            if live.source != source {
+                // Another trailer of the game is downloading; this one comes after.
+                return Answer::Pending { progress: None };
             }
+            let now = Instant::now();
+            live.refresh(now, REWRITE_PATIENCE);
+            let progress = live.lock().progress();
+            return match live.view_for_answer(now, playing) {
+                Some(n) => Answer::Partial {
+                    path: live.dir.join(hls::view_master_name(n)),
+                    progress: progress.unwrap_or(0.0),
+                },
+                None => Answer::Pending { progress },
+            };
         }
         match self.complete(appid, source) {
             Some(path) => Answer::Complete(path),
@@ -576,14 +416,14 @@ impl MediaCache {
             }
             let dir = item.path();
             if self.whole(&dir, source) {
-                let used = modified(&dir.join(ENTRY_FILE));
-                if best.as_ref().is_none_or(|(t, _)| used > *t) {
-                    best = Some((used, dir));
+                let made = modified(&dir.join(ENTRY_FILE));
+                if best.as_ref().is_none_or(|(t, _)| made > *t) {
+                    best = Some((made, dir));
                 }
             }
         }
         let (_, dir) = best?;
-        touch(&dir.join(ENTRY_FILE));
+        mark_played(&dir);
         Some(dir.join(hls::MASTER_NAME))
     }
 
@@ -621,36 +461,47 @@ impl MediaCache {
         std::fs::create_dir_all(&self.root).map_err(|_| MediaError::Io)?;
         let dir = self.root.join(format!("{appid}-{LAYOUT}-{:016x}", nonce()));
         std::fs::create_dir(&dir).map_err(|_| MediaError::Io)?;
-        let live = Arc::new(Live {
-            dir: dir.clone(),
-            source: source.as_str().to_owned(),
-            state: Mutex::new(LiveState {
-                hold: self.caps.view_hold,
-                ..LiveState::default()
-            }),
-        });
+        let live = Arc::new(Live::new(
+            dir.clone(),
+            source.as_str().to_owned(),
+            self.caps.view_hold,
+        ));
         self.live().insert(appid, Arc::clone(&live));
-        let result = Download {
+        // A link that was slow last time starts with a variant it keeps up
+        // with: at most four fifths of its rate.
+        let link_rate = *self.rate.lock().unwrap_or_else(|p| p.into_inner());
+        let max_bandwidth = link_rate.map_or(hls::MAX_BANDWIDTH, |r| (r * 8.0 * 0.8) as u64);
+        let started = Instant::now();
+        let mut download = Download {
             fetch,
             hosts,
             caps: &self.caps,
             live: &live,
-            started: Instant::now(),
+            started,
             total: 0,
-        }
-        .run(source)
-        .and_then(|entry| commit(&dir, &entry));
-        {
-            // Every view gets its end: a window playing one plays to the
-            // end of what is there instead of waiting.
-            let mut state = live.lock();
-            state.ended = true;
-            state.refresh(&dir, Instant::now(), FINAL_PATIENCE);
-        }
+            max_bandwidth,
+        };
+        let result = download.run(source).and_then(|entry| commit(&dir, &entry));
+        let fetched = download.total;
+        live.lock().ended = true;
+        // Every view gets its end: a window playing one plays to the end of
+        // what is there instead of waiting.
+        live.refresh(Instant::now(), FINAL_PATIENCE);
         self.live().remove(&appid);
-        if result.is_err() && live.lock().views.is_empty() {
+        if !live.settled() {
+            self.closing().push(Arc::clone(&live));
+        }
+        if result.is_ok() && live.handed_out() {
+            // A window plays it now.
+            mark_played(&dir);
+        }
+        if result.is_err() && !live.handed_out() {
             // Nothing was handed out: nobody plays it.
             let _ = std::fs::remove_dir_all(&dir);
+        }
+        let seconds = started.elapsed().as_secs_f64();
+        if fetched > 1024 * 1024 && seconds > 0.0 {
+            *self.rate.lock().unwrap_or_else(|p| p.into_inner()) = Some(fetched as f64 / seconds);
         }
         self.trim(Some(appid));
         result.map(|()| dir.join(hls::MASTER_NAME))
@@ -660,21 +511,23 @@ impl MediaCache {
     /// removes downloads that will not end ([`STALE_PARTIAL`]), entries of
     /// a game that a newer entry replaced, the first layout's leftovers,
     /// then the least recently played entries. Never a download of this
-    /// run, an entry handed out in the last [`IN_USE`], or `keep`. Bytes
-    /// are counted on disk.
+    /// run or `keep`; an entry a window was handed in the last [`IN_USE`]
+    /// only while the cache is under twice its cap, and at most
+    /// [`PROTECTED_MOST`] of them. Bytes are counted on disk.
     pub fn trim(&self, keep: Option<u32>) {
         self.trim_at(keep, SystemTime::now());
     }
 
     /// [`MediaCache::trim`] as if it were `now` (tests look ahead in time).
     fn trim_at(&self, keep: Option<u32>, now: SystemTime) {
+        self.retry_ends();
         let Ok(list) = std::fs::read_dir(&self.root) else {
             return;
         };
-        let running: Vec<PathBuf> = self.live().values().map(|l| l.dir.clone()).collect();
+        let mut running: Vec<PathBuf> = self.live().values().map(|l| l.dir.clone()).collect();
+        running.extend(self.closing().iter().map(|l| l.dir.clone()));
         let older = |t: SystemTime, age: Duration| now.duration_since(t).is_ok_and(|d| d > age);
-        // (appid, last played, bytes, folder) of every complete entry.
-        let mut entries: Vec<(u32, SystemTime, u64, PathBuf)> = Vec::new();
+        let mut entries: Vec<Kept> = Vec::new();
         let mut total = 0u64;
         for item in list.flatten() {
             let path = item.path();
@@ -695,7 +548,17 @@ impl MediaCache {
                     }
                     match read_entry(&path).filter(|e| e.sane(&self.caps)) {
                         Some(_) => {
-                            entries.push((appid, modified(&path.join(ENTRY_FILE)), bytes, path));
+                            let played = played_at(&path);
+                            let made = modified(&path.join(ENTRY_FILE));
+                            entries.push(Kept {
+                                appid,
+                                // The order: when last played, else when made.
+                                used: played.unwrap_or(made),
+                                made,
+                                played,
+                                bytes,
+                                path,
+                            });
                         }
                         None => {
                             if older(newest_change(&path), STALE_PARTIAL)
@@ -714,32 +577,90 @@ impl MediaCache {
                 Folder::Other => {}
             }
         }
+        // In use: handed out to a window lately, the few most recent only.
+        let mut recent: Vec<(SystemTime, PathBuf)> = entries
+            .iter()
+            .filter_map(|e| {
+                e.played
+                    .filter(|&t| !older(t, IN_USE))
+                    .map(|t| (t, e.path.clone()))
+            })
+            .collect();
+        recent.sort_by_key(|r| std::cmp::Reverse(r.0));
+        recent.truncate(PROTECTED_MOST);
+        let in_use = |path: &Path, total: u64| {
+            total <= self.caps.cache_bytes.saturating_mul(2)
+                && recent.iter().any(|(_, p)| p == path)
+        };
         // Newest first per game: the older ones were replaced.
-        entries.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-        let mut kept: Vec<(u32, SystemTime, u64, PathBuf)> = Vec::new();
+        // (By when they were made: a window playing the old one again changes nothing.)
+        entries.sort_by(|a, b| a.appid.cmp(&b.appid).then(b.made.cmp(&a.made)));
+        let mut kept: Vec<Kept> = Vec::new();
         for entry in entries {
-            let replaced = kept.last().is_some_and(|k| k.0 == entry.0);
+            let replaced = kept.last().is_some_and(|k| k.appid == entry.appid);
             if replaced {
-                if older(entry.1, IN_USE) && std::fs::remove_dir_all(&entry.3).is_ok() {
-                    total = total.saturating_sub(entry.2);
+                if !in_use(&entry.path, total) {
+                    total = total.saturating_sub(evict(&entry.path, entry.bytes));
                 }
                 continue;
             }
             kept.push(entry);
         }
-        kept.sort_by_key(|e| e.1);
-        for (appid, used, bytes, path) in kept {
+        kept.sort_by_key(|e| e.used);
+        for entry in kept {
             if total <= self.caps.cache_bytes {
                 break;
             }
-            if Some(appid) == keep || !older(used, IN_USE) {
+            if Some(entry.appid) == keep || in_use(&entry.path, total) {
                 continue;
             }
-            if std::fs::remove_dir_all(&path).is_ok() {
-                total = total.saturating_sub(bytes);
-            }
+            total = total.saturating_sub(evict(&entry.path, entry.bytes));
         }
     }
+}
+
+/// A complete entry as housekeeping sees it.
+struct Kept {
+    appid: u32,
+    /// Last played, else made.
+    used: SystemTime,
+    /// When it was complete.
+    made: SystemTime,
+    /// Last handed out to a window, if ever.
+    played: Option<SystemTime>,
+    bytes: u64,
+    path: PathBuf,
+}
+
+/// Removes an entry: `entry.json` first, so that from then on it is no
+/// entry at all, then the rest. A file a window still holds open stays
+/// (Windows), and the folder, now without `entry.json`, goes with a later
+/// trim once it is stale (red team I2). The bytes it freed.
+fn evict(dir: &Path, bytes: u64) -> u64 {
+    if std::fs::remove_file(dir.join(ENTRY_FILE)).is_err() {
+        return 0;
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    bytes.saturating_sub(folder_bytes(dir))
+}
+
+/// Marks an entry handed out to a window now.
+fn mark_played(dir: &Path) {
+    // A mark that cannot be set only makes the entry evictable sooner.
+    let _ = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(PLAYED_FILE))
+        .and_then(|file| file.set_modified(SystemTime::now()));
+}
+
+/// When an entry was last handed out to a window, if ever.
+fn played_at(dir: &Path) -> Option<SystemTime> {
+    std::fs::symlink_metadata(dir.join(PLAYED_FILE))
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|m| m.modified().ok())
 }
 
 /// What a folder in the cache is, by its name.
@@ -794,7 +715,10 @@ struct Download<'a> {
     caps: &'a Caps,
     live: &'a Live,
     started: Instant,
+    /// Bytes of pieces fetched so far.
     total: u64,
+    /// The heaviest variant this link is expected to keep up with.
+    max_bandwidth: u64,
 }
 
 /// A track to fetch: its URLs, all checked before the first piece.
@@ -806,15 +730,51 @@ struct Plan {
     durations: Vec<String>,
 }
 
+impl Plan {
+    fn seconds(&self) -> f64 {
+        self.durations
+            .iter()
+            .map(|d| d.parse::<f64>().unwrap_or(0.0))
+            .sum()
+    }
+}
+
+/// The variants tried at most, each one playlist read (red team I5).
+const MAX_VARIANT_TRIES: usize = 3;
+
 impl Download<'_> {
-    fn run(mut self, source: &HttpsUrl) -> Result<Entry, MediaError> {
-        let master = hls::parse_master(&self.text(source)?).map_err(MediaError::Hls)?;
-        let choice = hls::choose(&master).map_err(MediaError::Hls)?;
-        let mut plans = vec![self.plan('v', &self.resolve(source, &choice.video.uri)?)?];
-        if let Some(a) = &choice.audio {
-            let url = self.resolve(source, &a.uri)?;
-            plans.push(self.plan('a', &url)?);
+    /// The variant to download and its tracks' plans: the first of
+    /// [`hls::ranked`] whose size, from its length and its bandwidth, fits
+    /// the trailer's cap, so a trailer too large is known before a piece is
+    /// fetched.
+    fn choose(
+        &mut self,
+        source: &HttpsUrl,
+        master: &hls::Master,
+    ) -> Result<(hls::Choice, Vec<Plan>), MediaError> {
+        let ranked = hls::ranked(master, self.max_bandwidth);
+        if ranked.is_empty() {
+            return Err(MediaError::Hls(HlsError::NoVariant));
         }
+        for choice in ranked.into_iter().take(MAX_VARIANT_TRIES) {
+            let video = self.plan('v', &self.resolve(source, &choice.video.uri)?)?;
+            let estimate = video.seconds() * choice.video.bandwidth as f64 / 8.0;
+            if estimate > self.caps.trailer_bytes as f64 {
+                continue;
+            }
+            let mut plans = vec![video];
+            if let Some(a) = &choice.audio {
+                let url = self.resolve(source, &a.uri)?;
+                plans.push(self.plan('a', &url)?);
+            }
+            return Ok((choice, plans));
+        }
+        Err(MediaError::TooLarge)
+    }
+
+    fn run(&mut self, source: &HttpsUrl) -> Result<Entry, MediaError> {
+        let master = hls::parse_master(&self.text(source)?).map_err(MediaError::Hls)?;
+        let (choice, plans) = self.choose(source, &master)?;
         let shape = Shape {
             bandwidth: choice.video.bandwidth,
             resolution: choice.video.resolution,
@@ -841,8 +801,13 @@ impl Download<'_> {
         }
         let mut inits = Vec::with_capacity(plans.len());
         for plan in &plans {
+            let codecs: &[&[u8; 4]] = if plan.letter == 'a' {
+                &mp4::AUDIO_CODECS
+            } else {
+                &mp4::VIDEO_CODECS
+            };
             inits.push(match &plan.init {
-                Some(url) => Some(self.file(url, &hls::init_name(plan.letter), true)?),
+                Some(url) => Some(self.file(url, &hls::init_name(plan.letter), Some(codecs))?),
                 None => None,
             });
         }
@@ -866,14 +831,13 @@ impl Download<'_> {
             let bytes = self.file(
                 &plans[t].pieces[i],
                 &hls::segment_name(plans[t].letter, i),
-                false,
+                None,
             )?;
             sizes[t].push(bytes);
-            let mut state = self.live.lock();
-            if let Some(done) = state.done.get_mut(t) {
+            if let Some(done) = self.live.lock().done.get_mut(t) {
                 *done = i + 1;
             }
-            state.refresh(&self.live.dir, Instant::now(), REWRITE_PATIENCE);
+            self.live.refresh(Instant::now(), REWRITE_PATIENCE);
         }
         let track = |t: usize| Track {
             target_duration: plans[t].target_duration,
@@ -933,8 +897,14 @@ impl Download<'_> {
 
     /// One piece, streamed into its draft: at most a piece's cap and what
     /// is left of the trailer's, starting with a box of its kind; then put
-    /// into place under `name`.
-    fn file(&mut self, url: &HttpsUrl, name: &str, init: bool) -> Result<u64, MediaError> {
+    /// into place under `name`. `init`: an init piece, whose tracks must be
+    /// of these codecs.
+    fn file(
+        &mut self,
+        url: &HttpsUrl,
+        name: &str,
+        init: Option<&[&[u8; 4]]>,
+    ) -> Result<u64, MediaError> {
         self.in_time()?;
         let left = self.caps.trailer_bytes.saturating_sub(self.total);
         let limit = self.caps.segment_bytes.min(left);
@@ -957,11 +927,20 @@ impl Download<'_> {
             Ok(n) if n > limit => Err(MediaError::TooLarge),
             Ok(_) if !flushed => Err(MediaError::Io),
             Ok(n) => {
-                let allowed: &[&[u8; 4]] = if init { &INIT_BOXES } else { &PIECE_BOXES };
-                if starts_with_box(&head, allowed) {
-                    Ok(n)
+                let allowed: &[&[u8; 4]] = if init.is_some() {
+                    &mp4::INIT_BOXES
                 } else {
+                    &mp4::PIECE_BOXES
+                };
+                if !mp4::starts_with_box(&head, allowed) {
                     Err(MediaError::NotAPiece)
+                } else if let Some(codecs) = init
+                    && !read_small(&draft, mp4::MAX_INIT_BYTES)
+                        .is_some_and(|bytes| mp4::init_plays(&bytes, codecs))
+                {
+                    Err(MediaError::Codec)
+                } else {
+                    Ok(n)
                 }
             }
         };
@@ -977,8 +956,15 @@ impl Download<'_> {
         Ok(n)
     }
 
+    /// Still worth going on: under [`Caps::max_time`], and after
+    /// [`Caps::rate_grace`] at least [`Caps::min_rate`] on average (red team
+    /// I5: a fixed deadline for the whole download failed slow links that
+    /// kept up).
     fn in_time(&self) -> Result<(), MediaError> {
-        if self.started.elapsed() > self.caps.deadline {
+        let elapsed = self.started.elapsed();
+        let slow = elapsed > self.caps.rate_grace
+            && (self.total as f64) < self.caps.min_rate as f64 * elapsed.as_secs_f64();
+        if elapsed > self.caps.max_time || slow {
             return Err(MediaError::TooSlow);
         }
         Ok(())
@@ -1002,16 +988,6 @@ impl Write for PieceSink {
     fn flush(&mut self) -> std::io::Result<()> {
         self.file.flush().inspect_err(|_| self.failed = true)
     }
-}
-
-/// `head` starts with an ISO BMFF box header of one of `types`: a size of
-/// at least 8 (or 1: a 64-bit size follows), then the type.
-fn starts_with_box(head: &[u8], types: &[&[u8; 4]]) -> bool {
-    let (Some(size), Some(kind)) = (head.get(..4), head.get(4..8)) else {
-        return false;
-    };
-    let size = u32::from_be_bytes([size[0], size[1], size[2], size[3]]);
-    (size == 1 || size >= 8) && types.iter().any(|t| t.as_slice() == kind)
 }
 
 fn read_small(path: &Path, max: u64) -> Option<Vec<u8>> {
@@ -1077,13 +1053,6 @@ fn replace(draft: &Path, path: &Path, patience: Duration) -> Result<(), MediaErr
             return Err(MediaError::Io);
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Marks an entry played now (its change time), for the cache's order.
-fn touch(path: &Path) {
-    if let Ok(file) = std::fs::File::options().write(true).open(path) {
-        let _ = file.set_modified(SystemTime::now());
     }
 }
 
@@ -1185,10 +1154,15 @@ pub(crate) mod tests {
                     ));
                 }
                 text.push_str("#EXT-X-ENDLIST\n");
+                if stream == 0 {
+                    // The lighter variant: the same pieces.
+                    cdn.put("hls_264_2_video.m3u8", text.clone());
+                }
                 cdn.put(playlist, text);
+                let codec = if stream == 0 { b"avc1" } else { b"mp4a" };
                 cdn.put(
                     &format!("dash_h264/init-stream{stream}.m4s"),
-                    mp4_box(b"ftyp", 10),
+                    super::mp4::make::init_of(codec),
                 );
                 for n in 1..=pieces {
                     cdn.put(
@@ -1684,11 +1658,89 @@ pub(crate) mod tests {
             assert_eq!(err, MediaError::NotAPiece, "{path} {body:?}");
             assert!(names(&root(dir.path())).is_empty());
         }
-        assert!(starts_with_box(&mp4_box(b"moof", 8), &PIECE_BOXES));
-        assert!(starts_with_box(
-            &[0, 0, 0, 1, b's', b'i', b'd', b'x'],
-            &PIECE_BOXES
-        ));
+        // Red team M5: an init piece of another codec, or audio where the
+        // video is, never reaches the window.
+        for (path, codec) in [
+            ("dash_h264/init-stream0.m4s", b"hvc1"),
+            ("dash_h264/init-stream0.m4s", b"mp4a"),
+            ("dash_h264/init-stream3.m4s", b"enca"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let cdn = FakeCdn::steam_like();
+            cdn.put(path, super::mp4::make::init_of(codec));
+            let err = cache(dir.path())
+                .download(&cdn, 10, &master(), HOSTS)
+                .unwrap_err();
+            assert_eq!(err, MediaError::Codec, "{path} {codec:?}");
+            assert!(names(&root(dir.path())).is_empty());
+        }
+    }
+
+    /// Red team I5: the size is known from the playlist before a piece is
+    /// fetched, and a lighter variant is taken when the best one would not fit.
+    #[test]
+    fn a_variant_too_large_gives_way_to_a_lighter_one_before_any_piece() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        // 4.5 s: about 1.46 MB at 2.6 Mbit/s, 0.56 MB at 1 Mbit/s.
+        let cache = MediaCache::new(
+            dir.path(),
+            Caps {
+                trailer_bytes: 1024 * 1024,
+                ..Caps::default()
+            },
+        );
+        cache.download(&cdn, 10, &master(), HOSTS).unwrap();
+        let entry = read_entry(&the_entry(dir.path())).unwrap();
+        assert_eq!(entry.bandwidth, 1_000_000);
+        // Neither fits: refused after the playlists, no piece fetched.
+        let cdn = FakeCdn::steam_like();
+        let tiny = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(
+            tiny.path(),
+            Caps {
+                trailer_bytes: 100 * 1024,
+                ..Caps::default()
+            },
+        );
+        assert_eq!(
+            cache.download(&cdn, 10, &master(), HOSTS),
+            Err(MediaError::TooLarge)
+        );
+        assert_eq!(
+            cdn.asked.load(Ordering::Acquire),
+            3,
+            "master and two playlists"
+        );
+    }
+
+    /// Red team I5: a link slower than the floor gives up (the floor, not a
+    /// fixed time for the whole: `asobia-net` checks each body's rate too).
+    #[test]
+    fn a_download_slower_than_the_floor_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        let crawl = MediaCache::new(
+            dir.path(),
+            Caps {
+                min_rate: u64::MAX,
+                rate_grace: Duration::ZERO,
+                ..Caps::default()
+            },
+        );
+        assert_eq!(
+            crawl.download(&cdn, 10, &master(), HOSTS),
+            Err(MediaError::TooSlow)
+        );
+        // Within the grace, any rate goes.
+        let early = MediaCache::new(
+            dir.path(),
+            Caps {
+                min_rate: u64::MAX,
+                ..Caps::default()
+            },
+        );
+        assert!(early.download(&cdn, 10, &master(), HOSTS).is_ok());
     }
 
     #[test]
@@ -1733,43 +1785,127 @@ pub(crate) mod tests {
                 })
                 .map(|p| p.join(ENTRY_FILE))
         };
-        let age = |appid: u32, ago: u64| {
-            set_time(
-                &entry_of(appid).unwrap(),
-                SystemTime::now() - Duration::from_secs(ago),
-            );
+        // When an entry was last handed out to a window (or made, never handed out).
+        let age = |appid: u32, ago: u64, played: bool| {
+            let entry = entry_of(appid).unwrap();
+            let time = SystemTime::now() - Duration::from_secs(ago);
+            set_time(&entry, time);
+            if played {
+                mark_played(entry.parent().unwrap());
+                set_time(&entry.parent().unwrap().join(PLAYED_FILE), time);
+            }
         };
         cache.download(&cdn, 1, &master(), HOSTS).unwrap();
         cache.download(&cdn, 2, &master(), HOSTS).unwrap();
-        age(1, 3 * 3600);
-        age(2, 2 * 3600);
+        age(1, 3 * 3600, false);
+        age(2, 2 * 3600, false);
         // 1 played again: 2 is now the oldest.
         assert!(matches!(
             cache.answer(1, master().as_str(), false),
             Answer::Complete(_)
         ));
-        age(1, 3600);
+        age(1, 3600, true);
         cache.download(&cdn, 3, &master(), HOSTS).unwrap();
         assert!(entry_of(2).is_none(), "the least recently played went");
         assert!(entry_of(1).is_some() && entry_of(3).is_some());
         // Bytes on disk count, not what entry.json says: a stray file pushes
-        // the cache over, but entries handed out in the last minutes stay.
+        // the cache over, but an entry handed out in the last minutes stays.
         let folder = entry_of(3).unwrap();
         std::fs::write(
             folder.parent().unwrap().join("stray.bin"),
             vec![0u8; one as usize],
         )
         .unwrap();
-        age(1, 60);
+        age(1, 60, true);
+        age(3, 30, true);
         cache.trim(None);
         assert!(
             entry_of(1).is_some() && entry_of(3).is_some(),
             "in use: kept"
         );
-        age(1, 3 * 3600);
-        age(3, 2 * 3600);
+        age(1, 3 * 3600, true);
+        age(3, 2 * 3600, true);
         cache.trim(None);
         assert_eq!(the_entries(dir.path()).len(), 1, "one went to make room");
+    }
+
+    /// Red team I1: every fresh entry counted as in use for 10 minutes, so
+    /// with 20 downloads none went. Only entries a window was handed are
+    /// protected, at most a few, and none above twice the cap.
+    #[test]
+    fn the_cap_holds_against_fresh_entries_and_protects_only_a_few_played_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        let one = {
+            let probe = tempfile::tempdir().unwrap();
+            cache(probe.path())
+                .download(&cdn, 1, &master(), HOSTS)
+                .unwrap();
+            folder_bytes(&the_entry(probe.path()))
+        };
+        let tight = MediaCache::new(
+            dir.path(),
+            Caps {
+                cache_bytes: 1,
+                ..Caps::default()
+            },
+        );
+        for appid in 1..=20 {
+            tight.download(&cdn, appid, &master(), HOSTS).unwrap();
+        }
+        assert_eq!(
+            the_entries(dir.path()).len(),
+            1,
+            "only the newest, kept for its window"
+        );
+        // Room for ten; twelve downloaded and handed out to a window (under
+        // twice the cap): the three played last stay, the rest go by age.
+        let other = tempfile::tempdir().unwrap();
+        let roomy = MediaCache::new(
+            other.path(),
+            Caps {
+                cache_bytes: one * 10,
+                ..Caps::default()
+            },
+        );
+        for appid in 1..=12 {
+            roomy.download(&cdn, appid, &master(), HOSTS).unwrap();
+            assert!(matches!(
+                roomy.answer(appid, master().as_str(), false),
+                Answer::Complete(_)
+            ));
+        }
+        let left = the_entries(other.path()).len();
+        assert!(left <= 10, "{left} entries");
+        // Over twice the cap, protection gives way until the cache is back
+        // under twice its cap.
+        let over = MediaCache::new(
+            other.path(),
+            Caps {
+                cache_bytes: one,
+                ..Caps::default()
+            },
+        );
+        over.trim(None);
+        let left: u64 = the_entries(other.path())
+            .iter()
+            .map(|p| folder_bytes(p))
+            .sum();
+        assert!(left <= 2 * one, "{left} bytes left, cap {one}");
+    }
+
+    #[test]
+    fn an_evicted_entry_is_no_entry_even_when_its_files_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache(dir.path());
+        let master_path = cache
+            .download(&FakeCdn::steam_like(), 10, &master(), HOSTS)
+            .unwrap();
+        let folder = master_path.parent().unwrap();
+        let freed = evict(folder, folder_bytes(folder));
+        assert!(freed > 0 && !folder.exists());
+        assert_eq!(evict(folder, 100), 0, "nothing left to remove");
+        assert_eq!(cache.answer(10, master().as_str(), false), Answer::Missing);
     }
 
     #[test]
@@ -1780,13 +1916,18 @@ pub(crate) mod tests {
         let first = cache.download(&cdn, 10, &master(), HOSTS).unwrap();
         let old_entry = first.parent().unwrap().join(ENTRY_FILE);
         set_time(&old_entry, SystemTime::now() - Duration::from_secs(60));
+        // A window plays it.
+        assert!(matches!(
+            cache.answer(10, master().as_str(), false),
+            Answer::Complete(_)
+        ));
         // Downloaded again (say the old one broke): a new folder, the old one
         // untouched while it may still play.
         let second = cache.download(&cdn, 10, &master(), HOSTS).unwrap();
         assert_ne!(first.parent(), second.parent());
         assert!(first.exists());
         set_time(
-            &old_entry,
+            &first.parent().unwrap().join(PLAYED_FILE),
             SystemTime::now() - Duration::from_secs(3 * 3600),
         );
         cache.trim(None);
