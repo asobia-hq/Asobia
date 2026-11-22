@@ -169,6 +169,15 @@ impl StoreData {
         result
     }
 
+    /// The answer of the cache alone, `None` when it has none that is
+    /// fresh (nothing is asked over the network): `Some(None)` for a game
+    /// without a trailer or a failure remembered, `Some(Some(url))` for one.
+    pub fn cached_only(&self, appid: &str) -> Option<Option<String>> {
+        let appid = strict_appid(appid)?;
+        let entry = self.cached(appid, unix_now())?;
+        Some(answer(&entry).ok().flatten())
+    }
+
     fn lookup_holding(
         &self,
         appid: u32,

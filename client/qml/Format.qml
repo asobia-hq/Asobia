@@ -25,6 +25,21 @@ QtObject {
         return qsTrId("format.hours").arg(text)
     }
 
+    // A size in bytes as "0 MB", "312 MB", "1.4 GB" (the trailer cache).
+    function bytes(n) {
+        if (!n || n <= 0)
+            //% "%1 MB"
+            return qsTrId("format.megabytes").arg(0)
+        const mb = n / (1024 * 1024)
+        if (mb < 1)
+            //% "%1 KB"
+            return qsTrId("format.kilobytes").arg(Math.max(1, Math.round(n / 1024)))
+        if (mb < 1024)
+            return qsTrId("format.megabytes").arg(Math.round(mb))
+        //% "%1 GB"
+        return qsTrId("format.gigabytes").arg(Number(mb / 1024).toLocaleString(Qt.locale(), "f", 1))
+    }
+
     // Unix seconds as "Today", "Yesterday", "3 days ago" or a date; "" for never.
     function lastPlayed(seconds) {
         if (!seconds || seconds <= 0)
@@ -111,6 +126,14 @@ QtObject {
         case "library.store_unavailable": return qsTrId("error.store_unavailable")
         //% "This Asobia service cannot start downloads."
         case "link.unsupported": return qsTrId("error.unsupported")
+        //% "The setting could not be kept. Try again in a moment."
+        case "settings.not_saved": return qsTrId("error.setting_not_saved")
+        //% "The Asobia service is not reachable, so the setting applies to this window only."
+        case "link.no_settings": return qsTrId("error.no_settings")
+        //% "The Asobia service does not answer, so the trailer cache cannot be read or cleared."
+        case "link.no_cache": return qsTrId("error.no_cache")
+        //% "This value does not fit the setting."
+        case "settings.invalid_value": return qsTrId("error.setting_invalid")
         //% "Something went wrong."
         default: return qsTrId("error.unknown")
         }

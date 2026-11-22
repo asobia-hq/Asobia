@@ -1,0 +1,191 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import Asobia.Kit
+import Asobia.App
+
+// One row of the settings page (pages/Settings.qml), made from its data: a switch, a choice, a
+// store account, the trailer cache with its in-row confirmation, a licence or words only.
+// The values come from the settings (parts/SettingsState.qml) and changes go back there.
+SettingRow {
+    id: e
+
+    required property var page
+    required property var prefs
+    // { row, first, last } from the page's `shown`.
+    required property var entry
+    readonly property var row: entry.row
+    readonly property string kind: row.kind
+    readonly property var value: row.key ? prefs.values[row.key] : undefined
+
+    first: entry.first
+    last: entry.last
+    title: row.title
+    supporting: kind === "cache" ? cacheText : (whyOff !== "" ? whyOff : (row.supporting || ""))
+    icon: row.key === "ui.theme" ? (Theme.dark ? "dark_mode" : "light_mode") : (row.icon || "")
+    monogram: row.monogram || ""
+    tone: row.tone || (kind === "licence" ? "primary" : "secondary")
+    // The whole search when the title has it, else its first word the title has.
+    match: {
+        const title = row.title.toLocaleLowerCase()
+        const query = page.query.toLocaleLowerCase()
+        if (query !== "" && title.indexOf(query) >= 0)
+            return query
+        return page.tokens.find(t => title.indexOf(t) >= 0) || ""
+    }
+    toggle: kind === "switch" || kind === "account"
+    checked: kind === "account" ? prefs.hiddenAccounts.indexOf(row.key) < 0 : value === true
+    // Trailer sound: there is no sound yet (an honest "later", not a switch that does nothing).
+    enabled: !(row.soon === true) && whyOff === ""
+    stacked: kind === "choice" && width - 2 * pad - lead - choice.implicitWidth < 240
+    belowShown: kind === "cache" && page.confirmClear
+    onToggled: {
+        if (kind === "account") {
+            const hidden = prefs.hiddenAccounts.slice()
+            const at = hidden.indexOf(row.key)
+            if (at >= 0)
+                hidden.splice(at, 1)
+            else
+                hidden.push(row.key)
+            prefs.set("library.hidden_accounts", hidden.sort())
+        } else {
+            prefs.set(row.key, !checked)
+        }
+    }
+
+    // Trailers do not play while the motion is reduced: say so on their row.
+    readonly property string whyOff: row.key === "trailers.play" && Theme.reducedMotion
+                                     //% "Off while there is less motion"
+                                     ? qsTrId("settings.trailers.play.motion") : ""
+    readonly property string cacheText: {
+        if (page.cacheBytes < 0)
+            //% "The size is not known: the Asobia service does not answer"
+            return qsTrId("settings.cache.unknown")
+        if (page.cacheBytes === 0)
+            //% "Empty"
+            return qsTrId("settings.cache.empty")
+        //% "%1 in %n trailer(s), up to %2"
+        return qsTrId("settings.cache.size", page.cacheTrailers).arg(Format.bytes(page.cacheBytes))
+               .arg(Format.bytes(page.cacheLimit))
+    }
+
+    // ---- trailing controls
+    ButtonGroup {
+        id: choice
+        visible: e.kind === "choice"
+        // Only the row's own control takes room in the trailing slot.
+        width: visible ? implicitWidth : 0
+        height: visible ? implicitHeight : 0
+        name: e.row.title
+        options: e.row.options || []
+        current: {
+            const options = e.row.options || []
+            return Math.max(0, options.findIndex(o => o.value === e.value))
+        }
+        onActivated: index => e.prefs.set(e.row.key, e.row.options[index].value)
+    }
+    Button {
+        id: clearButton
+        visible: e.kind === "cache"
+        width: visible ? implicitWidth : 0
+        height: visible ? implicitHeight : 0
+        variant: "tonal"
+        icon: "clear"
+        //% "Clear"
+        label: qsTrId("settings.cache.clear")
+        enabled: e.page.cacheBytes > 0 && !e.page.confirmClear && !e.page.clearing
+        Accessible.name: qsTrId("settings.cache.clear") + ": " + e.title
+        onClicked: {
+            e.page.confirmClear = true
+            Qt.callLater(() => keepButton.forceActiveFocus())
+        }
+    }
+    Surface {
+        id: licence
+        visible: e.kind === "licence"
+        width: visible ? licenceText.implicitWidth + 24 : 0
+        height: visible ? 28 : 0
+        radius: height / 2
+        role: "surfaceContainerHighest"
+        M3Text {
+            id: licenceText
+            anchors.centerIn: parent
+            role: "labelMedium"
+            emphasized: true
+            text: e.row.licence || ""
+            color: Theme.contentSurfaceVariant
+        }
+    }
+
+    // ---- under the cache row: are you sure?
+    below: Item {
+        width: parent ? parent.width : 0
+        height: confirm.height + 8
+        Surface {
+            id: confirm
+            width: parent.width
+            height: buttons.y + buttons.height + 12
+            role: "surfaceContainerHigh"
+            radius: Theme.cornerLarge
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: confirmText.text
+            M3Text {
+                id: confirmText
+                x: 16
+                y: 16
+                width: parent.width - 32
+                role: "bodyMedium"
+                wrapMode: Text.WordWrap
+                //% "Delete %1 of trailers? They download again the next time a game page wants one."
+                text: qsTrId("settings.cache.confirm").arg(Format.bytes(e.page.cacheBytes))
+            }
+            Row {
+                id: buttons
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                y: confirmText.y + confirmText.height + 12
+                spacing: 8
+                Button {
+                    id: keepButton
+                    variant: "text"
+                    //% "Keep"
+                    label: qsTrId("settings.cache.keep")
+                    activeFocusOnTab: e.page.confirmClear
+                    onClicked: {
+                        e.page.confirmClear = false
+                        clearButton.forceActiveFocus()
+                    }
+                }
+                Button {
+                    id: deleteButton
+                    variant: "filled"
+                    icon: "clear"
+                    //% "Delete"
+                    label: qsTrId("settings.cache.delete")
+                    activeFocusOnTab: e.page.confirmClear
+                    enabled: !e.page.clearing
+                    onClicked: {
+                        e.page.clearing = true
+                        e.page.backend.clearTrailerCache()
+                    }
+                }
+            }
+        }
+    }
+    // The question closed (Keep, Esc, or the cache was cleared) with the focus on its
+    // buttons: back to Clear, or, when Clear has nothing left to clear, the row above.
+    Connections {
+        target: e.page
+        function onConfirmClearChanged() {
+            if (e.page.confirmClear || !(keepButton.activeFocus || deleteButton.activeFocus))
+                return
+            if (e.page.cacheBytes > 0 && !e.page.clearing)
+                clearButton.forceActiveFocus()
+            else
+                e.page.focusAfterCache()
+        }
+    }
+    readonly property alias clearButtonItem: clearButton
+    readonly property alias deleteButtonItem: deleteButton
+    readonly property alias keepButtonItem: keepButton
+    readonly property alias choiceItem: choice
+}

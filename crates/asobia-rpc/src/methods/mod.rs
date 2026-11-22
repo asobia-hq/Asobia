@@ -24,6 +24,10 @@
 //! | `saves.restore` | [`saves::RestoreParams`] | [`jobs::JobTicket`] |
 //! | `saves.undo` | [`GameRef`] | [`jobs::JobTicket`] |
 //! | `jobs.cancel` | [`jobs::JobRef`] | [`NoResult`](crate::method::NoResult) |
+//! | `settings.get` (1.2) | [`settings::SettingsGetParams`] | [`settings::SettingsGetResult`] |
+//! | `settings.set` (1.2) | [`settings::SettingsSetParams`] | [`settings::SettingsSetResult`] |
+//! | `trailers.cache.get` (1.2) | [`NoParams`](crate::method::NoParams) | [`media::TrailerCache`] |
+//! | `trailers.cache.clear` (1.2) | [`NoParams`](crate::method::NoParams) | [`media::TrailerCacheCleared`] |
 //!
 //! | Event | Payload |
 //! |---|---|
@@ -36,11 +40,13 @@ pub mod events;
 pub mod handshake;
 pub mod jobs;
 pub mod library;
+pub mod media;
 pub mod saves;
+pub mod settings;
 
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion =
-    handshake::ProtocolVersion { major: 1, minor: 1 };
+    handshake::ProtocolVersion { major: 1, minor: 2 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`
 /// or `local-<uuid>`. Stable across devices.

@@ -82,18 +82,27 @@ Item {
     }
 
     // Nothing may hang: the whole walk has a deadline.
+    readonly property alias hangGuard: hangGuard
     Timer {
+        id: hangGuard
         // A guard against a hang, not a speed limit: a run takes 130 to 155 s when other builds
         // and smoke windows share the machine (22.11.2026), so 160 s cut healthy runs short.
+        // The settings page's walk (SmokeSettings.qml) restarts it with a guard of its own.
         // More when ASOBIA_TRAILER_CYCLES asks for more than 50 trailer cycles, or
         // ASOBIA_FAKE_ONLINE_TRAILER for a trailer of its own.
-        interval: 210000 + Math.max(0, trailers.cycles - 50) * 400
+        interval: 240000 + Math.max(0, trailers.cycles - 50) * 400
                   + (backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "" ? 60000 : 0)
         running: true
         onTriggered: {
             smoke.check("finished within " + Math.round(interval / 1000) + " s (stuck at step " + smoke.step + ")", false)
             smoke.finish()
         }
+    }
+
+    // The settings page, at the end of the walk.
+    SmokeSettings {
+        id: settingsWalk
+        smoke: smoke
     }
 
     // The synthetic trailers (assets/trailers, ASOBIA_FAKE_TRAILERS) as file URLs.
@@ -2311,7 +2320,8 @@ Item {
                 () => { settle.begin(); return "wait" },
                 () => { shell.width = resize.w0; Theme.feather = false },
                 600,
-                () => smoke.finish()
+                // The settings page last (SmokeSettings.qml): it finishes the test.
+                () => { settingsWalk.begin(); return "wait" }
             ]
             next()
         }

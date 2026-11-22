@@ -58,8 +58,15 @@
 //! is under twice its cap. An evicted entry loses `entry.json` first, so a
 //! file the window still holds open leaves no entry behind, only a folder
 //! that a later trim removes. Only names of this layout are touched (and
-//! the first layout's leftovers, an hour old); another daemon's layout is
-//! skipped.
+//! the first layout's leftovers, an hour old, when they hold nothing but
+//! the first layout's file names); another daemon's layout is skipped.
+//!
+//! **Never outside the cache** (red team C1). `media` and `trailers` are
+//! made and opened a step at a time and refused when either is a link or
+//! junction: then nothing is downloaded, answered or trimmed, and the log
+//! says `plain_dir.link`. Every removal goes by handle through
+//! `cache_files::remove_folder`: files one by one, then the empty folder,
+//! never a recursive delete, never through a link.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -70,6 +77,9 @@ use std::time::{Duration, Instant, SystemTime};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use serde::{Deserialize, Serialize};
 
+use asobia_platform::plain_dir::{PlainDir, PlainDirError};
+
+use super::cache_files::{self, Rule};
 use super::hls::{self, HlsError};
 
 pub(super) mod mp4;
@@ -190,6 +200,9 @@ pub enum MediaError {
     Codec,
     #[error("media.io")]
     Io,
+    /// `media` or `trailers` is a link or junction: nothing goes there.
+    #[error("media.root_link")]
+    RootLink,
 }
 
 impl MediaError {
@@ -203,6 +216,7 @@ impl MediaError {
             Self::NotAPiece => "media.not_a_piece",
             Self::Codec => "media.codec",
             Self::Io => "media.io",
+            Self::RootLink => "media.root_link",
         }
     }
 
@@ -225,6 +239,9 @@ pub enum Answer {
     Pending { progress: Option<f32> },
     /// Neither a download of this run nor a complete entry.
     Missing,
+    /// The cache folder is a link or junction: no trailer, nothing is
+    /// downloaded (red team C1).
+    Refused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,7 +349,10 @@ fn codecs_ok(c: &str) -> bool {
 
 /// The cache of one data folder.
 pub struct MediaCache {
+    data_dir: PathBuf,
     root: PathBuf,
+    /// Held by housekeeping and by clearing: one at a time.
+    housekeeping: Mutex<()>,
     caps: Caps,
     /// The downloads of this run, by app id.
     live: Mutex<HashMap<u32, Arc<Live>>>,
@@ -348,12 +368,46 @@ pub struct MediaCache {
 impl MediaCache {
     pub fn new(data_dir: &Path, caps: Caps) -> Self {
         Self {
+            data_dir: data_dir.to_path_buf(),
             root: data_dir.join(MEDIA_FOLDER[0]).join(MEDIA_FOLDER[1]),
+            housekeeping: Mutex::new(()),
             caps,
             live: Mutex::new(HashMap::new()),
             closing: Mutex::new(Vec::new()),
             rate: Mutex::new(None),
         }
+    }
+
+    pub(super) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(super) fn housekeeping(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.housekeeping.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The folders (names) of this run's downloads and of downloads whose views still wait
+    /// for their end: their views are being written.
+    pub(super) fn busy_folders(&self) -> Vec<String> {
+        let mut dirs: Vec<PathBuf> = self.live().values().map(|l| l.dir.clone()).collect();
+        dirs.extend(self.closing().iter().map(|l| l.dir.clone()));
+        dirs.iter()
+            .filter_map(|d| d.file_name()?.to_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// An entry folder of the format's other version (another daemon's): never touched.
+    pub(super) fn foreign_version(&self, name: &str) -> bool {
+        entry_version(&self.root.join(name)).is_some_and(|v| v != u64::from(ENTRY_VERSION))
+    }
+
+    /// The cache folder is there and no link (`Ok(None)`: not there yet).
+    fn open_root(&self) -> Result<Option<PlainDir>, PlainDirError> {
+        cache_files::open_root(&self.data_dir)
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<Live>>> {
@@ -378,6 +432,9 @@ impl MediaCache {
     /// a view of this download and only wants to know how it stands, so no new view is made
     /// (the newest is named; each view costs a rewrite per piece).
     pub fn answer(&self, appid: u32, source: &str, playing: bool) -> Answer {
+        if matches!(self.open_root(), Err(PlainDirError::Link)) {
+            return Answer::Refused;
+        }
         self.retry_ends();
         let live = self.live().get(&appid).cloned();
         if let Some(live) = live
@@ -458,8 +515,12 @@ impl MediaCache {
         source: &HttpsUrl,
         hosts: &[&str],
     ) -> Result<PathBuf, MediaError> {
-        std::fs::create_dir_all(&self.root).map_err(|_| MediaError::Io)?;
-        let dir = self.root.join(format!("{appid}-{LAYOUT}-{:016x}", nonce()));
+        let root = cache_files::make_root(&self.data_dir).map_err(|e| match e {
+            PlainDirError::Link => MediaError::RootLink,
+            _ => MediaError::Io,
+        })?;
+        let name = format!("{appid}-{LAYOUT}-{:016x}", nonce());
+        let dir = self.root.join(&name);
         std::fs::create_dir(&dir).map_err(|_| MediaError::Io)?;
         let live = Arc::new(Live::new(
             dir.clone(),
@@ -497,13 +558,15 @@ impl MediaCache {
         }
         if result.is_err() && !live.handed_out() {
             // Nothing was handed out: nobody plays it.
-            let _ = std::fs::remove_dir_all(&dir);
+            let _housekeeping = self.housekeeping();
+            cache_files::remove_folder(&root, &name, &entry_rule());
         }
         let seconds = started.elapsed().as_secs_f64();
         if fetched > 1024 * 1024 && seconds > 0.0 {
             *self.rate.lock().unwrap_or_else(|p| p.into_inner()) = Some(fetched as f64 / seconds);
         }
-        self.trim(Some(appid));
+        // A cache folder that turned into a link is refused there (and logged by the caller).
+        let _ = self.trim(Some(appid));
         result.map(|()| dir.join(hls::MASTER_NAME))
     }
 
@@ -514,28 +577,34 @@ impl MediaCache {
     /// run or `keep`; an entry a window was handed in the last [`IN_USE`]
     /// only while the cache is under twice its cap, and at most
     /// [`PROTECTED_MOST`] of them. Bytes are counted on disk.
-    pub fn trim(&self, keep: Option<u32>) {
-        self.trim_at(keep, SystemTime::now());
+    ///
+    /// `Err(PlainDirError::Link)`: the cache folder is a link or junction,
+    /// nothing was touched (the caller logs it).
+    pub fn trim(&self, keep: Option<u32>) -> Result<(), PlainDirError> {
+        self.trim_at(keep, SystemTime::now())
     }
 
     /// [`MediaCache::trim`] as if it were `now` (tests look ahead in time).
-    fn trim_at(&self, keep: Option<u32>, now: SystemTime) {
+    fn trim_at(&self, keep: Option<u32>, now: SystemTime) -> Result<(), PlainDirError> {
         self.retry_ends();
-        let Ok(list) = std::fs::read_dir(&self.root) else {
-            return;
+        let Some(root) = self.open_root()? else {
+            return Ok(());
+        };
+        let _housekeeping = self.housekeeping();
+        let Ok(list) = root.entries() else {
+            return Ok(());
         };
         let mut running: Vec<PathBuf> = self.live().values().map(|l| l.dir.clone()).collect();
         running.extend(self.closing().iter().map(|l| l.dir.clone()));
         let older = |t: SystemTime, age: Duration| now.duration_since(t).is_ok_and(|d| d > age);
         let mut entries: Vec<Kept> = Vec::new();
         let mut total = 0u64;
-        for item in list.flatten() {
-            let path = item.path();
-            let name = item.file_name().to_string_lossy().into_owned();
-            let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
-            if !is_dir {
+        for item in list {
+            if item.kind != asobia_platform::plain_dir::EntryKind::Dir {
                 continue;
             }
+            let name = item.name;
+            let path = self.root.join(&name);
             match classify(&name) {
                 Folder::Entry(appid) => {
                     let bytes = folder_bytes(&path);
@@ -552,26 +621,26 @@ impl MediaCache {
                             let made = modified(&path.join(ENTRY_FILE));
                             entries.push(Kept {
                                 appid,
+                                name: name.clone(),
                                 // The order: when last played, else when made.
                                 used: played.unwrap_or(made),
                                 made,
                                 played,
-                                bytes,
                                 path,
                             });
                         }
                         None => {
-                            if older(newest_change(&path), STALE_PARTIAL)
-                                && std::fs::remove_dir_all(&path).is_ok()
-                            {
-                                total = total.saturating_sub(bytes);
+                            if older(newest_change(&path), STALE_PARTIAL) {
+                                let removal =
+                                    cache_files::remove_folder(&root, &name, &entry_rule());
+                                total = total.saturating_sub(removal.freed);
                             }
                         }
                     }
                 }
                 Folder::Legacy => {
                     if older(newest_change(&path), LEGACY_STALE) {
-                        let _ = std::fs::remove_dir_all(&path);
+                        cache_files::remove_folder(&root, &name, &legacy_rule());
                     }
                 }
                 Folder::Other => {}
@@ -600,7 +669,7 @@ impl MediaCache {
             let replaced = kept.last().is_some_and(|k| k.appid == entry.appid);
             if replaced {
                 if !in_use(&entry.path, total) {
-                    total = total.saturating_sub(evict(&entry.path, entry.bytes));
+                    total = total.saturating_sub(evict(&root, &entry.name));
                 }
                 continue;
             }
@@ -614,21 +683,23 @@ impl MediaCache {
             if Some(entry.appid) == keep || in_use(&entry.path, total) {
                 continue;
             }
-            total = total.saturating_sub(evict(&entry.path, entry.bytes));
+            total = total.saturating_sub(evict(&root, &entry.name));
         }
+        Ok(())
     }
 }
 
 /// A complete entry as housekeeping sees it.
 struct Kept {
     appid: u32,
+    /// Its folder's name in the cache.
+    name: String,
     /// Last played, else made.
     used: SystemTime,
     /// When it was complete.
     made: SystemTime,
     /// Last handed out to a window, if ever.
     played: Option<SystemTime>,
-    bytes: u64,
     path: PathBuf,
 }
 
@@ -636,12 +707,91 @@ struct Kept {
 /// entry at all, then the rest. A file a window still holds open stays
 /// (Windows), and the folder, now without `entry.json`, goes with a later
 /// trim once it is stale (red team I2). The bytes it freed.
-fn evict(dir: &Path, bytes: u64) -> u64 {
-    if std::fs::remove_file(dir.join(ENTRY_FILE)).is_err() {
-        return 0;
+fn evict(root: &PlainDir, name: &str) -> u64 {
+    cache_files::remove_folder(
+        root,
+        name,
+        &Rule {
+            first: Some(ENTRY_FILE),
+            ..entry_rule()
+        },
+    )
+    .freed
+}
+
+/// How an entry folder of this layout is removed: the daemon's names only,
+/// anything else in it stays (and keeps the folder).
+pub(super) fn entry_rule() -> Rule<'static> {
+    Rule {
+        ours: &is_entry_file,
+        first: None,
+        all_or_nothing: false,
     }
-    let _ = std::fs::remove_dir_all(dir);
-    bytes.saturating_sub(folder_bytes(dir))
+}
+
+/// How a folder of the first layout is removed: only when it holds nothing
+/// but the first layout's file names (no subfolder, no link, nothing else),
+/// file by file; otherwise it is not touched at all.
+pub(super) fn legacy_rule() -> Rule<'static> {
+    Rule {
+        ours: &is_legacy_file,
+        first: None,
+        all_or_nothing: true,
+    }
+}
+
+/// `v-init.mp4`, `a-00001.mp4` and the like (`hls::init_name`, `hls::segment_name`).
+fn is_piece(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix("v-")
+        .or_else(|| name.strip_prefix("a-"))
+        .and_then(|r| r.strip_suffix(".mp4"))
+    else {
+        return false;
+    };
+    rest == "init" || (rest.len() == 5 && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A name this layout writes into an entry folder: the pieces, the
+/// playlists, the views (`view-<n>.m3u8`, `view-<n>-v.m3u8`, `view-<n>-a.m3u8`),
+/// `entry.json`, `played`, and the drafts of any of them.
+pub(super) fn is_entry_file(name: &str) -> bool {
+    let name = name.strip_suffix(".draft").unwrap_or(name);
+    if is_piece(name)
+        || matches!(
+            name,
+            ENTRY_FILE | PLAYED_FILE | hls::MASTER_NAME | "video.m3u8" | "audio.m3u8"
+        )
+    {
+        return true;
+    }
+    let Some(view) = name
+        .strip_prefix("view-")
+        .and_then(|r| r.strip_suffix(".m3u8"))
+    else {
+        return false;
+    };
+    let n = view
+        .strip_suffix("-v")
+        .or_else(|| view.strip_suffix("-a"))
+        .unwrap_or(view);
+    !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A name the first layout wrote: its pieces, its playlists, `video.mp4`
+/// and `entry.json`.
+pub(super) fn is_legacy_file(name: &str) -> bool {
+    is_piece(name)
+        || matches!(
+            name,
+            ENTRY_FILE | hls::MASTER_NAME | "video.m3u8" | "audio.m3u8" | "video.mp4"
+        )
+}
+
+/// The entry in `dir` was handed out to a window within [`IN_USE`] of
+/// `now` (its `played` mark): it may be playing.
+pub(super) fn in_use(dir: &Path, now: SystemTime) -> bool {
+    played_at(dir).is_some_and(|t| now.duration_since(t).map_or(true, |age| age <= IN_USE))
 }
 
 /// Marks an entry handed out to a window now.
@@ -664,8 +814,8 @@ fn played_at(dir: &Path) -> Option<SystemTime> {
 }
 
 /// What a folder in the cache is, by its name.
-#[derive(Debug, PartialEq, Eq)]
-enum Folder {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Folder {
     /// `<appid>-v2-<16 hex>`: an entry of this layout.
     Entry(u32),
     /// The first layout: `<appid>`, `<appid>.part-<n>`, `<appid>.old-<n>`.
@@ -674,7 +824,7 @@ enum Folder {
     Other,
 }
 
-fn classify(name: &str) -> Folder {
+pub(super) fn classify(name: &str) -> Folder {
     let digits = |s: &str| !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit());
     if let Some((appid, rest)) = name.split_once('-')
         && digits(appid)
@@ -1545,7 +1695,7 @@ pub(crate) mod tests {
             assert!(folder.join(name).exists(), "{name}");
         }
         assert_eq!(second.answer(10, master().as_str(), false), Answer::Missing);
-        second.trim(None);
+        second.trim(None).unwrap();
         assert!(
             folder.exists(),
             "kept while something may still write to it"
@@ -1562,10 +1712,12 @@ pub(crate) mod tests {
         std::fs::write(stale.join("v-00001.mp4"), mp4_box(b"styp", 100)).unwrap();
         let third = MediaCache::new(other.path(), Caps::default());
         assert_eq!(third.answer(10, master().as_str(), false), Answer::Missing);
-        third.trim(None);
+        third.trim(None).unwrap();
         assert!(stale.exists(), "fresh: maybe another daemon's download");
         // An hour on.
-        third.trim_at(None, later(Duration::from_secs(3600)));
+        third
+            .trim_at(None, later(Duration::from_secs(3600)))
+            .unwrap();
         assert!(
             !stale.exists(),
             "a download nothing wrote to for long is gone"
@@ -1818,14 +1970,14 @@ pub(crate) mod tests {
         .unwrap();
         age(1, 60, true);
         age(3, 30, true);
-        cache.trim(None);
+        cache.trim(None).unwrap();
         assert!(
             entry_of(1).is_some() && entry_of(3).is_some(),
             "in use: kept"
         );
         age(1, 3 * 3600, true);
         age(3, 2 * 3600, true);
-        cache.trim(None);
+        cache.trim(None).unwrap();
         assert_eq!(the_entries(dir.path()).len(), 1, "one went to make room");
     }
 
@@ -1886,7 +2038,7 @@ pub(crate) mod tests {
                 ..Caps::default()
             },
         );
-        over.trim(None);
+        over.trim(None).unwrap();
         let left: u64 = the_entries(other.path())
             .iter()
             .map(|p| folder_bytes(p))
@@ -1902,9 +2054,11 @@ pub(crate) mod tests {
             .download(&FakeCdn::steam_like(), 10, &master(), HOSTS)
             .unwrap();
         let folder = master_path.parent().unwrap();
-        let freed = evict(folder, folder_bytes(folder));
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        let root = cache_files::open_root(dir.path()).unwrap().unwrap();
+        let freed = evict(&root, name);
         assert!(freed > 0 && !folder.exists());
-        assert_eq!(evict(folder, 100), 0, "nothing left to remove");
+        assert_eq!(evict(&root, name), 0, "nothing left to remove");
         assert_eq!(cache.answer(10, master().as_str(), false), Answer::Missing);
     }
 
@@ -1930,7 +2084,7 @@ pub(crate) mod tests {
             &first.parent().unwrap().join(PLAYED_FILE),
             SystemTime::now() - Duration::from_secs(3 * 3600),
         );
-        cache.trim(None);
+        cache.trim(None).unwrap();
         assert!(!first.exists() && second.exists());
         assert_eq!(
             cache.answer(10, master().as_str(), false),
@@ -1955,14 +2109,21 @@ pub(crate) mod tests {
         let users = make("notes", None);
         let legacy = make("12", Some("{\"v\":1}"));
         let legacy_part = make("13.part-123", None);
+        // The first layout's folder with something else in it: never touched (red team C1).
+        let legacy_photo = make("2024", None);
+        std::fs::write(legacy_photo.join("photo.jpg"), b"jpg").unwrap();
+        let legacy_sub = make("14", Some("{\"v\":1}"));
+        std::fs::create_dir(legacy_sub.join("sub")).unwrap();
         let cache = cache(dir.path());
-        cache.trim(None);
+        cache.trim(None).unwrap();
         assert!(
             legacy.exists() && legacy_part.exists(),
             "the first layout's leftovers stay for an hour first"
         );
         // Two hours on.
-        cache.trim_at(None, later(Duration::from_secs(2 * 3600)));
+        cache
+            .trim_at(None, later(Duration::from_secs(2 * 3600)))
+            .unwrap();
         assert!(later_layout.exists(), "a later layout is not ours");
         assert!(
             later_version.exists(),
@@ -1972,6 +2133,10 @@ pub(crate) mod tests {
         assert!(
             !legacy.exists() && !legacy_part.exists(),
             "then the first layout's leftovers go"
+        );
+        assert!(
+            legacy_photo.join("photo.jpg").exists() && legacy_sub.join("sub").exists(),
+            "but only when they hold nothing but the first layout's names"
         );
         assert_eq!(classify("10-v2-0123456789abcdef"), Folder::Entry(10));
         for other in [

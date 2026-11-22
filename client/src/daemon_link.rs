@@ -24,14 +24,22 @@ use std::time::{Duration, Instant};
 
 use asobia_platform::background::spawn_background;
 use asobia_platform::channel::{ChannelError, ChannelName, Stream, read_redirect};
-use asobia_rpc::error::codes;
+use asobia_rpc::error::{codes, looks_like_method_name};
+use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::handshake::HelloResult;
 use asobia_rpc::methods::library::{
     GameInstall, GameSummary, GameTrailer, GameTrailerParams, GameTrailerResult, LibraryList,
     LibraryListParams, LibraryListResult,
 };
+use asobia_rpc::methods::media::{
+    TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
+};
+use asobia_rpc::methods::settings::{
+    SettingsGet, SettingsGetParams, SettingsSet, SettingsSetParams,
+};
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, StreamTransport, Transport};
+use serde_json::{Map, Value};
 
 use crate::fake_daemon;
 
@@ -40,10 +48,54 @@ pub const FEATURE_INSTALL: &str = "install";
 /// The hello feature of a daemon that answers `game.trailer` (protocol 1.1).
 pub const FEATURE_TRAILERS: &str = "trailers";
 
+/// The hello feature of a daemon that answers `settings.get` and `settings.set` (1.2).
+pub const FEATURE_SETTINGS: &str = "settings";
+/// The hello feature of a daemon that answers `trailers.cache.get` and `.clear` (1.2).
+pub const FEATURE_TRAILER_CACHE: &str = "trailer_cache";
+
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
 pub fn supports(link: &Link, feature: &str) -> bool {
-    link.hello.protocol.minor >= 1 && link.hello.features.iter().any(|f| f == feature)
+    supports_since(link, 1, feature)
+}
+
+/// [`supports`] for a feature of minor `minor` (1.2: `minor` 2).
+pub fn supports_since(link: &Link, minor: u32, feature: &str) -> bool {
+    link.hello.protocol.minor >= minor && link.hello.features.iter().any(|f| f == feature)
+}
+
+/// `settings.get` of every key: the stored values, or the defaults (protocol 1.2).
+pub fn settings(link: &Link) -> Result<Map<String, Value>, LinkError> {
+    link.client
+        .call::<SettingsGet>(&SettingsGetParams::default())
+        .map(|r| r.values)
+        .map_err(LinkError::Call)
+}
+
+/// `settings.set`: the value as the daemon stored it.
+pub fn set_setting(link: &Link, key: &str, value: Value) -> Result<Value, LinkError> {
+    let params = SettingsSetParams {
+        key: key.to_owned(),
+        value,
+    };
+    link.client
+        .call::<SettingsSet>(&params)
+        .map(|r| r.value)
+        .map_err(LinkError::Call)
+}
+
+/// `trailers.cache.get`: what the daemon's trailer cache holds.
+pub fn trailer_cache(link: &Link) -> Result<TrailerCache, LinkError> {
+    link.client
+        .call::<TrailerCacheGet>(&NoParams {})
+        .map_err(LinkError::Call)
+}
+
+/// `trailers.cache.clear`: deletes the daemon's trailer files.
+pub fn clear_trailer_cache(link: &Link) -> Result<TrailerCacheCleared, LinkError> {
+    link.client
+        .call::<TrailerCacheClear>(&NoParams {})
+        .map_err(LinkError::Call)
 }
 
 /// `game.install`: the daemon opens the store's download of the game.
@@ -203,7 +255,10 @@ impl LinkError {
             | Self::NoDaemon
             | Self::Start(_)
             | Self::StartTimeout => "link.connect_failed".into(),
-            Self::Call(CallError::Rpc(e)) => e.kind.clone(),
+            // Only a key the window could translate: anything else from the daemon is
+            // a fixed key (it is logged and shown, so it must stay a short machine word).
+            Self::Call(CallError::Rpc(e)) if looks_like_method_name(&e.kind) => e.kind.clone(),
+            Self::Call(CallError::Rpc(_)) => "rpc.bad_kind".into(),
             Self::Call(CallError::Timeout(_)) => "link.timeout".into(),
             Self::Call(CallError::Disconnected) => "link.disconnected".into(),
             Self::Call(_) => "link.protocol".into(),
@@ -245,6 +300,11 @@ fn source(env: impl Fn(&str) -> Option<String>) -> Source {
         _ if set("ASOBIA_SMOKE") || set("ASOBIA_FAKE") => Source::Fake,
         _ => Source::Real,
     }
+}
+
+/// Whether this window talks to the fake daemon (the smoke test, development).
+pub fn uses_fake_daemon() -> bool {
+    source(|name| std::env::var(name).ok()) == Source::Fake
 }
 
 /// Opens the connection and does the handshake.
@@ -297,7 +357,7 @@ fn daemon_program() -> Result<PathBuf, LinkError> {
 
 /// The daemon's data folder (`ASOBIA_DATA_DIR`, as the daemon reads it), where it records
 /// an alternative channel when its own is held by someone else.
-fn data_dir() -> Option<PathBuf> {
+pub fn data_dir() -> Option<PathBuf> {
     match std::env::var_os("ASOBIA_DATA_DIR").filter(|d| !d.is_empty()) {
         Some(dir) => Some(PathBuf::from(dir)).filter(|d| d.is_absolute()),
         None => asobia_platform::asobia_data_dir(),
@@ -564,6 +624,32 @@ mod tests {
         link.hello.protocol.minor = 1;
         link.hello.features.clear();
         assert!(!supports(&link, FEATURE_TRAILERS));
+    }
+
+    /// Red team: an error kind from the daemon that is no key is not passed on.
+    #[test]
+    fn only_key_shaped_error_kinds_are_passed_on() {
+        let call = |kind: &str| {
+            LinkError::Call(CallError::Rpc(asobia_rpc::RpcError {
+                code: 1,
+                kind: kind.into(),
+                retryable: false,
+                params: serde_json::Map::new(),
+            }))
+            .kind()
+        };
+        assert_eq!(call("settings.not_saved"), "settings.not_saved");
+        let long = "k".repeat(65);
+        for odd in [
+            "a/b",
+            "line\nbreak",
+            "",
+            long.as_str(),
+            "<b>x</b>",
+            "spa ce",
+        ] {
+            assert_eq!(call(odd), "rpc.bad_kind", "{odd:?}");
+        }
     }
 
     #[test]

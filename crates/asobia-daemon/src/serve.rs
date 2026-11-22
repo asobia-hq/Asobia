@@ -35,6 +35,7 @@ use crate::config::Config;
 use crate::library::{Library, sync_steam};
 use crate::log::Log;
 use crate::methods::{self, Services};
+use crate::settings::Settings;
 use crate::trailers::Trailers;
 
 /// The database file in the data folder, shared with the command line.
@@ -132,13 +133,22 @@ pub fn run_with(
         Arc::clone(&log),
     );
 
+    let trailers = Arc::new(Trailers::new(
+        outside.fetch,
+        Some(&config.data_dir),
+        Arc::clone(&log),
+    ));
+    let settings = Arc::new(Settings::new(
+        store.clone(),
+        Arc::clone(&trailers),
+        Arc::clone(&log),
+    ));
+    // Before the first client: a network switched off stays off from the start.
+    settings.apply_stored();
     let services = Services {
         opener: outside.opener,
-        trailers: Arc::new(Trailers::new(
-            outside.fetch,
-            Some(&config.data_dir),
-            Arc::clone(&log),
-        )),
+        trailers,
+        settings,
         log: Arc::clone(&log),
     };
     let server = Arc::new(

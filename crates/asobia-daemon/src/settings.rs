@@ -1,0 +1,267 @@
+//! `settings.get` and `settings.set`: the user's settings in the database
+//! (`setting` table), checked against the allowlist of the protocol
+//! (`asobia_rpc::methods::settings::SETTINGS`).
+//!
+//! The daemon acts on one of them itself: `trailers.download`, the network
+//! switch of the trailer lookup ([`Settings::apply`]). The others belong to
+//! the window; the daemon only keeps them.
+//!
+//! **The switch fails closed.** Storing a value and acting on it happen
+//! under one lock, so two changes at once can never leave the database
+//! saying off and the network on (red team). Off is acted on even when it
+//! cannot be stored; on only once it is stored. At start, a value that
+//! cannot be read, or one that is not a bool, is off.
+
+use std::sync::{Arc, Mutex};
+
+use asobia_rpc::RpcError;
+use asobia_rpc::error::codes;
+use asobia_rpc::methods::settings::{self, SETTINGS, keys};
+use asobia_store::Store;
+use jiff::Timestamp;
+use serde_json::{Map, Value};
+
+use crate::log::Log;
+use crate::trailers::Trailers;
+
+pub struct Settings {
+    store: Store,
+    trailers: Arc<Trailers>,
+    log: Arc<Log>,
+    /// Held while a value is stored and acted on.
+    writing: Mutex<()>,
+}
+
+impl Settings {
+    pub fn new(store: Store, trailers: Arc<Trailers>, log: Arc<Log>) -> Self {
+        Self {
+            store,
+            trailers,
+            log,
+            writing: Mutex::new(()),
+        }
+    }
+
+    /// The values of `wanted` (every key when empty): stored, or default.
+    pub fn get(&self, wanted: &[String]) -> Result<Map<String, Value>, RpcError> {
+        let specs = if wanted.is_empty() {
+            SETTINGS.iter().collect::<Vec<_>>()
+        } else {
+            wanted
+                .iter()
+                .map(|k| settings::known(k))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut values = Map::new();
+        for spec in specs {
+            let stored = self.stored(spec.key)?;
+            let broken = stored.as_ref().is_some_and(|v| spec.canonical(v).is_none());
+            let value = if broken && spec.key == keys::TRAILERS_DOWNLOAD {
+                // As the daemon acts on it: a broken switch is off.
+                Value::Bool(false)
+            } else {
+                spec.read(stored.as_ref())
+            };
+            values.insert(spec.key.to_owned(), value);
+        }
+        Ok(values)
+    }
+
+    /// Checks and stores one value; answers it as stored.
+    pub fn set(&self, key: &str, value: &Value) -> Result<Value, RpcError> {
+        let value = settings::check(key, value)?;
+        let key = key.to_owned();
+        let _writing = self.writing.lock().unwrap_or_else(|p| p.into_inner());
+        // Turning the network off never waits for the database.
+        let closes = key == keys::TRAILERS_DOWNLOAD && value == Value::Bool(false);
+        if closes {
+            self.apply(&key, &value);
+        }
+        let to_store = value.clone();
+        let stored = {
+            let key = key.clone();
+            self.store
+                .write(move |w| w.set_setting(&key, &to_store, Timestamp::now()))
+        };
+        if let Err(e) = stored {
+            self.log
+                .line(&format!("settings: cannot store a value: {}", e.key()));
+            return Err(RpcError::new(codes::SETTING_NOT_SAVED));
+        }
+        if !closes {
+            self.apply(&key, &value);
+        }
+        Ok(value)
+    }
+
+    /// What the daemon does with a value: `trailers.download` switches the
+    /// trailer lookup's network on or off.
+    fn apply(&self, key: &str, value: &Value) {
+        if key == keys::TRAILERS_DOWNLOAD {
+            let on = value.as_bool().unwrap_or(true);
+            self.trailers.set_downloads(on);
+            self.log.line(if on {
+                "settings: trailer downloads on"
+            } else {
+                "settings: trailer downloads off"
+            });
+        }
+    }
+
+    /// At start: the stored values the daemon acts on.
+    pub fn apply_stored(&self) {
+        let _writing = self.writing.lock().unwrap_or_else(|p| p.into_inner());
+        let raw = self
+            .store
+            .read(|r| r.setting::<Value>(keys::TRAILERS_DOWNLOAD));
+        let on = match raw {
+            // Nothing stored: the default (on, D11).
+            Ok(None) => true,
+            Ok(Some(Value::Bool(on))) => on,
+            // Something else, or nothing readable: off (fail closed).
+            Ok(Some(_)) => {
+                self.log
+                    .line("settings: the stored trailer download switch is not a bool");
+                false
+            }
+            Err(e) => {
+                self.log
+                    .line(&format!("settings: cannot read them: {}", e.key()));
+                false
+            }
+        };
+        self.trailers.set_downloads(on);
+        if !on {
+            self.log.line("settings: trailer downloads off");
+        }
+    }
+
+    fn stored(&self, key: &str) -> Result<Option<Value>, RpcError> {
+        self.store.read(|r| r.setting::<Value>(key)).or_else(|e| {
+            // A value that is not JSON at all (a hand-edited database) reads as none.
+            if e.key() == "store.bad_row" {
+                return Ok(None);
+            }
+            self.log
+                .line(&format!("settings: cannot read a value: {}", e.key()));
+            Err(RpcError::internal())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asobia_net::{Fetch, HttpsUrl, NetError};
+    use serde_json::json;
+
+    struct NoNet;
+    impl Fetch for NoNet {
+        fn get(&self, _: &HttpsUrl, _: u64) -> Result<Vec<u8>, NetError> {
+            Err(NetError::Unreachable)
+        }
+    }
+
+    fn settings(dir: &std::path::Path) -> (Settings, Arc<Trailers>) {
+        let log = Arc::new(Log::open(dir, false));
+        let store = Store::open(&dir.join("asobia.db")).unwrap();
+        let trailers = Arc::new(Trailers::new(Arc::new(NoNet), Some(dir), Arc::clone(&log)));
+        (Settings::new(store, Arc::clone(&trailers), log), trailers)
+    }
+
+    #[test]
+    fn values_are_checked_stored_and_survive_a_new_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = settings(dir.path());
+        let all = s.get(&[]).unwrap();
+        assert_eq!(all.len(), SETTINGS.len());
+        assert_eq!(all["ui.theme"], json!("system"));
+        assert_eq!(s.set("ui.theme", &json!("light")).unwrap(), json!("light"));
+        assert_eq!(
+            s.set("ui.theme", &json!("plaid")).unwrap_err().kind,
+            "settings.invalid_value"
+        );
+        assert_eq!(
+            s.get(&["nope.key".into()]).unwrap_err().kind,
+            "settings.unknown_key"
+        );
+        drop(s);
+        let (again, _) = settings(dir.path());
+        assert_eq!(
+            again.get(&["ui.theme".into()]).unwrap()["ui.theme"],
+            json!("light")
+        );
+    }
+
+    #[test]
+    fn a_stored_value_that_does_not_fit_reads_as_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = settings(dir.path());
+        s.store
+            .write(|w| w.set_setting("ui.theme", &json!(42), Timestamp::now()))
+            .unwrap();
+        assert_eq!(s.get(&[]).unwrap()["ui.theme"], json!("system"));
+    }
+
+    /// Red team 4: four changes of the switch at once, many times. The database and the
+    /// network must agree after every round.
+    #[test]
+    fn changes_at_once_leave_the_store_and_the_network_agreeing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, trailers) = settings(dir.path());
+        let s = Arc::new(s);
+        for round in 0..400 {
+            let barrier = Arc::new(std::sync::Barrier::new(4));
+            let threads: Vec<_> = [false, true, false, true]
+                .into_iter()
+                .map(|v| {
+                    let (s, barrier) = (Arc::clone(&s), Arc::clone(&barrier));
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        s.set("trailers.download", &json!(v)).unwrap();
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap();
+            }
+            let stored =
+                s.get(&["trailers.download".into()]).unwrap()["trailers.download"] == json!(true);
+            assert_eq!(stored, trailers.downloads_on(), "round {round}");
+        }
+    }
+
+    /// Fail closed: a stored switch that is not a bool starts off.
+    #[test]
+    fn a_broken_stored_switch_starts_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, trailers) = settings(dir.path());
+        s.store
+            .write(|w| w.set_setting("trailers.download", &json!("yes"), Timestamp::now()))
+            .unwrap();
+        s.apply_stored();
+        assert!(!trailers.downloads_on());
+        assert_eq!(s.get(&[]).unwrap()["trailers.download"], json!(false));
+    }
+
+    #[test]
+    fn the_network_switch_reaches_the_trailers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, trailers) = settings(dir.path());
+        assert!(trailers.downloads_on());
+        s.set("trailers.download", &json!(false)).unwrap();
+        assert!(!trailers.downloads_on());
+        drop(s);
+        drop(trailers);
+        // A new start reads it back.
+        let (s, trailers) = settings(dir.path());
+        assert!(
+            trailers.downloads_on(),
+            "on until the stored value is applied"
+        );
+        s.apply_stored();
+        assert!(!trailers.downloads_on());
+        s.set("trailers.download", &json!(true)).unwrap();
+        assert!(trailers.downloads_on());
+    }
+}

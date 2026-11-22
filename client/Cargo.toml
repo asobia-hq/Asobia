@@ -23,6 +23,8 @@ cxx-qt-lib = { version = "=0.10.0", default-features = false, features = ["qt_gu
 jiff = { version = "1.0.0", default-features = false, features = ["std"] }  # Unlicense OR MIT
 # Rust port of material-color-utilities (HCT, dynamic schemes). 0.5 needs Rust 1.97.
 material-colors = "0.4.2"                                                  # MIT OR Apache-2.0
+# Setting values (bool, text, lists) as the protocol carries them; already in the tree.
+serde_json = "1"                                                           # MIT OR Apache-2.0
 # NFD and combining marks, for search that finds "Cafe" in "Café" and "елка" in "Ёлка".
 unicode-normalization = "0.1"                                             # MIT OR Apache-2.0
 

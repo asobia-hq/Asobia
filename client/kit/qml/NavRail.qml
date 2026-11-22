@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Shapes
 import QtQuick.Effects
 
 // M3 Expressive navigation rail with both forms: collapsed (96 px, label under the icon) and
@@ -62,41 +61,16 @@ Item {
         target: rail.expanded ? 1 : 0
     }
 
-    // Brand mark: the logo's "play" spiral on a nine-sided cookie (the logo's cloud has nine
-    // bumps too), the one decorative shape of the shell. Drawn as paths, so it needs no font
-    // and renders the same everywhere.
+    // Brand mark (BrandMark.qml), the one decorative shape of the shell.
     Item {
         id: brand
         x: 28 + (20 - 28) * rail.e
         y: 20
         width: 40
         height: 40
-        MorphShape {
+        BrandMark {
             anchors.fill: parent
-            from: "cookie9"
-            to: "sunny"
-            progress: Math.max(0, Math.min(1, brandHover.value))
-            rotationDeg: brandHover.value * 20
-            color: Theme.primary
-        }
-        // The spiral of assets/logo/asobia-mark.svg in its own units (centred on 0,0, stroke
-        // 11), scaled to the 40 px mark the way the SVG scales it.
-        Shape {
-            x: 20.8
-            y: 20.4
-            scale: 0.304
-            transformOrigin: Item.TopLeft
-            preferredRendererType: Shape.CurveRenderer
-            ShapePath {
-                fillColor: "transparent"
-                strokeColor: Theme.contentPrimary
-                strokeWidth: 11
-                capStyle: ShapePath.RoundCap
-                joinStyle: ShapePath.RoundJoin
-                PathSvg {
-                    path: "M-26 32 L-26 -26 Q-26 -34 -17.2 -29.2 L27.2 -4.8 Q36 0 27.2 4.8 L-6 23.1 Q-13 26.9 -13 18.9 L-13 -3.9 Q-13 -11.9 -5.9 -8.1 L7 -1"
-                }
-            }
+            lift: brandHover.value
         }
         Spring {
             id: brandHover
@@ -358,6 +332,10 @@ Item {
             id: settingsButton
             size: 48
             icon: "settings"
+            // Lit while the settings page is open (it is no destination of the list above).
+            variant: selected ? "tonal" : "standard"
+            toggle: true
+            selected: rail.current === rail.settingsIndex
             tip: rail.settingsTip
             onClicked: rail.navigate(rail.settingsIndex)
         }
