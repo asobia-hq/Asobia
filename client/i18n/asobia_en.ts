@@ -277,6 +277,10 @@
             <source>Games</source>
             <translation>Games</translation>
         </message>
+        <message id="library.scrollbar">
+            <source>Library scroll bar</source>
+            <translation>Library scroll bar</translation>
+        </message>
         <message id="library.search_title">
             <source>Search</source>
             <translation>Search</translation>

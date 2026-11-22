@@ -207,7 +207,10 @@ QtObject {
         effectsDefault: [1600, 1.0],
         effectsSlow: [800, 1.0],
         // Loading indicator morph (Compose LoadingIndicator).
-        loadingMorph: [200, 0.6]
+        loadingMorph: [200, 0.6],
+        // Scrolling by the wheel and by the scrollbar's track: critically damped (no swing
+        // past the bounds), close to the target in about 170 ms.
+        scroll: [800, 1.0]
     })
 
     // ------------------------------------------------------------------ type
@@ -345,4 +348,7 @@ QtObject {
     // card size) at most this often; the cards then glide into it on springs (a wait between
     // steps, not motion).
     readonly property int layoutStep: 120
+    // One line of a mouse wheel notch in the library grid (px); a notch scrolls the system's
+    // lines per notch (3 by default) of these.
+    readonly property real wheelLine: 40
 }
