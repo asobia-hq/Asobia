@@ -37,25 +37,40 @@ pub const SECRET_SETTING: &str = "accounts.key_secret";
 /// This installation's key for account keys: read from the database, or
 /// made (random) and kept there on first use. A new database makes new
 /// keys, which only resets the window's account filter.
+///
+/// Two first calls at once agree: the key is made, if still missing, and
+/// read back in one write transaction (the database has one writer), so
+/// the second never overwrites the first's key (red team 22.11.2026).
 pub fn account_secret(store: &Store) -> Result<[u8; 32], StoreError> {
-    let parse = |hex: &str| -> Option<[u8; 32]> {
-        let bytes: Vec<u8> = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
-            .collect::<Option<_>>()?;
-        bytes.try_into().ok()
-    };
     if let Some(secret) = store
         .read(|r| r.setting::<String>(SECRET_SETTING))?
         .as_deref()
-        .and_then(parse)
+        .and_then(parse_secret)
     {
         return Ok(secret);
     }
-    let secret = random_secret();
-    let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
-    store.write(move |w| w.set_setting(SECRET_SETTING, &hex, Timestamp::now()))?;
-    Ok(secret)
+    store.write(move |w| {
+        if let Some(secret) = w
+            .reader()
+            .setting::<String>(SECRET_SETTING)?
+            .as_deref()
+            .and_then(parse_secret)
+        {
+            return Ok(secret);
+        }
+        let secret = random_secret();
+        let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+        w.set_setting(SECRET_SETTING, &hex, Timestamp::now())?;
+        Ok(secret)
+    })
+}
+
+fn parse_secret(hex: &str) -> Option<[u8; 32]> {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect::<Option<_>>()?;
+    bytes.try_into().ok()
 }
 
 /// A new random key: 244 random bits from two version 4 UUIDs, spread by BLAKE3.
@@ -250,6 +265,25 @@ fn is_invisible(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Red team (22.11.2026): two first calls at once each made a key and
+    /// the second overwrote the first, so keys changed under a listing.
+    #[test]
+    fn first_calls_at_once_agree_on_one_key() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(&dir.path().join("asobia.sqlite")).unwrap();
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    let store = store.clone();
+                    std::thread::spawn(move || account_secret(&store).unwrap())
+                })
+                .collect();
+            let keys: Vec<[u8; 32]> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+            assert!(keys.windows(2).all(|w| w[0] == w[1]));
+            assert_eq!(account_secret(&store).unwrap(), keys[0], "and it stays");
+        }
+    }
 
     #[test]
     fn account_names_are_plain_short_and_visible() {
