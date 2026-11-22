@@ -13,9 +13,10 @@ import Asobia.App
 // with the current search.
 //
 // Sections are data: `sections` lists them and their options, and a section without options
-// is left out (the stores come from the games in the library). A new filter is an entry here
-// plus its meaning in Main.qml (filterBits) and library_rows.rs. An option is a key in the
-// shell's `filters`: "store:<provider id>", or a key of Main.qml's filterBits.
+// is left out (the stores and the accounts come from the games in the library). A new filter
+// is an entry here plus its meaning in Main.qml (filterBits) and library_rows.rs. An option is
+// a key in the shell's `filters`: "store:<provider id>", "account:<account key>", or a key of
+// Main.qml's filterBits.
 ModalSheet {
     id: sheet
 
@@ -32,6 +33,15 @@ ModalSheet {
             options: sheet.backend.stores.map(id => ({
                 key: "store:" + id,
                 label: Format.provider(id, sheet.backend.storeName(id)),
+                icon: ""
+            }))
+        },
+        {
+            //% "Account"
+            title: qsTrId("filters.account"),
+            options: sheet.backend.accounts.map(key => ({
+                key: "account:" + key,
+                label: sheet.backend.accountName(key) || qsTrId("game.account_unnamed"),
                 icon: ""
             }))
         },
@@ -56,8 +66,10 @@ ModalSheet {
     // Games the draft would show, counted only while the sheet is shown (not on every search
     // keystroke). Reads total and stores so it counts again when the library (re)loads.
     readonly property int matching: {
-        const loaded = backend.total + backend.stores.length
-        return visible && loaded >= 0 ? backend.countMatching(query, shell.flagsOf(draft), shell.storesOf(draft)) : 0
+        const loaded = backend.total + backend.stores.length + backend.accounts.length
+        return visible && loaded >= 0
+               ? backend.countMatching(query, shell.flagsOf(draft), shell.storesOf(draft), shell.accountsOf(draft))
+               : 0
     }
     readonly property alias clearButton: clear
     readonly property alias showButton: show

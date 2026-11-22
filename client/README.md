@@ -337,10 +337,21 @@ Where trailers come from: the daemon sends `GameSummary.trailer` (`docs/spec/ipc
 `library_rows.rs` keeps only those (`trailer_url`, unit-tested) and turns paths into `file:`
 URLs; other schemes and relative paths are dropped. `main.rs` also limits Qt's FFmpeg to the
 protocols `file,https,tls,tcp` (`QT_FFMPEG_PROTOCOL_WHITELIST`), so a playlist cannot lead
-FFmpeg anywhere else. Real Steam trailers come later from the daemon's network module; until
-then the fake daemon gives four games the synthetic clips of `assets/trailers`, which
-`scripts/make-trailers.ps1` makes from FFmpeg's own test patterns (H.264 High in MP4, 640 x
-360, 30 fps, 3 to 4 s, no audio, 5 to 200 KB; the same ffmpeg build makes the same bytes).
+FFmpeg anywhere else.
+
+Real Steam trailers come from the daemon (`game.trailer`, protocol 1.1): when the game page
+opens for a game whose listing has no trailer, and only while video plays at all (not in the
+Feather mode or with reduced motion), the window asks once; the answer is an HLS playlist on
+Steam's video hosts (`hls_h264`: H.264 in fragmented MP4 pieces), which Qt 6.12's FFmpeg
+(9.0.1) plays within the protocol list above. Checked 22.11.2026 with a real store stream in
+the smoke test (`ASOBIA_FAKE_ONLINE_TRAILER=<url>`): the first frame came after about 8 s
+offscreen, as FFmpeg reads the master playlist, a variant playlist and the first pieces before
+it shows anything. Answers are kept for the session; a failed lookup is asked again on the next
+opening (the daemon remembers failures for 10 minutes). The fake daemon gives four games the
+synthetic clips of `assets/trailers` in their listing and one more (Saltwind Harbor) through
+`game.trailer`. `scripts/make-trailers.ps1` makes the clips from FFmpeg's own test patterns
+(H.264 High in MP4, 640 x 360, 30 fps, 3 to 4 s, no audio, 5 to 200 KB; the same ffmpeg build
+makes the same bytes).
 
 ### Clipping a playing video, compared (18.11.2026, Qt 6.12.0)
 

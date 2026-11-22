@@ -27,11 +27,45 @@ use asobia_platform::channel::{ChannelError, ChannelName, Stream, read_redirect}
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::handshake::HelloResult;
 use asobia_rpc::methods::library::{
-    GameSummary, LibraryList, LibraryListParams, LibraryListResult,
+    GameInstall, GameSummary, GameTrailer, LibraryList, LibraryListParams, LibraryListResult,
 };
+use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, StreamTransport, Transport};
 
 use crate::fake_daemon;
+
+/// The hello feature of a daemon that answers `game.install` (protocol 1.1).
+pub const FEATURE_INSTALL: &str = "install";
+/// The hello feature of a daemon that answers `game.trailer` (protocol 1.1).
+pub const FEATURE_TRAILERS: &str = "trailers";
+
+/// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
+/// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
+pub fn supports(link: &Link, feature: &str) -> bool {
+    link.hello.protocol.minor >= 1 && link.hello.features.iter().any(|f| f == feature)
+}
+
+/// `game.install`: the daemon opens the store's download of the game.
+pub fn install(link: &Link, id: &str) -> Result<(), LinkError> {
+    let params = GameRef {
+        game: GameId(id.to_owned()),
+    };
+    link.client
+        .call::<GameInstall>(&params)
+        .map(drop)
+        .map_err(LinkError::Call)
+}
+
+/// `game.trailer`: the game's trailer as the daemon found it online, `None` for none.
+pub fn trailer(link: &Link, id: &str) -> Result<Option<String>, LinkError> {
+    let params = GameRef {
+        game: GameId(id.to_owned()),
+    };
+    link.client
+        .call::<GameTrailer>(&params)
+        .map(|answer| answer.trailer)
+        .map_err(LinkError::Call)
+}
 
 /// The name the window gives in `core.hello`.
 pub const CLIENT_NAME: &str = "asobia-ui";
@@ -425,6 +459,22 @@ mod tests {
     }
 
     #[test]
+    fn the_1_1_methods_are_used_only_when_the_daemon_has_them() {
+        let mut link = fake();
+        assert!(supports(&link, FEATURE_INSTALL) && supports(&link, FEATURE_TRAILERS));
+        assert_eq!(trailer(&link, "steam-900004").unwrap(), None);
+        let err = install(&link, "steam-900001").unwrap_err();
+        assert_eq!(err.kind(), "library.not_installable");
+        // A daemon of protocol 1.0 names no such features, and one that names them under
+        // minor 0 is not believed.
+        link.hello.protocol.minor = 0;
+        assert!(!supports(&link, FEATURE_INSTALL));
+        link.hello.protocol.minor = 1;
+        link.hello.features.clear();
+        assert!(!supports(&link, FEATURE_TRAILERS));
+    }
+
+    #[test]
     fn nobody_listening_and_nothing_started_is_a_start_timeout() {
         let channel = test_channel("none");
         let target = here(channel);
@@ -519,6 +569,7 @@ mod tests {
                         seed_color: None,
                         protection: Protection::UnknownPaths,
                         trailer: None,
+                        accounts: Vec::new(),
                     }],
                     state_seq: 0,
                     next_cursor: Some("again".into()),

@@ -11,7 +11,9 @@ import Asobia.App
 // page content fades through (it appears once the container is a third of the way, scaled to
 // the container's width so it never spills out). Back runs the same spring in reverse into
 // wherever the card is now. Interruptible in both directions. The container itself never
-// overshoots the pane (see `g`). Once open, the game's trailer plays behind the title.
+// overshoots the pane (see `g`). Once open, the game's trailer plays behind the title: the
+// listing's, or the one the daemon looked up online when the page opened (`onlineTrailer`).
+// A game that is not installed has Download instead of Play (the store's own download).
 // (From the prototype's DetailView.qml.)
 FocusScope {
     id: detail
@@ -21,6 +23,13 @@ FocusScope {
     property var game: null
     property bool open: false
     property var shell
+    // The trailer the daemon found online for this game ("" for none, or not yet): set by the
+    // shell when `game.trailer` answers, cleared when another page opens.
+    property string onlineTrailer: ""
+    // The store accounts that have the game: [{ name, played, playtime }] (shell.gameAccounts).
+    readonly property var accounts: game && shell ? shell.gameAccounts(game.gameId) : []
+    readonly property bool installed: game ? game.installed !== false : true
+    readonly property alias playButton: playFab
     // Where the transform starts / ends, in this item's coordinates.
     property rect cardRect: Qt.rect(width / 2 - 90, height / 2 - 160, 180, 320)
     property rect coverRect: Qt.rect(width / 2 - 90, height / 2 - 160, 180, 270)
@@ -180,7 +189,7 @@ FocusScope {
                 id: heroVideo
                 width: hero.width
                 height: Math.round(hero.height * 0.95)
-                source: detail.game ? detail.game.trailer || "" : ""
+                source: detail.game ? detail.game.trailer || detail.onlineTrailer : ""
                 active: detail.open && detail.g > 0.999
                 topLeftRadius: Theme.cornerExtraLarge
                 topRightRadius: Theme.cornerExtraLarge
@@ -281,15 +290,37 @@ FocusScope {
                     icon: "storefront"
                     label: detail.game ? Format.provider(detail.game.provider, detail.game.providerName) : ""
                 }
+                // Who has the game on this computer: one chip per store account, with its own
+                // time (the first three; the rest as "+N").
+                Repeater {
+                    model: detail.accounts.slice(0, 3)
+                    delegate: InfoChip {
+                        required property var modelData
+                        icon: "sports_esports"
+                        label: Format.account(modelData.name, modelData.played, modelData.playtime)
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: label
+                    }
+                }
+                InfoChip {
+                    visible: detail.accounts.length > 3
+                    icon: "sports_esports"
+                    //% "+%n account(s)"
+                    label: qsTrId("game.more_accounts", detail.accounts.length - 3)
+                }
             }
             Row {
                 spacing: 16
                 topPadding: 6
                 ExtendedFab {
                     id: playFab
-                    //% "Play"
-                    label: qsTrId("game.play")
-                    onClicked: detail.shell.play(detail.game)
+                    icon: detail.installed ? "play_arrow" : "download"
+                    label: detail.installed
+                           //% "Play"
+                           ? qsTrId("game.play")
+                           //% "Download"
+                           : qsTrId("game.download")
+                    onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
                 }
                 Row {
                     anchors.verticalCenter: playFab.verticalCenter
@@ -445,6 +476,6 @@ FocusScope {
         }
     }
     Keys.onEscapePressed: shell.closeDetail()
-    Keys.onReturnPressed: shell.play(game)
-    Keys.onEnterPressed: shell.play(game)
+    Keys.onReturnPressed: installed ? shell.play(game) : shell.install(game)
+    Keys.onEnterPressed: installed ? shell.play(game) : shell.install(game)
 }

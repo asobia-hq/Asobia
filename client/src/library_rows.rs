@@ -1,6 +1,7 @@
 //! The rows behind the library grid, without Qt: what each row holds, and which rows a search,
 //! the filters and the sort buttons show, in which order. The window's filter sheet asks here
-//! too: which stores the library has games from, and how many games a choice would show.
+//! too: which stores and accounts the library has games from, and how many games a choice
+//! would show.
 //!
 //! The bridge (`backend.rs`) turns the result into fine-grained model signals so the grid can
 //! animate the cards that stay.
@@ -52,6 +53,96 @@ pub struct Row {
     /// The cover as a `file:` URL of a local picture, empty when there is none or the daemon
     /// sent something else ([`cover_url`]): the card then draws one from the title.
     pub cover: String,
+    /// The store accounts of this computer that have the game, as the daemon ordered them
+    /// (played first), at most [`MAX_GAME_ACCOUNTS`] with distinct keys.
+    pub accounts: Vec<AccountRow>,
+}
+
+/// One account of a game, as the window shows it.
+#[derive(Clone, PartialEq)]
+pub struct AccountRow {
+    /// The daemon's opaque key (the filter's value), at most [`MAX_ACCOUNT_KEY_CHARS`].
+    pub key: String,
+    /// Plain one-line text ([`account_name`]); empty when the daemon sent none.
+    pub name: String,
+    pub played: bool,
+    pub playtime_s: u64,
+}
+
+/// Never prints the name (personal data; it must not reach a log through `{:?}`).
+impl std::fmt::Debug for AccountRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountRow")
+            .field("key", &self.key)
+            .field("played", &self.played)
+            .field("playtime_s", &self.playtime_s)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The most accounts the window keeps per game (the daemon sends at most as many).
+pub const MAX_GAME_ACCOUNTS: usize = 16;
+/// The longest account key the window takes; a longer one drops the account.
+pub const MAX_ACCOUNT_KEY_CHARS: usize = 64;
+/// The longest account name the window keeps.
+pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
+
+/// An account name from the daemon made safe to show: one plain line (control characters
+/// become spaces, see `plain_text`), without the invisible characters that reorder or hide
+/// text (bidi controls, zero-width marks), spaces joined, at most [`MAX_ACCOUNT_NAME_CHARS`].
+/// The daemon cleans names the same way; the window does not rely on it.
+pub fn account_name(raw: &str) -> String {
+    let plain = crate::plain_text(raw, MAX_ACCOUNT_NAME_CHARS * 4);
+    let visible: String = plain.chars().filter(|&c| !is_invisible_format(c)).collect();
+    let joined = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = joined.chars().take(MAX_ACCOUNT_NAME_CHARS).collect();
+    short.trim_end().to_owned()
+}
+
+/// Format characters (Unicode Cf) that change how the text around them reads, or hide.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{61C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// The accounts of a game as the daemon sent them: odd keys (empty, too long, control
+/// characters or spaces, a key twice) dropped, at most [`MAX_GAME_ACCOUNTS`].
+fn account_rows(game: &GameSummary) -> Vec<AccountRow> {
+    let mut out: Vec<AccountRow> = Vec::new();
+    for account in &game.accounts {
+        if out.len() == MAX_GAME_ACCOUNTS {
+            break;
+        }
+        let key = &account.key;
+        if key.is_empty()
+            || key.chars().count() > MAX_ACCOUNT_KEY_CHARS
+            || key.chars().any(|c| c.is_control() || c.is_whitespace())
+            || out.iter().any(|a| &a.key == key)
+        {
+            continue;
+        }
+        out.push(AccountRow {
+            key: key.clone(),
+            name: account
+                .name
+                .as_deref()
+                .map(account_name)
+                .unwrap_or_default(),
+            played: account.played,
+            playtime_s: account.playtime_s,
+        });
+    }
+    out
 }
 
 impl Row {
@@ -93,12 +184,21 @@ impl Row {
                 .as_deref()
                 .and_then(cover_url)
                 .unwrap_or_default(),
+            accounts: account_rows(game),
         }
     }
 
     fn matches(&self, tokens: &[String], filter: &Filter, recent_after: f64) -> bool {
         let flags = filter.flags;
         if !filter.stores.is_empty() && !filter.stores.contains(&self.provider) {
+            return false;
+        }
+        if !filter.accounts.is_empty()
+            && !self
+                .accounts
+                .iter()
+                .any(|a| filter.accounts.contains(&a.key))
+        {
             return false;
         }
         if flags & FILTER_INSTALLED != 0 && !self.installed {
@@ -202,13 +302,37 @@ pub fn rows(games: &[GameSummary]) -> (Vec<Row>, usize) {
     (rows, duplicates)
 }
 
-/// The filters of the library: flags ([`FILTER_INSTALLED`], [`FILTER_RECENT`]) and the stores
-/// (provider ids) whose games are shown. No stores means every store, as no flags means every
-/// game.
+/// The filters of the library: flags ([`FILTER_INSTALLED`], [`FILTER_RECENT`]), the stores
+/// (provider ids) whose games are shown, and the accounts (keys) whose games are shown (a game
+/// any of them has). No stores means every store, no accounts every account, as no flags means
+/// every game.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
     pub flags: i32,
     pub stores: Vec<String>,
+    pub accounts: Vec<String>,
+}
+
+/// The accounts the library's games have, as (key, name): the most games first, then by key.
+/// The name is the first one the daemon sent for the key, empty when it sent none.
+pub fn accounts(rows: &[Row]) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String, usize)> = Vec::new();
+    for account in rows.iter().flat_map(|r| &r.accounts) {
+        match found.iter_mut().find(|(key, _, _)| *key == account.key) {
+            Some((_, name, games)) => {
+                *games += 1;
+                if name.is_empty() {
+                    name.clone_from(&account.name);
+                }
+            }
+            None => found.push((account.key.clone(), account.name.clone(), 1)),
+        }
+    }
+    found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    found
+        .into_iter()
+        .map(|(key, name, _)| (key, name))
+        .collect()
 }
 
 /// The stores (providers) the library has games from, as (id, name): the most games first,
@@ -471,6 +595,7 @@ fn hue_of(id: &str) -> f64 {
 mod tests {
     use super::*;
     use asobia_rpc::methods::GameId;
+    use asobia_rpc::methods::library::GameAccount;
     use jiff::Timestamp;
 
     fn game(
@@ -494,6 +619,7 @@ mod tests {
             seed_color: None,
             protection: Protection::Protected,
             trailer: None,
+            accounts: Vec::new(),
         }
     }
 
@@ -547,14 +673,14 @@ mod tests {
     fn flags(flags: i32) -> Filter {
         Filter {
             flags,
-            stores: Vec::new(),
+            ..Filter::default()
         }
     }
 
     fn only(stores: &[&str]) -> Filter {
         Filter {
-            flags: 0,
             stores: stores.iter().map(|s| (*s).to_owned()).collect(),
+            ..Filter::default()
         }
     }
 
@@ -618,6 +744,7 @@ mod tests {
             Filter {
                 flags: FILTER_INSTALLED,
                 stores: vec!["manual".into()],
+                accounts: Vec::new(),
             },
         ] {
             for query in ["", "bra", "zzz"] {
@@ -628,6 +755,77 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn account(key: &str, name: Option<&str>, played: bool) -> GameAccount {
+        GameAccount {
+            key: key.into(),
+            name: name.map(str::to_owned),
+            played,
+            playtime_s: 0,
+            last_played: None,
+        }
+    }
+
+    #[test]
+    fn accounts_filter_and_list_most_games_first() {
+        let mut games = vec![
+            game("a", "A", "steam", true, 0, None),
+            game("b", "B", "steam", false, 0, None),
+            game("c", "C", "steam", true, 0, None),
+        ];
+        games[0].accounts = vec![account("steam-1", Some("Kitsune"), true)];
+        games[1].accounts = vec![
+            account("steam-2", Some("Mori"), true),
+            account("steam-1", None, false),
+        ];
+        let (r, _) = rows(&games);
+        assert_eq!(
+            accounts(&r),
+            [
+                ("steam-1".to_owned(), "Kitsune".to_owned()),
+                ("steam-2".to_owned(), "Mori".to_owned()),
+            ]
+        );
+        let by = |keys: &[&str]| Filter {
+            accounts: keys.iter().map(|k| (*k).to_owned()).collect(),
+            ..Filter::default()
+        };
+        let shown = |f: &Filter| names(&r, &view(&r, "", f, SORT_BY_NAME, NOW));
+        assert_eq!(shown(&by(&["steam-1"])), ["A", "B"]);
+        assert_eq!(shown(&by(&["steam-2"])), ["B"]);
+        assert_eq!(shown(&by(&["steam-1", "steam-2"])), ["A", "B"]);
+        assert_eq!(shown(&by(&[])), ["A", "B", "C"]);
+        assert!(shown(&by(&["steam-9"])).is_empty());
+        assert_eq!(count(&r, "", &by(&["steam-2"]), NOW), 1);
+    }
+
+    #[test]
+    fn account_names_and_keys_from_the_daemon_are_checked() {
+        let mut g = game("a", "A", "steam", true, 0, None);
+        g.accounts = vec![
+            account("steam-1", Some(" Evil\u{202E}gnp\n<b>x</b>  "), true),
+            account("steam-1", Some("again"), true),
+            account("", Some("no key"), true),
+            account("two words", Some("space"), true),
+            account(
+                &"k".repeat(MAX_ACCOUNT_KEY_CHARS + 1),
+                Some("long key"),
+                true,
+            ),
+            account("steam-2", Some(&"W".repeat(500)), false),
+            account("steam-3", None, false),
+        ];
+        for i in 0..40 {
+            g.accounts.push(account(&format!("more-{i}"), None, false));
+        }
+        let row = Row::new(&g);
+        assert_eq!(row.accounts.len(), MAX_GAME_ACCOUNTS);
+        assert_eq!(row.accounts[0].name, "Evilgnp <b>x</b>");
+        assert_eq!(row.accounts[1].key, "steam-2");
+        assert_eq!(row.accounts[1].name.chars().count(), MAX_ACCOUNT_NAME_CHARS);
+        assert_eq!(row.accounts[2].name, "");
+        assert!(!format!("{:?}", row.accounts[0]).contains("Evil"));
     }
 
     #[test]

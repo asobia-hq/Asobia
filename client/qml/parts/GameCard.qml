@@ -346,16 +346,21 @@ Item {
                     rotationDeg: quickMorph.value * 24
                     color: Theme.primaryContainer
                 }
+                // Download instead of Play for a game that is not installed (the shell's play
+                // opens the store's download then).
                 Icon {
                     anchors.centerIn: parent
-                    name: "play_arrow"
+                    name: card.installed ? "play_arrow" : "download"
                     filled: true
                     size: Theme.iconPlay
                     color: Theme.contentPrimaryContainer
                 }
                 Tooltip {
-                    //% "Play"
-                    text: qsTrId("game.play")
+                    text: card.installed
+                          //% "Play"
+                          ? qsTrId("game.play")
+                          //% "Download"
+                          : qsTrId("game.download")
                     shown: quick.hot
                 }
             }
@@ -377,8 +382,11 @@ Item {
                 }
                 // Reachable without a mouse: Ctrl+Enter on the card, or Play on its page.
                 Accessible.role: Accessible.Button
-                //% "Play %1"
-                Accessible.name: qsTrId("card.play_named").arg(card.name)
+                Accessible.name: card.installed
+                                 //% "Play %1"
+                                 ? qsTrId("card.play_named").arg(card.name)
+                                 //% "Download %1"
+                                 : qsTrId("card.download_named").arg(card.name)
                 Accessible.onPressAction: card.shell.play({ gameId: card.gameId, name: card.name })
                 HoverHandler {
                     id: quickHover

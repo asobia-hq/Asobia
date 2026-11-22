@@ -15,6 +15,9 @@ import Asobia.App
 //   fail     the failure is shown in words with Try again, and trying again works
 //   hostile  titles with markup stay plain text; duplicates and junk do not break the grid
 //   big      ASOBIA_FAKE_GAMES games (default 30000) arrive over many pages
+// The ordinary library (normal, slow, fail) also checks the accounts of a game and their
+// filter, Download on the page of a game that is not installed (the fake daemon opens
+// nothing), and a trailer that only the online lookup (game.trailer) gives.
 Item {
     id: smoke
 
@@ -22,6 +25,11 @@ Item {
     required property var backend
 
     readonly property string fake: backend.env("ASOBIA_FAKE")
+    // The eight ordinary games of the fake daemon (src/fake_daemon.rs), with their ids. Never
+    // with a real daemon (ASOBIA_DAEMON=real): these checks press Download, and a real daemon
+    // would open the store's download.
+    readonly property bool ordinary: backend.serverName === "asobia-fake-daemon"
+                                     && (fake === "" || fake === "slow" || fake === "fail")
     readonly property var page: shell.libraryView
     property int failures: 0
     property int passes: 0
@@ -512,9 +520,34 @@ Item {
                 smoke.check("reset shows all games again", b.count === b.total)
                 smoke.shell.openDetail(grid.itemAtIndex(0))
                 break
-            case 8:
+            case 8: {
                 smoke.check("game page opened", smoke.shell.detailOpen && smoke.shell.selected !== null)
+                const detail = smoke.shell.gamePage
+                smoke.check("game page: an installed game has Play (" + detail.playButton.label + ")",
+                            smoke.shell.selected.installed === false || detail.playButton.icon === "play_arrow")
+                if (smoke.ordinary) {
+                    const two = smoke.shell.gameAccounts("steam-900001")
+                    smoke.check("accounts: a game lists its accounts with names and times (" + two.length + ")",
+                                two.length === 2 && two[0].name === "Kitsune" && two[0].played && two[0].playtime > 0
+                                && two[1].name === "Mori")
+                    smoke.check("accounts: one option per account for the filter (" + b.accounts.length + ")",
+                                b.accounts.length === 2 && b.accountName(b.accounts[0]) !== "")
+                    const one = b.countMatching("", 0, [], [b.accounts[1]])
+                    smoke.check("accounts: an account narrows the count (" + one + " of " + b.total + ")",
+                                one > 0 && one < b.total)
+                    smoke.check("download: a game that is not installed is known as such",
+                                b.isInstalled("steam-900003") === 0 && b.isInstalled("steam-900001") === 1
+                                && b.isInstalled("nope") === -1)
+                }
+                if (smoke.fake === "hostile") {
+                    const names = smoke.shell.gameAccounts("local-hostile-markup").map(a => a.name)
+                    smoke.check("accounts: hostile names arrive as short plain lines, odd keys dropped ("
+                                + names.length + ")",
+                                names.length === 3 && names.every(n => n.length > 0 && n.length <= 64
+                                                                  && n.indexOf("\n") < 0 && n.indexOf("\u202E") < 0))
+                }
                 break
+            }
             case 9:
                 if (smoke.shell.windowFrame.custom) {
                     // The game page's header drags the window too, except its back button.
@@ -1021,7 +1054,59 @@ Item {
                     smoke.shell.closeDetail()
                 },
                 1200,
-                () => { Theme.feather = false; extra.start() }
+                () => {
+                    Theme.feather = false
+                    if (!smoke.ordinary)
+                        return
+                    // Download on the page of a game that is not installed (Moss and Iron).
+                    const row = smoke.backend.indexOf("steam-900003")
+                    const other = row >= 0 ? grid.itemAtIndex(row) : null
+                    smoke.check("download: the game that is not installed is on screen", other !== null)
+                    if (other)
+                        smoke.shell.openDetail(other)
+                },
+                1600,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const detail = smoke.shell.gamePage
+                    smoke.check("download: a game that is not installed has Download instead of Play ("
+                                + detail.playButton.label + ")",
+                                detail.playButton.icon === "download" && detail.playButton.label === qsTrId("game.download"))
+                    // The fake daemon only counts the call: nothing is opened, no store starts.
+                    if (smoke.shell.selected && smoke.shell.selected.gameId === "steam-900003")
+                        detail.playButton.clicked()
+                    smoke.shell.closeDetail()
+                },
+                1200,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    // A trailer only the online lookup gives (Saltwind Harbor).
+                    const row = smoke.backend.indexOf("steam-900005")
+                    const online = row >= 0 ? grid.itemAtIndex(row) : null
+                    smoke.check("online trailer: the game is on screen without a listed trailer",
+                                online !== null && online.trailer === "")
+                    if (online)
+                        smoke.shell.openDetail(online)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    return waitFor(() => smoke.shell.gamePage.heroVideo.playing && smoke.shell.gamePage.heroVideo.shown > 0.99, smoke.backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "" ? 30000 : 8000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const detail = smoke.shell.gamePage
+                    smoke.check("online trailer: game.trailer's clip plays behind the title ("
+                                + (detail.onlineTrailer !== "" ? "url given" : "none") + (detail.heroVideo.error !== "" ? ", player error " + detail.heroVideo.error : "")
+                                + ", first frame " + detail.heroVideo.firstFrameMs + " ms)",
+                                ok && detail.onlineTrailer !== "")
+                    smoke.shell.closeDetail()
+                },
+                1200,
+                () => extra.start()
             ]
             next()
         }
@@ -1376,7 +1461,14 @@ Item {
                     smoke.check("filters: a store option per store in the library (" + Array.from(ids).join(", ") + ")",
                                 ids.length > 0 && missing.length === 0)
                     smoke.check("filters: sections with headings, data-driven (" + sheet.sections.map(s => s.title).join(" | ") + ")",
-                                sheet.sections.length === 3 && sheet.sections.every(s => s.title !== "" && s.title.indexOf("filters.") !== 0))
+                                sheet.sections.length === (b.accounts.length > 0 ? 4 : 3)
+                                && sheet.sections.every(s => s.title !== "" && s.title.indexOf("filters.") !== 0))
+                    const keys = b.accounts
+                    let noChip = 0
+                    for (let i = 0; i < keys.length; i++)
+                        if (!sheet.chip("account:" + keys[i]))
+                            noChip += 1
+                    smoke.check("filters: an account option per account (" + keys.length + ")", noChip === 0)
                     smoke.check("filters: Show counts every game with no filters (" + sheet.showButton.label + ")",
                                 sheet.matching === b.total && sheet.showButton.label.indexOf(String(b.total)) >= 0)
                     smoke.check("filters: Clear all is off with nothing chosen", !sheet.clearButton.enabled)
@@ -1397,7 +1489,7 @@ Item {
                 () => {
                     const sheet = shell.filterSheet
                     const b = smoke.backend
-                    const want = b.countMatching(page.search.query, 1, [])
+                    const want = b.countMatching(page.search.query, 1, [], [])
                     smoke.check("filters: Space toggles a chip, the count follows live (Show " + sheet.matching + ", "
                                 + sheet.showButton.label + ")",
                                 sheet.chip("installed").selected && sheet.matching === want && want < b.total
@@ -1411,7 +1503,7 @@ Item {
                 () => {
                     const sheet = shell.filterSheet
                     const b = smoke.backend
-                    const want = b.countMatching(page.search.query, 1, [firstStore])
+                    const want = b.countMatching(page.search.query, 1, [firstStore], [])
                     smoke.check("filters: a store narrows the count (" + firstStore + ": " + sheet.matching + ")",
                                 sheet.matching === want && sheet.draft.length === 2)
                     // Tab and Shift+Tab stay in the sheet: through the window's Tab shortcut and
@@ -1434,7 +1526,7 @@ Item {
                     const sheet = shell.filterSheet
                     const b = smoke.backend
                     const button = page.filtersButton
-                    const want = b.countMatching(page.search.query, 1, [firstStore])
+                    const want = b.countMatching(page.search.query, 1, [firstStore], [])
                     smoke.check("filters: Show applies and closes (" + b.count + " shown, " + want + " counted)",
                                 !sheet.open && !sheet.visible && b.count === want && shell.filters.length === 2)
                     smoke.check("filters: the badge counts 2 (" + button.badge + ", \"" + button.Accessible.name + "\")",

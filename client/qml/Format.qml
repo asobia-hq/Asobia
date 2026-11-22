@@ -105,8 +105,27 @@ QtObject {
         case "link.channel_taken": return qsTrId("error.channel_taken")
         //% "The library is larger than this window can show."
         case "link.library_too_large": return qsTrId("error.library_too_large")
+        //% "This game cannot be downloaded from here."
+        case "library.not_installable": return qsTrId("error.not_installable")
+        //% "The store's app could not be opened."
+        case "library.store_unavailable": return qsTrId("error.store_unavailable")
+        //% "This Asobia service cannot start downloads."
+        case "link.unsupported": return qsTrId("error.unsupported")
         //% "Something went wrong."
         default: return qsTrId("error.unknown")
         }
+    }
+
+    // A store account on the game page: "Kitsune · 61 h", "Mori · not played yet". The name is
+    // the daemon's (plain text) and is joined, never passed through arg(): a name holding "%1"
+    // must not take another value's place.
+    function account(name, played, seconds) {
+        //% "Unnamed account"
+        const who = name !== "" ? name : qsTrId("game.account_unnamed")
+        if (!played)
+            //% "not played yet"
+            return who + " · " + qsTrId("game.account_not_played")
+        const time = playtime(seconds)
+        return time !== "" ? who + " · " + time : who
     }
 }
