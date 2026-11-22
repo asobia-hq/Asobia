@@ -26,8 +26,10 @@ client/
     fake_daemon.rs          the stand-in daemon with made-up games (smoke test, development)
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
     scheme.rs               Material colour schemes from a source colour
+    cover_seed.rs           the source colour from a cover picture, on a background thread
   cpp/translations.cpp      loads the .qm translation
   cpp/app_support.cpp       window count, window icon, keys, mouse, wheel and pixels for the smoke test
+  cpp/cover_pixels.cpp      a cover decoded small (QImageReader) for its colour
   cpp/window_frame.*        WindowFrame: no system title bar, the system's window behaviour kept
   cpp/render_bench.*        RenderBench: offscreen GPU rendering for the smoke test's probes
   asobia-ui.rc              the exe icon (Windows resource)
@@ -145,7 +147,15 @@ arrow, Home, End and Tab keys work, a filter and its reset work (and the Filters
 badge counts it), and the game page opens and closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
 walks over a card: on the cover, onto the play button, along its edges, straight from outside
 onto it; frame by frame the card must stay lit and the button hovered without flipping back
-and forth, and a click on Play must play without opening the page. Trailers next (see
+and forth, and a click on Play must play without opening the page. The window's colour next
+(see "Colour" below): a cover's colour is not worked out before it is wanted; the pointer
+resting on a card whose cover is still being read changes the colours once, straight to the
+cover's; a JPEG and a PNG cover (made by `smoke.ps1` in the build folder, `ASOBIA_FAKE_COVERS`)
+give their main colour; the grid scrolled under a still pointer (frame by frame, and a flick)
+changes nothing, also once it stops; a sweep across cards changes nothing on the way and once
+after the pointer rests, to that game's; closing the game page over another card changes
+nothing (`tint:` lines log the changes per second, `scheme:` lines the cost of each cover).
+Trailers next (see
 "Trailers" below): a lit card loads nothing before `Theme.trailerDelay`, then plays (first frame,
 faded in, no audio output, the cover still under it), and destroys its player when it goes
 dark; the Feather mode and reduced motion play nothing; 80 play and stop cycles to warm up and
@@ -326,6 +336,43 @@ results are committed, so a build needs neither. `build.rs` embeds the `.ico` in
 At 16 to 24 px the spiral turns into a pink blot; a simpler small variant would go into
 `asobia-icon-small.svg` (made by `generate.py`), which `build-ico.py` already picks up for
 those sizes. None exists until the author picks one.
+
+## Colour
+
+The window wears the Material scheme of a game (`scheme.rs`, blended on a spring in
+`kit/qml/Theme.qml`): the last game played at start, the game whose page is open, and the
+game of the card the pointer (or the keyboard) rests on.
+
+Where the source colour comes from: the daemon's `seed_color` when it sends one; otherwise the
+cover, the Material way (`cover_seed.rs`): Qt decodes the picture at most 128 px wide and high
+(`cpp/cover_pixels.cpp`, `QImageReader` with a scaled size, so a JPEG decodes straight at a
+fraction of its size), `material-colors` quantizes it to 128 colours (`QuantizerCelebi`) and
+scores them for a theme (`Score`); a cover with no colour that suits a theme (grey, black and
+white) gives its best colour unfiltered instead of Material's Google blue. A game without a
+cover, or whose cover gave nothing, wears a colour of its own hue (from its id, as its
+generated cover). The cover is read lazily, the first time its scheme is wanted, on one
+background thread (newest request first, at most 8 waiting), and cached per game id with the
+cover it came from; `Backend.requestScheme` answers "" meanwhile and `schemeReady` follows, and
+the window keeps the colours it has until then (no flash of the hue). Bounds: only a `file:`
+URL that `library_rows::cover_url` makes from an absolute local path (checked again before
+the file is opened: no URL, no network share, no device name), at most 16 MB read by Rust,
+the format decided from the content (PNG, JPEG, WebP, BMP, GIF; never SVG), at most 40
+million pixels by the picture's header before anything is decoded; a broken picture gives no
+colour. Measured 22.11.2026 (smoke test on a busy machine, 600 x 900 covers, sampled at 85 x
+128 px): reading and decoding a JPEG about 1 ms (it decodes at an eighth of its size), a PNG 3
+to 8 ms; quantizing and scoring 1 to 2.5 ms; so 2 to 9 ms of the background thread per cover,
+once.
+
+When the window re-tints (`qml/Main.qml`, "dynamic colour"): only once the pointer has rested
+on a lit card for `Theme.tintDwell` (350 ms); every pointer move beyond `Theme.tintSlop` and
+every movement of the grid starts the wait again. A card that lit up under a still pointer
+(the grid scrolled, filtered, sorted or laid out again under it, or the game page closed over
+it) waits for the pointer to move. The
+keyboard's current card re-tints after the same rest. Opening a game page tints at once.
+Before 22.11.2026 the window re-tinted 140 ms after a card lit up, whatever lit it, to a
+colour hashed from the game id: the smoke test counted 3 changes a second sweeping across a
+row, 1.7 a second scrolling under a still pointer, one after every flick and one when the
+game page closed, each to an unrelated colour.
 
 ## Trailers
 
@@ -532,8 +579,8 @@ Accepted exceptions to the rules:
 - `cargo deny` and `cargo xtask check-deps` over `client/` (they cover the root workspace
   only; the client's dependencies are listed with their licenses in `Cargo.toml`).
 - Live events (job progress, game state) in the window, the bridge split of the client plan,
-  covers and trailers from the daemon's own media cache (with the network), cover colours
-  picked by the daemon (today the colour comes from the title), Play through the daemon.
+  covers and trailers from the daemon's own media cache (with the network), Play through
+  the daemon.
 - FFmpeg prints a file's details (with its path) to the window's stderr when a trailer opens;
   nothing of ours logs it, but a daemon that keeps the window's stderr must filter it.
 - Trailers that skip a publisher's logo intro (the prototype started 4 s in); the daemon can

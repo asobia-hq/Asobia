@@ -75,9 +75,10 @@ Item {
 
     // Nothing may hang: the whole walk has a deadline.
     Timer {
-        // The walk's 90 s, 60 s for the trailers (a run takes 95 to 120 s on a busy machine),
-        // and more when ASOBIA_TRAILER_CYCLES asks for more than 50 trailer cycles.
-        interval: 150000 + Math.max(0, trailers.cycles - 50) * 400
+        // The walk's 90 s, 60 s for the trailers, 10 s for the window's colours (a run takes 105
+        // to 135 s on a busy machine), and more when ASOBIA_TRAILER_CYCLES asks for more than 50
+        // trailer cycles.
+        interval: 160000 + Math.max(0, trailers.cycles - 50) * 400
         running: true
         onTriggered: {
             smoke.check("finished within " + Math.round(interval / 1000) + " s (stuck at step " + smoke.step + ")", false)
@@ -758,7 +759,7 @@ Item {
                 () => click(cover()), 500,
                 () => smoke.check("a click on the cover opens the game page", shell.detailOpen),
                 () => shell.closeDetail(), 500,
-                () => { shell.pointerTest = false; trailers.start() }
+                () => { shell.pointerTest = false; tint.start() }
             ]
             next()
         }
@@ -794,6 +795,309 @@ Item {
                     p.flipsHot += now.hot !== p.last.hot ? 1 : 0
                 }
                 p.last = now
+            }
+        }
+    }
+
+    // ---- the window's colour under the pointer (Main.qml, "dynamic colour")
+    //
+    // Runs after the mouse walk, before `trailers`. Every change of the window's source colour
+    // (Theme.sourceColor: a new scheme is on its way) is counted. First the colours of covers
+    // (scripts/smoke.ps1 makes the pictures, src/fake_daemon.rs hands them to two games that
+    // send no colour of their own): nothing is worked out before it is wanted; the pointer
+    // resting on such a card changes the window once, straight to the cover's colour (never to
+    // the game's own hue on the way); both pictures give their main colour. The grid scrolled under a
+    // still pointer (the content moved frame by frame, as a wheel or a scrollbar moves it, and
+    // a flick) must change nothing, also once it stops; a sweep of the pointer across a row of
+    // cards changes nothing on the way and at most once after it rests on the last card, and
+    // then the window wears that game; closing the game page with the pointer resting on
+    // another card changes nothing.
+    Item {
+        id: tint
+
+        property var steps: []
+        property int changes: 0
+        property real since: 0
+        property real memBefore: 0
+        // A frame-by-frame scroll of the grid (contentY), there and back twice.
+        property bool ramping: false
+        property real rampStart: 0
+        property real rampFrom: 0
+        property real rampSpan: 0
+        readonly property int rampMs: 1600
+        // A glide of the pointer, by time.
+        property point from
+        property point to
+        property real glideStart: 0
+        property real glideMs: 0
+        property var restCard: null
+        property real h0: 0
+        // The fake daemon's games with a cover and no colour (src/fake_daemon.rs, COVERS), and
+        // the main colour of their pictures (scripts/smoke.ps1, New-SmokeCovers). The big
+        // library copies them: game i is a copy of base game i % 8.
+        readonly property bool big: smoke.fake === "big"
+        readonly property string orbitId: big ? "local-big-3" : "local-0193a5e2-0001"
+        readonly property string gardenId: big ? "local-big-6" : "local-0193a5e2-0002"
+        readonly property color orbitColour: "#e0622a"
+        readonly property color gardenColour: "#3f8f3a"
+        property var orbitCard: null
+        property var seen: []
+        // waitFor(): a condition checked every frame until it holds or the time is up.
+        property var until: null
+        property bool ok: false
+
+        Connections {
+            target: Theme
+            function onSourceColorChanged() {
+                tint.changes += 1
+                tint.seen.push(Theme.sourceColor)
+            }
+        }
+
+        function count() {
+            changes = 0
+            seen = []
+            since = Date.now()
+        }
+        // The hue of `c` within `degrees` of `want`'s (an orange stays orange).
+        function hueNear(c, want, degrees) {
+            const hue = Qt.lighter(c, 1).hsvHue
+            const a = hue * 360, b = want.hsvHue * 360
+            const d = Math.abs(a - b) % 360
+            return hue >= 0 && Math.min(d, 360 - d) <= degrees
+        }
+        // The card of a game, if it is on screen below the top bar.
+        function cardOnScreen(id) {
+            const grid = smoke.shell.grid
+            const row = smoke.backend.indexOf(id)
+            const c = row >= 0 ? grid.itemAtIndex(row) : null
+            if (c === null)
+                return null
+            const p = coverPoint(c)
+            const top = smoke.page.mapToItem(null, 0, Theme.topBarHeight).y
+            return p.y > top + 4 && p.y < smoke.shell.height - 8 ? c : null
+        }
+        // The cover colour of a game, asked for until it arrives (at most 3 s).
+        function coverColour(id) {
+            requestScheme(id)
+            return waitFor(() => smoke.backend.seedSource(id) !== "pending", 3000)
+        }
+        function requestScheme(id) {
+            return smoke.backend.requestScheme(id)
+        }
+        function perSecond() {
+            return (changes * 1000 / Math.max(1, Date.now() - since)).toFixed(1)
+        }
+        function coverPoint(c) {
+            const item = c.coverItem
+            return item.mapToItem(null, item.width / 2, item.height / 3)
+        }
+        function moveTo(p) {
+            smoke.backend.smokePointer(0, p.x, p.y)
+        }
+        function sourceOf(id) {
+            const s = smoke.backend.requestScheme(id)
+            return s === "" ? "" : s.split(",")[0]
+        }
+
+        function start() {
+            const shell = smoke.shell
+            const page = smoke.page
+            const grid = shell.grid
+            Theme.keyboard = false
+            shell.pointerTest = true
+            page.scrollToTop()
+            memBefore = smoke.backend.smokeMemoryMb()
+            const b = smoke.backend
+            steps = [
+                () => {
+                    smoke.check("tint: a cover's colour is not worked out before it is wanted (" + b.seedSource(orbitId) + ")",
+                                b.seedSource(orbitId) === "pending")
+                    orbitCard = cardOnScreen(orbitId)
+                    count()
+                    if (orbitCard !== null)
+                        moveTo(coverPoint(orbitCard))
+                    else
+                        requestScheme(orbitId)
+                    return waitFor(() => b.seedSource(orbitId) !== "pending"
+                                   && (orbitCard === null || Theme.sourceColor === sourceOf(orbitId)), 3000)
+                },
+                () => {
+                    const source = sourceOf(orbitId)
+                    smoke.check("tint: a JPEG cover gives its main colour (" + b.seedSource(orbitId) + " " + source
+                                + ", the picture's " + orbitColour + ")",
+                                ok && b.seedSource(orbitId) === "cover" && hueNear(source, orbitColour, 12))
+                    if (orbitCard !== null)
+                        smoke.check("tint: resting on a card whose cover is still being read changes the colours once, "
+                                    + "straight to the cover's (" + seen.join(" ") + ")",
+                                    seen.length === 1 && seen[0] === source)
+                    else
+                        smoke.backend.log("tint: the cover game is not on the first screen, the rest on it is skipped")
+                    return coverColour(gardenId)
+                },
+                () => {
+                    const source = sourceOf(gardenId)
+                    smoke.check("tint: a PNG cover gives its main colour (" + b.seedSource(gardenId) + " " + source
+                                + ", the picture's " + gardenColour + ")",
+                                ok && b.seedSource(gardenId) === "cover" && hueNear(source, gardenColour, 12))
+                },
+                // A short window, so even the small library scrolls.
+                () => { h0 = shell.height; shell.height = shell.minimumHeight },
+                300,
+                // The pointer rests on a card of the first column: the column with the most rows
+                // (in the small library the second row has one card).
+                () => moveTo(coverPoint(grid.itemAtIndex(0))),
+                700,
+                // The grid scrolls under the still pointer, frame by frame, there and back twice.
+                () => {
+                    const end = grid.originY + grid.contentHeight + grid.bottomMargin - grid.height
+                    rampFrom = page.scrollTop
+                    rampSpan = Math.max(0, Math.min(600, end - rampFrom))
+                    count()
+                    rampStart = Date.now()
+                    ramping = true
+                },
+                rampMs,
+                () => { ramping = false },
+                700,
+                () => {
+                    smoke.backend.log("tint: the grid scrolled " + Math.round(rampSpan) + " px there and back twice under a still pointer in "
+                                      + rampMs + " ms, then rested: " + changes + " scheme changes (" + perSecond() + " a second)")
+                    smoke.check("tint: scrolling under a still pointer changes no colours (" + changes + " changes, "
+                                + Math.round(rampSpan) + " px scrolled)", rampSpan > 100 && changes === 0)
+                    count()
+                    grid.flick(0, grid.contentY - page.scrollTop < 50 ? -2500 : 2500)
+                },
+                200,
+                () => waitStill(),
+                700,
+                () => {
+                    smoke.backend.log("tint: a flick under a still pointer and a rest: " + changes + " scheme changes ("
+                                      + perSecond() + " a second)")
+                    smoke.check("tint: a flick under a still pointer changes no colours (" + changes + " changes)", changes === 0)
+                    page.scrollToTop()
+                },
+                300,
+                // A sweep of the pointer across the first row, about a quarter of a second a card,
+                // then a rest on the last card of the sweep.
+                () => moveTo(coverPoint(grid.itemAtIndex(0))),
+                700,
+                () => {
+                    const k = Math.max(1, Math.min(4, grid.columns - 1, grid.count - 1))
+                    restCard = grid.itemAtIndex(k)
+                    from = coverPoint(grid.itemAtIndex(0))
+                    to = coverPoint(restCard)
+                    glideMs = 250 * k
+                    count()
+                    glideStart = Date.now()
+                },
+                () => waitGlide(),
+                () => {
+                    smoke.backend.log("tint: a sweep across " + Math.round(glideMs / 250) + " cards in " + glideMs + " ms: "
+                                      + changes + " scheme changes (" + perSecond() + " a second)")
+                    smoke.check("tint: sweeping across cards changes no colours on the way (" + changes + " changes)", changes === 0)
+                    count()
+                },
+                900,
+                () => {
+                    const want = sourceOf(restCard.gameId)
+                    smoke.backend.log("tint: resting after the sweep: " + changes + " scheme changes")
+                    smoke.check("tint: resting on a card after a sweep changes the colours at most once, to that game's ("
+                                + changes + " changes, " + Theme.sourceColor + ", the game's " + want + ")",
+                                changes <= 1 && want !== "" && Theme.sourceColor === want)
+                    shell.openDetail(restCard)
+                },
+                700,
+                // The page closes with the pointer resting on another card: nothing changes until
+                // the pointer moves.
+                () => {
+                    moveTo(coverPoint(grid.itemAtIndex(0)))
+                    count()
+                    shell.closeDetail()
+                },
+                900,
+                () => {
+                    smoke.backend.log("tint: the game page closed over a still pointer: " + changes + " scheme changes")
+                    smoke.check("tint: closing the game page over another card changes no colours (" + changes + " changes)",
+                                changes === 0)
+                    smoke.backend.smokePointer(0, 40, shell.height - 140)
+                    shell.pointerTest = false
+                    shell.height = h0
+                    page.scrollToTop()
+                },
+                300,
+                () => {
+                    smoke.backend.log("tint: private memory " + memBefore.toFixed(1) + " -> "
+                                      + smoke.backend.smokeMemoryMb().toFixed(1) + " MB over the walk")
+                    trailers.start()
+                }
+            ]
+            next()
+        }
+        // Holds the walk until the grid stops moving (a flick), at most 4 s.
+        property real waitDeadline: 0
+        property string waiting: ""
+        function waitStill() {
+            waiting = "still"
+            waitDeadline = Date.now() + 4000
+            return "wait"
+        }
+        function waitGlide() {
+            waiting = "glide"
+            waitDeadline = Date.now() + glideMs + 2000
+            return "wait"
+        }
+        function waitFor(condition, ms) {
+            until = condition
+            ok = false
+            waiting = "until"
+            waitDeadline = Date.now() + ms
+            return "wait"
+        }
+        function next() {
+            while (steps.length > 0) {
+                const s = steps.shift()
+                if (typeof s === "number") {
+                    tintPause.interval = s
+                    tintPause.restart()
+                    return
+                }
+                if (s() === "wait")
+                    return
+            }
+        }
+        Timer {
+            id: tintPause
+            onTriggered: tint.next()
+        }
+        FrameAnimation {
+            running: tint.ramping || tint.waiting !== ""
+            onTriggered: {
+                const t = tint
+                const grid = smoke.shell.grid
+                const now = Date.now()
+                if (t.ramping) {
+                    // A triangle wave: 0 -> span -> 0 -> span -> 0.
+                    const phase = ((now - t.rampStart) / (t.rampMs / 2)) % 1
+                    grid.contentY = t.rampFrom + t.rampSpan * (phase < 0.5 ? phase * 2 : 2 - phase * 2)
+                }
+                if (t.waiting === "glide") {
+                    const k = Math.min(1, (now - t.glideStart) / t.glideMs)
+                    t.moveTo(Qt.point(t.from.x + (t.to.x - t.from.x) * k, t.from.y + (t.to.y - t.from.y) * k))
+                    if (k >= 1) {
+                        t.waiting = ""
+                        t.next()
+                    }
+                } else if (t.waiting === "still" && (!grid.moving || now > t.waitDeadline)) {
+                    t.waiting = ""
+                    t.next()
+                } else if (t.waiting === "until") {
+                    t.ok = t.until()
+                    if (t.ok || now > t.waitDeadline) {
+                        t.waiting = ""
+                        t.next()
+                    }
+                }
             }
         }
     }

@@ -311,7 +311,11 @@ QtObject {
     // Waits and dwells, not motion: motion is always a Spring.
     readonly property int tooltipDelay: 600
     readonly property int snackbarDuration: 3200
-    readonly property int tintDwell: 140               // hover before the window re-tints
+    // The window re-tints to a card's game once the pointer (or the keyboard's current card)
+    // has rested on it this long; every move and every scroll starts the wait again.
+    readonly property int tintDwell: 350
+    readonly property real tintSlop: 4                 // px a resting pointer may still drift
+    readonly property int tintSameMove: 100            // a card lit this soon after a move was pointed at
     readonly property int entranceWindow: 650          // cards entering in a wave
     readonly property int entranceRowDelay: 55         // the wave: delay per row ...
     readonly property int entranceColumnDelay: 22      // ... and per column

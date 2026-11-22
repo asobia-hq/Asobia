@@ -557,8 +557,8 @@ which is always correct, only less live.
   handlers of `game.get`, `saves.*` and `jobs.cancel`: the types are fixed,
   and the in-process fake daemon of the window answers only `library.list`,
   `game.get` and `saves.list` with made-up data.
-- The daemon picks no `seed_color` from a cover yet (that needs an image
-  decoder); the window derives a colour from the title meanwhile.
+- The daemon picks no `seed_color` from a cover yet; the window takes the
+  colour from the cover picture itself meanwhile (`client/src/cover_seed.rs`).
 - Subscriptions to event topics, `core.shutdown`, `ui.requestShow` and the
   rest of the method catalogue of the architecture plan.
 - A JSON schema of the types for plugin authors in other languages.

@@ -48,6 +48,8 @@ fn main() {
         .qt_module("Quick")
         .cpp_file("cpp/translations.cpp")
         .cpp_file("cpp/app_support.cpp")
+        // Covers decoded small for their colour, on the cover-seed thread (src/cover_seed.rs).
+        .cpp_file("cpp/cover_pixels.cpp")
         // A QObject in C++: moc runs on the header, QML_ELEMENT puts it into Asobia.App.
         .cpp_file("cpp/window_frame.h")
         .cpp_file("cpp/window_frame.cpp")

@@ -58,8 +58,8 @@ Window {
     readonly property bool filtersOpen: filterSheet.open
     readonly property alias filterSheet: filterSheet
     property Item activeCard: null
+    // The game whose colours the window wears, or is about to (its cover's colour on its way).
     property string tintId: ""
-    property string pendingTint: ""
     property bool animateReflow: false
     property bool entranceOpen: true
     readonly property alias grid: libraryPage.grid
@@ -104,6 +104,11 @@ Window {
                     app.notify(Format.errorKind(appBackend.errorKind), "info")
                 appBackend.log("qml: library failed: " + appBackend.errorKind)
             }
+        }
+        // A cover's colour arrived: the window takes it if it still wants that game.
+        onSchemeReady: gameId => {
+            if (gameId === app.tintId)
+                app.applyTint()
         }
     }
 
@@ -232,28 +237,81 @@ Window {
     }
 
     // ---- dynamic colour: the window wears the scheme of the game you are looking at
+    //
+    // Calm on purpose. The window re-tints to the lit card's game only once the pointer has
+    // rested on it for Theme.tintDwell: every pointer move (beyond Theme.tintSlop) and every
+    // movement of the grid (wheel, flick, scrollbar, keyboard) starts the wait again, so a
+    // sweep across cards or a scroll never re-tints. A card that lit up because the grid moved
+    // under a still pointer (a scroll, a filter, a new sort, a resize), or because the game
+    // page closed over it, is not looked at yet: it waits for the pointer to move. The keyboard's current card re-tints after the same
+    // rest. Opening a game page tints at once. The colour of a cover is worked out in the
+    // background the first time it is wanted (requestScheme answers "" meanwhile, then
+    // schemeReady): until then the window keeps the colours it has, and the blend to the new
+    // ones runs on Theme's spring from what is on screen.
     Timer {
-        id: tintDwell
+        id: tintRest
         interval: Theme.tintDwell
-        onTriggered: app.tintTo(app.pendingTint)
+        onTriggered: app.restedOnCard()
+    }
+    // The pointer moved onto the lit card or on it (not the card in under a still pointer).
+    property bool pointerLooking: false
+    property point restPoint: Qt.point(-1, -1)
+    property real pointerMovedAt: 0
+    HoverHandler {
+        enabled: app.hoverLive
+        onPointChanged: app.pointerMoved(point.position)
+    }
+    Connections {
+        target: libraryPage.grid
+        function onContentYChanged() {
+            app.gridMoved()
+        }
+    }
+    function pointerMoved(p) {
+        if (Math.hypot(p.x - restPoint.x, p.y - restPoint.y) < Theme.tintSlop)
+            return
+        restPoint = p
+        pointerMovedAt = Date.now()
+        pointerLooking = true
+        if (activeCard)
+            tintRest.restart()
+    }
+    function gridMoved() {
+        pointerLooking = false
+        if (activeCard)
+            tintRest.restart()
+    }
+    function restedOnCard() {
+        const card = activeCard
+        if (!card || !card.active || detailOpen || scrolling)
+            return
+        if (pointerLooking || card.keyboardCurrent)
+            tintTo(card.gameId)
     }
     function tintTo(id) {
         if (id === "")
             return
         tintId = id
-        const s = appBackend.requestScheme(id)
+        applyTint()
+    }
+    // The scheme of `tintId`, once it is known (see schemeReady above).
+    function applyTint() {
+        const s = appBackend.requestScheme(tintId)
         if (s !== "")
             Theme.setScheme(s, true)
     }
     function cardActivated(card) {
         activeCard = card
-        pendingTint = card.gameId
-        tintDwell.restart()
+        // Lit by the pointer coming onto it (the move arrives just before or just after), or
+        // by something moving under a pointer that stood still.
+        if (Date.now() - pointerMovedAt > Theme.tintSameMove)
+            pointerLooking = false
+        tintRest.restart()
     }
     function cardDeactivated(card) {
         if (activeCard === card) {
             activeCard = null
-            tintDwell.stop()
+            tintRest.stop()
         }
     }
     function cycleVariant() {
@@ -297,7 +355,7 @@ Window {
         detail.landsOnCard = true
         selected = g
         flyingId = card.gameId
-        tintDwell.stop()
+        tintRest.stop()
         tintTo(card.gameId)
         detailOpen = true
     }
@@ -324,6 +382,9 @@ Window {
         }
         detail.cardRadius = Theme.cornerLarge
         detail.coverRadius = Theme.cornerLarge
+        // The card the page lands on (or the one under a pointer that did not move) is not
+        // looked at yet: the window keeps the page's game until the pointer moves.
+        pointerLooking = false
         detailOpen = false
         libraryPage.focusCards()
     }

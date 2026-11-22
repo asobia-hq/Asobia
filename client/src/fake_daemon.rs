@@ -18,6 +18,10 @@
 //! `assets/trailers`, made by `scripts/make-trailers.ps1`; `scripts/env.ps1` sets it), a few
 //! games get a trailer there, as the absolute path a daemon's media cache would give. Unset,
 //! no game has one. The folder is only named, never read here.
+//!
+//! Covers: with `ASOBIA_FAKE_COVERS` set to a folder (`scripts/smoke.ps1` makes two pictures
+//! there), the two games without a colour of their own get a cover from it, so the window
+//! takes their colours from the pictures. Unset, every game gets the generated cover.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -304,6 +308,24 @@ fn trailer_for(id: &str) -> Option<String> {
     )
 }
 
+/// The games with a cover and its picture in `ASOBIA_FAKE_COVERS` (both send no colour).
+const COVERS: &[(&str, &str)] = &[
+    ("local-0193a5e2-0001", "orbit.jpg"),
+    ("local-0193a5e2-0002", "garden.png"),
+];
+
+/// The cover of a made-up game: a path in the `ASOBIA_FAKE_COVERS` folder, if set.
+fn cover_for(id: &str) -> Option<String> {
+    let folder = std::env::var_os("ASOBIA_FAKE_COVERS").filter(|f| !f.is_empty())?;
+    let (_, picture) = COVERS.iter().find(|(game, _)| *game == id)?;
+    Some(
+        std::path::Path::new(&folder)
+            .join(picture)
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
 /// Ids of the hostile mode's extra games (the smoke test looks for them).
 pub const HOSTILE_MARKUP_ID: &str = "local-hostile-markup";
 
@@ -321,7 +343,7 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 playtime_s: hours * 3600,
                 last_played: since
                     .and_then(|h| now.checked_sub(SignedDuration::from_hours(h)).ok()),
-                cover: None,
+                cover: cover_for(id),
                 seed_color: seed.map(str::to_string),
                 protection,
                 trailer: trailer_for(id),
@@ -378,7 +400,8 @@ fn hostile(base: &[GameSummary]) -> Vec<GameSummary> {
 /// `n` games made from the ordinary ones, with distinct ids and titles, and played games with
 /// a playtime and a last time played of their own (up to an hour off the original's), so a
 /// sort by either scatters the games as in a real library instead of keeping the copies of
-/// one game together.
+/// one game together. Every other copy has no cover: the first screen (copies of one game)
+/// then shows pictures and generated covers side by side.
 fn big(base: &[GameSummary], n: usize) -> Vec<GameSummary> {
     (0..n)
         .map(|i| {
@@ -386,6 +409,9 @@ fn big(base: &[GameSummary], n: usize) -> Vec<GameSummary> {
             game.id = GameId(format!("local-big-{i}"));
             game.title = format!("{} {i}", game.title);
             game.sort_title = sort_title(&game.title);
+            if (i / base.len()) % 2 == 1 {
+                game.cover = None;
+            }
             let offset = (i as u64).wrapping_mul(7919) % 3600;
             if game.playtime_s > 0 {
                 game.playtime_s += offset;
