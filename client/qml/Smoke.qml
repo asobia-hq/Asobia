@@ -84,8 +84,11 @@ Item {
     // Nothing may hang: the whole walk has a deadline.
     Timer {
         // The walk's 90 s, 60 s for the trailers (a run takes 95 to 120 s on a busy machine),
-        // and more when ASOBIA_TRAILER_CYCLES asks for more than 50 trailer cycles.
-        interval: 150000 + Math.max(0, trailers.cycles - 50) * 400
+        // 15 s for Download and the online trailer (about 6 s of steps; 22.11.2026 runs took
+        // 135 to 150 s with another build running), and more when ASOBIA_TRAILER_CYCLES asks
+        // for more than 50 trailer cycles, or ASOBIA_FAKE_ONLINE_TRAILER for a real stream.
+        interval: 165000 + Math.max(0, trailers.cycles - 50) * 400
+                  + (backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "" ? 30000 : 0)
         running: true
         onTriggered: {
             smoke.check("finished within " + Math.round(interval / 1000) + " s (stuck at step " + smoke.step + ")", false)
