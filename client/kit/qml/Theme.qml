@@ -302,6 +302,7 @@ QtObject {
     readonly property real iconExtraLarge: 32
     readonly property real iconDisplay: 64
     readonly property real iconPlay: 26                // quick play on a game card
+    readonly property real iconSwitch: 16              // the check or cross on a switch's thumb
 
     // ------------------------------------------------------------------ extra corners
     readonly property real cornerCardActive: 24        // a hovered or focused game card
@@ -343,8 +344,11 @@ QtObject {
     // later it also swaps the heavy effects for light ones. The app sets it (ASOBIA_FEATHER=1
     // until settings exist).
     property bool feather: false
-    // Trailers may play: not in the Feather mode, not with reduced motion (VideoSurface).
-    readonly property bool videoAllowed: !feather && !reducedMotion
+    // Trailers are on (the setting `trailers.play`; the app sets it).
+    property bool trailersOn: true
+    // Trailers may play: turned on, not in the Feather mode, not with reduced motion
+    // (VideoSurface).
+    readonly property bool videoAllowed: trailersOn && !feather && !reducedMotion
     readonly property real windowGlyph: 10            // box of a window button's glyph (px)
     readonly property real windowGlyphStroke: 1.5      // its line width
     readonly property real windowGlyphCorner: 2        // corners of the maximise square

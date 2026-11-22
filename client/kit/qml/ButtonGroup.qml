@@ -8,8 +8,10 @@ import QtQuick.Shapes
 Item {
     id: group
 
-    // [{ icon, label }]
+    // [{ icon, label }]; an option without an icon ("") shows its label only.
     property var options: []
+    // The accessible name of the whole group (what it chooses); empty: the chosen label.
+    property string name: ""
     property int current: 0
     readonly property real h: 40
     signal activated(int index)
@@ -19,7 +21,13 @@ Item {
     activeFocusOnTab: true
     // One tab stop for the whole group; arrows move the selection.
     Accessible.role: Accessible.List
-    Accessible.name: options.length > 0 && current >= 0 && current < options.length ? options[current].label : ""
+    Accessible.name: name !== "" ? name
+                     : (options.length > 0 && current >= 0 && current < options.length ? options[current].label : "")
+
+    // The item of one option (for tests).
+    function segmentAt(index) {
+        return segments.itemAt(index)
+    }
 
     Keys.onLeftPressed: { Theme.keyboard = true; group.activated(Math.max(0, group.current - 1)) }
     Keys.onRightPressed: { Theme.keyboard = true; group.activated(Math.min(group.options.length - 1, group.current + 1)) }
@@ -28,6 +36,7 @@ Item {
         id: row
         spacing: 2
         Repeater {
+            id: segments
             model: group.options
             delegate: Item {
                 id: seg
@@ -103,6 +112,7 @@ Item {
                     spacing: 8
                     Icon {
                         anchors.verticalCenter: parent.verticalCenter
+                        visible: seg.modelData.icon !== ""
                         name: seg.modelData.icon
                         size: Theme.iconSmall
                         filled: seg.selected
@@ -126,6 +136,8 @@ Item {
                 }
                 TapHandler {
                     id: tap
+                    // Takes the press for itself, like every kit control: nothing under it reacts.
+                    gesturePolicy: TapHandler.ReleaseWithinBounds
                     onTapped: group.activated(seg.index)
                 }
             }

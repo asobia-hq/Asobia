@@ -1,0 +1,243 @@
+import QtQuick
+
+// One row of a settings list (M3 Expressive "segmented" list): a tonal container with a
+// leading icon in a circle, a title, a line of supporting text and a trailing control.
+//
+// Rows of one group stand 2 px apart; the group's first row has large top corners and its last
+// row large bottom corners, the corners between them are small (`first`, `last`). Hovered and
+// pressed, the small corners spring open a little, so the row under the pointer reads as one
+// piece.
+//
+// - `toggle: true`: the trailing control is a kit Switch and the whole row is one control (a
+//   tab stop with the role of a check box; a click anywhere, Space or Enter toggles; emits
+//   `toggled`).
+// - otherwise the trailing control is whatever the row's children are (`trailing`, default
+//   property); the row itself takes no focus and no clicks, the control does.
+// - `stacked: true` puts the trailing control under the text (narrow pages, wide controls).
+// - `match`: text of a search; its first occurrence in the title is marked (no rich text).
+// - `monogram` instead of `icon`: a few letters in the circle (a language, an account).
+// - `below`: more content under the row (an in-row confirmation), shown on a spring as it
+//   comes and goes (`belowShown`).
+Item {
+    id: row
+
+    property string icon: ""
+    property string monogram: ""
+    // The circle's colour role pair: "secondary" (default), "primary" or "tertiary" containers.
+    property string tone: "secondary"
+    property string title: ""
+    property string supporting: ""
+    property string match: ""
+    property bool first: true
+    property bool last: true
+    property bool toggle: false
+    property bool checked: false
+    property bool stacked: false
+    property bool belowShown: false
+    default property alias trailing: trailingSlot.data
+    property alias below: belowSlot.data
+    readonly property bool hovered: hover.hovered
+    readonly property bool pressed: tap.pressed
+    readonly property alias switchItem: sw
+    readonly property alias titleItem: titleText
+    readonly property real matchX: highlight.x
+    signal toggled()
+
+    readonly property real pad: 16
+    readonly property real lead: icon !== "" || monogram !== "" ? 40 + 16 : 0
+    readonly property real trailingWidth: toggle ? sw.width : trailingSlot.childrenRect.width
+    readonly property real textWidth: Math.max(0, width - 2 * pad - lead - (stacked ? 0 : trailingWidth + (trailingWidth > 0 ? 16 : 0)))
+    readonly property real textHeight: titleText.height + (supporting !== "" ? supportingText.height : 0)
+    readonly property real mainHeight: Math.max(supporting !== "" ? 72 : 56, textHeight + 24)
+    readonly property real stackedRoom: stacked && trailingWidth > 0 ? trailingSlot.childrenRect.height + 16 : 0
+
+    implicitHeight: mainHeight + stackedRoom + belowHeight.value
+    clip: belowShown || belowHeight.value > 0.5
+
+    activeFocusOnTab: toggle && enabled
+    Accessible.role: toggle ? Accessible.CheckBox : Accessible.Grouping
+    Accessible.name: title
+    Accessible.description: supporting
+    Accessible.checkable: toggle
+    Accessible.checked: toggle && checked
+    Accessible.onToggleAction: if (row.toggle && row.enabled) row.toggled()
+    Accessible.onPressAction: if (row.toggle && row.enabled) row.toggled()
+
+    // Small corners between rows, a little rounder under the pointer and when pressed.
+    readonly property real outer: Theme.cornerLargeIncreased
+    readonly property real innerRest: Theme.cornerExtraSmall
+    Spring {
+        id: inner
+        motion: "spatialFast"
+        epsilon: 0.05
+        target: !row.toggle ? row.innerRest
+               : (row.pressed ? Theme.cornerLarge : (row.hovered ? Theme.cornerSmall : row.innerRest))
+    }
+    Spring {
+        id: belowHeight
+        motion: "spatialDefault"
+        epsilon: 0.5
+        target: row.belowShown ? belowSlot.childrenRect.height + 8 : 0
+    }
+
+    Surface {
+        id: box
+        anchors.fill: parent
+        role: "surfaceContainer"
+        topLeftRadius: row.first ? row.outer : inner.value
+        topRightRadius: row.first ? row.outer : inner.value
+        bottomLeftRadius: row.last ? row.outer : inner.value
+        bottomRightRadius: row.last ? row.outer : inner.value
+    }
+    StateLayer {
+        topLeftRadius: box.topLeftRadius
+        topRightRadius: box.topRightRadius
+        bottomLeftRadius: box.bottomLeftRadius
+        bottomRightRadius: box.bottomRightRadius
+        hovered: row.toggle && row.enabled && row.hovered
+        pressed: row.toggle && row.enabled && row.pressed
+        pressX: tap.point.pressPosition.x
+        pressY: tap.point.pressPosition.y
+    }
+
+    // The leading circle.
+    Rectangle {
+        id: badge
+        visible: row.lead > 0
+        x: row.pad
+        y: (row.mainHeight - height) / 2
+        width: 40
+        height: 40
+        radius: width / 2
+        antialiasing: true
+        color: row.tone === "primary" ? Theme.primaryContainer
+             : row.tone === "tertiary" ? Theme.tertiaryContainer : Theme.secondaryContainer
+        readonly property color content: row.tone === "primary" ? Theme.contentPrimaryContainer
+             : row.tone === "tertiary" ? Theme.contentTertiaryContainer : Theme.contentSecondaryContainer
+        opacity: row.enabled ? 1 : 0.38
+        Icon {
+            anchors.centerIn: parent
+            visible: row.monogram === ""
+            name: row.icon
+            size: Theme.iconSmall
+            filled: true
+            color: badge.content
+        }
+        M3Text {
+            anchors.centerIn: parent
+            visible: row.monogram !== ""
+            role: "titleSmall"
+            emphasized: true
+            text: row.monogram
+            color: badge.content
+        }
+    }
+
+    Item {
+        id: textBox
+        x: row.pad + row.lead
+        y: (row.mainHeight - row.textHeight) / 2
+        width: row.textWidth
+        height: row.textHeight
+        opacity: row.enabled ? 1 : 0.38
+
+        // The search match, behind the title's letters.
+        TextMetrics {
+            id: before
+            font: titleText.font
+            text: highlight.index > 0 ? row.title.substring(0, highlight.index) : ""
+        }
+        TextMetrics {
+            id: matched
+            font: titleText.font
+            text: highlight.index >= 0 ? row.title.substring(highlight.index, highlight.index + row.match.length) : ""
+        }
+        Rectangle {
+            id: highlight
+            readonly property int index: row.match.length > 0
+                                         ? row.title.toLocaleLowerCase().indexOf(row.match.toLocaleLowerCase()) : -1
+            visible: index >= 0 && matched.advanceWidth > 0
+            x: Math.min(before.advanceWidth, titleText.width) - 2
+            y: titleText.y + (titleText.height - height) / 2
+            width: Math.min(matched.advanceWidth, titleText.width - x) + 4
+            height: titleText.font.pixelSize + 6
+            radius: Theme.cornerExtraSmall
+            color: Theme.tertiaryContainer
+        }
+        M3Text {
+            id: titleText
+            width: parent.width
+            role: "titleMedium"
+            text: row.title
+            elide: Text.ElideRight
+        }
+        M3Text {
+            id: supportingText
+            y: titleText.height
+            width: parent.width
+            visible: row.supporting !== ""
+            role: "bodyMedium"
+            text: row.supporting
+            color: Theme.contentSurfaceVariant
+            wrapMode: Text.WordWrap
+            lineHeightMode: Text.ProportionalHeight
+            lineHeight: 1.15
+        }
+    }
+
+    Item {
+        id: trailingSlot
+        visible: !row.toggle
+        x: row.stacked ? row.pad + row.lead : row.width - row.pad - childrenRect.width
+        y: row.stacked ? row.mainHeight - 8 : (row.mainHeight - childrenRect.height) / 2
+        width: childrenRect.width
+        height: childrenRect.height
+    }
+    Switch {
+        id: sw
+        visible: row.toggle
+        standalone: false
+        enabled: row.enabled
+        checked: row.checked
+        x: row.width - row.pad - width
+        y: (row.mainHeight - height) / 2
+        hot: row.hovered
+        held: row.pressed
+    }
+
+    Item {
+        id: belowSlot
+        x: row.pad + row.lead
+        y: row.mainHeight + row.stackedRoom
+        width: row.width - 2 * row.pad - row.lead
+        height: childrenRect.height
+        opacity: Math.max(0, Math.min(1, belowHeight.value / Math.max(1, belowSlot.childrenRect.height)))
+        // Shown at once when asked for, so its controls can take the focus while it opens.
+        visible: row.belowShown || opacity > 0.01
+    }
+
+    FocusRing {
+        target: box
+        targetRadius: row.outer
+        shown: row.activeFocus && Theme.keyboard
+    }
+    HoverHandler {
+        id: hover
+        enabled: row.toggle && row.enabled
+        cursorShape: Qt.PointingHandCursor
+    }
+    TapHandler {
+        id: tap
+        enabled: row.toggle && row.enabled
+        // Takes the press for itself, like every kit control: nothing under the row reacts.
+        gesturePolicy: TapHandler.ReleaseWithinBounds
+        onTapped: row.toggled()
+    }
+    Keys.onPressed: event => {
+        if (row.toggle && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+            if (row.enabled)
+                row.toggled()
+            event.accepted = true
+        }
+    }
+}
