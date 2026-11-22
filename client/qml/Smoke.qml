@@ -1419,6 +1419,17 @@ Item {
                                 sheet.open && !shell.detailOpen && !shell.snackbar.shown)
                     smoke.check("filters: a second click turns the chip off", !sheet.chip("installed").selected
                                 && sheet.open && !shell.detailOpen)
+                    // A click on the sheet's own background, left of its title.
+                    const p = sheet.box.mapToItem(null, 8, 36)
+                    smoke.backend.smokePointer(0, p.x, p.y)
+                    smoke.backend.smokePointer(1, p.x, p.y)
+                    smoke.backend.smokePointer(2, p.x, p.y)
+                },
+                400,
+                () => {
+                    const sheet = shell.filterSheet
+                    smoke.check("filters: a click on the sheet's background keeps it open and reaches nothing behind",
+                                sheet.open && !shell.detailOpen && !shell.snackbar.shown)
                 },
                 200,
                 () => {
