@@ -110,15 +110,83 @@ Item {
     }
     readonly property alias topBar: topBar
     readonly property alias barButtons: buttons
-    readonly property bool scrolling: cards.moving || scrollSpring.running
+    readonly property bool scrolling: cards.moving || scrollSpring.running || gliding || scrollBar.dragging
+    readonly property bool gliding: glide.running
+    readonly property alias scrollBar: scrollBar
     // The grid's position when it is scrolled to the top (its content starts below the top bar).
     readonly property real scrollTop: cards.originY - cards.topMargin
+    // ... and to the end: the header, the rows and both margins are the content (the header
+    // sits above the first row, so originY is minus its height).
+    readonly property real scrollEnd: Math.max(scrollTop, scrollTop + cards.topMargin + headerHeight
+                                                          + cards.contentHeight + cards.bottomMargin - cards.height)
+    function clampScroll(y) {
+        return Math.max(scrollTop, Math.min(scrollEnd, y))
+    }
     // To the top, without motion. (GridView's positionViewAtBeginning() leaves out the top
     // margin: the headline would stay under the top bar.)
     function scrollToTop() {
+        stopGlides()
+        cards.contentY = scrollTop
+    }
+    function stopGlides() {
+        scrollSpring.stop()
+        glide.stop()
+        cards.cancelFlick()
+    }
+    // At once to `y` (a dragged thumb, a touchpad's pixels).
+    function scrollTo(y) {
+        stopGlides()
+        cards.contentY = clampScroll(y)
+    }
+
+    // ---- the wheel
+    //
+    // Qt's Flickable turns a wheel notch into a flick: the first notch of a turn scrolls the
+    // system's lines times 24 px (72 px, a quarter of a row of cards), every further notch a
+    // flick whose speed is the notch over the time since the one before, so the distance per
+    // notch swings with how fast the wheel turns (a few px to a screen), and a touchpad's or a
+    // high-resolution wheel's small steps come out as jerks. The wheel is taken here instead:
+    // a notch is `wheelStep` px, added to the target of one spring (`glide`), so quick notches
+    // add up and the grid glides to the sum without a flick of its own; a precision touchpad's
+    // pixels (pixelDelta) move the grid 1:1, the touchpad brings its own momentum. Ctrl and the
+    // other modifiers are left alone (Qt's handling still gets them).
+    readonly property int wheelLines: Qt.styleHints.wheelScrollLines
+    // "One screen at a time" in the system settings comes as no lines or very many.
+    readonly property real wheelStep: wheelLines > 0 && wheelLines <= 20
+                                      ? wheelLines * Theme.wheelLine
+                                      : Math.max(Theme.wheelLine, cards.height - cards.topMargin - Theme.wheelLine)
+    readonly property real glideTarget: glide.running ? glide.target : cards.contentY
+    // Glides to `y` on the scroll spring; a glide on its way takes the new target and keeps
+    // its speed.
+    function glideTo(y) {
         scrollSpring.stop()
         cards.cancelFlick()
-        cards.contentY = scrollTop
+        if (!glide.running) {
+            glide.value = cards.contentY
+            glide.velocity = 0
+        }
+        glide.target = clampScroll(y)
+        glide.kick()
+    }
+    function wheelBy(angle, pixels) {
+        if (pixels !== 0)
+            scrollTo(cards.contentY - pixels)
+        else if (angle !== 0)
+            glideTo(glideTarget - angle / 120 * wheelStep)
+    }
+    // A page (the view below the top bar, less a line) towards `y`, never past it: a press on
+    // the scrollbar's track.
+    function pageTowards(y) {
+        const from = glideTarget
+        const step = Math.max(Theme.wheelLine, cards.height - cards.topMargin - Theme.wheelLine)
+        glideTo(y > from ? Math.min(y, from + step) : Math.max(y, from - step))
+    }
+    Spring {
+        id: glide
+        motion: "scroll"
+        epsilon: 0.5
+        onValueChanged: if (running) cards.contentY = page.clampScroll(value)
+        onSettled: cards.contentY = page.clampScroll(target)
     }
     // Something scrolled in under the top bar: the bar's pills then stand out with a shadow.
     readonly property bool underBar: cards.contentY > scrollTop + 1
@@ -163,6 +231,15 @@ Item {
         reuseItems: true
         cacheBuffer: Math.round(cellHeight)
         boundsBehavior: Flickable.StopAtBounds
+        // A drag or a flick of the grid takes over from a glide.
+        onMovementStarted: page.stopGlides()
+        // The wheel without modifiers (see wheelBy).
+        WheelHandler {
+            target: null
+            orientation: Qt.Vertical
+            acceptedModifiers: Qt.NoModifier
+            onWheel: event => page.wheelBy(event.angleDelta.y, event.pixelDelta.y)
+        }
         flickDeceleration: 2600
         maximumFlickVelocity: 5200
         pixelAligned: true
@@ -260,7 +337,7 @@ Item {
         }
         // Scrolls the card at `i` into view on a spring, or at once with `jump`.
         function ensureVisible(i, jump) {
-            scrollSpring.stop()
+            page.stopGlides()
             const before = contentY
             positionViewAtIndex(i, GridView.Contain)
             // Contain counts the strip under the top bar as visible: a card there goes lower,
@@ -316,28 +393,19 @@ Item {
                 event.accepted = true
             }
         }
+    }
 
-        // Thin scroll indicator, only while moving, in the part of the page below the top bar,
-        // at the page's right edge (the grid may reach a little past it).
-        Rectangle {
-            parent: page
-            z: 1
-            x: page.width - 8
-            width: 4
-            radius: Theme.cornerHairline
-            color: Theme.outline
-            readonly property real track: cards.height - cards.topMargin
-            readonly property real ratio: track / Math.max(1, cards.contentHeight + cards.bottomMargin + page.headerHeight)
-            height: Math.max(40, track * ratio)
-            y: cards.topMargin + Math.max(0, (cards.contentY - page.scrollTop) * ratio)
-            opacity: barFade.value
-            visible: ratio < 1 && opacity > 0.01
-            Spring {
-                id: barFade
-                motion: "effectsSlow"
-                target: page.scrolling ? 0.8 : 0
-            }
-        }
+    // The scrollbar, in the part of the page below the top bar, at the page's right edge (the
+    // grid may reach a little past it), inside the side margin: no card reaches into it.
+    GridScrollBar {
+        id: scrollBar
+        grid: cards
+        page: page
+        z: 1
+        width: Math.min(16, page.side)
+        x: page.width - width
+        y: cards.topMargin
+        height: cards.height - cards.topMargin
     }
     // Where Home, End, PageUp and PageDown move the current card.
     function jumpTarget(key) {

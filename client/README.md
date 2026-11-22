@@ -27,7 +27,7 @@ client/
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
     scheme.rs               Material colour schemes from a source colour
   cpp/translations.cpp      loads the .qm translation
-  cpp/app_support.cpp       window count, window icon, keys, mouse and pixels for the smoke test
+  cpp/app_support.cpp       window count, window icon, keys, mouse, wheel and pixels for the smoke test
   cpp/window_frame.*        WindowFrame: no system title bar, the system's window behaviour kept
   cpp/render_bench.*        RenderBench: offscreen GPU rendering for the smoke test's probes
   asobia-ui.rc              the exe icon (Windows resource)
@@ -39,6 +39,7 @@ client/
     pages/Library.qml       the library grid with search, sort and filters
     pages/Game.qml          the game page and the flying cover
     parts/GameCard.qml      one card of the grid
+    parts/GridScrollBar.qml the grid's scrollbar
     parts/FallbackCover.qml generated cover for games without art
     parts/FilterSheet.qml   the library's filters in a modal bottom sheet
     parts/WindowControls.qml minimise, maximise or restore, close
@@ -166,7 +167,13 @@ Show, keeps Tab and Shift+Tab inside, applies on Show, the badge then counts the
 Clear all clears only the draft, Esc and a click on the scrim close it without applying, and
 the focus goes back to the Filters button; scrolled, a card's cover shows under the bar (a pixel read from the rendered window,
 `Backend.smokePixel`), the search bar stays opaque over it, the bar still drags the window
-there and the card does not light up through the bar; at three card widths (164, 192 and
+there and the card does not light up through the bar; the wheel and the scrollbar (synthetic
+wheel events, `Backend.smokeWheel`, and a held-button drag, `smokePointer` kind 3): a notch
+glides `wheelStep` px with no flick of Qt's, four quick notches add up, a touchpad's pixels
+move the grid 1:1 at once, Ctrl+wheel is left to Qt, the thumb shows while gliding and on the
+strip (wider there), follows a drag 1:1 and reaches the grid's end, a press on the track pages
+towards it, and the strip lies right of the cards (the fail scenario: no scrollbar while
+nothing scrolls); at three card widths (164, 192 and
 220 px) every card in view with a generated cover is lit in turn: a title that runs under the
 play button shrinks from its bottom left corner until its lines beside the button end left of
 it (its lines mapped onto the card), or stays full size only when that would take less than
@@ -432,6 +439,21 @@ The QML rules of the agent notes apply; the short version:
 - **The game page's container never overshoots the pane** (`g` in `pages/Game.qml`): the pane
   clips it as a rectangle, so a container past the pane lost its rounded corners at the pane's
   edges. The cover's flight and the content keep the spring's overshoot.
+- **The wheel scrolls the grid by a fixed step on a spring** (`pages/Library.qml`, "the
+  wheel"). Qt's Flickable turns each notch into a flick: the first notch of a turn moves 72 px
+  (3 lines of 24 px, a quarter of a row of cards), every further one a flick as fast as the
+  notch over the time since the last one, so a notch moved anything from a few pixels to a
+  screen, and the small steps of touchpads and high-resolution wheels came out as jerks. A
+  `WheelHandler` without modifiers takes the wheel instead: a notch is the system's lines per
+  notch times `Theme.wheelLine` (3 x 40 = 120 px by default; "one screen at a time" pages),
+  added to the target of the critically damped `scroll` spring (close to the target in about
+  170 ms, never past a bound), so quick notches add up; pixels from a precision touchpad
+  (`pixelDelta`) move the grid 1:1 at once. Ctrl and other modifiers stay Qt's (free for a
+  later zoom). **The scrollbar** (`parts/GridScrollBar.qml`) is a 16 px strip in the page's
+  side margin below the top bar: the thumb (at least 40 px) shows while the grid scrolls and
+  while the pointer is on the strip, fades and widens (4 to 8 px) on springs, follows a drag
+  1:1 and pages towards a press on the track; it is not there when everything fits. Its
+  position maps the header and both margins like the rest of the content.
 - **The library's header is measured, never assumed**: its height comes from its laid-out
   controls, so when they wrap the cards move down with them.
 - Text that comes from the daemon is plain text, always (`M3Text` sets
@@ -442,7 +464,8 @@ Accepted exceptions to the rules:
 - `LoadingIndicator` turns on a `FrameAnimation` (a constant rotation, not a spring); it
   advances by the real frame time like `Spring` and stops with the indicator.
 - Flickable physics (`flickDeceleration`, `maximumFlickVelocity`) are Qt's own scrolling,
-  not an animation of ours.
+  not an animation of ours. They drive drags and flicks of the grid only: the wheel is ours
+  (below).
 - A sort change jumps to the top without motion (`scrollToTop()` in `pages/Library.qml`), or,
   with the focus on a card, to that card: a glide through games of the old order would show
   nothing of the new one. The cards fly instead.

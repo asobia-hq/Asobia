@@ -399,6 +399,7 @@ Item {
                 smoke.check("failure shown on the page with Try again", smoke.page.failureShown)
                 smoke.check("failure told in words, not as a key",
                             Format.errorKind(b.errorKind) !== b.errorKind && Format.errorKind(b.errorKind) !== "")
+                smoke.check("scrollbar: none while nothing scrolls", !smoke.page.scrollBar.visible)
                 smoke.shot("-failed")
                 smoke.retried = true
                 retry.start() // then what Try again does
@@ -1129,6 +1130,9 @@ Item {
         property real h0: 0
         property real w0: 0
         property string firstStore: ""
+        // The wheel and scrollbar checks: where the grid was, where the thumb was.
+        property real scrollFrom: 0
+        property real thumbFrom: 0
 
         // At width `w`: the first row of cards starts below the header's controls (the sort
         // buttons and the Filters button), however many lines they take.
@@ -1561,6 +1565,106 @@ Item {
                 // every such title in view shrinks from its bottom left corner until its lines
                 // beside the button end left of it, or (only if that takes less than the
                 // minimum scale) stays full size; unlit, it is full size again.
+                // The wheel and the scrollbar (parts/GridScrollBar.qml), in a short window so
+                // even the small library scrolls: a notch glides one wheelStep without a flick
+                // of Qt's, quick notches add up, a touchpad's pixels move the grid 1:1 at once,
+                // Ctrl+wheel is left to Qt; on the strip the thumb shows and widens, follows a
+                // drag 1:1 and reaches the end, and a press on the track pages towards it.
+                () => { h0 = shell.height; shell.height = shell.minimumHeight }, 400,
+                () => {
+                    const bar = page.scrollBar
+                    smoke.check("scrollbar: there, as a scroll bar named " + bar.Accessible.name,
+                                bar.visible && bar.Accessible.role === Accessible.ScrollBar && bar.Accessible.name !== "")
+                    let right = 0
+                    for (let i = 0; i < Math.min(grid.columns, grid.count); i++) {
+                        const c = grid.itemAtIndex(i)
+                        if (c)
+                            right = Math.max(right, c.mapToItem(page, c.cardWidth, 0).x)
+                    }
+                    smoke.check("scrollbar: its strip lies right of the cards (" + Math.round(bar.x - right) + " px clear)",
+                                right > 0 && bar.x >= right)
+                    page.scrollToTop()
+                    scrollFrom = grid.contentY
+                    const mid = page.mapToItem(null, page.width / 2, page.height / 2)
+                    smoke.backend.smokeWheel(mid.x, mid.y, -120, 0, 0)
+                },
+                150,
+                () => smoke.check("scrollbar: the thumb shows while the grid glides (opacity "
+                                  + page.scrollBar.thumb.opacity.toFixed(2) + ")", page.gliding && page.scrollBar.thumb.opacity > 0.3),
+                350,
+                () => {
+                    const moved = grid.contentY - scrollFrom
+                    smoke.check("wheel: a notch glides " + page.wheelStep + " px (moved " + moved.toFixed(1) + ", no flick)",
+                                Math.abs(moved - page.wheelStep) < 1 && !page.scrolling && !grid.flicking)
+                    scrollFrom = grid.contentY
+                    const mid = page.mapToItem(null, page.width / 2, page.height / 2)
+                    for (let i = 0; i < 4; i++)
+                        smoke.backend.smokeWheel(mid.x, mid.y, -120, 0, 0)
+                },
+                500,
+                () => {
+                    const moved = grid.contentY - scrollFrom
+                    const want = Math.min(4 * page.wheelStep, page.scrollEnd - scrollFrom)
+                    smoke.check("wheel: four quick notches add up (" + moved.toFixed(1) + " of " + want.toFixed(1) + " px)",
+                                Math.abs(moved - want) < 1 && !page.scrolling)
+                    scrollFrom = grid.contentY
+                    const mid = page.mapToItem(null, page.width / 2, page.height / 2)
+                    smoke.backend.smokeWheel(mid.x, mid.y, 0, 37, 0)
+                    const back = scrollFrom - grid.contentY
+                    smoke.check("wheel: a touchpad's 37 px move the grid 37 px at once (" + back.toFixed(1) + ")",
+                                Math.abs(back - 37) < 0.5 && !page.gliding)
+                    smoke.backend.smokeWheel(mid.x, mid.y, -120, 0, Qt.ControlModifier)
+                    smoke.check("wheel: Ctrl+wheel is left alone (no glide)", !page.gliding)
+                    page.scrollToTop()
+                    const bar = page.scrollBar
+                    const p = bar.mapToItem(null, bar.width / 2, bar.thumbY + bar.thumbLength / 2)
+                    smoke.backend.smokePointer(0, p.x, p.y)
+                },
+                300,
+                () => {
+                    const bar = page.scrollBar
+                    smoke.check("scrollbar: the pointer on the strip shows the thumb and widens it ("
+                                + bar.thumb.width.toFixed(1) + " px)",
+                                bar.hovered && bar.thumb.opacity > 0.5 && bar.thumb.width > bar.thumbRest + 2)
+                    const p = bar.mapToItem(null, bar.width / 2, bar.thumbY + bar.thumbLength / 2)
+                    thumbFrom = bar.thumbY
+                    smoke.backend.smokePointer(1, p.x, p.y)
+                    const drag = Math.min(60, bar.travel / 2)
+                    smoke.backend.smokePointer(3, p.x, p.y + drag)
+                    smoke.check("scrollbar: the thumb follows a drag 1:1 (" + drag.toFixed(1) + " px, the thumb "
+                                + (bar.thumbY - thumbFrom).toFixed(1) + ")",
+                                bar.dragging && Math.abs(bar.thumbY - thumbFrom - drag) < 0.5
+                                && Math.abs(grid.contentY - bar.contentYFor(thumbFrom + drag)) < 1)
+                    smoke.backend.smokePointer(3, p.x, p.y + bar.height + 200)
+                    smoke.backend.smokePointer(2, p.x, p.y + bar.height + 200)
+                },
+                200,
+                () => {
+                    const bar = page.scrollBar
+                    smoke.check("scrollbar: dragged to the bottom, the grid is at its end ("
+                                + Math.round(grid.contentY) + " of " + Math.round(page.scrollEnd) + ")",
+                                !bar.dragging && Math.abs(grid.contentY - page.scrollEnd) < 1 && grid.atYEnd
+                                && Math.abs(bar.thumbY - bar.travel) < 0.5)
+                    scrollFrom = grid.contentY
+                    thumbFrom = bar.contentYFor(10 - bar.thumbLength / 2)
+                    const p = bar.mapToItem(null, bar.width / 2, 10)
+                    smoke.backend.smokePointer(1, p.x, p.y)
+                    smoke.backend.smokePointer(2, p.x, p.y)
+                },
+                500,
+                () => {
+                    const moved = scrollFrom - grid.contentY
+                    const pageStep = grid.height - grid.topMargin - Theme.wheelLine
+                    const want = Math.min(pageStep, scrollFrom - thumbFrom)
+                    smoke.check("scrollbar: a press on the track pages towards it (" + moved.toFixed(1) + " of "
+                                + want.toFixed(1) + " px, a page is " + Math.round(pageStep) + ")",
+                                moved > 0 && Math.abs(moved - want) < 1 && !page.scrolling)
+                    smoke.backend.smokePointer(0, 40, shell.height - 140)
+                    shell.height = h0
+                    page.scrollToTop()
+                },
+                400,
+                () => smoke.check("scrolled back to the top: the grid is at its beginning", grid.atYBeginning),
                 () => titleFit.begin([1280, 2080, 2300]),
                 // Sort changes, the first two with the keyboard focus on the third card, the
                 // last from the sort buttons (as a person does it): the rows move (no reset),
