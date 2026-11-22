@@ -29,6 +29,13 @@ allow = [
 ]
 # MPL-2.0 or CDLA-Permissive-2.0 only as a per-crate exception with a reason:
 # exceptions = [{ crate = "name", allow = ["MPL-2.0"] }]
+exceptions = [
+    # Mozilla's root certificates as data. rustls-platform-verifier (asobia-net) uses them only
+    # on wasm32, a target Asobia does not build: on Windows, Linux and macOS the system's own
+    # certificate store decides. CDLA-Permissive-2.0 allows use and sharing without conditions
+    # on the program that uses the data.
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

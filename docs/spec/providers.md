@@ -68,7 +68,7 @@ computer), so on top of the shared check it:
   read waits on another program.
 
 The Steam provider takes `appcache/librarycache/<appid>` only when it is a
-real folder: a linked one gives no pictures and no "owned" game.
+real folder: a linked one gives no pictures.
 
 Tests use `FakeHost` from `asobia-api` (feature `fake-host`): files,
 folders, links and registry values in memory. Like a real system, it
@@ -256,7 +256,7 @@ way: `unavailable` and error 4002.
 | `userdata/` (folder names) | accounts with local data | 200 000 entries |
 | `config/loginusers.vdf` | SteamID64, `PersonaName`, `MostRecent`, `Timestamp` | 4 MiB |
 | `appcache/librarycache/<id>/` and one level of subfolders | cover, hero, logo, header, icon, with language variants | 1 000 entries |
-| `userdata/<id>/config/localconfig.vdf` | `Playtime` (minutes), `LastPlayed` per app | 16 MiB |
+| `userdata/<id>/config/localconfig.vdf` | `Playtime` (minutes), `LastPlayed` per app: the play time counts, and which games not installed are in the library | 16 MiB |
 
 Not read: `AccountName` (half of a login, not needed), passwords and
 tokens of any kind, `library_hero_blur.jpg` (the window blurs live).
@@ -320,10 +320,16 @@ Rules for the data:
   kind, and the core leaves them out of the library.
 - `ufs` with a quota or a file count above 0 means Steam Cloud is on;
   `ufs` with neither means off; no `ufs` means unknown.
-- Not installed games (on request only): apps with a folder in the
-  library cache that appinfo calls a game or demo, with a name. Steam
-  keeps pictures for owned games, so this is a good guess at "owned",
-  not proof.
+- Not installed games (on request only): apps played on at least one
+  account of this computer (in its `localconfig.vdf`, a `Playtime` above
+  0 or a `LastPlayed` above 0) that appinfo calls a game or demo, with a
+  name. An app that the file names with neither is not played. The
+  library cache gives pictures only: it once stood for "owned" too, but
+  Steam keeps pictures of everything it showed (store pages, friends'
+  games), and in one real library it listed about 1200 games never
+  played there (22.11.2026). Games owned but never played on this
+  computer are therefore not listed; the full list of licenses is a
+  later step.
 - The most recent account: the one with `MostRecent` set, or, since newer
   clients dropped the flag, the newest `Timestamp`. At most 256 accounts
   are kept (those with a `userdata` folder first).

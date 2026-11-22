@@ -975,6 +975,48 @@ fn a_store_count_belongs_to_one_card_even_if_the_app_is_on_two() {
 }
 
 #[test]
+fn the_store_counts_of_a_game_come_one_per_account() {
+    let s = TempStore::new();
+    add_game(&s, "local-a");
+    add_game(&s, "local-b");
+    for id in ["2", "1"] {
+        s.write(move |w| w.put_account(&steam(), &account(id), now()));
+    }
+    s.write(|w| w.put_copy(&key("local-a"), &steam(), &installed_copy("10"), now()));
+    s.write(|w| w.put_copy(&key("local-b"), &steam(), &installed_copy("11"), now()));
+    for (account, app, minutes, last) in [
+        ("2", "10", 5, None),
+        ("1", "10", 60, Some(1_700_000_000)),
+        ("1", "11", 1, None),
+    ] {
+        let record = PlaytimeRecord {
+            account: AccountId(account.into()),
+            external_id: ExternalId(app.into()),
+            minutes,
+            last_played_unix: last,
+        };
+        s.write(move |w| w.put_playtime_import(&steam(), &record, now()));
+    }
+    let counts = s.read(|r| r.imported_playtimes_of_game(&key("local-a")));
+    let seen: Vec<(&str, u64, Option<i64>)> = counts
+        .iter()
+        .map(|c| {
+            (
+                c.account.0.as_str(),
+                c.seconds,
+                c.last_played_at.map(|t| t.as_second()),
+            )
+        })
+        .collect();
+    assert_eq!(seen, [("1", 3600, Some(1_700_000_000)), ("2", 300, None)]);
+    assert!(counts.iter().all(|c| c.provider == steam()));
+    assert!(
+        s.read(|r| r.imported_playtimes_of_game(&key("local-x")))
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_store_count_without_a_copy_is_refused() {
     let s = TempStore::new();
     s.write(|w| w.put_account(&steam(), &account("1"), now()));

@@ -14,6 +14,8 @@
 //! vault); and a game whose copies are gone but that has snapshots (its
 //! saves are still there). Tools, DLC and redistributables never become
 //! games.
+//!
+//! Each game lists the store accounts that have it (`accounts.rs`).
 
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -28,6 +30,8 @@ use asobia_rpc::methods::library::{GameSummary, Protection};
 use asobia_saves::GameKey;
 use asobia_store::{Game, Reader, Store, StoreError, StoredCopy};
 use jiff::Timestamp;
+
+use crate::accounts::{AccountBook, account_secret, random_secret};
 
 /// The namespace of Steam app ids in a game's external ids.
 const STEAM_NAMESPACE: &str = "steam";
@@ -52,6 +56,8 @@ pub struct Library {
     view: RwLock<Arc<View>>,
     ready: Mutex<bool>,
     ready_changed: Condvar,
+    /// The key of account keys (`accounts.rs`), read once.
+    secret: std::sync::OnceLock<[u8; 32]>,
 }
 
 impl Library {
@@ -67,6 +73,7 @@ impl Library {
             })),
             ready: Mutex::new(false),
             ready_changed: Condvar::new(),
+            secret: std::sync::OnceLock::new(),
         }
     }
 
@@ -81,7 +88,15 @@ impl Library {
     /// has. The version moves only when the games changed.
     pub fn refresh(&self) -> Result<usize, StoreError> {
         let host = Arc::clone(&self.host);
-        let games = self.store.read(|r| build_games(r, host.as_ref()))?;
+        let secret = match self.secret.get() {
+            Some(secret) => *secret,
+            None => *self.secret.get_or_init(|| {
+                // Without a stored key, a random one for this run: keys stay stable while
+                // it runs and still tell nothing.
+                account_secret(&self.store).unwrap_or_else(|_| random_secret())
+            }),
+        };
+        let games = self.store.read(|r| build_games(r, host.as_ref(), secret))?;
         let count = games.len();
         let mut view = match self.view.write() {
             Ok(view) => view,
@@ -126,6 +141,45 @@ impl Library {
         }
         true
     }
+
+    /// The Steam app of a game the window shows: `None` for a game in the
+    /// library that has no Steam copy; `Err(None)` for a game the library
+    /// does not show (`library.unknown_game`), `Err(Some(e))` when the store
+    /// could not be read.
+    pub fn steam_app(&self, id: &GameId) -> Result<Option<SteamApp>, Option<StoreError>> {
+        if !self.view().games.iter().any(|g| &g.id == id) {
+            return Err(None);
+        }
+        let key = GameKey::new(id.0.clone()).map_err(|_| None)?;
+        let copies = self.store.read(|r| r.copies_of_game(&key)).map_err(Some)?;
+        let steam: Vec<&StoredCopy> = copies
+            .iter()
+            .filter(|c| {
+                c.removed_at.is_none()
+                    && c.record.kind.is_playable()
+                    && c.provider.0 == STEAM_PROVIDER_ID
+            })
+            .collect();
+        let Some(first) = steam.first() else {
+            return Ok(None);
+        };
+        Ok(Some(SteamApp {
+            appid: first.record.external_id.0.clone(),
+            installed: steam
+                .iter()
+                .any(|c| matches!(c.record.install, InstallState::Installed(_))),
+        }))
+    }
+}
+
+/// A game's Steam app, as `game.install` and `game.trailer` need it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamApp {
+    /// As the store keeps it; checked again (strict digits) by whoever
+    /// turns it into a link or a URL.
+    pub appid: String,
+    /// Some Steam copy of it is installed.
+    pub installed: bool,
 }
 
 /// What one Steam sync did, in numbers (for the log).
@@ -250,8 +304,13 @@ fn skippable(error: &StoreError) -> bool {
 }
 
 /// The games as the window gets them; see the module docs for which.
-fn build_games(r: &Reader<'_>, host: &dyn HostApi) -> Result<Vec<GameSummary>, StoreError> {
+fn build_games(
+    r: &Reader<'_>,
+    host: &dyn HostApi,
+    secret: [u8; 32],
+) -> Result<Vec<GameSummary>, StoreError> {
     let mut out = Vec::new();
+    let mut accounts = AccountBook::new(secret);
     for game in r.games()? {
         if game.hidden {
             continue;
@@ -300,6 +359,7 @@ fn build_games(r: &Reader<'_>, host: &dyn HostApi) -> Result<Vec<GameSummary>, S
                 Protection::UnknownPaths
             },
             trailer: None,
+            accounts: accounts.of_game(r, &game.key)?,
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));

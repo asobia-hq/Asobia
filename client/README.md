@@ -386,15 +386,32 @@ which frees the demuxer, the decoder and the textures. Qt Multimedia and FFmpeg 
 the first trailer. There is no audio output anywhere. The Feather mode and the system's reduced
 motion (`Theme.videoAllowed`) turn video off entirely: nothing loads.
 
-Where trailers come from: the daemon sends `GameSummary.trailer` (`docs/spec/ipc.md`,
-"Trailers"): an absolute local path or `file:` URL from its media cache, or an `https:` URL.
-`library_rows.rs` keeps only those (`trailer_url`, unit-tested) and turns paths into `file:`
-URLs; other schemes and relative paths are dropped. `main.rs` also limits Qt's FFmpeg to the
-protocols `file,https,tls,tcp` (`QT_FFMPEG_PROTOCOL_WHITELIST`), so a playlist cannot lead
-FFmpeg anywhere else. Real Steam trailers come later from the daemon's network module; until
-then the fake daemon gives four games the synthetic clips of `assets/trailers`, which
-`scripts/make-trailers.ps1` makes from FFmpeg's own test patterns (H.264 High in MP4, 640 x
-360, 30 fps, 3 to 4 s, no audio, 5 to 200 KB; the same ffmpeg build makes the same bytes).
+Where trailers come from: the daemon, always as the absolute local path of a file in its
+media cache (`docs/spec/ipc.md`, "Trailers"). `library_rows.rs` keeps only such paths
+(`trailer_url`, the same checks as covers, unit-tested: no URL of any scheme, no `file:` URL,
+no network share, device path or device name) and turns them into `file:` URLs itself. The
+window opens no network connection: `main.rs` always sets Qt's FFmpeg to the one protocol
+`file` (`QT_FFMPEG_PROTOCOL_WHITELIST`), also for the files a playlist names. (Until
+22.11.2026 the window streamed Steam's https trailers itself; the red team showed that Qt's
+FFmpeg checks no certificate and that a playlist could pull local files and network shares, so
+all downloading moved to the daemon's network module.)
+
+Real Steam trailers come from the daemon (`game.trailer`, protocol 1.1): when the game page
+opens for a game whose listing has no trailer, and only while video plays at all (not in the
+Feather mode or with reduced motion), the window asks; while the daemon downloads the trailer
+the answer is `pending`, and the window asks again every second for up to 150 s. The daemon
+downloads one HLS variant of at most about 2.5 Mbit/s and its audio into
+`media/trailers/<appid>` and writes local playlists that name only its own files. Measured
+22.11.2026 on one home connection: a Steam trailer of 23 to 28 MB took 18 to 23 s to
+download (the window then showed its first frame 0.2 s after the page opened; streaming it had
+taken about 8 s to the first frame); a trailer played before comes from the cache at once.
+Answers are kept for the session; a failed lookup is asked again on the next opening (the
+daemon remembers failures for 10 minutes). The fake daemon gives four games the synthetic clips
+of `assets/trailers` in their listing and one more (Saltwind Harbor) through `game.trailer`,
+`pending` for its first 1.5 s; `ASOBIA_FAKE_ONLINE_TRAILER=<path>` puts another local file
+there (a trailer a real daemon downloaded) to watch it play. `scripts/make-trailers.ps1` makes
+the clips from FFmpeg's own test patterns (H.264 High in MP4, 640 x 360, 30 fps, 3 to 4 s, no
+audio, 5 to 200 KB; the same ffmpeg build makes the same bytes).
 
 ### Clipping a playing video, compared (18.11.2026, Qt 6.12.0)
 

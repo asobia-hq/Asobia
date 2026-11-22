@@ -60,6 +60,16 @@ pub struct Session {
     pub end_reason: Option<EndReason>,
 }
 
+/// One store count of a game, as [`Reader::imported_playtimes_of_game`]
+/// gives it: which account, how long, when last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedPlaytime {
+    pub provider: ProviderId,
+    pub account: AccountId,
+    pub seconds: u64,
+    pub last_played_at: Option<Timestamp>,
+}
+
 /// The playtime of one game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Playtime {
@@ -389,6 +399,36 @@ impl Reader<'_> {
             last = last.max(opt_time_from_db(TABLE, at)?);
         }
         Ok((sum, last))
+    }
+
+    /// The store counts that belong to the game's copies, one per account,
+    /// by provider and account id.
+    pub fn imported_playtimes_of_game(&self, game: &GameKey) -> Result<Vec<ImportedPlaytime>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT provider, account, seconds, last_played_at FROM playtime_import
+             WHERE copy_id IN (SELECT id FROM game_copy WHERE game_key = ?1)
+             ORDER BY provider, account",
+        )?;
+        let rows = stmt
+            .query_map([game.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(provider, account, seconds, at)| {
+                Ok(ImportedPlaytime {
+                    provider: ProviderId(provider),
+                    account: AccountId(account),
+                    seconds: count_from_db("playtime_import", seconds)?,
+                    last_played_at: opt_time_from_db("playtime_import", at)?,
+                })
+            })
+            .collect()
     }
 
     /// The store's count for one account and game, in seconds.

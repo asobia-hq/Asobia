@@ -220,10 +220,10 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
 ```jsonc
 // client -> daemon
 {"jsonrpc":"2.0","id":1,"method":"core.hello",
- "params":{"client":{"name":"asobia-ui","version":"0.1.0"},"protocol":{"major":1,"minor":0}}}
+ "params":{"client":{"name":"asobia-ui","version":"0.1.0"},"protocol":{"major":1,"minor":1}}}
 // daemon -> client
 {"jsonrpc":"2.0","id":1,
- "result":{"protocol":{"major":1,"minor":0},"server":{"name":"asobia-daemon","version":"0.1.0"},
+ "result":{"protocol":{"major":1,"minor":1},"server":{"name":"asobia-daemon","version":"0.1.0"},
            "features":["saves"]}}
 ```
 
@@ -362,7 +362,11 @@ Every failed call answers with this error object:
 | 1007 | `protocol.result_too_large` | no | the answer would be over the limit (`params.limit`) |
 | 1101 | `library.unknown_game` | no | no such game |
 | 1102 | `library.cursor_expired` | no | the library changed since the first page; list again from the start |
+| 1103 | `library.not_installable` | no | `game.install`: no store copy Asobia can install from, or installed already |
+| 1104 | `library.store_unavailable` | yes | `game.install`: the store's client could not be opened |
 | 1201 | `jobs.unknown_job` | no | no running job with this id |
+| 1301 | `net.unavailable` | yes | a network request failed now or a moment ago (offline, a timeout, an odd answer) |
+| 1302 | `net.rate_limited` | yes | Asobia holds back to stay under the service's limit |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -416,6 +420,8 @@ client does not know read as `unknown`.
 | `core.hello` | `HelloParams` | `HelloResult` | `protocol.version_mismatch` |
 | `library.list` | `{cursor?: string, limit?: u32}` | `{games: GameSummary[], state_seq: u64, next_cursor?: string}` (one page) | `library.cursor_expired` |
 | `game.get` | `{game: GameId}` | `GameDetails` | `library.unknown_game` |
+| `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
+| `game.trailer` (1.1, feature `trailers`) | `{game: GameId}` | `{trailer?: string, pending?: bool}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` | `{game: GameId, label?: string}` | `{job: JobId}` | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths` |
 | `saves.restore.plan` | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy` |
@@ -442,6 +448,14 @@ type GameSummary = {
   seed_color?: string,         // "#rrggbb": the cover's source colour, for the window's scheme
   protection: Protection,
   trailer?: string,            // a short video the window plays muted, see below
+  accounts?: GameAccount[],    // 1.1: the store accounts of this computer that have it, see below
+}
+type GameAccount = {
+  key: string,                 // opaque and stable: `steam-` and 10 hex digits, see below
+  name?: string,               // as the store shows it (personal data, see below)
+  played: bool,                // a play time or a last play time on this account
+  playtime_s: u64,             // what the store counted for this account
+  last_played?: Time,
 }
 type Protection = "protected" | "stale" | "partial" | "unknown_paths" | "no_saves"
                 | "needs_confirm" | "error" | "off"
@@ -471,12 +485,107 @@ type Notice = { kind: string, params: object }   // same rules as error params
 
 **Trailers.** `GameSummary.trailer` (an optional field: a daemon that
 knows no trailers leaves it out, and the window treats a missing value as
-no trailer, so it needs no new minor version) names a short video the window plays without sound as a lit card's preview
-and behind the game page's title: an absolute local path or `file:` URL of
-a file in the daemon's media cache, or an `https:` URL. The window plays
-nothing else (other schemes, relative paths) and never plays sound. The
-daemon decides where trailers come from (the Steam store data, through its
-network module); a game without one leaves the field out.
+no trailer, so it needs no new minor version) names a short video the
+window plays without sound as a lit card's preview and behind the game
+page's title: the absolute local path of a file in the daemon's media
+cache, nothing else. The window turns the path into a `file:` URL itself,
+with the checks it makes for covers (no network share, device path or
+device name, no relative path), and plays no URL of any scheme, not even
+a `file:` one (`file:////server/share` and `file://localhost/C$/...` would
+send the user's credentials to a server). The window opens no network
+connection at all: its FFmpeg may open only `file`
+(`QT_FFMPEG_PROTOCOL_WHITELIST`, always set by the window), also for the
+files a playlist names. (Red team H1, 22.11.2026: the window once played
+Steam's https streams itself; Qt's FFmpeg checked no certificate, a
+self-signed one for any name played, and a playlist could pull local files,
+network shares and any host.)
+
+**Accounts** (1.1). `GameSummary.accounts` lists the store accounts of
+this computer that have the game: for Steam, every account whose
+`userdata/<id>/config/localconfig.vdf` names the app, with Steam's own
+counts. Played ones come first, then by play time; at most 16 per game,
+one per key (two counts under one key are merged). `key` is
+`<provider>-<10 hex digits>`: the start of a keyed BLAKE3 hash of the
+provider and the store's account id, under a random key of this
+installation kept in the database (setting `accounts.key_secret`). So it
+is the same from listing to listing and run to run, a new account changes
+no other key, and the store's id cannot be worked out of it; a new
+database makes new keys, which only resets the window's account filter.
+The window filters by it. `name` is the persona name from
+`loginusers.vdf`, cleaned by the daemon and again by the window: control
+and bidirectional formatting characters dropped, letters that draw nothing
+(Hangul fillers U+3164, U+115F, U+1160, U+FFA0, the blank Braille pattern
+U+2800, variation selectors) dropped, at most two combining marks on one
+letter, spaces joined, at most 64 characters; a name with nothing visible
+left is no name (the window shows "Unnamed account"). It is personal
+data: it goes over the channel because the window shows it, and into no
+log, error or file of the daemon (the database keeps it, see `store.md`).
+`GameAccount`'s `Debug` hides it.
+
+**Online trailers** (1.1). `game.trailer` gives a game's trailer from the
+store's public data when the window opens the game's page; it is never
+asked for the whole library at once (Steam limits how often its store API
+may be called). The daemon does all the network work through its network
+module (`crates/asobia-net`, the only code that speaks HTTP: https only,
+pinned hosts, certificates checked by the system, no redirect, no proxy)
+and hands the window a local file:
+
+1. **The movie list.** `https://store.steampowered.com/api/appdetails?appids=<id>&filters=movies`
+   (no key, no cookies), cached in `cache/steam-store/<appid>.json` for 7
+   days, a game without movies for 1 day, a failure for 10 minutes (then
+   `net.unavailable` without asking again). One lookup per game at a time
+   (two calls for one game make one request, a slow game holds up no
+   other); Steam is asked at most once every 1.5 s with bursts of 4
+   (`net.rate_limited` beyond). Steam dropped its `mp4` and `webm` fields
+   in 2025: the movies come as `dash_av1`, `dash_h264` and `hls_h264`, and
+   Qt's FFmpeg reads HLS (DASH needs FFmpeg with libxml2), so the daemon
+   takes the `hls_h264` master playlist of the first highlighted movie. A
+   URL is kept only when it is `https:` on one of Steam's own video hosts
+   (`video.akamai.steamstatic.com`, `video.fastly.steamstatic.com`,
+   `video.cloudflare.steamstatic.com`) with a plain host (no port, no user
+   part) and nothing but a path and a query, at most 2048 characters.
+2. **The download** (`crates/asobia-daemon/src/trailers/media.rs`), in
+   the background. One video variant: of those at most 2.7 Mbit/s, the
+   tallest at most 720 lines (Steam's top H.264 variant, 2.6 Mbit/s at 940
+   x 528), and its audio rendition when the audio is separate. The init
+   piece and every piece of both. Every playlist and piece URL is resolved
+   against its playlist and checked again (https, the video hosts, no `.`
+   or `..` part, no other scheme, no `//host`), all before the first piece
+   is fetched; encryption (`EXT-X-KEY`, `EXT-X-SESSION-KEY`), byte ranges
+   and live playlists (no `EXT-X-ENDLIST`) are refused. Limits: 80 MiB per
+   trailer, 16 MiB per piece, 600 pieces per track, 256 KiB per playlist,
+   180 s per download, two downloads at once; a download that failed is
+   not tried again for 10 minutes (`net.unavailable`). Each request still
+   has the module's 5 s to connect and 10 s in all.
+3. **The cache.** `media/trailers/<appid>/` in the data folder: the
+   daemon's own playlists (`master.m3u8`, `video.m3u8`, `audio.m3u8`) that
+   name only the files it chose (`v-init.mp4`, `v-00001.mp4`, ...), and
+   `entry.json` with the source URL, the sizes and the durations. A
+   download goes into `<appid>.part-<n>` and is renamed into place when
+   complete. Each time it is read, an entry must be whole: every file with
+   its recorded size, every playlist byte for byte what the daemon would
+   write from `entry.json`, the same source URL; otherwise it is
+   downloaded again. The cache keeps at most 1 GiB; the least recently
+   played trailers go first.
+4. **The answer.** `{trailer: <absolute path of master.m3u8>}` once the
+   download is complete, `{pending: true}` while it runs (or waits for a
+   place), `{}` for a game without a trailer. The window asks again every
+   second while the answer is pending, for up to 150 s, and plays the file
+   muted like any other trailer.
+
+The log gets no app id and no URL. The cost: the window shows a trailer
+only after the whole download: measured 22.11.2026, a Steam trailer of 23
+to 28 MB took 18 to 23 s (a stream had shown its first frame after about
+8 s); a trailer from the cache shows at once.
+
+**Installing** (1.1). `game.install` opens the store's own download of a
+game that is not installed. For Steam the daemon opens
+`steam://install/<appid>` with the system's handler of `steam:` links
+(`asobia_platform::opener`): Steam starts if it does not run and shows its
+install dialog; Asobia writes nothing. Only a strict app id (digits, no
+leading zero) of a Steam copy the daemon knows becomes a link, and the
+opener refuses any other scheme. The window calls it only when the user
+presses Download; tests use a fake opener and never start Steam.
 
 **Covers.** `GameSummary.cover` is the absolute local path of a picture
 for the card (portrait, 2:3): one the store already keeps on disk (Steam's
@@ -552,8 +661,33 @@ which is always correct, only less live.
 
 ## Not built yet
 
-- The daemon (`crates/asobia-daemon`) answers only `library.list` so far
-  (the window asks nothing else yet); its hello names no features. The
+- Accounts: a store count once imported stays in the database, so an
+  account whose `localconfig.vdf` no longer names an app is still listed
+  for that game while the game stays in the library. Owned games never
+  played on this computer are not listed (the full license list is a later
+  step; `licensecache` is encrypted).
+- Download: Steam's install dialog is opened by the daemon, a background
+  process; whether Windows lets that dialog come to the front was not
+  checked (tests never start Steam).
+- Online trailers: the window shows a trailer only once the daemon has
+  downloaded all of it (see "Online trailers" for the time it takes);
+  playing while it downloads is a later step.
+- The network module connects directly, always: it reads no proxy
+  variables (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`), because ureq
+  honoured them only in part (a SOCKS proxy it cannot speak was skipped,
+  and the request went out directly; red team M1). A system-wide VPN is
+  the way to hide the address. A proxy setting of Asobia's own, which
+  refuses to connect when the proxy is not reachable, comes with the
+  network wizard (D11).
+- Frame size: a page of 2000 games with 16 accounts each, every name 64
+  characters of four UTF-8 bytes, is about 2000 x 16 x (256 + 150) bytes,
+  some 13 MB, under the 16 MiB frame limit but not by much. Real libraries
+  are far from it (a few accounts per game, short names); a smaller page
+  would be the fix.
+- The daemon (`crates/asobia-daemon`) answers `library.list`,
+  `game.install` and `game.trailer` so far; its hello names the features
+  `install` and `trailers`. A window calls the 1.1 methods only when the
+  daemon's minor is 1 or more and it names the feature. The
   handlers of `game.get`, `saves.*` and `jobs.cancel`: the types are fixed,
   and the in-process fake daemon of the window answers only `library.list`,
   `game.get` and `saves.list` with made-up data.

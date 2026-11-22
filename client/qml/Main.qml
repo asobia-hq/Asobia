@@ -50,8 +50,9 @@ Window {
     readonly property bool scrolling: libraryPage.scrolling
     property int sort: 0
     // The library's filters, as the option keys of the filter sheet (parts/FilterSheet.qml):
-    // "store:<provider id>" (games from these stores only; none: every store), or a key of
-    // `filterBits`. Empty: every game.
+    // "store:<provider id>" (games from these stores only; none: every store),
+    // "account:<account key>" (games these store accounts have; none: every account), or a key
+    // of `filterBits`. Empty: every game.
     property var filters: []
     // Option keys that are flags of library_rows.rs (FILTER_INSTALLED, FILTER_RECENT).
     readonly property var filterBits: ({ installed: 1, recent: 2 })
@@ -104,6 +105,15 @@ Window {
                     app.notify(Format.errorKind(appBackend.errorKind), "info")
                 appBackend.log("qml: library failed: " + appBackend.errorKind)
             }
+        }
+        // The online trailer of the open game page (requestTrailer, see openDetail).
+        onTrailerReady: (id, url) => {
+            if (app.detailOpen && app.selected && app.selected.gameId === id)
+                detail.onlineTrailer = url
+        }
+        onInstallFinished: (id, errorKind) => {
+            if (errorKind !== "")
+                app.notify(Format.errorKind(errorKind), "info")
         }
         // A cover's colour arrived: the window takes it if it still wants that game.
         onSchemeReady: gameId => {
@@ -166,9 +176,12 @@ Window {
     function storesOf(keys) {
         return keys.filter(key => key.indexOf("store:") === 0).map(key => key.substring(6))
     }
+    function accountsOf(keys) {
+        return keys.filter(key => key.indexOf("account:") === 0).map(key => key.substring(8))
+    }
     function applyFilter() {
         allowReflow()
-        appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), sort)
+        appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), accountsOf(filters), sort)
     }
     // The filter sheet: opens with the filters in force as its draft; Show applies the draft.
     function openFilters() {
@@ -209,7 +222,7 @@ Window {
         const focusWas = activeFocusItem
         allowReflow()
         sortChanging = true
-        appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), sort)
+        appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), accountsOf(filters), sort)
         sortChanging = false
         if (current !== "") {
             const row = appBackend.indexOf(current)
@@ -355,6 +368,11 @@ Window {
         detail.landsOnCard = true
         selected = g
         flyingId = card.gameId
+        // A trailer from the store's data online, when the listing has none: asked once the
+        // page opens (never for the whole library), and only where video plays at all.
+        detail.onlineTrailer = ""
+        if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
+            appBackend.requestTrailer(card.gameId)
         tintRest.stop()
         tintTo(card.gameId)
         detailOpen = true
@@ -389,12 +407,42 @@ Window {
         libraryPage.focusCards()
     }
 
-    // ---- never launches anything (launching is the daemon's job, later)
+    // ---- never launches anything (launching is the daemon's job, later). A game that is not
+    // installed has Download instead of Play, wherever the button is (page, card, keys).
     function play(game) {
         if (!game)
             return
+        if (appBackend.isInstalled(game.gameId) === 0) {
+            install(game)
+            return
+        }
         //% "This is the skeleton: “%1” does not launch"
         notify(qsTrId("shell.no_launch").arg(game.name), "rocket_launch")
+    }
+    // The store accounts that have a game, played ones first: [{ name, played, playtime }].
+    // Names are one plain line (the backend cleaned them), so tab and line break split safely.
+    function gameAccounts(id) {
+        const packed = appBackend.gameAccounts(id)
+        if (packed === "")
+            return []
+        return packed.split("\n").map(line => {
+            const cells = line.split("\t")
+            return { played: cells[0] === "1", playtime: Number(cells[1]) || 0, name: cells.slice(2).join(" ") }
+        })
+    }
+    // The store's own download (Steam: its install dialog), opened by the daemon. Only ever on
+    // the user's press: it starts the store's client.
+    function install(game) {
+        if (!game)
+            return
+        if (!appBackend.canInstall) {
+            //% "Download “%1” in its store: this Asobia service cannot start downloads"
+            notify(qsTrId("shell.no_install").arg(game.name), "download")
+            return
+        }
+        appBackend.install(game.gameId)
+        //% "Opening the download of “%1” in its store"
+        notify(qsTrId("shell.installing").arg(game.name), "download")
     }
     function notify(text, icon) {
         snackbar.show(text, icon)

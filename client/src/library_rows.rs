@@ -1,6 +1,7 @@
 //! The rows behind the library grid, without Qt: what each row holds, and which rows a search,
 //! the filters and the sort buttons show, in which order. The window's filter sheet asks here
-//! too: which stores the library has games from, and how many games a choice would show.
+//! too: which stores and accounts the library has games from, and how many games a choice
+//! would show.
 //!
 //! The bridge (`backend.rs`) turns the result into fine-grained model signals so the grid can
 //! animate the cards that stay.
@@ -53,6 +54,129 @@ pub struct Row {
     /// The cover as a `file:` URL of a local picture, empty when there is none or the daemon
     /// sent something else ([`cover_url`]): the card then draws one from the title.
     pub cover: String,
+    /// The store accounts of this computer that have the game, as the daemon ordered them
+    /// (played first), at most [`MAX_GAME_ACCOUNTS`] with distinct keys.
+    pub accounts: Vec<AccountRow>,
+}
+
+/// One account of a game, as the window shows it.
+#[derive(Clone, PartialEq)]
+pub struct AccountRow {
+    /// The daemon's opaque key (the filter's value), at most [`MAX_ACCOUNT_KEY_CHARS`].
+    pub key: String,
+    /// Plain one-line text ([`account_name`]); empty when the daemon sent none.
+    pub name: String,
+    pub played: bool,
+    pub playtime_s: u64,
+}
+
+/// Never prints the name (personal data; it must not reach a log through `{:?}`).
+impl std::fmt::Debug for AccountRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountRow")
+            .field("key", &self.key)
+            .field("played", &self.played)
+            .field("playtime_s", &self.playtime_s)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The most accounts the window keeps per game (the daemon sends at most as many).
+pub const MAX_GAME_ACCOUNTS: usize = 16;
+/// The longest account key the window takes; a longer one drops the account.
+pub const MAX_ACCOUNT_KEY_CHARS: usize = 64;
+/// The longest account name the window keeps.
+pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
+
+/// An account name from the daemon made safe to show: one plain line (control characters
+/// become spaces, see `plain_text`), without the invisible characters that reorder or hide
+/// text (bidi controls, zero-width marks), spaces joined, at most [`MAX_ACCOUNT_NAME_CHARS`].
+/// The daemon cleans names the same way; the window does not rely on it.
+pub fn account_name(raw: &str) -> String {
+    use unicode_normalization::char::is_combining_mark;
+    let plain = crate::plain_text(raw, MAX_ACCOUNT_NAME_CHARS * 4);
+    // Invisible and blank-drawing characters out; at most MAX_MARKS_PER_LETTER combining
+    // marks on one letter, none without one.
+    let mut visible = String::new();
+    let mut marks = 0;
+    let mut after_letter = false;
+    for c in plain.chars().filter(|&c| !is_invisible(c)) {
+        if is_combining_mark(c) {
+            if after_letter && marks < MAX_MARKS_PER_LETTER {
+                visible.push(c);
+                marks += 1;
+            }
+            continue;
+        }
+        after_letter = !c.is_whitespace();
+        marks = 0;
+        visible.push(c);
+    }
+    let joined = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = joined.chars().take(MAX_ACCOUNT_NAME_CHARS).collect();
+    short.trim_end().to_owned()
+}
+
+/// The most combining marks kept on one letter (more stack into a tower over the lines around).
+pub const MAX_MARKS_PER_LETTER: usize = 2;
+
+/// Characters that hide or reorder the text around them, or draw nothing: such format
+/// characters (Unicode Cf), Hangul fillers, the blank Braille pattern, the combining grapheme
+/// joiner and variation selectors. A name of only these shows as "Unnamed account".
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{34F}'
+            | '\u{61C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+/// The accounts of a game as the daemon sent them: odd keys (empty, too long, control
+/// characters or spaces, a key twice) dropped, at most [`MAX_GAME_ACCOUNTS`].
+fn account_rows(game: &GameSummary) -> Vec<AccountRow> {
+    let mut out: Vec<AccountRow> = Vec::new();
+    for account in &game.accounts {
+        if out.len() == MAX_GAME_ACCOUNTS {
+            break;
+        }
+        let key = &account.key;
+        if key.is_empty()
+            || key.chars().count() > MAX_ACCOUNT_KEY_CHARS
+            || key.chars().any(|c| c.is_control() || c.is_whitespace())
+            || out.iter().any(|a| &a.key == key)
+        {
+            continue;
+        }
+        out.push(AccountRow {
+            key: key.clone(),
+            name: account
+                .name
+                .as_deref()
+                .map(account_name)
+                .unwrap_or_default(),
+            played: account.played,
+            playtime_s: account.playtime_s,
+        });
+    }
+    out
 }
 
 impl Row {
@@ -90,12 +214,21 @@ impl Row {
                 .as_deref()
                 .and_then(cover_url)
                 .unwrap_or_default(),
+            accounts: account_rows(game),
         }
     }
 
     fn matches(&self, tokens: &[String], filter: &Filter, recent_after: f64) -> bool {
         let flags = filter.flags;
         if !filter.stores.is_empty() && !filter.stores.contains(&self.provider) {
+            return false;
+        }
+        if !filter.accounts.is_empty()
+            && !self
+                .accounts
+                .iter()
+                .any(|a| filter.accounts.contains(&a.key))
+        {
             return false;
         }
         if flags & FILTER_INSTALLED != 0 && !self.installed {
@@ -114,13 +247,21 @@ pub const MAX_TITLE_CHARS: usize = 300;
 /// The longest trailer location the window takes.
 pub const MAX_TRAILER_CHARS: usize = 2048;
 
-/// The daemon's trailer location as a URL the player may open, or `None`: an `https://` URL
-/// with a host, a `file:///` URL, or an absolute local path (made a `file:` URL here, with
-/// the characters that would end or change a URL percent-encoded). Anything else (other
-/// schemes such as `http:` or `qrc:`, relative paths, control characters, more than
-/// [`MAX_TRAILER_CHARS`]) is not played: the protocol allows only these
-/// (`docs/spec/ipc.md`, "Trailers").
+/// The daemon's trailer as a URL the player may open, or `None`: only the absolute local path
+/// of a file in the daemon's media cache, made a `file:` URL here (see [`local_file_url`]).
+/// Never a URL of any scheme: the window opens no network connection (red team H1: Qt's
+/// FFmpeg checks no certificate and follows a playlist anywhere), and a `file:` URL could name
+/// a network share in disguise (`file:////server/share`, `file://localhost/C$/...`), which
+/// would send the user's credentials there (`docs/spec/ipc.md`, "Trailers").
 pub fn trailer_url(raw: &str) -> Option<String> {
+    local_file_url(raw)
+}
+
+/// An absolute local path as a `file:` URL, with the characters that would end or change a
+/// URL percent-encoded; `None` for anything else: a URL (`://`, `file:`), a network share or
+/// device path (`\\server`, `//server`, `\\?\`), a relative path, a Windows device name such
+/// as `CON`, control characters, more than [`MAX_TRAILER_CHARS`].
+pub fn local_file_url(raw: &str) -> Option<String> {
     if raw.is_empty()
         || raw.chars().count() > MAX_TRAILER_CHARS
         || raw.chars().any(char::is_control)
@@ -128,17 +269,13 @@ pub fn trailer_url(raw: &str) -> Option<String> {
         return None;
     }
     let lower = raw.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("https://") {
-        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        return (!host.is_empty() && !raw.contains(char::is_whitespace)).then(|| raw.to_string());
-    }
-    if lower.starts_with("file:///") {
-        return Some(raw.to_string());
-    }
-    // Not a URL, not relative, not a network share (\\server\share): the media cache is local.
     if lower.contains("://")
+        || lower.starts_with("file:")
         || raw.starts_with("\\\\")
         || raw.starts_with("//")
+        || raw.starts_with("\\/")
+        || raw.starts_with("/\\")
+        || asobia_platform::host::has_device_name(raw)
         || !std::path::Path::new(raw).is_absolute()
     {
         return None;
@@ -165,13 +302,7 @@ pub fn trailer_url(raw: &str) -> Option<String> {
 /// never control characters or more than [`MAX_TRAILER_CHARS`] (`docs/spec/ipc.md`,
 /// "Covers").
 pub fn cover_url(raw: &str) -> Option<String> {
-    if raw.contains("://") || raw.to_ascii_lowercase().starts_with("file:") {
-        return None;
-    }
-    if asobia_platform::host::has_device_name(raw) {
-        return None;
-    }
-    trailer_url(raw)
+    local_file_url(raw)
 }
 
 /// Text folded for search, on both sides of the comparison: decomposed (NFD), combining
@@ -199,13 +330,37 @@ pub fn rows(games: &[GameSummary]) -> (Vec<Row>, usize) {
     (rows, duplicates)
 }
 
-/// The filters of the library: flags ([`FILTER_INSTALLED`], [`FILTER_RECENT`]) and the stores
-/// (provider ids) whose games are shown. No stores means every store, as no flags means every
-/// game.
+/// The filters of the library: flags ([`FILTER_INSTALLED`], [`FILTER_RECENT`]), the stores
+/// (provider ids) whose games are shown, and the accounts (keys) whose games are shown (a game
+/// any of them has). No stores means every store, no accounts every account, as no flags means
+/// every game.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
     pub flags: i32,
     pub stores: Vec<String>,
+    pub accounts: Vec<String>,
+}
+
+/// The accounts the library's games have, as (key, name): the most games first, then by key.
+/// The name is the first one the daemon sent for the key, empty when it sent none.
+pub fn accounts(rows: &[Row]) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String, usize)> = Vec::new();
+    for account in rows.iter().flat_map(|r| &r.accounts) {
+        match found.iter_mut().find(|(key, _, _)| *key == account.key) {
+            Some((_, name, games)) => {
+                *games += 1;
+                if name.is_empty() {
+                    name.clone_from(&account.name);
+                }
+            }
+            None => found.push((account.key.clone(), account.name.clone(), 1)),
+        }
+    }
+    found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    found
+        .into_iter()
+        .map(|(key, name, _)| (key, name))
+        .collect()
 }
 
 /// The stores (providers) the library has games from, as (id, name): the most games first,
@@ -468,6 +623,7 @@ fn hue_of(id: &str) -> f64 {
 mod tests {
     use super::*;
     use asobia_rpc::methods::GameId;
+    use asobia_rpc::methods::library::GameAccount;
     use jiff::Timestamp;
 
     fn game(
@@ -491,6 +647,7 @@ mod tests {
             seed_color: None,
             protection: Protection::Protected,
             trailer: None,
+            accounts: Vec::new(),
         }
     }
 
@@ -544,14 +701,14 @@ mod tests {
     fn flags(flags: i32) -> Filter {
         Filter {
             flags,
-            stores: Vec::new(),
+            ..Filter::default()
         }
     }
 
     fn only(stores: &[&str]) -> Filter {
         Filter {
-            flags: 0,
             stores: stores.iter().map(|s| (*s).to_owned()).collect(),
+            ..Filter::default()
         }
     }
 
@@ -615,6 +772,7 @@ mod tests {
             Filter {
                 flags: FILTER_INSTALLED,
                 stores: vec!["manual".into()],
+                accounts: Vec::new(),
             },
         ] {
             for query in ["", "bra", "zzz"] {
@@ -625,6 +783,100 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn account(key: &str, name: Option<&str>, played: bool) -> GameAccount {
+        GameAccount {
+            key: key.into(),
+            name: name.map(str::to_owned),
+            played,
+            playtime_s: 0,
+            last_played: None,
+        }
+    }
+
+    #[test]
+    fn accounts_filter_and_list_most_games_first() {
+        let mut games = vec![
+            game("a", "A", "steam", true, 0, None),
+            game("b", "B", "steam", false, 0, None),
+            game("c", "C", "steam", true, 0, None),
+        ];
+        games[0].accounts = vec![account("steam-1", Some("Kitsune"), true)];
+        games[1].accounts = vec![
+            account("steam-2", Some("Mori"), true),
+            account("steam-1", None, false),
+        ];
+        let (r, _) = rows(&games);
+        assert_eq!(
+            accounts(&r),
+            [
+                ("steam-1".to_owned(), "Kitsune".to_owned()),
+                ("steam-2".to_owned(), "Mori".to_owned()),
+            ]
+        );
+        let by = |keys: &[&str]| Filter {
+            accounts: keys.iter().map(|k| (*k).to_owned()).collect(),
+            ..Filter::default()
+        };
+        let shown = |f: &Filter| names(&r, &view(&r, "", f, SORT_BY_NAME, NOW));
+        assert_eq!(shown(&by(&["steam-1"])), ["A", "B"]);
+        assert_eq!(shown(&by(&["steam-2"])), ["B"]);
+        assert_eq!(shown(&by(&["steam-1", "steam-2"])), ["A", "B"]);
+        assert_eq!(shown(&by(&[])), ["A", "B", "C"]);
+        assert!(shown(&by(&["steam-9"])).is_empty());
+        assert_eq!(count(&r, "", &by(&["steam-2"]), NOW), 1);
+    }
+
+    #[test]
+    fn account_names_and_keys_from_the_daemon_are_checked() {
+        let mut g = game("a", "A", "steam", true, 0, None);
+        g.accounts = vec![
+            account("steam-1", Some(" Evil\u{202E}gnp\n<b>x</b>  "), true),
+            account("steam-1", Some("again"), true),
+            account("", Some("no key"), true),
+            account("two words", Some("space"), true),
+            account(
+                &"k".repeat(MAX_ACCOUNT_KEY_CHARS + 1),
+                Some("long key"),
+                true,
+            ),
+            account("steam-2", Some(&"W".repeat(500)), false),
+            account("steam-3", None, false),
+        ];
+        for i in 0..40 {
+            g.accounts.push(account(&format!("more-{i}"), None, false));
+        }
+        let row = Row::new(&g);
+        assert_eq!(row.accounts.len(), MAX_GAME_ACCOUNTS);
+        assert_eq!(row.accounts[0].name, "Evilgnp <b>x</b>");
+        assert_eq!(row.accounts[1].key, "steam-2");
+        assert_eq!(row.accounts[1].name.chars().count(), MAX_ACCOUNT_NAME_CHARS);
+        assert_eq!(row.accounts[2].name, "");
+        assert!(!format!("{:?}", row.accounts[0]).contains("Evil"));
+    }
+
+    /// Red team L4: blank-looking letters and towers of combining marks.
+    #[test]
+    fn blank_account_names_are_unnamed_and_mark_towers_cut() {
+        for blank in [
+            "\u{3164}",
+            "\u{115F}\u{1160}",
+            "\u{FFA0}",
+            "\u{2800} \u{2800}",
+            "\u{301}\u{301}",
+        ] {
+            assert_eq!(
+                account_name(blank),
+                "",
+                "{:?}",
+                blank.escape_unicode().to_string()
+            );
+        }
+        assert_eq!(account_name("\u{3164}Mori\u{2800}"), "Mori");
+        let zalgo = format!("a{}b", "\u{300}\u{301}\u{302}".repeat(20));
+        assert_eq!(account_name(&zalgo), "a\u{300}\u{301}b");
+        assert_eq!(account_name("Zoe\u{308}"), "Zoe\u{308}");
     }
 
     #[test]
@@ -775,54 +1027,57 @@ mod tests {
         assert_ne!(a, hue_of("steam-900002"));
     }
 
+    /// Red team H1 and L1: the window plays only local files the daemon named by path; no URL
+    /// of any scheme (the window opens no network connection), and no `file:` URL, which could
+    /// name a network share in disguise.
     #[test]
-    fn trailers_are_local_files_or_https_only() {
+    fn trailers_are_local_files_by_path_only() {
         let ok =
             |raw: &str, want: &str| assert_eq!(trailer_url(raw).as_deref(), Some(want), "{raw:?}");
         let no = |raw: &str| assert_eq!(trailer_url(raw), None, "{raw:?}");
-        ok(
-            "https://cdn.example/t/1.mp4?x=1",
-            "https://cdn.example/t/1.mp4?x=1",
-        );
-        ok("HTTPS://cdn.example/a.webm", "HTTPS://cdn.example/a.webm");
-        ok("file:///media/t.mp4", "file:///media/t.mp4");
         #[cfg(windows)]
         ok(
-            r"D:\media cache\50% #1?.mp4",
-            "file:///D:/media%20cache/50%25%20%231%3F.mp4",
+            r"D:\media cache\50% #1?.m3u8",
+            "file:///D:/media%20cache/50%25%20%231%3F.m3u8",
         );
         #[cfg(not(windows))]
         ok(
-            "/media cache/50% #1?.mp4",
-            "file:///media%20cache/50%25%20%231%3F.mp4",
+            "/media cache/50% #1?.m3u8",
+            "file:///media%20cache/50%25%20%231%3F.m3u8",
         );
         for bad in [
             "",
+            "https://video.akamai.steamstatic.com/t/hls_264_master.m3u8",
+            "HTTPS://cdn.example/a.webm",
             "http://127.0.0.1:9/beacon.mp4",
-            "https://",
-            "https:///no-host",
-            "https://a b/c.mp4",
             "qrc:/qt/qml/Asobia/Kit/qml/VideoLayer.qml",
             "javascript:alert(1)",
+            "file:///media/t.mp4",
+            "file:////server/share/t.mp4",
             "file://server/share/t.mp4",
+            "file://localhost/C$/Windows/t.mp4",
+            "FILE:t.mp4",
             r"\\server\share\t.mp4",
+            r"\\?\C:\t.mp4",
+            r"\\.\pipe\x",
             "//server/share/t.mp4",
+            r"\/server/share/t.mp4",
+            r"C:\x\CON",
             "media/t.mp4",
             "t.mp4",
-            "file:///media/t\n.mp4",
         ] {
             no(bad);
         }
-        no(&format!(
-            "https://cdn.example/{}",
-            "a".repeat(MAX_TRAILER_CHARS)
-        ));
+        #[cfg(windows)]
+        no("C:\\media\\t\n.mp4");
+        #[cfg(windows)]
+        no(&format!("C:\\{}", "a".repeat(MAX_TRAILER_CHARS)));
         // From the protocol into the row.
         let mut g = game("a", "A", "steam", true, 0, None);
-        g.trailer = Some("http://example.com/t.mp4".into());
+        g.trailer = Some("https://video.akamai.steamstatic.com/t.m3u8".into());
         assert_eq!(Row::new(&g).trailer, "");
         g.trailer = Some("file:///t.mp4".into());
-        assert_eq!(Row::new(&g).trailer, "file:///t.mp4");
+        assert_eq!(Row::new(&g).trailer, "");
     }
 
     #[test]

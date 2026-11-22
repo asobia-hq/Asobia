@@ -93,19 +93,20 @@ fn install_translator() {
     }
 }
 
-/// The protocols Qt's FFmpeg backend may open for trailers: local files and HTTPS (over TLS
-/// and TCP), the only locations the protocol allows (`docs/spec/ipc.md`, "Trailers"). FFmpeg
-/// can follow a playlist or a nested URL to other protocols (http, ftp, udp, concat ...);
-/// Qt passes this list to it as `protocol_whitelist`.
-const FFMPEG_PROTOCOLS: &str = "file,https,tls,tcp";
+/// The protocols Qt's FFmpeg backend may open for trailers: local files only. The window opens
+/// no network connection (red team H1, 22.11.2026: FFmpeg's https checks no certificate, and a
+/// playlist could lead it to any host); the daemon downloads trailers through its network
+/// module into its media cache (`docs/spec/ipc.md`, "Trailers"). Qt passes this list to FFmpeg
+/// as `protocol_whitelist`, also for the files a local playlist names.
+const FFMPEG_PROTOCOLS: &str = "file";
 
 fn main() {
     START.get_or_init(Instant::now);
-    if std::env::var_os("QT_FFMPEG_PROTOCOL_WHITELIST").is_none() {
-        // SAFETY: the first thing main does, before Qt or any other thread starts, so nothing
-        // reads the environment concurrently.
-        unsafe { std::env::set_var("QT_FFMPEG_PROTOCOL_WHITELIST", FFMPEG_PROTOCOLS) };
-    }
+    // Always ours, whatever the environment held: a wider list from outside would let FFmpeg
+    // back onto the network.
+    // SAFETY: the first thing main does, before Qt or any other thread starts, so nothing
+    // reads the environment concurrently.
+    unsafe { std::env::set_var("QT_FFMPEG_PROTOCOL_WHITELIST", FFMPEG_PROTOCOLS) };
     let mut app = QGuiApplication::new();
     install_translator();
     // SAFETY: a plain Qt call on the GUI thread, after the application exists.

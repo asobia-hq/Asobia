@@ -14,6 +14,15 @@
 //! | `hostile` | adds games with markup, control characters and a 5000-character title, a duplicate id, an unknown provider, a broken colour, the largest playtime and trailers the window must not play |
 //! | `big` | `ASOBIA_FAKE_GAMES` generated games (default 30000), over many pages; played ones with a playtime and last play of their own, so a sort scatters them |
 //!
+//! Accounts: two made-up Steam accounts, "Kitsune" and "Mori"; played games list one or both
+//! (protocol 1.1), and a not installed game is played on one only. `game.install` never opens
+//! anything: it answers like the daemon (not installable for an installed game) and counts the
+//! calls (`install_calls`). `game.trailer` answers a clip for one game without a listed
+//! trailer, `pending` for the first 1.5 s as a daemon does while it downloads, so the game
+//! page's online trailer can be seen (`ASOBIA_FAKE_ONLINE_TRAILER` gives another local file
+//! there, such as a trailer a real daemon downloaded, to watch it play). The hostile mode
+//! answers a URL and a `file:` share there, which the window must not play.
+//!
 //! Trailers: with `ASOBIA_FAKE_TRAILERS` set to a folder (the synthetic clips of
 //! `assets/trailers`, made by `scripts/make-trailers.ps1`; `scripts/env.ps1` sets it), a few
 //! games get a trailer there, as the absolute path a daemon's media cache would give. Unset,
@@ -24,13 +33,14 @@
 //! takes their colours from the pictures. Unset, every game gets the generated cover.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use asobia_rpc::error::codes;
+use asobia_rpc::method::NoResult;
 use asobia_rpc::methods::library::{
-    GameDetails, GameGet, GameSummary, LIBRARY_PAGE_MAX, LibraryList, LibraryListParams,
-    LibraryListResult, PlayState, Protection,
+    GameAccount, GameDetails, GameGet, GameInstall, GameSummary, GameTrailer, GameTrailerResult,
+    LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult, PlayState, Protection,
 };
 use asobia_rpc::methods::saves::{SavesList, SavesListResult, SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::{GameId, GameRef, SnapshotId};
@@ -77,7 +87,7 @@ pub fn start_in(mode: Mode) -> std::io::Result<(MemoryTransport, EventBus)> {
     let info = ServerInfo {
         name: "asobia-fake-daemon".into(),
         version: env!("CARGO_PKG_VERSION").into(),
-        features: vec!["saves".into()],
+        features: vec!["saves".into(), "install".into(), "trailers".into()],
     };
     let server = Server::new(router(mode), info);
     let events = server.events();
@@ -93,11 +103,34 @@ pub fn start_in(mode: Mode) -> std::io::Result<(MemoryTransport, EventBus)> {
 /// expires only when the library changes, not when any event flows.
 const LIBRARY_VERSION: u64 = 1;
 
+/// How often `game.install` was answered with success in this process (it opens nothing).
+#[cfg(test)]
+pub fn install_calls() -> usize {
+    INSTALL_CALLS.load(Ordering::Acquire)
+}
+
+static INSTALL_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// The game whose trailer only `game.trailer` gives (none in its listing).
+pub const ONLINE_TRAILER_ID: &str = "steam-900005";
+
+/// How long `game.trailer` answers `pending` for [`ONLINE_TRAILER_ID`] after it was first
+/// asked, as a daemon does while it downloads.
+const FAKE_DOWNLOAD: Duration = Duration::from_millis(1500);
+
+/// Whether the fake download of the online trailer still runs (started at the first ask).
+fn downloading() -> bool {
+    static FIRST_ASKED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    FIRST_ASKED.get_or_init(Instant::now).elapsed() < FAKE_DOWNLOAD
+}
+
 fn router(mode: Mode) -> Router {
     let library = Arc::new(games(mode, Timestamp::now()));
     let failed_once = Arc::new(AtomicBool::new(false));
     let list = Arc::clone(&library);
     let get = Arc::clone(&library);
+    let install = Arc::clone(&library);
+    let trailer = Arc::clone(&library);
     let saves = library;
     Router::new()
         .method::<LibraryList, _>(move |params: LibraryListParams, ctx| {
@@ -119,6 +152,42 @@ fn router(mode: Mode) -> Router {
                 last_snapshot: snapshots.into_iter().next(),
                 game,
                 state_seq,
+            })
+        })
+        .method::<GameInstall, _>(move |params: GameRef, _| {
+            let game = find(&install, &params.game)?;
+            if game.installed || game.provider != "steam" {
+                return Err(RpcError::new(codes::NOT_INSTALLABLE));
+            }
+            INSTALL_CALLS.fetch_add(1, Ordering::AcqRel);
+            Ok(NoResult {})
+        })
+        .method::<GameTrailer, _>(move |params: GameRef, _| {
+            let game = find(&trailer, &params.game)?;
+            let trailer = match game.id.0.as_str() {
+                // Pending for a moment, as while a daemon downloads it.
+                ONLINE_TRAILER_ID if downloading() => {
+                    return Ok(GameTrailerResult {
+                        trailer: None,
+                        pending: true,
+                    });
+                }
+                // ASOBIA_FAKE_ONLINE_TRAILER: a local file of your own (a trailer a real
+                // daemon downloaded, to see it play).
+                ONLINE_TRAILER_ID => std::env::var("ASOBIA_FAKE_ONLINE_TRAILER")
+                    .ok()
+                    .filter(|u| !u.is_empty())
+                    .or_else(|| trailer_clip("pattern.mp4")),
+                // Locations the window must not play, from a hostile daemon.
+                HOSTILE_MARKUP_ID => {
+                    Some("https://video.akamai.steamstatic.com/t/online.m3u8".into())
+                }
+                "local-hostile-long" => Some("file:////192.0.2.1/share/online.m3u8".into()),
+                _ => None,
+            };
+            Ok(GameTrailerResult {
+                trailer,
+                pending: false,
             })
         })
         .method::<SavesList, _>(move |params: GameRef, ctx| {
@@ -298,14 +367,44 @@ const TRAILERS: &[(&str, &str)] = &[
 
 /// The trailer of a made-up game: a path in the `ASOBIA_FAKE_TRAILERS` folder, if set.
 fn trailer_for(id: &str) -> Option<String> {
-    let folder = std::env::var_os("ASOBIA_FAKE_TRAILERS").filter(|f| !f.is_empty())?;
     let (_, clip) = TRAILERS.iter().find(|(game, _)| *game == id)?;
+    trailer_clip(clip)
+}
+
+/// A clip in the `ASOBIA_FAKE_TRAILERS` folder, if set.
+fn trailer_clip(clip: &str) -> Option<String> {
+    let folder = std::env::var_os("ASOBIA_FAKE_TRAILERS").filter(|f| !f.is_empty())?;
     Some(
         std::path::Path::new(&folder)
             .join(clip)
             .to_string_lossy()
             .into_owned(),
     )
+}
+
+/// The made-up accounts of a game: Steam games played for a while list "Kitsune" with the
+/// time, and the long-played ones "Mori" too (with a tenth of it); a game nobody played lists
+/// none.
+fn accounts_for(game: &GameSummary) -> Vec<GameAccount> {
+    if game.provider != "steam" || (game.playtime_s == 0 && game.last_played.is_none()) {
+        return Vec::new();
+    }
+    let account = |key: &str, name: &str, playtime_s: u64| GameAccount {
+        key: key.into(),
+        name: Some(name.into()),
+        played: true,
+        playtime_s,
+        last_played: game.last_played,
+    };
+    let mut accounts = Vec::new();
+    // A game that is not installed was played on the second account only.
+    if game.installed {
+        accounts.push(account("steam-1", "Kitsune", game.playtime_s));
+    }
+    if !game.installed || game.playtime_s >= 20 * 3600 {
+        accounts.push(account("steam-2", "Mori", game.playtime_s / 10));
+    }
+    accounts
 }
 
 /// The games with a cover and its picture in `ASOBIA_FAKE_COVERS` (both send no colour).
@@ -347,9 +446,13 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 seed_color: seed.map(str::to_string),
                 protection,
                 trailer: trailer_for(id),
+                accounts: Vec::new(),
             },
         )
         .collect();
+    for game in &mut games {
+        game.accounts = accounts_for(game);
+    }
     match mode {
         Mode::Hostile => games.extend(hostile(&games)),
         Mode::Big(n) => games = big(&games, n),
@@ -390,6 +493,26 @@ fn hostile(base: &[GameSummary]) -> Vec<GameSummary> {
     control.trailer = Some("qrc:/qt/qml/Asobia/Kit/qml/VideoLayer.qml".into());
     let mut duplicate = base[1 % base.len()].clone();
     duplicate.title = "Duplicate id".into();
+    // Account names no real daemon sends: markup, a bidi override, line breaks, a huge one,
+    // and keys the window must drop (empty, with a line break, the same twice).
+    let hostile_account = |key: &str, name: String| GameAccount {
+        key: key.into(),
+        name: Some(name),
+        played: true,
+        playtime_s: 3600,
+        last_played: None,
+    };
+    markup.accounts = vec![
+        hostile_account(
+            "steam-1",
+            "<b>Bold</b> <img src='http://127.0.0.1:9/a.png'>".into(),
+        ),
+        hostile_account("steam-3", "Evil\u{202E}gnp.exe\nsecond line".into()),
+        hostile_account("steam-4", "N".repeat(5000)),
+        hostile_account("", "no key".into()),
+        hostile_account("steam\n5", "line break in the key".into()),
+        hostile_account("steam-3", "the same key again".into()),
+    ];
     let mut future = make("plugin-x-1", "Ёлка Café".into());
     future.provider = "plugin.example".into();
     future.provider_name = Some("<i>Example</i> store".into());
@@ -592,5 +715,73 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, CallError::Rpc(e) if e.kind == "library.unknown_game"));
+    }
+
+    fn game(id: &str) -> GameRef {
+        GameRef {
+            game: GameId(id.into()),
+        }
+    }
+
+    #[test]
+    fn played_steam_games_list_their_accounts() {
+        let list = client(Mode::Normal)
+            .call::<LibraryList>(&LibraryListParams::default())
+            .unwrap();
+        let by_id = |id: &str| list.games.iter().find(|g| g.id.0 == id).unwrap();
+        let keys = |id: &str| -> Vec<String> {
+            by_id(id).accounts.iter().map(|a| a.key.clone()).collect()
+        };
+        assert_eq!(keys("steam-900001"), ["steam-1", "steam-2"]);
+        assert_eq!(keys("steam-900002"), ["steam-1"]);
+        assert_eq!(
+            keys("steam-900003"),
+            ["steam-2"],
+            "not installed: one account"
+        );
+        assert!(keys("steam-900004").is_empty(), "never played");
+        assert!(keys("local-0193a5e2-0001").is_empty(), "not a store game");
+    }
+
+    #[test]
+    fn install_answers_like_the_daemon_and_opens_nothing() {
+        let client = client(Mode::Normal);
+        let before = install_calls();
+        client.call::<GameInstall>(&game("steam-900003")).unwrap();
+        assert!(install_calls() > before);
+        for (id, kind) in [
+            ("steam-900001", "library.not_installable"),
+            ("local-0193a5e2-0001", "library.not_installable"),
+            ("steam-1", "library.unknown_game"),
+        ] {
+            let err = client.call::<GameInstall>(&game(id)).unwrap_err();
+            assert!(matches!(err, CallError::Rpc(e) if e.kind == kind), "{id}");
+        }
+    }
+
+    #[test]
+    fn trailers_online_for_one_game_only() {
+        let client = client(Mode::Normal);
+        let none = client.call::<GameTrailer>(&game("steam-900004")).unwrap();
+        assert_eq!(none.trailer, None);
+        let err = client.call::<GameTrailer>(&game("steam-1")).unwrap_err();
+        assert!(matches!(err, CallError::Rpc(e) if e.kind == "library.unknown_game"));
+    }
+
+    #[test]
+    fn the_online_trailer_is_pending_first_and_the_link_waits_for_it() {
+        let link = crate::daemon_link::tests_support::fake_link();
+        let started = Instant::now();
+        let trailer =
+            crate::daemon_link::trailer(&link, ONLINE_TRAILER_ID, crate::daemon_link::TRAILER_WAIT)
+                .unwrap();
+        // The answer comes once the fake download is done (a clip when ASOBIA_FAKE_TRAILERS
+        // is set, none otherwise).
+        assert!(started.elapsed() >= FAKE_DOWNLOAD.saturating_sub(Duration::from_millis(1100)));
+        let raw = client(Mode::Normal)
+            .call::<GameTrailer>(&game(ONLINE_TRAILER_ID))
+            .unwrap();
+        assert!(!raw.pending);
+        assert_eq!(raw.trailer, trailer);
     }
 }

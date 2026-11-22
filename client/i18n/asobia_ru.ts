@@ -111,6 +111,18 @@
             <source>The library is larger than this window can show.</source>
             <translation>Библиотека больше, чем может показать это окно.</translation>
         </message>
+        <message id="error.not_installable">
+            <source>This game cannot be downloaded from here.</source>
+            <translation>Эту игру отсюда не скачать.</translation>
+        </message>
+        <message id="error.store_unavailable">
+            <source>The store's app could not be opened.</source>
+            <translation>Не получилось открыть приложение магазина.</translation>
+        </message>
+        <message id="error.unsupported">
+            <source>This Asobia service cannot start downloads.</source>
+            <translation>Эта версия службы Asobia не умеет запускать загрузки.</translation>
+        </message>
         <message id="error.unknown">
             <source>Something went wrong.</source>
             <translation>Что-то пошло не так.</translation>
@@ -142,6 +154,14 @@
         <message id="shell.no_launch">
             <source>This is the skeleton: “%1” does not launch</source>
             <translation>Это каркас: «%1» не запускается</translation>
+        </message>
+        <message id="shell.no_install">
+            <source>Download “%1” in its store: this Asobia service cannot start downloads</source>
+            <translation>Скачайте «%1» в магазине: эта версия службы Asobia не умеет запускать загрузки</translation>
+        </message>
+        <message id="shell.installing">
+            <source>Opening the download of “%1” in its store</source>
+            <translation>Открываем загрузку «%1» в магазине</translation>
         </message>
         <message id="nav.library">
             <source>Library</source>
@@ -242,6 +262,26 @@
         <message id="game.play">
             <source>Play</source>
             <translation>Играть</translation>
+        </message>
+        <message id="game.download">
+            <source>Download</source>
+            <translation>Скачать</translation>
+        </message>
+        <message id="game.account_unnamed">
+            <source>Unnamed account</source>
+            <translation>Аккаунт без имени</translation>
+        </message>
+        <message id="game.account_not_played">
+            <source>not played yet</source>
+            <translation>ещё не запускалась</translation>
+        </message>
+        <message id="game.more_accounts" numerus="yes">
+            <source>+%n account(s)</source>
+            <translation>
+                <numerusform>+%n аккаунт</numerusform>
+                <numerusform>+%n аккаунта</numerusform>
+                <numerusform>+%n аккаунтов</numerusform>
+            </translation>
         </message>
         <message id="game.snapshots">
             <source>Save snapshots</source>
@@ -371,6 +411,10 @@
             <source>Play %1</source>
             <translation>Играть: %1</translation>
         </message>
+        <message id="card.download_named">
+            <source>Download %1</source>
+            <translation>Скачать %1</translation>
+        </message>
         <message id="window.minimize">
             <source>Minimise</source>
             <translation>Свернуть</translation>
@@ -410,6 +454,10 @@
         <message id="filters.store">
             <source>Store</source>
             <translation>Магазин</translation>
+        </message>
+        <message id="filters.account">
+            <source>Account</source>
+            <translation>Аккаунт</translation>
         </message>
         <message id="filters.state">
             <source>State</source>

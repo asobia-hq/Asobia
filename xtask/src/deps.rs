@@ -60,13 +60,19 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             STORE,
             SAVES,
             PLATFORM,
+            NET,
             "asobia-provider-steam",
         ]),
+        // The network module is a leaf: HTTPS and nothing of Asobia's own,
+        // so what it may do is all in one small crate.
+        "asobia-net" => Allowed::Only(&[]),
         "xtask" => Allowed::Only(&[]),
         _ => return None,
     };
     Some(allowed)
 }
+
+const NET: &str = "asobia-net";
 
 /// External crates that only one workspace crate may use.
 const RESTRICTED_EXTERNAL: &[(&str, &str)] = &[
@@ -77,6 +83,23 @@ const RESTRICTED_EXTERNAL: &[(&str, &str)] = &[
     ("winapi", PLATFORM),
     ("libc", PLATFORM),
     ("rusqlite", STORE),
+    // HTTP and TLS live in the network module only: no other crate can
+    // open a connection to the internet on its own.
+    ("ureq", NET),
+    ("ureq-proto", NET),
+    ("rustls", NET),
+    ("native-tls", NET),
+    ("reqwest", NET),
+    ("hyper", NET),
+    ("hyper-util", NET),
+    ("http-body-util", NET),
+    ("h2", NET),
+    ("isahc", NET),
+    ("curl", NET),
+    ("attohttpc", NET),
+    ("minreq", NET),
+    ("surf", NET),
+    ("tungstenite", NET),
 ];
 
 /// OS-specific conditional compilation is allowed only in `asobia-platform`.
@@ -345,6 +368,22 @@ mod tests {
         let v = check_graph(&ws);
         assert_eq!(v.len(), 1);
         assert!(v[0].message.contains("asobia-platform"));
+    }
+
+    #[test]
+    fn http_only_in_the_network_module() {
+        let mut ws = full_workspace();
+        ws.push(krate("asobia-net", &["ureq", "rustls"]));
+        ws.push(krate("asobia-daemon", &["asobia-net", "asobia-rpc"]));
+        assert_eq!(check_graph(&ws), vec![]);
+        ws[5].deps.push("reqwest".into());
+        let v = check_graph(&ws);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].message.contains("asobia-net"));
+        // The network module itself sees nothing of Asobia's own.
+        let mut ws = full_workspace();
+        ws.push(krate("asobia-net", &["ureq", "asobia-api"]));
+        assert_eq!(check_graph(&ws).len(), 1);
     }
 
     #[test]

@@ -1,0 +1,710 @@
+//! The movies of a Steam app, from the Steam store's public data:
+//!
+//! ```text
+//! cache/steam-store/<appid>.json, while fresh
+//!   -> otherwise, one request per app at a time, under the rate limit:
+//!      GET https://store.steampowered.com/api/appdetails?appids=<id>&filters=movies
+//!      (asobia-net: https only, pinned host, 5 s connect, 10 s in all, 1 MiB)
+//!   -> the movies, each URL checked (https, Steam's own video hosts, .m3u8 or .mp4)
+//!   -> cached: movies 7 days, none 1 day, a failure 10 minutes
+//!   -> the first highlighted HLS playlist (else any HLS, else an MP4)
+//! ```
+//!
+//! The cache files hold app ids and URLs: they are local data, like the
+//! database, and every URL in them is checked again when read.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use asobia_net::{Fetch, HttpsUrl, NetError, RateLimit};
+use asobia_rpc::RpcError;
+use asobia_rpc::error::codes;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::log::Log;
+
+/// The store's API host.
+pub const STORE_HOST: &str = "store.steampowered.com";
+
+/// Steam's own video hosts: a trailer URL on any other host is dropped.
+pub const VIDEO_HOSTS: &[&str] = &[
+    "video.akamai.steamstatic.com",
+    "video.fastly.steamstatic.com",
+    "video.cloudflare.steamstatic.com",
+];
+
+/// The largest `appdetails` answer read (a few kilobytes is usual).
+pub const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
+
+/// The most movies kept per game.
+pub const MAX_MOVIES: usize = 16;
+
+/// How long a cached answer is used.
+pub const FRESH_MOVIES: Duration = Duration::from_secs(7 * 24 * 3600);
+pub const FRESH_NONE: Duration = Duration::from_secs(24 * 3600);
+pub const FRESH_FAILED: Duration = Duration::from_secs(10 * 60);
+
+/// Requests to the store: a burst of 4, then one every 1.5 s (about 200
+/// in 5 minutes, the store's known limit, would take 5 minutes of opening
+/// a new game page every 1.5 s).
+pub const RATE_BURST: u32 = 4;
+pub const RATE_EVERY: Duration = Duration::from_millis(1500);
+
+/// The folder of the cache, under the data folder.
+pub const CACHE_FOLDER: [&str; 2] = ["cache", "steam-store"];
+
+/// The largest cache file read back.
+const MAX_CACHE_BYTES: u64 = 64 * 1024;
+
+/// The version of the cache files; another one is ignored.
+const CACHE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Movies,
+    /// The store has no movie of this app, or does not know it.
+    None,
+    /// The request failed; asked again after [`FRESH_FAILED`].
+    Failed,
+}
+
+/// One movie, as kept: only URLs that passed [`video_url`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct Movie {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hls: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mp4: Option<String>,
+    #[serde(default)]
+    highlight: bool,
+}
+
+/// One cache file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    v: u32,
+    /// Unix seconds.
+    fetched_at: u64,
+    outcome: Outcome,
+    #[serde(default)]
+    movies: Vec<Movie>,
+}
+
+impl Entry {
+    fn fresh(&self, now: u64) -> bool {
+        let keep = match self.outcome {
+            Outcome::Movies => FRESH_MOVIES,
+            Outcome::None => FRESH_NONE,
+            Outcome::Failed => FRESH_FAILED,
+        };
+        // A time from the future (a clock set back) is not trusted.
+        self.v == CACHE_VERSION
+            && self.fetched_at <= now.saturating_add(60)
+            && now.saturating_sub(self.fetched_at) < keep.as_secs()
+    }
+}
+
+/// The store's movie data, for one daemon run.
+pub struct StoreData {
+    fetch: Arc<dyn Fetch>,
+    limit: RateLimit,
+    /// `None`: no data folder to cache in (answers are not kept).
+    dir: Option<PathBuf>,
+    /// One lock per app being asked: two lookups of one game make one
+    /// request, and a slow answer for one game holds up no other.
+    asking: Mutex<HashMap<u32, Arc<Mutex<()>>>>,
+    log: Arc<Log>,
+}
+
+impl StoreData {
+    pub fn new(fetch: Arc<dyn Fetch>, data_dir: Option<&Path>, log: Arc<Log>) -> Self {
+        Self {
+            fetch,
+            limit: RateLimit::new(RATE_BURST, RATE_EVERY),
+            dir: data_dir.map(|d| d.join(CACHE_FOLDER[0]).join(CACHE_FOLDER[1])),
+            asking: Mutex::new(HashMap::new()),
+            log,
+        }
+    }
+
+    /// [`StoreData::lookup`] that is never cancelled (tests).
+    pub fn of_steam_app(&self, appid: &str) -> Result<Option<String>, RpcError> {
+        self.lookup(appid, &|| false)
+    }
+
+    /// The trailer URL of a Steam app, `None` for none (or an id that is
+    /// not a strict Steam app id). `net.unavailable` when the store could
+    /// not be asked now or a moment ago, `net.rate_limited` when asking
+    /// would go over the limit, `rpc.cancelled` when `cancelled` says so
+    /// while it waits for another lookup of the same app.
+    pub fn lookup(
+        &self,
+        appid: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, RpcError> {
+        let Some(appid) = strict_appid(appid) else {
+            return Ok(None);
+        };
+        if let Some(entry) = self.cached(appid, unix_now()) {
+            return answer(&entry);
+        }
+        let lock = {
+            let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(asking.entry(appid).or_default())
+        };
+        let result = self.lookup_holding(appid, &lock, cancelled);
+        // The last one out takes the lock away (the map stays small).
+        let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
+        if asking
+            .get(&appid)
+            .is_some_and(|l| Arc::strong_count(l) == 2)
+        {
+            asking.remove(&appid);
+        }
+        result
+    }
+
+    fn lookup_holding(
+        &self,
+        appid: u32,
+        lock: &Mutex<()>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, RpcError> {
+        let _this_app = loop {
+            match lock.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if cancelled() {
+                        return Err(RpcError::cancelled());
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        };
+        // Another lookup of this app may have asked meanwhile.
+        if let Some(entry) = self.cached(appid, unix_now()) {
+            return answer(&entry);
+        }
+        if !self.limit.try_take() {
+            self.log.line("store data: held back by the rate limit");
+            return Err(RpcError::new(codes::NET_RATE_LIMITED));
+        }
+        let entry = self.ask_store(appid);
+        self.keep(appid, &entry);
+        answer(&entry)
+    }
+
+    fn ask_store(&self, appid: u32) -> Entry {
+        let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&filters=movies");
+        let failed = |log: &Log, key: &str| {
+            log.line(&format!("store data: request failed: {key}"));
+            Entry {
+                v: CACHE_VERSION,
+                fetched_at: unix_now(),
+                outcome: Outcome::Failed,
+                movies: Vec::new(),
+            }
+        };
+        let Some(url) = HttpsUrl::new(&raw, &[STORE_HOST]) else {
+            return failed(&self.log, NetError::RefusedUrl.key());
+        };
+        let body = match self.fetch.get(&url, MAX_ANSWER_BYTES) {
+            Ok(body) => body,
+            Err(e) => return failed(&self.log, e.key()),
+        };
+        match movies_of(&body, appid) {
+            Some(movies) => {
+                let outcome = if movies.is_empty() {
+                    Outcome::None
+                } else {
+                    Outcome::Movies
+                };
+                self.log.line(&format!(
+                    "store data: fetched, {} usable movies",
+                    movies.len()
+                ));
+                Entry {
+                    v: CACHE_VERSION,
+                    fetched_at: unix_now(),
+                    outcome,
+                    movies,
+                }
+            }
+            None => failed(&self.log, "store.unreadable_answer"),
+        }
+    }
+
+    fn path(&self, appid: u32) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(format!("{appid}.json")))
+    }
+
+    /// The cached entry of `appid`, if it is there, readable and fresh.
+    fn cached(&self, appid: u32, now: u64) -> Option<Entry> {
+        let path = self.path(appid)?;
+        let file = std::fs::File::open(&path).ok()?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(file, MAX_CACHE_BYTES + 1),
+            &mut bytes,
+        )
+        .ok()?;
+        if bytes.len() as u64 > MAX_CACHE_BYTES {
+            return None;
+        }
+        let entry: Entry = serde_json::from_slice(&bytes).ok()?;
+        // Every URL is checked again: the file is the user's to change.
+        let movies = entry
+            .movies
+            .iter()
+            .take(MAX_MOVIES)
+            .map(|m| Movie {
+                hls: m.hls.as_deref().and_then(|u| video_url(u, ".m3u8")),
+                mp4: m.mp4.as_deref().and_then(|u| video_url(u, ".mp4")),
+                highlight: m.highlight,
+            })
+            .collect();
+        let entry = Entry { movies, ..entry };
+        entry.fresh(now).then_some(entry)
+    }
+
+    /// Writes the entry whole (a new file renamed over the old one). A
+    /// cache that cannot be written is skipped: the next lookup asks again,
+    /// under the rate limit.
+    fn keep(&self, appid: u32, entry: &Entry) {
+        let (Some(dir), Some(path)) = (self.dir.as_ref(), self.path(appid)) else {
+            return;
+        };
+        let Ok(text) = serde_json::to_vec(entry) else {
+            return;
+        };
+        let draft = dir.join(format!("{appid}.json.draft"));
+        let written = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&draft, &text))
+            .and_then(|()| std::fs::rename(&draft, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&draft);
+            self.log.line("store data: the cache could not be written");
+        }
+    }
+}
+
+/// The answer a cache entry gives.
+fn answer(entry: &Entry) -> Result<Option<String>, RpcError> {
+    match entry.outcome {
+        Outcome::Failed => Err(RpcError::new(codes::NET_UNAVAILABLE)),
+        Outcome::None => Ok(None),
+        Outcome::Movies => Ok(pick(&entry.movies)),
+    }
+}
+
+/// The trailer of the movies: the first highlighted HLS playlist, else any
+/// HLS playlist, else a highlighted MP4, else any MP4.
+fn pick(movies: &[Movie]) -> Option<String> {
+    let first = |hls: bool, highlight: bool| {
+        movies
+            .iter()
+            .filter(|m| !highlight || m.highlight)
+            .find_map(|m| if hls { m.hls.clone() } else { m.mp4.clone() })
+    };
+    first(true, true)
+        .or_else(|| first(true, false))
+        .or_else(|| first(false, true))
+        .or_else(|| first(false, false))
+}
+
+/// The movies of an `appdetails` answer for `appid`, each URL checked;
+/// `None` when the answer is not what the store sends.
+///
+/// ```text
+/// {"<appid>": {"success": true, "data": {"movies": [
+///     {"id": .., "name": .., "thumbnail": .., "dash_av1": .., "dash_h264": ..,
+///      "hls_h264": "https://video.akamai.steamstatic.com/.../hls_264_master.m3u8?t=..",
+///      "highlight": true}, ...]}}}
+/// ```
+///
+/// `success: false` (an app the store does not know) and an app without
+/// movies (`data` without `movies`, or `data: []`) give no movies.
+fn movies_of(body: &[u8], appid: u32) -> Option<Vec<Movie>> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let app = value.as_object()?.get(&appid.to_string())?.as_object()?;
+    if app.get("success").and_then(Value::as_bool) != Some(true) {
+        return Some(Vec::new());
+    }
+    let Some(list) = app
+        .get("data")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("movies"))
+        .and_then(Value::as_array)
+    else {
+        return Some(Vec::new());
+    };
+    let movies = list
+        .iter()
+        .filter_map(Value::as_object)
+        .map(movie_of)
+        .filter(|m| m.hls.is_some() || m.mp4.is_some())
+        .take(MAX_MOVIES)
+        .collect();
+    Some(movies)
+}
+
+fn movie_of(movie: &serde_json::Map<String, Value>) -> Movie {
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
+    // The old field: {"480": url, "max": url}.
+    let mp4 = movie.get("mp4").and_then(Value::as_object).and_then(|m| {
+        text(m.get("max"))
+            .or_else(|| text(m.get("480")))
+            .and_then(|u| video_url(&u, ".mp4"))
+    });
+    Movie {
+        hls: text(movie.get("hls_h264")).and_then(|u| video_url(&u, ".m3u8")),
+        mp4,
+        highlight: movie.get("highlight").and_then(Value::as_bool) == Some(true),
+    }
+}
+
+/// `raw` if it is an `https:` URL on one of [`VIDEO_HOSTS`] whose path ends
+/// in `ending` (before the query); see [`HttpsUrl::new`] for the rest.
+fn video_url(raw: &str, ending: &str) -> Option<String> {
+    let url = HttpsUrl::new(raw, VIDEO_HOSTS)?;
+    let path = url.as_str().split('?').next().unwrap_or_default();
+    path.to_ascii_lowercase()
+        .ends_with(ending)
+        .then(|| url.as_str().to_owned())
+}
+
+/// A Steam app id the way Steam writes it: digits, no leading zero, not 0,
+/// a `u32`.
+fn strict_appid(text: &str) -> Option<u32> {
+    let digits = !text.is_empty()
+        && text.len() <= 10
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && !text.starts_with('0');
+    digits.then(|| text.parse().ok()).flatten()
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// A fake store for tests: answers by app id, counts the requests, and
+/// never touches the network.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[derive(Default)]
+    pub(crate) struct FakeStore {
+        pub(crate) answers: Mutex<BTreeMap<String, Result<Vec<u8>, NetError>>>,
+        pub(crate) asked: AtomicUsize,
+        pub(crate) last_url: Mutex<Option<String>>,
+        /// Answers that take this long, by app id.
+        pub(crate) slow: Mutex<BTreeMap<String, std::time::Duration>>,
+    }
+
+    impl Fetch for FakeStore {
+        fn get(&self, url: &HttpsUrl, max_bytes: u64) -> Result<Vec<u8>, NetError> {
+            self.asked.fetch_add(1, Ordering::AcqRel);
+            if let Ok(mut last) = self.last_url.lock() {
+                *last = Some(url.as_str().to_owned());
+            }
+            let appid = url
+                .as_str()
+                .split("appids=")
+                .nth(1)
+                .and_then(|rest| rest.split('&').next())
+                .unwrap_or_default()
+                .to_owned();
+            let delay = self.slow.lock().ok().and_then(|s| s.get(&appid).copied());
+            if let Some(delay) = delay {
+                std::thread::sleep(delay);
+            }
+            let answer = self
+                .answers
+                .lock()
+                .ok()
+                .and_then(|a| a.get(&appid).cloned())
+                .unwrap_or(Err(NetError::Unreachable))?;
+            if answer.len() as u64 > max_bytes {
+                return Err(NetError::TooLarge);
+            }
+            Ok(answer)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::fake::FakeStore;
+    use super::*;
+
+    const HLS: &str =
+        "https://video.akamai.steamstatic.com/store_trailers/10/1/abc/1/hls_264_master.m3u8?t=1";
+    const HLS_2: &str =
+        "https://video.fastly.steamstatic.com/store_trailers/10/2/def/1/hls_264_master.m3u8?t=2";
+
+    /// An answer in the shape Steam sends (22.11.2026), with made-up ids.
+    fn answer_with(appid: u32, movies: &str) -> Vec<u8> {
+        format!(r#"{{"{appid}":{{"success":true,"data":{{"movies":[{movies}]}}}}}}"#).into_bytes()
+    }
+
+    fn movie(hls: &str, highlight: bool) -> String {
+        format!(
+            r#"{{"id":1,"name":"Trailer","thumbnail":"https://shared.akamai.steamstatic.com/t.jpg",
+                "dash_av1":"https://video.akamai.steamstatic.com/x/dash_av1.mpd",
+                "dash_h264":"https://video.akamai.steamstatic.com/x/dash_h264.mpd",
+                "hls_h264":"{hls}","highlight":{highlight}}}"#
+        )
+    }
+
+    fn setup() -> (tempfile::TempDir, Arc<FakeStore>, StoreData) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FakeStore::default());
+        let log = Arc::new(Log::open(dir.path(), false));
+        let trailers = StoreData::new(store.clone(), Some(dir.path()), log);
+        (dir, store, trailers)
+    }
+
+    fn set(store: &FakeStore, appid: &str, answer: Result<Vec<u8>, NetError>) {
+        store
+            .answers
+            .lock()
+            .unwrap()
+            .insert(appid.to_owned(), answer);
+    }
+
+    #[test]
+    fn the_highlighted_hls_playlist_is_the_trailer_and_is_cached() {
+        let (dir, store, trailers) = setup();
+        let movies = [movie(HLS_2, false), movie(HLS, true)].join(",");
+        set(&store, "10", Ok(answer_with(10, &movies)));
+        assert_eq!(trailers.of_steam_app("10").unwrap().as_deref(), Some(HLS));
+        assert_eq!(
+            store.last_url.lock().unwrap().as_deref(),
+            Some("https://store.steampowered.com/api/appdetails?appids=10&filters=movies")
+        );
+        // From the cache now: the store is not asked again.
+        assert_eq!(trailers.of_steam_app("10").unwrap().as_deref(), Some(HLS));
+        assert_eq!(store.asked.load(Ordering::Acquire), 1);
+        assert!(
+            dir.path()
+                .join(CACHE_FOLDER[0])
+                .join(CACHE_FOLDER[1])
+                .join("10.json")
+                .is_file()
+        );
+        // The log names neither the game nor the address.
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        assert!(log.contains("store data: fetched"), "{log}");
+        for secret in ["appids", "steamstatic", "steampowered", "m3u8"] {
+            assert!(!log.contains(secret), "{log}");
+        }
+    }
+
+    #[test]
+    fn urls_off_steams_video_hosts_or_formats_are_dropped() {
+        for bad in [
+            "http://video.akamai.steamstatic.com/a/hls_264_master.m3u8",
+            "https://video.akamai.steamstatic.com.evil.test/a/hls.m3u8",
+            "https://evil.test/video.akamai.steamstatic.com/hls.m3u8",
+            "https://video.akamai.steamstatic.com:444/a/hls.m3u8",
+            "https://user@video.akamai.steamstatic.com/a/hls.m3u8",
+            "https://video.akamai.steamstatic.com/a/dash_h264.mpd",
+            "https://video.akamai.steamstatic.com/a/hls.m3u8#x",
+            "https://video.akamai.steamstatic.com/a/x.m3u8.exe",
+            "https://127.0.0.1/a/hls.m3u8",
+            "file:///C:/hls.m3u8",
+        ] {
+            assert_eq!(video_url(bad, ".m3u8"), None, "{bad}");
+        }
+        assert!(video_url(HLS, ".m3u8").is_some());
+        let (_dir, store, trailers) = setup();
+        let movies = [
+            movie("https://evil.test/hls.m3u8", true),
+            movie("javascript:alert(1)", true),
+        ]
+        .join(",");
+        set(&store, "20", Ok(answer_with(20, &movies)));
+        assert_eq!(trailers.of_steam_app("20").unwrap(), None);
+    }
+
+    #[test]
+    fn no_movies_unknown_apps_and_odd_answers() {
+        let (_dir, store, trailers) = setup();
+        set(
+            &store,
+            "30",
+            Ok(br#"{"30":{"success":true,"data":[]}}"#.to_vec()),
+        );
+        set(&store, "31", Ok(br#"{"31":{"success":false}}"#.to_vec()));
+        set(&store, "32", Ok(b"<html>busy</html>".to_vec()));
+        set(&store, "33", Ok(br#"{"99":{"success":true}}"#.to_vec()));
+        assert_eq!(trailers.of_steam_app("30").unwrap(), None);
+        assert_eq!(trailers.of_steam_app("31").unwrap(), None);
+        for odd in ["32", "33"] {
+            assert_eq!(
+                trailers.of_steam_app(odd).unwrap_err().kind,
+                "net.unavailable",
+                "{odd}"
+            );
+        }
+        // Not a strict Steam id: never asked.
+        let before = store.asked.load(Ordering::Acquire);
+        for id in [
+            "",
+            "0",
+            "010",
+            "10&x=1",
+            "+10",
+            "10 -shutdown",
+            "99999999999",
+        ] {
+            assert_eq!(trailers.of_steam_app(id).unwrap(), None, "{id:?}");
+        }
+        assert_eq!(store.asked.load(Ordering::Acquire), before);
+    }
+
+    #[test]
+    fn a_failure_is_remembered_briefly_and_the_rate_is_limited() {
+        let (_dir, store, trailers) = setup();
+        set(&store, "40", Err(NetError::Timeout));
+        assert_eq!(
+            trailers.of_steam_app("40").unwrap_err().kind,
+            "net.unavailable"
+        );
+        assert_eq!(
+            trailers.of_steam_app("40").unwrap_err().kind,
+            "net.unavailable"
+        );
+        assert_eq!(
+            store.asked.load(Ordering::Acquire),
+            1,
+            "the failure is cached"
+        );
+        // The burst is spent after 4 requests in all; the 5th is held back.
+        for appid in 41..=43 {
+            set(&store, &appid.to_string(), Ok(answer_with(appid, "")));
+            assert_eq!(trailers.of_steam_app(&appid.to_string()).unwrap(), None);
+        }
+        set(&store, "44", Ok(answer_with(44, "")));
+        let held = trailers.of_steam_app("44").unwrap_err();
+        assert_eq!(held.kind, "net.rate_limited");
+        assert!(held.retryable);
+        assert_eq!(store.asked.load(Ordering::Acquire), 4);
+    }
+
+    #[test]
+    fn a_cache_entry_ages_and_a_hostile_one_is_checked() {
+        let fresh = |outcome, age: u64| Entry {
+            v: CACHE_VERSION,
+            fetched_at: 1_000_000_000 - age,
+            outcome,
+            movies: Vec::new(),
+        };
+        let now = 1_000_000_000;
+        assert!(fresh(Outcome::Movies, 6 * 24 * 3600).fresh(now));
+        assert!(!fresh(Outcome::Movies, 8 * 24 * 3600).fresh(now));
+        assert!(!fresh(Outcome::None, 25 * 3600).fresh(now));
+        assert!(fresh(Outcome::Failed, 5 * 60).fresh(now));
+        assert!(!fresh(Outcome::Failed, 11 * 60).fresh(now));
+        let future = Entry {
+            fetched_at: now + 3600,
+            ..fresh(Outcome::Movies, 0)
+        };
+        assert!(!future.fresh(now), "a time from the future is stale");
+
+        // A cache file edited to point elsewhere gives no trailer.
+        let (dir, store, trailers) = setup();
+        let folder = dir.path().join(CACHE_FOLDER[0]).join(CACHE_FOLDER[1]);
+        std::fs::create_dir_all(&folder).unwrap();
+        let forged = Entry {
+            v: CACHE_VERSION,
+            fetched_at: unix_now(),
+            outcome: Outcome::Movies,
+            movies: vec![Movie {
+                hls: Some("https://evil.test/a.m3u8".into()),
+                mp4: None,
+                highlight: true,
+            }],
+        };
+        std::fs::write(folder.join("50.json"), serde_json::to_vec(&forged).unwrap()).unwrap();
+        assert_eq!(trailers.of_steam_app("50").unwrap(), None);
+        assert_eq!(store.asked.load(Ordering::Acquire), 0);
+        // A cache file too big or not JSON is no cache.
+        std::fs::write(folder.join("51.json"), vec![b' '; 70 * 1024]).unwrap();
+        set(&store, "51", Ok(answer_with(51, &movie(HLS, true))));
+        assert_eq!(trailers.of_steam_app("51").unwrap().as_deref(), Some(HLS));
+    }
+
+    /// Red team L3: a slow answer for one game held every other lookup
+    /// behind one lock. Now one lookup per app: another game goes on, the
+    /// same game is asked once, and a waiting call can be cancelled.
+    #[test]
+    fn a_slow_game_holds_up_no_other_and_one_game_is_asked_once() {
+        use std::time::Instant;
+        let (_dir, store, trailers) = setup();
+        let trailers = Arc::new(trailers);
+        set(&store, "70", Ok(answer_with(70, &movie(HLS, true))));
+        set(&store, "71", Ok(answer_with(71, &movie(HLS_2, true))));
+        store
+            .slow
+            .lock()
+            .unwrap()
+            .insert("70".into(), Duration::from_millis(800));
+        let slow: Vec<_> = (0..2)
+            .map(|_| {
+                let t = Arc::clone(&trailers);
+                std::thread::spawn(move || t.of_steam_app("70").unwrap())
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        assert_eq!(trailers.of_steam_app("71").unwrap().as_deref(), Some(HLS_2));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "71 waited for 70"
+        );
+        // A third call for 70, cancelled while it waits.
+        let started = Instant::now();
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let cancel_soon = || {
+            if started.elapsed() > Duration::from_millis(100) {
+                flag.store(true, Ordering::Release);
+            }
+            flag.load(Ordering::Acquire)
+        };
+        assert_eq!(
+            trailers.lookup("70", &cancel_soon).unwrap_err().kind,
+            "rpc.cancelled"
+        );
+        assert!(started.elapsed() < Duration::from_millis(600));
+        for t in slow {
+            assert_eq!(t.join().unwrap().as_deref(), Some(HLS));
+        }
+        assert_eq!(store.asked.load(Ordering::Acquire), 2, "70 once, 71 once");
+    }
+
+    #[test]
+    fn the_old_mp4_field_is_taken_after_hls() {
+        let body = br#"{"60":{"success":true,"data":{"movies":[
+            {"mp4":{"480":"https://video.akamai.steamstatic.com/a/movie480.mp4",
+                    "max":"https://video.akamai.steamstatic.com/a/movie_max.mp4"},"highlight":true}]}}}"#;
+        let movies = movies_of(body, 60).unwrap();
+        assert_eq!(
+            pick(&movies).as_deref(),
+            Some("https://video.akamai.steamstatic.com/a/movie_max.mp4")
+        );
+    }
+}

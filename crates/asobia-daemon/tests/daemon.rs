@@ -9,32 +9,98 @@
 //!
 //! | App | What |
 //! |---|---|
-//! | 10 "Fake Ten" | installed, with a cover, 97 minutes of Steam play time |
+//! | 10 "Fake Ten" | installed, with a cover, 97 minutes on account 1001 and 5 on 1002 |
 //! | 20 "The Fake Twenty" | installed, no pictures |
-//! | 70 "Fake Seventy" | not installed: a library cache folder and appinfo only |
+//! | 70 "Fake Seventy" | not installed, played on 1001 (a last play time), with a cover |
+//! | 75 "Fake Seventy-Five" | not installed, never played, with a cover: not in the library |
 //! | 80 "Fake SDK" | an installed tool: never a game |
+//!
+//! Accounts: 1001 "Player" (most recent) and 1002, whose name carries a
+//! bidi override, a tab and spaces around it; both with a `localconfig.vdf`.
 
 // `allow-unwrap-in-tests` covers `#[test]` functions only, not the helpers
 // of an integration test.
 #![expect(clippy::unwrap_used, reason = "test helpers, a panic fails the test")]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use asobia_api::HostPath;
 use asobia_daemon::library::{Library, sync_steam};
-use asobia_daemon::{Config, Outcome, run_until};
+use asobia_daemon::{Config, Outcome, Outside, run_with};
+use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::LocalHost;
 use asobia_platform::background::{Background, spawn_background};
 use asobia_platform::channel::{ChannelName, Stream, read_redirect};
+use asobia_platform::opener::{Opener, StoreLink};
 use asobia_provider_steam::test_support::{app, file};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
-use asobia_rpc::methods::library::{LibraryList, LibraryListParams};
-use asobia_rpc::{Client, Limits, StreamTransport};
+use asobia_rpc::methods::library::{GameInstall, GameTrailer, LibraryList, LibraryListParams};
+use asobia_rpc::methods::{GameId, GameRef};
+use asobia_rpc::{CallError, Client, Limits, StreamTransport};
 use asobia_store::Store;
+
+/// Records the links it is asked to open and opens none: no test ever
+/// starts Steam.
+#[derive(Default)]
+struct FakeOpener {
+    opened: Mutex<Vec<String>>,
+}
+
+impl Opener for FakeOpener {
+    fn open(&self, link: &StoreLink) -> std::io::Result<()> {
+        self.opened.lock().unwrap().push(link.as_str().to_owned());
+        Ok(())
+    }
+}
+
+/// A Steam store that never touches the network: app 70 has one movie.
+#[derive(Default)]
+struct FakeStore {
+    /// Requests to the store's API.
+    asked: AtomicUsize,
+    /// Requests to the video host.
+    downloads: AtomicUsize,
+}
+
+const VIDEO: &str = "https://video.akamai.steamstatic.com/store_trailers/70/1/abc/1";
+
+impl Fetch for FakeStore {
+    fn get(&self, url: &HttpsUrl, _max_bytes: u64) -> Result<Vec<u8>, NetError> {
+        let url = url.as_str();
+        if let Some(path) = url.strip_prefix(VIDEO) {
+            self.downloads.fetch_add(1, Ordering::AcqRel);
+            return match path {
+                "/hls_264_master.m3u8?t=1" => Ok(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\nv.m3u8\n".to_vec()),
+                "/v.m3u8" => Ok(b"#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-MAP:URI=\"i.m4s\"\n#EXTINF:3\nc1.m4s\n#EXT-X-ENDLIST\n".to_vec()),
+                "/i.m4s" | "/c1.m4s" => Ok(vec![1u8; 64]),
+                _ => Err(NetError::Status(404)),
+            };
+        }
+        self.asked.fetch_add(1, Ordering::AcqRel);
+        if url.contains("appids=70&") {
+            return Ok(format!(
+                r#"{{"70":{{"success":true,"data":{{"movies":[{{"hls_h264":"{VIDEO}/hls_264_master.m3u8?t=1","highlight":true}}]}}}}}}"#
+            )
+            .into_bytes());
+        }
+        Err(NetError::Unreachable)
+    }
+}
+
+/// The outside world of a test daemon: both fakes.
+fn fakes() -> (Arc<FakeOpener>, Arc<FakeStore>, Outside) {
+    let opener = Arc::new(FakeOpener::default());
+    let store = Arc::new(FakeStore::default());
+    let outside = Outside {
+        opener: opener.clone(),
+        fetch: store.clone(),
+    };
+    (opener, store, outside)
+}
 
 fn write(path: &Path, content: impl AsRef<[u8]>) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -79,28 +145,36 @@ fn fake_steam(root: &Path) -> PathBuf {
                 app(10, "Fake Ten", "Game"),
                 app(20, "The Fake Twenty", "Game"),
                 app(70, "Fake Seventy", "Game"),
+                app(75, "Fake Seventy-Five", "Game"),
                 app(80, "Fake SDK", "Tool"),
             ],
         ),
     );
-    write(
-        &steam.join("appcache/librarycache/10/library_600x900.jpg"),
-        b"not really a jpeg",
-    );
-    write(
-        &steam.join("appcache/librarycache/70/library_600x900.jpg"),
-        b"not really a jpeg",
-    );
+    for appid in [10, 70, 75] {
+        write(
+            &steam.join(format!("appcache/librarycache/{appid}/library_600x900.jpg")),
+            b"not really a jpeg",
+        );
+    }
     write(&steam.join("appcache/librarycache/80/header.jpg"), b"x");
     write(
         &steam.join("config/loginusers.vdf"),
         "\"users\"\n{\n\t\"76561197960266729\"\n\t{\n\t\t\"PersonaName\"\t\t\"Player\"\n\
-         \t\t\"MostRecent\"\t\t\"1\"\n\t\t\"Timestamp\"\t\t\"1700000500\"\n\t}\n}\n",
+         \t\t\"MostRecent\"\t\t\"1\"\n\t\t\"Timestamp\"\t\t\"1700000500\"\n\t}\n\
+         \t\"76561197960266730\"\n\t{\n\t\t\"PersonaName\"\t\t\" Second\u{202E}\tOne \"\n\
+         \t\t\"Timestamp\"\t\t\"1700000400\"\n\t}\n}\n",
+    );
+    write(
+        &steam.join("userdata/1002/config/localconfig.vdf"),
+        "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"Apps\"\n{\n\
+         \"10\"\n{\n\"Playtime\"\t\"5\"\n}\n}\n}\n}\n}\n}\n",
     );
     write(
         &steam.join("userdata/1001/config/localconfig.vdf"),
         "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"Apps\"\n{\n\
-         \"10\"\n{\n\"LastPlayed\"\t\"1700000000\"\n\"Playtime\"\t\"97\"\n}\n}\n}\n}\n}\n}\n",
+         \"10\"\n{\n\"LastPlayed\"\t\"1700000000\"\n\"Playtime\"\t\"97\"\n}\n\
+         \"70\"\n{\n\"LastPlayed\"\t\"1700000300\"\n\"Playtime\"\t\"0\"\n}\n\
+         \"75\"\n{\n\"LastPlayed\"\t\"0\"\n\"Playtime\"\t\"0\"\n}\n}\n}\n}\n}\n}\n",
     );
     steam
 }
@@ -196,12 +270,121 @@ fn list(client: &Client) -> Vec<asobia_rpc::methods::library::GameSummary> {
 }
 
 /// Runs the daemon in this process until the returned flag is set.
+/// Its outside world is fakes: it opens no link and sends no request.
 fn start_in_process(config: &Config) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
+    start_with(config, fakes().2)
+}
+
+fn start_with(config: &Config, outside: Outside) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     let config = config.clone();
-    let handle = thread::spawn(move || run_until(&config, false, &flag));
+    let handle = thread::spawn(move || run_with(&config, false, &flag, outside));
     (stop, handle)
+}
+
+fn game(id: &str) -> GameRef {
+    GameRef {
+        game: GameId(id.into()),
+    }
+}
+
+fn error_kind<T: std::fmt::Debug>(result: Result<T, CallError>) -> String {
+    match result {
+        Err(CallError::Rpc(e)) => e.kind,
+        other => panic!("not an rpc error: {other:?}"),
+    }
+}
+
+#[test]
+fn download_opens_steams_install_link_for_a_game_that_is_not_installed_only() {
+    let s = setup("install");
+    let (opener, _store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    client.call::<GameInstall>(&game("steam-70")).unwrap();
+    assert_eq!(
+        *opener.opened.lock().unwrap(),
+        ["steam://install/70"],
+        "the fake took the link; nothing was started"
+    );
+    assert_eq!(
+        error_kind(client.call::<GameInstall>(&game("steam-10"))),
+        "library.not_installable",
+        "installed already"
+    );
+    assert_eq!(
+        error_kind(client.call::<GameInstall>(&game("steam-80"))),
+        "library.unknown_game",
+        "a tool is not in the library"
+    );
+    assert_eq!(
+        error_kind(client.call::<GameInstall>(&game("steam-75"))),
+        "library.unknown_game",
+        "never played: not in the library"
+    );
+    assert_eq!(opener.opened.lock().unwrap().len(), 1);
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+    let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
+    assert!(
+        log.contains("install: the store's download was opened"),
+        "{log}"
+    );
+    assert!(!log.contains("steam://"), "{log}");
+}
+
+#[test]
+fn the_trailer_comes_from_the_store_once_and_then_from_the_cache() {
+    let s = setup("trailer");
+    let (_opener, store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    // Pending while the daemon downloads, then a local file in its media cache.
+    let first = client.call::<GameTrailer>(&game("steam-70")).unwrap();
+    assert!(first.pending && first.trailer.is_none(), "{first:?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ready = loop {
+        let answer = client.call::<GameTrailer>(&game("steam-70")).unwrap();
+        if !answer.pending || Instant::now() > deadline {
+            break answer;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let path = PathBuf::from(ready.trailer.as_deref().unwrap());
+    assert!(
+        path.starts_with(s.data.join("media/trailers/70")),
+        "a local file"
+    );
+    assert!(path.is_file() && path.ends_with("master.m3u8"));
+    assert_eq!(store.downloads.load(Ordering::Acquire), 4);
+    let again = client.call::<GameTrailer>(&game("steam-70")).unwrap();
+    assert_eq!(again, ready);
+    assert_eq!(store.asked.load(Ordering::Acquire), 1, "cached");
+    assert_eq!(store.downloads.load(Ordering::Acquire), 4, "cached");
+    // The store does not answer for 10: unavailable, and remembered.
+    assert_eq!(
+        error_kind(client.call::<GameTrailer>(&game("steam-10"))),
+        "net.unavailable"
+    );
+    assert_eq!(
+        error_kind(client.call::<GameTrailer>(&game("steam-10"))),
+        "net.unavailable"
+    );
+    assert_eq!(store.asked.load(Ordering::Acquire), 2);
+    assert_eq!(
+        error_kind(client.call::<GameTrailer>(&game("steam-404"))),
+        "library.unknown_game"
+    );
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+    assert!(s.data.join("cache/steam-store/70.json").is_file());
+    let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
+    for secret in ["steamstatic", "steampowered", "m3u8", "appids"] {
+        assert!(!log.contains(secret), "{log}");
+    }
 }
 
 #[test]
@@ -213,23 +396,61 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
     let library = Library::new(store.clone(), Arc::new(host));
     let summary = sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
     assert_eq!(summary.games, 3, "{summary:?}");
-    assert_eq!(summary.accounts, 1);
-    assert_eq!(summary.playtimes, 1);
+    assert_eq!(summary.accounts, 2);
+    // 10 twice and 70; 75 has no copy (never played, so not in the library).
+    assert_eq!(summary.playtimes, 3);
     assert_eq!(library.refresh().unwrap(), 3);
     let view = library.view();
     let ids: Vec<&str> = view.games.iter().map(|g| g.id.0.as_str()).collect();
     assert_eq!(
         ids,
         ["steam-10", "steam-20", "steam-70"],
-        "the tool is no game"
+        "the tool is no game, pictures alone are none either"
     );
     let ten = &view.games[0];
     assert_eq!(ten.title, "Fake Ten");
     assert_eq!(ten.provider, "steam");
     assert_eq!(ten.provider_name.as_deref(), Some("Steam"));
     assert!(ten.installed);
-    assert_eq!(ten.playtime_s, 97 * 60);
+    // Steam's counts of both accounts (Asobia's own sessions would win if larger).
+    assert_eq!(ten.playtime_s, (97 + 5) * 60);
     assert_eq!(ten.last_played.map(|t| t.as_second()), Some(1_700_000_000));
+    // Both accounts, the one played longest first, keys of the daemon's own,
+    // the second name cleaned (no bidi override, one space, trimmed).
+    let accounts: Vec<(Option<&str>, bool, u64)> = ten
+        .accounts
+        .iter()
+        .map(|a| (a.name.as_deref(), a.played, a.playtime_s))
+        .collect();
+    assert_eq!(
+        accounts,
+        [
+            (Some("Player"), true, 97 * 60),
+            (Some("Second One"), true, 5 * 60),
+        ]
+    );
+    // Keys: `steam-` and 10 hex digits, not the Steam ids, the same account
+    // the same key on every card.
+    let keys: Vec<&str> = ten.accounts.iter().map(|a| a.key.as_str()).collect();
+    for key in &keys {
+        let hex = key.strip_prefix("steam-").unwrap();
+        assert!(
+            hex.len() == 10 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{key}"
+        );
+        assert!(!key.contains("1001") && !key.contains("1002"));
+    }
+    assert_ne!(keys[0], keys[1]);
+    let keys: Vec<String> = keys.into_iter().map(str::to_owned).collect();
+    let seventy = &view.games[2];
+    assert_eq!(seventy.accounts.len(), 1);
+    assert!(seventy.accounts[0].played && seventy.accounts[0].playtime_s == 0);
+    assert_eq!(
+        seventy.accounts[0].key, keys[0],
+        "Player's key on both cards"
+    );
+    assert!(view.games[1].accounts.is_empty(), "nobody played 20");
+
     let cover = ten.cover.as_deref().unwrap();
     assert!(
         Path::new(cover).starts_with(&s.steam) && cover.ends_with("library_600x900.jpg"),
@@ -240,7 +461,7 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
         view.games[1].cover, None,
         "no picture: the window draws one"
     );
-    assert!(!view.games[2].installed, "owned, not installed");
+    assert!(!view.games[2].installed, "played, not installed");
     let first_version = view.version;
 
     // The same scan again changes nothing, so cursors stay valid.
@@ -259,6 +480,24 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
         view.version > first_version,
         "a changed library has a new version"
     );
+    // Red team L5: a new account changes no other key, and the keys outlive
+    // the daemon run (the key's secret is in the database).
+    write(
+        &s.steam.join("config/loginusers.vdf"),
+        "\"users\"\n{\n\t\"76561197960265729\"\n{\n\"PersonaName\"\t\"First\"\n}\n\
+         \t\"76561197960266729\"\n\t{\n\t\t\"PersonaName\"\t\t\"Player\"\n\
+         \t\t\"MostRecent\"\t\t\"1\"\n\t}\n\t\"76561197960266730\"\n\t{\n\t\t\"PersonaName\"\t\t\"Second\"\n\t}\n}\n",
+    );
+    sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
+    let again = Library::new(store.clone(), Arc::new(LocalHost::new()));
+    again.refresh().unwrap();
+    let view_again = again.view();
+    let keys_again: Vec<String> = view_again.games[0]
+        .accounts
+        .iter()
+        .map(|a| a.key.clone())
+        .collect();
+    assert_eq!(keys_again, keys);
     store.close().unwrap();
 }
 
@@ -292,7 +531,7 @@ fn a_second_daemon_on_the_same_channel_gives_up_at_once() {
         ..s.config.clone()
     };
     assert_eq!(
-        run_until(&second, false, &AtomicBool::new(false)),
+        run_with(&second, false, &AtomicBool::new(false), fakes().2),
         Outcome::AlreadyRunning
     );
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -336,12 +575,18 @@ fn connections_over_the_limit_are_closed() {
     let (stop, daemon) = start_in_process(&s.config);
     let a = client(&s.config.channel, Duration::from_secs(10));
     let b = client(&s.config.channel, Duration::from_secs(2));
-    let (mut reader, _w, _c) =
-        Stream::connect(&s.config.channel, Duration::from_secs(2), &this_program())
-            .unwrap()
-            .into_parts();
-    let mut buf = [0u8; 16];
-    assert_eq!(std::io::Read::read(&mut reader, &mut buf).unwrap(), 0);
+    // The third is closed at once: either before the client's own checks of
+    // the server are done (the connect itself sees the closed pipe; likely
+    // on a busy machine) or right after (its first read ends).
+    match Stream::connect(&s.config.channel, Duration::from_secs(2), &this_program()) {
+        Ok(stream) => {
+            let (mut reader, _w, _c) = stream.into_parts();
+            let mut buf = [0u8; 16];
+            assert_eq!(std::io::Read::read(&mut reader, &mut buf).unwrap(), 0);
+        }
+        Err(asobia_platform::channel::ChannelError::Io(_)) => {}
+        Err(e) => panic!("not closed but {}", e.kind()),
+    }
     assert_eq!(list(&a).len(), 3);
     assert_eq!(list(&b).len(), 3);
     stop.store(true, Ordering::Release);

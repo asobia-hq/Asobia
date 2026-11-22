@@ -51,6 +51,13 @@ pub mod qobject {
         // The stores (provider ids) the library has games from, the most games first: the
         // filter sheet's store options come from here, not from a list in the window.
         #[qproperty(QStringList, stores)]
+        // The store accounts (the daemon's keys) the library's games have, the most games
+        // first: the filter sheet's account options.
+        #[qproperty(QStringList, accounts)]
+        // The daemon opens a store's download (`game.install`, protocol 1.1).
+        #[qproperty(bool, can_install, cxx_name = "canInstall")]
+        // The daemon looks trailers up online (`game.trailer`, protocol 1.1).
+        #[qproperty(bool, can_trailers, cxx_name = "canTrailers")]
         type Backend = super::BackendRust;
     }
 
@@ -60,6 +67,18 @@ pub mod qobject {
         /// The library arrived (status "ready") or loading failed (status "failed").
         #[qsignal]
         fn loaded(self: Pin<&mut Backend>);
+
+        /// The answer to `requestTrailer`: a URL the player may open, "" for none (also when
+        /// the lookup failed; the window then simply shows no trailer).
+        #[qsignal]
+        #[cxx_name = "trailerReady"]
+        fn trailer_ready(self: Pin<&mut Backend>, id: QString, url: QString);
+
+        /// The answer to `install`: `error_kind` is "" when the store's download was opened,
+        /// else the machine key the window translates.
+        #[qsignal]
+        #[cxx_name = "installFinished"]
+        fn install_finished(self: Pin<&mut Backend>, id: QString, error_kind: QString);
 
         /// The colour of a game's cover is known (or known to be missing): `requestScheme`
         /// answers for it now.
@@ -75,7 +94,8 @@ pub mod qobject {
         fn load(self: Pin<&mut Backend>);
 
         /// Search text + filters + sort (see `library_rows` for the values). `stores` are the
-        /// provider ids to show; empty shows every store.
+        /// provider ids to show, `accounts` the account keys; empty shows every store, every
+        /// account.
         #[qinvokable]
         #[cxx_name = "setFilter"]
         fn set_filter(
@@ -83,6 +103,7 @@ pub mod qobject {
             query: &QString,
             flags: i32,
             stores: &QStringList,
+            accounts: &QStringList,
             sort: i32,
         );
 
@@ -90,13 +111,46 @@ pub mod qobject {
         /// (the filter sheet's "Show N games").
         #[qinvokable]
         #[cxx_name = "countMatching"]
-        fn count_matching(self: &Backend, query: &QString, flags: i32, stores: &QStringList)
-        -> i32;
+        fn count_matching(
+            self: &Backend,
+            query: &QString,
+            flags: i32,
+            stores: &QStringList,
+            accounts: &QStringList,
+        ) -> i32;
 
         /// The daemon's name of a store in `stores` (plain text), "" when it sent none.
         #[qinvokable]
         #[cxx_name = "storeName"]
         fn store_name(self: &Backend, id: &QString) -> QString;
+
+        /// The name of an account in `accounts` (plain text), "" when the daemon sent none.
+        #[qinvokable]
+        #[cxx_name = "accountName"]
+        fn account_name(self: &Backend, key: &QString) -> QString;
+
+        /// The accounts of a game, one line each, played ones first:
+        /// `<1 played | 0>\t<seconds>\t<name>` (names are one plain line, see
+        /// `library_rows::account_name`). "" for none or an unknown id.
+        #[qinvokable]
+        #[cxx_name = "gameAccounts"]
+        fn game_accounts(self: &Backend, id: &QString) -> QString;
+
+        /// 1 when the game is installed, 0 when not, -1 for an unknown id.
+        #[qinvokable]
+        #[cxx_name = "isInstalled"]
+        fn is_installed(self: &Backend, id: &QString) -> i32;
+
+        /// Asks the daemon to open the store's download of a game that is not installed
+        /// (`game.install`); ends with `installFinished`. Only on the user's press.
+        #[qinvokable]
+        fn install(self: Pin<&mut Backend>, id: &QString);
+
+        /// Asks the daemon for the game's trailer (`game.trailer`, when the game page opens);
+        /// ends with `trailerReady`. An answer already in hand comes at once.
+        #[qinvokable]
+        #[cxx_name = "requestTrailer"]
+        fn request_trailer(self: Pin<&mut Backend>, id: &QString);
 
         /// Packed M3 scheme of the game (see `scheme.rs`), "" for an unknown id, and "" while
         /// the colour of its cover is being worked out: `schemeReady` follows.
@@ -252,13 +306,12 @@ pub mod qobject {
 }
 
 use core::pin::Pin;
+use std::collections::{HashMap, HashSet};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QStringList, QVariant,
 };
-
-use std::collections::HashMap;
 
 use material_colors::color::Argb;
 
@@ -333,6 +386,9 @@ pub struct BackendRust {
     start_name: QString,
     variant: QString,
     stores: QStringList,
+    accounts: QStringList,
+    can_install: bool,
+    can_trailers: bool,
     rows: Vec<Row>,
     /// Indices into `rows` of the rows currently exposed to QML.
     visible: Vec<usize>,
@@ -343,6 +399,11 @@ pub struct BackendRust {
     sort: i32,
     /// Kept open for the calls the window will make next (game page, snapshots).
     link: Option<Link>,
+    /// Trailers the daemon answered this session, by game id ("" for none), so a page that
+    /// opens again asks nothing. Failures are not kept: the next opening asks again.
+    trailers: HashMap<String, String>,
+    /// Games whose trailer is being asked for now.
+    trailers_asked: HashSet<String>,
     /// Colours taken from covers, by game id, with the cover each came from (a reload with a
     /// new cover asks again). `None`: the cover gave none, the game wears its own hue.
     cover_seeds: HashMap<String, (String, Option<Argb>)>,
@@ -375,12 +436,17 @@ impl Default for BackendRust {
             start_name: QString::default(),
             variant: QString::from(scheme::VARIANTS[0]),
             stores: QStringList::default(),
+            accounts: QStringList::default(),
+            can_install: false,
+            can_trailers: false,
             rows: Vec::new(),
             visible: Vec::new(),
             query: String::new(),
             filter: Filter::default(),
             sort: SORT_BY_NAME,
             link: None,
+            trailers: HashMap::new(),
+            trailers_asked: HashSet::new(),
             cover_seeds: HashMap::new(),
             seed_worker: None,
         }
@@ -400,11 +466,12 @@ fn unix_now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
-/// The filters as the window sends them: flags and a list of store ids.
-fn filter_of(flags: i32, stores: &QStringList) -> Filter {
+/// The filters as the window sends them: flags, store ids and account keys.
+fn filter_of(flags: i32, stores: &QStringList, accounts: &QStringList) -> Filter {
     Filter {
         flags,
         stores: stores.iter().map(QString::to_string).collect(),
+        accounts: accounts.iter().map(QString::to_string).collect(),
     }
 }
 
@@ -495,6 +562,16 @@ impl qobject::Backend {
             .into_iter()
             .map(|(id, _)| QString::from(&id))
             .collect();
+        let accounts: QStringList = library_rows::accounts(&rows)
+            .into_iter()
+            .map(|(key, _)| QString::from(&key))
+            .collect();
+        let (can_install, can_trailers) = self.link.as_ref().map_or((false, false), |link| {
+            (
+                daemon_link::supports(link, daemon_link::FEATURE_INSTALL),
+                daemon_link::supports(link, daemon_link::FEATURE_TRAILERS),
+            )
+        });
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -506,6 +583,9 @@ impl qobject::Backend {
         unsafe { self.as_mut().end_reset_model() };
         self.as_mut().set_total(to_i32(n));
         self.as_mut().set_stores(stores);
+        self.as_mut().set_accounts(accounts);
+        self.as_mut().set_can_install(can_install);
+        self.as_mut().set_can_trailers(can_trailers);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
         self.as_mut().set_error_kind(QString::default());
@@ -523,10 +603,11 @@ impl qobject::Backend {
         query: &QString,
         flags: i32,
         stores: &QStringList,
+        accounts: &QStringList,
         sort: i32,
     ) {
         let query = query.to_string();
-        let filter = filter_of(flags, stores);
+        let filter = filter_of(flags, stores, accounts);
         let view = library_rows::view(&self.rows, &query, &filter, sort, unix_now());
         // The cards glide to their new places when the change comes in a few pieces; a change
         // in thousands of pieces (one of two alternating stores in a big library) took seconds
@@ -837,8 +918,14 @@ impl qobject::Backend {
         unsafe { asobia_thread_count() }
     }
 
-    pub fn count_matching(&self, query: &QString, flags: i32, stores: &QStringList) -> i32 {
-        let filter = filter_of(flags, stores);
+    pub fn count_matching(
+        &self,
+        query: &QString,
+        flags: i32,
+        stores: &QStringList,
+        accounts: &QStringList,
+    ) -> i32 {
+        let filter = filter_of(flags, stores, accounts);
         to_i32(library_rows::count(
             &self.rows,
             &query.to_string(),
@@ -854,6 +941,116 @@ impl qobject::Backend {
             .find(|r| r.provider == id && !r.provider_name.is_empty())
             .map(|r| QString::from(&r.provider_name))
             .unwrap_or_default()
+    }
+
+    pub fn account_name(&self, key: &QString) -> QString {
+        let key = key.to_string();
+        self.rows
+            .iter()
+            .flat_map(|r| &r.accounts)
+            .find(|a| a.key == key && !a.name.is_empty())
+            .map(|a| QString::from(&a.name))
+            .unwrap_or_default()
+    }
+
+    pub fn game_accounts(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        let Some(row) = self.rows.iter().find(|r| r.id == id) else {
+            return QString::default();
+        };
+        let lines: Vec<String> = row
+            .accounts
+            .iter()
+            .map(|a| format!("{}\t{}\t{}", u8::from(a.played), a.playtime_s, a.name))
+            .collect();
+        QString::from(&lines.join("\n"))
+    }
+
+    pub fn is_installed(&self, id: &QString) -> i32 {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map_or(-1, |r| i32::from(r.installed))
+    }
+
+    pub fn install(self: Pin<&mut Self>, id: &QString) {
+        let qid = id.clone();
+        let id = id.to_string();
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_install);
+        let Some(link) = link else {
+            self.install_finished(qid, QString::from("link.unsupported"));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game install".into())
+            .spawn(move || {
+                let kind = match daemon_link::install(&link, &id) {
+                    Ok(()) => String::new(),
+                    Err(e) => e.kind(),
+                };
+                if !kind.is_empty() {
+                    crate::log(&format!("install failed: {kind}"));
+                }
+                let _ = qt.queue(move |this| this.install_finished(qid, QString::from(&kind)));
+            });
+        if spawned.is_err() {
+            crate::log("install: the thread could not start");
+        }
+    }
+
+    pub fn request_trailer(mut self: Pin<&mut Self>, id: &QString) {
+        let qid = id.clone();
+        let id = id.to_string();
+        if let Some(url) = self.trailers.get(&id).cloned() {
+            self.trailer_ready(qid, QString::from(&url));
+            return;
+        }
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_trailers);
+        let Some(link) = link else {
+            self.trailer_ready(qid, QString::default());
+            return;
+        };
+        if !self.as_mut().rust_mut().trailers_asked.insert(id.clone()) {
+            return;
+        }
+        let qt = self.qt_thread();
+        let asked = id.clone();
+        let spawned = std::thread::Builder::new()
+            .name("game trailer".into())
+            .spawn(move || {
+                // Only a location the window plays (`trailer_url`); anything else is none.
+                let answer = daemon_link::trailer(&link, &id, daemon_link::TRAILER_WAIT).map(|t| {
+                    t.as_deref()
+                        .and_then(library_rows::trailer_url)
+                        .unwrap_or_default()
+                });
+                if let Err(e) = &answer {
+                    // The machine key only: no game id, no URL.
+                    crate::log(&format!("trailer lookup failed: {}", e.kind()));
+                }
+                let _ = qt.queue(move |mut this| {
+                    this.as_mut().rust_mut().trailers_asked.remove(&id);
+                    let url = match answer {
+                        Ok(url) => {
+                            this.as_mut().rust_mut().trailers.insert(id, url.clone());
+                            url
+                        }
+                        Err(_) => String::new(),
+                    };
+                    this.trailer_ready(qid, QString::from(&url));
+                });
+            });
+        if spawned.is_err() {
+            self.as_mut().rust_mut().trailers_asked.remove(&asked);
+        }
     }
 
     pub fn log(&self, message: &QString) {

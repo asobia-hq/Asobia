@@ -92,11 +92,99 @@ pub struct GameSummary {
     pub seed_color: Option<String>,
     pub protection: Protection,
     /// A short trailer the window plays muted (a lit card's preview, the game
-    /// page's hero): an absolute local path or `file:` URL of a video in the
-    /// daemon's media cache, or an `https:` URL. The window ignores anything
-    /// else. `None` (or missing, from daemons before this field): no trailer.
+    /// page's hero): the absolute local path of a video in the daemon's
+    /// media cache. The window plays nothing else (no URL of any scheme: it
+    /// opens no network connection). `None` (or missing, from daemons
+    /// before this field): no trailer.
+    /// A trailer the daemon looks up online comes from [`GameTrailer`]
+    /// instead, when the game's page opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailer: Option<String>,
+    /// The store accounts of this computer that have the game (protocol
+    /// 1.1): Steam lists an account when its `localconfig.vdf` names the
+    /// app. Played ones first, then by play time; at most
+    /// [`MAX_GAME_ACCOUNTS`]. Empty (or missing, from older daemons): none
+    /// known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<GameAccount>,
+}
+
+/// The most accounts one game lists (a library page must stay small).
+pub const MAX_GAME_ACCOUNTS: usize = 16;
+
+/// One store account that has a game on this computer.
+///
+/// The name is personal data: it travels to the window, which shows it,
+/// and goes into no log, error or file of the daemon.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameAccount {
+    /// Opaque, the same for one account across the games of one listing
+    /// (the window filters by it). Never the store's account id.
+    pub key: String,
+    /// As the store shows it (Steam's persona name): plain text, at most
+    /// 64 characters, no control or bidirectional formatting characters.
+    /// `None`: the store gives no name for this account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The account played the game (a play time or a last play time).
+    #[serde(default)]
+    pub played: bool,
+    /// Seconds the store counted for this account.
+    #[serde(default)]
+    pub playtime_s: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_played: Option<Timestamp>,
+}
+
+/// Never prints the name (it may reach a log through `{:?}`).
+impl std::fmt::Debug for GameAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GameAccount")
+            .field("key", &self.key)
+            .field("name", &self.name.as_ref().map(|_| "<hidden>"))
+            .field("played", &self.played)
+            .field("playtime_s", &self.playtime_s)
+            .field("last_played", &self.last_played)
+            .finish()
+    }
+}
+
+/// Opens the store's own download of a game that is not installed
+/// (protocol 1.1, feature `install`). For Steam: `steam://install/<appid>`,
+/// which starts the Steam client if it does not run and shows its install
+/// dialog. The window calls it only when the user presses Download.
+pub struct GameInstall;
+
+impl Method for GameInstall {
+    const NAME: &'static str = "game.install";
+    type Params = GameRef;
+    type Result = crate::method::NoResult;
+}
+
+/// The game's trailer from the store's public data (protocol 1.1, feature
+/// `trailers`), asked for when the game's page opens. The daemon downloads
+/// it into its media cache and answers the local file once it is complete;
+/// until then the answer is `pending` and the window asks again. Errors:
+/// `library.unknown_game`, `net.unavailable`, `net.rate_limited` (both
+/// retryable).
+pub struct GameTrailer;
+
+impl Method for GameTrailer {
+    const NAME: &'static str = "game.trailer";
+    type Params = GameRef;
+    type Result = GameTrailerResult;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameTrailerResult {
+    /// The absolute local path of the trailer in the daemon's media cache
+    /// (for Steam an HLS playlist, `master.m3u8`, of local files only).
+    /// `None`: none, or not yet (see `pending`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailer: Option<String>,
+    /// The trailer is being downloaded: ask again in a moment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// How well the game's saves are protected. The window shows it as text
@@ -175,5 +263,31 @@ mod tests {
             with.trailer.as_deref(),
             Some("file:///media/trailers/steam-1.mp4")
         );
+    }
+
+    #[test]
+    fn accounts_are_optional_and_their_names_never_print() {
+        let old = r#"{"id":"steam-1","title":"T","sort_title":"t","provider":"steam",
+                      "installed":false,"protection":"protected"}"#;
+        let mut game: GameSummary = serde_json::from_str(old).unwrap();
+        assert!(game.accounts.is_empty());
+        assert!(
+            serde_json::to_value(&game)
+                .unwrap()
+                .get("accounts")
+                .is_none()
+        );
+        game.accounts.push(GameAccount {
+            key: "steam-1".into(),
+            name: Some("Secret Persona".into()),
+            played: true,
+            playtime_s: 60,
+            last_played: None,
+        });
+        let sent = serde_json::to_value(&game).unwrap();
+        assert_eq!(sent["accounts"][0]["name"], "Secret Persona");
+        let back: GameSummary = serde_json::from_value(sent).unwrap();
+        assert_eq!(back, game);
+        assert!(!format!("{game:?}").contains("Secret"));
     }
 }

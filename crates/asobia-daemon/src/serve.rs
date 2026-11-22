@@ -23,8 +23,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use asobia_api::HostPath;
+use asobia_net::{Fetch, HttpsClient};
 use asobia_platform::LocalHost;
 use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_redirect};
+use asobia_platform::opener::{Opener, SystemOpener};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
 use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
 use asobia_store::Store;
@@ -32,7 +34,8 @@ use asobia_store::Store;
 use crate::config::Config;
 use crate::library::{Library, sync_steam};
 use crate::log::Log;
-use crate::methods;
+use crate::methods::{self, Services};
+use crate::trailers::Trailers;
 
 /// The database file in the data folder, shared with the command line.
 pub const DATABASE_FILE: &str = "asobia.db";
@@ -55,6 +58,25 @@ pub enum Outcome {
     Failed(&'static str),
 }
 
+/// What the daemon reaches outside itself besides files: the system's
+/// handler of store links and the network. Tests hand in fakes, so they
+/// never start a store or send a request.
+#[derive(Clone)]
+pub struct Outside {
+    pub opener: Arc<dyn Opener>,
+    pub fetch: Arc<dyn Fetch>,
+}
+
+impl Outside {
+    /// The real ones: the system's link handler and the HTTPS client.
+    pub fn system() -> Self {
+        Self {
+            opener: Arc::new(SystemOpener),
+            fetch: Arc::new(HttpsClient::new()),
+        }
+    }
+}
+
 /// Runs the daemon until it stops; see the module docs.
 pub fn run(config: &Config, log_to_stderr: bool) -> Outcome {
     run_until(config, log_to_stderr, &AtomicBool::new(false))
@@ -63,6 +85,16 @@ pub fn run(config: &Config, log_to_stderr: bool) -> Outcome {
 /// [`run`], which also stops when `stop` becomes true (checked about
 /// every second, and at every change of the connections).
 pub fn run_until(config: &Config, log_to_stderr: bool, stop: &AtomicBool) -> Outcome {
+    run_with(config, log_to_stderr, stop, Outside::system())
+}
+
+/// [`run_until`] with the outside world given (tests: fakes).
+pub fn run_with(
+    config: &Config,
+    log_to_stderr: bool,
+    stop: &AtomicBool,
+    outside: Outside,
+) -> Outcome {
     let (listener, moved) = match take_channel(config) {
         Ok(taken) => taken,
         Err(outcome) => return outcome,
@@ -100,13 +132,22 @@ pub fn run_until(config: &Config, log_to_stderr: bool, stop: &AtomicBool) -> Out
         Arc::clone(&log),
     );
 
+    let services = Services {
+        opener: outside.opener,
+        trailers: Arc::new(Trailers::new(
+            outside.fetch,
+            Some(&config.data_dir),
+            Arc::clone(&log),
+        )),
+        log: Arc::clone(&log),
+    };
     let server = Arc::new(
         Server::new(
-            methods::router(Arc::clone(&library)),
+            methods::router(Arc::clone(&library), services),
             ServerInfo {
                 name: SERVER_NAME.into(),
                 version: env!("CARGO_PKG_VERSION").into(),
-                features: Vec::new(),
+                features: methods::FEATURES.iter().map(|f| (*f).to_owned()).collect(),
             },
         )
         .with_log(log.for_rpc()),
