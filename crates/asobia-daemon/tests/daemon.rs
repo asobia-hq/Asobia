@@ -11,8 +11,11 @@
 //! |---|---|
 //! | 10 "Fake Ten" | installed, with a cover, 97 minutes of Steam play time |
 //! | 20 "The Fake Twenty" | installed, no pictures |
-//! | 70 "Fake Seventy" | not installed: a library cache folder and appinfo only |
+//! | 70 "Fake Seventy" | not installed, played (a last play time), with a cover |
+//! | 75 "Fake Seventy-Five" | not installed, never played, with a cover: not in the library |
 //! | 80 "Fake SDK" | an installed tool: never a game |
+//!
+//! One account, "Player" (1001), with a `localconfig.vdf`.
 
 // `allow-unwrap-in-tests` covers `#[test]` functions only, not the helpers
 // of an integration test.
@@ -79,18 +82,17 @@ fn fake_steam(root: &Path) -> PathBuf {
                 app(10, "Fake Ten", "Game"),
                 app(20, "The Fake Twenty", "Game"),
                 app(70, "Fake Seventy", "Game"),
+                app(75, "Fake Seventy-Five", "Game"),
                 app(80, "Fake SDK", "Tool"),
             ],
         ),
     );
-    write(
-        &steam.join("appcache/librarycache/10/library_600x900.jpg"),
-        b"not really a jpeg",
-    );
-    write(
-        &steam.join("appcache/librarycache/70/library_600x900.jpg"),
-        b"not really a jpeg",
-    );
+    for appid in [10, 70, 75] {
+        write(
+            &steam.join(format!("appcache/librarycache/{appid}/library_600x900.jpg")),
+            b"not really a jpeg",
+        );
+    }
     write(&steam.join("appcache/librarycache/80/header.jpg"), b"x");
     write(
         &steam.join("config/loginusers.vdf"),
@@ -100,7 +102,9 @@ fn fake_steam(root: &Path) -> PathBuf {
     write(
         &steam.join("userdata/1001/config/localconfig.vdf"),
         "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"Apps\"\n{\n\
-         \"10\"\n{\n\"LastPlayed\"\t\"1700000000\"\n\"Playtime\"\t\"97\"\n}\n}\n}\n}\n}\n}\n",
+         \"10\"\n{\n\"LastPlayed\"\t\"1700000000\"\n\"Playtime\"\t\"97\"\n}\n\
+         \"70\"\n{\n\"LastPlayed\"\t\"1700000300\"\n\"Playtime\"\t\"0\"\n}\n\
+         \"75\"\n{\n\"LastPlayed\"\t\"0\"\n\"Playtime\"\t\"0\"\n}\n}\n}\n}\n}\n}\n",
     );
     steam
 }
@@ -214,14 +218,15 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
     let summary = sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
     assert_eq!(summary.games, 3, "{summary:?}");
     assert_eq!(summary.accounts, 1);
-    assert_eq!(summary.playtimes, 1);
+    // 10 and 70; 75 has no copy (never played, so not in the library).
+    assert_eq!(summary.playtimes, 2);
     assert_eq!(library.refresh().unwrap(), 3);
     let view = library.view();
     let ids: Vec<&str> = view.games.iter().map(|g| g.id.0.as_str()).collect();
     assert_eq!(
         ids,
         ["steam-10", "steam-20", "steam-70"],
-        "the tool is no game"
+        "the tool is no game, pictures alone are none either"
     );
     let ten = &view.games[0];
     assert_eq!(ten.title, "Fake Ten");

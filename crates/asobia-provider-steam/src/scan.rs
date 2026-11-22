@@ -7,8 +7,12 @@
 //!   gone);
 //! - every app a library that cannot be reached lists: `Unavailable` (the
 //!   drive is not plugged in; the game must not silently disappear);
-//! - on request, games Steam has pictures for but that are not installed:
-//!   `NotInstalled`.
+//! - on request, games that are not installed but were played on at least
+//!   one account of this computer (`localconfig.vdf`): `NotInstalled`.
+//!
+//! The picture cache (`appcache/librarycache`) gives pictures only. It once
+//! stood for "owned" too, but Steam keeps pictures of everything it showed
+//! (store pages, friends' games), so it listed games the user never had.
 //!
 //! Tools, redistributables and DLC are returned too, with their kind; the
 //! core shows only playable kinds as cards.
@@ -28,6 +32,7 @@ use crate::issues::Issues;
 use crate::libraries::{Library, read_libraries};
 use crate::limits::{APPINFO_MAX_BYTES, MAX_UNAVAILABLE_COPIES};
 use crate::manifests::{AppManifest, read_manifests};
+use crate::playtime::{played_app_ids, read_playtime};
 
 pub(crate) const APPINFO_FILE: &str = "appcache/appinfo.vdf";
 
@@ -69,7 +74,8 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
     }
     add_unavailable(&shared, &libraries, &mut copies, &mut issues);
     if request.include_not_installed {
-        add_not_installed(&shared, &mut copies, &mut issues);
+        let played = played_app_ids(&read_playtime(host, steam, &accounts, &mut issues));
+        add_not_installed(&shared, &played, &mut copies, &mut issues);
     }
 
     ScanReport {
@@ -185,15 +191,16 @@ fn add_unavailable(
     }
 }
 
-/// Games with pictures in the library cache that are not installed. Steam
-/// keeps pictures for owned games, so this is a good guess at "owned", not
-/// a proof. Only playable kinds with a name are listed.
+/// Games that are not installed but were played on an account of this
+/// computer. Only playable kinds with a name from appinfo are listed: a
+/// tool, or an app appinfo does not know, never becomes a card.
 fn add_not_installed(
     shared: &Shared<'_>,
+    played: &BTreeSet<u32>,
     copies: &mut BTreeMap<u32, CopyRecord>,
     issues: &mut Issues,
 ) {
-    for &appid in shared.cached {
+    for &appid in played {
         if copies.contains_key(&appid) {
             continue;
         }

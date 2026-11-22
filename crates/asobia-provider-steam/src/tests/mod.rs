@@ -16,8 +16,9 @@
 //! | manifest 98 with `installdir` `..\..\Windows` | library 0 |
 //! | manifest 99 cut off in the middle | library 0 |
 //! | DLC 30 of game 20 | appinfo only |
-//! | game 70, tool 80 | pictures only (owned, not installed) |
-//! | accounts 1001 (folder, play time), 1002 (folder, most recent), 1003 (login only) | |
+//! | game 70, tool 80: not installed, played on account 1002 | pictures, account 1002's `localconfig.vdf` |
+//! | app 90: in 1002's `localconfig.vdf` without play time, unknown to appinfo | |
+//! | accounts 1001 (folder, play time), 1002 (folder, most recent, play time), 1003 (login only) | |
 
 mod hostile;
 mod launch_tests;

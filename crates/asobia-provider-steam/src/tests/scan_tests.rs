@@ -288,26 +288,85 @@ fn not_installed_games_come_only_on_request_and_only_games() {
             include_not_installed: true,
         },
     );
+    // Played on account 1002 (a last play time, 0 minutes), with pictures.
     let seventy = copy(&report.copies, "70");
     assert_eq!(seventy.install, InstallState::NotInstalled);
     assert_eq!(seventy.title.as_deref(), Some("Game Seventy"));
     assert_eq!(seventy.local_assets.len(), 1);
-    assert!(
-        report.copies.iter().all(|c| c.external_id.0 != "80"),
-        "a tool is not a game"
-    );
+    // Played too (3 minutes), but a tool; 90 has neither time nor a kind.
+    for id in ["80", "90"] {
+        assert!(
+            report.copies.iter().all(|c| c.external_id.0 != id),
+            "{id} is not a game"
+        );
+    }
     let default = scan(&windows_host(), ScanRequest::default());
     assert!(default.copies.iter().all(|c| c.external_id.0 != "70"));
 }
 
+/// One real library listed about 1200 games that were never played
+/// here (22.11.2026): Steam keeps pictures of what it showed, not of what
+/// one owns. Pictures alone, or a `localconfig.vdf` entry with neither a
+/// play time nor a last play time, make no card.
+#[test]
+fn pictures_alone_do_not_make_a_game() {
+    use crate::appinfo::writer::{app, file};
+    let mut host = windows_host();
+    host.add_file(
+        &format!(r"{STEAM}\appcache\appinfo.vdf"),
+        file(
+            29,
+            &[
+                app(70, "Game Seventy", "Game"),
+                app(72, "Game Seventy-Two", "Game"),
+                app(73, "Game Seventy-Three", "Game"),
+                app(90, "Game Ninety", "Game"),
+            ],
+        ),
+    );
+    host.add_file(
+        &format!(r"{STEAM}\appcache\librarycache\72\library_600x900.jpg"),
+        b"x".to_vec(),
+    );
+    host.add_file(
+        &format!(r"{STEAM}\userdata\1001\config\localconfig.vdf"),
+        localconfig(&[("73", "0", "12")]),
+    );
+    let report = scan(
+        &host,
+        ScanRequest {
+            include_not_installed: true,
+        },
+    );
+    let ids = ids(&report);
+    assert!(ids.contains(&"70"), "played on 1002");
+    assert!(ids.contains(&"73"), "12 minutes on 1001, no last play time");
+    assert!(!ids.contains(&"72"), "pictures only");
+    assert!(!ids.contains(&"90"), "named, never played");
+}
+
+/// A `localconfig.vdf` of the given apps: `(app id, LastPlayed, Playtime)`.
+fn localconfig(apps: &[(&str, &str, &str)]) -> Vec<u8> {
+    let entries: String = apps
+        .iter()
+        .map(|(id, last, minutes)| {
+            format!("\"{id}\" {{ \"LastPlayed\" \"{last}\" \"Playtime\" \"{minutes}\" }}\n")
+        })
+        .collect();
+    format!(
+        "\"UserLocalConfigStore\" {{ \"Software\" {{ \"Valve\" {{ \"Steam\" {{ \"apps\" {{\n\
+         {entries}}} }} }} }} }}\n"
+    )
+    .into_bytes()
+}
+
 /// Red team H2: a link in the picture cache could lead to a network share
-/// or a pipe. Only real folders count; a linked one gives no pictures and
-/// no "owned" game.
+/// or a pipe. Only real folders count; a linked one gives no pictures.
 #[test]
 fn a_linked_picture_folder_is_not_followed() {
     use crate::appinfo::writer::{app, file};
     let mut host = windows_host();
-    // App 71 is a game appinfo knows; only its picture folder is a link.
+    // App 71 is a game appinfo knows, played; only its picture folder is a link.
     host.add_file(
         &format!(r"{STEAM}\appcache\appinfo.vdf"),
         file(
@@ -317,6 +376,10 @@ fn a_linked_picture_folder_is_not_followed() {
                 app(71, "Game Seventy-One", "Game"),
             ],
         ),
+    );
+    host.add_file(
+        &format!(r"{STEAM}\userdata\1002\config\localconfig.vdf"),
+        localconfig(&[("70", "1700000100", "0"), ("71", "1700000200", "1")]),
     );
     host.add_link(
         &format!(r"{STEAM}\appcache\librarycache\71"),
@@ -328,7 +391,7 @@ fn a_linked_picture_folder_is_not_followed() {
             include_not_installed: true,
         },
     );
-    assert!(report.copies.iter().all(|c| c.external_id.0 != "71"));
+    assert!(copy(&report.copies, "71").local_assets.is_empty());
     assert_eq!(copy(&report.copies, "70").local_assets.len(), 1);
 }
 
@@ -428,7 +491,10 @@ fn playtime_comes_from_localconfig() {
         records,
         [
             ("1001", "10", 97, Some(1_700_000_000)),
-            ("1001", "20", 5, None)
+            ("1001", "20", 5, None),
+            ("1002", "70", 0, Some(1_700_000_100)),
+            ("1002", "80", 3, None),
+            ("1002", "90", 0, None),
         ]
     );
     assert_eq!(

@@ -11,6 +11,8 @@
 //! means never. Asobia only reads this as a starting value and never
 //! writes it.
 
+use std::collections::BTreeSet;
+
 use asobia_api::{Account, AccountId, ExternalId, HostApi, HostPath, PlaytimeRecord};
 
 use crate::issues::{Issues, with_vdf_or_report};
@@ -47,6 +49,22 @@ pub(crate) fn read_playtime(
         out.extend(records.unwrap_or_default());
     }
     out
+}
+
+/// Apps played on at least one account: a play time above 0 or a last
+/// play time. This is the library's "played, not installed" list; an app
+/// that `localconfig.vdf` names with neither is not in it.
+pub(crate) fn played_app_ids(records: &[PlaytimeRecord]) -> BTreeSet<u32> {
+    records
+        .iter()
+        .filter(|r| was_played(r))
+        .filter_map(|r| parse_id(&r.external_id.0))
+        .collect()
+}
+
+/// Whether a record says its account played the app.
+fn was_played(record: &PlaytimeRecord) -> bool {
+    record.minutes > 0 || record.last_played_unix.is_some()
 }
 
 /// The records of one account, sorted by app id.
