@@ -38,7 +38,12 @@ use asobia_platform::channel::{ChannelName, Stream, read_redirect};
 use asobia_platform::opener::{Opener, StoreLink};
 use asobia_provider_steam::test_support::{app, file};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
+use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::library::{GameInstall, GameTrailer, LibraryList, LibraryListParams};
+use asobia_rpc::methods::media::{TrailerCacheClear, TrailerCacheGet};
+use asobia_rpc::methods::settings::{
+    SettingsGet, SettingsGetParams, SettingsSet, SettingsSetParams,
+};
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, Limits, StreamTransport};
 use asobia_store::Store;
@@ -385,6 +390,87 @@ fn the_trailer_comes_from_the_store_once_and_then_from_the_cache() {
     for secret in ["steamstatic", "steampowered", "m3u8", "appids"] {
         assert!(!log.contains(secret), "{log}");
     }
+}
+
+/// Settings over the channel: checked, stored, still there after a restart; the network
+/// switch stops trailer lookups; the trailer cache is sized and cleared.
+#[test]
+fn settings_survive_a_restart_and_the_network_switch_stops_trailers() {
+    let s = setup("settings");
+    let (_opener, store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let first = client(&s.config.channel, Duration::from_secs(10));
+    let set = |key: &str, value: serde_json::Value| {
+        first.call::<SettingsSet>(&SettingsSetParams {
+            key: key.into(),
+            value,
+        })
+    };
+    let all = first
+        .call::<SettingsGet>(&SettingsGetParams::default())
+        .unwrap();
+    assert_eq!(all.values["trailers.download"], serde_json::json!(true));
+    assert_eq!(
+        set("ui.theme", serde_json::json!("light")).unwrap().value,
+        serde_json::json!("light")
+    );
+    assert_eq!(
+        error_kind(set("ui.theme", serde_json::json!(3))),
+        "settings.invalid_value"
+    );
+    assert_eq!(
+        error_kind(set("no.such", serde_json::json!(true))),
+        "settings.unknown_key"
+    );
+    // A trailer into the cache, then downloads off: nothing more goes out.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while first
+        .call::<GameTrailer>(&game("steam-70"))
+        .unwrap()
+        .pending
+    {
+        assert!(Instant::now() < deadline, "no trailer");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let cache = first.call::<TrailerCacheGet>(&NoParams {}).unwrap();
+    assert_eq!(cache.trailers, 1);
+    assert!(cache.bytes > 0 && cache.limit_bytes >= cache.bytes);
+    set("trailers.download", serde_json::json!(false)).unwrap();
+    let asked = store.asked.load(Ordering::Acquire);
+    let answer = first.call::<GameTrailer>(&game("steam-70")).unwrap();
+    assert!(answer.trailer.is_none() && !answer.pending, "{answer:?}");
+    assert_eq!(
+        store.asked.load(Ordering::Acquire),
+        asked,
+        "no lookup while off"
+    );
+    let cleared = first.call::<TrailerCacheClear>(&NoParams {}).unwrap();
+    assert_eq!((cleared.freed_bytes, cleared.left_bytes), (cache.bytes, 0));
+    assert!(!s.data.join("media/trailers/70").exists());
+    first.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+
+    // A new start: the values are back, and the network stays off.
+    let (_opener, store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let again = client(&s.config.channel, Duration::from_secs(10));
+    let values = again
+        .call::<SettingsGet>(&SettingsGetParams {
+            keys: vec!["ui.theme".into(), "trailers.download".into()],
+        })
+        .unwrap()
+        .values;
+    assert_eq!(values.len(), 2);
+    assert_eq!(values["ui.theme"], serde_json::json!("light"));
+    assert_eq!(values["trailers.download"], serde_json::json!(false));
+    let answer = again.call::<GameTrailer>(&game("steam-70")).unwrap();
+    assert!(answer.trailer.is_none() && !answer.pending);
+    assert_eq!(store.asked.load(Ordering::Acquire), 0);
+    assert_eq!(store.downloads.load(Ordering::Acquire), 0);
+    again.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
 }
 
 #[test]

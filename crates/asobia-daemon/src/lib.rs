@@ -29,9 +29,10 @@
 //! | `serve` | one run: the channel, the threads, the hello deadline, the idle stop |
 //! | `library` | Steam scan into the store, and the store into the served list |
 //! | `accounts` | the store accounts of each game, with their names cleaned |
-//! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer` |
+//! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*` |
 //! | `install` | `game.install`: `steam://install/<appid>` through the system's link handler |
-//! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk |
+//! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing |
+//! | `settings` | `settings.get` / `settings.set`: the allowlist's keys in the database; the network switch of trailers |
 //! | `log` | `logs/daemon.log`, lines without paths, titles or account names |
 
 #![forbid(unsafe_code)]
@@ -43,6 +44,7 @@ pub mod library;
 pub mod log;
 pub mod methods;
 pub mod serve;
+pub mod settings;
 pub mod trailers;
 
 pub use config::Config;

@@ -220,10 +220,10 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
 ```jsonc
 // client -> daemon
 {"jsonrpc":"2.0","id":1,"method":"core.hello",
- "params":{"client":{"name":"asobia-ui","version":"0.1.0"},"protocol":{"major":1,"minor":1}}}
+ "params":{"client":{"name":"asobia-ui","version":"0.1.0"},"protocol":{"major":1,"minor":2}}}
 // daemon -> client
 {"jsonrpc":"2.0","id":1,
- "result":{"protocol":{"major":1,"minor":1},"server":{"name":"asobia-daemon","version":"0.1.0"},
+ "result":{"protocol":{"major":1,"minor":2},"server":{"name":"asobia-daemon","version":"0.1.0"},
            "features":["saves"]}}
 ```
 
@@ -367,6 +367,9 @@ Every failed call answers with this error object:
 | 1201 | `jobs.unknown_job` | no | no running job with this id |
 | 1301 | `net.unavailable` | yes | a network request failed now or a moment ago (offline, a timeout, an odd answer) |
 | 1302 | `net.rate_limited` | yes | Asobia holds back to stay under the service's limit |
+| 1401 | `settings.unknown_key` | no | `settings.get`, `settings.set`: no setting with this key (`params.key` when it looks like one) |
+| 1402 | `settings.invalid_value` | no | `settings.set`: the value does not fit the key's type or choices (`params.key`) |
+| 1403 | `settings.not_saved` | yes | `settings.set`: the database could not be written just now |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -374,7 +377,7 @@ Every failed call answers with this error object:
 | 2005 | `saves.game_busy` | yes | another save operation of this game runs |
 | 2006 | `saves.unknown_paths` | no | Asobia does not know where the saves are |
 
-Ranges: 1xxx protocol and core, 2xxx saves, 3xxx launch, 4xxx providers,
+Ranges: 1xxx protocol and core (14xx settings), 2xxx saves, 3xxx launch, 4xxx providers,
 5xxx plugins. A code never changes meaning once released.
 
 ## Events
@@ -428,12 +431,17 @@ client does not know read as `unknown`.
 | `saves.restore` | `{game: GameId, snapshot: SnapshotId, plan: string}` | `{job: JobId}` | the plan's, plus `saves.plan_changed` |
 | `saves.undo` | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `saves.nothing_to_undo`, `saves.game_running`, `saves.game_busy` |
 | `jobs.cancel` | `{job: JobId}` | `{}` | `jobs.unknown_job` |
+| `settings.get` (1.2, feature `settings`) | `{keys?: string[]}` | `{values: {[key: string]: SettingValue}}` | `settings.unknown_key` |
+| `settings.set` (1.2, feature `settings`) | `{key: string, value: SettingValue}` | `{value: SettingValue}` (as stored) | `settings.unknown_key`, `settings.invalid_value`, `settings.not_saved` |
+| `trailers.cache.get` (1.2, feature `trailer_cache`) | `{}` | `{bytes: u64, trailers: u32, limit_bytes: u64}` | |
+| `trailers.cache.clear` (1.2, feature `trailer_cache`) | `{}` | `{freed_bytes: u64, left_bytes: u64}` | |
 
 ```ts
 type HelloParams = { client: PeerInfo, protocol: ProtocolVersion }
 type HelloResult = { protocol: ProtocolVersion, server: PeerInfo, features: string[] }
 type PeerInfo = { name: string, version: string }
 type ProtocolVersion = { major: u32, minor: u32 }
+type SettingValue = bool | string | string[]   // per key, see "Settings" below
 
 type GameSummary = {
   id: GameId,
@@ -578,6 +586,42 @@ only after the whole download: measured 22.11.2026, a Steam trailer of 23
 to 28 MB took 18 to 23 s (a stream had shown its first frame after about
 8 s); a trailer from the cache shows at once.
 
+**Settings** (1.2). The daemon owns the user's settings and keeps them in
+its database (`setting` table, one row per key, see `store.md`); the
+window reads them at start and writes each change at once. Only the keys
+of the allowlist exist (`asobia_rpc::methods::settings::SETTINGS`, one
+table in code with each key's type, default and allowed values):
+
+| Key | Values | Default | Who acts on it |
+|---|---|---|---|
+| `ui.theme` | `"system"`, `"light"`, `"dark"` | `"system"` | the window |
+| `ui.color_source` | `"cover"` (the game you look at), `"brand"` (Asobia's own) | `"cover"` | the window |
+| `ui.reduce_motion` | bool | `false` | the window, on top of the system's own setting |
+| `ui.language` | `"system"`, `"en"`, `"ru"` | `"system"` | the window (live, no restart) |
+| `library.show_not_installed` | bool | `true` | the window's library |
+| `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown |
+| `trailers.play` | bool | `true` | the window |
+| `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
+| `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers `{}` without asking the network, and a download under way stops at its next request |
+
+`settings.get` without `keys` answers every key. A value is always
+there: the stored one, or the default when nothing (or nothing that
+still fits the key) is stored. `settings.set` checks the value against
+its key (`settings.invalid_value` otherwise), stores its canonical form
+(account keys sorted, no repeats) and answers it. There is no
+`settings.changed` event yet: a second window learns a change at its next
+start.
+
+**The trailer cache** (1.2). `trailers.cache.get` sums the files of the
+media cache (`media/trailers/` in the data folder) with the names the
+daemon gives them; `trailers.cache.clear` deletes those files and then
+the folders left empty, nothing else: no other name, no link or junction
+(a link is neither followed nor removed), and no download that runs at
+that moment (a `<appid>.part-<n>` folder younger than an hour). A file in
+use (a trailer the window plays right now) stays and counts in
+`left_bytes`. A cleared trailer is downloaded again when it is next
+wanted.
+
 **Installing** (1.1). `game.install` opens the store's own download of a
 game that is not installed. For Steam the daemon opens
 `steam://install/<appid>` with the system's handler of `steam:` links
@@ -685,9 +729,11 @@ which is always correct, only less live.
   are far from it (a few accounts per game, short names); a smaller page
   would be the fix.
 - The daemon (`crates/asobia-daemon`) answers `library.list`,
-  `game.install` and `game.trailer` so far; its hello names the features
-  `install` and `trailers`. A window calls the 1.1 methods only when the
-  daemon's minor is 1 or more and it names the feature. The
+  `game.install`, `game.trailer`, `settings.*` and `trailers.cache.*` so
+  far; its hello names the features `install`, `trailers`, `settings` and
+  `trailer_cache`. A window calls the 1.1 methods only when the daemon's
+  minor is 1 or more and it names the feature, the 1.2 ones only from minor
+  2. The
   handlers of `game.get`, `saves.*` and `jobs.cancel`: the types are fixed,
   and the in-process fake daemon of the window answers only `library.list`,
   `game.get` and `saves.list` with made-up data.

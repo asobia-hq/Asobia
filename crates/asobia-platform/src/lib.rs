@@ -12,6 +12,7 @@ pub mod background;
 pub mod channel;
 pub mod host;
 pub mod known_folders;
+pub mod links;
 pub mod opener;
 pub mod processes;
 

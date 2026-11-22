@@ -89,6 +89,12 @@ pub mod codes {
     pub const NET_UNAVAILABLE: Code = code(1301, "net.unavailable", true);
     /// Asobia holds back so as not to go over the service's limit.
     pub const NET_RATE_LIMITED: Code = code(1302, "net.rate_limited", true);
+    /// `settings.get`, `settings.set`: no setting with this key.
+    pub const UNKNOWN_SETTING: Code = code(1401, "settings.unknown_key", false);
+    /// `settings.set`: the value does not fit the key's type or choices.
+    pub const INVALID_SETTING: Code = code(1402, "settings.invalid_value", false);
+    /// `settings.set`: the database could not be written just now.
+    pub const SETTING_NOT_SAVED: Code = code(1403, "settings.not_saved", true);
 
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
@@ -125,6 +131,9 @@ pub mod codes {
         UNKNOWN_JOB,
         NET_UNAVAILABLE,
         NET_RATE_LIMITED,
+        UNKNOWN_SETTING,
+        INVALID_SETTING,
+        SETTING_NOT_SAVED,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,
         NOTHING_TO_UNDO,

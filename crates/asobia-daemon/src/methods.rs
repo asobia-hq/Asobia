@@ -1,6 +1,7 @@
 //! The protocol methods this daemon answers, so far what the window asks:
-//! `library.list`, and (protocol 1.1) `game.install` and `game.trailer`
-//! (the handshake is the server's own). Every other method is
+//! `library.list`, (protocol 1.1) `game.install` and `game.trailer`, and
+//! (protocol 1.2) `settings.get`, `settings.set`, `trailers.cache.get` and
+//! `trailers.cache.clear` (the handshake is the server's own). Every other method is
 //! `rpc.method_not_found`; the hello names the optional features
 //! [`FEATURES`], so the window offers only what is there.
 
@@ -9,17 +10,25 @@ use std::time::Duration;
 
 use asobia_platform::opener::Opener;
 use asobia_rpc::error::codes;
-use asobia_rpc::method::NoResult;
+use asobia_rpc::method::{NoParams, NoResult};
 use asobia_rpc::methods::GameRef;
 use asobia_rpc::methods::library::{
     GameInstall, GameTrailer, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList, LibraryListParams,
     LibraryListResult,
+};
+use asobia_rpc::methods::media::{
+    TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
+};
+use asobia_rpc::methods::settings::{
+    SettingsGet, SettingsGetParams, SettingsGetResult, SettingsSet, SettingsSetParams,
+    SettingsSetResult,
 };
 use asobia_rpc::{CallContext, Router, RpcError};
 
 use crate::install;
 use crate::library::{Library, View};
 use crate::log::Log;
+use crate::settings::Settings;
 use crate::trailers::{TrailerAnswer, Trailers};
 
 /// How long a listing waits for the first scan of a fresh start. A real
@@ -27,8 +36,9 @@ use crate::trailers::{TrailerAnswer, Trailers};
 /// the store had from the last run.
 pub const FIRST_SCAN_WAIT: Duration = Duration::from_secs(15);
 
-/// The hello's features: `game.install` and `game.trailer` are answered.
-pub const FEATURES: &[&str] = &["install", "trailers"];
+/// The hello's features: `game.install` and `game.trailer` (1.1),
+/// `settings.*` and `trailers.cache.*` (1.2) are answered.
+pub const FEATURES: &[&str] = &["install", "trailers", "settings", "trailer_cache"];
 
 /// What the methods reach outside the library: the system's handler of
 /// store links and the trailer lookup (with its network client).
@@ -36,6 +46,7 @@ pub const FEATURES: &[&str] = &["install", "trailers"];
 pub struct Services {
     pub opener: Arc<dyn Opener>,
     pub trailers: Arc<Trailers>,
+    pub settings: Arc<Settings>,
     pub log: Arc<Log>,
 }
 
@@ -44,7 +55,36 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
     let installer = Arc::clone(&library);
     let looker = library;
     let install_services = services.clone();
+    let reader = Arc::clone(&services.settings);
+    let writer = Arc::clone(&services.settings);
+    let sizer = Arc::clone(&services.trailers);
+    let clearer = Arc::clone(&services.trailers);
     Router::new()
+        .method::<SettingsGet, _>(move |params: SettingsGetParams, _| {
+            reader
+                .get(&params.keys)
+                .map(|values| SettingsGetResult { values })
+        })
+        .method::<SettingsSet, _>(move |params: SettingsSetParams, _| {
+            writer
+                .set(&params.key, &params.value)
+                .map(|value| SettingsSetResult { value })
+        })
+        .method::<TrailerCacheGet, _>(move |_: NoParams, _| {
+            let usage = sizer.cache_usage();
+            Ok(TrailerCache {
+                bytes: usage.bytes,
+                trailers: usage.trailers,
+                limit_bytes: sizer.cache_limit(),
+            })
+        })
+        .method::<TrailerCacheClear, _>(move |_: NoParams, _| {
+            let cleared = clearer.clear_cache();
+            Ok(TrailerCacheCleared {
+                freed_bytes: cleared.freed_bytes,
+                left_bytes: cleared.left_bytes,
+            })
+        })
         .method::<LibraryList, _>(move |params: LibraryListParams, ctx| {
             ready(&lister, ctx)?;
             // Read before the state (see EventBus::state_seq).

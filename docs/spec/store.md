@@ -182,6 +182,11 @@ restore_op(pre_restore PRIMARY KEY, game_key -> game, target, state, at)
 setting(key PRIMARY KEY, value_json, updated_at)
 ```
 
+`setting` holds the user's settings of the allowlist in
+`asobia_rpc::methods::settings` (`ui.theme`, `trailers.download`, ...; the
+daemon writes only values that fit their key, `docs/spec/ipc.md`,
+"Settings") and the daemon's own `accounts.key_secret`.
+
 What deleting a row does:
 
 | Deleted | Effect |

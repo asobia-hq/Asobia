@@ -25,19 +25,30 @@
 //! needs libxml2), so the daemon takes `hls_h264`: H.264 video and AAC
 //! audio in fragmented MP4 pieces, written back as a local HLS playlist.
 //!
+//! **The network switch.** The setting `trailers.download` (off: the user
+//! wants no network for trailers) reaches [`Trailers::set_downloads`]:
+//! while it is off, `game.trailer` answers no trailer without a lookup, and
+//! every request of a download under way is refused, so it stops. Turning it
+//! on again forgets the downloads that failed meanwhile.
+//!
+//! **The cache from outside** (`trailers.cache.get`, `trailers.cache.clear`):
+//! [`Trailers::cache_usage`] and [`Trailers::clear_cache`], in `cache_files.rs`.
+//!
 //! **Logs** say what happened in machine words (`fetched`, `net.timeout`,
 //! `hls.encrypted`), never which game or which address.
 
+pub mod cache_files;
 pub mod hls;
 pub mod media;
 pub mod store;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use asobia_net::{Fetch, HttpsUrl};
+use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 
@@ -76,6 +87,27 @@ pub struct Trailers {
     fetch: Arc<dyn Fetch>,
     jobs: Arc<Mutex<HashMap<u32, Job>>>,
     log: Arc<Log>,
+    /// `trailers.download`: false, nothing goes out (see [`Gate`]).
+    online: Arc<AtomicBool>,
+    /// `media/trailers` of the data folder.
+    media_root: Option<PathBuf>,
+    cache_limit: u64,
+}
+
+/// The network switch on the way out: while `online` is false every
+/// request is refused before it leaves.
+struct Gate {
+    inner: Arc<dyn Fetch>,
+    online: Arc<AtomicBool>,
+}
+
+impl Fetch for Gate {
+    fn get(&self, url: &HttpsUrl, max_bytes: u64) -> Result<Vec<u8>, NetError> {
+        if !self.online.load(Ordering::Acquire) {
+            return Err(NetError::Unreachable);
+        }
+        self.inner.get(url, max_bytes)
+    }
 }
 
 impl Trailers {
@@ -89,13 +121,63 @@ impl Trailers {
         log: Arc<Log>,
         caps: Caps,
     ) -> Self {
+        let online = Arc::new(AtomicBool::new(true));
+        let fetch: Arc<dyn Fetch> = Arc::new(Gate {
+            inner: fetch,
+            online: Arc::clone(&online),
+        });
         Self {
             store: StoreData::new(Arc::clone(&fetch), data_dir, Arc::clone(&log)),
             media: data_dir.map(|d| Arc::new(MediaCache::new(d, caps))),
             fetch,
             jobs: Arc::new(Mutex::new(HashMap::new())),
             log,
+            online,
+            media_root: data_dir
+                .map(|d| d.join(media::MEDIA_FOLDER[0]).join(media::MEDIA_FOLDER[1])),
+            cache_limit: caps.cache_bytes,
         }
+    }
+
+    /// The network switch (`trailers.download`); see the module docs.
+    pub fn set_downloads(&self, on: bool) {
+        let was = self.online.swap(on, Ordering::AcqRel);
+        if on && !was {
+            let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
+            jobs.retain(|_, job| matches!(job, Job::Running));
+        }
+    }
+
+    pub fn downloads_on(&self) -> bool {
+        self.online.load(Ordering::Acquire)
+    }
+
+    /// The daemon's files in the media cache (`trailers.cache.get`).
+    pub fn cache_usage(&self) -> cache_files::Usage {
+        self.media_root
+            .as_deref()
+            .map(cache_files::usage)
+            .unwrap_or_default()
+    }
+
+    /// The most the media cache keeps.
+    pub fn cache_limit(&self) -> u64 {
+        self.cache_limit
+    }
+
+    /// Deletes the daemon's files of the media cache, nothing else
+    /// (`trailers.cache.clear`, see `cache_files.rs`).
+    pub fn clear_cache(&self) -> cache_files::Cleared {
+        let cleared = self
+            .media_root
+            .as_deref()
+            .map(cache_files::clear)
+            .unwrap_or_default();
+        self.log.line(&format!(
+            "trailer cache cleared: {} bytes freed, {} left",
+            cleared.freed_bytes, cleared.left_bytes
+        ));
+        cleared
     }
 
     /// The trailer of a Steam app; see the module docs. `cancelled` stops a
@@ -105,6 +187,9 @@ impl Trailers {
         appid: &str,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TrailerAnswer, RpcError> {
+        if !self.downloads_on() {
+            return Ok(TrailerAnswer::None);
+        }
         let Some(source) = self.store.lookup(appid, cancelled)? else {
             return Ok(TrailerAnswer::None);
         };
@@ -242,6 +327,32 @@ mod tests {
         for secret in ["steamstatic", "m3u8", "appids"] {
             assert!(!log.contains(secret), "{log}");
         }
+    }
+
+    #[test]
+    fn with_downloads_off_nothing_goes_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeSteam {
+            cdn: FakeCdn::steam_like(),
+        });
+        let log = Arc::new(Log::open(dir.path(), false));
+        let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
+        trailers.set_downloads(false);
+        assert_eq!(
+            trailers.of_steam_app("10", &|| false).unwrap(),
+            TrailerAnswer::None
+        );
+        assert_eq!(fake.cdn.asked.load(Ordering::Acquire), 0);
+        trailers.set_downloads(true);
+        let TrailerAnswer::Ready(path) = wait_ready(&trailers, "10") else {
+            panic!("no trailer once downloads are on again");
+        };
+        let usage = trailers.cache_usage();
+        assert!(usage.bytes > 0 && usage.trailers == 1, "{usage:?}");
+        let cleared = trailers.clear_cache();
+        assert_eq!(cleared.freed_bytes, usage.bytes);
+        assert!(!Path::new(&path).exists());
+        assert_eq!(trailers.cache_usage(), cache_files::Usage::default());
     }
 
     #[test]
