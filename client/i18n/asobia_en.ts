@@ -101,6 +101,14 @@
             <source>The Asobia service sent something this window does not understand.</source>
             <translation>The Asobia service sent something this window does not understand.</translation>
         </message>
+        <message id="error.channel_taken">
+            <source>Another program holds the channel of the Asobia service. Close that program, or restart the computer.</source>
+            <translation>Another program holds the channel of the Asobia service. Close that program, or restart the computer.</translation>
+        </message>
+        <message id="error.library_too_large">
+            <source>The library is larger than this window can show.</source>
+            <translation>The library is larger than this window can show.</translation>
+        </message>
         <message id="error.unknown">
             <source>Something went wrong.</source>
             <translation>Something went wrong.</translation>

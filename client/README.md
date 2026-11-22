@@ -112,7 +112,11 @@ cargo test --release -- --ignored starts_the_real_daemon
 `scripts/try.ps1` builds `asobia-daemon` from the root workspace into the same target folder,
 so it sits next to `asobia-ui.exe` (`$AsobiaDaemonExe`), and copies both. The window finds the
 daemon on the channel of the user (or `ASOBIA_CHANNEL`); when nobody answers, it starts the
-daemon next to itself. The daemon takes the channel, opens `asobia.db` in the Asobia data
+daemon next to itself. Before it sends anything it checks that the server is that program
+(`ASOBIA_DAEMON_PROGRAM` names another one for development), run by the same user, on Windows
+at medium integrity or above; anything else is refused, and when the name is held by someone
+else the window looks for the alternative channel the daemon records in its data folder
+(`daemon-channel`) or says "the channel is taken". The daemon takes the channel, opens `asobia.db` in the Asobia data
 folder (`ASOBIA_DATA_DIR`), scans Steam read-only (Steam is never started; `ASOBIA_STEAM_DIR`
 picks the Steam folder), and stops by itself 30 s after its last window closed. Its log is
 `logs\daemon.log` in the data folder (no paths, no titles). `ASOBIA_DAEMON=fake` gives the

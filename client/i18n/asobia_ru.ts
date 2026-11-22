@@ -103,6 +103,14 @@
             <source>The Asobia service sent something this window does not understand.</source>
             <translation>Служба Asobia прислала то, чего это окно не понимает.</translation>
         </message>
+        <message id="error.channel_taken">
+            <source>Another program holds the channel of the Asobia service. Close that program, or restart the computer.</source>
+            <translation>Канал службы Asobia занят другой программой. Закройте её или перезагрузите компьютер.</translation>
+        </message>
+        <message id="error.library_too_large">
+            <source>The library is larger than this window can show.</source>
+            <translation>Библиотека больше, чем может показать это окно.</translation>
+        </message>
         <message id="error.unknown">
             <source>Something went wrong.</source>
             <translation>Что-то пошло не так.</translation>

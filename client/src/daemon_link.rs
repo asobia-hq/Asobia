@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use asobia_platform::background::spawn_background;
-use asobia_platform::channel::{ChannelError, ChannelName, Stream};
+use asobia_platform::channel::{ChannelError, ChannelName, Stream, read_redirect};
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::handshake::HelloResult;
 use asobia_rpc::methods::library::{
@@ -59,6 +59,8 @@ pub enum LinkError {
     StartTimeout,
     /// The daemon answered with an error, or the connection broke.
     Call(CallError),
+    /// The library went on past [`MAX_LIBRARY_PAGES`] pages or [`MAX_LIBRARY_GAMES`] games.
+    TooLarge,
 }
 
 impl std::error::Error for LinkError {}
@@ -72,6 +74,7 @@ impl std::fmt::Display for LinkError {
             Self::Start(e) => write!(f, "cannot start the daemon: {}", e.kind()),
             Self::StartTimeout => write!(f, "the daemon did not open its channel in time"),
             Self::Call(e) => write!(f, "daemon call failed: {e}"),
+            Self::TooLarge => write!(f, "the library is larger than the window takes"),
         }
     }
 }
@@ -82,6 +85,8 @@ impl LinkError {
     /// apart in the log.
     pub fn kind(&self) -> String {
         match self {
+            Self::Channel(ChannelError::NotOurs) => "link.channel_taken".into(),
+            Self::TooLarge => "link.library_too_large".into(),
             Self::Connect(_)
             | Self::Channel(_)
             | Self::NoDaemon
@@ -151,20 +156,40 @@ pub fn connect() -> Result<Link, LinkError> {
             } else {
                 Vec::new()
             };
-            connect_or_start(&channel, || start_daemon(&daemon_program()?, &args))
+            let target = Target {
+                channel,
+                program: daemon_program()?,
+                data_dir: data_dir(),
+            };
+            connect_or_start(&target, || start_daemon(&target.program, &args))
         }
     }
 }
 
-/// The daemon's program in the window's own folder.
+/// The daemon's program: `ASOBIA_DAEMON_PROGRAM` (development), or the one in the window's
+/// own folder. The window starts it, and talks only to a server running it.
 fn daemon_program() -> Result<PathBuf, LinkError> {
-    let exe = std::env::current_exe().map_err(LinkError::Start)?;
-    let dir = exe.parent().ok_or(LinkError::NoDaemon)?;
-    let program = dir.join(format!("{DAEMON_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
-    if program.is_file() {
+    let program = match std::env::var_os("ASOBIA_DAEMON_PROGRAM").filter(|p| !p.is_empty()) {
+        Some(program) => PathBuf::from(program),
+        None => {
+            let exe = std::env::current_exe().map_err(LinkError::Start)?;
+            let dir = exe.parent().ok_or(LinkError::NoDaemon)?;
+            dir.join(format!("{DAEMON_PROGRAM}{}", std::env::consts::EXE_SUFFIX))
+        }
+    };
+    if program.is_absolute() && program.is_file() {
         Ok(program)
     } else {
         Err(LinkError::NoDaemon)
+    }
+}
+
+/// The daemon's data folder (`ASOBIA_DATA_DIR`, as the daemon reads it), where it records
+/// an alternative channel when its own is held by someone else.
+fn data_dir() -> Option<PathBuf> {
+    match std::env::var_os("ASOBIA_DATA_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => Some(PathBuf::from(dir)).filter(|d| d.is_absolute()),
+        None => asobia_platform::asobia_data_dir(),
     }
 }
 
@@ -175,27 +200,86 @@ fn start_daemon(program: &Path, args: &[OsString]) -> Result<(), LinkError> {
         .map_err(LinkError::Start)
 }
 
-/// Connects to `channel`; when nobody listens, calls `start` once and tries again for up
-/// to [`DAEMON_START_WAIT`].
+/// Where the window looks for the daemon.
+struct Target {
+    channel: ChannelName,
+    /// The program the server must run (checked before anything is sent).
+    program: PathBuf,
+    data_dir: Option<PathBuf>,
+}
+
+/// What one look at the channel found.
+enum Reach {
+    Found(Stream),
+    /// No daemon. `held`: the name is held by someone else, and the daemon is not at the
+    /// alternative it would record either.
+    Nobody {
+        held: bool,
+    },
+    Failed(ChannelError),
+}
+
+/// One look: the channel, or (when someone else holds it) the alternative the daemon
+/// recorded in the data folder.
+fn reach(target: &Target) -> Reach {
+    match Stream::connect(&target.channel, CONNECT_WAIT, &target.program) {
+        Ok(stream) => Reach::Found(stream),
+        Err(ChannelError::NotRunning) => Reach::Nobody { held: false },
+        Err(ChannelError::NotOurs) => {
+            let alternative = target
+                .data_dir
+                .as_deref()
+                .and_then(|dir| read_redirect(dir, &target.channel));
+            match alternative.map(|alt| Stream::connect(&alt, CONNECT_WAIT, &target.program)) {
+                Some(Ok(stream)) => Reach::Found(stream),
+                None | Some(Err(ChannelError::NotRunning | ChannelError::NotOurs)) => {
+                    Reach::Nobody { held: true }
+                }
+                Some(Err(e)) => Reach::Failed(e),
+            }
+        }
+        Err(e) => Reach::Failed(e),
+    }
+}
+
+/// Connects; when no daemon answers, calls `start` once and tries again for up to
+/// [`DAEMON_START_WAIT`]. A daemon that hangs up during the handshake was stopping (it
+/// lingers 30 s without clients): the same, once.
 fn connect_or_start(
-    channel: &ChannelName,
+    target: &Target,
     start: impl FnOnce() -> Result<(), LinkError>,
 ) -> Result<Link, LinkError> {
-    match Stream::connect(channel, CONNECT_WAIT) {
-        Ok(stream) => return connect_stream(stream),
-        Err(ChannelError::NotRunning) => {}
-        Err(e) => return Err(LinkError::Channel(e)),
-    }
-    start()?;
-    let deadline = Instant::now() + DAEMON_START_WAIT;
+    let mut start = Some(start);
+    let mut deadline = None;
+    let mut retried = false;
     loop {
-        match Stream::connect(channel, CONNECT_WAIT) {
-            Ok(stream) => return connect_stream(stream),
-            Err(ChannelError::NotRunning) if Instant::now() < deadline => {
+        let mut start_now = || -> Result<(), LinkError> {
+            if let Some(start) = start.take() {
+                start()?;
+                deadline = Some(Instant::now() + DAEMON_START_WAIT);
+            }
+            Ok(())
+        };
+        match reach(target) {
+            Reach::Found(stream) => match connect_stream(stream) {
+                Err(LinkError::Call(CallError::Disconnected)) if !retried => {
+                    retried = true;
+                    start_now()?;
+                }
+                other => return other,
+            },
+            Reach::Nobody { held } => {
+                start_now()?;
+                if deadline.is_none_or(|d| Instant::now() >= d) {
+                    return Err(if held {
+                        LinkError::Channel(ChannelError::NotOurs)
+                    } else {
+                        LinkError::StartTimeout
+                    });
+                }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(ChannelError::NotRunning) => return Err(LinkError::StartTimeout),
-            Err(e) => return Err(LinkError::Channel(e)),
+            Reach::Failed(e) => return Err(LinkError::Channel(e)),
         }
     }
 }
@@ -245,16 +329,30 @@ pub struct Library {
     pub state_seq: u64,
 }
 
+/// The most pages one listing follows: 2000 games each, so 2 million games; a daemon that
+/// hands out cursors forever is cut off.
+pub const MAX_LIBRARY_PAGES: usize = 1000;
+
+/// The most games the window takes in one listing.
+pub const MAX_LIBRARY_GAMES: usize = 1_000_000;
+
 fn list_all_pages(link: &Link) -> Result<Library, LinkError> {
+    list_capped(link, MAX_LIBRARY_PAGES, MAX_LIBRARY_GAMES)
+}
+
+fn list_capped(link: &Link, max_pages: usize, max_games: usize) -> Result<Library, LinkError> {
     let mut params = LibraryListParams::default();
     let mut games = Vec::new();
     let mut first_seq = None;
-    loop {
+    for _ in 0..max_pages {
         let page: LibraryListResult = link
             .client
             .call::<LibraryList>(&params)
             .map_err(LinkError::Call)?;
         let state_seq = *first_seq.get_or_insert(page.state_seq);
+        if games.len().saturating_add(page.games.len()) > max_games {
+            return Err(LinkError::TooLarge);
+        }
         games.extend(page.games);
         match page.next_cursor {
             Some(cursor) => params.cursor = Some(cursor),
@@ -263,11 +361,13 @@ fn list_all_pages(link: &Link) -> Result<Library, LinkError> {
             }
         }
     }
+    Err(LinkError::TooLarge)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use asobia_platform::channel::{Listener, ListenerStopper};
 
     fn fake() -> Link {
         connect_over(fake_daemon::start().unwrap()).unwrap()
@@ -327,15 +427,135 @@ mod tests {
     #[test]
     fn nobody_listening_and_nothing_started_is_a_start_timeout() {
         let channel = test_channel("none");
+        let target = here(channel);
         let started = Instant::now();
-        let err = connect_or_start(&channel, || Ok(())).err().unwrap();
+        let err = connect_or_start(&target, || Ok(())).err().unwrap();
         assert_eq!(err.detail(), "link.start_timeout");
         assert_eq!(err.kind(), "link.connect_failed");
         assert!(started.elapsed() >= DAEMON_START_WAIT);
-        let err = connect_or_start(&channel, || Err(LinkError::NoDaemon))
+        let err = connect_or_start(&target, || Err(LinkError::NoDaemon))
             .err()
             .unwrap();
         assert_eq!(err.detail(), "link.no_daemon");
+    }
+
+    /// A target served by this test process (its listeners run here).
+    fn here(channel: ChannelName) -> Target {
+        Target {
+            channel,
+            program: std::env::current_exe().unwrap(),
+            data_dir: None,
+        }
+    }
+
+    /// An rpc server of this process on `channel`, as a daemon would serve it.
+    fn serve(channel: &ChannelName, router: fn() -> asobia_rpc::Router) -> ListenerStopper {
+        let mut listener = Listener::bind(channel, 4).unwrap();
+        let stopper = listener.stopper();
+        std::thread::spawn(move || {
+            let info = asobia_rpc::ServerInfo {
+                name: "test-daemon".into(),
+                version: "0".into(),
+                features: Vec::new(),
+            };
+            let server = std::sync::Arc::new(asobia_rpc::Server::new(router(), info));
+            while let Ok(stream) = listener.accept() {
+                let (reader, writer, _) = stream.into_parts();
+                let connection =
+                    server.connection(StreamTransport::new(reader, writer, Limits::default()));
+                std::thread::spawn(move || connection.run());
+            }
+        });
+        stopper
+    }
+
+    /// Red team (linger race): a daemon that hangs up during the handshake was stopping.
+    /// The window starts one and tries again, once.
+    #[test]
+    fn a_daemon_that_hangs_up_during_the_hello_is_started_again() {
+        let channel = test_channel("linger");
+        // A dying daemon: takes connections and drops them at once.
+        let mut dying = Listener::bind(&channel, 4).unwrap();
+        let dying_stop = dying.stopper();
+        let dying_thread = std::thread::spawn(move || {
+            while let Ok(stream) = dying.accept() {
+                drop(stream);
+            }
+        });
+        let target = here(channel.clone());
+        let mut starts = 0;
+        let mut good = None;
+        let link = connect_or_start(&target, || {
+            // What starting a daemon does here: the dying one is gone, a good one serves.
+            starts += 1;
+            dying_stop.stop();
+            dying_thread.join().map_err(|_| LinkError::NoDaemon)?;
+            good = Some(serve(&channel, asobia_rpc::Router::new));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(starts, 1);
+        assert_eq!(link.hello.server.name, "test-daemon");
+        drop(good);
+    }
+
+    /// Red team: a daemon that hands out cursors forever must not keep the window paging.
+    #[test]
+    fn a_listing_that_never_ends_is_cut_off() {
+        use asobia_rpc::methods::library::{GameSummary, LibraryListResult, Protection};
+        let router = || {
+            asobia_rpc::Router::new().method::<LibraryList, _>(|_, _| {
+                Ok(LibraryListResult {
+                    games: vec![GameSummary {
+                        id: asobia_rpc::methods::GameId("steam-1".into()),
+                        title: "T".into(),
+                        sort_title: "t".into(),
+                        provider: "steam".into(),
+                        provider_name: None,
+                        installed: true,
+                        playtime_s: 0,
+                        last_played: None,
+                        cover: None,
+                        seed_color: None,
+                        protection: Protection::UnknownPaths,
+                        trailer: None,
+                    }],
+                    state_seq: 0,
+                    next_cursor: Some("again".into()),
+                })
+            })
+        };
+        let channel = test_channel("endless");
+        let stopper = serve(&channel, router);
+        let link = connect_or_start(&here(channel), || Ok(())).unwrap();
+        assert!(matches!(
+            list_capped(&link, 50, 1000),
+            Err(LinkError::TooLarge)
+        ));
+        assert!(matches!(
+            list_capped(&link, 1000, 20),
+            Err(LinkError::TooLarge)
+        ));
+        assert_eq!(LinkError::TooLarge.kind(), "link.library_too_large");
+        stopper.stop();
+    }
+
+    /// Red team M2: someone else holds the name and the daemon recorded no alternative
+    /// (or is not there): a clear key for the window.
+    #[test]
+    fn a_name_held_by_another_program_is_told_as_such() {
+        let channel = test_channel("held");
+        // A squatter that serves (a server of this test program, not the daemon's).
+        let squatter = serve(&channel, asobia_rpc::Router::new);
+        let target = Target {
+            program: std::env::temp_dir().join("asobia-test-not-the-daemon"),
+            ..here(channel)
+        };
+        std::fs::write(&target.program, b"x").unwrap();
+        let err = connect_or_start(&target, || Ok(())).err().unwrap();
+        assert_eq!(err.kind(), "link.channel_taken");
+        squatter.stop();
+        let _ = std::fs::remove_file(&target.program);
     }
 
     fn test_channel(tag: &str) -> ChannelName {
@@ -371,18 +591,23 @@ mod tests {
             "300".into(),
         ];
         let started = Instant::now();
-        let link = connect_or_start(&channel, || start_daemon(&program, &args)).unwrap();
+        let target = Target {
+            channel: channel.clone(),
+            program: program.clone(),
+            data_dir: Some(data.clone()),
+        };
+        let link = connect_or_start(&target, || start_daemon(&program, &args)).unwrap();
         assert!(started.elapsed() < DAEMON_START_WAIT + CONNECT_WAIT);
         assert_eq!(link.hello.server.name, "asobia-daemon");
         assert!(library(&link).unwrap().games.is_empty(), "no Steam there");
         // A second window finds the running daemon and starts nothing.
-        let second = connect_or_start(&channel, || panic!("started a second daemon")).unwrap();
+        let second = connect_or_start(&target, || panic!("started a second daemon")).unwrap();
         library(&second).unwrap();
         drop((link, second));
         // Without clients it stops on its own and frees the channel.
         let deadline = Instant::now() + Duration::from_secs(10);
         // Each look is a connection of its own, so look less often than the daemon lingers.
-        while Stream::connect(&channel, CONNECT_WAIT).is_ok() {
+        while Stream::connect(&channel, CONNECT_WAIT, &program).is_ok() {
             assert!(Instant::now() < deadline, "the daemon did not stop");
             std::thread::sleep(Duration::from_millis(700));
         }
