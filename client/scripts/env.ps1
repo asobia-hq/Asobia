@@ -5,13 +5,15 @@
 #   . .\scripts\env.ps1                                  newest installed Qt 6.12.x
 #   $env:ASOBIA_QT_DIR = '<Qt>\6.12.0\msvc2022_64'; . .\scripts\env.ps1
 #
-# Qt is looked up under %LOCALAPPDATA%\asobia-lab\tools\Qt (where aqtinstall put it) unless
-# ASOBIA_QT_DIR points at a Qt kit folder (the one that holds bin\qmake.exe).
-$lab = Join-Path $env:LOCALAPPDATA 'asobia-lab'
+# Qt is looked up under <lab>\tools\Qt (where aqtinstall put it) unless ASOBIA_QT_DIR points
+# at a Qt kit folder (the one that holds bin\qmake.exe). The lab folder (tools and build
+# output, many GB) is ASOBIA_LAB when set, so it can live on a roomier disk than the system
+# one; otherwise %LOCALAPPDATA%\asobia-lab.
+$lab = if ($env:ASOBIA_LAB) { $env:ASOBIA_LAB } else { Join-Path $env:LOCALAPPDATA 'asobia-lab' }
 # A tool running inside a packaged (MSIX) app writes %LOCALAPPDATA% into the package's own
 # LocalCache instead; a plain terminal sees that folder only under Packages\<app>\LocalCache.
 # So when the plain folder is missing, look for the redirected one.
-if (-not (Test-Path $lab)) {
+if (-not $env:ASOBIA_LAB -and -not (Test-Path $lab)) {
     $redirected = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -ErrorAction SilentlyContinue |
         ForEach-Object { Join-Path $_.FullName 'LocalCache\Local\asobia-lab' } |
         Where-Object { Test-Path $_ } | Select-Object -First 1
