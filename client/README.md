@@ -396,7 +396,8 @@ through Qt's `qputenv` (`cpp/app_support.cpp`), in the C runtime's environment t
 before Qt starts, and reads it back there (a unit test does the same). Until 22.11.2026 it used
 Rust's `std::env::set_var`, which changes only the process block: Qt never saw it, and a
 parent's value would have won (red team, 22.11.2026; FFmpeg's own default for a local file,
-`file,crypto,data`, opens no network either). (Until 22.11.2026 the window also streamed
+`file,crypto,data`, opens no network either). The same way it pins `QT_MEDIA_BACKEND=ffmpeg`,
+the backend that honours the list. (Until 22.11.2026 the window also streamed
 Steam's https trailers itself; the red team showed that Qt's FFmpeg checks no certificate and
 that a playlist could pull local files and network shares, so all downloading moved to the
 daemon's network module.)
@@ -411,14 +412,17 @@ progress once the daemon knows it. Once a few seconds are there, the daemon hand
 playlists of the pieces so far, which Qt's FFmpeg plays as a live stream while the rest
 downloads (waiting for each piece); the window keeps asking every second, with `playing`, until
 the trailer is complete, and an error or "none" (the download failed) quietly puts the hero's
-colour back. Qt does not loop a stream that was live when it opened, so `VideoLayer.qml` starts
-it again when it ends; a whole file loops by itself. How it was measured, and why the daemon
+colour back, as does a player that cannot open the file. Qt does not loop a stream that was
+live when it opened, so `VideoLayer.qml` starts it again when it ends, later each time it ends
+at once, and gives up after three such ends; a whole file loops by itself. Closing the page or
+turning video off stops the following (`Backend.stopTrailers`); when 150 s pass without an end
+the page gets "stalled", which hides the indicator. How it was measured, and why the daemon
 hands each answer a playlist of its own: `docs/spec/ipc.md`, "Online trailers". Measured
 22.11.2026 on one home connection against a Steam trailer of 49 MB: the first frame came 2.5
 to 4.9 s after the first ask, where before (the whole download first) it came after 22.5 to
-87 s; a trailer played before comes from the cache at once. Complete answers and
-"none" are kept for the session; anything else is asked again on the next opening (the daemon
-remembers failures for 10 minutes). The fake daemon gives four games the synthetic clips of
+87 s; a trailer played before comes from the cache at once. Every opening asks the daemon
+again (cheap: it reads its cache, and the answer marks the trailer played, so the cache keeps
+what a window plays); the daemon remembers failures for 10 minutes. The fake daemon gives four games the synthetic clips of
 `assets/trailers` in their listing and one more (Saltwind Harbor) through `game.trailer`: a
 download that grows (`src/fake_stream.rs`: the pieces of `assets/trailers/stream`, one of each
 track every 0.4 s, playlists written as the daemon writes them), so the smoke test sees the

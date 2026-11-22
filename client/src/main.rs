@@ -75,10 +75,19 @@ fn qt_env(name: &str) -> Option<String> {
 /// Limits Qt's FFmpeg to [`FFMPEG_PROTOCOLS`], whatever the environment held, and checks
 /// that Qt sees it. Through the C runtime, where Qt reads it (red team 22.11.2026: Rust's
 /// `std::env::set_var` never reached Qt, so a parent's wider list won).
+/// Also pins Qt Multimedia to its FFmpeg backend (`QT_MEDIA_BACKEND`), the one that honours
+/// the list: a parent's `windows` would pick Media Foundation, which knows no such limit (red
+/// team M6).
 fn limit_ffmpeg_protocols() -> bool {
-    set_qt_env(FFMPEG_ENV, FFMPEG_PROTOCOLS)
+    set_qt_env(MEDIA_BACKEND_ENV, MEDIA_BACKEND)
+        && qt_env(MEDIA_BACKEND_ENV).as_deref() == Some(MEDIA_BACKEND)
+        && set_qt_env(FFMPEG_ENV, FFMPEG_PROTOCOLS)
         && qt_env(FFMPEG_ENV).as_deref() == Some(FFMPEG_PROTOCOLS)
 }
+
+/// The variable that picks Qt Multimedia's backend, and the one the window uses.
+const MEDIA_BACKEND_ENV: &str = "QT_MEDIA_BACKEND";
+const MEDIA_BACKEND: &str = "ffmpeg";
 
 /// The exit code when `Main.qml` could not be loaded.
 const EXIT_QML_FAILED: i32 = 3;
@@ -186,12 +195,14 @@ mod tests {
     fn qt_sees_only_file_for_ffmpeg_whatever_the_parent_set() {
         // A parent's wider list, where Qt would read it.
         assert!(set_qt_env(FFMPEG_ENV, "file,http,https,tcp,tls"));
+        assert!(set_qt_env(MEDIA_BACKEND_ENV, "windows"));
         assert_eq!(
             qt_env(FFMPEG_ENV).as_deref(),
             Some("file,http,https,tcp,tls")
         );
         assert!(limit_ffmpeg_protocols());
         assert_eq!(qt_env(FFMPEG_ENV).as_deref(), Some("file"));
+        assert_eq!(qt_env(MEDIA_BACKEND_ENV).as_deref(), Some("ffmpeg"));
         // Rust's own block is another thing: changing it changes nothing for Qt.
         // SAFETY: nothing else in this test binary reads this variable.
         unsafe { std::env::set_var(FFMPEG_ENV, "file,https") };

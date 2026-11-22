@@ -77,6 +77,9 @@ impl FakeStream {
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("asobia-fake-stream"));
         let n = MADE.fetch_add(1, Ordering::AcqRel);
+        if n == 0 {
+            clean_up(&base);
+        }
         let dir = base.join(format!("{}-{n}", std::process::id()));
         FakeStream::new(&Path::new(&trailers).join("stream"), &dir, EVERY)
     }
@@ -248,6 +251,40 @@ impl FakeStream {
     }
 }
 
+/// Folders earlier runs left in `base` (`<pid>-<n>`, a stream each), once
+/// nothing wrote to them for [`STALE`]: a run still going writes its stream
+/// within seconds (red team M7). Only names of that shape are touched.
+fn clean_up(base: &Path) {
+    clean_up_older_than(base, STALE);
+}
+
+fn clean_up_older_than(base: &Path, age: Duration) {
+    let Ok(list) = std::fs::read_dir(base) else {
+        return;
+    };
+    let ours = format!("{}-", std::process::id());
+    for item in list.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        let shaped = name
+            .split_once('-')
+            .is_some_and(|(pid, n)| is_number(pid) && is_number(n));
+        let stale = item
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|old| old >= age));
+        if shaped && !name.starts_with(&ours) && stale {
+            let _ = std::fs::remove_dir_all(item.path());
+        }
+    }
+}
+
+/// How old a stream folder of another run must be before it goes.
+const STALE: Duration = Duration::from_secs(3600);
+
+fn is_number(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn playlist(letter: char) -> String {
     format!("stream-{letter}.m3u8")
 }
@@ -341,6 +378,24 @@ mod tests {
 
     fn pieces(text: &str) -> usize {
         text.lines().filter(|l| !l.starts_with('#')).count()
+    }
+
+    #[test]
+    fn stream_folders_of_earlier_runs_go_and_others_stay() {
+        let base = TestDir::new("stream-clean");
+        let ours = format!("{}-0", std::process::id());
+        for name in ["1-0", "2-7", &ours, "notes", "3-x"] {
+            std::fs::create_dir_all(base.path().join(name)).unwrap();
+        }
+        // Fresh: kept by the real age.
+        clean_up(base.path());
+        assert!(base.path().join("1-0").exists());
+        // Old enough (any age counts here): another run's go, ours and other names stay.
+        clean_up_older_than(base.path(), Duration::ZERO);
+        assert!(!base.path().join("1-0").exists() && !base.path().join("2-7").exists());
+        for kept in [ours.as_str(), "notes", "3-x"] {
+            assert!(base.path().join(kept).exists(), "{kept}");
+        }
     }
 
     #[test]

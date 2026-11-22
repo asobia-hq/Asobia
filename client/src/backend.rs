@@ -70,8 +70,9 @@ pub mod qobject {
 
         /// What `requestTrailer` learnt, each time it changes: `state` "pending" (nothing to
         /// play yet), "partial" (`url` plays while the rest downloads), "complete" (`url` is
-        /// the whole trailer) or "none" (no trailer, or the download failed: the window shows
-        /// the cover). `url` is a URL the player may open, "" with "pending" and "none";
+        /// the whole trailer), "none" (no trailer, or the download failed: the window shows
+        /// the cover) or "stalled" (no news came in time: keep what plays, stop waiting).
+        /// `url` is a URL the player may open, "" with "pending", "none" and "stalled";
         /// `progress` 0 to 100 while it downloads, -1 when unknown.
         #[qsignal]
         #[cxx_name = "trailerState"]
@@ -155,12 +156,24 @@ pub mod qobject {
         #[qinvokable]
         fn install(self: Pin<&mut Backend>, id: &QString);
 
-        /// Asks the daemon for the game's trailer (`game.trailer`, when the game page opens);
-        /// follows it with `trailerState` until it is complete or none. A complete answer
-        /// already in hand comes at once.
+        /// Asks the daemon for the game's trailer (`game.trailer`, each time the game page
+        /// opens); follows it with `trailerState` until it is complete or none, or ends with
+        /// "stalled" when the wait runs out.
         #[qinvokable]
         #[cxx_name = "requestTrailer"]
         fn request_trailer(self: Pin<&mut Backend>, id: &QString);
+
+        /// Stops following every trailer (the page closed, or video went off): no more
+        /// `trailerState` for them, no more asks.
+        #[qinvokable]
+        #[cxx_name = "stopTrailers"]
+        fn stop_trailers(self: Pin<&mut Backend>);
+
+        /// How many trailers are being followed now (the smoke test: none after the page
+        /// closed).
+        #[qinvokable]
+        #[cxx_name = "trailersFollowed"]
+        fn trailers_followed(self: &Backend) -> i32;
 
         /// Packed M3 scheme of the game (see `scheme.rs`), "" for an unknown id, and "" while
         /// the colour of its cover is being worked out: `schemeReady` follows.
@@ -411,9 +424,6 @@ pub struct BackendRust {
     sort: i32,
     /// Kept open for the calls the window will make next (game page, snapshots).
     link: Option<Link>,
-    /// Trailers the daemon answered this session, by game id ("" for none), so a page that
-    /// opens again asks nothing. Failures are not kept: the next opening asks again.
-    trailers: HashMap<String, String>,
     /// Games whose trailer is being followed now, each with its flag: set, that follower
     /// stops (the page opened again and asks anew).
     trailers_asked: HashMap<String, Arc<AtomicBool>>,
@@ -458,7 +468,6 @@ impl Default for BackendRust {
             filter: Filter::default(),
             sort: SORT_BY_NAME,
             link: None,
-            trailers: HashMap::new(),
             trailers_asked: HashMap::new(),
             cover_seeds: HashMap::new(),
             seed_worker: None,
@@ -1019,11 +1028,6 @@ impl qobject::Backend {
     pub fn request_trailer(mut self: Pin<&mut Self>, id: &QString) {
         let qid = id.clone();
         let id = id.to_string();
-        if let Some(url) = self.trailers.get(&id).cloned() {
-            let state = if url.is_empty() { "none" } else { "complete" };
-            self.trailer_state(qid, QString::from(&url), QString::from(state), -1);
-            return;
-        }
         let link = self
             .link
             .clone()
@@ -1032,9 +1036,10 @@ impl qobject::Backend {
             self.trailer_state(qid, QString::default(), QString::from("none"), -1);
             return;
         };
-        // A page opened again while the trailer still downloads asks anew: the daemon hands
-        // each answer a view of its own that starts at the beginning. The earlier follower
-        // stops at its next look.
+        // Asked anew on every opening (red team I2): the answer marks the trailer played in
+        // the daemon's cache, so a trailer that plays is not evicted, and a download that
+        // still runs hands this page a view of its own that starts at the beginning. An
+        // earlier follower of the game stops at its next look.
         let stop = Arc::new(AtomicBool::new(false));
         if let Some(earlier) = self
             .as_mut()
@@ -1044,40 +1049,39 @@ impl qobject::Backend {
         {
             earlier.store(true, Ordering::Release);
         }
+        /// A state as the page gets it: (URL, state, progress). Only a location the
+        /// window plays (`trailer_url`); anything else is none.
+        fn shown(state: &TrailerState) -> (String, &'static str, i32) {
+            let percent = |p: &Option<u8>| p.map_or(-1, i32::from);
+            let url = |path: &str| library_rows::trailer_url(path).unwrap_or_default();
+            match state {
+                TrailerState::Pending(p) => (String::new(), "pending", percent(p)),
+                TrailerState::Partial { path, progress } => match url(path) {
+                    u if u.is_empty() => (u, "none", -1),
+                    u => (u, "partial", percent(progress)),
+                },
+                TrailerState::Complete(path) => match url(path) {
+                    u if u.is_empty() => (u, "none", -1),
+                    u => (u, "complete", -1),
+                },
+                TrailerState::None => (String::new(), "none", -1),
+            }
+        }
         let qt = self.qt_thread();
         let asked = id.clone();
         let spawned = std::thread::Builder::new()
             .name("game trailer".into())
             .spawn(move || {
-                // Only a location the window plays (`trailer_url`); anything else is none.
-                let shown = |state: &TrailerState| -> (String, &'static str, i32) {
-                    let percent = |p: &Option<u8>| p.map_or(-1, i32::from);
-                    let url = |path: &str| library_rows::trailer_url(path).unwrap_or_default();
-                    match state {
-                        TrailerState::Pending(p) => (String::new(), "pending", percent(p)),
-                        TrailerState::Partial { path, progress } => match url(path) {
-                            u if u.is_empty() => (u, "none", -1),
-                            u => (u, "partial", percent(progress)),
-                        },
-                        TrailerState::Complete(path) => match url(path) {
-                            u if u.is_empty() => (u, "none", -1),
-                            u => (u, "complete", -1),
-                        },
-                        TrailerState::None => (String::new(), "none", -1),
-                    }
-                };
-                let send = |shown: (String, &'static str, i32), keep: bool| {
+                // Sends one state to the page, unless this follower was stopped; `last`
+                // also ends the following.
+                let send = |(url, state, progress): (String, &'static str, i32), last: bool| {
                     let (id, qid, stop) = (id.clone(), qid.clone(), Arc::clone(&stop));
                     let _ = qt.queue(move |mut this| {
                         if stop.load(Ordering::Acquire) {
                             return;
                         }
-                        let (url, state, progress) = shown;
-                        if keep {
+                        if last {
                             this.as_mut().rust_mut().trailers_asked.remove(&id);
-                            if state != "pending" && state != "partial" {
-                                this.as_mut().rust_mut().trailers.insert(id, url.clone());
-                            }
                         }
                         this.trailer_state(
                             qid,
@@ -1093,43 +1097,44 @@ impl qobject::Backend {
                     }
                 };
                 let stopped = || stop.load(Ordering::Acquire);
-                match daemon_link::follow_trailer(
+                let last = match daemon_link::follow_trailer(
                     &link,
                     &id,
                     daemon_link::TRAILER_WAIT,
                     &stopped,
                     &mut report,
                 ) {
-                    // Complete or none is kept for the session (a page opened again asks
-                    // nothing); anything else asks again next time.
-                    Ok(last) if last.is_final() => send(shown(&last), true),
-                    Ok(_) => {
-                        let id = id.clone();
-                        let stop = Arc::clone(&stop);
-                        let _ = qt.queue(move |mut this| {
-                            if !stop.load(Ordering::Acquire) {
-                                this.as_mut().rust_mut().trailers_asked.remove(&id);
-                            }
-                        });
-                    }
+                    Ok(last) if last.is_final() => shown(&last),
+                    // The wait ran out (or the page was closed): no more news. The page
+                    // keeps what plays and hides its indicator (red team I4).
+                    Ok(_) => (String::new(), "stalled", -1),
                     Err(e) => {
-                        // The machine key only: no game id, no URL. The window shows the cover.
+                        // The machine key only: no game id, no URL. The page shows the cover.
                         crate::log(&format!("trailer lookup failed: {}", e.kind()));
-                        let id = id.clone();
-                        let (qid, stop) = (qid.clone(), Arc::clone(&stop));
-                        let _ = qt.queue(move |mut this| {
-                            if stop.load(Ordering::Acquire) {
-                                return;
-                            }
-                            this.as_mut().rust_mut().trailers_asked.remove(&id);
-                            this.trailer_state(qid, QString::default(), QString::from("none"), -1);
-                        });
+                        (String::new(), "none", -1)
                     }
-                }
+                };
+                send(last, true);
             });
         if spawned.is_err() {
             self.as_mut().rust_mut().trailers_asked.remove(&asked);
+            self.trailer_state(
+                QString::from(&asked),
+                QString::default(),
+                QString::from("none"),
+                -1,
+            );
         }
+    }
+
+    pub fn stop_trailers(mut self: Pin<&mut Self>) {
+        for (_, stop) in self.as_mut().rust_mut().trailers_asked.drain() {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn trailers_followed(&self) -> i32 {
+        to_i32(self.trailers_asked.len())
     }
 
     pub fn log(&self, message: &QString) {

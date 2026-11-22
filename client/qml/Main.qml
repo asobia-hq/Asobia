@@ -389,9 +389,15 @@ Window {
         if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
             appBackend.requestTrailer(card.gameId)
     }
+    // No more news of online trailers: the page closed, or video went off.
+    function stopTrailers() {
+        appBackend.stopTrailers()
+    }
     function closeDetail() {
         if (!detailOpen)
             return
+        // Nobody waits for the trailer any more (red team I3).
+        stopTrailers()
         const row = selected ? appBackend.indexOf(selected.gameId) : -1
         const item = row >= 0 ? grid.itemAtIndex(row) : null
         let target = null

@@ -325,6 +325,9 @@ QtObject {
     readonly property int loadingSpinPeriod: 4666      // one full turn of the loading indicator
     readonly property int loadingGrace: 300            // before a loading indicator shows at all
     readonly property int trailerDelay: 500            // a card lit this long plays its trailer
+    readonly property int videoRestartDelay: 300       // a stream that ended starts again after this, times the quick ends so far
+    readonly property int videoQuickEnd: 2000          // a stream that ends this soon after it started ended "at once"
+    readonly property int videoQuickEndsMost: 3        // that many ends at once in a row: the player gives up
 
     // ------------------------------------------------------------------ generated covers
     // A two-tone field in the game's own hue (0..1), for games without cover art.

@@ -1461,6 +1461,36 @@ Item {
                     smoke.shell.closeDetail()
                 },
                 1200,
+                // Opened again: asked anew; "stalled" hides the indicator; closing the page
+                // stops following (red team I2 to I4).
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const row = smoke.backend.indexOf("steam-900005")
+                    const online = row >= 0 ? grid.itemAtIndex(row) : null
+                    if (online)
+                        smoke.shell.openDetail(online)
+                },
+                1600,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const detail = smoke.shell.gamePage
+                    smoke.check("online trailer: an opening asks the daemon again (" + detail.onlineState + ")",
+                                detail.onlineState === "complete" && detail.onlineTrailer !== "")
+                    const was = detail.onlineState
+                    detail.onlineState = "pending"
+                    const waits = detail.trailerLoading
+                    detail.onlineState = "stalled"
+                    smoke.check("online trailer: \"stalled\" stops the loading indicator",
+                                waits && !detail.trailerLoading)
+                    detail.onlineState = was
+                    smoke.backend.requestTrailer("steam-900005")
+                    smoke.shell.closeDetail()
+                    smoke.check("online trailer: closing the page stops following its trailer ("
+                                + smoke.backend.trailersFollowed() + " left)", smoke.backend.trailersFollowed() === 0)
+                },
+                1200,
                 () => extra.start()
             ]
             next()
