@@ -93,26 +93,59 @@ pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
 /// text (bidi controls, zero-width marks), spaces joined, at most [`MAX_ACCOUNT_NAME_CHARS`].
 /// The daemon cleans names the same way; the window does not rely on it.
 pub fn account_name(raw: &str) -> String {
+    use unicode_normalization::char::is_combining_mark;
     let plain = crate::plain_text(raw, MAX_ACCOUNT_NAME_CHARS * 4);
-    let visible: String = plain.chars().filter(|&c| !is_invisible_format(c)).collect();
+    // Invisible and blank-drawing characters out; at most MAX_MARKS_PER_LETTER combining
+    // marks on one letter, none without one.
+    let mut visible = String::new();
+    let mut marks = 0;
+    let mut after_letter = false;
+    for c in plain.chars().filter(|&c| !is_invisible(c)) {
+        if is_combining_mark(c) {
+            if after_letter && marks < MAX_MARKS_PER_LETTER {
+                visible.push(c);
+                marks += 1;
+            }
+            continue;
+        }
+        after_letter = !c.is_whitespace();
+        marks = 0;
+        visible.push(c);
+    }
     let joined = visible.split_whitespace().collect::<Vec<_>>().join(" ");
     let short: String = joined.chars().take(MAX_ACCOUNT_NAME_CHARS).collect();
     short.trim_end().to_owned()
 }
 
-/// Format characters (Unicode Cf) that change how the text around them reads, or hide.
-fn is_invisible_format(c: char) -> bool {
+/// The most combining marks kept on one letter (more stack into a tower over the lines around).
+pub const MAX_MARKS_PER_LETTER: usize = 2;
+
+/// Characters that hide or reorder the text around them, or draw nothing: such format
+/// characters (Unicode Cf), Hangul fillers, the blank Braille pattern, the combining grapheme
+/// joiner and variation selectors. A name of only these shows as "Unnamed account".
+fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{AD}'
+            | '\u{34F}'
             | '\u{61C}'
-            | '\u{180E}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -214,13 +247,21 @@ pub const MAX_TITLE_CHARS: usize = 300;
 /// The longest trailer location the window takes.
 pub const MAX_TRAILER_CHARS: usize = 2048;
 
-/// The daemon's trailer location as a URL the player may open, or `None`: an `https://` URL
-/// with a host, a `file:///` URL, or an absolute local path (made a `file:` URL here, with
-/// the characters that would end or change a URL percent-encoded). Anything else (other
-/// schemes such as `http:` or `qrc:`, relative paths, control characters, more than
-/// [`MAX_TRAILER_CHARS`]) is not played: the protocol allows only these
-/// (`docs/spec/ipc.md`, "Trailers").
+/// The daemon's trailer as a URL the player may open, or `None`: only the absolute local path
+/// of a file in the daemon's media cache, made a `file:` URL here (see [`local_file_url`]).
+/// Never a URL of any scheme: the window opens no network connection (red team H1: Qt's
+/// FFmpeg checks no certificate and follows a playlist anywhere), and a `file:` URL could name
+/// a network share in disguise (`file:////server/share`, `file://localhost/C$/...`), which
+/// would send the user's credentials there (`docs/spec/ipc.md`, "Trailers").
 pub fn trailer_url(raw: &str) -> Option<String> {
+    local_file_url(raw)
+}
+
+/// An absolute local path as a `file:` URL, with the characters that would end or change a
+/// URL percent-encoded; `None` for anything else: a URL (`://`, `file:`), a network share or
+/// device path (`\\server`, `//server`, `\\?\`), a relative path, a Windows device name such
+/// as `CON`, control characters, more than [`MAX_TRAILER_CHARS`].
+pub fn local_file_url(raw: &str) -> Option<String> {
     if raw.is_empty()
         || raw.chars().count() > MAX_TRAILER_CHARS
         || raw.chars().any(char::is_control)
@@ -228,17 +269,13 @@ pub fn trailer_url(raw: &str) -> Option<String> {
         return None;
     }
     let lower = raw.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("https://") {
-        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        return (!host.is_empty() && !raw.contains(char::is_whitespace)).then(|| raw.to_string());
-    }
-    if lower.starts_with("file:///") {
-        return Some(raw.to_string());
-    }
-    // Not a URL, not relative, not a network share (\\server\share): the media cache is local.
     if lower.contains("://")
+        || lower.starts_with("file:")
         || raw.starts_with("\\\\")
         || raw.starts_with("//")
+        || raw.starts_with("\\/")
+        || raw.starts_with("/\\")
+        || asobia_platform::host::has_device_name(raw)
         || !std::path::Path::new(raw).is_absolute()
     {
         return None;
@@ -265,13 +302,7 @@ pub fn trailer_url(raw: &str) -> Option<String> {
 /// never control characters or more than [`MAX_TRAILER_CHARS`] (`docs/spec/ipc.md`,
 /// "Covers").
 pub fn cover_url(raw: &str) -> Option<String> {
-    if raw.contains("://") || raw.to_ascii_lowercase().starts_with("file:") {
-        return None;
-    }
-    if asobia_platform::host::has_device_name(raw) {
-        return None;
-    }
-    trailer_url(raw)
+    local_file_url(raw)
 }
 
 /// Text folded for search, on both sides of the comparison: decomposed (NFD), combining
@@ -825,6 +856,29 @@ mod tests {
         assert!(!format!("{:?}", row.accounts[0]).contains("Evil"));
     }
 
+    /// Red team L4: blank-looking letters and towers of combining marks.
+    #[test]
+    fn blank_account_names_are_unnamed_and_mark_towers_cut() {
+        for blank in [
+            "\u{3164}",
+            "\u{115F}\u{1160}",
+            "\u{FFA0}",
+            "\u{2800} \u{2800}",
+            "\u{301}\u{301}",
+        ] {
+            assert_eq!(
+                account_name(blank),
+                "",
+                "{:?}",
+                blank.escape_unicode().to_string()
+            );
+        }
+        assert_eq!(account_name("\u{3164}Mori\u{2800}"), "Mori");
+        let zalgo = format!("a{}b", "\u{300}\u{301}\u{302}".repeat(20));
+        assert_eq!(account_name(&zalgo), "a\u{300}\u{301}b");
+        assert_eq!(account_name("Zoe\u{308}"), "Zoe\u{308}");
+    }
+
     #[test]
     fn stores_come_from_the_data_most_games_first() {
         let mut games = vec![
@@ -973,54 +1027,57 @@ mod tests {
         assert_ne!(a, hue_of("steam-900002"));
     }
 
+    /// Red team H1 and L1: the window plays only local files the daemon named by path; no URL
+    /// of any scheme (the window opens no network connection), and no `file:` URL, which could
+    /// name a network share in disguise.
     #[test]
-    fn trailers_are_local_files_or_https_only() {
+    fn trailers_are_local_files_by_path_only() {
         let ok =
             |raw: &str, want: &str| assert_eq!(trailer_url(raw).as_deref(), Some(want), "{raw:?}");
         let no = |raw: &str| assert_eq!(trailer_url(raw), None, "{raw:?}");
-        ok(
-            "https://cdn.example/t/1.mp4?x=1",
-            "https://cdn.example/t/1.mp4?x=1",
-        );
-        ok("HTTPS://cdn.example/a.webm", "HTTPS://cdn.example/a.webm");
-        ok("file:///media/t.mp4", "file:///media/t.mp4");
         #[cfg(windows)]
         ok(
-            r"D:\media cache\50% #1?.mp4",
-            "file:///D:/media%20cache/50%25%20%231%3F.mp4",
+            r"D:\media cache\50% #1?.m3u8",
+            "file:///D:/media%20cache/50%25%20%231%3F.m3u8",
         );
         #[cfg(not(windows))]
         ok(
-            "/media cache/50% #1?.mp4",
-            "file:///media%20cache/50%25%20%231%3F.mp4",
+            "/media cache/50% #1?.m3u8",
+            "file:///media%20cache/50%25%20%231%3F.m3u8",
         );
         for bad in [
             "",
+            "https://video.akamai.steamstatic.com/t/hls_264_master.m3u8",
+            "HTTPS://cdn.example/a.webm",
             "http://127.0.0.1:9/beacon.mp4",
-            "https://",
-            "https:///no-host",
-            "https://a b/c.mp4",
             "qrc:/qt/qml/Asobia/Kit/qml/VideoLayer.qml",
             "javascript:alert(1)",
+            "file:///media/t.mp4",
+            "file:////server/share/t.mp4",
             "file://server/share/t.mp4",
+            "file://localhost/C$/Windows/t.mp4",
+            "FILE:t.mp4",
             r"\\server\share\t.mp4",
+            r"\\?\C:\t.mp4",
+            r"\\.\pipe\x",
             "//server/share/t.mp4",
+            r"\/server/share/t.mp4",
+            r"C:\x\CON",
             "media/t.mp4",
             "t.mp4",
-            "file:///media/t\n.mp4",
         ] {
             no(bad);
         }
-        no(&format!(
-            "https://cdn.example/{}",
-            "a".repeat(MAX_TRAILER_CHARS)
-        ));
+        #[cfg(windows)]
+        no("C:\\media\\t\n.mp4");
+        #[cfg(windows)]
+        no(&format!("C:\\{}", "a".repeat(MAX_TRAILER_CHARS)));
         // From the protocol into the row.
         let mut g = game("a", "A", "steam", true, 0, None);
-        g.trailer = Some("http://example.com/t.mp4".into());
+        g.trailer = Some("https://video.akamai.steamstatic.com/t.m3u8".into());
         assert_eq!(Row::new(&g).trailer, "");
         g.trailer = Some("file:///t.mp4".into());
-        assert_eq!(Row::new(&g).trailer, "file:///t.mp4");
+        assert_eq!(Row::new(&g).trailer, "");
     }
 
     #[test]

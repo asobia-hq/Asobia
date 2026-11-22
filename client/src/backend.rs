@@ -1027,7 +1027,7 @@ impl qobject::Backend {
             .name("game trailer".into())
             .spawn(move || {
                 // Only a location the window plays (`trailer_url`); anything else is none.
-                let answer = daemon_link::trailer(&link, &id).map(|t| {
+                let answer = daemon_link::trailer(&link, &id, daemon_link::TRAILER_WAIT).map(|t| {
                     t.as_deref()
                         .and_then(library_rows::trailer_url)
                         .unwrap_or_default()

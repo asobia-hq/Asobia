@@ -56,15 +56,30 @@ pub fn install(link: &Link, id: &str) -> Result<(), LinkError> {
         .map_err(LinkError::Call)
 }
 
-/// `game.trailer`: the game's trailer as the daemon found it online, `None` for none.
-pub fn trailer(link: &Link, id: &str) -> Result<Option<String>, LinkError> {
+/// How long the window waits for a trailer the daemon is downloading.
+pub const TRAILER_WAIT: Duration = Duration::from_secs(150);
+
+/// How often it asks again meanwhile.
+pub const TRAILER_POLL: Duration = Duration::from_millis(1000);
+
+/// `game.trailer`: the local file of the game's trailer once the daemon has it, `None` for
+/// none. While the daemon downloads it (`pending`), asks again every [`TRAILER_POLL`] for up
+/// to `wait`, then gives `None` (the next opening of the page asks again).
+pub fn trailer(link: &Link, id: &str, wait: Duration) -> Result<Option<String>, LinkError> {
     let params = GameRef {
         game: GameId(id.to_owned()),
     };
-    link.client
-        .call::<GameTrailer>(&params)
-        .map(|answer| answer.trailer)
-        .map_err(LinkError::Call)
+    let deadline = Instant::now() + wait;
+    loop {
+        let answer = link
+            .client
+            .call::<GameTrailer>(&params)
+            .map_err(LinkError::Call)?;
+        if !answer.pending || Instant::now() >= deadline || link.client.is_closed() {
+            return Ok(answer.trailer);
+        }
+        std::thread::sleep(TRAILER_POLL);
+    }
 }
 
 /// The name the window gives in `core.hello`.
@@ -398,6 +413,19 @@ fn list_capped(link: &Link, max_pages: usize, max_games: usize) -> Result<Librar
     Err(LinkError::TooLarge)
 }
 
+/// A greeted link to the in-process fake daemon, for other modules' tests.
+#[cfg(test)]
+pub mod tests_support {
+    pub fn fake_link() -> super::Link {
+        super::connect_over(
+            crate::fake_daemon::start_in(crate::fake_daemon::Mode::Normal)
+                .map(|(transport, _)| transport)
+                .unwrap_or_else(|e| panic!("fake daemon: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("hello: {e}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,7 +490,7 @@ mod tests {
     fn the_1_1_methods_are_used_only_when_the_daemon_has_them() {
         let mut link = fake();
         assert!(supports(&link, FEATURE_INSTALL) && supports(&link, FEATURE_TRAILERS));
-        assert_eq!(trailer(&link, "steam-900004").unwrap(), None);
+        assert_eq!(trailer(&link, "steam-900004", TRAILER_WAIT).unwrap(), None);
         let err = install(&link, "steam-900001").unwrap_err();
         assert_eq!(err.kind(), "library.not_installable");
         // A daemon of protocol 1.0 names no such features, and one that names them under

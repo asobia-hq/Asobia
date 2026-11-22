@@ -18,8 +18,10 @@
 //! (protocol 1.1), and a not installed game is played on one only. `game.install` never opens
 //! anything: it answers like the daemon (not installable for an installed game) and counts the
 //! calls (`install_calls`). `game.trailer` answers a clip for one game without a listed
-//! trailer, so the game page's online trailer can be seen (`ASOBIA_FAKE_ONLINE_TRAILER` gives
-//! another URL there, such as a real store stream, to watch it play).
+//! trailer, `pending` for the first 1.5 s as a daemon does while it downloads, so the game
+//! page's online trailer can be seen (`ASOBIA_FAKE_ONLINE_TRAILER` gives another local file
+//! there, such as a trailer a real daemon downloaded, to watch it play). The hostile mode
+//! answers a URL and a `file:` share there, which the window must not play.
 //!
 //! Trailers: with `ASOBIA_FAKE_TRAILERS` set to a folder (the synthetic clips of
 //! `assets/trailers`, made by `scripts/make-trailers.ps1`; `scripts/env.ps1` sets it), a few
@@ -112,6 +114,16 @@ static INSTALL_CALLS: AtomicUsize = AtomicUsize::new(0);
 /// The game whose trailer only `game.trailer` gives (none in its listing).
 pub const ONLINE_TRAILER_ID: &str = "steam-900005";
 
+/// How long `game.trailer` answers `pending` for [`ONLINE_TRAILER_ID`] after it was first
+/// asked, as a daemon does while it downloads.
+const FAKE_DOWNLOAD: Duration = Duration::from_millis(1500);
+
+/// Whether the fake download of the online trailer still runs (started at the first ask).
+fn downloading() -> bool {
+    static FIRST_ASKED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    FIRST_ASKED.get_or_init(Instant::now).elapsed() < FAKE_DOWNLOAD
+}
+
 fn router(mode: Mode) -> Router {
     let library = Arc::new(games(mode, Timestamp::now()));
     let failed_once = Arc::new(AtomicBool::new(false));
@@ -153,16 +165,30 @@ fn router(mode: Mode) -> Router {
         .method::<GameTrailer, _>(move |params: GameRef, _| {
             let game = find(&trailer, &params.game)?;
             let trailer = match game.id.0.as_str() {
-                // ASOBIA_FAKE_ONLINE_TRAILER: a URL of your own (a real store stream, to see it play).
+                // Pending for a moment, as while a daemon downloads it.
+                ONLINE_TRAILER_ID if downloading() => {
+                    return Ok(GameTrailerResult {
+                        trailer: None,
+                        pending: true,
+                    });
+                }
+                // ASOBIA_FAKE_ONLINE_TRAILER: a local file of your own (a trailer a real
+                // daemon downloaded, to see it play).
                 ONLINE_TRAILER_ID => std::env::var("ASOBIA_FAKE_ONLINE_TRAILER")
                     .ok()
                     .filter(|u| !u.is_empty())
                     .or_else(|| trailer_clip("pattern.mp4")),
-                // A location the window must not play, from a hostile daemon.
-                HOSTILE_MARKUP_ID => Some("http://127.0.0.1:9/online.m3u8".into()),
+                // Locations the window must not play, from a hostile daemon.
+                HOSTILE_MARKUP_ID => {
+                    Some("https://video.akamai.steamstatic.com/t/online.m3u8".into())
+                }
+                "local-hostile-long" => Some("file:////192.0.2.1/share/online.m3u8".into()),
                 _ => None,
             };
-            Ok(GameTrailerResult { trailer })
+            Ok(GameTrailerResult {
+                trailer,
+                pending: false,
+            })
         })
         .method::<SavesList, _>(move |params: GameRef, ctx| {
             let state_seq = ctx.events().state_seq();
@@ -740,5 +766,22 @@ mod tests {
         assert_eq!(none.trailer, None);
         let err = client.call::<GameTrailer>(&game("steam-1")).unwrap_err();
         assert!(matches!(err, CallError::Rpc(e) if e.kind == "library.unknown_game"));
+    }
+
+    #[test]
+    fn the_online_trailer_is_pending_first_and_the_link_waits_for_it() {
+        let link = crate::daemon_link::tests_support::fake_link();
+        let started = Instant::now();
+        let trailer =
+            crate::daemon_link::trailer(&link, ONLINE_TRAILER_ID, crate::daemon_link::TRAILER_WAIT)
+                .unwrap();
+        // The answer comes once the fake download is done (a clip when ASOBIA_FAKE_TRAILERS
+        // is set, none otherwise).
+        assert!(started.elapsed() >= FAKE_DOWNLOAD.saturating_sub(Duration::from_millis(1100)));
+        let raw = client(Mode::Normal)
+            .call::<GameTrailer>(&game(ONLINE_TRAILER_ID))
+            .unwrap();
+        assert!(!raw.pending);
+        assert_eq!(raw.trailer, trailer);
     }
 }
