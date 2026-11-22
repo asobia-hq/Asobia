@@ -4,7 +4,7 @@
 //! its `StreamTransport`.
 //!
 //! ```text
-//! daemon:  let mut listener = Listener::bind(&name)?;      // the first one owns the name
+//! daemon:  let mut listener = Listener::bind(&name, 17)?;  // the first one owns the name
 //!          let stream = listener.accept()?;                 // one per client
 //! client:  let stream = Stream::connect(&name, timeout)?;   // NotRunning: nobody listens
 //! both:    let (reader, writer, closer) = stream.into_parts();
@@ -17,12 +17,16 @@
 //!   real daemon.
 //! - **Only the current user.** Windows: the pipe's security descriptor
 //!   names the user as owner and grants access to the user alone, remote
-//!   clients are refused (`PIPE_REJECT_REMOTE_CLIENTS`), and a client checks
-//!   that the pipe it opened is owned by its own user before it sends a
-//!   byte (another user may create a pipe of the same name first). Unix:
-//!   the socket lives in a folder of mode `0700` that belongs to the user
-//!   (checked before binding and before connecting), the socket file has
-//!   mode `0600`. There is no network listener.
+//!   clients are refused (`PIPE_REJECT_REMOTE_CLIENTS`). Unix: the socket
+//!   lives in a folder of mode `0700` that belongs to the user (checked
+//!   before binding and before connecting), the socket file has mode
+//!   `0600`. There is no network listener.
+//! - **Only the daemon at the other end.** Before a client sends a byte, it
+//!   checks the server process: this user, the daemon's program (the same
+//!   file), and on Windows a pipe owned by the user, integrity medium or
+//!   higher, no restricted or app container token ([`Stream::connect`]).
+//! - **The pipe is always full** (Windows): all instances are made at bind
+//!   and reused, so nobody can add one ([`Listener::bind`]).
 //! - **The first instance owns the name.** A second listener on the same
 //!   name fails with [`ChannelError::Taken`] instead of taking over:
 //!   `FILE_FLAG_FIRST_PIPE_INSTANCE` on Windows, a lock file next to the
@@ -42,6 +46,7 @@
 //! user's SID, on Unix the runtime folder holds the user id.
 
 use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 #[cfg(not(windows))]
@@ -60,6 +65,10 @@ mod tests;
 /// How long a write may make no progress before it fails and the
 /// connection is closed.
 pub const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most clients one listener serves at once (Windows: pipe instances;
+/// one wait covers them all).
+pub const MAX_CONNECTIONS: usize = 62;
 
 /// The longest channel name.
 pub const MAX_NAME_LEN: usize = 64;
@@ -97,6 +106,47 @@ impl ChannelName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+impl ChannelName {
+    /// A fresh name next to this one, `<name>-<8 random hex digits>` (the
+    /// name cut to fit), for a daemon whose channel someone else holds.
+    pub fn alternative(&self) -> ChannelName {
+        use std::hash::{BuildHasher, Hasher};
+        // Seeded from the system's randomness, new for every call.
+        let random = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish() as u32;
+        let base: String = self.0.chars().take(MAX_NAME_LEN - 9).collect();
+        ChannelName(format!("{}-{random:08x}", base.trim_end_matches('-')))
+    }
+}
+
+/// The file in the data folder that tells clients where the daemon went
+/// when someone else held its channel (see [`write_redirect`]).
+pub const REDIRECT_FILE: &str = "daemon-channel";
+
+/// Records that the daemon of `base` listens on `actual` instead: the file
+/// [`REDIRECT_FILE`] in `data_dir`, two lines, written whole (a draft
+/// renamed over the old file). The data folder is the user's own; the file
+/// holds no secret and is no trust anchor (a client checks every server it
+/// meets the same way), so a forged one can only send a client to a
+/// channel it then refuses.
+pub fn write_redirect(data_dir: &Path, base: &ChannelName, actual: &ChannelName) -> io::Result<()> {
+    let draft = data_dir.join(format!("{REDIRECT_FILE}.draft"));
+    std::fs::write(&draft, format!("{}\n{}\n", base.0, actual.0))?;
+    std::fs::rename(&draft, data_dir.join(REDIRECT_FILE))
+}
+
+/// The channel recorded for `base` by [`write_redirect`], if any (and if
+/// it is a valid name).
+pub fn read_redirect(data_dir: &Path, base: &ChannelName) -> Option<ChannelName> {
+    let text = std::fs::read_to_string(data_dir.join(REDIRECT_FILE)).ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != base.0 {
+        return None;
+    }
+    ChannelName::new(lines.next()?).ok()
 }
 
 // The name is no secret (any user can work it out from the SID), but it is
@@ -162,10 +212,17 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Starts listening. [`ChannelError::Taken`] if another listener owns
-    /// the name; that listener is left alone.
-    pub fn bind(name: &ChannelName) -> Result<Self, ChannelError> {
-        os::Listener::bind(name.as_str()).map(|inner| Self { inner })
+    /// Starts listening for up to `connections` clients at once (at most
+    /// [`MAX_CONNECTIONS`]). [`ChannelError::Taken`] if another listener
+    /// owns the name; that listener is left alone.
+    ///
+    /// Windows: the pipe gets exactly `connections` instances, all made
+    /// now and none closed while the listener lives (an ended connection's
+    /// instance waits again), so the pipe is always full and nobody can add
+    /// an instance of their own. Unix: the socket takes any number; the
+    /// daemon counts its connections itself.
+    pub fn bind(name: &ChannelName, connections: usize) -> Result<Self, ChannelError> {
+        os::Listener::bind(name.as_str(), connections).map(|inner| Self { inner })
     }
 
     /// Waits for the next client. [`ChannelError::Stopped`] once
@@ -204,8 +261,21 @@ impl Stream {
     /// Opens the channel as a client. [`ChannelError::NotRunning`] at once
     /// when nobody listens; while every instance is busy, waits up to
     /// `timeout` for one.
-    pub fn connect(name: &ChannelName, timeout: Duration) -> Result<Self, ChannelError> {
-        os::Stream::connect(name.as_str(), timeout).map(|inner| Self { inner })
+    ///
+    /// Before anything is sent, the server is checked; anything else is
+    /// [`ChannelError::NotOurs`]. It must be a process of this user running
+    /// the program `server` (compared as files, not by name); on Windows
+    /// also at medium integrity or above, with a token that is neither
+    /// restricted nor an app container's, behind a pipe the user owns. Any
+    /// process of the user may create a pipe of the name first, even at low
+    /// integrity, or add an instance to the daemon's pipe; only the daemon
+    /// itself passes.
+    pub fn connect(
+        name: &ChannelName,
+        timeout: Duration,
+        server: &Path,
+    ) -> Result<Self, ChannelError> {
+        os::Stream::connect(name.as_str(), timeout, server).map(|inner| Self { inner })
     }
 
     /// The reading half, the writing half and a handle that closes both.

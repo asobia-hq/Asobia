@@ -6,7 +6,9 @@
 //! otherwise show it for seconds), no focus, no inherited handles, and
 //! input and output connected to nothing. It runs in a process group of
 //! its own, so a Ctrl+C in the terminal that started the window does not
-//! reach it. Dropping the [`Background`] leaves it running.
+//! reach it, and on Windows it leaves the starter's job object when the job
+//! allows that (`CREATE_BREAKAWAY_FROM_JOB`, tried first, then without).
+//! Dropping the [`Background`] leaves it running.
 //!
 //! For games use `processes::TrackedTree`: it follows a whole process tree.
 
@@ -61,11 +63,11 @@ mod os {
     use std::ptr;
     use std::time::Duration;
 
-    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{
-        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-        GetExitCodeProcess, PROCESS_INFORMATION, STARTF_FORCEOFFFEEDBACK, STARTUPINFOW,
-        TerminateProcess, WaitForSingleObject,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION,
+        STARTF_FORCEOFFFEEDBACK, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
     };
 
     pub(super) struct Child {
@@ -133,26 +135,36 @@ mod os {
             dwFlags: STARTF_FORCEOFFFEEDBACK,
             ..STARTUPINFOW::default()
         };
+        let base = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
         let mut info = PROCESS_INFORMATION::default();
-        // SAFETY: every string is NUL-terminated and lives for the call;
-        // the command line buffer is mutable as CreateProcessW wants; no
-        // handles are inherited; the two handles returned are ours.
-        let ok = unsafe {
-            CreateProcessW(
-                application.as_ptr(),
-                line.as_mut_ptr(),
-                ptr::null(),
-                ptr::null(),
-                0,
-                CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                ptr::null(),
-                dir.as_ref().map_or(ptr::null(), |d| d.as_ptr()),
-                &startup,
-                &mut info,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
+        // Out of this process's job when the job allows it, so the helper
+        // is not ended with a terminal or tool that started the window;
+        // a job that does not allow it refuses the first try.
+        for flags in [base | CREATE_BREAKAWAY_FROM_JOB, base] {
+            // SAFETY: every string is NUL-terminated and lives for the call;
+            // the command line buffer is mutable as CreateProcessW wants; no
+            // handles are inherited; the two handles returned are ours.
+            let ok = unsafe {
+                CreateProcessW(
+                    application.as_ptr(),
+                    line.as_mut_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                    flags,
+                    ptr::null(),
+                    dir.as_ref().map_or(ptr::null(), |d| d.as_ptr()),
+                    &startup,
+                    &mut info,
+                )
+            };
+            if ok != 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if flags == base || error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+                return Err(error);
+            }
         }
         // SAFETY: both handles are fresh and ours; the thread handle is
         // not needed and closes right here.

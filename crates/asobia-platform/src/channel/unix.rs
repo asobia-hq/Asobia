@@ -69,16 +69,44 @@ fn private_folder(create: bool) -> Result<PathBuf, ChannelError> {
     }
 }
 
-/// This process's effective user id, from `/proc/self/status` (the
-/// standard library has no call for it).
+/// This process's effective user id.
 fn effective_uid() -> io::Result<u32> {
-    let status = fs::read_to_string("/proc/self/status")?;
-    status
-        .lines()
-        .find_map(|line| line.strip_prefix("Uid:"))
-        .and_then(|ids| ids.split_whitespace().nth(1))
-        .and_then(|id| id.parse().ok())
-        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    Ok(unsafe { libc::geteuid() })
+}
+
+/// Whether the process at the other end is the daemon: same user (by the
+/// socket's peer credentials, `SO_PEERCRED`), running `program` (its
+/// `/proc/<pid>/exe` is the same file). Linux only, as `SO_PEERCRED` and
+/// `/proc` are.
+fn server_is_trusted(stream: &UnixStream, program: &Path) -> io::Result<bool> {
+    use std::os::unix::io::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: a valid socket; `cred` and `len` describe a writable ucred.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if cred.uid != effective_uid()? || cred.pid <= 0 {
+        return Ok(false);
+    }
+    let id = |m: fs::Metadata| (m.dev(), m.ino());
+    let exe = fs::metadata(format!("/proc/{}/exe", cred.pid)).map(id);
+    let want = fs::metadata(program).map(id);
+    Ok(matches!((exe, want), (Ok(a), Ok(b)) if a == b))
 }
 
 fn socket_paths(dir: &Path, name: &str) -> Result<(PathBuf, PathBuf), ChannelError> {
@@ -98,7 +126,7 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    pub(super) fn bind(name: &str) -> Result<Self, ChannelError> {
+    pub(super) fn bind(name: &str, _connections: usize) -> Result<Self, ChannelError> {
         let dir = private_folder(true)?;
         let (socket, lock_path) = socket_paths(&dir, name)?;
         let lock = OpenOptions::new()
@@ -192,11 +220,20 @@ impl Stream {
         })
     }
 
-    pub(super) fn connect(name: &str, _timeout: Duration) -> Result<Self, ChannelError> {
+    pub(super) fn connect(
+        name: &str,
+        _timeout: Duration,
+        server: &Path,
+    ) -> Result<Self, ChannelError> {
         let dir = private_folder(false)?;
         let (socket, _) = socket_paths(&dir, name)?;
         match UnixStream::connect(&socket) {
-            Ok(stream) => Stream::new(stream).map_err(ChannelError::Io),
+            Ok(stream) => {
+                if !server_is_trusted(&stream, server).map_err(ChannelError::Io)? {
+                    return Err(ChannelError::NotOurs);
+                }
+                Stream::new(stream).map_err(ChannelError::Io)
+            }
             Err(e) => Err(match e.kind() {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
                     ChannelError::NotRunning

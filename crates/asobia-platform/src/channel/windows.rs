@@ -20,10 +20,14 @@
 //!   (`ERROR_NO_DATA`, the "dead pipe") is disconnected and the instance
 //!   waits again.
 
+use std::ffi::OsString;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
@@ -37,22 +41,24 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    EqualSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsTokenRestricted,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel,
+    TokenIsAppContainer, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
-    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-    WriteFile,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    FILE_SHARE_NONE, GetFileInformationByHandle, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
+    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, ResetEvent, SetEvent,
+    CreateEventW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ResetEvent, SetEvent,
     WaitForMultipleObjects, WaitForSingleObject,
 };
 
@@ -150,36 +156,13 @@ impl UserSid {
         }
         // SAFETY: a fresh token handle nobody else owns.
         let token = unsafe { OwnedHandle::from_raw_handle(token) };
-        let mut needed = 0u32;
-        // SAFETY: a null buffer of length 0 only asks for the size.
-        unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                ptr::null_mut(),
-                0,
-                &mut needed,
-            )
-        };
-        if last_error() != ERROR_INSUFFICIENT_BUFFER || needed == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
-        let len = u32::try_from(buffer.len() * 8).map_err(|_| io::ErrorKind::InvalidData)?;
-        // SAFETY: `buffer` has room for `len` bytes, at least `needed`.
-        let ok = unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                len,
-                &mut needed,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { buffer })
+        Self::of_token(&token)
+    }
+
+    fn of_token(token: &OwnedHandle) -> io::Result<Self> {
+        Ok(Self {
+            buffer: token_info(token, TokenUser)?,
+        })
     }
 
     /// Points into `self.buffer`; valid while `self` lives.
@@ -208,6 +191,140 @@ impl UserSid {
         // SAFETY: both point to valid SIDs for the duration of the call.
         unsafe { EqualSid(self.psid(), other) != 0 }
     }
+}
+
+/// One kind of information about a token, in a buffer aligned for any of
+/// the structures the system writes there.
+fn token_info(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
+    let mut needed = 0u32;
+    // SAFETY: a null buffer of length 0 only asks for the size.
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    if last_error() != ERROR_INSUFFICIENT_BUFFER || needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+    let len = u32::try_from(buffer.len() * 8).map_err(|_| io::ErrorKind::InvalidData)?;
+    // SAFETY: `buffer` has room for `len` bytes, at least `needed`.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            buffer.as_mut_ptr().cast(),
+            len,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(buffer)
+}
+
+/// `SECURITY_MANDATORY_MEDIUM_RID`: the integrity of a normal program.
+const MEDIUM_INTEGRITY: u32 = 0x2000;
+
+/// Whether the process at the other end of `pipe` is one the client may
+/// talk to: a process of this user, at medium integrity or above, with a
+/// token that is neither restricted nor an app container's, running
+/// `program` (compared as files: same volume, same file id). Anyone of
+/// this user, even a low integrity process, can make a pipe owned by the
+/// user; only the expected daemon passes all of this.
+fn server_is_trusted(pipe: &OwnedHandle, me: &UserSid, program: &Path) -> io::Result<bool> {
+    let mut pid = 0u32;
+    // SAFETY: a valid client pipe handle; `pid` receives the server's id.
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: plain call; a null answer means no access (or no process).
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Ok(false);
+    }
+    // SAFETY: a fresh process handle nobody else owns.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: a valid process handle; `token` receives a handle we own.
+    if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } == 0 {
+        return Ok(false);
+    }
+    // SAFETY: a fresh token handle nobody else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    if !me.is(UserSid::of_token(&token)?.psid()) {
+        return Ok(false);
+    }
+    let label = token_info(&token, TokenIntegrityLevel)?;
+    // SAFETY: the buffer holds the TOKEN_MANDATORY_LABEL the system wrote,
+    // aligned for it; its SID points into the buffer, which lives on.
+    let rid = unsafe {
+        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return Ok(false);
+        }
+        *GetSidSubAuthority(sid, u32::from(count) - 1)
+    };
+    if rid < MEDIUM_INTEGRITY {
+        return Ok(false);
+    }
+    // SAFETY: a valid token handle.
+    if unsafe { IsTokenRestricted(token.as_raw_handle()) } != 0 {
+        return Ok(false);
+    }
+    let container = token_info(&token, TokenIsAppContainer)?;
+    if container.first().is_some_and(|&v| v as u32 != 0) {
+        return Ok(false);
+    }
+    let Some(image) = image_of(&process) else {
+        return Ok(false);
+    };
+    Ok(same_file(&image, program))
+}
+
+/// The full path of a process's program.
+fn image_of(process: &OwnedHandle) -> Option<PathBuf> {
+    let mut buffer = vec![0u16; 32 * 1024];
+    let mut len = u32::try_from(buffer.len()).ok()?;
+    // SAFETY: a valid process handle; `buffer` has room for `len` units.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            process.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            buffer.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    buffer.truncate(len as usize);
+    Some(PathBuf::from(OsString::from_wide(&buffer)))
+}
+
+/// Whether two paths name the same file (volume and file id), so case,
+/// short names and other spellings do not matter.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |path: &Path| -> Option<(u32, u32, u32)> {
+        let file = std::fs::File::open(path).ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: a valid handle; `info` receives the information.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return None;
+        }
+        Some((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
+    };
+    matches!((id(a), id(b)), (Some(x), Some(y)) if x == y)
 }
 
 /// Copies a NUL-terminated UTF-16 string.
@@ -264,31 +381,145 @@ impl Drop for Descriptor {
     }
 }
 
+/// The most instances a listener can hold: one wait covers them all, and
+/// `WaitForMultipleObjects` takes at most 64 handles (two are ours).
+pub(super) const MAX_INSTANCES: usize = super::MAX_CONNECTIONS;
+
+/// The daemon's end of the pipe: a fixed pool of instances.
+///
+/// All `instances` are created at bind, with `nMaxInstances` set to that
+/// number, and none is ever closed while the listener lives: an instance
+/// whose connection ended is disconnected and waits again. So the pipe is
+/// always full, and nobody else (another process of the same user
+/// included) can add an instance to intercept the next client.
 pub(super) struct Listener {
-    path: Vec<u16>,
-    user: UserSid,
-    descriptor: Descriptor,
-    /// The instance that waits for the next client.
-    waiting: Option<OwnedHandle>,
-    connected: Event,
+    /// Instances waiting for a client (a `ConnectNamedPipe` may be pending).
+    slots: Vec<Slot>,
+    /// Instances of ended connections, coming back.
+    pool: Arc<Pool>,
     stop: Arc<Event>,
 }
 
-/// What waiting for a client on one instance ended with.
-enum Connect {
-    Connected,
-    /// The client left before we saw it; the instance can wait again
-    /// after a disconnect.
-    Gone,
-    Stopped,
+/// One waiting instance. The OVERLAPPED is boxed: it stays where it is
+/// while the system may still write to it.
+struct Slot {
+    /// `None` once handed out with its connection.
+    pipe: Option<OwnedHandle>,
+    event: Event,
+    ov: Box<OVERLAPPED>,
+    pending: bool,
+}
+
+// SAFETY: the OVERLAPPED's raw event handle belongs to the slot's own
+// event; the slot is used by one thread at a time (the listener's).
+unsafe impl Send for Slot {}
+
+/// Where an instance goes back to when its connection ends.
+pub(super) struct Pool {
+    returned: Mutex<Vec<OwnedHandle>>,
+    event: Event,
+    /// False once the listener is gone: returned instances are closed.
+    open: AtomicBool,
+}
+
+impl Pool {
+    fn give_back(&self, pipe: OwnedHandle) {
+        if !self.open.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(mut returned) = self.returned.lock() {
+            returned.push(pipe);
+        }
+        self.event.set();
+    }
+}
+
+impl Slot {
+    fn raw(&self) -> HANDLE {
+        self.pipe
+            .as_ref()
+            .map_or(ptr::null_mut(), AsRawHandle::as_raw_handle)
+    }
+
+    fn new(pipe: OwnedHandle) -> io::Result<Self> {
+        Ok(Self {
+            pipe: Some(pipe),
+            event: Event::new()?,
+            ov: Box::new(OVERLAPPED::default()),
+            pending: false,
+        })
+    }
+
+    /// Starts waiting for a client, unless it already waits. `true`: a
+    /// client is connected already.
+    fn listen(&mut self) -> io::Result<bool> {
+        loop {
+            if self.pending {
+                return Ok(false);
+            }
+            self.event.reset();
+            *self.ov = OVERLAPPED {
+                hEvent: self.event.raw(),
+                ..OVERLAPPED::default()
+            };
+            // SAFETY: the boxed OVERLAPPED stays put until the operation
+            // has ended (`finish`, or the cancel in `Drop`).
+            if unsafe { ConnectNamedPipe(self.raw(), &mut *self.ov) } != 0 {
+                return Ok(true);
+            }
+            match last_error() {
+                ERROR_PIPE_CONNECTED => return Ok(true),
+                ERROR_IO_PENDING => self.pending = true,
+                // The client left before we saw it (the "dead pipe").
+                ERROR_NO_DATA => self.disconnect(),
+                code => return Err(os_error(code)),
+            }
+        }
+    }
+
+    /// The pending wait ended (its event is set): whether a client is
+    /// there now.
+    fn finish(&mut self) -> bool {
+        let mut ignored = 0u32;
+        // SAFETY: the operation described by `ov` has ended (its event was
+        // set), so this does not wait.
+        let ok = unsafe { GetOverlappedResult(self.raw(), &*self.ov, &mut ignored, 1) } != 0;
+        self.pending = false;
+        if !ok {
+            self.disconnect();
+        }
+        ok
+    }
+
+    fn disconnect(&self) {
+        // SAFETY: a valid server instance handle.
+        unsafe { DisconnectNamedPipe(self.raw()) };
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if self.pending && self.pipe.is_some() {
+            let pipe = self.raw();
+            let mut ignored = 0u32;
+            // SAFETY: cancels the slot's own operation and waits for it to
+            // end before the OVERLAPPED is freed.
+            unsafe {
+                CancelIoEx(pipe, &*self.ov);
+                GetOverlappedResult(pipe, &*self.ov, &mut ignored, 1);
+            }
+        }
+    }
 }
 
 impl Listener {
-    pub(super) fn bind(name: &str) -> Result<Self, ChannelError> {
+    pub(super) fn bind(name: &str, instances: usize) -> Result<Self, ChannelError> {
+        let instances = instances.clamp(1, MAX_INSTANCES);
         let user = UserSid::current().map_err(ChannelError::Io)?;
         let descriptor = Descriptor::for_user(&user).map_err(ChannelError::Io)?;
         let path = pipe_path(name);
-        let first = match create_instance(&path, &descriptor, true) {
+        let max = u32::try_from(instances).unwrap_or(1);
+        let first = match create_instance(&path, &descriptor, true, max) {
             Ok(handle) => handle,
             // FILE_FLAG_FIRST_PIPE_INSTANCE fails with "access denied" when
             // the name is in use, whoever made it.
@@ -297,12 +528,28 @@ impl Listener {
             }
             Err(e) => return Err(ChannelError::Io(e)),
         };
+        let mut slots = vec![Slot::new(first).map_err(ChannelError::Io)?];
+        while slots.len() < instances {
+            // Made without the first-instance flag, so its owner is checked:
+            // had someone added instances in between, ours could not be
+            // made (the pipe is full) or would not be ours.
+            let pipe = match create_instance(&path, &descriptor, false, max) {
+                Ok(pipe) => pipe,
+                Err(e) if is_code(&e, ERROR_PIPE_BUSY) => return Err(ChannelError::NotOurs),
+                Err(e) => return Err(ChannelError::Io(e)),
+            };
+            if !owned_by(&pipe, &user).map_err(ChannelError::Io)? {
+                return Err(ChannelError::NotOurs);
+            }
+            slots.push(Slot::new(pipe).map_err(ChannelError::Io)?);
+        }
         Ok(Self {
-            path,
-            user,
-            descriptor,
-            waiting: Some(first),
-            connected: Event::new().map_err(ChannelError::Io)?,
+            slots,
+            pool: Arc::new(Pool {
+                returned: Mutex::new(Vec::new()),
+                event: Event::new().map_err(ChannelError::Io)?,
+                open: AtomicBool::new(true),
+            }),
             stop: Arc::new(Event::new().map_err(ChannelError::Io)?),
         })
     }
@@ -312,85 +559,49 @@ impl Listener {
             if self.stop.is_set() {
                 return Err(ChannelError::Stopped);
             }
-            let instance = match self.waiting.take() {
-                Some(handle) => handle,
-                None => self.next_instance()?,
-            };
-            match self.wait_for_client(&instance).map_err(ChannelError::Io)? {
-                Connect::Connected => {
-                    // The next instance waits before this one is handed out,
-                    // so the name stays ours. If it cannot be made now, the
-                    // next accept tries again.
-                    self.waiting = self.next_instance().ok();
-                    let stream = Stream::new(instance, true).map_err(ChannelError::Io)?;
-                    return Ok(super::Stream { inner: stream });
-                }
-                Connect::Gone => {
-                    // SAFETY: a valid server instance handle.
-                    unsafe { DisconnectNamedPipe(instance.as_raw_handle()) };
-                    self.waiting = Some(instance);
-                }
-                Connect::Stopped => {
-                    self.waiting = Some(instance);
-                    return Err(ChannelError::Stopped);
+            self.take_back()?;
+            for i in 0..self.slots.len() {
+                if self.slots[i].listen().map_err(ChannelError::Io)? {
+                    return self.hand_out(i);
                 }
             }
+            let mut handles: Vec<HANDLE> = self.slots.iter().map(|s| s.event.raw()).collect();
+            handles.push(self.pool.event.raw());
+            handles.push(self.stop.raw());
+            let count = u32::try_from(handles.len()).map_err(|_| ChannelError::NotOurs)?;
+            // SAFETY: at most 64 valid event handles.
+            let woke = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, INFINITE) };
+            let index = woke.wrapping_sub(WAIT_OBJECT_0) as usize;
+            if index < self.slots.len() {
+                if self.slots[index].finish() {
+                    return self.hand_out(index);
+                }
+            } else if index >= handles.len() {
+                return Err(ChannelError::Io(io::Error::last_os_error()));
+            }
+            // The pool's or the stop event: the loop looks at both.
         }
     }
 
-    /// One more instance of our pipe. Made without the first-instance flag
-    /// (ours exist), so its owner is checked: had all of ours closed and
-    /// someone else made a pipe of the name meanwhile, letting us in, this
-    /// instance would belong to theirs. It is refused instead.
-    fn next_instance(&self) -> Result<OwnedHandle, ChannelError> {
-        let instance =
-            create_instance(&self.path, &self.descriptor, false).map_err(ChannelError::Io)?;
-        if owned_by(&instance, &self.user).map_err(ChannelError::Io)? {
-            Ok(instance)
-        } else {
-            Err(ChannelError::NotOurs)
-        }
-    }
-
-    fn wait_for_client(&self, instance: &OwnedHandle) -> io::Result<Connect> {
-        let pipe = instance.as_raw_handle();
-        self.connected.reset();
-        let mut ov = OVERLAPPED {
-            hEvent: self.connected.raw(),
-            ..OVERLAPPED::default()
+    /// Instances of ended connections wait for clients again.
+    fn take_back(&mut self) -> Result<(), ChannelError> {
+        self.pool.event.reset();
+        let returned: Vec<OwnedHandle> = match self.pool.returned.lock() {
+            Ok(mut returned) => returned.drain(..).collect(),
+            Err(_) => Vec::new(),
         };
-        // SAFETY: `ov` lives on this stack frame until the operation has
-        // ended (we wait for it below in every case).
-        if unsafe { ConnectNamedPipe(pipe, &mut ov) } != 0 {
-            return Ok(Connect::Connected);
+        for pipe in returned {
+            self.slots.push(Slot::new(pipe).map_err(ChannelError::Io)?);
         }
-        match last_error() {
-            ERROR_PIPE_CONNECTED => return Ok(Connect::Connected),
-            ERROR_NO_DATA => return Ok(Connect::Gone),
-            ERROR_IO_PENDING => {}
-            code => return Err(os_error(code)),
-        }
-        let handles = [self.connected.raw(), self.stop.raw()];
-        // SAFETY: two valid event handles.
-        let woke = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
-        let stopped = woke != WAIT_OBJECT_0;
-        if stopped {
-            // SAFETY: cancels only this operation of this handle.
-            unsafe { CancelIoEx(pipe, &ov) };
-        }
-        let mut ignored = 0u32;
-        // SAFETY: waits for the operation `ov` describes to end.
-        let ok = unsafe { GetOverlappedResult(pipe, &ov, &mut ignored, 1) } != 0;
-        if stopped {
-            return Ok(Connect::Stopped);
-        }
-        if ok {
-            return Ok(Connect::Connected);
-        }
-        match last_error() {
-            ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED => Ok(Connect::Gone),
-            code => Err(os_error(code)),
-        }
+        Ok(())
+    }
+
+    fn hand_out(&mut self, index: usize) -> Result<super::Stream, ChannelError> {
+        let mut slot = self.slots.swap_remove(index);
+        // Not pending: the OVERLAPPED is free, and the handle goes.
+        let pipe = slot.pipe.take().ok_or(ChannelError::NotOurs)?;
+        let stream = Stream::new(pipe, Some(Arc::clone(&self.pool))).map_err(ChannelError::Io)?;
+        Ok(super::Stream { inner: stream })
     }
 
     pub(super) fn stopper(&self) -> ListenerStopper {
@@ -398,7 +609,19 @@ impl Listener {
     }
 }
 
-fn create_instance(path: &[u16], descriptor: &Descriptor, first: bool) -> io::Result<OwnedHandle> {
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // Instances still in use close with their connections.
+        self.pool.open.store(false, Ordering::Release);
+    }
+}
+
+fn create_instance(
+    path: &[u16],
+    descriptor: &Descriptor,
+    first: bool,
+    max_instances: u32,
+) -> io::Result<OwnedHandle> {
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0,
@@ -416,7 +639,7 @@ fn create_instance(path: &[u16], descriptor: &Descriptor, first: bool) -> io::Re
             path.as_ptr(),
             open_mode,
             pipe_mode,
-            PIPE_UNLIMITED_INSTANCES,
+            max_instances,
             PIPE_BUFFER,
             PIPE_BUFFER,
             0,
@@ -453,8 +676,10 @@ impl ListenerStopper {
 struct Shared {
     pipe: RwLock<Option<OwnedHandle>>,
     closed: Event,
-    /// The daemon's end: closing also disconnects the client first.
-    server: bool,
+    /// The daemon's end: closing disconnects the client and gives the
+    /// instance back to the listener's pool (it is never closed while the
+    /// listener lives).
+    pool: Option<Arc<Pool>>,
 }
 
 impl Shared {
@@ -466,11 +691,20 @@ impl Shared {
             return;
         };
         if let Some(handle) = pipe.take()
-            && self.server
+            && let Some(pool) = &self.pool
         {
-            // SAFETY: a valid server instance handle, closed right after.
+            // SAFETY: a valid server instance handle.
             unsafe { DisconnectNamedPipe(handle.as_raw_handle()) };
+            pool.give_back(handle);
         }
+    }
+}
+
+// A server instance dropped without a close (a stream never split, or the
+// last half gone) still goes back to the pool.
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -550,19 +784,23 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    fn new(pipe: OwnedHandle, server: bool) -> io::Result<Self> {
+    fn new(pipe: OwnedHandle, pool: Option<Arc<Pool>>) -> io::Result<Self> {
         Ok(Self {
             shared: Arc::new(Shared {
                 pipe: RwLock::new(Some(pipe)),
                 closed: Event::new()?,
-                server,
+                pool,
             }),
             read_event: Event::new()?,
             write_event: Event::new()?,
         })
     }
 
-    pub(super) fn connect(name: &str, timeout: Duration) -> Result<Self, ChannelError> {
+    pub(super) fn connect(
+        name: &str,
+        timeout: Duration,
+        server: &Path,
+    ) -> Result<Self, ChannelError> {
         let path = pipe_path(name);
         let me = UserSid::current().map_err(ChannelError::Io)?;
         let deadline = Instant::now() + timeout;
@@ -582,10 +820,12 @@ impl Stream {
             if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
                 // SAFETY: a fresh, valid handle nobody else owns.
                 let pipe = unsafe { OwnedHandle::from_raw_handle(handle) };
-                if !owned_by(&pipe, &me).map_err(ChannelError::Io)? {
+                if !owned_by(&pipe, &me).map_err(ChannelError::Io)?
+                    || !server_is_trusted(&pipe, &me, server).map_err(ChannelError::Io)?
+                {
                     return Err(ChannelError::NotOurs);
                 }
-                return Stream::new(pipe, false).map_err(ChannelError::Io);
+                return Stream::new(pipe, None).map_err(ChannelError::Io);
             }
             match last_error() {
                 ERROR_FILE_NOT_FOUND => return Err(ChannelError::NotRunning),
@@ -734,23 +974,133 @@ mod tests {
     #[test]
     fn the_pipe_is_owned_by_this_user() {
         let name = super::super::tests::unique_name("owner");
-        let mut listener = Listener::bind(name.as_str()).unwrap();
+        let mut listener = Listener::bind(name.as_str(), 3).unwrap();
         let stop = listener.stopper();
         let server = std::thread::spawn(move || {
             let accepted = listener.accept();
             stop.stop();
-            // The instance made for the next client passed the same check.
-            let next_is_ours = listener
-                .waiting
-                .as_ref()
-                .map(|next| owned_by(next, &listener.user).unwrap());
-            (accepted.is_ok(), next_is_ours)
+            // The listener goes, the connection stays.
+            accepted
         });
-        let client = Stream::connect(name.as_str(), Duration::from_secs(2)).unwrap();
+        let program = std::env::current_exe().unwrap();
+        let client = Stream::connect(name.as_str(), Duration::from_secs(2), &program).unwrap();
+        let accepted = server.join().unwrap().unwrap();
         let me = UserSid::current().unwrap();
         let pipe = client.shared.pipe.read().unwrap();
         assert!(owned_by(pipe.as_ref().unwrap(), &me).unwrap());
-        drop(pipe);
-        assert_eq!(server.join().unwrap(), (true, Some(true)));
+        drop((pipe, accepted));
+    }
+
+    /// Red team M3: the pipe is full from the start (all instances made at
+    /// bind, none ever closed), so nobody, the same user included, can add
+    /// an instance to wait for the next client. (The server process id a
+    /// client can ask for is the pipe's first creator for every instance,
+    /// tested 22.11.2026, so a client could not tell such an instance
+    /// apart.) And an instance of an ended connection waits again.
+    #[test]
+    fn nobody_can_add_an_instance_and_ended_connections_free_theirs() {
+        let name = super::super::tests::unique_name("full");
+        let mut listener = Listener::bind(name.as_str(), 2).unwrap();
+        let user = UserSid::current().unwrap();
+        let descriptor = Descriptor::for_user(&user).unwrap();
+        let path = pipe_path(name.as_str());
+        for max in [
+            2,
+            10,
+            windows_sys::Win32::System::Pipes::PIPE_UNLIMITED_INSTANCES,
+        ] {
+            let extra = create_instance(&path, &descriptor, false, max);
+            assert!(
+                matches!(&extra, Err(e) if is_code(e, ERROR_PIPE_BUSY)),
+                "an extra instance was made (max {max})"
+            );
+        }
+        let program = std::env::current_exe().unwrap();
+        let stop = listener.stopper();
+        let server = std::thread::spawn(move || {
+            let mut served = Vec::new();
+            while let Ok(stream) = listener.accept() {
+                served.push(stream);
+                if served.len() == 2 {
+                    // Ends the first connection: its instance waits again.
+                    served.remove(0);
+                }
+            }
+            served.len()
+        });
+        for _ in 0..5 {
+            let client = Stream::connect(name.as_str(), Duration::from_secs(5), &program).unwrap();
+            drop(client);
+        }
+        stop.stop();
+        assert!(server.join().unwrap() <= 2);
+    }
+
+    use crate::background::{Background, spawn_background};
+
+    /// Ends the helper if a test fails first (only our own child).
+    struct Helper(Background);
+
+    impl Drop for Helper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+
+    fn powershell() -> PathBuf {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+    }
+
+    /// A PowerShell that listens on `name` (another instance of the pipe
+    /// if it exists, the first one otherwise) and waits.
+    fn rogue(program: &Path, name: &str) -> Helper {
+        let script = format!(
+            "$s = New-Object System.IO.Pipes.NamedPipeServerStream('{name}', 'InOut', 254, \
+             'Byte', 'None'); $s.WaitForConnection(); Start-Sleep -Seconds 30"
+        );
+        let args: Vec<OsString> = ["-NoProfile", "-NonInteractive", "-Command", &script]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        Helper(spawn_background(program, &args, None).unwrap())
+    }
+
+    /// Connects until something other than "not there yet" or "busy" comes.
+    fn connect_when_up(name: &str, program: &Path) -> Result<Stream, ChannelError> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            match Stream::connect(name, Duration::from_millis(500), program) {
+                Err(ChannelError::NotRunning | ChannelError::Busy) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Red team H1: a low integrity process of the user squats the name.
+    /// Its pipe is owned by the user, and it even runs the program the
+    /// client expects (a copy labelled low): the integrity check refuses it.
+    #[test]
+    fn a_low_integrity_squatter_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("powershell.exe");
+        std::fs::copy(powershell(), &copy).unwrap();
+        let icacls =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\icacls.exe");
+        let labelled = std::process::Command::new(icacls)
+            .arg(&copy)
+            .args(["/setintegritylevel", "low"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(labelled.success(), "a user may lower the label of a file");
+        let name = super::super::tests::unique_name("lowil");
+        let _rogue = rogue(&copy, name.as_str());
+        assert!(matches!(
+            connect_when_up(name.as_str(), &copy),
+            Err(ChannelError::NotOurs)
+        ));
     }
 }

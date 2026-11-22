@@ -31,10 +31,20 @@ pub(super) fn unique_name(tag: &str) -> ChannelName {
 
 const WAIT: Duration = Duration::from_secs(5);
 
+/// The listeners of these tests run in the test process, so the server
+/// program a client accepts is the test program itself.
+fn this_program() -> std::path::PathBuf {
+    std::env::current_exe().unwrap()
+}
+
+fn connect(name: &ChannelName) -> Result<Stream, ChannelError> {
+    Stream::connect(name, WAIT, &this_program())
+}
+
 /// A listener that echoes every line of every client, each on its own
 /// thread, until stopped.
 fn echo_server(name: &ChannelName) -> (ListenerStopper, thread::JoinHandle<usize>) {
-    let mut listener = Listener::bind(name).unwrap();
+    let mut listener = Listener::bind(name, 4).unwrap();
     let stopper = listener.stopper();
     let handle = thread::spawn(move || {
         let mut served = 0;
@@ -66,7 +76,7 @@ fn ask(reader: &mut BufReader<Reader>, writer: &mut Writer, line: &str) -> Strin
 fn a_line_goes_there_and_back() {
     let name = unique_name("trip");
     let (stop, server) = echo_server(&name);
-    let (reader, mut writer, _closer) = Stream::connect(&name, WAIT).unwrap().into_parts();
+    let (reader, mut writer, _closer) = connect(&name).unwrap().into_parts();
     let mut reader = BufReader::new(reader);
     assert_eq!(ask(&mut reader, &mut writer, "hello"), "echo hello");
     // A long line crosses the system's buffers in several pieces.
@@ -80,8 +90,8 @@ fn a_line_goes_there_and_back() {
 fn two_clients_talk_at_the_same_time() {
     let name = unique_name("two");
     let (stop, server) = echo_server(&name);
-    let (a_in, mut a_out, _a) = Stream::connect(&name, WAIT).unwrap().into_parts();
-    let (b_in, mut b_out, _b) = Stream::connect(&name, WAIT).unwrap().into_parts();
+    let (a_in, mut a_out, _a) = connect(&name).unwrap().into_parts();
+    let (b_in, mut b_out, _b) = connect(&name).unwrap().into_parts();
     let (mut a_in, mut b_in) = (BufReader::new(a_in), BufReader::new(b_in));
     assert_eq!(ask(&mut b_in, &mut b_out, "from b"), "echo from b");
     assert_eq!(ask(&mut a_in, &mut a_out, "from a"), "echo from a");
@@ -92,13 +102,13 @@ fn two_clients_talk_at_the_same_time() {
 #[test]
 fn a_second_listener_is_refused_and_the_first_keeps_the_name() {
     let name = unique_name("second");
-    let first = Listener::bind(&name).unwrap();
-    assert!(matches!(Listener::bind(&name), Err(ChannelError::Taken)));
+    let first = Listener::bind(&name, 4).unwrap();
+    assert!(matches!(Listener::bind(&name, 4), Err(ChannelError::Taken)));
     drop(first);
     // Once the first is gone, the name is free again.
     let (stop, server) = echo_server(&name);
-    assert!(matches!(Listener::bind(&name), Err(ChannelError::Taken)));
-    let (reader, mut writer, _closer) = Stream::connect(&name, WAIT).unwrap().into_parts();
+    assert!(matches!(Listener::bind(&name, 4), Err(ChannelError::Taken)));
+    let (reader, mut writer, _closer) = connect(&name).unwrap().into_parts();
     assert_eq!(
         ask(&mut BufReader::new(reader), &mut writer, "still"),
         "echo still"
@@ -111,17 +121,14 @@ fn a_second_listener_is_refused_and_the_first_keeps_the_name() {
 fn nobody_listening_is_told_at_once() {
     let name = unique_name("nobody");
     let started = Instant::now();
-    assert!(matches!(
-        Stream::connect(&name, WAIT),
-        Err(ChannelError::NotRunning)
-    ));
+    assert!(matches!(connect(&name), Err(ChannelError::NotRunning)));
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
 #[test]
 fn stop_ends_a_waiting_accept_and_every_later_one() {
     let name = unique_name("stop");
-    let mut listener = Listener::bind(&name).unwrap();
+    let mut listener = Listener::bind(&name, 4).unwrap();
     let stopper = listener.stopper();
     let waiting = thread::spawn(move || {
         let first = listener.accept().err().map(|e| e.kind());
@@ -138,9 +145,9 @@ fn stop_ends_a_waiting_accept_and_every_later_one() {
 #[test]
 fn closing_ends_a_read_blocked_on_another_thread() {
     let name = unique_name("closeread");
-    let mut listener = Listener::bind(&name).unwrap();
+    let mut listener = Listener::bind(&name, 4).unwrap();
     let server = thread::spawn(move || listener.accept().map(Stream::into_parts));
-    let (mut reader, _writer, closer) = Stream::connect(&name, WAIT).unwrap().into_parts();
+    let (mut reader, _writer, closer) = connect(&name).unwrap().into_parts();
     let _server_side = server.join().unwrap().unwrap();
     let blocked = thread::spawn(move || {
         let mut buf = [0u8; 16];
@@ -157,9 +164,9 @@ fn closing_ends_a_read_blocked_on_another_thread() {
 #[test]
 fn closing_ends_a_write_to_a_side_that_does_not_read() {
     let name = unique_name("closewrite");
-    let mut listener = Listener::bind(&name).unwrap();
+    let mut listener = Listener::bind(&name, 4).unwrap();
     let server = thread::spawn(move || listener.accept().map(Stream::into_parts));
-    let (_reader, mut writer, closer) = Stream::connect(&name, WAIT).unwrap().into_parts();
+    let (_reader, mut writer, closer) = connect(&name).unwrap().into_parts();
     // The server takes the connection and never reads from it.
     let _server_side = server.join().unwrap().unwrap();
     let blocked = thread::spawn(move || {
@@ -185,9 +192,9 @@ fn closing_ends_a_write_to_a_side_that_does_not_read() {
 #[test]
 fn a_write_that_makes_no_progress_gives_up() {
     let name = unique_name("stall");
-    let mut listener = Listener::bind(&name).unwrap();
+    let mut listener = Listener::bind(&name, 4).unwrap();
     let server = thread::spawn(move || listener.accept().map(Stream::into_parts));
-    let (_reader, mut writer, _closer) = Stream::connect(&name, WAIT).unwrap().into_parts();
+    let (_reader, mut writer, _closer) = connect(&name).unwrap().into_parts();
     let _server_side = server.join().unwrap().unwrap();
     let started = Instant::now();
     let chunk = vec![b'x'; 64 * 1024];
@@ -204,9 +211,9 @@ fn a_write_that_makes_no_progress_gives_up() {
 #[test]
 fn dropping_the_writer_ends_the_other_sides_stream() {
     let name = unique_name("dropwriter");
-    let mut listener = Listener::bind(&name).unwrap();
+    let mut listener = Listener::bind(&name, 4).unwrap();
     let server = thread::spawn(move || listener.accept().map(Stream::into_parts));
-    let (_reader, writer, _closer) = Stream::connect(&name, WAIT).unwrap().into_parts();
+    let (_reader, writer, _closer) = connect(&name).unwrap().into_parts();
     let (mut server_reader, _server_writer, _server_closer) = server.join().unwrap().unwrap();
     drop(writer);
     let mut buf = [0u8; 4];
@@ -216,10 +223,10 @@ fn dropping_the_writer_ends_the_other_sides_stream() {
 #[test]
 fn a_client_that_left_before_accept_does_not_block_the_next() {
     let name = unique_name("dead");
-    let mut listener = Listener::bind(&name).unwrap();
+    let mut listener = Listener::bind(&name, 4).unwrap();
     // Connects and hangs up before the listener looked: on Windows the
     // "dead pipe" of spike S5.
-    drop(Stream::connect(&name, WAIT).unwrap());
+    drop(connect(&name).unwrap());
     let server = thread::spawn(move || {
         // Windows skips the dead client; Unix hands it over as a
         // connection that ends at once. Either way the live one follows.
@@ -232,9 +239,59 @@ fn a_client_that_left_before_accept_does_not_block_the_next() {
         }
         String::new()
     });
-    let (_r, mut writer, _c) = Stream::connect(&name, WAIT).unwrap().into_parts();
+    let (_r, mut writer, _c) = connect(&name).unwrap().into_parts();
     writeln!(writer, "alive").unwrap();
     assert_eq!(server.join().unwrap().trim_end(), "alive");
+}
+
+/// Red team H1/M3: whoever listens must run the expected program.
+#[test]
+fn a_server_running_another_program_is_refused() {
+    let name = unique_name("other");
+    let (stop, server) = echo_server(&name);
+    let elsewhere = std::env::temp_dir().join("asobia-test-other-program");
+    std::fs::write(&elsewhere, b"not the daemon").unwrap();
+    assert!(matches!(
+        Stream::connect(&name, WAIT, &elsewhere),
+        Err(ChannelError::NotOurs)
+    ));
+    assert!(matches!(
+        Stream::connect(&name, WAIT, std::path::Path::new("/no/such/program")),
+        Err(ChannelError::NotOurs)
+    ));
+    // The expected program gets through.
+    let (reader, mut writer, _c) = connect(&name).unwrap().into_parts();
+    assert_eq!(
+        ask(&mut BufReader::new(reader), &mut writer, "ok"),
+        "echo ok"
+    );
+    stop.stop();
+    server.join().unwrap();
+    let _ = std::fs::remove_file(elsewhere);
+}
+
+#[test]
+fn an_alternative_name_is_valid_new_and_found_again() {
+    let base = ChannelName::new(&"a".repeat(MAX_NAME_LEN)).unwrap();
+    let alt = base.alternative();
+    assert!(ChannelName::new(alt.as_str()).is_ok(), "{}", alt.as_str());
+    assert_ne!(alt, base.alternative());
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(read_redirect(dir.path(), &base), None);
+    write_redirect(dir.path(), &base, &alt).unwrap();
+    assert_eq!(read_redirect(dir.path(), &base), Some(alt.clone()));
+    let other = ChannelName::new("asobia-test-other").unwrap();
+    assert_eq!(
+        read_redirect(dir.path(), &other),
+        None,
+        "only for its own name"
+    );
+    std::fs::write(
+        dir.path().join(REDIRECT_FILE),
+        format!("{}\nNOT VALID\n", base.as_str()),
+    )
+    .unwrap();
+    assert_eq!(read_redirect(dir.path(), &base), None);
 }
 
 #[test]
