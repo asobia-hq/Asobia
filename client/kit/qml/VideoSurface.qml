@@ -19,7 +19,8 @@ import QtQuick
 Item {
     id: root
 
-    // What to play: a local file URL (file:///...) or an https URL. Empty: nothing.
+    // What to play: a local file URL (file:///...). Empty: nothing. A playlist that is still
+    // growing plays too: the player waits for each piece (see VideoLayer.qml).
     property url source
     // Play now. The owner decides when (after a hover delay, while a page is open).
     property bool active: false
@@ -48,6 +49,9 @@ Item {
 
     // The last failure of the player ("format", "resource", "network", "access"), "" if none.
     property string error: ""
+    // How often the video reached its end and started again by itself (a stream that was
+    // still growing when it opened; VideoLayer.qml), since `active` (for tests and logs).
+    property int ends: 0
 
     onWantedChanged: {
         if (wanted) {
@@ -55,6 +59,7 @@ Item {
             // Still there from before, fading out: it simply fades back in.
             firstFrameMs = playing ? 0 : -1
             error = ""
+            ends = 0
         }
     }
     onPlayingChanged: if (playing && firstFrameMs < 0) firstFrameMs = Date.now() - _activeAt

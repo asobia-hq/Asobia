@@ -9,6 +9,30 @@
 #include <QtGui/QWindow>
 #include <QtQuick/QQuickWindow>
 #include <QtCore/QtMath>
+#include <QtCore/QByteArray>
+#include <cstring>
+
+// Sets an environment variable where Qt reads it: Qt reads the C runtime's own copy of the
+// environment (qgetenv), which Rust's std::env::set_var (SetEnvironmentVariableW on Windows)
+// does not change (red team 22.11.2026). `value` is UTF-8.
+extern "C" bool asobia_set_qt_env(const char *name, const char *value)
+{
+    return qputenv(name, QByteArray(value));
+}
+
+// Copies the variable as Qt sees it into `out` (at most `size` bytes, NUL-terminated): its
+// length, or -1 when it is not set or does not fit. Used to check `asobia_set_qt_env`.
+extern "C" int asobia_qt_env(const char *name, char *out, int size)
+{
+    if (!qEnvironmentVariableIsSet(name))
+        return -1;
+    const QByteArray value = qgetenv(name);
+    if (size <= 0 || value.size() >= size)
+        return -1;
+    memcpy(out, value.constData(), static_cast<size_t>(value.size()));
+    out[value.size()] = '\0';
+    return static_cast<int>(value.size());
+}
 
 // How many top-level windows exist. Zero after loading Main.qml means it failed to load.
 extern "C" int asobia_window_count()

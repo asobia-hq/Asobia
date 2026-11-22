@@ -163,28 +163,57 @@ impl Method for GameInstall {
 
 /// The game's trailer from the store's public data (protocol 1.1, feature
 /// `trailers`), asked for when the game's page opens. The daemon downloads
-/// it into its media cache and answers the local file once it is complete;
-/// until then the answer is `pending` and the window asks again. Errors:
+/// it into its media cache: `pending` until a few seconds of it are there,
+/// then the local file with `complete: false` (it plays while the rest
+/// downloads), and with `complete: true` once it is whole. The window asks
+/// again while the answer is pending or not complete. Errors:
 /// `library.unknown_game`, `net.unavailable`, `net.rate_limited` (both
 /// retryable).
 pub struct GameTrailer;
 
 impl Method for GameTrailer {
     const NAME: &'static str = "game.trailer";
-    type Params = GameRef;
+    type Params = GameTrailerParams;
     type Result = GameTrailerResult;
+}
+
+/// Params of [`GameTrailer`]: [`GameRef`]'s, and whether the window already plays a file
+/// of this trailer (a daemon before it ignores the field).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameTrailerParams {
+    pub game: GameId,
+    /// The window plays a file of a trailer still downloading and asks only how it stands:
+    /// the daemon makes no new file for it (each new one costs a rewrite per piece).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub playing: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameTrailerResult {
     /// The absolute local path of the trailer in the daemon's media cache
-    /// (for Steam an HLS playlist, `master.m3u8`, of local files only).
-    /// `None`: none, or not yet (see `pending`).
+    /// (for Steam an HLS playlist of local files only). `None`: none, or
+    /// not yet (see `pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailer: Option<String>,
     /// The trailer is being downloaded: ask again in a moment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// With `trailer`: `false` while the rest still downloads (the file
+    /// plays, and grows; ask again until `true`). Missing (daemons before
+    /// it, which answered only whole trailers): complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete: Option<bool>,
+    /// How much of the trailer is there, in percent (0 to 100), while it
+    /// downloads, once the daemon knows its length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+}
+
+impl GameTrailerResult {
+    /// A trailer is there and whole (a missing `complete` counts as whole).
+    pub fn is_complete(&self) -> bool {
+        self.trailer.is_some() && self.complete != Some(false)
+    }
 }
 
 /// How well the game's saves are protected. The window shows it as text
@@ -242,6 +271,34 @@ pub enum PlayState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trailer_answer_without_complete_is_whole_and_new_fields_stay_off_the_wire() {
+        // A daemon before streaming: only whole trailers, no `complete`.
+        let old: GameTrailerResult = serde_json::from_str(r#"{"trailer":"C:\\t.m3u8"}"#).unwrap();
+        assert!(old.is_complete());
+        let partial: GameTrailerResult =
+            serde_json::from_str(r#"{"trailer":"C:\\v.m3u8","complete":false,"progress":12}"#)
+                .unwrap();
+        assert!(!partial.is_complete() && partial.progress == Some(12));
+        let pending: GameTrailerResult = serde_json::from_str(r#"{"pending":true}"#).unwrap();
+        assert!(!pending.is_complete());
+        assert_eq!(
+            serde_json::to_string(&GameTrailerResult::default()).unwrap(),
+            "{}"
+        );
+        // The window's `playing` is left out when false: an older daemon sees the old params.
+        let params = GameTrailerParams {
+            game: GameId("steam-1".into()),
+            playing: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&params).unwrap(),
+            r#"{"game":"steam-1"}"#
+        );
+        let read: GameTrailerParams = serde_json::from_str(r#"{"game":"steam-1"}"#).unwrap();
+        assert!(!read.playing);
+    }
 
     #[test]
     fn the_trailer_is_optional_both_ways() {
