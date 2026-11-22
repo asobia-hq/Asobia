@@ -130,6 +130,45 @@ impl Library {
         }
         true
     }
+
+    /// The Steam app of a game the window shows: `None` for a game in the
+    /// library that has no Steam copy; `Err(None)` for a game the library
+    /// does not show (`library.unknown_game`), `Err(Some(e))` when the store
+    /// could not be read.
+    pub fn steam_app(&self, id: &GameId) -> Result<Option<SteamApp>, Option<StoreError>> {
+        if !self.view().games.iter().any(|g| &g.id == id) {
+            return Err(None);
+        }
+        let key = GameKey::new(id.0.clone()).map_err(|_| None)?;
+        let copies = self.store.read(|r| r.copies_of_game(&key)).map_err(Some)?;
+        let steam: Vec<&StoredCopy> = copies
+            .iter()
+            .filter(|c| {
+                c.removed_at.is_none()
+                    && c.record.kind.is_playable()
+                    && c.provider.0 == STEAM_PROVIDER_ID
+            })
+            .collect();
+        let Some(first) = steam.first() else {
+            return Ok(None);
+        };
+        Ok(Some(SteamApp {
+            appid: first.record.external_id.0.clone(),
+            installed: steam
+                .iter()
+                .any(|c| matches!(c.record.install, InstallState::Installed(_))),
+        }))
+    }
+}
+
+/// A game's Steam app, as `game.install` and `game.trailer` need it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamApp {
+    /// As the store keeps it; checked again (strict digits) by whoever
+    /// turns it into a link or a URL.
+    pub appid: String,
+    /// Some Steam copy of it is installed.
+    pub installed: bool,
 }
 
 /// What one Steam sync did, in numbers (for the log).

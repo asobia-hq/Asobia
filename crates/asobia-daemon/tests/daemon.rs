@@ -23,22 +23,72 @@
 #![expect(clippy::unwrap_used, reason = "test helpers, a panic fails the test")]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use asobia_api::HostPath;
 use asobia_daemon::library::{Library, sync_steam};
-use asobia_daemon::{Config, Outcome, run_until};
+use asobia_daemon::{Config, Outcome, Outside, run_with};
+use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::LocalHost;
 use asobia_platform::background::{Background, spawn_background};
 use asobia_platform::channel::{ChannelName, Stream, read_redirect};
+use asobia_platform::opener::{Opener, StoreLink};
 use asobia_provider_steam::test_support::{app, file};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
-use asobia_rpc::methods::library::{LibraryList, LibraryListParams};
-use asobia_rpc::{Client, Limits, StreamTransport};
+use asobia_rpc::methods::library::{GameInstall, GameTrailer, LibraryList, LibraryListParams};
+use asobia_rpc::methods::{GameId, GameRef};
+use asobia_rpc::{CallError, Client, Limits, StreamTransport};
 use asobia_store::Store;
+
+/// Records the links it is asked to open and opens none: no test ever
+/// starts Steam.
+#[derive(Default)]
+struct FakeOpener {
+    opened: Mutex<Vec<String>>,
+}
+
+impl Opener for FakeOpener {
+    fn open(&self, link: &StoreLink) -> std::io::Result<()> {
+        self.opened.lock().unwrap().push(link.as_str().to_owned());
+        Ok(())
+    }
+}
+
+/// A Steam store that never touches the network: app 70 has one movie.
+#[derive(Default)]
+struct FakeStore {
+    asked: AtomicUsize,
+}
+
+const FAKE_TRAILER: &str =
+    "https://video.akamai.steamstatic.com/store_trailers/70/1/abc/1/hls_264_master.m3u8?t=1";
+
+impl Fetch for FakeStore {
+    fn get(&self, url: &HttpsUrl, _max_bytes: u64) -> Result<Vec<u8>, NetError> {
+        self.asked.fetch_add(1, Ordering::AcqRel);
+        if url.as_str().contains("appids=70&") {
+            return Ok(format!(
+                r#"{{"70":{{"success":true,"data":{{"movies":[{{"hls_h264":"{FAKE_TRAILER}","highlight":true}}]}}}}}}"#
+            )
+            .into_bytes());
+        }
+        Err(NetError::Unreachable)
+    }
+}
+
+/// The outside world of a test daemon: both fakes.
+fn fakes() -> (Arc<FakeOpener>, Arc<FakeStore>, Outside) {
+    let opener = Arc::new(FakeOpener::default());
+    let store = Arc::new(FakeStore::default());
+    let outside = Outside {
+        opener: opener.clone(),
+        fetch: store.clone(),
+    };
+    (opener, store, outside)
+}
 
 fn write(path: &Path, content: impl AsRef<[u8]>) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -208,12 +258,104 @@ fn list(client: &Client) -> Vec<asobia_rpc::methods::library::GameSummary> {
 }
 
 /// Runs the daemon in this process until the returned flag is set.
+/// Its outside world is fakes: it opens no link and sends no request.
 fn start_in_process(config: &Config) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
+    start_with(config, fakes().2)
+}
+
+fn start_with(config: &Config, outside: Outside) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     let config = config.clone();
-    let handle = thread::spawn(move || run_until(&config, false, &flag));
+    let handle = thread::spawn(move || run_with(&config, false, &flag, outside));
     (stop, handle)
+}
+
+fn game(id: &str) -> GameRef {
+    GameRef {
+        game: GameId(id.into()),
+    }
+}
+
+fn error_kind<T: std::fmt::Debug>(result: Result<T, CallError>) -> String {
+    match result {
+        Err(CallError::Rpc(e)) => e.kind,
+        other => panic!("not an rpc error: {other:?}"),
+    }
+}
+
+#[test]
+fn download_opens_steams_install_link_for_a_game_that_is_not_installed_only() {
+    let s = setup("install");
+    let (opener, _store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    client.call::<GameInstall>(&game("steam-70")).unwrap();
+    assert_eq!(
+        *opener.opened.lock().unwrap(),
+        ["steam://install/70"],
+        "the fake took the link; nothing was started"
+    );
+    assert_eq!(
+        error_kind(client.call::<GameInstall>(&game("steam-10"))),
+        "library.not_installable",
+        "installed already"
+    );
+    assert_eq!(
+        error_kind(client.call::<GameInstall>(&game("steam-80"))),
+        "library.unknown_game",
+        "a tool is not in the library"
+    );
+    assert_eq!(
+        error_kind(client.call::<GameInstall>(&game("steam-75"))),
+        "library.unknown_game",
+        "never played: not in the library"
+    );
+    assert_eq!(opener.opened.lock().unwrap().len(), 1);
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+    let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
+    assert!(
+        log.contains("install: the store's download was opened"),
+        "{log}"
+    );
+    assert!(!log.contains("steam://"), "{log}");
+}
+
+#[test]
+fn the_trailer_comes_from_the_store_once_and_then_from_the_cache() {
+    let s = setup("trailer");
+    let (_opener, store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    let first = client.call::<GameTrailer>(&game("steam-70")).unwrap();
+    assert_eq!(first.trailer.as_deref(), Some(FAKE_TRAILER));
+    let again = client.call::<GameTrailer>(&game("steam-70")).unwrap();
+    assert_eq!(again, first);
+    assert_eq!(store.asked.load(Ordering::Acquire), 1, "cached");
+    // The store does not answer for 10: unavailable, and remembered.
+    assert_eq!(
+        error_kind(client.call::<GameTrailer>(&game("steam-10"))),
+        "net.unavailable"
+    );
+    assert_eq!(
+        error_kind(client.call::<GameTrailer>(&game("steam-10"))),
+        "net.unavailable"
+    );
+    assert_eq!(store.asked.load(Ordering::Acquire), 2);
+    assert_eq!(
+        error_kind(client.call::<GameTrailer>(&game("steam-404"))),
+        "library.unknown_game"
+    );
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+    assert!(s.data.join("cache/steam-store/70.json").is_file());
+    let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
+    for secret in ["steamstatic", "steampowered", "m3u8", "appids"] {
+        assert!(!log.contains(secret), "{log}");
+    }
 }
 
 #[test]
@@ -324,7 +466,7 @@ fn a_second_daemon_on_the_same_channel_gives_up_at_once() {
         ..s.config.clone()
     };
     assert_eq!(
-        run_until(&second, false, &AtomicBool::new(false)),
+        run_with(&second, false, &AtomicBool::new(false), fakes().2),
         Outcome::AlreadyRunning
     );
     assert!(started.elapsed() < Duration::from_secs(2));

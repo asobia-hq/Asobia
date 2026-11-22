@@ -1,34 +1,87 @@
-//! The protocol methods this daemon answers. In this step only what the
-//! window asks: `library.list` (the handshake is the server's own). Every
-//! other method is `rpc.method_not_found`, and the hello names no optional
-//! features, so the window does not offer what is not there.
+//! The protocol methods this daemon answers, so far what the window asks:
+//! `library.list`, and (protocol 1.1) `game.install` and `game.trailer`
+//! (the handshake is the server's own). Every other method is
+//! `rpc.method_not_found`; the hello names the optional features
+//! [`FEATURES`], so the window offers only what is there.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use asobia_platform::opener::Opener;
 use asobia_rpc::error::codes;
+use asobia_rpc::method::NoResult;
+use asobia_rpc::methods::GameRef;
 use asobia_rpc::methods::library::{
-    LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult,
+    GameInstall, GameTrailer, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList, LibraryListParams,
+    LibraryListResult,
 };
-use asobia_rpc::{Router, RpcError};
+use asobia_rpc::{CallContext, Router, RpcError};
 
+use crate::install;
 use crate::library::{Library, View};
+use crate::log::Log;
+use crate::trailers::Trailers;
 
 /// How long a listing waits for the first scan of a fresh start. A real
 /// library scans in about a second; past this the listing answers what
 /// the store had from the last run.
 pub const FIRST_SCAN_WAIT: Duration = Duration::from_secs(15);
 
-pub fn router(library: Arc<Library>) -> Router {
-    Router::new().method::<LibraryList, _>(move |params: LibraryListParams, ctx| {
-        library.wait_ready(FIRST_SCAN_WAIT, || ctx.is_cancelled());
-        if ctx.is_cancelled() {
-            return Err(RpcError::cancelled());
-        }
-        // Read before the state (see EventBus::state_seq).
-        let state_seq = ctx.events().state_seq();
-        page(&library.view(), &params, state_seq)
-    })
+/// The hello's features: `game.install` and `game.trailer` are answered.
+pub const FEATURES: &[&str] = &["install", "trailers"];
+
+/// What the methods reach outside the library: the system's handler of
+/// store links and the trailer lookup (with its network client).
+#[derive(Clone)]
+pub struct Services {
+    pub opener: Arc<dyn Opener>,
+    pub trailers: Arc<Trailers>,
+    pub log: Arc<Log>,
+}
+
+pub fn router(library: Arc<Library>, services: Services) -> Router {
+    let lister = Arc::clone(&library);
+    let installer = Arc::clone(&library);
+    let looker = library;
+    let install_services = services.clone();
+    Router::new()
+        .method::<LibraryList, _>(move |params: LibraryListParams, ctx| {
+            ready(&lister, ctx)?;
+            // Read before the state (see EventBus::state_seq).
+            let state_seq = ctx.events().state_seq();
+            page(&lister.view(), &params, state_seq)
+        })
+        .method::<GameInstall, _>(move |params: GameRef, ctx| {
+            ready(&installer, ctx)?;
+            let s = &install_services;
+            install::install(&installer, s.opener.as_ref(), &s.log, &params.game)
+                .map(|()| NoResult {})
+        })
+        .method::<GameTrailer, _>(move |params: GameRef, ctx| {
+            ready(&looker, ctx)?;
+            let trailer = match looker.steam_app(&params.game) {
+                Ok(Some(app)) => services.trailers.of_steam_app(&app.appid)?,
+                Ok(None) => None,
+                Err(None) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
+                Err(Some(e)) => {
+                    services
+                        .log
+                        .line(&format!("trailer: cannot read the library: {}", e.key()));
+                    return Err(RpcError::internal());
+                }
+            };
+            Ok(GameTrailerResult { trailer })
+        })
+}
+
+/// Waits for the first scan (see [`FIRST_SCAN_WAIT`]); a cancelled call
+/// stops waiting.
+fn ready(library: &Library, ctx: &CallContext) -> Result<(), RpcError> {
+    library.wait_ready(FIRST_SCAN_WAIT, || ctx.is_cancelled());
+    if ctx.is_cancelled() {
+        return Err(RpcError::cancelled());
+    }
+    Ok(())
 }
 
 /// One page. The cursor is `v<view version>:<offset>`: one of another

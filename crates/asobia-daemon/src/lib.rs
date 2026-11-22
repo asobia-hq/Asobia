@@ -5,7 +5,11 @@
 //!
 //! This step serves the library: at start it scans Steam (read-only,
 //! never starting it) into `asobia.db` and answers `library.list` from
-//! there. Covers are the pictures Steam already keeps on disk. No network.
+//! there, each game with the store accounts that have it. Covers are the
+//! pictures Steam already keeps on disk. On request it opens Steam's own
+//! download of a game (`game.install`, on the user's press) and looks a
+//! trailer up in the Steam store's public data (`game.trailer`, through
+//! `asobia-net`, the only code with HTTP).
 //!
 //! # Who starts it, and when it stops
 //!
@@ -25,20 +29,24 @@
 //! | `serve` | one run: the channel, the threads, the hello deadline, the idle stop |
 //! | `library` | Steam scan into the store, and the store into the served list |
 //! | `accounts` | the store accounts of each game, with their names cleaned |
-//! | `methods` | the protocol methods: `library.list` with paging |
+//! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer` |
+//! | `install` | `game.install`: `steam://install/<appid>` through the system's link handler |
+//! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk |
 //! | `log` | `logs/daemon.log`, lines without paths, titles or account names |
 
 #![forbid(unsafe_code)]
 
 pub mod accounts;
 pub mod config;
+pub mod install;
 pub mod library;
 pub mod log;
 pub mod methods;
 pub mod serve;
+pub mod trailers;
 
 pub use config::Config;
-pub use serve::{Outcome, run, run_until};
+pub use serve::{Outcome, Outside, run, run_until, run_with};
 
 /// Exit codes of the program.
 pub mod exit {

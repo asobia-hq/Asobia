@@ -16,12 +16,15 @@ workspace = true
 
 [dependencies]
 asobia-api.workspace = true
+asobia-net.workspace = true
 asobia-platform.workspace = true
 asobia-provider-steam.workspace = true
 asobia-rpc.workspace = true
 asobia-saves.workspace = true
 asobia-store.workspace = true
 jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
