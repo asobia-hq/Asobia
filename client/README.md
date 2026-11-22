@@ -5,10 +5,14 @@ The window of Asobia: Qt 6 Quick (QML) for everything you see, a thin Rust bridg
 shows what the daemon tells it and sends commands back over the daemon protocol
 (`docs/spec/ipc.md`, crate `crates/asobia-rpc`).
 
-**Status: skeleton.** There is no daemon yet, so the window starts a fake one in its own
-process (`src/fake_daemon.rs`) and talks to it over the real protocol through an in-memory
-transport. The fake knows a few made-up games and nothing else. The look is the approved
-prototype `experiments/qt-material-ui`, moved into small modules.
+**Status: skeleton on real data.** The window talks to the real daemon
+(`crates/asobia-daemon`) over the local channel (a named pipe; `docs/spec/ipc.md`,
+"Transport"), and so shows the real Steam library: what Steam has installed and owns, Steam's
+own play time, and the covers Steam keeps on disk. When no daemon runs, the window starts
+`asobia-daemon` from its own folder in the background and waits for it up to 2 s. The smoke
+test and development use a fake daemon in the window's own process (`src/fake_daemon.rs`, over
+an in-memory transport running the same protocol code), with made-up games. The look is the
+approved prototype `experiments/qt-material-ui`, moved into small modules.
 
 ## Layout
 
@@ -18,8 +22,8 @@ client/
   src/
     main.rs                 start-up: Qt, translation, QML engine
     backend.rs              Backend: the QML list model + the door to the daemon (cxx-qt bridge)
-    daemon_link.rs          connect, hello, library.list (plain Rust, background thread)
-    fake_daemon.rs          the stand-in daemon with made-up games
+    daemon_link.rs          connect (or start the daemon), hello, library.list (plain Rust)
+    fake_daemon.rs          the stand-in daemon with made-up games (smoke test, development)
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
     scheme.rs               Material colour schemes from a source colour
   cpp/translations.cpp      loads the .qm translation
@@ -72,9 +76,9 @@ aqtinstall, see the agent notes); any other Qt kit works through `ASOBIA_QT_DIR`
 cd client
 . .\scripts\env.ps1          # QMAKE, Qt in PATH, CARGO_TARGET_DIR outside the repo
 cargo build --release
-.\scripts\smoke.ps1          # headless check, exit code 0 = passed
-& $AsobiaUiExe               # the real window
-.\scripts\try.ps1            # the real window from a copy, so the next build is never locked
+.\scripts\smoke.ps1          # headless check, exit code 0 = passed (fake daemon)
+.\scripts\try.ps1            # the real window from a copy, with the daemon: your Steam library
+& $AsobiaUiExe               # the real window from the build (needs the daemon next to it)
 ```
 
 `env.ps1` changes only the current PowerShell session. Builds go to
@@ -88,11 +92,35 @@ paths (`--remap-path-prefix`), `CXXFLAGS` gives every C++ build (cxx-qt-lib's to
 build scripts add the same for our own C++. Check any binary before it leaves the computer:
 
 ```powershell
-.\scripts\check-binary.ps1           # the release asobia-ui.exe; exit code 0 = clean
+.\scripts\check-binary.ps1           # the release asobia-ui.exe and asobia-daemon.exe; 0 = clean
 ```
 
 Tests of the plain-Rust parts: `cargo test --release` (same environment; it builds the Qt
-parts too). The protocol itself is tested in the root workspace (`cargo test -p asobia-rpc`).
+parts too). The protocol itself is tested in the root workspace (`cargo test -p asobia-rpc`),
+the channel in `asobia-platform`, the daemon in `asobia-daemon`. One client test starts the
+real daemon on a channel of its own (never yours) with an empty Steam folder; it needs the
+daemon built and is run by hand:
+
+```powershell
+cargo build --release -p asobia-daemon --manifest-path ..\Cargo.toml
+$env:ASOBIA_TEST_DAEMON = $AsobiaDaemonExe
+cargo test --release -- --ignored starts_the_real_daemon
+```
+
+### The daemon
+
+`scripts/try.ps1` builds `asobia-daemon` from the root workspace into the same target folder,
+so it sits next to `asobia-ui.exe` (`$AsobiaDaemonExe`), and copies both. The window finds the
+daemon on the channel of the user (or `ASOBIA_CHANNEL`); when nobody answers, it starts the
+daemon next to itself. The daemon takes the channel, opens `asobia.db` in the Asobia data
+folder (`ASOBIA_DATA_DIR`), scans Steam read-only (Steam is never started; `ASOBIA_STEAM_DIR`
+picks the Steam folder), and stops by itself 30 s after its last window closed. Its log is
+`logs\daemon.log` in the data folder (no paths, no titles). `ASOBIA_DAEMON=fake` gives the
+window the fake daemon instead; the smoke test always uses it (`ASOBIA_SMOKE` and `ASOBIA_FAKE`
+imply it, `ASOBIA_DAEMON=real` overrides that for a look at a real library). Covers: the
+daemon sends the path of the picture Steam keeps on disk, the window shows it as a `file:`
+URL and accepts nothing else (no URLs, no network shares, no device names); a game without one
+gets the generated cover.
 
 Settings by environment: `ASOBIA_LANG=ru|en` (default: the system language),
 `ASOBIA_THEME=light`, `ASOBIA_WINDOW=1280x800`, `ASOBIA_LOG=<file>` (log lines also go there),
@@ -477,7 +505,8 @@ Accepted exceptions to the rules:
 - `cargo deny` and `cargo xtask check-deps` over `client/` (they cover the root workspace
   only; the client's dependencies are listed with their licenses in `Cargo.toml`).
 - Live events (job progress, game state) in the window, the bridge split of the client plan,
-  real covers and trailers from the daemon's media cache.
+  covers and trailers from the daemon's own media cache (with the network), cover colours
+  picked by the daemon (today the colour comes from the title), Play through the daemon.
 - FFmpeg prints a file's details (with its path) to the window's stderr when a trailer opens;
   nothing of ours logs it, but a daemon that keeps the window's stderr must filter it.
 - Trailers that skip a publisher's logo intro (the prototype started 4 s in); the daemon can

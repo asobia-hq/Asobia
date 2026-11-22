@@ -23,6 +23,9 @@ function Invoke-Smoke([string]$lang, [string]$fake) {
     $env:ASOBIA_LANG = $lang
     $env:ASOBIA_LOG = $log
     $env:ASOBIA_FAKE = if ($fake -eq 'normal') { '' } else { $fake }
+    # Always the fake daemon in this process: the smoke test never starts or meets a real
+    # daemon, so it never reads the real Steam.
+    $env:ASOBIA_DAEMON = 'fake'
     # Qt's own messages (QML warnings included) to stderr even without a console.
     $env:QT_FORCE_STDERR_LOGGING = '1'
 

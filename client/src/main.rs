@@ -2,7 +2,8 @@
 //!
 //! Start-up: Qt application, translation, QML engine with `Main.qml` (module `Asobia.App`).
 //! QML creates the one Rust object, `Backend` (`backend.rs`), which connects to the daemon
-//! on a background thread (`daemon_link.rs`; today the in-process `fake_daemon.rs`).
+//! on a background thread (`daemon_link.rs`: the real daemon over the local channel, started
+//! when it does not run; the in-process `fake_daemon.rs` for the smoke test).
 //!
 //! Environment:
 //! - `ASOBIA_LANG`: language of the window (`ru`, `en`); default the system language.
@@ -11,6 +12,8 @@
 //! - `ASOBIA_WINDOW=WxH`, `ASOBIA_THEME=light`: start size and theme.
 //! - `ASOBIA_FRAME=system`: keep the system title bar (Windows; elsewhere it always stays).
 //! - `ASOBIA_FEATHER=1`: the Feather mode (no trailers), until the settings page exists.
+//! - `ASOBIA_DAEMON=fake|real`, `ASOBIA_CHANNEL=<name>`: which daemon, on which channel (see
+//!   `daemon_link.rs`).
 
 mod backend;
 mod daemon_link;

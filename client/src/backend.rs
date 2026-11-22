@@ -369,10 +369,17 @@ impl qobject::Backend {
                     Some(link) => Ok(link),
                     None => daemon_link::connect(),
                 };
-                let listing = link
-                    .as_ref()
-                    .map_err(|e| e.kind())
-                    .and_then(|link| daemon_link::library(link).map_err(|e| e.kind()));
+                // The window gets the key it translates; the log also the finer one.
+                let failed = |e: &daemon_link::LinkError| {
+                    if e.detail() != e.kind() {
+                        crate::log(&format!("daemon link: {}", e.detail()));
+                    }
+                    e.kind()
+                };
+                let listing = match &link {
+                    Ok(link) => daemon_link::library(link).map_err(|e| failed(&e)),
+                    Err(e) => Err(failed(e)),
+                };
                 let rows = listing
                     .map(|list| {
                         let (rows, duplicates) = library_rows::rows(&list.games);
@@ -708,8 +715,8 @@ impl qobject::Backend {
         match role {
             ROLE_ID => QVariant::from(&QString::from(&row.id)),
             ROLE_NAME => QVariant::from(&QString::from(&row.name)),
-            // Covers come with the daemon's media cache; until then every cover is generated.
-            ROLE_COVER => QVariant::from(&QString::default()),
+            // A local picture as a `file:` URL, or "" for the generated cover.
+            ROLE_COVER => QVariant::from(&QString::from(&row.cover)),
             ROLE_INSTALLED => QVariant::from(&row.installed),
             ROLE_PLAYTIME => QVariant::from(&(row.playtime_s as f64)),
             ROLE_LAST_PLAYED => QVariant::from(&row.last_played),

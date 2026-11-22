@@ -44,6 +44,9 @@ if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '3' }
 $qtBin = Join-Path $env:ASOBIA_QT_DIR 'bin'
 if (-not ($env:PATH -split ';' -contains $qtBin)) { $env:PATH = "$qtBin;$env:PATH" }
 $global:AsobiaUiExe = Join-Path $env:CARGO_TARGET_DIR 'release\asobia-ui.exe'
+# The daemon, built by try.ps1 from the workspace at the repository root into the same folder,
+# so the window finds it next to itself (scripts/check-binary.ps1 -Path checks it too).
+$global:AsobiaDaemonExe = Join-Path $env:CARGO_TARGET_DIR 'release\asobia-daemon.exe'
 # The fake daemon gives a few games our synthetic trailers (src/fake_daemon.rs); a folder set
 # beforehand wins.
 if ($null -eq $env:ASOBIA_FAKE_TRAILERS) {

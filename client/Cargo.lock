@@ -28,6 +28,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "asobia-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "asobia-platform"
+version = "0.1.0"
+dependencies = [
+ "asobia-api",
+ "thiserror 2.0.21",
+ "windows-sys",
+]
+
+[[package]]
 name = "asobia-rpc"
 version = "0.1.0"
 dependencies = [
@@ -41,6 +59,7 @@ dependencies = [
 name = "asobia-ui"
 version = "0.1.0"
 dependencies = [
+ "asobia-platform",
  "asobia-rpc",
  "asobia-ui-kit",
  "cxx",
