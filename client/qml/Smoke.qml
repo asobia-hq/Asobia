@@ -83,11 +83,10 @@ Item {
 
     // Nothing may hang: the whole walk has a deadline.
     Timer {
-        // The walk's 90 s, 60 s for the trailers, 10 s for the window's colours, 15 s for
-        // Download and the online trailer (a run takes 105 to 150 s on a busy machine; the
-        // rest is headroom for a machine that builds meanwhile), and more when
-        // ASOBIA_TRAILER_CYCLES asks for more than 50 trailer cycles, or
-        // ASOBIA_FAKE_ONLINE_TRAILER for a trailer the daemon downloads first.
+        // A guard against a hang, not a speed limit: a run takes 130 to 155 s when other builds
+        // and smoke windows share the machine (22.11.2026), so 160 s cut healthy runs short.
+        // More when ASOBIA_TRAILER_CYCLES asks for more than 50 trailer cycles, or
+        // ASOBIA_FAKE_ONLINE_TRAILER for a trailer of its own.
         interval: 210000 + Math.max(0, trailers.cycles - 50) * 400
                   + (backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "" ? 60000 : 0)
         running: true
