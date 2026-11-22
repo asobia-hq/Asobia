@@ -611,6 +611,17 @@ which is always correct, only less live.
 
 ## Not built yet
 
+- Accounts: a store count once imported stays in the database, so an
+  account whose `localconfig.vdf` no longer names an app is still listed
+  for that game while the game stays in the library. Owned games never
+  played on this computer are not listed (the full license list is a later
+  step; `licensecache` is encrypted).
+- Download: Steam's install dialog is opened by the daemon, a background
+  process; whether Windows lets that dialog come to the front was not
+  checked (tests never start Steam).
+- Online trailers: a Steam HLS stream shows its first frame after several
+  seconds (about 8 s in the smoke test), as FFmpeg reads three playlists
+  and the first pieces before the first frame.
 - The daemon (`crates/asobia-daemon`) answers `library.list`,
   `game.install` and `game.trailer` so far; its hello names the features
   `install` and `trailers`. A window calls the 1.1 methods only when the

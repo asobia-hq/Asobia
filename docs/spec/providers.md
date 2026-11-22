@@ -256,7 +256,7 @@ way: `unavailable` and error 4002.
 | `userdata/` (folder names) | accounts with local data | 200 000 entries |
 | `config/loginusers.vdf` | SteamID64, `PersonaName`, `MostRecent`, `Timestamp` | 4 MiB |
 | `appcache/librarycache/<id>/` and one level of subfolders | cover, hero, logo, header, icon, with language variants | 1 000 entries |
-| `userdata/<id>/config/localconfig.vdf` | `Playtime` (minutes), `LastPlayed` per app | 16 MiB |
+| `userdata/<id>/config/localconfig.vdf` | `Playtime` (minutes), `LastPlayed` per app: the play time counts, and which games not installed are in the library | 16 MiB |
 
 Not read: `AccountName` (half of a login, not needed), passwords and
 tokens of any kind, `library_hero_blur.jpg` (the window blurs live).
