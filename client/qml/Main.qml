@@ -252,9 +252,9 @@ Window {
     // ---- dynamic colour: the window wears the scheme of the game you are looking at
     //
     // Calm on purpose. The window re-tints to the lit card's game only once the pointer has
-    // rested on it for Theme.tintDwell: every pointer move (beyond Theme.tintSlop) and every
-    // movement of the grid (wheel, flick, scrollbar, keyboard) starts the wait again, so a
-    // sweep across cards or a scroll never re-tints. A card that lit up because the grid moved
+    // stayed on it for Theme.tintDwell: lighting another card and every movement of the grid
+    // (wheel, flick, scrollbar, keyboard) start the wait again, so a sweep across cards or a
+    // scroll never re-tints; moving about on the same card does not. A card that lit up because the grid moved
     // under a still pointer (a scroll, a filter, a new sort, a resize), or because the game
     // page closed over it, is not looked at yet: it waits for the pointer to move. The keyboard's current card re-tints after the same
     // rest. Opening a game page tints at once. The colour of a cover is worked out in the
@@ -286,7 +286,9 @@ Window {
         restPoint = p
         pointerMovedAt = Date.now()
         pointerLooking = true
-        if (activeCard)
+        // Moving about on the same card keeps the wait running (holding the mouse dead still
+        // to see a colour was too much, 22.11.2026); a new card or a moving grid starts it again.
+        if (activeCard && !tintRest.running && tintId !== activeCard.gameId)
             tintRest.restart()
     }
     function gridMoved() {
