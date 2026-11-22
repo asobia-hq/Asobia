@@ -1557,20 +1557,14 @@ Item {
                     smoke.backend.smokePointer(0, 40, shell.height - 140)
                     shell.pointerTest = false
                     grid.contentY = page.scrollTop
-                    shell.height = h0
                 },
                 400,
-                // Generated covers whose title runs into the play button's corner, at three card
-                // widths (164, 192 and 220 px; at 192 one-line titles need the most room): lit,
-                // every such title in view shrinks from its bottom left corner until its lines
-                // beside the button end left of it, or (only if that takes less than the
-                // minimum scale) stays full size; unlit, it is full size again.
-                // The wheel and the scrollbar (parts/GridScrollBar.qml), in a short window so
-                // even the small library scrolls: a notch glides one wheelStep without a flick
-                // of Qt's, quick notches add up, a touchpad's pixels move the grid 1:1 at once,
-                // Ctrl+wheel is left to Qt; on the strip the thumb shows and widens, follows a
-                // drag 1:1 and reaches the end, and a press on the track pages towards it.
-                () => { h0 = shell.height; shell.height = shell.minimumHeight }, 400,
+                // The wheel and the scrollbar (parts/GridScrollBar.qml), still in the short
+                // window, so even the small library scrolls: a notch glides one wheelStep
+                // without a flick of Qt's, quick notches add up, a touchpad's pixels move the
+                // grid 1:1 at once, Ctrl+wheel is left to Qt; on the strip the thumb shows and
+                // widens, follows a drag 1:1 and reaches the end, and a press on the track
+                // pages towards it.
                 () => {
                     const bar = page.scrollBar
                     smoke.check("scrollbar: there, as a scroll bar named " + bar.Accessible.name,
@@ -1660,11 +1654,16 @@ Item {
                                 + want.toFixed(1) + " px, a page is " + Math.round(pageStep) + ")",
                                 moved > 0 && Math.abs(moved - want) < 1 && !page.scrolling)
                     smoke.backend.smokePointer(0, 40, shell.height - 140)
-                    shell.height = h0
                     page.scrollToTop()
+                    smoke.check("scrolled back to the top: the grid is at its beginning", grid.atYBeginning)
+                    shell.height = h0
                 },
                 400,
-                () => smoke.check("scrolled back to the top: the grid is at its beginning", grid.atYBeginning),
+                // Generated covers whose title runs into the play button's corner, at three card
+                // widths (164, 192 and 220 px; at 192 one-line titles need the most room): lit,
+                // every such title in view shrinks from its bottom left corner until its lines
+                // beside the button end left of it, or (only if that takes less than the
+                // minimum scale) stays full size; unlit, it is full size again.
                 () => titleFit.begin([1280, 2080, 2300]),
                 // Sort changes, the first two with the keyboard focus on the third card, the
                 // last from the sort buttons (as a person does it): the rows move (no reset),
