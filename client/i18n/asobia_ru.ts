@@ -267,6 +267,10 @@
             <source>Back to the library</source>
             <translation>Назад к библиотеке</translation>
         </message>
+        <message id="game.trailer_loading">
+            <source>Loading the trailer</source>
+            <translation>Загружаем трейлер</translation>
+        </message>
         <message id="card.played">
             <source>%1 played</source>
             <translation>%1 в игре</translation>

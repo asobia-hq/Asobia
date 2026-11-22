@@ -60,6 +60,9 @@ function Invoke-Smoke([string]$lang, [string]$fake) {
     # daemon, so it never reads the real Steam.
     $env:ASOBIA_DAEMON = 'fake'
     $env:ASOBIA_FAKE_COVERS = $covers
+    # The fake daemon's growing online trailer (src/fake_stream.rs) is written here, in the
+    # build folder; each run writes it anew.
+    $env:ASOBIA_FAKE_STREAM = Join-Path $env:CARGO_TARGET_DIR 'smoke-stream'
     # Qt's own messages (QML warnings included) to stderr even without a console.
     $env:QT_FORCE_STDERR_LOGGING = '1'
 

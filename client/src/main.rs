@@ -22,6 +22,7 @@ mod backend;
 mod cover_seed;
 mod daemon_link;
 mod fake_daemon;
+mod fake_stream;
 mod library_rows;
 mod look_cache;
 mod scheme;
@@ -44,7 +45,53 @@ unsafe extern "C" {
     fn asobia_window_count() -> std::ffi::c_int;
     /// `cpp/app_support.cpp`.
     fn asobia_set_window_icon();
+    /// `cpp/app_support.cpp`: `qputenv`, into the C runtime's environment Qt reads.
+    fn asobia_set_qt_env(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> bool;
+    /// `cpp/app_support.cpp`: `qgetenv` into a buffer; the length, or -1.
+    fn asobia_qt_env(
+        name: *const std::ffi::c_char,
+        out: *mut std::ffi::c_char,
+        size: std::ffi::c_int,
+    ) -> std::ffi::c_int;
 }
+
+/// Sets an environment variable for Qt (see `asobia_set_qt_env`).
+fn set_qt_env(name: &str, value: &str) -> bool {
+    let (Ok(name), Ok(value)) = (CString::new(name), CString::new(value)) else {
+        return false;
+    };
+    // SAFETY: two NUL-terminated strings that outlive the call.
+    unsafe { asobia_set_qt_env(name.as_ptr(), value.as_ptr()) }
+}
+
+/// An environment variable as Qt reads it (the C runtime's copy), `None` when it is unset.
+fn qt_env(name: &str) -> Option<String> {
+    let name = CString::new(name).ok()?;
+    let mut buffer = vec![0 as std::ffi::c_char; 1024];
+    let size = std::ffi::c_int::try_from(buffer.len()).ok()?;
+    // SAFETY: a NUL-terminated name and a buffer of `size` bytes, both alive for the call.
+    let n = unsafe { asobia_qt_env(name.as_ptr(), buffer.as_mut_ptr(), size) };
+    let n = usize::try_from(n).ok()?;
+    let bytes: Vec<u8> = buffer.iter().take(n).map(|&c| c as u8).collect();
+    String::from_utf8(bytes).ok()
+}
+
+/// Limits Qt's FFmpeg to [`FFMPEG_PROTOCOLS`], whatever the environment held, and checks
+/// that Qt sees it. Through the C runtime, where Qt reads it (red team 22.11.2026: Rust's
+/// `std::env::set_var` never reached Qt, so a parent's wider list won).
+/// Also pins Qt Multimedia to its FFmpeg backend (`QT_MEDIA_BACKEND`), the one that honours
+/// the list: a parent's `windows` would pick Media Foundation, which knows no such limit (red
+/// team M6).
+fn limit_ffmpeg_protocols() -> bool {
+    set_qt_env(MEDIA_BACKEND_ENV, MEDIA_BACKEND)
+        && qt_env(MEDIA_BACKEND_ENV).as_deref() == Some(MEDIA_BACKEND)
+        && set_qt_env(FFMPEG_ENV, FFMPEG_PROTOCOLS)
+        && qt_env(FFMPEG_ENV).as_deref() == Some(FFMPEG_PROTOCOLS)
+}
+
+/// The variable that picks Qt Multimedia's backend, and the one the window uses.
+const MEDIA_BACKEND_ENV: &str = "QT_MEDIA_BACKEND";
+const MEDIA_BACKEND: &str = "ffmpeg";
 
 /// The exit code when `Main.qml` could not be loaded.
 const EXIT_QML_FAILED: i32 = 3;
@@ -122,13 +169,18 @@ fn install_translator() {
 /// as `protocol_whitelist`, also for the files a local playlist names.
 const FFMPEG_PROTOCOLS: &str = "file";
 
+/// The variable Qt's FFmpeg backend reads the list from.
+const FFMPEG_ENV: &str = "QT_FFMPEG_PROTOCOL_WHITELIST";
+
 fn main() {
     START.get_or_init(Instant::now);
     // Always ours, whatever the environment held: a wider list from outside would let FFmpeg
-    // back onto the network.
-    // SAFETY: the first thing main does, before Qt or any other thread starts, so nothing
-    // reads the environment concurrently.
-    unsafe { std::env::set_var("QT_FFMPEG_PROTOCOL_WHITELIST", FFMPEG_PROTOCOLS) };
+    // back onto the network. Before Qt starts, so its media plugin reads only this.
+    if !limit_ffmpeg_protocols() {
+        // Not expected (only out of memory fails); FFmpeg's own default for a local file
+        // (file, crypto, data) still opens no network.
+        log("the FFmpeg protocol list could not be set");
+    }
     let mut app = QGuiApplication::new();
     install_translator();
     // SAFETY: a plain Qt call on the GUI thread, after the application exists.
@@ -153,4 +205,30 @@ fn main() {
     drop(engine);
     drop(app);
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Red team (22.11.2026): `std::env::set_var` changes the process block, which Qt does
+    /// not read. What counts is what the C runtime gives Qt, so the test reads it there.
+    #[test]
+    fn qt_sees_only_file_for_ffmpeg_whatever_the_parent_set() {
+        // A parent's wider list, where Qt would read it.
+        assert!(set_qt_env(FFMPEG_ENV, "file,http,https,tcp,tls"));
+        assert!(set_qt_env(MEDIA_BACKEND_ENV, "windows"));
+        assert_eq!(
+            qt_env(FFMPEG_ENV).as_deref(),
+            Some("file,http,https,tcp,tls")
+        );
+        assert!(limit_ffmpeg_protocols());
+        assert_eq!(qt_env(FFMPEG_ENV).as_deref(), Some("file"));
+        assert_eq!(qt_env(MEDIA_BACKEND_ENV).as_deref(), Some("ffmpeg"));
+        // Rust's own block is another thing: changing it changes nothing for Qt.
+        // SAFETY: nothing else in this test binary reads this variable.
+        unsafe { std::env::set_var(FFMPEG_ENV, "file,https") };
+        assert_eq!(qt_env(FFMPEG_ENV).as_deref(), Some("file"));
+        assert_eq!(qt_env("ASOBIA_NO_SUCH_VARIABLE_HERE"), None);
+    }
 }

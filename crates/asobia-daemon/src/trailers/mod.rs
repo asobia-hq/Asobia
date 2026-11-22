@@ -8,16 +8,20 @@
 //!   -> the game's Steam app id (strict digits), else no trailer
 //!   -> store: the movie list (store.rs: cached, rate-limited, one lookup per app)
 //!   -> no movie: {}                                   (no trailer)
-//!   -> media/trailers/<appid> complete and checked:   {trailer: <local path>}
+//!   -> a complete entry, checked:                     {trailer, complete: true}
+//!   -> downloading, a few seconds there:              {trailer: <a view>, complete: false, progress}
+//!   -> downloading, not yet:                          {pending: true, progress?}
 //!   -> else a download starts in the background:      {pending: true}
 //!      (media.rs: one variant of at most about 2.5 Mbit/s and its audio,
 //!       every URL https on Steam's video hosts, 80 MB per trailer, 1 GB in all)
 //!   -> a download that failed in the last 10 minutes: net.unavailable
+//!      (30 s when this computer failed, not the network: media.io)
 //! ```
 //!
-//! The window asks again while the answer is pending (`docs/spec/ipc.md`,
-//! "Online trailers"). At most [`MAX_DOWNLOADS`] downloads run at once; a
-//! game asked for meanwhile stays pending until a place is free.
+//! The window asks again while the answer is pending or not complete
+//! (`docs/spec/ipc.md`, "Online trailers"). At most [`MAX_DOWNLOADS`]
+//! downloads run at once; a game asked for meanwhile stays pending until a
+//! place is free.
 //!
 //! **The format.** Steam's `appdetails` gives each movie as `dash_av1`,
 //! `dash_h264` and `hls_h264` (checked 22.11.2026; the `mp4` and `webm`
@@ -45,7 +49,7 @@ pub mod media;
 pub mod store;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,7 +59,7 @@ use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 
 use crate::log::Log;
-use media::{Caps, MediaCache};
+use media::{Answer, Caps, MediaCache};
 use store::{StoreData, VIDEO_HOSTS};
 
 /// Downloads at once.
@@ -64,21 +68,37 @@ pub const MAX_DOWNLOADS: usize = 2;
 /// How long a failed download is not tried again.
 pub const DOWNLOAD_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 
+/// The same when the failure was this computer's (a disk, a file another
+/// program held: `media.io`), not the network's or the trailer's.
+pub const LOCAL_RETRY_AFTER: Duration = Duration::from_secs(30);
+
 /// What `game.trailer` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrailerAnswer {
     /// The game has no trailer.
     None,
-    /// The local file the window plays (an absolute path in the media cache).
-    Ready(String),
-    /// Being downloaded (or waiting for a place): ask again.
-    Pending,
+    /// The local file the window plays (an absolute path in the media
+    /// cache). `complete: false`: it plays while the rest downloads, and the
+    /// window asks again until it is complete; `progress` in percent.
+    Ready {
+        path: String,
+        complete: bool,
+        progress: Option<u8>,
+    },
+    /// Being downloaded (or waiting for a place): ask again. `progress` in
+    /// percent, once the daemon knows the trailer's length.
+    Pending { progress: Option<u8> },
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Job {
     Running,
-    Failed(Instant),
+    /// When, and how long it waits.
+    Failed(Instant, Duration),
+}
+
+fn percent(progress: f32) -> u8 {
+    (progress.clamp(0.0, 1.0) * 100.0).floor() as u8
 }
 
 /// The trailers of one daemon run.
@@ -91,8 +111,6 @@ pub struct Trailers {
     log: Arc<Log>,
     /// `trailers.download`: false, nothing goes out (see [`Gate`]).
     online: Arc<AtomicBool>,
-    /// The data folder (the cache is `media/trailers` beneath it).
-    data_dir: Option<PathBuf>,
     cache_limit: u64,
 }
 
@@ -128,14 +146,21 @@ impl Trailers {
             inner: fetch,
             online: Arc::clone(&online),
         });
+        let media = data_dir.map(|d| Arc::new(MediaCache::new(d, caps)));
+        // At start: downloads an earlier run left unfinished go (once stale), the cache keeps its
+        // size. A cache folder that is a link or junction is not touched (red team C1).
+        if let Some(media) = &media
+            && let Err(e) = media.trim(None)
+        {
+            log.line(&format!("trailer cache: not touched: {}", e.key()));
+        }
         Self {
             store: StoreData::new(Arc::clone(&fetch), data_dir, Arc::clone(&log)),
-            media: data_dir.map(|d| Arc::new(MediaCache::new(d, caps))),
+            media,
             fetch,
             jobs: Arc::new(Mutex::new(HashMap::new())),
             log,
             online,
-            data_dir: data_dir.map(Path::to_path_buf),
             cache_limit: caps.cache_bytes,
         }
     }
@@ -155,7 +180,7 @@ impl Trailers {
 
     /// The daemon's files in the media cache (`trailers.cache.get`).
     pub fn cache_usage(&self) -> cache_files::Usage {
-        self.data_dir
+        self.media
             .as_deref()
             .map(cache_files::usage)
             .unwrap_or_default()
@@ -169,15 +194,14 @@ impl Trailers {
     /// Deletes the daemon's files of the media cache, nothing else
     /// (`trailers.cache.clear`, see `cache_files.rs`). Holds the downloads'
     /// lock meanwhile: no download starts, two clears run one after the
-    /// other, and an app whose download runs is left alone (it may be
-    /// putting its result into place).
+    /// other, and an app whose download runs is left alone.
     pub fn clear_cache(&self) -> cache_files::Cleared {
         let jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
         let busy = |appid: u32| matches!(jobs.get(&appid), Some(Job::Running));
         let cleared = self
-            .data_dir
+            .media
             .as_deref()
-            .map(|d| cache_files::clear(d, &busy))
+            .map(|m| cache_files::clear(m, &busy))
             .unwrap_or_default();
         drop(jobs);
         self.log.line(&format!(
@@ -187,11 +211,14 @@ impl Trailers {
         cleared
     }
 
-    /// The trailer of a Steam app; see the module docs. `cancelled` stops a
-    /// wait for another lookup of the same app.
+    /// The trailer of a Steam app; see the module docs. `playing`: the window
+    /// already plays a file of it and only asks how the download stands
+    /// (`game.trailer`'s `playing`). `cancelled` stops a wait for another
+    /// lookup of the same app.
     pub fn of_steam_app(
         &self,
         appid: &str,
+        playing: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TrailerAnswer, RpcError> {
         if !self.downloads_on() {
@@ -204,36 +231,63 @@ impl Trailers {
         let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
             return Ok(TrailerAnswer::None);
         };
-        if let Some(path) = media.ready(appid, &source) {
-            return Ok(match path.to_str() {
-                Some(path) => TrailerAnswer::Ready(path.to_owned()),
-                // A data folder whose path is not text: no trailer.
-                None => TrailerAnswer::None,
-            });
+        if let Some(answer) = self.shown(media.answer(appid, &source, playing)) {
+            return Ok(answer);
         }
         let Some(url) = HttpsUrl::new(&source, VIDEO_HOSTS) else {
             return Ok(TrailerAnswer::None);
         };
+        let pending = TrailerAnswer::Pending { progress: None };
         let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
         match jobs.get(&appid) {
-            Some(Job::Running) => return Ok(TrailerAnswer::Pending),
-            Some(Job::Failed(at)) if at.elapsed() < DOWNLOAD_RETRY_AFTER => {
+            Some(Job::Running) => return Ok(pending),
+            Some(Job::Failed(at, wait)) if at.elapsed() < *wait => {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             }
             _ => {}
         }
         let running = jobs.values().filter(|j| matches!(j, Job::Running)).count();
         if running >= MAX_DOWNLOADS {
-            return Ok(TrailerAnswer::Pending);
+            return Ok(pending);
         }
         jobs.insert(appid, Job::Running);
         drop(jobs);
         self.start(appid, url, Arc::clone(media));
-        Ok(TrailerAnswer::Pending)
+        Ok(pending)
     }
 
-    /// The trailer of `appid` when both the store's answer and the download
-    /// are in the cache already; nothing goes out.
+    /// What the cache's answer tells the window; `None` when there is
+    /// nothing yet and a download may start.
+    fn shown(&self, answer: Answer) -> Option<TrailerAnswer> {
+        // A data folder whose path is not text: no trailer.
+        let ready = |path: &Path, complete: bool, progress: Option<u8>| {
+            path.to_str()
+                .map_or(TrailerAnswer::None, |path| TrailerAnswer::Ready {
+                    path: path.to_owned(),
+                    complete,
+                    progress,
+                })
+        };
+        match answer {
+            Answer::Complete(path) => Some(ready(&path, true, None)),
+            Answer::Partial { path, progress } => {
+                Some(ready(&path, false, Some(percent(progress))))
+            }
+            Answer::Pending { progress } => Some(TrailerAnswer::Pending {
+                progress: progress.map(percent),
+            }),
+            Answer::Refused => {
+                self.log
+                    .line("trailer: no trailer: the cache folder is a link (media.root_link)");
+                Some(TrailerAnswer::None)
+            }
+            Answer::Missing => None,
+        }
+    }
+
+    /// The trailer of `appid` from the cache only (the network switch is
+    /// off): a complete entry, or a download of this run that still has its
+    /// views; nothing goes out, nothing starts.
     fn cached_trailer(&self, appid: &str) -> TrailerAnswer {
         let Some(Some(source)) = self.store.cached_only(appid) else {
             return TrailerAnswer::None;
@@ -241,9 +295,7 @@ impl Trailers {
         let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
             return TrailerAnswer::None;
         };
-        media
-            .ready(appid, &source)
-            .and_then(|path| path.to_str().map(|p| TrailerAnswer::Ready(p.to_owned())))
+        self.shown(media.answer(appid, &source, false))
             .unwrap_or(TrailerAnswer::None)
     }
 
@@ -267,14 +319,19 @@ impl Trailers {
                         ));
                     }
                     Err(e) => {
-                        jobs.insert(appid, Job::Failed(Instant::now()));
+                        let wait = if e.is_local() {
+                            LOCAL_RETRY_AFTER
+                        } else {
+                            DOWNLOAD_RETRY_AFTER
+                        };
+                        jobs.insert(appid, Job::Failed(Instant::now(), wait));
                         log.line(&format!("trailer: download failed: {}", e.key()));
                     }
                 }
             });
         if spawned.is_err() {
             let mut jobs = done.lock().unwrap_or_else(|p| p.into_inner());
-            jobs.insert(appid, Job::Failed(Instant::now()));
+            jobs.insert(appid, Job::Failed(Instant::now(), LOCAL_RETRY_AFTER));
             self.log
                 .line("trailer: the download thread could not start");
         }
@@ -282,10 +339,14 @@ impl Trailers {
 }
 
 #[cfg(test)]
+mod hostile_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use super::media::tests::{BASE, FakeCdn};
+    use super::media::MediaError;
+    use super::media::tests::{BASE, FakeCdn, until};
     use super::*;
     use asobia_net::NetError;
 
@@ -309,15 +370,28 @@ mod tests {
         }
     }
 
-    fn wait_ready(trailers: &Trailers, appid: &str) -> TrailerAnswer {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let answer = trailers.of_steam_app(appid, &|| false).unwrap();
-            if answer != TrailerAnswer::Pending || Instant::now() > deadline {
-                return answer;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+    fn complete_path(answer: &TrailerAnswer) -> Option<String> {
+        match answer {
+            TrailerAnswer::Ready {
+                path,
+                complete: true,
+                ..
+            } => Some(path.clone()),
+            _ => None,
         }
+    }
+
+    fn wait_complete(trailers: &Trailers, appid: &str) -> Option<String> {
+        let mut path = None;
+        until(|| {
+            path = trailers
+                .of_steam_app(appid, false, &|| false)
+                .ok()
+                .as_ref()
+                .and_then(complete_path);
+            path.is_some()
+        });
+        path
     }
 
     #[test]
@@ -329,22 +403,23 @@ mod tests {
         let log = Arc::new(Log::open(dir.path(), false));
         let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
         assert_eq!(
-            trailers.of_steam_app("10", &|| false).unwrap(),
-            TrailerAnswer::Pending
+            trailers.of_steam_app("10", false, &|| false).unwrap(),
+            TrailerAnswer::Pending { progress: None }
         );
-        let TrailerAnswer::Ready(path) = wait_ready(&trailers, "10") else {
-            panic!("no trailer");
-        };
+        let path = wait_complete(&trailers, "10").expect("no trailer");
         assert!(Path::new(&path).is_absolute() && path.ends_with("master.m3u8"));
         assert!(Path::new(&path).starts_with(dir.path()));
         let asked = fake.cdn.asked.load(Ordering::Acquire);
-        assert_eq!(wait_ready(&trailers, "10"), TrailerAnswer::Ready(path));
+        assert_eq!(wait_complete(&trailers, "10"), Some(path));
         assert_eq!(
             fake.cdn.asked.load(Ordering::Acquire),
             asked,
             "from the cache"
         );
-        assert_eq!(wait_ready(&trailers, "11"), TrailerAnswer::None);
+        assert_eq!(
+            trailers.of_steam_app("11", false, &|| false).unwrap(),
+            TrailerAnswer::None
+        );
         let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
         assert!(log.contains("trailer: downloaded"), "{log}");
         for secret in ["steamstatic", "m3u8", "appids"] {
@@ -362,53 +437,76 @@ mod tests {
         let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
         trailers.set_downloads(false);
         assert_eq!(
-            trailers.of_steam_app("10", &|| false).unwrap(),
+            trailers.of_steam_app("10", false, &|| false).unwrap(),
             TrailerAnswer::None
         );
         assert_eq!(fake.cdn.asked.load(Ordering::Acquire), 0);
         trailers.set_downloads(true);
-        let TrailerAnswer::Ready(path) = wait_ready(&trailers, "10") else {
-            panic!("no trailer once downloads are on again");
-        };
+        let path = wait_complete(&trailers, "10").expect("no trailer once downloads are on again");
         // Off again: the trailer in the cache still plays, nothing goes out.
         trailers.set_downloads(false);
         let asked = fake.cdn.asked.load(Ordering::Acquire);
         assert_eq!(
-            trailers.of_steam_app("10", &|| false).unwrap(),
-            TrailerAnswer::Ready(path.clone())
+            complete_path(&trailers.of_steam_app("10", false, &|| false).unwrap()),
+            Some(path.clone())
         );
         assert_eq!(
-            trailers.of_steam_app("11", &|| false).unwrap(),
+            trailers.of_steam_app("11", false, &|| false).unwrap(),
             TrailerAnswer::None
         );
         assert_eq!(fake.cdn.asked.load(Ordering::Acquire), asked);
         // Handed out just now: it may be playing, so clearing leaves it until later.
-        let kept = trailers.clear_cache();
-        assert_eq!(kept.freed_bytes, 0);
-        age_entry(dir.path(), "10");
         let usage = trailers.cache_usage();
         assert!(usage.bytes > 0 && usage.trailers == 1, "{usage:?}");
-        let cleared = trailers.clear_cache();
-        assert_eq!(cleared.freed_bytes, usage.bytes);
-        assert!(!Path::new(&path).exists());
-        assert_eq!(trailers.cache_usage(), cache_files::Usage::default());
-    }
-
-    /// Ages a trailer's `entry.json` past `cache_files::PLAYED_WITHIN`.
-    fn age_entry(data: &Path, appid: &str) {
-        let entry = data
-            .join("media")
-            .join("trailers")
-            .join(appid)
-            .join("entry.json");
-        let old =
-            std::time::SystemTime::now() - cache_files::PLAYED_WITHIN - Duration::from_secs(60);
+        let kept = trailers.clear_cache();
+        assert_eq!((kept.freed_bytes, kept.left_bytes), (0, usage.bytes));
+        let entry = Path::new(&path).parent().unwrap();
+        let old = std::time::SystemTime::now() - media::IN_USE - Duration::from_secs(60);
         std::fs::File::options()
             .write(true)
-            .open(entry)
+            .open(entry.join("played"))
             .unwrap()
             .set_modified(old)
             .unwrap();
+        let cleared = trailers.clear_cache();
+        assert_eq!((cleared.freed_bytes, cleared.left_bytes), (usage.bytes, 0));
+        assert!(!entry.exists());
+        assert_eq!(trailers.cache_usage(), cache_files::Usage::default());
+    }
+
+    #[test]
+    fn a_trailer_plays_while_it_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeSteam {
+            cdn: FakeCdn::gated(8),
+        });
+        let log = Arc::new(Log::open(dir.path(), false));
+        let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
+        let ask = || trailers.of_steam_app("10", false, &|| false).unwrap();
+        assert_eq!(ask(), TrailerAnswer::Pending { progress: None });
+        // The playlists are read: pending at 0 %.
+        assert!(until(
+            || ask() == TrailerAnswer::Pending { progress: Some(0) }
+        ));
+        fake.cdn.allow(6);
+        let mut partial = None;
+        assert!(until(|| {
+            if let TrailerAnswer::Ready {
+                path,
+                complete: false,
+                progress: Some(p),
+            } = ask()
+            {
+                partial = Some((path, p));
+            }
+            partial.is_some()
+        }));
+        let (path, progress) = partial.unwrap();
+        assert!(path.contains("view-") && Path::new(&path).is_absolute());
+        assert!(progress > 0 && progress < 100, "{progress}");
+        fake.cdn.allow(usize::MAX);
+        let whole = wait_complete(&trailers, "10").unwrap();
+        assert!(whole.ends_with("master.m3u8"));
     }
 
     #[test]
@@ -422,20 +520,40 @@ mod tests {
         let fake = Arc::new(FakeSteam { cdn });
         let log = Arc::new(Log::open(dir.path(), false));
         let trailers = Trailers::new(fake, Some(dir.path()), log);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let err = loop {
-            match trailers.of_steam_app("10", &|| false) {
-                Ok(TrailerAnswer::Pending) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                other => break other.unwrap_err(),
-            }
-        };
-        assert_eq!(err.kind, "net.unavailable");
+        let mut err = None;
+        assert!(until(|| {
+            err = trailers.of_steam_app("10", false, &|| false).err();
+            err.is_some()
+        }));
+        assert_eq!(err.unwrap().kind, "net.unavailable");
         let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
         assert!(
             log.contains("trailer: download failed: hls.encrypted"),
             "{log}"
         );
+    }
+
+    #[test]
+    fn a_failure_of_this_computer_waits_less_than_one_of_the_network() {
+        assert!(MediaError::Io.is_local());
+        assert!(!MediaError::Net(NetError::Timeout).is_local());
+        assert!(!MediaError::NotAPiece.is_local());
+        assert!(LOCAL_RETRY_AFTER < DOWNLOAD_RETRY_AFTER);
+        // The cache folder cannot be made (a file is in its way): media.io.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("media")).unwrap();
+        std::fs::write(dir.path().join("media").join("trailers"), b"in the way").unwrap();
+        let fake = Arc::new(FakeSteam {
+            cdn: FakeCdn::steam_like(),
+        });
+        let log = Arc::new(Log::open(dir.path(), false));
+        let trailers = Trailers::new(fake, Some(dir.path()), log);
+        assert!(until(|| trailers
+            .of_steam_app("10", false, &|| false)
+            .is_err()));
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        assert!(log.contains("trailer: download failed: media.io"), "{log}");
+        let jobs = trailers.jobs.lock().unwrap();
+        assert!(matches!(jobs.get(&10), Some(Job::Failed(_, wait)) if *wait == LOCAL_RETRY_AFTER));
     }
 }

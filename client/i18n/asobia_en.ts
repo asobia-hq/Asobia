@@ -265,6 +265,10 @@
             <source>Back to the library</source>
             <translation>Back to the library</translation>
         </message>
+        <message id="game.trailer_loading">
+            <source>Loading the trailer</source>
+            <translation>Loading the trailer</translation>
+        </message>
         <message id="card.played">
             <source>%1 played</source>
             <translation>%1 played</translation>

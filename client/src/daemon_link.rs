@@ -28,7 +28,8 @@ use asobia_rpc::error::{codes, looks_like_method_name};
 use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::handshake::HelloResult;
 use asobia_rpc::methods::library::{
-    GameInstall, GameSummary, GameTrailer, LibraryList, LibraryListParams, LibraryListResult,
+    GameInstall, GameSummary, GameTrailer, GameTrailerParams, GameTrailerResult, LibraryList,
+    LibraryListParams, LibraryListResult,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -108,29 +109,90 @@ pub fn install(link: &Link, id: &str) -> Result<(), LinkError> {
         .map_err(LinkError::Call)
 }
 
-/// How long the window waits for a trailer the daemon is downloading.
+/// How long the window follows a trailer the daemon is downloading.
 pub const TRAILER_WAIT: Duration = Duration::from_secs(150);
 
 /// How often it asks again meanwhile.
 pub const TRAILER_POLL: Duration = Duration::from_millis(1000);
 
-/// `game.trailer`: the local file of the game's trailer once the daemon has it, `None` for
-/// none. While the daemon downloads it (`pending`), asks again every [`TRAILER_POLL`] for up
-/// to `wait`, then gives `None` (the next opening of the page asks again).
-pub fn trailer(link: &Link, id: &str, wait: Duration) -> Result<Option<String>, LinkError> {
-    let params = GameRef {
+/// How often while nothing plays yet: the trailer starts at most this long after the daemon has
+/// enough of it (a call on the local channel is cheap).
+pub const TRAILER_POLL_PENDING: Duration = Duration::from_millis(250);
+
+/// What the window knows of a game's online trailer at one moment (`game.trailer`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrailerState {
+    /// Being downloaded, nothing to play yet; how much in percent, once the daemon knows.
+    Pending(Option<u8>),
+    /// A local file that plays while the rest downloads (it grows).
+    Partial { path: String, progress: Option<u8> },
+    /// The whole trailer.
+    Complete(String),
+    /// No trailer.
+    None,
+}
+
+impl TrailerState {
+    fn of(answer: GameTrailerResult) -> Self {
+        let progress = answer.progress.map(|p| p.min(100));
+        match answer.trailer {
+            Some(path) if answer.is_complete() => Self::Complete(path),
+            Some(path) => Self::Partial { path, progress },
+            None if answer.pending => Self::Pending(progress),
+            None => Self::None,
+        }
+    }
+
+    /// Nothing more comes: the daemon has the whole trailer, or none.
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Complete(_) | Self::None)
+    }
+}
+
+/// `game.trailer`, followed: asks again every [`TRAILER_POLL_PENDING`] while the trailer is
+/// pending and every [`TRAILER_POLL`] while it is partial, for up to `wait`, and hands every
+/// change to `report` (the first answer too).
+/// Returns the last state: complete or none, or what it was when `wait` ran out or `stop`
+/// said so. A failure is an error, also after a partial answer (the download stopped: the
+/// window shows no trailer).
+pub fn follow_trailer(
+    link: &Link,
+    id: &str,
+    wait: Duration,
+    stop: &dyn Fn() -> bool,
+    report: &mut dyn FnMut(&TrailerState),
+) -> Result<TrailerState, LinkError> {
+    let mut params = GameTrailerParams {
         game: GameId(id.to_owned()),
+        playing: false,
     };
     let deadline = Instant::now() + wait;
+    let mut last: Option<TrailerState> = None;
     loop {
         let answer = link
             .client
             .call::<GameTrailer>(&params)
             .map_err(LinkError::Call)?;
-        if !answer.pending || Instant::now() >= deadline || link.client.is_closed() {
-            return Ok(answer.trailer);
+        let state = TrailerState::of(answer);
+        // Once a file plays, the window only asks how the download stands: the daemon makes
+        // it no new file (a later partial answer names the daemon's newest; the window keeps
+        // the one it opened).
+        params.playing = matches!(state, TrailerState::Partial { .. });
+        if last.as_ref() != Some(&state) {
+            report(&state);
         }
-        std::thread::sleep(TRAILER_POLL);
+        if state.is_final() || Instant::now() >= deadline || link.client.is_closed() || stop() {
+            return Ok(state);
+        }
+        let pause = match &state {
+            TrailerState::Pending(_) => TRAILER_POLL_PENDING,
+            _ => TRAILER_POLL,
+        };
+        last = Some(state);
+        std::thread::sleep(pause);
+        if stop() {
+            return Ok(last.unwrap_or(TrailerState::None));
+        }
     }
 }
 
@@ -400,7 +462,7 @@ fn connect_stream(stream: Stream) -> Result<Link, LinkError> {
 }
 
 /// The handshake over an open transport.
-fn connect_over(transport: impl Transport) -> Result<Link, LinkError> {
+pub(crate) fn connect_over(transport: impl Transport) -> Result<Link, LinkError> {
     let (client, events) = Client::new(transport).map_err(LinkError::Connect)?;
     // The window shows no live progress yet: dropping the stream tells the client to
     // drop events instead of keeping them.
@@ -473,19 +535,6 @@ fn list_capped(link: &Link, max_pages: usize, max_games: usize) -> Result<Librar
     Err(LinkError::TooLarge)
 }
 
-/// A greeted link to the in-process fake daemon, for other modules' tests.
-#[cfg(test)]
-pub mod tests_support {
-    pub fn fake_link() -> super::Link {
-        super::connect_over(
-            crate::fake_daemon::start_in(crate::fake_daemon::Mode::Normal)
-                .map(|(transport, _)| transport)
-                .unwrap_or_else(|e| panic!("fake daemon: {e}")),
-        )
-        .unwrap_or_else(|e| panic!("hello: {e}"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +542,16 @@ mod tests {
 
     fn fake() -> Link {
         connect_over(fake_daemon::start().unwrap()).unwrap()
+    }
+
+    /// The fake daemon with its growing online trailer written to `dir`.
+    fn fake_with_stream(dir: &Path) -> Link {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/trailers/stream");
+        let stream = crate::fake_stream::FakeStream::new(&source, dir, crate::fake_stream::EVERY);
+        assert!(stream.is_some(), "assets/trailers/stream is missing");
+        let (transport, _events) =
+            fake_daemon::start_with(fake_daemon::Mode::Normal, stream).unwrap();
+        connect_over(transport).unwrap()
     }
 
     #[test]
@@ -550,7 +609,12 @@ mod tests {
     fn the_1_1_methods_are_used_only_when_the_daemon_has_them() {
         let mut link = fake();
         assert!(supports(&link, FEATURE_INSTALL) && supports(&link, FEATURE_TRAILERS));
-        assert_eq!(trailer(&link, "steam-900004", TRAILER_WAIT).unwrap(), None);
+        let mut seen = Vec::new();
+        let last = follow_trailer(&link, "steam-900004", TRAILER_WAIT, &|| false, &mut |s| {
+            seen.push(s.clone())
+        })
+        .unwrap();
+        assert_eq!((last, seen), (TrailerState::None, vec![TrailerState::None]));
         let err = install(&link, "steam-900001").unwrap_err();
         assert_eq!(err.kind(), "library.not_installable");
         // A daemon of protocol 1.0 names no such features, and one that names them under
@@ -586,6 +650,75 @@ mod tests {
         ] {
             assert_eq!(call(odd), "rpc.bad_kind", "{odd:?}");
         }
+    }
+
+    #[test]
+    fn trailer_answers_read_as_states_and_old_daemons_mean_complete() {
+        let answer = |trailer: Option<&str>, pending, complete, progress| {
+            TrailerState::of(GameTrailerResult {
+                trailer: trailer.map(str::to_owned),
+                pending,
+                complete,
+                progress,
+            })
+        };
+        // A daemon before streaming answered only whole trailers, without `complete`.
+        let whole = TrailerState::Complete("C:\\t.m3u8".into());
+        assert_eq!(answer(Some("C:\\t.m3u8"), false, None, None), whole);
+        assert_eq!(answer(Some("C:\\t.m3u8"), false, Some(true), None), whole);
+        assert_eq!(
+            answer(Some("C:\\v.m3u8"), false, Some(false), Some(250)),
+            TrailerState::Partial {
+                path: "C:\\v.m3u8".into(),
+                progress: Some(100)
+            }
+        );
+        assert_eq!(answer(None, true, None, None), TrailerState::Pending(None));
+        assert_eq!(
+            answer(None, true, None, Some(40)),
+            TrailerState::Pending(Some(40))
+        );
+        assert_eq!(answer(None, false, None, None), TrailerState::None);
+        assert!(TrailerState::None.is_final() && !TrailerState::Pending(None).is_final());
+    }
+
+    #[test]
+    fn the_online_trailer_grows_then_completes_and_a_stop_ends_the_following() {
+        let dir = crate::fake_stream::TestDir::new("stream");
+        let link = fake_with_stream(dir.path());
+        let mut seen = Vec::new();
+        let last = follow_trailer(
+            &link,
+            fake_daemon::ONLINE_TRAILER_ID,
+            TRAILER_WAIT,
+            &|| false,
+            &mut |s| seen.push(s.clone()),
+        )
+        .unwrap();
+        assert!(matches!(last, TrailerState::Complete(_)), "{last:?}");
+        assert!(
+            matches!(seen.first(), Some(TrailerState::Pending(_))),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|s| matches!(s, TrailerState::Partial { .. })),
+            "it plays before it is complete: {seen:?}"
+        );
+        // Stopped: no more asks.
+        let other = crate::fake_stream::TestDir::new("stream-stopped");
+        let link = fake_with_stream(other.path());
+        let mut asked = 0;
+        let last = follow_trailer(
+            &link,
+            fake_daemon::ONLINE_TRAILER_ID,
+            TRAILER_WAIT,
+            &|| true,
+            &mut |_| asked += 1,
+        )
+        .unwrap();
+        assert_eq!(asked, 1);
+        assert!(!last.is_final() || matches!(last, TrailerState::Complete(_)));
     }
 
     #[test]

@@ -24,8 +24,45 @@ FocusScope {
     property bool open: false
     property var shell
     // The trailer the daemon found online for this game ("" for none, or not yet): set by the
-    // shell when `game.trailer` answers, cleared when another page opens.
+    // shell when `game.trailer` answers, cleared when another page opens. It may still be
+    // downloading: it plays as it grows.
     property string onlineTrailer: ""
+    // Where the online trailer stands (Backend.trailerState): "" (not asked), "pending",
+    // "partial" (playing while it downloads), "complete", "none" or "stalled" (no news came
+    // in time: what plays stays, nothing is waited for).
+    property string onlineState: ""
+    // How much of it is downloaded, 0..1; -1 unknown.
+    property real onlineProgress: -1
+    // The loading indicator shows on the hero while the online trailer is on its way and has
+    // not shown its first frame (for the smoke test too).
+    readonly property bool trailerLoading: open && g > 0.999 && Theme.videoAllowed
+        && heroVideo.error === ""
+        && (onlineState === "pending" || (onlineState === "partial" && !heroVideo.playing))
+    readonly property alias trailerIndicator: trailerIndicator
+
+    // An online trailer the player cannot play (a file gone from the cache, a stream that
+    // keeps ending at once): the colour again; the next opening asks the daemon anew. The
+    // listing's own trailer is left to the player as before.
+    Connections {
+        target: detail.heroVideo
+        function onErrorChanged() {
+            if (detail.heroVideo.error !== "" && detail.onlineTrailer !== "") {
+                detail.onlineTrailer = ""
+                detail.onlineState = "none"
+            }
+        }
+    }
+    // Video off (the Feather mode, less motion): nothing to wait for (red team I3).
+    Connections {
+        target: Theme
+        function onVideoAllowedChanged() {
+            if (!Theme.videoAllowed && detail.onlineState !== "") {
+                detail.shell.stopTrailers()
+                detail.onlineTrailer = ""
+                detail.onlineState = ""
+            }
+        }
+    }
     // The store accounts that have the game: [{ name, played, playtime }] (shell.gameAccounts).
     readonly property var accounts: game && shell ? shell.gameAccounts(game.gameId) : []
     readonly property bool installed: game ? game.installed !== false : true
@@ -215,6 +252,30 @@ FocusScope {
                     GradientStop { position: 0.676; color: Theme.alpha(detail.scrimEnd, 0.648) }
                     GradientStop { position: 0.788; color: Theme.alpha(detail.scrimEnd, 0.896) }
                     GradientStop { position: 0.90; color: detail.scrimEnd }
+                }
+            }
+            // While the online trailer is on its way: the kit's loading indicator in the clear
+            // part of the hero, with the download's progress once the daemon knows it. It
+            // fades out as the trailer's first frame fades in (and stays away when the
+            // download fails: the colour simply stays).
+            LoadingIndicator {
+                id: trailerIndicator
+                readonly property real shown: indicatorFade.value
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.round(hero.height * 0.3 - height / 2)
+                contained: true
+                size: 56
+                progress: detail.onlineProgress
+                opacity: shown
+                visible: shown > 0.01
+                running: visible
+                //% "Loading the trailer"
+                label: qsTrId("game.trailer_loading")
+                Spring {
+                    id: indicatorFade
+                    motion: "effectsDefault"
+                    epsilon: 0.005
+                    target: detail.trailerLoading ? 1 : 0
                 }
             }
         }

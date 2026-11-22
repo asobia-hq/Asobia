@@ -17,7 +17,7 @@
 //! | `library.list` | [`library::LibraryListParams`] | [`library::LibraryListResult`] (paged) |
 //! | `game.get` | [`GameRef`] | [`library::GameDetails`] |
 //! | `game.install` (1.1) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
-//! | `game.trailer` (1.1) | [`GameRef`] | [`library::GameTrailerResult`] |
+//! | `game.trailer` (1.1) | [`library::GameTrailerParams`] | [`library::GameTrailerResult`] |
 //! | `saves.list` | [`GameRef`] | [`saves::SavesListResult`] |
 //! | `saves.snapshot` | [`saves::SnapshotParams`] | [`jobs::JobTicket`] |
 //! | `saves.restore.plan` | [`saves::RestoreTarget`] | [`saves::RestorePlan`] |

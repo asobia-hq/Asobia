@@ -1179,6 +1179,11 @@ Item {
         property int stuck: 0
         property var samples: []
         property var threadSamples: []
+        // The online trailer that downloads as it plays.
+        property bool onlineSawIndicator: false
+        property bool onlineSawPartial: false
+        property string onlineStateAtFrame: ""
+        property real onlineOpenedAt: 0
         // Measured play and stop cycles (ASOBIA_TRAILER_CYCLES, default 50), after `warmup`.
         readonly property int cycles: Math.max(20, parseInt(smoke.backend.env("ASOBIA_TRAILER_CYCLES")) || 50)
         readonly property int warmup: 80
@@ -1403,23 +1408,96 @@ Item {
                     const online = row >= 0 ? grid.itemAtIndex(row) : null
                     smoke.check("online trailer: the game is on screen without a listed trailer",
                                 online !== null && online.trailer === "")
+                    onlineSawIndicator = false
+                    onlineSawPartial = false
+                    onlineStateAtFrame = ""
+                    onlineOpenedAt = Date.now()
                     if (online)
                         smoke.shell.openDetail(online)
+                },
+                // The fake daemon downloads it as it grows (src/fake_stream.rs): the loading
+                // indicator shows while it is pending, the first frame comes before the
+                // download is complete, and it plays to the end once the end is there.
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    return waitFor(() => {
+                        const detail = smoke.shell.gamePage
+                        onlineSawIndicator = onlineSawIndicator
+                            || (detail.trailerLoading && detail.trailerIndicator.visible && detail.trailerIndicator.running)
+                        onlineSawPartial = onlineSawPartial || detail.onlineState === "partial"
+                        const met = detail.heroVideo.playing && detail.heroVideo.shown > 0.99
+                        if (detail.heroVideo.playing && onlineStateAtFrame === "")
+                            onlineStateAtFrame = detail.onlineState
+                        return met
+                    }, smoke.backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "" ? 30000 : 15000)
                 },
                 () => {
                     if (!smoke.ordinary)
                         return undefined
-                    return waitFor(() => smoke.shell.gamePage.heroVideo.playing && smoke.shell.gamePage.heroVideo.shown > 0.99, smoke.backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "" ? 30000 : 8000)
+                    const detail = smoke.shell.gamePage
+                    smoke.backend.log("online trailer: first frame " + detail.heroVideo.firstFrameMs
+                                      + " ms after the page covered, " + Math.round(Date.now() - onlineOpenedAt)
+                                      + " ms after it opened; the download was " + onlineStateAtFrame + " then")
+                    smoke.check("online trailer: game.trailer's clip plays behind the title ("
+                                + (detail.onlineTrailer !== "" ? "url given" : "none") + (detail.heroVideo.error !== "" ? ", player error " + detail.heroVideo.error : "")
+                                + ", first frame " + detail.heroVideo.firstFrameMs + " ms)",
+                                ok && detail.onlineTrailer !== "")
+                    smoke.check("online trailer: the loading indicator shows while it is on its way", onlineSawIndicator)
+                    if (smoke.backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "")
+                        return undefined
+                    smoke.check("online trailer: it plays before the download is complete (the download was "
+                                + onlineStateAtFrame + " at the first frame)",
+                                onlineSawPartial && onlineStateAtFrame === "partial")
+                    return waitFor(() => !detail.trailerIndicator.visible, 3000)
+                },
+                () => {
+                    if (!smoke.ordinary || smoke.backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "")
+                        return undefined
+                    smoke.check("online trailer: the indicator is gone once the trailer plays", ok)
+                    const video = smoke.shell.gamePage.heroVideo
+                    return waitFor(() => video.ends >= 1 && video.playing
+                                   && smoke.shell.gamePage.onlineState === "complete", 15000)
                 },
                 () => {
                     if (!smoke.ordinary)
                         return
                     const detail = smoke.shell.gamePage
-                    smoke.check("online trailer: game.trailer's clip plays behind the title ("
-                                + (detail.onlineTrailer !== "" ? "url given" : "none") + (detail.heroVideo.error !== "" ? ", player error " + detail.heroVideo.error : "")
-                                + ", first frame " + detail.heroVideo.firstFrameMs + " ms)",
-                                ok && detail.onlineTrailer !== "")
+                    if (smoke.backend.env("ASOBIA_FAKE_ONLINE_TRAILER") === "")
+                        smoke.check("online trailer: the grown trailer plays to its end and starts again ("
+                                    + detail.heroVideo.ends + " ends, download " + detail.onlineState
+                                    + (detail.heroVideo.error !== "" ? ", player error " + detail.heroVideo.error : "") + ")", ok)
                     smoke.shell.closeDetail()
+                },
+                1200,
+                // Opened again: asked anew; "stalled" hides the indicator; closing the page
+                // stops following (red team I2 to I4).
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const row = smoke.backend.indexOf("steam-900005")
+                    const online = row >= 0 ? grid.itemAtIndex(row) : null
+                    if (online)
+                        smoke.shell.openDetail(online)
+                },
+                1600,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const detail = smoke.shell.gamePage
+                    smoke.check("online trailer: an opening asks the daemon again (" + detail.onlineState + ")",
+                                detail.onlineState === "complete" && detail.onlineTrailer !== "")
+                    const was = detail.onlineState
+                    detail.onlineState = "pending"
+                    const waits = detail.trailerLoading
+                    detail.onlineState = "stalled"
+                    smoke.check("online trailer: \"stalled\" stops the loading indicator",
+                                waits && !detail.trailerLoading)
+                    detail.onlineState = was
+                    smoke.backend.requestTrailer("steam-900005")
+                    smoke.shell.closeDetail()
+                    smoke.check("online trailer: closing the page stops following its trailer ("
+                                + smoke.backend.trailersFollowed() + " left)", smoke.backend.trailersFollowed() === 0)
                 },
                 1200,
                 () => extra.start()

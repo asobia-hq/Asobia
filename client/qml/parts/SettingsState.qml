@@ -140,6 +140,14 @@ Item {
             break
         case "trailers.play":
             Theme.trailersOn = values["trailers.play"] !== false
+            // Off: no page keeps following a trailer download (as when a page closes).
+            if (!Theme.trailersOn)
+                shell.stopTrailers()
+            break
+        case "trailers.download":
+            // Off: the daemon fetches nothing more; the window stops asking how downloads stand.
+            if (values["trailers.download"] === false)
+                shell.stopTrailers()
             break
         }
     }

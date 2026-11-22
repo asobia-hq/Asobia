@@ -313,8 +313,8 @@ QtObject {
     readonly property int tooltipDelay: 600
     readonly property int snackbarDuration: 3200
     // The window re-tints to a card's game once the pointer (or the keyboard's current card)
-    // has rested on it this long; every move and every scroll starts the wait again.
-    readonly property int tintDwell: 350
+    // has stayed on it this long; another card or a scroll starts the wait again.
+    readonly property int tintDwell: 300
     readonly property real tintSlop: 4                 // px a resting pointer may still drift
     readonly property int tintSameMove: 100            // a card lit this soon after a move was pointed at
     readonly property int entranceWindow: 650          // cards entering in a wave
@@ -326,6 +326,9 @@ QtObject {
     readonly property int loadingSpinPeriod: 4666      // one full turn of the loading indicator
     readonly property int loadingGrace: 300            // before a loading indicator shows at all
     readonly property int trailerDelay: 500            // a card lit this long plays its trailer
+    readonly property int videoRestartDelay: 300       // a stream that ended starts again after this, times the quick ends so far
+    readonly property int videoQuickEnd: 2000          // a stream that ends this soon after it started ended "at once"
+    readonly property int videoQuickEndsMost: 3        // that many ends at once in a row: the player gives up
 
     // ------------------------------------------------------------------ generated covers
     // A two-tone field in the game's own hue (0..1), for games without cover art.

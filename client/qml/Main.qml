@@ -112,9 +112,18 @@ Window {
                 appBackend.log("qml: library failed: " + appBackend.errorKind)
             }
         }
-        // The online trailer of the open game page (requestTrailer, see openDetail).
-        onTrailerReady: (id, url) => {
-            if (app.detailOpen && app.selected && app.selected.gameId === id)
+        // The online trailer of the open game page (requestTrailer, see openDetail), as it
+        // comes: pending, then playing while it downloads, then complete; "none" (also a
+        // download that failed) leaves the hero's colour. The first file given plays on: a
+        // later answer may name another file of the same download.
+        onTrailerState: (id, url, state, progress) => {
+            if (!app.detailOpen || !app.selected || app.selected.gameId !== id)
+                return
+            detail.onlineState = state
+            detail.onlineProgress = progress < 0 ? -1 : progress / 100
+            if (state === "none")
+                detail.onlineTrailer = ""
+            else if (url !== "" && detail.onlineTrailer === "")
                 detail.onlineTrailer = url
         }
         onInstallFinished: (id, errorKind) => {
@@ -267,9 +276,9 @@ Window {
     // ---- dynamic colour: the window wears the scheme of the game you are looking at
     //
     // Calm on purpose. The window re-tints to the lit card's game only once the pointer has
-    // rested on it for Theme.tintDwell: every pointer move (beyond Theme.tintSlop) and every
-    // movement of the grid (wheel, flick, scrollbar, keyboard) starts the wait again, so a
-    // sweep across cards or a scroll never re-tints. A card that lit up because the grid moved
+    // stayed on it for Theme.tintDwell: lighting another card and every movement of the grid
+    // (wheel, flick, scrollbar, keyboard) start the wait again, so a sweep across cards or a
+    // scroll never re-tints; moving about on the same card does not. A card that lit up because the grid moved
     // under a still pointer (a scroll, a filter, a new sort, a resize), or because the game
     // page closed over it, is not looked at yet: it waits for the pointer to move. The keyboard's current card re-tints after the same
     // rest. Opening a game page tints at once. The colour of a cover is worked out in the
@@ -301,7 +310,9 @@ Window {
         restPoint = p
         pointerMovedAt = Date.now()
         pointerLooking = true
-        if (activeCard)
+        // Moving about on the same card keeps the wait running (holding the mouse dead still
+        // to see a colour was too much, 22.11.2026); a new card or a moving grid starts it again.
+        if (activeCard && !tintRest.running && tintId !== activeCard.gameId)
             tintRest.restart()
     }
     function gridMoved() {
@@ -426,15 +437,24 @@ Window {
         // A trailer from the store's data online, when the listing has none: asked once the
         // page opens (never for the whole library), and only where video plays at all.
         detail.onlineTrailer = ""
-        if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
-            appBackend.requestTrailer(card.gameId)
+        detail.onlineState = ""
+        detail.onlineProgress = -1
         tintRest.stop()
         tintTo(card.gameId)
         detailOpen = true
+        // After the page counts as open: an answer already in hand comes at once.
+        if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
+            appBackend.requestTrailer(card.gameId)
+    }
+    // No more news of online trailers: the page closed, or video went off.
+    function stopTrailers() {
+        appBackend.stopTrailers()
     }
     function closeDetail() {
         if (!detailOpen)
             return
+        // Nobody waits for the trailer any more (red team I3).
+        stopTrailers()
         const row = selected ? appBackend.indexOf(selected.gameId) : -1
         const item = row >= 0 ? grid.itemAtIndex(row) : null
         let target = null
