@@ -319,6 +319,10 @@
             <source>Games</source>
             <translation>Игры</translation>
         </message>
+        <message id="library.scrollbar">
+            <source>Library scroll bar</source>
+            <translation>Полоса прокрутки библиотеки</translation>
+        </message>
         <message id="library.search_title">
             <source>Search</source>
             <translation>Поиск</translation>

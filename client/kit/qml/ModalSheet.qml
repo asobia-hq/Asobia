@@ -114,12 +114,21 @@ FocusScope {
         target: sheet.open ? 1 : 0
     }
 
-    // The scrim takes every press, wheel turn and hover from what lies under it.
+    // The scrim takes every press, wheel turn and hover from what lies under it. Presses go to
+    // a handler that grabs them for itself: an item that only accepts a press (a MouseArea)
+    // still lets it reach the pointer handlers under it (the default TapHandler of a card, a
+    // rail button), which then react to a click on the sheet (22.11.2026). The same holds for
+    // the sheet's own controls (kit buttons and chips grab their presses) and for the sheet's
+    // body (the handler on `box`).
+    TapHandler {
+        acceptedButtons: Qt.AllButtons
+        gesturePolicy: TapHandler.WithinBounds
+        onTapped: sheet.dismissed()
+    }
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
-        acceptedButtons: Qt.AllButtons
-        onClicked: sheet.dismissed()
+        acceptedButtons: Qt.NoButton
         onWheel: wheel => wheel.accepted = true
         Rectangle {
             anchors.fill: parent
@@ -157,11 +166,16 @@ FocusScope {
             bottomLeftRadius: 0
             bottomRightRadius: 0
         }
-        // Presses on the sheet itself stay on it (they would close it on the scrim).
+        // Presses on the sheet itself stay on it (they would close it on the scrim), grabbed by
+        // a handler for the reason above. Wheel turns go on to the body.
+        TapHandler {
+            acceptedButtons: Qt.AllButtons
+            gesturePolicy: TapHandler.WithinBounds
+        }
         MouseArea {
             width: box.width
             height: box.height + box.overhang
-            acceptedButtons: Qt.AllButtons
+            acceptedButtons: Qt.NoButton
             onWheel: wheel => wheel.accepted = false
         }
 

@@ -101,6 +101,9 @@ Item {
     }
     TapHandler {
         id: tap
+        // Takes the press for itself (the default policy only watches it, and a watched press
+        // also reaches the handlers of whatever lies under the control: a card behind a sheet).
+        gesturePolicy: TapHandler.ReleaseWithinBounds
         onTapped: btn.clicked()
     }
     Keys.onPressed: event => {

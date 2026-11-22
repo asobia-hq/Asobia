@@ -16,6 +16,7 @@
 //!   `daemon_link.rs`).
 
 mod backend;
+mod cover_seed;
 mod daemon_link;
 mod fake_daemon;
 mod library_rows;

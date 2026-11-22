@@ -43,8 +43,9 @@ pub struct Row {
     pub last_played: f64,
     /// 0..1, the hue of the generated cover (stable per game id).
     pub hue: f64,
-    /// Source colour of the game's scheme: the daemon's, or one from `hue`.
-    pub seed: Argb,
+    /// The daemon's source colour for the game's scheme, if it sent one. Without it the window
+    /// takes one from the cover (`cover_seed.rs`), or from `hue` when there is no cover.
+    pub seed: Option<Argb>,
     /// The protection state as its wire name (`protected`, `stale`, ...).
     pub protection: &'static str,
     /// The trailer as a URL the player takes (`file:///...` or `https://...`), empty when
@@ -148,11 +149,7 @@ fn account_rows(game: &GameSummary) -> Vec<AccountRow> {
 impl Row {
     pub fn new(game: &GameSummary) -> Self {
         let hue = hue_of(&game.id.0);
-        let seed = game
-            .seed_color
-            .as_deref()
-            .and_then(scheme::parse_hex)
-            .unwrap_or_else(|| scheme::hue_seed(hue));
+        let seed = game.seed_color.as_deref().and_then(scheme::parse_hex);
         let name = crate::plain_text(&game.title, MAX_TITLE_CHARS);
         Self {
             id: game.id.0.clone(),

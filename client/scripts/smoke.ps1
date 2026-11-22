@@ -3,17 +3,50 @@
 # Exit code 0 when every check passed. Build first: cargo build --release.
 #
 # Usage (from the client folder):
-#   .\scripts\smoke.ps1 [-Lang ru|en] [-Fake normal|slow|fail|hostile|big] [-Seconds 180]
+#   .\scripts\smoke.ps1 [-Lang ru|en] [-Fake normal|slow|fail|hostile|big] [-Seconds 240]
 #   .\scripts\smoke.ps1 -All          every scenario, in English and Russian
 param(
     [string]$Lang = 'en',
     [ValidateSet('normal', 'slow', 'fail', 'hostile', 'big')][string]$Fake = 'normal',
-    [int]$Seconds = 180,
+    [int]$Seconds = 240,
     [switch]$All
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'env.ps1') | Out-Null
 if (-not (Test-Path $AsobiaUiExe)) { throw "Not built yet: run cargo build --release" }
+
+# Covers for the fake daemon (ASOBIA_FAKE_COVERS, see src/fake_daemon.rs): pictures made here,
+# in the build folder, never real store art. Quiet Orbit gets a JPEG that is mostly orange,
+# Clockwork Garden a PNG that is mostly green, each with a band of another colour; the smoke
+# test checks that the window takes its colours from them (qml/Smoke.qml, "tint", keep the
+# colours the same in both). Made once per build folder.
+function New-SmokeCovers {
+    $dir = Join-Path $env:CARGO_TARGET_DIR 'smoke-covers-v1'
+    $covers = @(
+        @{ Name = 'orbit.jpg'; Main = '#e0622a'; Band = '#1a2440'; Format = 'Jpeg' },
+        @{ Name = 'garden.png'; Main = '#3f8f3a'; Band = '#f2ead8'; Format = 'Png' }
+    )
+    if (($covers | Where-Object { -not (Test-Path (Join-Path $dir $_.Name)) }).Count -eq 0) { return $dir }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Add-Type -AssemblyName System.Drawing
+    foreach ($c in $covers) {
+        # Steam's portrait cover size.
+        $bmp = [System.Drawing.Bitmap]::new(600, 900)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.Clear([System.Drawing.ColorTranslator]::FromHtml($c.Main))
+            $band = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml($c.Band))
+            $g.FillRectangle($band, 0, 640, 600, 260)
+            $g.FillEllipse($band, 380, 90, 140, 140)
+            $band.Dispose()
+            $bmp.Save((Join-Path $dir $c.Name), [System.Drawing.Imaging.ImageFormat]::($c.Format))
+        } finally {
+            $g.Dispose()
+            $bmp.Dispose()
+        }
+    }
+    return $dir
+}
 
 function Invoke-Smoke([string]$lang, [string]$fake) {
     # A log file of its own per run, so parallel or repeated runs never mix.
@@ -26,6 +59,7 @@ function Invoke-Smoke([string]$lang, [string]$fake) {
     # Always the fake daemon in this process: the smoke test never starts or meets a real
     # daemon, so it never reads the real Steam.
     $env:ASOBIA_DAEMON = 'fake'
+    $env:ASOBIA_FAKE_COVERS = $covers
     # Qt's own messages (QML warnings included) to stderr even without a console.
     $env:QT_FORCE_STDERR_LOGGING = '1'
 
@@ -50,6 +84,7 @@ function Invoke-Smoke([string]$lang, [string]$fake) {
     return $p.ExitCode
 }
 
+$covers = New-SmokeCovers
 if ($All) {
     $failed = 0
     foreach ($fake in 'normal', 'slow', 'fail', 'hostile', 'big') {

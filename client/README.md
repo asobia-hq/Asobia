@@ -26,8 +26,10 @@ client/
     fake_daemon.rs          the stand-in daemon with made-up games (smoke test, development)
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
     scheme.rs               Material colour schemes from a source colour
+    cover_seed.rs           the source colour from a cover picture, on a background thread
   cpp/translations.cpp      loads the .qm translation
-  cpp/app_support.cpp       window count, window icon, keys, mouse and pixels for the smoke test
+  cpp/app_support.cpp       window count, window icon, keys, mouse, wheel and pixels for the smoke test
+  cpp/cover_pixels.cpp      a cover decoded small (QImageReader) for its colour
   cpp/window_frame.*        WindowFrame: no system title bar, the system's window behaviour kept
   cpp/render_bench.*        RenderBench: offscreen GPU rendering for the smoke test's probes
   asobia-ui.rc              the exe icon (Windows resource)
@@ -39,6 +41,7 @@ client/
     pages/Library.qml       the library grid with search, sort and filters
     pages/Game.qml          the game page and the flying cover
     parts/GameCard.qml      one card of the grid
+    parts/GridScrollBar.qml the grid's scrollbar
     parts/FallbackCover.qml generated cover for games without art
     parts/FilterSheet.qml   the library's filters in a modal bottom sheet
     parts/WindowControls.qml minimise, maximise or restore, close
@@ -144,7 +147,15 @@ arrow, Home, End and Tab keys work, a filter and its reset work (and the Filters
 badge counts it), and the game page opens and closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
 walks over a card: on the cover, onto the play button, along its edges, straight from outside
 onto it; frame by frame the card must stay lit and the button hovered without flipping back
-and forth, and a click on Play must play without opening the page. Trailers next (see
+and forth, and a click on Play must play without opening the page. The window's colour next
+(see "Colour" below): a cover's colour is not worked out before it is wanted; the pointer
+resting on a card whose cover is still being read changes the colours once, straight to the
+cover's; a JPEG and a PNG cover (made by `smoke.ps1` in the build folder, `ASOBIA_FAKE_COVERS`)
+give their main colour; the grid scrolled under a still pointer (frame by frame, and a flick)
+changes nothing, also once it stops; a sweep across cards changes nothing on the way and once
+after the pointer rests, to that game's; closing the game page over another card changes
+nothing (`tint:` lines log the changes per second, `scheme:` lines the cost of each cover).
+Trailers next (see
 "Trailers" below): a lit card loads nothing before `Theme.trailerDelay`, then plays (first frame,
 faded in, no audio output, the cover still under it), and destroys its player when it goes
 dark; the Feather mode and reduced motion play nothing; 80 play and stop cycles to warm up and
@@ -166,7 +177,13 @@ Show, keeps Tab and Shift+Tab inside, applies on Show, the badge then counts the
 Clear all clears only the draft, Esc and a click on the scrim close it without applying, and
 the focus goes back to the Filters button; scrolled, a card's cover shows under the bar (a pixel read from the rendered window,
 `Backend.smokePixel`), the search bar stays opaque over it, the bar still drags the window
-there and the card does not light up through the bar; at three card widths (164, 192 and
+there and the card does not light up through the bar; the wheel and the scrollbar (synthetic
+wheel events, `Backend.smokeWheel`, and a held-button drag, `smokePointer` kind 3): a notch
+glides `wheelStep` px with no flick of Qt's, four quick notches add up, a touchpad's pixels
+move the grid 1:1 at once, Ctrl+wheel is left to Qt, the thumb shows while gliding and on the
+strip (wider there), follows a drag 1:1 and reaches the grid's end, a press on the track pages
+towards it, and the strip lies right of the cards (the fail scenario: no scrollbar while
+nothing scrolls); at three card widths (164, 192 and
 220 px) every card in view with a generated cover is lit in turn: a title that runs under the
 play button shrinks from its bottom left corner until its lines beside the button end left of
 it (its lines mapped onto the card), or stays full size only when that would take less than
@@ -320,6 +337,43 @@ At 16 to 24 px the spiral turns into a pink blot; a simpler small variant would 
 `asobia-icon-small.svg` (made by `generate.py`), which `build-ico.py` already picks up for
 those sizes. None exists until the author picks one.
 
+## Colour
+
+The window wears the Material scheme of a game (`scheme.rs`, blended on a spring in
+`kit/qml/Theme.qml`): the last game played at start, the game whose page is open, and the
+game of the card the pointer (or the keyboard) rests on.
+
+Where the source colour comes from: the daemon's `seed_color` when it sends one; otherwise the
+cover, the Material way (`cover_seed.rs`): Qt decodes the picture at most 128 px wide and high
+(`cpp/cover_pixels.cpp`, `QImageReader` with a scaled size, so a JPEG decodes straight at a
+fraction of its size), `material-colors` quantizes it to 128 colours (`QuantizerCelebi`) and
+scores them for a theme (`Score`); a cover with no colour that suits a theme (grey, black and
+white) gives its best colour unfiltered instead of Material's Google blue. A game without a
+cover, or whose cover gave nothing, wears a colour of its own hue (from its id, as its
+generated cover). The cover is read lazily, the first time its scheme is wanted, on one
+background thread (newest request first, at most 8 waiting), and cached per game id with the
+cover it came from; `Backend.requestScheme` answers "" meanwhile and `schemeReady` follows, and
+the window keeps the colours it has until then (no flash of the hue). Bounds: only a `file:`
+URL that `library_rows::cover_url` makes from an absolute local path (checked again before
+the file is opened: no URL, no network share, no device name), at most 16 MB read by Rust,
+the format decided from the content (PNG, JPEG, WebP, BMP, GIF; never SVG), at most 40
+million pixels by the picture's header before anything is decoded; a broken picture gives no
+colour. Measured 22.11.2026 (smoke test on a busy machine, 600 x 900 covers, sampled at 85 x
+128 px): reading and decoding a JPEG about 1 ms (it decodes at an eighth of its size), a PNG 3
+to 8 ms; quantizing and scoring 1 to 2.5 ms; so 2 to 9 ms of the background thread per cover,
+once.
+
+When the window re-tints (`qml/Main.qml`, "dynamic colour"): only once the pointer has rested
+on a lit card for `Theme.tintDwell` (350 ms); every pointer move beyond `Theme.tintSlop` and
+every movement of the grid starts the wait again. A card that lit up under a still pointer
+(the grid scrolled, filtered, sorted or laid out again under it, or the game page closed over
+it) waits for the pointer to move. The
+keyboard's current card re-tints after the same rest. Opening a game page tints at once.
+Before 22.11.2026 the window re-tinted 140 ms after a card lit up, whatever lit it, to a
+colour hashed from the game id: the smoke test counted 3 changes a second sweeping across a
+row, 1.7 a second scrolling under a still pointer, one after every flick and one when the
+game page closed, each to an unrelated colour.
+
 ## Trailers
 
 A game's trailer plays without sound in two places: over the cover of a card that has been lit
@@ -443,6 +497,21 @@ The QML rules of the agent notes apply; the short version:
 - **The game page's container never overshoots the pane** (`g` in `pages/Game.qml`): the pane
   clips it as a rectangle, so a container past the pane lost its rounded corners at the pane's
   edges. The cover's flight and the content keep the spring's overshoot.
+- **The wheel scrolls the grid by a fixed step on a spring** (`pages/Library.qml`, "the
+  wheel"). Qt's Flickable turns each notch into a flick: the first notch of a turn moves 72 px
+  (3 lines of 24 px, a quarter of a row of cards), every further one a flick as fast as the
+  notch over the time since the last one, so a notch moved anything from a few pixels to a
+  screen, and the small steps of touchpads and high-resolution wheels came out as jerks. A
+  `WheelHandler` without modifiers takes the wheel instead: a notch is the system's lines per
+  notch times `Theme.wheelLine` (3 x 40 = 120 px by default; "one screen at a time" pages),
+  added to the target of the critically damped `scroll` spring (close to the target in about
+  170 ms, never past a bound), so quick notches add up; pixels from a precision touchpad
+  (`pixelDelta`) move the grid 1:1 at once. Ctrl and other modifiers stay Qt's (free for a
+  later zoom). **The scrollbar** (`parts/GridScrollBar.qml`) is a 16 px strip in the page's
+  side margin below the top bar: the thumb (at least 40 px) shows while the grid scrolls and
+  while the pointer is on the strip, fades and widens (4 to 8 px) on springs, follows a drag
+  1:1 and pages towards a press on the track; it is not there when everything fits. Its
+  position maps the header and both margins like the rest of the content.
 - **The library's header is measured, never assumed**: its height comes from its laid-out
   controls, so when they wrap the cards move down with them.
 - Text that comes from the daemon is plain text, always (`M3Text` sets
@@ -453,7 +522,8 @@ Accepted exceptions to the rules:
 - `LoadingIndicator` turns on a `FrameAnimation` (a constant rotation, not a spring); it
   advances by the real frame time like `Spring` and stops with the indicator.
 - Flickable physics (`flickDeceleration`, `maximumFlickVelocity`) are Qt's own scrolling,
-  not an animation of ours.
+  not an animation of ours. They drive drags and flicks of the grid only: the wheel is ours
+  (below).
 - A sort change jumps to the top without motion (`scrollToTop()` in `pages/Library.qml`), or,
   with the focus on a card, to that card: a glide through games of the old order would show
   nothing of the new one. The cards fly instead.
@@ -520,8 +590,8 @@ Accepted exceptions to the rules:
 - `cargo deny` and `cargo xtask check-deps` over `client/` (they cover the root workspace
   only; the client's dependencies are listed with their licenses in `Cargo.toml`).
 - Live events (job progress, game state) in the window, the bridge split of the client plan,
-  covers and trailers from the daemon's own media cache (with the network), cover colours
-  picked by the daemon (today the colour comes from the title), Play through the daemon.
+  covers and trailers from the daemon's own media cache (with the network), Play through
+  the daemon.
 - FFmpeg prints a file's details (with its path) to the window's stderr when a trailer opens;
   nothing of ours logs it, but a daemon that keeps the window's stderr must filter it.
 - Trailers that skip a publisher's logo intro (the prototype started 4 s in); the daemon can
