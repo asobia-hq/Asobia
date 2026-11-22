@@ -1384,6 +1384,41 @@ Item {
                         smoke.check("hit test: the scrim over the top strip is the app's",
                                     shell.windowFrame.hitAt(shell.width / 2, 6) === "client")
                     smoke.shot("-filters")
+                    // A mouse click on a chip: it toggles the chip and nothing behind the sheet.
+                    const p = sheet.chip("installed").mapToItem(null, sheet.chip("installed").width / 2,
+                                                                sheet.chip("installed").height / 2)
+                    smoke.backend.smokePointer(0, p.x, p.y)
+                    smoke.backend.smokePointer(1, p.x, p.y)
+                    smoke.backend.smokePointer(2, p.x, p.y)
+                },
+                400,
+                () => {
+                    const sheet = shell.filterSheet
+                    smoke.check("filters: a click on a chip toggles it (" + sheet.chip("installed").selected + ")",
+                                sheet.chip("installed").selected)
+                    smoke.check("filters: no card behind the sheet lights up under the pointer ("
+                                + (shell.activeCard ? shell.activeCard.name : "none") + ")",
+                                shell.activeCard === null)
+                    smoke.check("filters: a click on a chip reaches nothing behind the sheet (sheet open "
+                                + sheet.open + ", game page " + shell.detailOpen + ", snackbar "
+                                + shell.snackbar.shown + ")",
+                                sheet.open && !shell.detailOpen && !shell.snackbar.shown)
+                    const p = sheet.chip("installed").mapToItem(null, sheet.chip("installed").width / 2,
+                                                                sheet.chip("installed").height / 2)
+                    // Clicked again at once: Qt makes the second press a double click.
+                    smoke.backend.smokePointer(1, p.x, p.y)
+                    smoke.backend.smokePointer(2, p.x, p.y)
+                    smoke.backend.smokePointer(3, p.x, p.y)
+                    smoke.backend.smokePointer(2, p.x, p.y)
+                },
+                400,
+                () => {
+                    const sheet = shell.filterSheet
+                    smoke.check("filters: a double click reaches nothing behind the sheet (game page "
+                                + shell.detailOpen + ", snackbar " + shell.snackbar.shown + ")",
+                                sheet.open && !shell.detailOpen && !shell.snackbar.shown)
+                    smoke.check("filters: a second click turns the chip off", !sheet.chip("installed").selected
+                                && sheet.open && !shell.detailOpen)
                 },
                 200,
                 () => {

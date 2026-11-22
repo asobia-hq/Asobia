@@ -127,7 +127,7 @@ pub mod qobject {
 
         /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): one mouse event at
         /// `x`, `y` in window coordinates; `kind` 0 moves (no button held), 1 presses the
-        /// left button, 2 releases it.
+        /// left button, 2 releases it, 3 is the second press of a double click.
         #[qinvokable]
         #[cxx_name = "smokePointer"]
         fn smoke_pointer(self: &Backend, kind: i32, x: f64, y: f64);
