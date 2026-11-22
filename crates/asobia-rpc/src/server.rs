@@ -119,6 +119,7 @@ impl Server {
             events: self.events.clone(),
             max_in_flight: self.limits.max_in_flight,
             greeted: false,
+            greeted_flag: Arc::new(AtomicBool::new(false)),
             in_flight: Arc::new(InFlight::default()),
         }
     }
@@ -133,7 +134,20 @@ pub struct Connection<S> {
     events: EventBus,
     max_in_flight: usize,
     greeted: bool,
+    /// The same as `greeted`, for whoever watches the connection from
+    /// outside (see [`Connection::greeted_flag`]).
+    greeted_flag: Arc<AtomicBool>,
     in_flight: Arc<InFlight>,
+}
+
+impl<S> Connection<S> {
+    /// Becomes true once the client's `core.hello` was answered. The daemon
+    /// watches it to close a connection that does not greet in time: only
+    /// closing the transport frees a reader that waits for a silent
+    /// client, and the transport is not this crate's.
+    pub fn greeted_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.greeted_flag)
+    }
 }
 
 impl<S: FrameSource> Connection<S> {
@@ -260,6 +274,7 @@ impl<S: FrameSource> Connection<S> {
         };
         let result = serde_json::to_value(result).map_err(|_| RpcError::internal())?;
         self.greeted = true;
+        self.greeted_flag.store(true, Ordering::Release);
         self.events.subscribe(&self.outbox);
         Ok(result)
     }
@@ -345,6 +360,28 @@ impl InFlight {
 mod tests {
     use super::*;
     use crate::transport::loopback;
+
+    #[test]
+    fn the_greeted_flag_follows_the_hello() {
+        let server = Server::new(
+            Router::new(),
+            ServerInfo {
+                name: "test".into(),
+                version: "0".into(),
+                features: Vec::new(),
+            },
+        );
+        let (server_side, client_side) = loopback(Limits::default());
+        let connection = server.connection(server_side);
+        let greeted = connection.greeted_flag();
+        let running = std::thread::spawn(move || connection.run());
+        let (client, _events) = crate::Client::new(client_side).unwrap();
+        assert!(!greeted.load(Ordering::Acquire));
+        client.hello("test", "0").unwrap();
+        assert!(greeted.load(Ordering::Acquire));
+        client.close();
+        running.join().unwrap().unwrap();
+    }
 
     /// N4 of the second review: a panic while handling a request whose id
     /// was read answers under that id, not `null`.

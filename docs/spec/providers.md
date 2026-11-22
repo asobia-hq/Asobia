@@ -45,7 +45,30 @@ Rules every real host keeps (the one in `asobia-platform` must too):
   the host must not rely on that.
 
 The same rules are written on the `HostApi` trait itself, and
-`HostPath::is_local_absolute` is the shared check.
+`HostPath::is_local_absolute` is the shared check. The real host is
+`asobia_platform::LocalHost` (the daemon gives it to the Steam provider).
+Store folders are user-writable (Steam's even by every user of the
+computer), so on top of the shared check it:
+
+- refuses Windows paths with a device name in them (`C:\x\CON`,
+  `nul.txt`, `NUL:`: opening one opens the device);
+- Windows: refuses a path on a drive that is not local (a network drive)
+  and any path with a reparse point (symbolic link, junction, mount point,
+  any kind) below the drive's root, each part looked at without following
+  it, from the root down; opens a file without following a reparse point,
+  with `SECURITY_IDENTIFICATION`, and keeps it only if it is a disk file
+  (`FILE_TYPE_DISK`) on a drive letter's volume. So on Windows `stat` and
+  reads never follow a link (`InvalidPath`); listings show links as links.
+  A link in a Steam folder could otherwise send a read to a network share
+  (and the user's credentials with it) or to a pipe that never answers
+  (red team H2, M1);
+- Unix: opens a file with `O_NOFOLLOW | O_NONBLOCK` and keeps only a
+  regular file; `stat` follows links (`~/.steam/steam` is one);
+- reads at most one byte past the limit, and only local disk files, so no
+  read waits on another program.
+
+The Steam provider takes `appcache/librarycache/<appid>` only when it is a
+real folder: a linked one gives no pictures and no "owned" game.
 
 Tests use `FakeHost` from `asobia-api` (feature `fake-host`): files,
 folders, links and registry values in memory. Like a real system, it

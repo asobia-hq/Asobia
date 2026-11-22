@@ -1,0 +1,450 @@
+//! One run of the daemon, from taking the channel to a clean stop.
+//!
+//! ```text
+//! bind the channel  ── taken ──> AlreadyRunning (another daemon serves)
+//!   │
+//! open asobia.db, the view of the last run
+//!   │
+//! scan thread: Steam -> store -> view, then "ready"
+//! accept thread: one connection thread per client (at most MAX_CONNECTIONS)
+//! main thread: closes connections that do not greet in time, and stops
+//!              once no client was connected for `linger`
+//!   │
+//! stop: no more accepts, every connection closed, store closed -> Stopped
+//! ```
+//!
+//! The channel comes first, so a second daemon gives up before it touches
+//! the database.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use asobia_api::HostPath;
+use asobia_platform::LocalHost;
+use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_redirect};
+use asobia_provider_steam::{SteamConfig, SteamProvider};
+use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
+use asobia_store::Store;
+
+use crate::config::Config;
+use crate::library::{Library, sync_steam};
+use crate::log::Log;
+use crate::methods;
+
+/// The database file in the data folder, shared with the command line.
+pub const DATABASE_FILE: &str = "asobia.db";
+
+/// The name the daemon gives in `core.hello`.
+pub const SERVER_NAME: &str = "asobia-daemon";
+
+/// How long stopping waits for the connections to end.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
+
+/// How a run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// No client for `linger`, or asked to stop: everything closed.
+    Stopped,
+    /// Another daemon owns the channel; nothing was touched.
+    AlreadyRunning,
+    /// It could not start; the key says why (`daemon.data_dir`,
+    /// `store.sqlite`, `channel.io`, ...).
+    Failed(&'static str),
+}
+
+/// Runs the daemon until it stops; see the module docs.
+pub fn run(config: &Config, log_to_stderr: bool) -> Outcome {
+    run_until(config, log_to_stderr, &AtomicBool::new(false))
+}
+
+/// [`run`], which also stops when `stop` becomes true (checked about
+/// every second, and at every change of the connections).
+pub fn run_until(config: &Config, log_to_stderr: bool, stop: &AtomicBool) -> Outcome {
+    let (listener, moved) = match take_channel(config) {
+        Ok(taken) => taken,
+        Err(outcome) => return outcome,
+    };
+    let log = Arc::new(Log::open(&config.data_dir, log_to_stderr));
+    log.line(&format!("started, version {}", env!("CARGO_PKG_VERSION")));
+    if moved {
+        log.line("the channel is held by another program: listening on an alternative one");
+    }
+    let store = match Store::open(&config.data_dir.join(DATABASE_FILE)) {
+        Ok(store) => store,
+        Err(e) => {
+            log.line(&format!("cannot open the database: {}", e.key()));
+            return Outcome::Failed(e.key());
+        }
+    };
+    let host = LocalHost::new();
+    let library = Arc::new(Library::new(store.clone(), Arc::new(host)));
+    match library.refresh() {
+        Ok(n) => log.line(&format!("library from the last run: {n} games")),
+        Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
+    }
+    let steam = match steam_provider(config.steam_dir.as_deref()) {
+        Some(steam) => steam,
+        None => {
+            log.line("the Steam folder given is not usable text; Steam is searched instead");
+            SteamProvider::new(SteamConfig::default())
+        }
+    };
+    spawn_scan(
+        store.clone(),
+        steam,
+        host,
+        Arc::clone(&library),
+        Arc::clone(&log),
+    );
+
+    let server = Arc::new(
+        Server::new(
+            methods::router(Arc::clone(&library)),
+            ServerInfo {
+                name: SERVER_NAME.into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                features: Vec::new(),
+            },
+        )
+        .with_log(log.for_rpc()),
+    );
+    let connections = Arc::new(Connections::default());
+    let stopper = listener.stopper();
+    let accepting = {
+        let connections = Arc::clone(&connections);
+        let log = Arc::clone(&log);
+        let max = config.max_connections;
+        thread::Builder::new()
+            .name("channel accept".into())
+            .spawn(move || accept_loop(listener, &server, &connections, max, &log))
+    };
+    let Ok(accepting) = accepting else {
+        log.line("cannot start the accept thread");
+        let _ = store.close();
+        return Outcome::Failed("daemon.thread");
+    };
+
+    watch(config, &connections, &log, stop);
+
+    stopper.stop();
+    let _ = accepting.join();
+    connections.close_all();
+    if !connections.wait_empty(CLOSE_WAIT) {
+        log.line("stopping with connections that did not end in time");
+    }
+    if let Err(e) = store.close() {
+        log.line(&format!("closing the database failed: {}", e.key()));
+    }
+    log.line("stopped");
+    Outcome::Stopped
+}
+
+/// Takes the channel. When it is held, asks who holds it: this daemon's
+/// program (another copy of it serves already: `AlreadyRunning`), or
+/// someone else (another user's or program's squatter). Then this daemon
+/// listens on an alternative name and records it in the data folder for
+/// the clients (`channel::write_redirect`); `true` says so.
+fn take_channel(config: &Config) -> Result<(Listener, bool), Outcome> {
+    let connections = config.max_connections.saturating_add(1);
+    match Listener::bind(&config.channel, connections) {
+        Ok(listener) => {
+            data_dir(config)?;
+            return Ok((listener, false));
+        }
+        Err(ChannelError::Taken | ChannelError::NotOurs) => {}
+        Err(e) => return Err(Outcome::Failed(e.kind())),
+    }
+    let program = std::env::current_exe().map_err(|_| Outcome::Failed("daemon.program"))?;
+    match Stream::connect(&config.channel, Duration::from_secs(1), &program) {
+        Err(ChannelError::NotOurs) => {}
+        // Our program answers, or is too busy to: it serves.
+        _ => return Err(Outcome::AlreadyRunning),
+    }
+    data_dir(config)?;
+    let alternative = config.channel.alternative();
+    let listener =
+        Listener::bind(&alternative, connections).map_err(|e| Outcome::Failed(e.kind()))?;
+    write_redirect(&config.data_dir, &config.channel, &alternative)
+        .map_err(|_| Outcome::Failed("daemon.redirect"))?;
+    Ok((listener, true))
+}
+
+fn data_dir(config: &Config) -> Result<(), Outcome> {
+    std::fs::create_dir_all(&config.data_dir).map_err(|_| Outcome::Failed("daemon.data_dir"))
+}
+
+fn steam_provider(dir: Option<&Path>) -> Option<SteamProvider> {
+    let steam_dir = match dir {
+        Some(dir) => Some(HostPath::new(dir.to_str()?)),
+        None => None,
+    };
+    Some(SteamProvider::new(SteamConfig { steam_dir }))
+}
+
+/// The first scan, on its own thread: listings wait for it (up to
+/// `methods::FIRST_SCAN_WAIT`) while the channel already answers.
+fn spawn_scan(
+    store: Store,
+    steam: SteamProvider,
+    host: LocalHost,
+    library: Arc<Library>,
+    log: Arc<Log>,
+) {
+    let scan_log = Arc::clone(&log);
+    let scan_library = Arc::clone(&library);
+    let spawned = thread::Builder::new()
+        .name("steam scan".into())
+        .spawn(move || {
+            let started = Instant::now();
+            match sync_steam(&store, &steam, &host) {
+                Ok(s) => scan_log.line(&format!(
+                    "steam scan: {} games, {} accounts, {} play time counts, {} skipped, \
+                     {} removed, {} issues, health {:?}, {} ms",
+                    s.games,
+                    s.accounts,
+                    s.playtimes,
+                    s.skipped,
+                    s.removed,
+                    s.issues,
+                    s.health,
+                    started.elapsed().as_millis()
+                )),
+                Err(e) => scan_log.line(&format!("steam scan failed: {}", e.key())),
+            }
+            match scan_library.refresh() {
+                Ok(n) => scan_log.line(&format!("library: {n} games")),
+                Err(e) => scan_log.line(&format!("cannot read the library: {}", e.key())),
+            }
+            scan_library.mark_ready();
+        });
+    if spawned.is_err() {
+        log.line("cannot start the scan thread; serving the last run's library");
+        library.mark_ready();
+    }
+}
+
+fn accept_loop(
+    mut listener: Listener,
+    server: &Arc<Server>,
+    connections: &Arc<Connections>,
+    max: usize,
+    log: &Log,
+) {
+    let mut failures_in_a_row = 0u32;
+    loop {
+        let stream = match listener.accept() {
+            Ok(stream) => stream,
+            Err(ChannelError::Stopped) => break,
+            Err(e) => {
+                failures_in_a_row += 1;
+                log.line(&format!("accept failed: {}", e.kind()));
+                if failures_in_a_row >= 20 {
+                    log.line("accepting gave up");
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
+        failures_in_a_row = 0;
+        serve_one(stream, server, connections, max, log);
+    }
+    connections.accepting_ended();
+}
+
+fn serve_one(
+    stream: Stream,
+    server: &Arc<Server>,
+    connections: &Arc<Connections>,
+    max: usize,
+    log: &Log,
+) {
+    let (reader, writer, closer) = stream.into_parts();
+    if connections.count() >= max {
+        closer.close();
+        log.line("connection refused: too many open");
+        return;
+    }
+    let limits = Limits::default();
+    let connection = server.connection(StreamTransport::new(reader, writer, limits));
+    let id = connections.add(closer.clone(), connection.greeted_flag());
+    let done = Arc::clone(connections);
+    let spawned = thread::Builder::new()
+        .name("rpc connection".into())
+        .spawn(move || {
+            let _ = connection.run();
+            closer.close();
+            done.remove(id);
+        });
+    if spawned.is_err() {
+        log.line("cannot start a connection thread; connection closed");
+        connections.close_and_remove(id);
+    }
+}
+
+/// Waits for the end: closes connections that did not greet in time, and
+/// returns once no client was connected for `linger`, the accept thread
+/// ended, or `stop` was set.
+fn watch(config: &Config, connections: &Connections, log: &Log, stop: &AtomicBool) {
+    let Ok(mut state) = connections.state.lock() else {
+        return;
+    };
+    loop {
+        if stop.load(Ordering::Acquire) || !state.accepting {
+            return;
+        }
+        let now = Instant::now();
+        let mut late = 0;
+        for entry in state.open.iter_mut() {
+            if !entry.greeted.load(Ordering::Acquire)
+                && !entry.closed
+                && now.duration_since(entry.since) >= config.hello_within
+            {
+                entry.closer.close();
+                entry.closed = true;
+                late += 1;
+            }
+        }
+        if late > 0 {
+            log.line(&format!(
+                "closed {late} connections that did not greet in time"
+            ));
+        }
+        if state.open.is_empty() && now.duration_since(state.idle_since) >= config.linger {
+            log.line("no client for a while: stopping");
+            return;
+        }
+        // Wake for the next deadline, a change of the connections, or the
+        // stop flag (at least once a second).
+        let mut wake = Duration::from_secs(1);
+        if state.open.is_empty() {
+            wake = wake.min((state.idle_since + config.linger).saturating_duration_since(now));
+        }
+        for entry in state.open.iter().filter(|e| !e.closed) {
+            if !entry.greeted.load(Ordering::Acquire) {
+                wake = wake.min((entry.since + config.hello_within).saturating_duration_since(now));
+            }
+        }
+        state = match connections
+            .changed
+            .wait_timeout(state, wake.max(Duration::from_millis(10)))
+        {
+            Ok((state, _)) => state,
+            Err(_) => return,
+        };
+    }
+}
+
+/// The open connections, for the hello deadline, the count limit and the
+/// idle stop.
+struct Connections {
+    state: Mutex<ConnState>,
+    changed: Condvar,
+}
+
+struct ConnState {
+    next_id: u64,
+    open: Vec<Entry>,
+    /// When the last connection ended (or the daemon started).
+    idle_since: Instant,
+    accepting: bool,
+}
+
+struct Entry {
+    id: u64,
+    closer: Closer,
+    greeted: Arc<AtomicBool>,
+    since: Instant,
+    closed: bool,
+}
+
+impl Default for Connections {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(ConnState {
+                next_id: 0,
+                open: Vec::new(),
+                idle_since: Instant::now(),
+                accepting: true,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+}
+
+impl Connections {
+    fn count(&self) -> usize {
+        self.state.lock().map_or(usize::MAX, |s| s.open.len())
+    }
+
+    fn add(&self, closer: Closer, greeted: Arc<AtomicBool>) -> u64 {
+        let id = match self.state.lock() {
+            Ok(mut state) => {
+                state.next_id += 1;
+                let id = state.next_id;
+                state.open.push(Entry {
+                    id,
+                    closer,
+                    greeted,
+                    since: Instant::now(),
+                    closed: false,
+                });
+                id
+            }
+            Err(_) => {
+                closer.close();
+                0
+            }
+        };
+        self.changed.notify_all();
+        id
+    }
+
+    fn remove(&self, id: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            state.open.retain(|e| e.id != id);
+            if state.open.is_empty() {
+                state.idle_since = Instant::now();
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    fn close_and_remove(&self, id: u64) {
+        if let Ok(state) = self.state.lock() {
+            for entry in state.open.iter().filter(|e| e.id == id) {
+                entry.closer.close();
+            }
+        }
+        self.remove(id);
+    }
+
+    fn accepting_ended(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.accepting = false;
+        }
+        self.changed.notify_all();
+    }
+
+    fn close_all(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            for entry in state.open.iter_mut() {
+                entry.closer.close();
+                entry.closed = true;
+            }
+        }
+    }
+
+    /// True when every connection ended within `timeout`.
+    fn wait_empty(&self, timeout: Duration) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
+        self.changed
+            .wait_timeout_while(state, timeout, |s| !s.open.is_empty())
+            .is_ok_and(|(state, _)| state.open.is_empty())
+    }
+}

@@ -1,0 +1,160 @@
+//! The protocol methods this daemon answers. In this step only what the
+//! window asks: `library.list` (the handshake is the server's own). Every
+//! other method is `rpc.method_not_found`, and the hello names no optional
+//! features, so the window does not offer what is not there.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use asobia_rpc::error::codes;
+use asobia_rpc::methods::library::{
+    LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult,
+};
+use asobia_rpc::{Router, RpcError};
+
+use crate::library::{Library, View};
+
+/// How long a listing waits for the first scan of a fresh start. A real
+/// library scans in about a second; past this the listing answers what
+/// the store had from the last run.
+pub const FIRST_SCAN_WAIT: Duration = Duration::from_secs(15);
+
+pub fn router(library: Arc<Library>) -> Router {
+    Router::new().method::<LibraryList, _>(move |params: LibraryListParams, ctx| {
+        library.wait_ready(FIRST_SCAN_WAIT, || ctx.is_cancelled());
+        if ctx.is_cancelled() {
+            return Err(RpcError::cancelled());
+        }
+        // Read before the state (see EventBus::state_seq).
+        let state_seq = ctx.events().state_seq();
+        page(&library.view(), &params, state_seq)
+    })
+}
+
+/// One page. The cursor is `v<view version>:<offset>`: one of another
+/// version is expired (the library changed since the first page);
+/// anything else unreadable, an offset past the end, or `limit: 0` is
+/// invalid params.
+pub fn page(
+    view: &View,
+    params: &LibraryListParams,
+    state_seq: u64,
+) -> Result<LibraryListResult, RpcError> {
+    let invalid = || RpcError::new(codes::INVALID_PARAMS);
+    let offset = match &params.cursor {
+        None => 0,
+        Some(cursor) => {
+            let (version, offset) = cursor
+                .strip_prefix('v')
+                .and_then(|rest| rest.split_once(':'))
+                .filter(|(v, o)| is_number(v) && is_number(o))
+                .and_then(|(v, o)| Some((v.parse::<u64>().ok()?, o.parse::<usize>().ok()?)))
+                .ok_or_else(invalid)?;
+            if version != view.version {
+                return Err(RpcError::new(codes::CURSOR_EXPIRED));
+            }
+            if offset > view.games.len() {
+                return Err(invalid());
+            }
+            offset
+        }
+    };
+    let limit = match params.limit {
+        Some(0) => return Err(invalid()),
+        Some(limit) => limit.min(LIBRARY_PAGE_MAX),
+        None => LIBRARY_PAGE_MAX,
+    } as usize;
+    let end = offset.saturating_add(limit).min(view.games.len());
+    Ok(LibraryListResult {
+        games: view.games.get(offset..end).unwrap_or(&[]).to_vec(),
+        state_seq,
+        next_cursor: (end < view.games.len()).then(|| format!("v{}:{end}", view.version)),
+    })
+}
+
+/// Plain digits only: `+5` and ` 5` are not cursors this daemon made.
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asobia_rpc::methods::GameId;
+    use asobia_rpc::methods::library::{GameSummary, Protection};
+
+    fn view(n: usize, version: u64) -> View {
+        View {
+            version,
+            games: (0..n)
+                .map(|i| GameSummary {
+                    id: GameId(format!("steam-{i}")),
+                    title: format!("Game {i}"),
+                    sort_title: format!("game {i}"),
+                    provider: "steam".into(),
+                    provider_name: Some("Steam".into()),
+                    installed: true,
+                    playtime_s: 0,
+                    last_played: None,
+                    cover: None,
+                    seed_color: None,
+                    protection: Protection::UnknownPaths,
+                    trailer: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn params(cursor: Option<&str>, limit: Option<u32>) -> LibraryListParams {
+        LibraryListParams {
+            cursor: cursor.map(str::to_owned),
+            limit,
+        }
+    }
+
+    #[test]
+    fn pages_follow_the_cursor() {
+        let view = view(4500, 3);
+        let first = page(&view, &params(None, None), 7).unwrap();
+        assert_eq!(first.games.len(), 2000);
+        assert_eq!(first.state_seq, 7);
+        let second = page(
+            &view,
+            &params(first.next_cursor.as_deref(), Some(u32::MAX)),
+            7,
+        )
+        .unwrap();
+        assert_eq!(second.games.len(), 2000);
+        let last = page(&view, &params(second.next_cursor.as_deref(), None), 7).unwrap();
+        assert_eq!(last.games.len(), 500);
+        assert_eq!(last.next_cursor, None);
+        assert_eq!(last.games[499].id.0, view.games[4499].id.0);
+    }
+
+    #[test]
+    fn odd_cursors_and_limits() {
+        let view = view(10, 2);
+        let kind = |cursor: &str| {
+            page(&view, &params(Some(cursor), None), 0)
+                .unwrap_err()
+                .kind
+        };
+        assert_eq!(kind("v1:5"), "library.cursor_expired");
+        for forged in [
+            "x", "2:5", "v2", "v2:-1", "v2:11", "v:1", "", "v2:+1", "v+2:1", "v2: 1",
+        ] {
+            assert_eq!(kind(forged), "rpc.invalid_params", "{forged:?}");
+        }
+        assert_eq!(
+            page(&view, &params(Some("v2:10"), None), 0)
+                .unwrap()
+                .games
+                .len(),
+            0
+        );
+        assert_eq!(
+            page(&view, &params(None, Some(0)), 0).unwrap_err().kind,
+            "rpc.invalid_params"
+        );
+    }
+}

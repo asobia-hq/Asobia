@@ -49,6 +49,9 @@ pub struct Row {
     /// The trailer as a URL the player takes (`file:///...` or `https://...`), empty when
     /// there is none or the daemon sent something the window does not play ([`trailer_url`]).
     pub trailer: String,
+    /// The cover as a `file:` URL of a local picture, empty when there is none or the daemon
+    /// sent something else ([`cover_url`]): the card then draws one from the title.
+    pub cover: String,
 }
 
 impl Row {
@@ -84,6 +87,11 @@ impl Row {
                 .trailer
                 .as_deref()
                 .and_then(trailer_url)
+                .unwrap_or_default(),
+            cover: game
+                .cover
+                .as_deref()
+                .and_then(cover_url)
                 .unwrap_or_default(),
         }
     }
@@ -150,6 +158,23 @@ pub fn trailer_url(raw: &str) -> Option<String> {
         }
     }
     Some(url)
+}
+
+/// The daemon's cover as a URL the window may load, or `None`. Only an absolute local path
+/// (made a `file:` URL the way [`trailer_url`] makes one): never a URL, so the window fetches
+/// nothing from the network and no `file:` URL can name a network share in disguise
+/// (`file:////server/...`), never a network share or device path itself (opening one sends
+/// the user's credentials to that server), never a Windows device name such as `CON`, and
+/// never control characters or more than [`MAX_TRAILER_CHARS`] (`docs/spec/ipc.md`,
+/// "Covers").
+pub fn cover_url(raw: &str) -> Option<String> {
+    if raw.contains("://") || raw.to_ascii_lowercase().starts_with("file:") {
+        return None;
+    }
+    if asobia_platform::host::has_device_name(raw) {
+        return None;
+    }
+    trailer_url(raw)
 }
 
 /// Text folded for search, on both sides of the comparison: decomposed (NFD), combining
@@ -801,5 +826,46 @@ mod tests {
         assert_eq!(Row::new(&g).trailer, "");
         g.trailer = Some("file:///t.mp4".into());
         assert_eq!(Row::new(&g).trailer, "file:///t.mp4");
+    }
+
+    #[test]
+    fn covers_are_local_pictures_by_path_only() {
+        #[cfg(windows)]
+        let (path, url) = (
+            r"C:\Program Files (x86)\Steam\appcache\librarycache\10\library_600x900.jpg",
+            "file:///C:/Program%20Files%20(x86)/Steam/appcache/librarycache/10/library_600x900.jpg",
+        );
+        #[cfg(not(windows))]
+        let (path, url) = (
+            "/srv/steam/appcache/librarycache/10/library 600x900.jpg",
+            "file:///srv/steam/appcache/librarycache/10/library%20600x900.jpg",
+        );
+        assert_eq!(cover_url(path).as_deref(), Some(url));
+        for bad in [
+            "https://cdn.example/c.jpg",
+            "http://127.0.0.1:9/beacon.png",
+            "file:///C:/c.jpg",
+            "file:////server/share/c.jpg",
+            "FILE:c.jpg",
+            r"\\server\share\c.jpg",
+            r"\\?\C:\c.jpg",
+            "//server/share/c.jpg",
+            r"C:\x\CON",
+            "/x/nul.jpg",
+            "c.jpg",
+            "qrc:/c.jpg",
+            "",
+        ] {
+            assert_eq!(cover_url(bad), None, "{bad:?}");
+        }
+        let mut g = game("a", "A", "steam", true, 0, None);
+        g.cover = Some(path.into());
+        assert_eq!(Row::new(&g).cover, url);
+        g.cover = Some("https://cdn.example/c.jpg".into());
+        assert_eq!(
+            Row::new(&g).cover,
+            "",
+            "the window loads nothing from the network"
+        );
     }
 }

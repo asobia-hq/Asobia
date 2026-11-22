@@ -8,7 +8,7 @@ use super::{MAGIC_V28, MAGIC_V29, RECORD_HEADER};
 
 /// A binary KeyValues value, with the types the parser must handle.
 #[derive(Debug, Clone)]
-pub(crate) enum Node {
+pub enum Node {
     Obj(Vec<(String, Node)>),
     Str(String),
     /// Type `0x02`.
@@ -22,9 +22,9 @@ pub(crate) enum Node {
 }
 
 /// One app: its id and a tree like `{"appinfo": {"common": {...}}}`.
-pub(crate) struct Record {
-    pub(crate) appid: u32,
-    pub(crate) tree: Node,
+pub struct Record {
+    pub appid: u32,
+    pub tree: Node,
 }
 
 fn obj(pairs: Vec<(&str, Node)>) -> Node {
@@ -32,7 +32,7 @@ fn obj(pairs: Vec<(&str, Node)>) -> Node {
 }
 
 /// A minimal app record: name and type in `common`.
-pub(crate) fn app(appid: u32, name: &str, kind: &str) -> Record {
+pub fn app(appid: u32, name: &str, kind: &str) -> Record {
     let common = obj(vec![
         ("name", Node::Str(name.into())),
         ("type", Node::Str(kind.into())),
@@ -59,7 +59,7 @@ fn appinfo_children(record: &mut Record) -> Option<&mut Vec<(String, Node)>> {
 }
 
 /// Adds a `ufs` (Steam Cloud) section.
-pub(crate) fn with_ufs(mut record: Record, quota: Node, max_files: Node) -> Record {
+pub fn with_ufs(mut record: Record, quota: Node, max_files: Node) -> Record {
     if let Some(children) = appinfo_children(&mut record) {
         children.push((
             "ufs".into(),
@@ -70,12 +70,12 @@ pub(crate) fn with_ufs(mut record: Record, quota: Node, max_files: Node) -> Reco
 }
 
 /// Adds a `ufs` section with this quota and no file count.
-pub(crate) fn with_cloud(record: Record, quota: i32) -> Record {
+pub fn with_cloud(record: Record, quota: i32) -> Record {
     with_ufs(record, Node::I32(quota), Node::I32(0))
 }
 
 /// Adds `common.parent`.
-pub(crate) fn with_parent(mut record: Record, parent: Node) -> Record {
+pub fn with_parent(mut record: Record, parent: Node) -> Record {
     if let Some(children) = appinfo_children(&mut record)
         && let Some((_, Node::Obj(common))) = children.iter_mut().find(|(k, _)| k == "common")
     {
@@ -84,7 +84,7 @@ pub(crate) fn with_parent(mut record: Record, parent: Node) -> Record {
     record
 }
 
-pub(crate) fn file(version: u32, records: &[Record]) -> Vec<u8> {
+pub fn file(version: u32, records: &[Record]) -> Vec<u8> {
     let mut strings: Vec<String> = Vec::new();
     let mut body = Vec::new();
     for record in records {

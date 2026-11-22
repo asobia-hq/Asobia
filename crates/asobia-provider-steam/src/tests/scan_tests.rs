@@ -300,6 +300,38 @@ fn not_installed_games_come_only_on_request_and_only_games() {
     assert!(default.copies.iter().all(|c| c.external_id.0 != "70"));
 }
 
+/// Red team H2: a link in the picture cache could lead to a network share
+/// or a pipe. Only real folders count; a linked one gives no pictures and
+/// no "owned" game.
+#[test]
+fn a_linked_picture_folder_is_not_followed() {
+    use crate::appinfo::writer::{app, file};
+    let mut host = windows_host();
+    // App 71 is a game appinfo knows; only its picture folder is a link.
+    host.add_file(
+        &format!(r"{STEAM}\appcache\appinfo.vdf"),
+        file(
+            29,
+            &[
+                app(70, "Game Seventy", "Game"),
+                app(71, "Game Seventy-One", "Game"),
+            ],
+        ),
+    );
+    host.add_link(
+        &format!(r"{STEAM}\appcache\librarycache\71"),
+        r"\\192.0.2.1\share\covers",
+    );
+    let report = scan(
+        &host,
+        ScanRequest {
+            include_not_installed: true,
+        },
+    );
+    assert!(report.copies.iter().all(|c| c.external_id.0 != "71"));
+    assert_eq!(copy(&report.copies, "70").local_assets.len(), 1);
+}
+
 #[test]
 fn accounts_merge_folders_and_logins() {
     let report = SteamProvider::default().accounts(&windows_host()).unwrap();

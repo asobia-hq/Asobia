@@ -69,10 +69,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "asobia-daemon"
+version = "0.1.0"
+dependencies = [
+ "asobia-api",
+ "asobia-platform",
+ "asobia-provider-steam",
+ "asobia-rpc",
+ "asobia-saves",
+ "asobia-store",
+ "jiff",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "asobia-platform"
 version = "0.1.0"
 dependencies = [
  "asobia-api",
+ "libc",
  "tempfile",
  "thiserror",
  "windows-sys",

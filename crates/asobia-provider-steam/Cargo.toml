@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Fixture writers for other crates' tests (`test_support`). Never on in a release.
+test-support = []
+
 [dependencies]
 asobia-api.workspace = true
 

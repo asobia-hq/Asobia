@@ -1,6 +1,7 @@
-//! A stand-in for the daemon, running inside the window process until the real daemon and
-//! the pipe transport exist. It speaks the real protocol (`asobia-rpc`) over the in-memory
-//! loopback and answers with made-up games. Nothing here reads the disk or the network.
+//! A stand-in for the daemon, running inside the window process for the smoke test and for
+//! development (`ASOBIA_DAEMON=fake`, see `daemon_link.rs`). It speaks the real protocol
+//! (`asobia-rpc`) over the in-memory loopback and answers with made-up games. Nothing here
+//! reads the disk or the network.
 //!
 //! `ASOBIA_FAKE` picks how it behaves, so the smoke test can try the window against a
 //! daemon that is not friendly (see `scripts/smoke.ps1`):

@@ -22,26 +22,144 @@ byte stream to read and one to write; `StreamTransport` adds the framing.
 
 ## Transport
 
+Code: `crates/asobia-platform/src/channel/` (`Listener`, `Stream`; the
+daemon and the window wrap a stream's halves in `StreamTransport`).
+
 | OS | Channel | Who may connect |
 |---|---|---|
-| Windows | named pipe `\\.\pipe\asobia-<id>-v1`, where `<id>` is a short hash of the user's SID | a security descriptor that grants access to the current user only; remote clients refused (`PIPE_REJECT_REMOTE_CLIENTS`); the first instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so another program cannot squat the name first |
-| Linux | Unix socket `$XDG_RUNTIME_DIR/asobia/daemon.sock` | the folder has mode `0700`, the socket `0600` |
+| Windows | named pipe `\\.\pipe\asobia-<id>-v1`, where `<id>` is 16 hex digits of a hash (FNV-1a) of the user's SID | the pipe's security descriptor is `O:<user>D:P(A;;GA;;;<user>)`: owned by the user, one entry granting the user everything, nothing inherited, so other users and app containers are refused by the system, and low integrity processes by the default mandatory label; remote clients refused (`PIPE_REJECT_REMOTE_CLIENTS` on every instance); a client checks the pipe and the server process before it sends anything (below) |
+| Linux | Unix socket `$XDG_RUNTIME_DIR/asobia/daemon.sock` (without the variable: `<data folder>/run/daemon.sock`) | the folder is created with mode `0700` and, before binding and before connecting, must be a real folder (no link) owned by this user with no rights for anyone else; the socket has mode `0600`; a client checks the server process (below) |
+
+Tests and development use channels of their own (`ASOBIA_CHANNEL`,
+`--channel`), so they never meet the user's daemon.
 
 The threat model: any process of the same user can read the database and
 the saves anyway, so the channel does not defend against it. It keeps out
 other users of the machine and the network. There is no network listener.
 
-Resources: the daemon will cap the number of open connections and close a
-connection that has not sent `core.hello` within a short idle time. The
-numbers are set together with the real transport.
+**Who owns the name.** The first daemon does. Windows: the first instance
+is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, which fails when the name
+exists, whoever made it. Linux: the daemon holds an exclusive lock on
+`daemon.lock` next to the socket for as long as it runs; only the lock
+holder removes a socket file a crashed daemon left behind. A daemon that
+finds the name held asks who holds it (the check below, against its own
+program): another copy of the daemon serves already, and it exits with
+code 3 before it touches anything; or someone else holds it (see "The name
+held by someone else").
 
-**Not built yet.** The OS transports belong in `asobia-platform` (the only
-crate with OS code). Until then the window talks to an in-process fake
-daemon over `asobia_rpc::loopback`, an in-memory transport that runs the
-same framing code. Open questions for the pipe: how `interprocess` (or plain
-`windows-sys`) sets the DACL, the "dead pipe" when a client disconnects
-before `accept` (spike S5), and how closing a connection unblocks a write to
-a client that stopped reading (see "Back-pressure").
+**The pipe is always full** (Windows). The daemon makes all its instances
+(`MAX_CONNECTIONS` + 1 = 17) at bind, with `nMaxInstances` set to that
+number, and never closes one while it runs: an instance whose connection
+ended is disconnected and waits again. So nobody, not even another process
+of the user (the user may create instances of the user's pipe), can add an
+instance and wait for the next client there (red team M3). A check on the
+client could not catch that: tested 22.11.2026, `GetNamedPipeServerProcessId`
+answers the pipe's first creator for every instance, also one another
+process made. Test `nobody_can_add_an_instance_and_ended_connections_free_theirs`.
+
+**Who is at the other end.** Any process of the user may create a pipe of
+the name first (the name is predictable: SIDs are not secret), even a low
+integrity one (a sandboxed browser tab), and its pipe is owned by the user
+(red team H1). So the window, before it sends a byte:
+
+- opens the pipe with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`
+  (the server may identify the window but never act as it);
+- checks that the pipe's owner is its own user (`GetSecurityInfo`);
+- checks the server process (`GetNamedPipeServerProcessId`,
+  `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION`, its token): this
+  user, integrity medium or higher, a token that is not restricted and not
+  an app container's, and its program (`QueryFullProcessImageNameW`) is
+  the same file (volume and file id) as `asobia-daemon` next to the window
+  (or `ASOBIA_DAEMON_PROGRAM` in development; tests name their own);
+- Linux: the peer's user id (`SO_PEERCRED`) is this process's effective
+  user id (`geteuid`), and `/proc/<pid>/exe` is the same file (device and
+  inode) as the daemon's program. So the channel is Linux-only for now
+  (`SO_PEERCRED` and `/proc`).
+
+Anything else is `channel.not_ours`. Tests:
+`a_low_integrity_squatter_is_refused` (a copy of PowerShell labelled low,
+so even its program matches), `a_server_running_another_program_is_refused`.
+
+**The name held by someone else** (red team M2). Another local user can
+create the predictable pipe name before the daemon starts and keep it. The
+daemon then listens on an alternative name (`<name>-<8 random hex digits>`)
+and records it in `daemon-channel` in its data folder (two lines: the
+usual name and the alternative; written whole). The window, meeting a
+server that is not the daemon, reads that file and tries the alternative;
+the same checks apply there, so the file is no trust anchor (a forged one
+only leads to a channel the window refuses). It lives in the user's data
+folder (`%LOCALAPPDATA%\Asobia`, which only the user, the system and
+administrators can open). When the name is held and no daemon answers at
+the alternative either, the window says so: `link.channel_taken` ("Another
+program holds the channel of the Asobia service"). Test
+`a_squatted_channel_moves_the_daemon_to_an_alternative`.
+
+**Resources.** At most 16 connections at once (`MAX_CONNECTIONS`); one more
+is accepted and closed at once. Greeted connections are never closed for
+being idle, so 16 idle greeted clients lock a 17th out; only processes of
+the user (and, on Windows, of medium integrity or above) can be clients,
+so that stays inside the same-user boundary. A connection that has not been greeted
+(`core.hello` answered) within 5 s (`HELLO_WITHIN`) is closed. A write that
+makes no progress for 10 s (`WRITE_STALL_TIMEOUT`: the other side stopped
+reading) fails, and the connection is closed. Writes go to the system in
+chunks of at most 64 KiB, so the limit applies per chunk, not per message.
+
+**Who starts the daemon, and when it stops.** The window connects; when
+nobody listens (`channel.not_running`), it starts `asobia-daemon` from its
+own folder in the background (no console window, no "app starting" cursor,
+no focus; out of the window's job object when the job allows it;
+`asobia_platform::background`) and tries again for up to 2 s. A daemon
+that hangs up during the handshake was stopping just then: the window
+starts one and tries again, once.
+The daemon takes the channel before it opens the database, so the window
+can connect while the first scan still runs (a listing waits for that scan,
+up to 15 s). It stops by itself once no client was connected for 30 s:
+it stops accepting, closes every connection and the database, and exits
+with code 0. Later the tray keeps it running.
+
+### Spike S5: answers
+
+- **Library:** plain `windows-sys` (already the platform crate's only
+  Windows dependency) and the standard library's `UnixListener`, not
+  `interprocess` (2.4.9, `0BSD OR Apache-2.0`). The channel needs the
+  security descriptor, the first-instance flag, remote clients refused, the
+  client's owner check and I/O that a close can interrupt; with the handles
+  in hand that is a few hundred lines, and there is no new dependency.
+- **The DACL:** `ConvertStringSecurityDescriptorToSecurityDescriptorW` with
+  the SDDL above, passed to every `CreateNamedPipeW`.
+- **The "dead pipe"** (a client connects and hangs up before the daemon
+  calls `ConnectNamedPipe`): `ConnectNamedPipe` answers `ERROR_NO_DATA`;
+  the instance is disconnected and waits again, so the next client is
+  served (test `a_client_that_left_before_accept_does_not_block_the_next`).
+  On Linux such a client is accepted as a connection that ends at once.
+- **Closing unblocks:** all pipe I/O is overlapped. Every wait also waits
+  on the connection's "closed" event; closing sets it, cancels what runs
+  (`CancelIoEx`), waits for the cancelled operation to end and then closes
+  the handle (the daemon's end also disconnects the client first). A
+  blocked read then returns end of stream, a blocked write fails. On Linux
+  `shutdown(Both)` does the same. Dropping a stream's writing half closes
+  the whole connection (there is no half close), so the other side sees the
+  end as soon as one side is done writing.
+- **A client that stopped reading:** its writes stall and fail after 10 s,
+  which closes the connection and frees the daemon's reader and writer
+  threads (see "Back-pressure").
+- **Not testable here:** a client of another user (needs a second account)
+  and a remote client (needs a second computer). They rest on the security
+  descriptor, the remote flag and the folder mode, and on the owner check.
+
+### Known gaps
+
+- A process of the same user at medium integrity can do what the user can
+  (read the database, run its own daemon); the channel does not defend
+  against it (the threat model).
+- Idle greeted connections are never closed (see "Resources").
+- Another user can hold the usual name for good; the daemon moves to an
+  alternative name (above), but a window started without access to the
+  data folder (another `ASOBIA_DATA_DIR`) does not find it.
+- Linux only among the Unix systems (peer credentials, `/proc`).
+- The daemon reads the library once, at start: changes the command line
+  makes meanwhile show after the daemon's next start. Re-reading on such
+  changes comes later.
 
 ## Framing
 
@@ -183,11 +301,13 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   **the daemon closes that connection**, drops what is queued for it, and
   logs one line (without any data from the client). The reader of that
   connection stops at the next line it gets.
-- **Open (spike S5):** the threads of such a dead connection are released
-  only when the OS transport closes. Its reader waits for a line that a
-  silent client never sends, and its writer may be stuck in a write to a
-  client that never reads. Closing the pipe or socket handle (the OS
-  transport's job) ends both; until then they cost two idle threads.
+- The threads of such a dead connection are released when the OS
+  transport closes: its reader waits for a line that a silent client never
+  sends, and its writer may be stuck in a write to a client that never
+  reads. The channel ends both: a write that makes no progress for 10 s
+  fails and closes the connection, which ends the read too (see
+  "Transport", "Resources"). A connection that never greets is closed by
+  the daemon after 5 s.
 - The client has the same shape: what it sends goes through a bounded
   queue and one writer thread, so a daemon that stops reading never blocks
   a call (its timeout still applies), `close` or a drop.
@@ -216,8 +336,9 @@ Every failed call answers with this error object:
   the user.
 - `data.params`: values for the translated message.
 - **Never an absolute path** in an error (or anywhere else in the
-  protocol): it carries the user's name and ends up in logs and bug
-  reports. A file is named by a placeholder root and a relative path:
+  protocol, except the local media locations `cover` and `trailer`, which
+  the window needs to load the file): it carries the user's name and ends
+  up in logs and bug reports. A file is named by a placeholder root and a relative path:
   `{"root": "winAppData", "path": "Game/slot1.sav"}`.
 - The protocol's own errors never echo raw input back: `rpc.invalid_params`
   has no params, `rpc.invalid_request` has only a short machine `reason`,
@@ -317,7 +438,7 @@ type GameSummary = {
   installed: bool,
   playtime_s: u64,             // seconds played as far as Asobia knows (0: never)
   last_played?: Time,
-  cover?: string,              // key in the local media cache, never a path
+  cover?: string,              // a local picture: the absolute path of a file, see below
   seed_color?: string,         // "#rrggbb": the cover's source colour, for the window's scheme
   protection: Protection,
   trailer?: string,            // a short video the window plays muted, see below
@@ -357,9 +478,27 @@ nothing else (other schemes, relative paths) and never plays sound. The
 daemon decides where trailers come from (the Steam store data, through its
 network module); a game without one leaves the field out.
 
+**Covers.** `GameSummary.cover` is the absolute local path of a picture
+for the card (portrait, 2:3): one the store already keeps on disk (Steam's
+`appcache/librarycache/<appid>/library_600x900.jpg`), later one of the
+daemon's media cache. The daemon prefers the default language and the
+normal size. The window shows only an absolute local path, never a URL
+(it fetches nothing from the network for a cover, and no `file:` URL can
+name a network share in disguise), never a network share, a device path or
+a Windows device name (`CON`); anything else, or a picture that does not
+load, is no cover, and the window draws one from the title. The daemon
+sends a path only after the provider host passed it as a plain file just
+then (`LocalHost::stat`: a local drive, no link, junction or other reparse
+point on the way); the Steam provider takes picture folders only when they
+are real folders, never links (red team H2). Like
+`trailer`, this field carries a path on purpose: the window needs it to
+load the picture. It never goes into a log or an error.
+
 **Paging.** `library.list` answers one page of at most 2000 games.
 `limit` asks for fewer: 1 to 2000; more is cut to 2000, and 0 is
-`rpc.invalid_params`. `next_cursor` is opaque: the client passes it back as
+`rpc.invalid_params`. `next_cursor` is opaque (the daemon's cursor carries a library version
+that starts at a random number every run, so a cursor of an earlier run is
+expired, not taken for one of this run): the client passes it back as
 `cursor` unchanged until a page comes without one, and a cursor the daemon
 did not make (malformed or forged) is `rpc.invalid_params`.
 
@@ -413,10 +552,13 @@ which is always correct, only less live.
 
 ## Not built yet
 
-- The OS transports (named pipe, Unix socket) and the daemon itself.
-- The handlers of `saves.*` and `jobs.cancel`: the types are fixed, the
-  in-process fake daemon answers only `library.list`, `game.get` and
-  `saves.list` with made-up data.
+- The daemon (`crates/asobia-daemon`) answers only `library.list` so far
+  (the window asks nothing else yet); its hello names no features. The
+  handlers of `game.get`, `saves.*` and `jobs.cancel`: the types are fixed,
+  and the in-process fake daemon of the window answers only `library.list`,
+  `game.get` and `saves.list` with made-up data.
+- The daemon picks no `seed_color` from a cover yet (that needs an image
+  decoder); the window derives a colour from the title meanwhile.
 - Subscriptions to event topics, `core.shutdown`, `ui.requestShow` and the
   rest of the method catalogue of the architecture plan.
 - A JSON schema of the types for plugin authors in other languages.

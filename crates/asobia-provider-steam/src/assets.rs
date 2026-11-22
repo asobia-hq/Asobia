@@ -36,7 +36,9 @@ pub(crate) fn cached_app_ids(
     match host.list_dir(&steam.join(LIBRARY_CACHE_DIR), MAX_DIR_ENTRIES) {
         Ok(entries) => entries
             .iter()
-            .filter(|e| matches!(e.kind, EntryKind::Dir | EntryKind::Link))
+            // Folders only: a link here could lead anywhere (a network
+            // share, a pipe), and Steam makes none.
+            .filter(|e| e.kind == EntryKind::Dir)
             .filter_map(|e| parse_id(&e.name))
             .collect(),
         Err(HostError::NotFound) => BTreeSet::new(),

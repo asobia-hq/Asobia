@@ -78,8 +78,11 @@ pub struct GameSummary {
     pub playtime_s: u64,
     #[serde(default)]
     pub last_played: Option<Timestamp>,
-    /// Key of the cover in the local media cache, not a path. `None`: the
-    /// window draws a fallback cover from the title.
+    /// The cover: the absolute local path of a picture (one the store keeps
+    /// on disk, later one of the daemon's media cache). Never a URL; the
+    /// window refuses network shares and device paths. `None`: the window
+    /// draws a fallback cover from the title. See `docs/spec/ipc.md`,
+    /// "Covers".
     #[serde(default)]
     pub cover: Option<String>,
     /// The cover's source colour (`#rrggbb`), picked once by the daemon.

@@ -159,8 +159,11 @@ pub enum HostError {
 ///   actually reads and stops past `max_bytes`, whatever size the file
 ///   system reported before (a file can grow in between); a listing stops
 ///   past `max_entries`.
-/// - **Links:** listings report them without following; `stat` and
-///   reads follow them, like opening the path would.
+/// - **Links:** listings report them without following. `stat` and
+///   reads follow them, like opening the path would, unless the host
+///   refuses links altogether (the Windows host refuses every reparse
+///   point with `InvalidPath`: store folders are user-writable, and a link
+///   could lead to a network share or a pipe).
 pub trait HostApi: Send + Sync {
     /// The operating system the host runs on.
     fn os(&self) -> HostOs;

@@ -1,6 +1,6 @@
 [package]
 name = "asobia-platform"
-description = "Asobia OS layer: known folders, processes, file operations, tray, autostart."
+description = "Asobia OS layer: known folders, processes, the local channel, the provider host, tray, autostart."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,14 +19,23 @@ thiserror.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_UI_Shell",
 ] }
+
+# The Unix calls of this crate (peer credentials, euid, open flags).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

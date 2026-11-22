@@ -13,6 +13,7 @@ publish = false
 members = ["kit"]
 
 [dependencies]
+asobia-platform = { path = "../crates/asobia-platform" }
 asobia-rpc = { path = "../crates/asobia-rpc" }
 asobia-ui-kit = { path = "kit" }
 cxx = "1"                                                                  # MIT OR Apache-2.0
