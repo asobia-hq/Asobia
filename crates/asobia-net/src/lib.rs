@@ -15,7 +15,8 @@
 //! | whole request | at most [`REQUEST_TIMEOUT`], body included |
 //! | body | at most the caller's limit, refused beyond (`net.too_large`) |
 //! | certificates | the system's own verifier (`rustls-platform-verifier`), TLS 1.2 and 1.3 by rustls with *ring* |
-//! | headers sent | a fixed `User-Agent` (`Asobia/<version>`), `Accept`; no cookies, no keys |
+//! | proxy | none: always a direct connection, whatever `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` say (a proxy the module honours only in part would leak; a system-wide VPN is the way to hide the address) |
+//! | headers sent | a fixed `User-Agent` (`Asobia/<version>`), `Accept: */*`; no cookies, no keys |
 //!
 //! Errors carry machine keys only ([`NetError::key`]); none holds a URL, so
 //! an error that reaches a log names no game and no address.
@@ -92,9 +93,11 @@ impl std::fmt::Debug for HttpsUrl {
 
 impl HttpsUrl {
     /// `raw` if it is `https://<host>/<rest>` with `<host>` exactly one of
-    /// `hosts` (ASCII, compared without case), no port and no user part, and
-    /// `<rest>` only visible ASCII without `\ " < > ^ ` { | }` and without a
-    /// fragment; at most [`MAX_URL_CHARS`]. Anything else is `None`.
+    /// `hosts` (ASCII, compared without case) and made of letters, digits,
+    /// dots and hyphens only (so never a port or a user part, whatever the
+    /// list holds), and `<rest>` only visible ASCII without
+    /// `\ " < > ^ ` { | }` and without a fragment; at most
+    /// [`MAX_URL_CHARS`]. Anything else is `None`.
     pub fn new(raw: &str, hosts: &[&str]) -> Option<HttpsUrl> {
         if raw.len() > MAX_URL_CHARS || !raw.is_ascii() {
             return None;
@@ -104,7 +107,11 @@ impl HttpsUrl {
             .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
             .map(|_| &raw[8..])?;
         let (host, path) = rest.split_at(rest.find('/')?);
-        if !hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+        let plain_host = !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+        if !plain_host || !hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
             return None;
         }
         let plain = |b: u8| {
@@ -119,6 +126,51 @@ impl HttpsUrl {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The host, as written.
+    pub fn host(&self) -> &str {
+        let rest = &self.0[8..];
+        &rest[..rest.find('/').unwrap_or(rest.len())]
+    }
+
+    /// The path without the query.
+    pub fn path(&self) -> &str {
+        let rest = &self.0[8 + self.host().len()..];
+        rest.split('?').next().unwrap_or(rest)
+    }
+
+    /// A reference from a document at this URL (a playlist's line), made
+    /// absolute and checked again with [`HttpsUrl::new`] against `hosts`:
+    ///
+    /// - `https://...` stands for itself;
+    /// - `/path` is on this URL's host;
+    /// - `name/more?q` is next to this URL's last path part (its query is
+    ///   not inherited).
+    ///
+    /// Refused: any other scheme (`http:`, `file:`, `data:`), a reference
+    /// that starts with `//` (another host in disguise), a `.` or `..` part,
+    /// a backslash, an empty part, a fragment.
+    pub fn join(&self, reference: &str, hosts: &[&str]) -> Option<HttpsUrl> {
+        let lower = reference.to_ascii_lowercase();
+        let absolute = if lower.starts_with("https://") {
+            reference.to_owned()
+        } else if reference.starts_with("//") || reference.contains(':') {
+            // A scheme of its own, or a host of its own.
+            return None;
+        } else if reference.starts_with('/') {
+            format!("https://{}{}", self.host(), reference)
+        } else {
+            let dir = &self.path()[..self.path().rfind('/').map_or(0, |i| i + 1)];
+            format!("https://{}{}{}", self.host(), dir, reference)
+        };
+        let url = HttpsUrl::new(&absolute, hosts)?;
+        let clean = url
+            .path()
+            .split('/')
+            .skip(1)
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+        clean.then_some(url)
     }
 }
 
@@ -156,8 +208,10 @@ impl HttpsClient {
             .timeout_global(Some(REQUEST_TIMEOUT))
             .max_response_header_size(64 * 1024)
             .user_agent(concat!("Asobia/", env!("CARGO_PKG_VERSION")))
-            .accept("application/json")
+            .accept("*/*")
             .save_redirect_history(false)
+            // Always direct: see the module docs, "proxy".
+            .proxy(None)
             .tls_config(tls)
             .build();
         Self {
@@ -279,6 +333,62 @@ mod tests {
         assert!(!format!("{url:?}").contains("secret"));
     }
 
+    /// Red team L2: a pin list that itself names a port or a user part
+    /// still never gives such a URL.
+    #[test]
+    fn a_host_with_a_port_or_a_user_is_refused_whatever_the_pins_say() {
+        let odd = ["store.example.com:8443", "user@store.example.com", ""];
+        for raw in [
+            "https://store.example.com:8443/api",
+            "https://user@store.example.com/api",
+            "https:///api",
+        ] {
+            assert!(HttpsUrl::new(raw, &odd).is_none(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn playlist_references_resolve_and_are_checked_again() {
+        let base = HttpsUrl::new(
+            "https://video.example.com/t/10/abc/hls_264_master.m3u8?t=1",
+            HOSTS,
+        )
+        .unwrap();
+        let join = |r: &str| base.join(r, HOSTS).map(|u| u.as_str().to_owned());
+        assert_eq!(
+            join("hls_264_0_video.m3u8").as_deref(),
+            Some("https://video.example.com/t/10/abc/hls_264_0_video.m3u8")
+        );
+        assert_eq!(
+            join("dash_h264/chunk-stream0-00001.m4s").as_deref(),
+            Some("https://video.example.com/t/10/abc/dash_h264/chunk-stream0-00001.m4s")
+        );
+        assert_eq!(
+            join("/x/y.m4s").as_deref(),
+            Some("https://video.example.com/x/y.m4s")
+        );
+        assert_eq!(
+            join("https://store.example.com/z.m4s").as_deref(),
+            Some("https://store.example.com/z.m4s")
+        );
+        for bad in [
+            "http://video.example.com/a.m4s",
+            "https://evil.test/a.m4s",
+            "//evil.test/a.m4s",
+            "file:///C:/Windows/win.ini",
+            "file://localhost/C$/x",
+            "data:video/mp4;base64,AAAA",
+            "../../../secret.m4s",
+            "a/./b.m4s",
+            "a//b.m4s",
+            "a\\b.m4s",
+            "a.m4s#x",
+            "C:/x.m4s",
+        ] {
+            assert_eq!(join(bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn the_bucket_allows_a_burst_then_one_per_period() {
         let limit = RateLimit::new(3, Duration::from_millis(1500));
@@ -298,6 +408,16 @@ mod tests {
     fn errors_are_keys_without_text() {
         assert_eq!(NetError::Status(503).key(), "net.status");
         assert_eq!(NetError::Timeout.to_string(), "net.timeout");
+    }
+
+    /// Red team M1: ureq reads `ALL_PROXY`, `HTTPS_PROXY` and `HTTP_PROXY`
+    /// by itself, and goes direct for a SOCKS proxy it cannot speak. The
+    /// client never takes a proxy, whatever the environment says.
+    #[test]
+    fn the_client_never_takes_a_proxy_from_the_environment() {
+        assert!(HttpsClient::new().agent.config().proxy().is_none());
+        assert!(HttpsClient::new().agent.config().https_only());
+        assert_eq!(HttpsClient::new().agent.config().max_redirects(), 0);
     }
 
     /// The real client against nothing: an address that refuses at once.
