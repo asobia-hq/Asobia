@@ -24,12 +24,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_api::{HostApi, HostPath};
+use asobia_api::HostPath;
 use asobia_daemon::library::{Library, sync_steam};
 use asobia_daemon::{Config, Outcome, run_until};
 use asobia_platform::LocalHost;
 use asobia_platform::background::{Background, spawn_background};
-use asobia_platform::channel::{ChannelName, Stream};
+use asobia_platform::channel::{ChannelName, Stream, read_redirect};
 use asobia_provider_steam::test_support::{app, file};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
 use asobia_rpc::methods::library::{LibraryList, LibraryListParams};
@@ -152,11 +152,27 @@ fn steam_provider(steam: &Path) -> SteamProvider {
     })
 }
 
-/// Connects (retrying while the daemon starts) and greets.
+/// The program of a daemon run in this test process: the test itself.
+fn this_program() -> PathBuf {
+    std::env::current_exe().unwrap()
+}
+
+/// The daemon's own program, for the tests that start it.
+fn daemon_program() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_asobia-daemon"))
+}
+
+/// Connects to the daemon in this process (retrying while it starts) and
+/// greets.
 fn client(channel: &ChannelName, wait: Duration) -> Client {
+    client_of(channel, wait, &this_program())
+}
+
+/// Connects to a daemon running `program` and greets.
+fn client_of(channel: &ChannelName, wait: Duration, program: &Path) -> Client {
     let deadline = Instant::now() + wait;
     let stream = loop {
-        match Stream::connect(channel, Duration::from_secs(2)) {
+        match Stream::connect(channel, Duration::from_secs(2), program) {
             Ok(stream) => break stream,
             Err(e) if Instant::now() < deadline => {
                 let _ = e;
@@ -194,8 +210,8 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
     std::fs::create_dir_all(&s.data).unwrap();
     let store = Store::open(&s.data.join("asobia.db")).unwrap();
     let host = LocalHost::new();
-    let library = Library::new(store.clone(), host.os());
-    let summary = sync_steam(&store, &steam_provider(&s.steam), &host).unwrap();
+    let library = Library::new(store.clone(), Arc::new(host));
+    let summary = sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
     assert_eq!(summary.games, 3, "{summary:?}");
     assert_eq!(summary.accounts, 1);
     assert_eq!(summary.playtimes, 1);
@@ -228,13 +244,13 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
     let first_version = view.version;
 
     // The same scan again changes nothing, so cursors stay valid.
-    sync_steam(&store, &steam_provider(&s.steam), &host).unwrap();
+    sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
     library.refresh().unwrap();
     assert_eq!(library.view().version, first_version);
 
     // Game 20 is uninstalled and Steam forgot it: it leaves the library.
     std::fs::remove_file(s.steam.join("steamapps/appmanifest_20.acf")).unwrap();
-    let summary = sync_steam(&store, &steam_provider(&s.steam), &host).unwrap();
+    let summary = sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
     assert_eq!(summary.removed, 1);
     library.refresh().unwrap();
     let view = library.view();
@@ -294,9 +310,10 @@ fn a_connection_that_never_greets_is_closed() {
     let (stop, daemon) = start_in_process(&s.config);
     // A greeting client first, so the daemon is surely up.
     let greeted = client(&s.config.channel, Duration::from_secs(10));
-    let (mut reader, _writer, _closer) = Stream::connect(&s.config.channel, Duration::from_secs(2))
-        .unwrap()
-        .into_parts();
+    let (mut reader, _writer, _closer) =
+        Stream::connect(&s.config.channel, Duration::from_secs(2), &this_program())
+            .unwrap()
+            .into_parts();
     let started = Instant::now();
     let mut buf = [0u8; 16];
     let n = std::io::Read::read(&mut reader, &mut buf).unwrap();
@@ -319,9 +336,10 @@ fn connections_over_the_limit_are_closed() {
     let (stop, daemon) = start_in_process(&s.config);
     let a = client(&s.config.channel, Duration::from_secs(10));
     let b = client(&s.config.channel, Duration::from_secs(2));
-    let (mut reader, _w, _c) = Stream::connect(&s.config.channel, Duration::from_secs(2))
-        .unwrap()
-        .into_parts();
+    let (mut reader, _w, _c) =
+        Stream::connect(&s.config.channel, Duration::from_secs(2), &this_program())
+            .unwrap()
+            .into_parts();
     let mut buf = [0u8; 16];
     assert_eq!(std::io::Read::read(&mut reader, &mut buf).unwrap(), 0);
     assert_eq!(list(&a).len(), 3);
@@ -367,15 +385,19 @@ fn start_program(s: &Setup, linger_ms: u32) -> Child {
         "--linger-ms".into(),
         linger_ms.to_string().into(),
     ];
-    let exe = Path::new(env!("CARGO_BIN_EXE_asobia-daemon"));
-    Child(spawn_background(exe, &args, exe.parent()).unwrap())
+    let exe = daemon_program();
+    Child(spawn_background(&exe, &args, exe.parent()).unwrap())
 }
 
 #[test]
 fn the_program_serves_in_the_background_and_ends_on_its_own() {
     let s = setup("program");
     let mut first = start_program(&s, 500);
-    let client = client(&s.config.channel, Duration::from_secs(15));
+    let client = client_of(
+        &s.config.channel,
+        Duration::from_secs(15),
+        &daemon_program(),
+    );
     assert_eq!(list(&client).len(), 3);
     // A second program on the same channel ends at once with code 3.
     let mut second = start_program(&s, 500);
@@ -388,5 +410,39 @@ fn the_program_serves_in_the_background_and_ends_on_its_own() {
         first.0.wait_timeout(Duration::from_secs(15)).unwrap(),
         Some(asobia_daemon::exit::STOPPED),
         "no client for 0.5 s: a clean stop"
+    );
+}
+
+/// Red team M2: someone else holds the channel's name (here: a listener of
+/// this test program, which is not the daemon's). The daemon does not give
+/// up: it listens on an alternative name and records it in the data folder,
+/// where clients look when the usual name is not the daemon's.
+#[test]
+fn a_squatted_channel_moves_the_daemon_to_an_alternative() {
+    let s = setup("squat");
+    let _squatter = asobia_platform::channel::Listener::bind(&s.config.channel, 2).unwrap();
+    let mut daemon = start_program(&s, 500);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let alternative = loop {
+        if let Some(name) = read_redirect(&s.data, &s.config.channel) {
+            break name;
+        }
+        assert!(Instant::now() < deadline, "no alternative was recorded");
+        assert_eq!(
+            daemon.0.wait_timeout(Duration::from_millis(50)).unwrap(),
+            None
+        );
+    };
+    assert_ne!(alternative, s.config.channel);
+    assert!(matches!(
+        Stream::connect(&s.config.channel, Duration::from_secs(1), &daemon_program()),
+        Err(asobia_platform::channel::ChannelError::NotOurs)
+    ));
+    let client = client_of(&alternative, Duration::from_secs(15), &daemon_program());
+    assert_eq!(list(&client).len(), 3);
+    client.close();
+    assert_eq!(
+        daemon.0.wait_timeout(Duration::from_secs(15)).unwrap(),
+        Some(asobia_daemon::exit::STOPPED)
     );
 }

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use asobia_api::HostPath;
 use asobia_platform::LocalHost;
-use asobia_platform::channel::{ChannelError, Closer, Listener, Stream};
+use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_redirect};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
 use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
 use asobia_store::Store;
@@ -63,16 +63,15 @@ pub fn run(config: &Config, log_to_stderr: bool) -> Outcome {
 /// [`run`], which also stops when `stop` becomes true (checked about
 /// every second, and at every change of the connections).
 pub fn run_until(config: &Config, log_to_stderr: bool, stop: &AtomicBool) -> Outcome {
-    let listener = match Listener::bind(&config.channel) {
-        Ok(listener) => listener,
-        Err(ChannelError::Taken) => return Outcome::AlreadyRunning,
-        Err(e) => return Outcome::Failed(e.kind()),
+    let (listener, moved) = match take_channel(config) {
+        Ok(taken) => taken,
+        Err(outcome) => return outcome,
     };
-    if std::fs::create_dir_all(&config.data_dir).is_err() {
-        return Outcome::Failed("daemon.data_dir");
-    }
     let log = Arc::new(Log::open(&config.data_dir, log_to_stderr));
     log.line(&format!("started, version {}", env!("CARGO_PKG_VERSION")));
+    if moved {
+        log.line("the channel is held by another program: listening on an alternative one");
+    }
     let store = match Store::open(&config.data_dir.join(DATABASE_FILE)) {
         Ok(store) => store,
         Err(e) => {
@@ -81,7 +80,7 @@ pub fn run_until(config: &Config, log_to_stderr: bool, stop: &AtomicBool) -> Out
         }
     };
     let host = LocalHost::new();
-    let library = Arc::new(Library::new(store.clone(), asobia_api::HostApi::os(&host)));
+    let library = Arc::new(Library::new(store.clone(), Arc::new(host)));
     match library.refresh() {
         Ok(n) => log.line(&format!("library from the last run: {n} games")),
         Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
@@ -141,6 +140,40 @@ pub fn run_until(config: &Config, log_to_stderr: bool, stop: &AtomicBool) -> Out
     }
     log.line("stopped");
     Outcome::Stopped
+}
+
+/// Takes the channel. When it is held, asks who holds it: this daemon's
+/// program (another copy of it serves already: `AlreadyRunning`), or
+/// someone else (another user's or program's squatter). Then this daemon
+/// listens on an alternative name and records it in the data folder for
+/// the clients (`channel::write_redirect`); `true` says so.
+fn take_channel(config: &Config) -> Result<(Listener, bool), Outcome> {
+    let connections = config.max_connections.saturating_add(1);
+    match Listener::bind(&config.channel, connections) {
+        Ok(listener) => {
+            data_dir(config)?;
+            return Ok((listener, false));
+        }
+        Err(ChannelError::Taken | ChannelError::NotOurs) => {}
+        Err(e) => return Err(Outcome::Failed(e.kind())),
+    }
+    let program = std::env::current_exe().map_err(|_| Outcome::Failed("daemon.program"))?;
+    match Stream::connect(&config.channel, Duration::from_secs(1), &program) {
+        Err(ChannelError::NotOurs) => {}
+        // Our program answers, or is too busy to: it serves.
+        _ => return Err(Outcome::AlreadyRunning),
+    }
+    data_dir(config)?;
+    let alternative = config.channel.alternative();
+    let listener =
+        Listener::bind(&alternative, connections).map_err(|e| Outcome::Failed(e.kind()))?;
+    write_redirect(&config.data_dir, &config.channel, &alternative)
+        .map_err(|_| Outcome::Failed("daemon.redirect"))?;
+    Ok((listener, true))
+}
+
+fn data_dir(config: &Config) -> Result<(), Outcome> {
+    std::fs::create_dir_all(&config.data_dir).map_err(|_| Outcome::Failed("daemon.data_dir"))
 }
 
 fn steam_provider(dir: Option<&Path>) -> Option<SteamProvider> {

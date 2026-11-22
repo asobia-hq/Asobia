@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use asobia_api::{
-    AssetKind, HealthState, HostApi, HostOs, InstallState, LibraryProvider, LocalAsset,
+    AssetKind, EntryKind, HealthState, HostApi, InstallState, LibraryProvider, LocalAsset,
     ProviderError, ProviderId, ScanRequest,
 };
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamProvider};
@@ -46,18 +46,25 @@ pub struct View {
 /// scan is in.
 pub struct Library {
     store: Store,
-    os: HostOs,
+    /// Looks at each cover before it is sent (the host's rules: local,
+    /// no links, a disk file).
+    host: Arc<dyn HostApi>,
     view: RwLock<Arc<View>>,
     ready: Mutex<bool>,
     ready_changed: Condvar,
 }
 
 impl Library {
-    pub fn new(store: Store, os: HostOs) -> Self {
+    pub fn new(store: Store, host: Arc<dyn HostApi>) -> Self {
         Self {
             store,
-            os,
-            view: RwLock::new(Arc::new(View::default())),
+            host,
+            // A random start: a cursor of an earlier run (or another
+            // daemon) is expired, never taken for one of this run.
+            view: RwLock::new(Arc::new(View {
+                version: random_version(),
+                games: Vec::new(),
+            })),
             ready: Mutex::new(false),
             ready_changed: Condvar::new(),
         }
@@ -73,8 +80,8 @@ impl Library {
     /// Builds the view again from the store; returns how many games it
     /// has. The version moves only when the games changed.
     pub fn refresh(&self) -> Result<usize, StoreError> {
-        let os = self.os;
-        let games = self.store.read(|r| build_games(r, os))?;
+        let host = Arc::clone(&self.host);
+        let games = self.store.read(|r| build_games(r, host.as_ref()))?;
         let count = games.len();
         let mut view = match self.view.write() {
             Ok(view) => view,
@@ -82,7 +89,7 @@ impl Library {
         };
         if view.games != games {
             *view = Arc::new(View {
-                version: view.version + 1,
+                version: view.version.wrapping_add(1),
                 games,
             });
         }
@@ -243,7 +250,7 @@ fn skippable(error: &StoreError) -> bool {
 }
 
 /// The games as the window gets them; see the module docs for which.
-fn build_games(r: &Reader<'_>, os: HostOs) -> Result<Vec<GameSummary>, StoreError> {
+fn build_games(r: &Reader<'_>, host: &dyn HostApi) -> Result<Vec<GameSummary>, StoreError> {
     let mut out = Vec::new();
     for game in r.games()? {
         if game.hidden {
@@ -283,7 +290,7 @@ fn build_games(r: &Reader<'_>, os: HostOs) -> Result<Vec<GameSummary>, StoreErro
             last_played: playtime.last_played_at,
             cover: live
                 .iter()
-                .find_map(|c| cover_of(&c.record.local_assets, os)),
+                .find_map(|c| cover_of(&c.record.local_assets, host)),
             seed_color: None,
             // Not checked against the files yet: a snapshot is the best
             // sign there is, no snapshot means Asobia knows of no saves.
@@ -310,20 +317,37 @@ fn sort_title(title: &str) -> String {
 
 /// The cover the window shows: a portrait picture Steam keeps on disk, the
 /// default language before a localized one, the normal size before the
-/// double one (the card decodes it small anyway). Only a local absolute
-/// path; the window turns it into a `file:` URL.
-fn cover_of(assets: &[LocalAsset], os: HostOs) -> Option<String> {
-    assets
+/// double one (the card decodes it small anyway). Only a path the host
+/// passes now as a plain file (local, no link or junction on the way, a
+/// disk file): the window opens it as a `file:` URL, and a link there
+/// could lead it to a network share.
+fn cover_of(assets: &[LocalAsset], host: &dyn HostApi) -> Option<String> {
+    let mut covers: Vec<&LocalAsset> = assets
         .iter()
-        .filter(|a| a.kind == AssetKind::Cover && a.path.is_local_absolute(os))
-        .min_by_key(|a| (a.language.is_some(), a.high_res))
+        .filter(|a| a.kind == AssetKind::Cover && a.path.is_local_absolute(host.os()))
+        .collect();
+    covers.sort_by_key(|a| (a.language.is_some(), a.high_res));
+    covers
+        .into_iter()
+        .find(|a| host.stat(&a.path).is_ok_and(|s| s.kind == EntryKind::File))
         .map(|a| a.path.as_str().to_owned())
+}
+
+/// A random number to start the view's versions at.
+fn random_version() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    // Seeded from the system's randomness.
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+        >> 1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asobia_api::HostPath;
+    use asobia_api::fake_host::FakeHost;
+    use asobia_api::{HostOs, HostPath};
 
     fn asset(language: Option<&str>, high_res: bool, path: &str) -> LocalAsset {
         LocalAsset {
@@ -335,24 +359,31 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_is_the_plain_default_one() {
-        let os = HostOs::Windows;
+    fn the_cover_is_the_plain_default_one_that_is_a_file_now() {
+        let mut host = FakeHost::new(HostOs::Windows);
+        for file in [r"C:\S\ru.jpg", r"C:\S\big.jpg", r"C:\S\c.jpg"] {
+            host.add_file(file, b"x".to_vec());
+        }
         let assets = vec![
             asset(Some("russian"), false, r"C:\S\ru.jpg"),
             asset(None, true, r"C:\S\big.jpg"),
             asset(None, false, r"\\server\share\c.jpg"),
+            asset(None, false, r"C:\S\gone.jpg"),
             asset(None, false, r"C:\S\c.jpg"),
             LocalAsset {
                 kind: AssetKind::Hero,
                 ..asset(None, false, r"C:\S\hero.jpg")
             },
         ];
-        assert_eq!(cover_of(&assets, os).as_deref(), Some(r"C:\S\c.jpg"));
-        assert_eq!(cover_of(&assets[..2], os).as_deref(), Some(r"C:\S\big.jpg"));
+        assert_eq!(cover_of(&assets, &host).as_deref(), Some(r"C:\S\c.jpg"));
         assert_eq!(
-            cover_of(&assets[2..3], os),
+            cover_of(&assets[..2], &host).as_deref(),
+            Some(r"C:\S\big.jpg")
+        );
+        assert_eq!(
+            cover_of(&assets[2..4], &host),
             None,
-            "a share is never a cover"
+            "a share, a missing file"
         );
     }
 
