@@ -60,18 +60,30 @@ impl Opener for FakeOpener {
 /// A Steam store that never touches the network: app 70 has one movie.
 #[derive(Default)]
 struct FakeStore {
+    /// Requests to the store's API.
     asked: AtomicUsize,
+    /// Requests to the video host.
+    downloads: AtomicUsize,
 }
 
-const FAKE_TRAILER: &str =
-    "https://video.akamai.steamstatic.com/store_trailers/70/1/abc/1/hls_264_master.m3u8?t=1";
+const VIDEO: &str = "https://video.akamai.steamstatic.com/store_trailers/70/1/abc/1";
 
 impl Fetch for FakeStore {
     fn get(&self, url: &HttpsUrl, _max_bytes: u64) -> Result<Vec<u8>, NetError> {
+        let url = url.as_str();
+        if let Some(path) = url.strip_prefix(VIDEO) {
+            self.downloads.fetch_add(1, Ordering::AcqRel);
+            return match path {
+                "/hls_264_master.m3u8?t=1" => Ok(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\nv.m3u8\n".to_vec()),
+                "/v.m3u8" => Ok(b"#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-MAP:URI=\"i.m4s\"\n#EXTINF:3\nc1.m4s\n#EXT-X-ENDLIST\n".to_vec()),
+                "/i.m4s" | "/c1.m4s" => Ok(vec![1u8; 64]),
+                _ => Err(NetError::Status(404)),
+            };
+        }
         self.asked.fetch_add(1, Ordering::AcqRel);
-        if url.as_str().contains("appids=70&") {
+        if url.contains("appids=70&") {
             return Ok(format!(
-                r#"{{"70":{{"success":true,"data":{{"movies":[{{"hls_h264":"{FAKE_TRAILER}","highlight":true}}]}}}}}}"#
+                r#"{{"70":{{"success":true,"data":{{"movies":[{{"hls_h264":"{VIDEO}/hls_264_master.m3u8?t=1","highlight":true}}]}}}}}}"#
             )
             .into_bytes());
         }
@@ -329,11 +341,28 @@ fn the_trailer_comes_from_the_store_once_and_then_from_the_cache() {
     let (_opener, store, outside) = fakes();
     let (stop, daemon) = start_with(&s.config, outside);
     let client = client(&s.config.channel, Duration::from_secs(10));
+    // Pending while the daemon downloads, then a local file in its media cache.
     let first = client.call::<GameTrailer>(&game("steam-70")).unwrap();
-    assert_eq!(first.trailer.as_deref(), Some(FAKE_TRAILER));
+    assert!(first.pending && first.trailer.is_none(), "{first:?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ready = loop {
+        let answer = client.call::<GameTrailer>(&game("steam-70")).unwrap();
+        if !answer.pending || Instant::now() > deadline {
+            break answer;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let path = PathBuf::from(ready.trailer.as_deref().unwrap());
+    assert!(
+        path.starts_with(s.data.join("media/trailers/70")),
+        "a local file"
+    );
+    assert!(path.is_file() && path.ends_with("master.m3u8"));
+    assert_eq!(store.downloads.load(Ordering::Acquire), 4);
     let again = client.call::<GameTrailer>(&game("steam-70")).unwrap();
-    assert_eq!(again, first);
+    assert_eq!(again, ready);
     assert_eq!(store.asked.load(Ordering::Acquire), 1, "cached");
+    assert_eq!(store.downloads.load(Ordering::Acquire), 4, "cached");
     // The store does not answer for 10: unavailable, and remembered.
     assert_eq!(
         error_kind(client.call::<GameTrailer>(&game("steam-10"))),
@@ -388,22 +417,40 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
     assert_eq!(ten.last_played.map(|t| t.as_second()), Some(1_700_000_000));
     // Both accounts, the one played longest first, keys of the daemon's own,
     // the second name cleaned (no bidi override, one space, trimmed).
-    let accounts: Vec<(&str, Option<&str>, bool, u64)> = ten
+    let accounts: Vec<(Option<&str>, bool, u64)> = ten
         .accounts
         .iter()
-        .map(|a| (a.key.as_str(), a.name.as_deref(), a.played, a.playtime_s))
+        .map(|a| (a.name.as_deref(), a.played, a.playtime_s))
         .collect();
     assert_eq!(
         accounts,
         [
-            ("steam-1", Some("Player"), true, 97 * 60),
-            ("steam-2", Some("Second One"), true, 5 * 60),
+            (Some("Player"), true, 97 * 60),
+            (Some("Second One"), true, 5 * 60),
         ]
     );
+    // Keys: `steam-` and 10 hex digits, not the Steam ids, the same account
+    // the same key on every card.
+    let keys: Vec<&str> = ten.accounts.iter().map(|a| a.key.as_str()).collect();
+    for key in &keys {
+        let hex = key.strip_prefix("steam-").unwrap();
+        assert!(
+            hex.len() == 10 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{key}"
+        );
+        assert!(!key.contains("1001") && !key.contains("1002"));
+    }
+    assert_ne!(keys[0], keys[1]);
+    let keys: Vec<String> = keys.into_iter().map(str::to_owned).collect();
     let seventy = &view.games[2];
     assert_eq!(seventy.accounts.len(), 1);
     assert!(seventy.accounts[0].played && seventy.accounts[0].playtime_s == 0);
+    assert_eq!(
+        seventy.accounts[0].key, keys[0],
+        "Player's key on both cards"
+    );
     assert!(view.games[1].accounts.is_empty(), "nobody played 20");
+
     let cover = ten.cover.as_deref().unwrap();
     assert!(
         Path::new(cover).starts_with(&s.steam) && cover.ends_with("library_600x900.jpg"),
@@ -433,6 +480,24 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
         view.version > first_version,
         "a changed library has a new version"
     );
+    // Red team L5: a new account changes no other key, and the keys outlive
+    // the daemon run (the key's secret is in the database).
+    write(
+        &s.steam.join("config/loginusers.vdf"),
+        "\"users\"\n{\n\t\"76561197960265729\"\n{\n\"PersonaName\"\t\"First\"\n}\n\
+         \t\"76561197960266729\"\n\t{\n\t\t\"PersonaName\"\t\t\"Player\"\n\
+         \t\t\"MostRecent\"\t\t\"1\"\n\t}\n\t\"76561197960266730\"\n\t{\n\t\t\"PersonaName\"\t\t\"Second\"\n\t}\n}\n",
+    );
+    sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
+    let again = Library::new(store.clone(), Arc::new(LocalHost::new()));
+    again.refresh().unwrap();
+    let view_again = again.view();
+    let keys_again: Vec<String> = view_again.games[0]
+        .accounts
+        .iter()
+        .map(|a| a.key.clone())
+        .collect();
+    assert_eq!(keys_again, keys);
     store.close().unwrap();
 }
 
@@ -510,12 +575,18 @@ fn connections_over_the_limit_are_closed() {
     let (stop, daemon) = start_in_process(&s.config);
     let a = client(&s.config.channel, Duration::from_secs(10));
     let b = client(&s.config.channel, Duration::from_secs(2));
-    let (mut reader, _w, _c) =
-        Stream::connect(&s.config.channel, Duration::from_secs(2), &this_program())
-            .unwrap()
-            .into_parts();
-    let mut buf = [0u8; 16];
-    assert_eq!(std::io::Read::read(&mut reader, &mut buf).unwrap(), 0);
+    // The third is closed at once: either before the client's own checks of
+    // the server are done (the connect itself sees the closed pipe; likely
+    // on a busy machine) or right after (its first read ends).
+    match Stream::connect(&s.config.channel, Duration::from_secs(2), &this_program()) {
+        Ok(stream) => {
+            let (mut reader, _w, _c) = stream.into_parts();
+            let mut buf = [0u8; 16];
+            assert_eq!(std::io::Read::read(&mut reader, &mut buf).unwrap(), 0);
+        }
+        Err(asobia_platform::channel::ChannelError::Io(_)) => {}
+        Err(e) => panic!("not closed but {}", e.kind()),
+    }
     assert_eq!(list(&a).len(), 3);
     assert_eq!(list(&b).len(), 3);
     stop.store(true, Ordering::Release);

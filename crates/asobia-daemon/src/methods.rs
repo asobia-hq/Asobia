@@ -20,7 +20,7 @@ use asobia_rpc::{CallContext, Router, RpcError};
 use crate::install;
 use crate::library::{Library, View};
 use crate::log::Log;
-use crate::trailers::Trailers;
+use crate::trailers::{TrailerAnswer, Trailers};
 
 /// How long a listing waits for the first scan of a fresh start. A real
 /// library scans in about a second; past this the listing answers what
@@ -59,9 +59,11 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
         })
         .method::<GameTrailer, _>(move |params: GameRef, ctx| {
             ready(&looker, ctx)?;
-            let trailer = match looker.steam_app(&params.game) {
-                Ok(Some(app)) => services.trailers.of_steam_app(&app.appid)?,
-                Ok(None) => None,
+            let answer = match looker.steam_app(&params.game) {
+                Ok(Some(app)) => services
+                    .trailers
+                    .of_steam_app(&app.appid, &|| ctx.is_cancelled())?,
+                Ok(None) => TrailerAnswer::None,
                 Err(None) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
                 Err(Some(e)) => {
                     services
@@ -70,7 +72,17 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
                     return Err(RpcError::internal());
                 }
             };
-            Ok(GameTrailerResult { trailer })
+            Ok(match answer {
+                TrailerAnswer::None => GameTrailerResult::default(),
+                TrailerAnswer::Ready(path) => GameTrailerResult {
+                    trailer: Some(path),
+                    pending: false,
+                },
+                TrailerAnswer::Pending => GameTrailerResult {
+                    trailer: None,
+                    pending: true,
+                },
+            })
         })
 }
 

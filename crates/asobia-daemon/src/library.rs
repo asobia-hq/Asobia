@@ -31,7 +31,7 @@ use asobia_saves::GameKey;
 use asobia_store::{Game, Reader, Store, StoreError, StoredCopy};
 use jiff::Timestamp;
 
-use crate::accounts::AccountBook;
+use crate::accounts::{AccountBook, account_secret, random_secret};
 
 /// The namespace of Steam app ids in a game's external ids.
 const STEAM_NAMESPACE: &str = "steam";
@@ -56,6 +56,8 @@ pub struct Library {
     view: RwLock<Arc<View>>,
     ready: Mutex<bool>,
     ready_changed: Condvar,
+    /// The key of account keys (`accounts.rs`), read once.
+    secret: std::sync::OnceLock<[u8; 32]>,
 }
 
 impl Library {
@@ -71,6 +73,7 @@ impl Library {
             })),
             ready: Mutex::new(false),
             ready_changed: Condvar::new(),
+            secret: std::sync::OnceLock::new(),
         }
     }
 
@@ -85,7 +88,15 @@ impl Library {
     /// has. The version moves only when the games changed.
     pub fn refresh(&self) -> Result<usize, StoreError> {
         let host = Arc::clone(&self.host);
-        let games = self.store.read(|r| build_games(r, host.as_ref()))?;
+        let secret = match self.secret.get() {
+            Some(secret) => *secret,
+            None => *self.secret.get_or_init(|| {
+                // Without a stored key, a random one for this run: keys stay stable while
+                // it runs and still tell nothing.
+                account_secret(&self.store).unwrap_or_else(|_| random_secret())
+            }),
+        };
+        let games = self.store.read(|r| build_games(r, host.as_ref(), secret))?;
         let count = games.len();
         let mut view = match self.view.write() {
             Ok(view) => view,
@@ -293,9 +304,13 @@ fn skippable(error: &StoreError) -> bool {
 }
 
 /// The games as the window gets them; see the module docs for which.
-fn build_games(r: &Reader<'_>, host: &dyn HostApi) -> Result<Vec<GameSummary>, StoreError> {
+fn build_games(
+    r: &Reader<'_>,
+    host: &dyn HostApi,
+    secret: [u8; 32],
+) -> Result<Vec<GameSummary>, StoreError> {
     let mut out = Vec::new();
-    let mut accounts = AccountBook::default();
+    let mut accounts = AccountBook::new(secret);
     for game in r.games()? {
         if game.hidden {
             continue;

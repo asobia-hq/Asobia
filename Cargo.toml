@@ -42,7 +42,7 @@ serde = { version = "1.0.229", features = ["derive"] }                    # MIT 
 serde_json = "1.0.154"                                                    # MIT OR Apache-2.0
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }  # MIT OR Apache-2.0 (YAML, ludusavi manifest)
 thiserror = "2.0.21"                                                      # MIT OR Apache-2.0
-uuid = { version = "1.29.2", features = ["v7", "serde"] }                 # Apache-2.0 OR MIT
+uuid = { version = "1.29.2", features = ["v4", "v7", "serde"] }           # Apache-2.0 OR MIT
 zstd = "0.14.4"                                                           # MIT (bundled C zstd: BSD-3-Clause)
 windows-sys = { version = "0.61.2", default-features = false }            # MIT OR Apache-2.0 (Windows API, asobia-platform only)
 # HTTPS, for the network module only (asobia-net). ureq is pinned exactly: the module hands it a
@@ -50,6 +50,8 @@ windows-sys = { version = "0.61.2", default-features = false }            # MIT 
 # a C compiler only; aws-lc-rs would need cmake and nasm); certificates go to the system's verifier.
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }  # MIT OR Apache-2.0
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }  # Apache-2.0 OR ISC OR MIT (ring: Apache-2.0 AND ISC)
+# Combining marks, for cleaning account names (the window uses it for search too).
+unicode-normalization = "0.1.25"                                          # MIT OR Apache-2.0
 libc = "0.2.191"                                                          # MIT OR Apache-2.0 (Unix API, asobia-platform only; already in the tree through getrandom)
 
 # Test-only crates.

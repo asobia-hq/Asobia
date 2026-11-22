@@ -3,9 +3,13 @@
 //!
 //! A game's accounts are the store's play time counts of its copies, one
 //! per account (Steam: every account whose `localconfig.vdf` names the
-//! app). Each account gets a key of the daemon's own (`steam-1`,
-//! `steam-2`, ... in the store's account order), never the store's id, and
-//! its name cleaned by [`account_name`].
+//! app). Each account gets a key of the daemon's own, never the store's id:
+//! `<provider>-<10 hex digits>`, the start of a keyed BLAKE3 hash of the
+//! provider and the account id under a random key of this installation
+//! ([`account_secret`], kept in the database). So a key is the same from
+//! listing to listing and run to run, adding an account changes no other
+//! key, and nobody can work the Steam id out of it. Its name is cleaned by
+//! [`account_name`].
 //!
 //! Account names are personal data. They go to the window, which shows
 //! them, and nowhere else: no log line, error or file of the daemon holds
@@ -16,41 +20,115 @@ use std::collections::HashMap;
 use asobia_api::ProviderId;
 use asobia_rpc::methods::library::{GameAccount, MAX_GAME_ACCOUNTS};
 use asobia_saves::GameKey;
-use asobia_store::{Reader, StoreError};
+use asobia_store::{Reader, Store, StoreError};
+use jiff::Timestamp;
+use unicode_normalization::char::is_combining_mark;
 
 /// The longest account name sent (Steam allows 32 characters).
 pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
+
+/// The most combining marks kept on one letter (more stack into a tower
+/// that covers the lines around it).
+pub const MAX_MARKS_PER_LETTER: usize = 2;
+
+/// The setting that holds this installation's key for account keys.
+pub const SECRET_SETTING: &str = "accounts.key_secret";
+
+/// This installation's key for account keys: read from the database, or
+/// made (random) and kept there on first use. A new database makes new
+/// keys, which only resets the window's account filter.
+pub fn account_secret(store: &Store) -> Result<[u8; 32], StoreError> {
+    let parse = |hex: &str| -> Option<[u8; 32]> {
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+            .collect::<Option<_>>()?;
+        bytes.try_into().ok()
+    };
+    if let Some(secret) = store
+        .read(|r| r.setting::<String>(SECRET_SETTING))?
+        .as_deref()
+        .and_then(parse)
+    {
+        return Ok(secret);
+    }
+    let secret = random_secret();
+    let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    store.write(move |w| w.set_setting(SECRET_SETTING, &hex, Timestamp::now()))?;
+    Ok(secret)
+}
+
+/// A new random key: 244 random bits from two version 4 UUIDs, spread by BLAKE3.
+pub fn random_secret() -> [u8; 32] {
+    let mut seed = Vec::with_capacity(32);
+    seed.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    seed.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    *blake3::hash(&seed).as_bytes()
+}
+
+/// The key of an account: `<provider>-<10 hex digits>`.
+pub fn account_key(secret: &[u8; 32], provider: &str, account_id: &str) -> String {
+    let mut input = Vec::with_capacity(provider.len() + account_id.len() + 1);
+    input.extend_from_slice(provider.as_bytes());
+    input.push(0);
+    input.extend_from_slice(account_id.as_bytes());
+    let hash = blake3::keyed_hash(secret, &input);
+    let hex: String = hash.as_bytes()[..5]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{provider}-{hex}")
+}
 
 /// (key, cleaned name) of every account of one provider, by account id.
 type Book = HashMap<String, (String, Option<String>)>;
 
 /// The accounts of each provider, read once per listing.
-#[derive(Default)]
 pub struct AccountBook {
+    secret: [u8; 32],
     providers: HashMap<String, Book>,
 }
 
 impl AccountBook {
+    pub fn new(secret: [u8; 32]) -> Self {
+        Self {
+            secret,
+            providers: HashMap::new(),
+        }
+    }
+
     /// The accounts that have `game`: played ones first, then by play
-    /// time, then by key; at most [`MAX_GAME_ACCOUNTS`].
+    /// time, then by key; one entry per key (two counts under one key are
+    /// merged), at most [`MAX_GAME_ACCOUNTS`].
     pub fn of_game(
         &mut self,
         r: &Reader<'_>,
         game: &GameKey,
     ) -> Result<Vec<GameAccount>, StoreError> {
-        let mut out = Vec::new();
+        let mut out: Vec<GameAccount> = Vec::new();
         for count in r.imported_playtimes_of_game(game)? {
             // The account row exists (a foreign key); a missing one is skipped.
             let Some((key, name)) = self.book(r, &count.provider)?.get(&count.account.0) else {
                 continue;
             };
-            out.push(GameAccount {
-                key: key.clone(),
-                name: name.clone(),
-                played: count.seconds > 0 || count.last_played_at.is_some(),
-                playtime_s: count.seconds,
-                last_played: count.last_played_at,
-            });
+            let played = count.seconds > 0 || count.last_played_at.is_some();
+            match out.iter_mut().find(|a| &a.key == key) {
+                Some(same) => {
+                    same.played |= played;
+                    same.playtime_s = same.playtime_s.max(count.seconds);
+                    same.last_played = same.last_played.max(count.last_played_at);
+                    if same.name.is_none() {
+                        same.name.clone_from(name);
+                    }
+                }
+                None => out.push(GameAccount {
+                    key: key.clone(),
+                    name: name.clone(),
+                    played,
+                    playtime_s: count.seconds,
+                    last_played: count.last_played_at,
+                }),
+            }
         }
         out.sort_by(|a, b| {
             (b.played, b.playtime_s)
@@ -66,9 +144,8 @@ impl AccountBook {
             let book = r
                 .accounts(provider)?
                 .into_iter()
-                .enumerate()
-                .map(|(i, stored)| {
-                    let key = format!("{}-{}", provider.0, i + 1);
+                .map(|stored| {
+                    let key = account_key(&self.secret, &provider.0, &stored.account.id.0);
                     let name = stored
                         .account
                         .display_name
@@ -83,21 +160,43 @@ impl AccountBook {
     }
 }
 
-/// An account name as the window may show it: control characters and the
-/// invisible formatting characters that reorder or hide text (bidi
-/// controls, zero-width marks) dropped, runs of spaces made one, trimmed,
-/// at most [`MAX_ACCOUNT_NAME_CHARS`]. `None` when nothing is left. Plain
-/// text: markup stays as it is, and the window never reads it as markup.
+/// An account name as the window may show it:
+///
+/// - control characters and the invisible formatting characters that
+///   reorder or hide text (bidi controls, zero-width marks) dropped;
+/// - letters that draw nothing (Hangul fillers, the blank Braille pattern,
+///   variation selectors) dropped, so no name is a blank that looks like
+///   text;
+/// - at most [`MAX_MARKS_PER_LETTER`] combining marks on one letter, and
+///   none without a letter;
+/// - runs of spaces made one, trimmed, at most [`MAX_ACCOUNT_NAME_CHARS`].
+///
+/// `None` when nothing visible is left (the window shows "Unnamed
+/// account"). Plain text: markup stays as it is, and the window never reads
+/// it as markup.
 pub fn account_name(raw: &str) -> Option<String> {
     let mut out = String::new();
     let mut count = 0;
     let mut space = false;
+    let mut marks = 0;
     for c in raw.chars() {
         if c.is_control() || c.is_whitespace() {
             space = !out.is_empty();
             continue;
         }
-        if is_invisible_format(c) {
+        if is_invisible(c) {
+            continue;
+        }
+        if is_combining_mark(c) {
+            if out.is_empty() || space || marks == MAX_MARKS_PER_LETTER {
+                continue;
+            }
+            if count == MAX_ACCOUNT_NAME_CHARS {
+                break;
+            }
+            marks += 1;
+            out.push(c);
+            count += 1;
             continue;
         }
         if space {
@@ -111,29 +210,40 @@ pub fn account_name(raw: &str) -> Option<String> {
         if count == MAX_ACCOUNT_NAME_CHARS {
             break;
         }
+        marks = 0;
         out.push(c);
         count += 1;
     }
     (!out.is_empty()).then_some(out)
 }
 
-/// Format characters (Unicode category Cf) that change how the text
-/// around them reads, or hide: the soft hyphen, the Arabic letter mark,
-/// the Mongolian vowel separator, zero-width and bidi controls, word
-/// joiners and invisible operators, the byte order mark, interlinear
-/// annotation marks and tag characters.
-fn is_invisible_format(c: char) -> bool {
+/// Characters that hide or reorder the text around them, or draw nothing:
+/// the format characters (Unicode category Cf) of that kind, Hangul fillers,
+/// the blank Braille pattern, the combining grapheme joiner, and variation
+/// selectors.
+fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{AD}'
+            | '\u{34F}'
             | '\u{61C}'
-            | '\u{180E}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -162,6 +272,56 @@ mod tests {
             account_name("<b>x</b>").as_deref(),
             Some("<b>x</b>"),
             "plain text: the window shows it as such"
+        );
+    }
+
+    /// Red team L4: blank-looking letters and towers of combining marks.
+    #[test]
+    fn blank_letters_and_mark_towers_are_cut() {
+        for blank in [
+            "\u{3164}",
+            "\u{115F}\u{1160}",
+            "\u{FFA0}\u{FFA0}",
+            "\u{2800}\u{2800}\u{2800}",
+            "\u{3164} \u{2800}",
+            "\u{FE0F}\u{034F}",
+            "\u{0301}\u{0301}",
+        ] {
+            assert_eq!(
+                account_name(blank),
+                None,
+                "{:?}",
+                blank.escape_unicode().to_string()
+            );
+        }
+        assert_eq!(
+            account_name("\u{3164}Mori\u{2800}").as_deref(),
+            Some("Mori")
+        );
+        let zalgo = format!("a{}b", "\u{0300}\u{0301}\u{0302}\u{0303}".repeat(10));
+        assert_eq!(account_name(&zalgo).as_deref(), Some("a\u{0300}\u{0301}b"));
+        // Composed letters with their usual marks stay.
+        assert_eq!(account_name("Zoe\u{0308}").as_deref(), Some("Zoe\u{0308}"));
+        assert_eq!(account_name("Ёлка").as_deref(), Some("Ёлка"));
+    }
+
+    /// Red team L5: keys were the store's order (`steam-1`, ...): a new
+    /// account renumbered the others, and the order told the ids apart.
+    #[test]
+    fn keys_are_stable_keyed_and_tell_nothing() {
+        let secret = [7u8; 32];
+        let key = account_key(&secret, "steam", "1001");
+        assert_eq!(key, account_key(&secret, "steam", "1001"), "stable");
+        assert_eq!(key.len(), "steam-".len() + 10);
+        assert!(key.starts_with("steam-"));
+        assert!(key["steam-".len()..].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!key.contains("1001"));
+        assert_ne!(key, account_key(&secret, "steam", "1002"));
+        assert_ne!(key, account_key(&[8u8; 32], "steam", "1001"), "keyed");
+        // No provider/id confusion: "a" + "b\0c" is not "a\0b" + "c".
+        assert_ne!(
+            account_key(&secret, "steam", "1"),
+            account_key(&secret, "stea", "m1")
         );
     }
 }

@@ -92,9 +92,10 @@ pub struct GameSummary {
     pub seed_color: Option<String>,
     pub protection: Protection,
     /// A short trailer the window plays muted (a lit card's preview, the game
-    /// page's hero): an absolute local path or `file:` URL of a video in the
-    /// daemon's media cache, or an `https:` URL. The window ignores anything
-    /// else. `None` (or missing, from daemons before this field): no trailer.
+    /// page's hero): the absolute local path of a video in the daemon's
+    /// media cache. The window plays nothing else (no URL of any scheme: it
+    /// opens no network connection). `None` (or missing, from daemons
+    /// before this field): no trailer.
     /// A trailer the daemon looks up online comes from [`GameTrailer`]
     /// instead, when the game's page opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,9 +162,11 @@ impl Method for GameInstall {
 }
 
 /// The game's trailer from the store's public data (protocol 1.1, feature
-/// `trailers`), looked up online on demand when the game's page opens,
-/// with a cache on disk. Errors: `library.unknown_game`, `net.unavailable`,
-/// `net.rate_limited` (both retryable).
+/// `trailers`), asked for when the game's page opens. The daemon downloads
+/// it into its media cache and answers the local file once it is complete;
+/// until then the answer is `pending` and the window asks again. Errors:
+/// `library.unknown_game`, `net.unavailable`, `net.rate_limited` (both
+/// retryable).
 pub struct GameTrailer;
 
 impl Method for GameTrailer {
@@ -174,10 +177,14 @@ impl Method for GameTrailer {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameTrailerResult {
-    /// An `https:` URL on one of the store's own video hosts (for Steam an
-    /// HLS playlist, `.m3u8`, of H.264 video). `None`: the game has none.
+    /// The absolute local path of the trailer in the daemon's media cache
+    /// (for Steam an HLS playlist, `master.m3u8`, of local files only).
+    /// `None`: none, or not yet (see `pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailer: Option<String>,
+    /// The trailer is being downloaded: ask again in a moment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// How well the game's saves are protected. The window shows it as text

@@ -1,12 +1,8 @@
-//! `game.trailer`: a game's trailer from the Steam store's public data,
-//! looked up when the window opens the game's page (never for the whole
-//! library: Steam limits how often its store API may be called).
+//! The movies of a Steam app, from the Steam store's public data:
 //!
 //! ```text
-//! game.trailer {game}
-//!   -> the game's Steam app id (strict digits), else no trailer
-//!   -> cache/steam-store/<appid>.json, while fresh
-//!   -> otherwise, one request at a time and under the rate limit:
+//! cache/steam-store/<appid>.json, while fresh
+//!   -> otherwise, one request per app at a time, under the rate limit:
 //!      GET https://store.steampowered.com/api/appdetails?appids=<id>&filters=movies
 //!      (asobia-net: https only, pinned host, 5 s connect, 10 s in all, 1 MiB)
 //!   -> the movies, each URL checked (https, Steam's own video hosts, .m3u8 or .mp4)
@@ -14,18 +10,10 @@
 //!   -> the first highlighted HLS playlist (else any HLS, else an MP4)
 //! ```
 //!
-//! **The format.** Steam's `appdetails` gives each movie as `dash_av1`,
-//! `dash_h264` and `hls_h264` (checked 22.11.2026; the `mp4` and `webm`
-//! fields are gone). The window plays with Qt Multimedia's FFmpeg backend,
-//! whose FFmpeg reads HLS but has no DASH (that needs libxml2): so
-//! `hls_h264`, a master playlist of H.264 video in fragmented MP4 pieces
-//! (with a separate AAC audio group the window never plays). An `mp4` field,
-//! should Steam bring it back, is taken after HLS.
-//!
-//! **Logs** say what happened in machine words (`fetched`, `net.timeout`),
-//! never which game or which address. The cache files hold app ids and URLs:
-//! they are local data, like the database.
+//! The cache files hold app ids and URLs: they are local data, like the
+//! database, and every URL in them is checked again when read.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -66,7 +54,7 @@ pub const RATE_BURST: u32 = 4;
 pub const RATE_EVERY: Duration = Duration::from_millis(1500);
 
 /// The folder of the cache, under the data folder.
-pub const CACHE_FOLDER: &str = "cache/steam-store";
+pub const CACHE_FOLDER: [&str; 2] = ["cache", "steam-store"];
 
 /// The largest cache file read back.
 const MAX_CACHE_BYTES: u64 = 64 * 1024;
@@ -120,41 +108,85 @@ impl Entry {
     }
 }
 
-/// The trailer lookup of one daemon run.
-pub struct Trailers {
+/// The store's movie data, for one daemon run.
+pub struct StoreData {
     fetch: Arc<dyn Fetch>,
     limit: RateLimit,
     /// `None`: no data folder to cache in (answers are not kept).
     dir: Option<PathBuf>,
-    /// One request to the store at a time.
-    busy: Mutex<()>,
+    /// One lock per app being asked: two lookups of one game make one
+    /// request, and a slow answer for one game holds up no other.
+    asking: Mutex<HashMap<u32, Arc<Mutex<()>>>>,
     log: Arc<Log>,
 }
 
-impl Trailers {
+impl StoreData {
     pub fn new(fetch: Arc<dyn Fetch>, data_dir: Option<&Path>, log: Arc<Log>) -> Self {
         Self {
             fetch,
             limit: RateLimit::new(RATE_BURST, RATE_EVERY),
-            dir: data_dir.map(|d| d.join(CACHE_FOLDER)),
-            busy: Mutex::new(()),
+            dir: data_dir.map(|d| d.join(CACHE_FOLDER[0]).join(CACHE_FOLDER[1])),
+            asking: Mutex::new(HashMap::new()),
             log,
         }
     }
 
-    /// The trailer of a Steam app, `None` for none (or an id that is not a
-    /// strict Steam app id). `net.unavailable` when the store could not be
-    /// asked now or a moment ago, `net.rate_limited` when asking would go
-    /// over the limit.
+    /// [`StoreData::lookup`] that is never cancelled (tests).
     pub fn of_steam_app(&self, appid: &str) -> Result<Option<String>, RpcError> {
+        self.lookup(appid, &|| false)
+    }
+
+    /// The trailer URL of a Steam app, `None` for none (or an id that is
+    /// not a strict Steam app id). `net.unavailable` when the store could
+    /// not be asked now or a moment ago, `net.rate_limited` when asking
+    /// would go over the limit, `rpc.cancelled` when `cancelled` says so
+    /// while it waits for another lookup of the same app.
+    pub fn lookup(
+        &self,
+        appid: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, RpcError> {
         let Some(appid) = strict_appid(appid) else {
             return Ok(None);
         };
         if let Some(entry) = self.cached(appid, unix_now()) {
             return answer(&entry);
         }
-        let _one_at_a_time = self.busy.lock().unwrap_or_else(|p| p.into_inner());
-        // Another call may have asked meanwhile.
+        let lock = {
+            let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(asking.entry(appid).or_default())
+        };
+        let result = self.lookup_holding(appid, &lock, cancelled);
+        // The last one out takes the lock away (the map stays small).
+        let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
+        if asking
+            .get(&appid)
+            .is_some_and(|l| Arc::strong_count(l) == 2)
+        {
+            asking.remove(&appid);
+        }
+        result
+    }
+
+    fn lookup_holding(
+        &self,
+        appid: u32,
+        lock: &Mutex<()>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, RpcError> {
+        let _this_app = loop {
+            match lock.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if cancelled() {
+                        return Err(RpcError::cancelled());
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        };
+        // Another lookup of this app may have asked meanwhile.
         if let Some(entry) = self.cached(appid, unix_now()) {
             return answer(&entry);
         }
@@ -376,6 +408,8 @@ pub(crate) mod fake {
         pub(crate) answers: Mutex<BTreeMap<String, Result<Vec<u8>, NetError>>>,
         pub(crate) asked: AtomicUsize,
         pub(crate) last_url: Mutex<Option<String>>,
+        /// Answers that take this long, by app id.
+        pub(crate) slow: Mutex<BTreeMap<String, std::time::Duration>>,
     }
 
     impl Fetch for FakeStore {
@@ -391,6 +425,10 @@ pub(crate) mod fake {
                 .and_then(|rest| rest.split('&').next())
                 .unwrap_or_default()
                 .to_owned();
+            let delay = self.slow.lock().ok().and_then(|s| s.get(&appid).copied());
+            if let Some(delay) = delay {
+                std::thread::sleep(delay);
+            }
             let answer = self
                 .answers
                 .lock()
@@ -431,11 +469,11 @@ mod tests {
         )
     }
 
-    fn setup() -> (tempfile::TempDir, Arc<FakeStore>, Trailers) {
+    fn setup() -> (tempfile::TempDir, Arc<FakeStore>, StoreData) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(FakeStore::default());
         let log = Arc::new(Log::open(dir.path(), false));
-        let trailers = Trailers::new(store.clone(), Some(dir.path()), log);
+        let trailers = StoreData::new(store.clone(), Some(dir.path()), log);
         (dir, store, trailers)
     }
 
@@ -460,7 +498,13 @@ mod tests {
         // From the cache now: the store is not asked again.
         assert_eq!(trailers.of_steam_app("10").unwrap().as_deref(), Some(HLS));
         assert_eq!(store.asked.load(Ordering::Acquire), 1);
-        assert!(dir.path().join(CACHE_FOLDER).join("10.json").is_file());
+        assert!(
+            dir.path()
+                .join(CACHE_FOLDER[0])
+                .join(CACHE_FOLDER[1])
+                .join("10.json")
+                .is_file()
+        );
         // The log names neither the game nor the address.
         let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
         assert!(log.contains("store data: fetched"), "{log}");
@@ -583,7 +627,7 @@ mod tests {
 
         // A cache file edited to point elsewhere gives no trailer.
         let (dir, store, trailers) = setup();
-        let folder = dir.path().join(CACHE_FOLDER);
+        let folder = dir.path().join(CACHE_FOLDER[0]).join(CACHE_FOLDER[1]);
         std::fs::create_dir_all(&folder).unwrap();
         let forged = Entry {
             v: CACHE_VERSION,
@@ -602,6 +646,54 @@ mod tests {
         std::fs::write(folder.join("51.json"), vec![b' '; 70 * 1024]).unwrap();
         set(&store, "51", Ok(answer_with(51, &movie(HLS, true))));
         assert_eq!(trailers.of_steam_app("51").unwrap().as_deref(), Some(HLS));
+    }
+
+    /// Red team L3: a slow answer for one game held every other lookup
+    /// behind one lock. Now one lookup per app: another game goes on, the
+    /// same game is asked once, and a waiting call can be cancelled.
+    #[test]
+    fn a_slow_game_holds_up_no_other_and_one_game_is_asked_once() {
+        use std::time::Instant;
+        let (_dir, store, trailers) = setup();
+        let trailers = Arc::new(trailers);
+        set(&store, "70", Ok(answer_with(70, &movie(HLS, true))));
+        set(&store, "71", Ok(answer_with(71, &movie(HLS_2, true))));
+        store
+            .slow
+            .lock()
+            .unwrap()
+            .insert("70".into(), Duration::from_millis(800));
+        let slow: Vec<_> = (0..2)
+            .map(|_| {
+                let t = Arc::clone(&trailers);
+                std::thread::spawn(move || t.of_steam_app("70").unwrap())
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        assert_eq!(trailers.of_steam_app("71").unwrap().as_deref(), Some(HLS_2));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "71 waited for 70"
+        );
+        // A third call for 70, cancelled while it waits.
+        let started = Instant::now();
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let cancel_soon = || {
+            if started.elapsed() > Duration::from_millis(100) {
+                flag.store(true, Ordering::Release);
+            }
+            flag.load(Ordering::Acquire)
+        };
+        assert_eq!(
+            trailers.lookup("70", &cancel_soon).unwrap_err().kind,
+            "rpc.cancelled"
+        );
+        assert!(started.elapsed() < Duration::from_millis(600));
+        for t in slow {
+            assert_eq!(t.join().unwrap().as_deref(), Some(HLS));
+        }
+        assert_eq!(store.asked.load(Ordering::Acquire), 2, "70 once, 71 once");
     }
 
     #[test]

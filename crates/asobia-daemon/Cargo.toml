@@ -22,10 +22,13 @@ asobia-provider-steam.workspace = true
 asobia-rpc.workspace = true
 asobia-saves.workspace = true
 asobia-store.workspace = true
+blake3.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+unicode-normalization.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 asobia-api = { workspace = true, features = ["fake-host"] }
