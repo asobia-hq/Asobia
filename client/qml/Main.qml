@@ -106,9 +106,18 @@ Window {
                 appBackend.log("qml: library failed: " + appBackend.errorKind)
             }
         }
-        // The online trailer of the open game page (requestTrailer, see openDetail).
-        onTrailerReady: (id, url) => {
-            if (app.detailOpen && app.selected && app.selected.gameId === id)
+        // The online trailer of the open game page (requestTrailer, see openDetail), as it
+        // comes: pending, then playing while it downloads, then complete; "none" (also a
+        // download that failed) leaves the hero's colour. The first file given plays on: a
+        // later answer may name another file of the same download.
+        onTrailerState: (id, url, state, progress) => {
+            if (!app.detailOpen || !app.selected || app.selected.gameId !== id)
+                return
+            detail.onlineState = state
+            detail.onlineProgress = progress < 0 ? -1 : progress / 100
+            if (state === "none")
+                detail.onlineTrailer = ""
+            else if (url !== "" && detail.onlineTrailer === "")
                 detail.onlineTrailer = url
         }
         onInstallFinished: (id, errorKind) => {
@@ -371,11 +380,14 @@ Window {
         // A trailer from the store's data online, when the listing has none: asked once the
         // page opens (never for the whole library), and only where video plays at all.
         detail.onlineTrailer = ""
-        if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
-            appBackend.requestTrailer(card.gameId)
+        detail.onlineState = ""
+        detail.onlineProgress = -1
         tintRest.stop()
         tintTo(card.gameId)
         detailOpen = true
+        // After the page counts as open: an answer already in hand comes at once.
+        if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
+            appBackend.requestTrailer(card.gameId)
     }
     function closeDetail() {
         if (!detailOpen)

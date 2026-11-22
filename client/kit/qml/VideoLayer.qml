@@ -12,7 +12,10 @@ Item {
     property Item surface: null
     // Frames seen so far (counted up to 2): the surface fades in after the first.
     property int frames: 0
-    readonly property bool playing: frames > 0 && player.playbackState === MediaPlayer.PlayingState
+    readonly property bool playing: frames > 0 && (player.playbackState === MediaPlayer.PlayingState || restarting)
+    // Between the end of a stream and its start again (see onMediaStatusChanged): still
+    // playing for the surface, so it does not fade out and back in.
+    property bool restarting: false
     // No audio output is attached (checked by the smoke test).
     readonly property bool silent: player.audioOutput === null
 
@@ -28,7 +31,23 @@ Item {
             if (source.toString() !== "")
                 play()
         }
+        // A trailer that was still downloading when it opened plays as a live stream: FFmpeg
+        // waits for each piece and stops at the end the daemon writes last. Qt does not loop
+        // such a stream (it was not seekable when it opened), so the layer starts it again,
+        // now whole. A whole file loops by `loops` and never ends here.
+        onMediaStatusChanged: {
+            if (mediaStatus !== MediaPlayer.EndOfMedia || !videoLayer.surface || !videoLayer.surface.wanted)
+                return
+            videoLayer.surface.ends += 1
+            videoLayer.restarting = true
+            play()
+        }
+        onPlaybackStateChanged: {
+            if (playbackState === MediaPlayer.PlayingState)
+                videoLayer.restarting = false
+        }
         onErrorOccurred: (error, text) => {
+            videoLayer.restarting = false
             if (!videoLayer.surface)
                 return
             const kinds = {}

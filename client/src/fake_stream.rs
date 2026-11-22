@@ -1,0 +1,389 @@
+//! The fake daemon's online trailer that downloads: a growing local HLS stream, as the real
+//! daemon writes one (`crates/asobia-daemon/src/trailers/media.rs`), for the smoke test and
+//! for development.
+//!
+//! The pieces come from a folder of a trailer cut like Steam's (`assets/trailers/stream`, made
+//! by `scripts/make-trailers.ps1`: fragmented MP4, the video and a silent audio track apart,
+//! one init piece each). From the first `game.trailer` on, one piece of each track is copied
+//! into the stream's own folder every [`FakeStream::every`], and the playlists are written
+//! again after each: the pieces so far and no `#EXT-X-ENDLIST`, which Qt's FFmpeg plays as a
+//! live stream; the end once all are there. Like the daemon's views, the playlists list at
+//! most [`LEAD`] pieces for [`HOLD`] after they were first handed out, so FFmpeg starts at
+//! the first piece. Every file is written whole (a draft renamed over it, again while the
+//! window's FFmpeg holds it open).
+//!
+//! `game.trailer` answers `pending` (with the progress) until [`READY_PIECES`] of each track
+//! are there, then the stream's master playlist with `complete: false`, and `complete: true`
+//! at the end.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use asobia_rpc::methods::library::GameTrailerResult;
+
+/// Pieces of each track there before the stream is handed out.
+pub const READY_PIECES: usize = 2;
+
+/// The most pieces the playlists list while they hold back.
+pub const LEAD: usize = 3;
+
+/// How long they hold back after the first hand-out.
+pub const HOLD: Duration = Duration::from_millis(1500);
+
+/// The time between two pieces of the fake download.
+pub const EVERY: Duration = Duration::from_millis(400);
+
+const MASTER: &str = "stream.m3u8";
+
+/// One track of the source: its letter (the file names' first letter) and its pieces.
+struct Track {
+    letter: char,
+    target: u32,
+    /// (duration as written, file name).
+    pieces: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct State {
+    started: Option<Instant>,
+    /// When the stream was first handed out.
+    handed_out: Option<Instant>,
+    /// Pieces copied per track.
+    done: Vec<usize>,
+    finished: bool,
+    failed: bool,
+}
+
+/// A growing online trailer; see the module docs.
+pub struct FakeStream {
+    source: PathBuf,
+    dir: PathBuf,
+    every: Duration,
+    tracks: Vec<Track>,
+    state: Mutex<State>,
+}
+
+impl FakeStream {
+    /// The stream of the environment: the pieces from `stream` in `ASOBIA_FAKE_TRAILERS`,
+    /// written to a folder of its own (one per fake daemon of this process) in
+    /// `ASOBIA_FAKE_STREAM`, else in the temp folder. `None` when there are no pieces.
+    pub fn from_env() -> Option<Arc<FakeStream>> {
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let trailers = std::env::var_os("ASOBIA_FAKE_TRAILERS").filter(|f| !f.is_empty())?;
+        let base = std::env::var_os("ASOBIA_FAKE_STREAM")
+            .filter(|f| !f.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("asobia-fake-stream"));
+        let n = MADE.fetch_add(1, Ordering::AcqRel);
+        let dir = base.join(format!("{}-{n}", std::process::id()));
+        FakeStream::new(&Path::new(&trailers).join("stream"), &dir, EVERY)
+    }
+
+    /// The pieces of `source` (FFmpeg's `video.m3u8` and `audio.m3u8` there name them),
+    /// written to `dir` one each `every`.
+    pub fn new(source: &Path, dir: &Path, every: Duration) -> Option<Arc<FakeStream>> {
+        let tracks = ["video", "audio"]
+            .iter()
+            .filter_map(|name| read_track(&source.join(format!("{name}.m3u8"))))
+            .collect::<Vec<_>>();
+        if tracks.is_empty() || !dir.is_absolute() {
+            return None;
+        }
+        Some(Arc::new(FakeStream {
+            source: source.to_owned(),
+            dir: dir.to_owned(),
+            every,
+            tracks,
+            state: Mutex::new(State::default()),
+        }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// What `game.trailer` answers now; the first call starts the download.
+    pub fn answer(self: &Arc<Self>) -> GameTrailerResult {
+        let mut state = self.lock();
+        if state.started.is_none() {
+            state.started = Some(Instant::now());
+            state.done = vec![0; self.tracks.len()];
+            let this = Arc::clone(self);
+            if std::thread::Builder::new()
+                .name("fake trailer download".into())
+                .spawn(move || this.grow())
+                .is_err()
+            {
+                state.failed = true;
+            }
+        }
+        if state.failed {
+            return GameTrailerResult::default();
+        }
+        let total: usize = self.tracks.iter().map(|t| t.pieces.len()).sum();
+        let have: usize = state.done.iter().sum();
+        let progress = u8::try_from(have * 100 / total.max(1)).ok();
+        let ready = self
+            .tracks
+            .iter()
+            .zip(&state.done)
+            .all(|(t, &n)| n >= READY_PIECES.min(t.pieces.len()));
+        if state.finished || ready {
+            state.handed_out.get_or_insert_with(Instant::now);
+            return GameTrailerResult {
+                trailer: Some(self.dir.join(MASTER).to_string_lossy().into_owned()),
+                pending: false,
+                complete: Some(state.finished),
+                progress: (!state.finished).then_some(progress).flatten(),
+            };
+        }
+        GameTrailerResult {
+            trailer: None,
+            pending: true,
+            complete: None,
+            progress,
+        }
+    }
+
+    /// The fake download: the init pieces, then a piece of each track every `every`.
+    fn grow(&self) {
+        let fail = |this: &Self| {
+            this.lock().failed = true;
+            crate::log("fake trailer: the stream could not be written");
+        };
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return fail(self);
+        }
+        // Playlists of an earlier run go first: only what this run writes is handed out.
+        for t in &self.tracks {
+            let _ = std::fs::remove_file(self.dir.join(playlist(t.letter)));
+        }
+        let _ = std::fs::remove_file(self.dir.join(MASTER));
+        for t in &self.tracks {
+            if self.copy(&format!("{}-init.mp4", t.letter)).is_err() {
+                return fail(self);
+            }
+        }
+        let most = self
+            .tracks
+            .iter()
+            .map(|t| t.pieces.len())
+            .max()
+            .unwrap_or(0);
+        for k in 1..=most {
+            std::thread::sleep(self.every);
+            for (i, t) in self.tracks.iter().enumerate() {
+                if let Some((_, name)) = t.pieces.get(k - 1) {
+                    if self.copy(name).is_err() {
+                        return fail(self);
+                    }
+                    if let Some(done) = self.lock().done.get_mut(i) {
+                        *done = k;
+                    }
+                }
+            }
+            let ended = k == most;
+            if self.write_playlists(ended).is_err() {
+                return fail(self);
+            }
+            if ended {
+                self.lock().finished = true;
+            }
+        }
+    }
+
+    /// The playlists of what is there; while they hold back, at most [`LEAD`] pieces.
+    fn write_playlists(&self, ended: bool) -> std::io::Result<()> {
+        let (done, held) = {
+            let state = self.lock();
+            let held = state.handed_out.is_none_or(|at| at.elapsed() < HOLD);
+            (state.done.clone(), held && !ended)
+        };
+        for (t, &n) in self.tracks.iter().zip(&done) {
+            let count = if held { n.min(LEAD) } else { n };
+            let mut text = format!(
+                "#EXTM3U\n#EXT-X-VERSION:7\n{}#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-TARGETDURATION:{}\n\
+                 #EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"{}-init.mp4\"\n",
+                if ended {
+                    "#EXT-X-PLAYLIST-TYPE:VOD\n"
+                } else {
+                    ""
+                },
+                t.target,
+                t.letter
+            );
+            for (d, name) in t.pieces.iter().take(count) {
+                text.push_str(&format!("#EXTINF:{d},\n{name}\n"));
+            }
+            if ended {
+                text.push_str("#EXT-X-ENDLIST\n");
+            }
+            write_whole(&self.dir.join(playlist(t.letter)), text.as_bytes())?;
+        }
+        let master = self.dir.join(MASTER);
+        if !master.exists() {
+            let audio = self.tracks.iter().any(|t| t.letter == 'a');
+            let mut text = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+            if audio {
+                text.push_str(&format!(
+                    "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",AUTOSELECT=YES,DEFAULT=YES,URI=\"{}\"\n",
+                    playlist('a')
+                ));
+            }
+            text.push_str("#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=640x360");
+            if audio {
+                text.push_str(",AUDIO=\"audio\"");
+            }
+            text.push_str(&format!("\n{}\n", playlist('v')));
+            write_whole(&master, text.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn copy(&self, name: &str) -> std::io::Result<()> {
+        let bytes = std::fs::read(self.source.join(name))?;
+        write_whole(&self.dir.join(name), &bytes)
+    }
+}
+
+fn playlist(letter: char) -> String {
+    format!("stream-{letter}.m3u8")
+}
+
+/// A track of FFmpeg's playlist: its pieces named `<letter>-NNNNN.mp4` and their durations.
+fn read_track(path: &Path) -> Option<Track> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut target = 1;
+    let mut duration: Option<String> = None;
+    let mut pieces = Vec::new();
+    let mut letter = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(t) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
+            target = t.parse().ok()?;
+        } else if let Some(d) = line.strip_prefix("#EXTINF:") {
+            duration = Some(d.trim_end_matches(',').to_owned());
+        } else if !line.starts_with('#') && !line.is_empty() {
+            let plain = line.len() == 11
+                && line.ends_with(".mp4")
+                && line.chars().nth(1) == Some('-')
+                && line.chars().take(1).all(|c| c == 'v' || c == 'a');
+            if !plain {
+                return None;
+            }
+            letter = line.chars().next();
+            pieces.push((duration.take()?, line.to_owned()));
+        }
+    }
+    Some(Track {
+        letter: letter?,
+        target,
+        pieces,
+    })
+}
+
+/// Writes a file whole: a draft renamed over it, tried again for a moment while the window's
+/// FFmpeg reads it (Windows refuses a rename over an open file).
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut draft = path.as_os_str().to_owned();
+    draft.push(".draft");
+    let draft = PathBuf::from(draft);
+    std::fs::write(&draft, bytes)?;
+    let started = Instant::now();
+    loop {
+        match std::fs::rename(&draft, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if started.elapsed() > Duration::from_millis(500) => {
+                let _ = std::fs::remove_file(&draft);
+                return Err(e);
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// A folder of a test's own in the temp folder, removed with everything in it when dropped.
+#[cfg(test)]
+pub struct TestDir(PathBuf);
+
+#[cfg(test)]
+impl TestDir {
+    pub fn new(name: &str) -> TestDir {
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let n = MADE.fetch_add(1, Ordering::AcqRel);
+        let dir =
+            std::env::temp_dir().join(format!("asobia-ui-test-{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("test folder: {e}"));
+        TestDir(dir)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn source() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/trailers/stream")
+    }
+
+    fn pieces(text: &str) -> usize {
+        text.lines().filter(|l| !l.starts_with('#')).count()
+    }
+
+    #[test]
+    fn the_stream_grows_holds_back_and_ends() {
+        let dir = crate::fake_stream::TestDir::new("stream");
+        let stream = FakeStream::new(&source(), dir.path(), Duration::from_millis(100)).unwrap();
+        let first = stream.answer();
+        assert!(first.pending && first.trailer.is_none(), "{first:?}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let partial = loop {
+            let answer = stream.answer();
+            if answer.trailer.is_some() || Instant::now() > deadline {
+                break answer;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(partial.complete, Some(false), "{partial:?}");
+        assert!(partial.progress.is_some_and(|p| p < 100));
+        let video = std::fs::read_to_string(dir.path().join(playlist('v'))).unwrap();
+        assert!(!video.contains("ENDLIST"), "{video}");
+        // Handed out: at most LEAD pieces for a while, whatever arrives.
+        std::thread::sleep(Duration::from_millis(200));
+        let held = std::fs::read_to_string(dir.path().join(playlist('v'))).unwrap();
+        assert!(pieces(&held) <= LEAD, "{held}");
+        let done = loop {
+            let answer = stream.answer();
+            if answer.complete == Some(true) || Instant::now() > deadline {
+                break answer;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(done.complete, Some(true));
+        let video = std::fs::read_to_string(dir.path().join(playlist('v'))).unwrap();
+        assert!(
+            video.ends_with("#EXT-X-ENDLIST\n") && pieces(&video) == 8,
+            "{video}"
+        );
+        // Only plain names of its own folder.
+        for name in [MASTER.to_owned(), playlist('v'), playlist('a')] {
+            let text = std::fs::read_to_string(dir.path().join(&name)).unwrap();
+            for line in text.lines().filter(|l| !l.starts_with('#')) {
+                assert!(dir.path().join(line).is_file(), "{name}: {line}");
+            }
+        }
+    }
+}

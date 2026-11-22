@@ -11,7 +11,9 @@
 //! returned as written; the caller resolves and checks each one.
 //!
 //! The local playlists name only the files the daemon chose (`video.m3u8`,
-//! `v-init.mp4`, `v-00001.mp4`, ...), relative to their own folder.
+//! `v-init.mp4`, `v-00001.mp4`, ...; the views of a download in progress
+//! `view-<n>.m3u8`, `view-<n>-v.m3u8`, `view-<n>-a.m3u8`), relative to their
+//! own folder.
 
 /// The longest playlist read.
 pub const MAX_PLAYLIST_BYTES: u64 = 256 * 1024;
@@ -271,7 +273,10 @@ pub fn parse_media(bytes: &[u8]) -> Result<Media, HlsError> {
             }
             duration = Some(d.to_owned());
         } else if line == "#EXT-X-ENDLIST" {
+            // The end: whatever a playlist lists after it is not read (red team
+            // 22.11.2026: pieces after the end were downloaded too).
             ended = true;
+            break;
         } else if line.starts_with('#') {
             continue;
         } else {
@@ -300,26 +305,45 @@ pub fn segment_name(track: char, index: usize) -> String {
     format!("{track}-{:05}.mp4", index + 1)
 }
 
-pub fn playlist_name(track: char) -> &'static str {
-    if track == 'a' {
-        "audio.m3u8"
-    } else {
-        "video.m3u8"
+/// The media playlist of a track: `video.m3u8`, `audio.m3u8`; in a view
+/// (see [`view_master_name`]) `view-<n>-v.m3u8`, `view-<n>-a.m3u8`.
+pub fn playlist_name(track: char, view: Option<u32>) -> String {
+    match (view, track) {
+        (Some(n), 'a') => format!("view-{n}-a.m3u8"),
+        (Some(n), _) => format!("view-{n}-v.m3u8"),
+        (None, 'a') => "audio.m3u8".to_owned(),
+        (None, _) => "video.m3u8".to_owned(),
     }
 }
 
 pub const MASTER_NAME: &str = "master.m3u8";
 
-/// The local media playlist of a track: only the daemon's own file names.
+/// The master playlist of a view: what one answer of a download still
+/// running hands out (`media.rs`, "Views").
+pub fn view_master_name(view: u32) -> String {
+    format!("view-{view}.m3u8")
+}
+
+/// The local media playlist of a track: only the daemon's own file names,
+/// relative to their folder. `ended`: the whole track (`#EXT-X-ENDLIST`, a
+/// video on demand); otherwise the pieces so far, which FFmpeg reads as a
+/// live stream and reads again until the end is written.
+///
+/// A live playlist has no `#EXT-X-PLAYLIST-TYPE`: with `EVENT`, Qt 6.12
+/// takes the length at the first read and stops there, and starts no
+/// earlier (`docs/spec/ipc.md`, "Online trailers").
 pub fn render_media(
     track: char,
     target_duration: u32,
     has_init: bool,
     durations: &[String],
+    ended: bool,
 ) -> String {
-    let mut out = String::from(
-        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n",
-    );
+    let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
+    if ended {
+        out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
+    }
+    out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
     out.push_str(&format!(
         "#EXT-X-TARGETDURATION:{target_duration}\n#EXT-X-MEDIA-SEQUENCE:0\n"
     ));
@@ -329,23 +353,27 @@ pub fn render_media(
     for (i, d) in durations.iter().enumerate() {
         out.push_str(&format!("#EXTINF:{d},\n{}\n", segment_name(track, i)));
     }
-    out.push_str("#EXT-X-ENDLIST\n");
+    if ended {
+        out.push_str("#EXT-X-ENDLIST\n");
+    }
     out
 }
 
 /// The local master playlist: the one video variant, and the audio
-/// rendition when it is separate.
+/// rendition when it is separate, naming the media playlists of `view`
+/// (`None`: the entry's own).
 pub fn render_master(
     bandwidth: u64,
     resolution: Option<(u32, u32)>,
     codecs: Option<&str>,
     has_audio: bool,
+    view: Option<u32>,
 ) -> String {
     let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
     if has_audio {
         out.push_str(&format!(
             "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",AUTOSELECT=YES,DEFAULT=YES,URI=\"{}\"\n",
-            playlist_name('a')
+            playlist_name('a', view)
         ));
     }
     out.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}"));
@@ -359,7 +387,7 @@ pub fn render_master(
         out.push_str(",AUDIO=\"audio\"");
     }
     out.push('\n');
-    out.push_str(playlist_name('v'));
+    out.push_str(&playlist_name('v', view));
     out.push('\n');
     out
 }
@@ -493,16 +521,43 @@ dash_h264/chunk-stream0-00003.m4s
 
     #[test]
     fn local_playlists_name_only_local_files() {
-        let media = render_media('v', 3, true, &["3".into(), "1.6".into()]);
+        let media = render_media('v', 3, true, &["3".into(), "1.6".into()], true);
         assert_eq!(
             media,
             "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n\
              #EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"v-init.mp4\"\n\
              #EXTINF:3,\nv-00001.mp4\n#EXTINF:1.6,\nv-00002.mp4\n#EXT-X-ENDLIST\n"
         );
-        let master = render_master(2_600_000, Some((940, 528)), Some("avc1.640029"), true);
+        let master = render_master(2_600_000, Some((940, 528)), Some("avc1.640029"), true, None);
         assert!(master.contains("URI=\"audio.m3u8\""));
         assert!(master.ends_with("AUDIO=\"audio\"\nvideo.m3u8\n"));
         assert!(!master.contains("http") && !media.contains("http"));
+    }
+
+    #[test]
+    fn a_track_still_downloading_is_a_live_playlist_without_a_type() {
+        let live = render_media('a', 3, true, &["3".into()], false);
+        assert_eq!(
+            live,
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n\
+             #EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"a-init.mp4\"\n\
+             #EXTINF:3,\na-00001.mp4\n"
+        );
+        assert!(!live.contains("ENDLIST") && !live.contains("PLAYLIST-TYPE"));
+        let view = render_master(1000, None, None, true, Some(7));
+        assert!(view.contains("URI=\"view-7-a.m3u8\""));
+        assert!(view.ends_with("\nview-7-v.m3u8\n"));
+        assert_eq!(view_master_name(7), "view-7.m3u8");
+    }
+
+    #[test]
+    fn pieces_after_the_end_are_not_read() {
+        let after = MEDIA.replace(
+            "#EXT-X-ENDLIST\n",
+            "#EXT-X-ENDLIST\n#EXTINF:3\nafter-the-end.m4s\n#EXT-X-KEY:METHOD=AES-128\n",
+        );
+        let media = parse_media(after.as_bytes()).unwrap();
+        assert_eq!(media.segments.len(), 3);
+        assert!(media.segments.iter().all(|(_, u)| !u.contains("after")));
     }
 }

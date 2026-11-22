@@ -421,7 +421,7 @@ client does not know read as `unknown`.
 | `library.list` | `{cursor?: string, limit?: u32}` | `{games: GameSummary[], state_seq: u64, next_cursor?: string}` (one page) | `library.cursor_expired` |
 | `game.get` | `{game: GameId}` | `GameDetails` | `library.unknown_game` |
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
-| `game.trailer` (1.1, feature `trailers`) | `{game: GameId}` | `{trailer?: string, pending?: bool}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
+| `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool}` | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` | `{game: GameId, label?: string}` | `{job: JobId}` | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths` |
 | `saves.restore.plan` | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy` |
@@ -494,8 +494,11 @@ device name, no relative path), and plays no URL of any scheme, not even
 a `file:` one (`file:////server/share` and `file://localhost/C$/...` would
 send the user's credentials to a server). The window opens no network
 connection at all: its FFmpeg may open only `file`
-(`QT_FFMPEG_PROTOCOL_WHITELIST`, always set by the window), also for the
-files a playlist names. (Red team H1, 22.11.2026: the window once played
+(`QT_FFMPEG_PROTOCOL_WHITELIST`, set by the window before Qt starts, in the
+C runtime's environment that Qt reads, and read back there; until
+22.11.2026 it was set with Rust's `std::env::set_var`, which Qt never saw:
+FFmpeg's own default for a local file, `file,crypto,data`, applied), also
+for the files a playlist names. (Red team H1, 22.11.2026: the window once played
 Steam's https streams itself; Qt's FFmpeg checked no certificate, a
 self-signed one for any name played, and a playlist could pull local files,
 network shares and any host.)
@@ -552,31 +555,91 @@ and hands the window a local file:
    against its playlist and checked again (https, the video hosts, no `.`
    or `..` part, no other scheme, no `//host`), all before the first piece
    is fetched; encryption (`EXT-X-KEY`, `EXT-X-SESSION-KEY`), byte ranges
-   and live playlists (no `EXT-X-ENDLIST`) are refused. Limits: 80 MiB per
-   trailer, 16 MiB per piece, 600 pieces per track, 256 KiB per playlist,
-   180 s per download, two downloads at once; a download that failed is
-   not tried again for 10 minutes (`net.unavailable`). Each request still
-   has the module's 5 s to connect and 10 s in all.
-3. **The cache.** `media/trailers/<appid>/` in the data folder: the
-   daemon's own playlists (`master.m3u8`, `video.m3u8`, `audio.m3u8`) that
-   name only the files it chose (`v-init.mp4`, `v-00001.mp4`, ...), and
-   `entry.json` with the source URL, the sizes and the durations. A
-   download goes into `<appid>.part-<n>` and is renamed into place when
-   complete. Each time it is read, an entry must be whole: every file with
-   its recorded size, every playlist byte for byte what the daemon would
-   write from `entry.json`, the same source URL; otherwise it is
-   downloaded again. The cache keeps at most 1 GiB; the least recently
-   played trailers go first.
-4. **The answer.** `{trailer: <absolute path of master.m3u8>}` once the
-   download is complete, `{pending: true}` while it runs (or waits for a
-   place), `{}` for a game without a trailer. The window asks again every
-   second while the answer is pending, for up to 150 s, and plays the file
-   muted like any other trailer.
+   and live playlists (no `EXT-X-ENDLIST`) are refused; what a playlist
+   lists after its `EXT-X-ENDLIST` is not read. The pieces are fetched in
+   the order they play (the track that is behind in time first), each
+   streamed into a draft file in pieces of 64 KiB (never whole in memory)
+   and put into place by a rename; each must start with an ISO BMFF box of
+   its kind (`styp`, `moof`, `sidx`, `emsg`, `prft`; an init piece `ftyp`
+   or `moov`), so no piece can be a playlist FFmpeg would follow. Limits:
+   80 MiB per trailer, 16 MiB per piece, 600 pieces per track, 256 KiB per
+   playlist, 180 s per download, two downloads at once; a download that
+   failed is not tried again for 10 minutes (`net.unavailable`), 30 s when
+   it was this computer's failure (`media.io`). Each request still has the
+   module's 5 s to connect and 10 s in all. Steam's old `mp4` field is not
+   read (gone since 2025; one big file would neither stream nor stay out
+   of memory).
+3. **The cache.** `media/trailers/<appid>-v2-<16 hex>/` in the data
+   folder, one folder per download: the pieces (`v-init.mp4`,
+   `v-00001.mp4`, ..., `a-...` for the audio), then the daemon's own
+   playlists of the whole trailer (`master.m3u8`, `video.m3u8`,
+   `audio.m3u8`) that name only those files, and last `entry.json` with the
+   source URL, the sizes and the durations: only a folder with it is an
+   entry. Each time it is read, an entry must be whole: every file with its
+   recorded size, every playlist byte for byte what the daemon would write
+   from `entry.json`, the same source URL; otherwise it is downloaded again,
+   into a new folder. Nothing is renamed or replaced in place, so a window
+   that plays an entry never has it moved away. A folder without
+   `entry.json` is a download: only the run that is downloading it hands it
+   out (never a later run), and it is removed once nothing wrote to it for
+   5 minutes. The cache keeps at most 1 GiB counted on disk, at start and
+   after each download; the least recently played go first, but never one
+   handed out in the last 10 minutes; an entry another one of the game
+   replaced goes once it was not handed out for 10 minutes. Only names of
+   this layout are touched (and the first layout's `<appid>`,
+   `<appid>.part-<n>`, `<appid>.old-<n>`, an hour old); a folder of another
+   layout, or an `entry.json` of another version, is left alone.
+4. **Playing while it downloads.** Once 6 s of both tracks are there, an
+   answer hands out a *view*: playlists of their own
+   (`view-<n>.m3u8`, `view-<n>-v.m3u8`, `view-<n>-a.m3u8`) of the pieces so
+   far, without `EXT-X-ENDLIST` and without `EXT-X-PLAYLIST-TYPE`, rewritten
+   whole (a draft renamed over it) as pieces come. Qt's FFmpeg reads such a
+   playlist as a live stream: it plays, reads the playlist again when it
+   runs out (after the last piece's length, then every half target
+   duration) and waits for the next piece; it gives up after 100 reads that
+   bring nothing new (`max_reload`; about 150 s with Steam's 3 s pieces).
+   The end of the download writes the end into every view (also when it
+   failed: then a view ends where its pieces end). Why views, measured
+   22.11.2026 with Qt 6.12.0's FFmpeg (`avformat-63`): FFmpeg starts a live
+   stream three pieces before the end of what it reads first
+   (`live_start_index`, -3), and Qt passes FFmpeg no such option (only the
+   protocol list, `probesize`, a timeout and `fflags`), so a view lists at
+   most 3 pieces for 5 s after it was made, the time the window has to open
+   it, and then everything there is. `EVENT` playlists were no help: Qt
+   took the length at the first read and stopped there, started three
+   pieces before the end all the same, and waited out the skipped time
+   before the first frame. Windows refuses a rename over a file another
+   program reads (FFmpeg reads the playlists again and again): a rewrite is
+   tried again for 250 ms and otherwise written with the next piece. A view
+   that is past its start is written at most once a second; at most 8 views
+   per download (measured: 16 views written per piece slowed a 49 MB
+   download from 33 s to 107 s).
+5. **The answer.** `{trailer: <master.m3u8>, complete: true}` for a whole
+   trailer; `{trailer: <a view>, complete: false, progress}` while it
+   downloads and plays (a new view for each answer, or the newest while it
+   still holds back); `{pending: true, progress?}` before that (or while it
+   waits for a place); `{}` for a game without a trailer. `progress` is
+   how much of the trailer's play time is downloaded, in percent, once the
+   daemon has read its playlists. `playing: true` in the params says the
+   window already plays a view and only asks how the download stands: no
+   new view is made, the newest is named. A missing `complete` (a daemon
+   before it, which answered only whole trailers) means complete; a daemon
+   before `playing` ignores it.
 
-The log gets no app id and no URL. The cost: the window shows a trailer
-only after the whole download: measured 22.11.2026, a Steam trailer of 23
-to 28 MB took 18 to 23 s (a stream had shown its first frame after about
-8 s); a trailer from the cache shows at once.
+The window asks again every 250 ms while the answer is pending and every
+second while it plays a view, with `playing`, for up to 150 s. It shows the
+kit's loading indicator on the hero meanwhile (with the progress), plays
+the view muted like any other trailer and starts it again when it ends (Qt
+does not loop a stream that was live when it opened); an error or `{}`
+(the download failed) puts the hero's colour back.
+
+The log gets no app id and no URL. Measured 22.11.2026 against a Steam
+trailer of 49 MB (150 s, 1280 x 720 at 2.6 Mbit/s), offscreen, on a home
+connection, three runs: the first frame came 2.5, 4.2 and 4.9 s after the
+first ask (0.4 to 0.8 s of it Qt opening the view), the download ended
+after 22, 35 and 87 s, and before this step the window showed the first
+frame only then (22.5, 36.6 and 87.1 s); a trailer from the cache shows
+at once.
 
 **Installing** (1.1). `game.install` opens the store's own download of a
 game that is not installed. For Steam the daemon opens
@@ -669,9 +732,16 @@ which is always correct, only less live.
 - Download: Steam's install dialog is opened by the daemon, a background
   process; whether Windows lets that dialog come to the front was not
   checked (tests never start Steam).
-- Online trailers: the window shows a trailer only once the daemon has
-  downloaded all of it (see "Online trailers" for the time it takes);
-  playing while it downloads is a later step.
+- Online trailers: a download is not resumed after a restart of the
+  daemon (the folder is never served and goes after 5 minutes; the next
+  ask downloads anew). A window that opens a view after its 5 s hold
+  starts three pieces before the end of what is there (FFmpeg's
+  `live_start_index`; Qt cannot set it). When the download falls more
+  than about 150 s behind the player, FFmpeg gives up and the window
+  opens the view again, which then starts three pieces before the end of
+  what is there (not checked by running). The rewrite of a playlist the
+  window holds open is retried, not forced: with a very slow disk a view
+  can lag a piece behind.
 - The network module connects directly, always: it reads no proxy
   variables (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`), because ureq
   honoured them only in part (a SOCKS proxy it cannot speak was skipped,

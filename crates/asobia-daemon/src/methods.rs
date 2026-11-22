@@ -12,8 +12,8 @@ use asobia_rpc::error::codes;
 use asobia_rpc::method::NoResult;
 use asobia_rpc::methods::GameRef;
 use asobia_rpc::methods::library::{
-    GameInstall, GameTrailer, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList, LibraryListParams,
-    LibraryListResult,
+    GameInstall, GameTrailer, GameTrailerParams, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList,
+    LibraryListParams, LibraryListResult,
 };
 use asobia_rpc::{CallContext, Router, RpcError};
 
@@ -57,12 +57,14 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
             install::install(&installer, s.opener.as_ref(), &s.log, &params.game)
                 .map(|()| NoResult {})
         })
-        .method::<GameTrailer, _>(move |params: GameRef, ctx| {
+        .method::<GameTrailer, _>(move |params: GameTrailerParams, ctx| {
             ready(&looker, ctx)?;
             let answer = match looker.steam_app(&params.game) {
-                Ok(Some(app)) => services
-                    .trailers
-                    .of_steam_app(&app.appid, &|| ctx.is_cancelled())?,
+                Ok(Some(app)) => {
+                    services
+                        .trailers
+                        .of_steam_app(&app.appid, params.playing, &|| ctx.is_cancelled())?
+                }
                 Ok(None) => TrailerAnswer::None,
                 Err(None) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
                 Err(Some(e)) => {
@@ -74,13 +76,21 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
             };
             Ok(match answer {
                 TrailerAnswer::None => GameTrailerResult::default(),
-                TrailerAnswer::Ready(path) => GameTrailerResult {
+                TrailerAnswer::Ready {
+                    path,
+                    complete,
+                    progress,
+                } => GameTrailerResult {
                     trailer: Some(path),
                     pending: false,
+                    complete: Some(complete),
+                    progress: if complete { None } else { progress },
                 },
-                TrailerAnswer::Pending => GameTrailerResult {
+                TrailerAnswer::Pending { progress } => GameTrailerResult {
                     trailer: None,
                     pending: true,
+                    complete: None,
+                    progress,
                 },
             })
         })

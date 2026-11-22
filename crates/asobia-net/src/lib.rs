@@ -179,6 +179,59 @@ impl HttpsUrl {
 pub trait Fetch: Send + Sync {
     /// The body of a `200` answer to `url`, at most `max_bytes` long.
     fn get(&self, url: &HttpsUrl, max_bytes: u64) -> Result<Vec<u8>, NetError>;
+
+    /// The body of a `200` answer to `url` written to `sink` as it arrives,
+    /// in pieces of at most [`CHUNK_BYTES`], so a large body is never held
+    /// in memory whole. More than `max_bytes` ends it with
+    /// [`NetError::TooLarge`] (what came before is in `sink`; the caller
+    /// throws it away). A `sink` that fails ends it with
+    /// [`NetError::Failed`]: the caller knows its own sink and tells the two
+    /// apart. Returns the number of bytes written.
+    ///
+    /// The default goes through [`Fetch::get`] (fakes in tests).
+    fn get_into(
+        &self,
+        url: &HttpsUrl,
+        max_bytes: u64,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<u64, NetError> {
+        let body = self.get(url, max_bytes)?;
+        if body.len() as u64 > max_bytes {
+            return Err(NetError::TooLarge);
+        }
+        for chunk in body.chunks(CHUNK_BYTES) {
+            sink.write_all(chunk).map_err(|_| NetError::Failed)?;
+        }
+        Ok(body.len() as u64)
+    }
+}
+
+/// The most bytes [`Fetch::get_into`] holds at once.
+pub const CHUNK_BYTES: usize = 64 * 1024;
+
+/// Copies `body` to `sink` in pieces of [`CHUNK_BYTES`], at most `max_bytes`
+/// in all: one byte more is [`NetError::TooLarge`].
+fn copy_capped(
+    body: &mut dyn std::io::Read,
+    max_bytes: u64,
+    sink: &mut dyn std::io::Write,
+) -> Result<u64, NetError> {
+    let mut buffer = vec![0u8; CHUNK_BYTES];
+    let mut total = 0u64;
+    loop {
+        let n = match body.read(&mut buffer) {
+            Ok(0) => return Ok(total),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(error_of(ureq::Error::from(e))),
+        };
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Err(NetError::TooLarge);
+        }
+        let chunk = buffer.get(..n).ok_or(NetError::Failed)?;
+        sink.write_all(chunk).map_err(|_| NetError::Failed)?;
+    }
 }
 
 /// The real client: `ureq` with rustls, under the rules of the module docs.
@@ -233,6 +286,26 @@ impl Fetch for HttpsClient {
             .limit(max_bytes)
             .read_to_vec()
             .map_err(error_of)
+    }
+
+    fn get_into(
+        &self,
+        url: &HttpsUrl,
+        max_bytes: u64,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<u64, NetError> {
+        let mut response = self.agent.get(url.as_str()).call().map_err(error_of)?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(NetError::Status(status));
+        }
+        // ureq's own limit stays as a second fence (one byte over it is an error).
+        let mut body = response
+            .body_mut()
+            .with_config()
+            .limit(max_bytes.saturating_add(1))
+            .reader();
+        copy_capped(&mut body, max_bytes, sink)
     }
 }
 
@@ -387,6 +460,56 @@ mod tests {
         ] {
             assert_eq!(join(bad), None, "{bad}");
         }
+    }
+
+    /// A sink that records the size of each write and can be told to fail.
+    struct Sink {
+        writes: Vec<usize>,
+        fail: bool,
+    }
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail {
+                return Err(std::io::Error::other("disk full"));
+            }
+            self.writes.push(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_body_streams_in_chunks_under_its_cap() {
+        let body = vec![7u8; 3 * CHUNK_BYTES + 5];
+        let n = body.len() as u64;
+        let mut sink = Sink {
+            writes: Vec::new(),
+            fail: false,
+        };
+        assert_eq!(copy_capped(&mut body.as_slice(), n, &mut sink), Ok(n));
+        assert!(sink.writes.iter().all(|&w| w <= CHUNK_BYTES));
+        assert_eq!(sink.writes.iter().sum::<usize>() as u64, n);
+        // One byte over the cap is refused, without the whole body ever held.
+        let mut sink = Sink {
+            writes: Vec::new(),
+            fail: false,
+        };
+        assert_eq!(
+            copy_capped(&mut body.as_slice(), n - 1, &mut sink),
+            Err(NetError::TooLarge)
+        );
+        assert!((sink.writes.iter().sum::<usize>() as u64) < n);
+        let mut broken = Sink {
+            writes: Vec::new(),
+            fail: true,
+        };
+        assert_eq!(
+            copy_capped(&mut body.as_slice(), n, &mut broken),
+            Err(NetError::Failed)
+        );
     }
 
     #[test]

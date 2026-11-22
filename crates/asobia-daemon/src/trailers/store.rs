@@ -5,10 +5,13 @@
 //!   -> otherwise, one request per app at a time, under the rate limit:
 //!      GET https://store.steampowered.com/api/appdetails?appids=<id>&filters=movies
 //!      (asobia-net: https only, pinned host, 5 s connect, 10 s in all, 1 MiB)
-//!   -> the movies, each URL checked (https, Steam's own video hosts, .m3u8 or .mp4)
+//!   -> the movies, each URL checked (https, Steam's own video hosts, .m3u8)
 //!   -> cached: movies 7 days, none 1 day, a failure 10 minutes
-//!   -> the first highlighted HLS playlist (else any HLS, else an MP4)
+//!   -> the first highlighted HLS playlist (else any)
 //! ```
+//!
+//! Steam's old `mp4` field (gone since 2025) is not read: one large file
+//! would neither play while it downloads nor stay out of memory.
 //!
 //! The cache files hold app ids and URLs: they are local data, like the
 //! database, and every URL in them is checked again when read.
@@ -77,8 +80,6 @@ enum Outcome {
 struct Movie {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hls: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    mp4: Option<String>,
     #[serde(default)]
     highlight: bool,
 }
@@ -264,7 +265,6 @@ impl StoreData {
             .take(MAX_MOVIES)
             .map(|m| Movie {
                 hls: m.hls.as_deref().and_then(|u| video_url(u, ".m3u8")),
-                mp4: m.mp4.as_deref().and_then(|u| video_url(u, ".mp4")),
                 highlight: m.highlight,
             })
             .collect();
@@ -303,18 +303,15 @@ fn answer(entry: &Entry) -> Result<Option<String>, RpcError> {
 }
 
 /// The trailer of the movies: the first highlighted HLS playlist, else any
-/// HLS playlist, else a highlighted MP4, else any MP4.
+/// HLS playlist.
 fn pick(movies: &[Movie]) -> Option<String> {
-    let first = |hls: bool, highlight: bool| {
+    let first = |highlight: bool| {
         movies
             .iter()
             .filter(|m| !highlight || m.highlight)
-            .find_map(|m| if hls { m.hls.clone() } else { m.mp4.clone() })
+            .find_map(|m| m.hls.clone())
     };
-    first(true, true)
-        .or_else(|| first(true, false))
-        .or_else(|| first(false, true))
-        .or_else(|| first(false, false))
+    first(true).or_else(|| first(false))
 }
 
 /// The movies of an `appdetails` answer for `appid`, each URL checked;
@@ -347,7 +344,7 @@ fn movies_of(body: &[u8], appid: u32) -> Option<Vec<Movie>> {
         .iter()
         .filter_map(Value::as_object)
         .map(movie_of)
-        .filter(|m| m.hls.is_some() || m.mp4.is_some())
+        .filter(|m| m.hls.is_some())
         .take(MAX_MOVIES)
         .collect();
     Some(movies)
@@ -355,15 +352,8 @@ fn movies_of(body: &[u8], appid: u32) -> Option<Vec<Movie>> {
 
 fn movie_of(movie: &serde_json::Map<String, Value>) -> Movie {
     let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
-    // The old field: {"480": url, "max": url}.
-    let mp4 = movie.get("mp4").and_then(Value::as_object).and_then(|m| {
-        text(m.get("max"))
-            .or_else(|| text(m.get("480")))
-            .and_then(|u| video_url(&u, ".mp4"))
-    });
     Movie {
         hls: text(movie.get("hls_h264")).and_then(|u| video_url(&u, ".m3u8")),
-        mp4,
         highlight: movie.get("highlight").and_then(Value::as_bool) == Some(true),
     }
 }
@@ -635,7 +625,6 @@ mod tests {
             outcome: Outcome::Movies,
             movies: vec![Movie {
                 hls: Some("https://evil.test/a.m3u8".into()),
-                mp4: None,
                 highlight: true,
             }],
         };
@@ -697,14 +686,16 @@ mod tests {
     }
 
     #[test]
-    fn the_old_mp4_field_is_taken_after_hls() {
+    fn the_old_mp4_field_is_not_a_trailer() {
         let body = br#"{"60":{"success":true,"data":{"movies":[
             {"mp4":{"480":"https://video.akamai.steamstatic.com/a/movie480.mp4",
                     "max":"https://video.akamai.steamstatic.com/a/movie_max.mp4"},"highlight":true}]}}}"#;
         let movies = movies_of(body, 60).unwrap();
-        assert_eq!(
-            pick(&movies).as_deref(),
-            Some("https://video.akamai.steamstatic.com/a/movie_max.mp4")
-        );
+        assert!(movies.is_empty());
+        assert_eq!(pick(&movies), None);
+        // An old cache file that still names one: read, and no trailer.
+        let old = br#"{"v":1,"fetched_at":1,"outcome":"movies","movies":[{"mp4":"https://video.akamai.steamstatic.com/a/m.mp4","highlight":true}]}"#;
+        let entry: Entry = serde_json::from_slice(old).unwrap();
+        assert_eq!(pick(&entry.movies), None);
     }
 }

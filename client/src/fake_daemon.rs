@@ -1,7 +1,7 @@
 //! A stand-in for the daemon, running inside the window process for the smoke test and for
 //! development (`ASOBIA_DAEMON=fake`, see `daemon_link.rs`). It speaks the real protocol
-//! (`asobia-rpc`) over the in-memory loopback and answers with made-up games. Nothing here
-//! reads the disk or the network.
+//! (`asobia-rpc`) over the in-memory loopback and answers with made-up games. It reads no
+//! network, and the disk only for the growing online trailer (`fake_stream.rs`).
 //!
 //! `ASOBIA_FAKE` picks how it behaves, so the smoke test can try the window against a
 //! daemon that is not friendly (see `scripts/smoke.ps1`):
@@ -17,16 +17,18 @@
 //! Accounts: two made-up Steam accounts, "Kitsune" and "Mori"; played games list one or both
 //! (protocol 1.1), and a not installed game is played on one only. `game.install` never opens
 //! anything: it answers like the daemon (not installable for an installed game) and counts the
-//! calls (`install_calls`). `game.trailer` answers a clip for one game without a listed
-//! trailer, `pending` for the first 1.5 s as a daemon does while it downloads, so the game
-//! page's online trailer can be seen (`ASOBIA_FAKE_ONLINE_TRAILER` gives another local file
-//! there, such as a trailer a real daemon downloaded, to watch it play). The hostile mode
-//! answers a URL and a `file:` share there, which the window must not play.
+//! calls (`install_calls`). `game.trailer` answers for one game without a listed trailer
+//! (Saltwind Harbor) as a daemon does while it downloads: with the pieces of
+//! `assets/trailers/stream` there, a download that grows and plays before it is complete
+//! (`fake_stream.rs`, written to `ASOBIA_FAKE_STREAM` or a temp folder); without them,
+//! `pending` for 1.5 s and then a clip. `ASOBIA_FAKE_ONLINE_TRAILER` gives another local file
+//! there instead, such as a trailer a real daemon downloaded, to watch it play. The hostile
+//! mode answers a URL and a `file:` share there, which the window must not play.
 //!
 //! Trailers: with `ASOBIA_FAKE_TRAILERS` set to a folder (the synthetic clips of
 //! `assets/trailers`, made by `scripts/make-trailers.ps1`; `scripts/env.ps1` sets it), a few
 //! games get a trailer there, as the absolute path a daemon's media cache would give. Unset,
-//! no game has one. The folder is only named, never read here.
+//! no game has one. The folder is only named, never read here (but for its `stream` pieces).
 //!
 //! Covers: with `ASOBIA_FAKE_COVERS` set to a folder (`scripts/smoke.ps1` makes two pictures
 //! there), the two games without a colour of their own get a cover from it, so the window
@@ -39,14 +41,17 @@ use std::time::{Duration, Instant};
 use asobia_rpc::error::codes;
 use asobia_rpc::method::NoResult;
 use asobia_rpc::methods::library::{
-    GameAccount, GameDetails, GameGet, GameInstall, GameSummary, GameTrailer, GameTrailerResult,
-    LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult, PlayState, Protection,
+    GameAccount, GameDetails, GameGet, GameInstall, GameSummary, GameTrailer, GameTrailerParams,
+    GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult,
+    PlayState, Protection,
 };
 use asobia_rpc::methods::saves::{SavesList, SavesListResult, SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::{GameId, GameRef, SnapshotId};
 use asobia_rpc::transport::MemoryTransport;
 use asobia_rpc::{CallContext, EventBus, Limits, Router, RpcError, Server, ServerInfo, loopback};
 use jiff::{SignedDuration, Timestamp};
+
+use crate::fake_stream::FakeStream;
 
 /// How the fake daemon behaves (`ASOBIA_FAKE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,13 +88,21 @@ pub fn start() -> std::io::Result<MemoryTransport> {
 
 /// Starts the fake daemon in `mode`; also returns its event bus, so tests can emit events.
 pub fn start_in(mode: Mode) -> std::io::Result<(MemoryTransport, EventBus)> {
+    start_with(mode, FakeStream::from_env())
+}
+
+/// [`start_in`] with the growing online trailer given (`None`: the plain clip).
+pub fn start_with(
+    mode: Mode,
+    stream: Option<Arc<FakeStream>>,
+) -> std::io::Result<(MemoryTransport, EventBus)> {
     let (daemon_side, window_side) = loopback(Limits::default());
     let info = ServerInfo {
         name: "asobia-fake-daemon".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         features: vec!["saves".into(), "install".into(), "trailers".into()],
     };
-    let server = Server::new(router(mode), info);
+    let server = Server::new(router(mode, stream), info);
     let events = server.events();
     let connection = server.connection(daemon_side);
     std::thread::Builder::new()
@@ -124,7 +137,7 @@ fn downloading() -> bool {
     FIRST_ASKED.get_or_init(Instant::now).elapsed() < FAKE_DOWNLOAD
 }
 
-fn router(mode: Mode) -> Router {
+fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
     let library = Arc::new(games(mode, Timestamp::now()));
     let failed_once = Arc::new(AtomicBool::new(false));
     let list = Arc::clone(&library);
@@ -162,22 +175,28 @@ fn router(mode: Mode) -> Router {
             INSTALL_CALLS.fetch_add(1, Ordering::AcqRel);
             Ok(NoResult {})
         })
-        .method::<GameTrailer, _>(move |params: GameRef, _| {
+        .method::<GameTrailer, _>(move |params: GameTrailerParams, _| {
             let game = find(&trailer, &params.game)?;
+            let own = std::env::var("ASOBIA_FAKE_ONLINE_TRAILER")
+                .ok()
+                .filter(|u| !u.is_empty());
             let trailer = match game.id.0.as_str() {
+                // A download that grows: it plays before it is complete (fake_stream.rs).
+                ONLINE_TRAILER_ID if own.is_none() && stream.is_some() => {
+                    return Ok(stream.as_ref().map(|s| s.answer()).unwrap_or_default());
+                }
                 // Pending for a moment, as while a daemon downloads it.
                 ONLINE_TRAILER_ID if downloading() => {
                     return Ok(GameTrailerResult {
                         trailer: None,
                         pending: true,
+                        complete: None,
+                        progress: None,
                     });
                 }
                 // ASOBIA_FAKE_ONLINE_TRAILER: a local file of your own (a trailer a real
                 // daemon downloaded, to see it play).
-                ONLINE_TRAILER_ID => std::env::var("ASOBIA_FAKE_ONLINE_TRAILER")
-                    .ok()
-                    .filter(|u| !u.is_empty())
-                    .or_else(|| trailer_clip("pattern.mp4")),
+                ONLINE_TRAILER_ID => own.or_else(|| trailer_clip("pattern.mp4")),
                 // Locations the window must not play, from a hostile daemon.
                 HOSTILE_MARKUP_ID => {
                     Some("https://video.akamai.steamstatic.com/t/online.m3u8".into())
@@ -188,6 +207,7 @@ fn router(mode: Mode) -> Router {
             Ok(GameTrailerResult {
                 trailer,
                 pending: false,
+                ..GameTrailerResult::default()
             })
         })
         .method::<SavesList, _>(move |params: GameRef, ctx| {
@@ -723,6 +743,13 @@ mod tests {
         }
     }
 
+    fn trailer_of(id: &str) -> GameTrailerParams {
+        GameTrailerParams {
+            game: GameId(id.into()),
+            playing: false,
+        }
+    }
+
     #[test]
     fn played_steam_games_list_their_accounts() {
         let list = client(Mode::Normal)
@@ -762,26 +789,40 @@ mod tests {
     #[test]
     fn trailers_online_for_one_game_only() {
         let client = client(Mode::Normal);
-        let none = client.call::<GameTrailer>(&game("steam-900004")).unwrap();
+        let none = client
+            .call::<GameTrailer>(&trailer_of("steam-900004"))
+            .unwrap();
         assert_eq!(none.trailer, None);
-        let err = client.call::<GameTrailer>(&game("steam-1")).unwrap_err();
+        let err = client
+            .call::<GameTrailer>(&trailer_of("steam-1"))
+            .unwrap_err();
         assert!(matches!(err, CallError::Rpc(e) if e.kind == "library.unknown_game"));
     }
 
     #[test]
-    fn the_online_trailer_is_pending_first_and_the_link_waits_for_it() {
-        let link = crate::daemon_link::tests_support::fake_link();
-        let started = Instant::now();
-        let trailer =
-            crate::daemon_link::trailer(&link, ONLINE_TRAILER_ID, crate::daemon_link::TRAILER_WAIT)
-                .unwrap();
-        // The answer comes once the fake download is done (a clip when ASOBIA_FAKE_TRAILERS
-        // is set, none otherwise).
-        assert!(started.elapsed() >= FAKE_DOWNLOAD.saturating_sub(Duration::from_millis(1100)));
+    fn the_online_trailer_is_pending_first_and_the_link_follows_it() {
+        use crate::daemon_link::{TRAILER_WAIT, TrailerState, follow_trailer};
+        // The plain clip (no growing stream): pending for a moment, then the clip.
+        let (transport, _bus) = start_with(Mode::Normal, None).unwrap();
+        let link = crate::daemon_link::connect_over(transport).unwrap();
+        let mut seen = Vec::new();
+        let last = follow_trailer(
+            &link,
+            ONLINE_TRAILER_ID,
+            TRAILER_WAIT,
+            &|| false,
+            &mut |s| seen.push(s.clone()),
+        )
+        .unwrap();
+        assert!(last.is_final(), "{last:?}");
+        // The first ask of this process started the fake download (it may have run already).
+        assert!(
+            matches!(seen.first(), Some(TrailerState::Pending(_))) || seen.len() == 1,
+            "{seen:?}"
+        );
         let raw = client(Mode::Normal)
-            .call::<GameTrailer>(&game(ONLINE_TRAILER_ID))
+            .call::<GameTrailer>(&trailer_of(ONLINE_TRAILER_ID))
             .unwrap();
-        assert!(!raw.pending);
-        assert_eq!(raw.trailer, trailer);
+        assert!(raw.trailer.is_none() || !raw.pending);
     }
 }

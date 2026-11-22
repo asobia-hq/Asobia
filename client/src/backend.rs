@@ -68,11 +68,20 @@ pub mod qobject {
         #[qsignal]
         fn loaded(self: Pin<&mut Backend>);
 
-        /// The answer to `requestTrailer`: a URL the player may open, "" for none (also when
-        /// the lookup failed; the window then simply shows no trailer).
+        /// What `requestTrailer` learnt, each time it changes: `state` "pending" (nothing to
+        /// play yet), "partial" (`url` plays while the rest downloads), "complete" (`url` is
+        /// the whole trailer) or "none" (no trailer, or the download failed: the window shows
+        /// the cover). `url` is a URL the player may open, "" with "pending" and "none";
+        /// `progress` 0 to 100 while it downloads, -1 when unknown.
         #[qsignal]
-        #[cxx_name = "trailerReady"]
-        fn trailer_ready(self: Pin<&mut Backend>, id: QString, url: QString);
+        #[cxx_name = "trailerState"]
+        fn trailer_state(
+            self: Pin<&mut Backend>,
+            id: QString,
+            url: QString,
+            state: QString,
+            progress: i32,
+        );
 
         /// The answer to `install`: `error_kind` is "" when the store's download was opened,
         /// else the machine key the window translates.
@@ -147,7 +156,8 @@ pub mod qobject {
         fn install(self: Pin<&mut Backend>, id: &QString);
 
         /// Asks the daemon for the game's trailer (`game.trailer`, when the game page opens);
-        /// ends with `trailerReady`. An answer already in hand comes at once.
+        /// follows it with `trailerState` until it is complete or none. A complete answer
+        /// already in hand comes at once.
         #[qinvokable]
         #[cxx_name = "requestTrailer"]
         fn request_trailer(self: Pin<&mut Backend>, id: &QString);
@@ -306,7 +316,9 @@ pub mod qobject {
 }
 
 use core::pin::Pin;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{
@@ -316,7 +328,7 @@ use cxx_qt_lib::{
 use material_colors::color::Argb;
 
 use crate::cover_seed::{self, SeedWorker};
-use crate::daemon_link::{self, Link};
+use crate::daemon_link::{self, Link, TrailerState};
 use crate::library_rows::{self, Filter, Row, SORT_BY_NAME};
 use crate::scheme;
 
@@ -402,8 +414,9 @@ pub struct BackendRust {
     /// Trailers the daemon answered this session, by game id ("" for none), so a page that
     /// opens again asks nothing. Failures are not kept: the next opening asks again.
     trailers: HashMap<String, String>,
-    /// Games whose trailer is being asked for now.
-    trailers_asked: HashSet<String>,
+    /// Games whose trailer is being followed now, each with its flag: set, that follower
+    /// stops (the page opened again and asks anew).
+    trailers_asked: HashMap<String, Arc<AtomicBool>>,
     /// Colours taken from covers, by game id, with the cover each came from (a reload with a
     /// new cover asks again). `None`: the cover gave none, the game wears its own hue.
     cover_seeds: HashMap<String, (String, Option<Argb>)>,
@@ -446,7 +459,7 @@ impl Default for BackendRust {
             sort: SORT_BY_NAME,
             link: None,
             trailers: HashMap::new(),
-            trailers_asked: HashSet::new(),
+            trailers_asked: HashMap::new(),
             cover_seeds: HashMap::new(),
             seed_worker: None,
         }
@@ -1007,7 +1020,8 @@ impl qobject::Backend {
         let qid = id.clone();
         let id = id.to_string();
         if let Some(url) = self.trailers.get(&id).cloned() {
-            self.trailer_ready(qid, QString::from(&url));
+            let state = if url.is_empty() { "none" } else { "complete" };
+            self.trailer_state(qid, QString::from(&url), QString::from(state), -1);
             return;
         }
         let link = self
@@ -1015,11 +1029,20 @@ impl qobject::Backend {
             .clone()
             .filter(|link| !link.client.is_closed() && self.can_trailers);
         let Some(link) = link else {
-            self.trailer_ready(qid, QString::default());
+            self.trailer_state(qid, QString::default(), QString::from("none"), -1);
             return;
         };
-        if !self.as_mut().rust_mut().trailers_asked.insert(id.clone()) {
-            return;
+        // A page opened again while the trailer still downloads asks anew: the daemon hands
+        // each answer a view of its own that starts at the beginning. The earlier follower
+        // stops at its next look.
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(earlier) = self
+            .as_mut()
+            .rust_mut()
+            .trailers_asked
+            .insert(id.clone(), Arc::clone(&stop))
+        {
+            earlier.store(true, Ordering::Release);
         }
         let qt = self.qt_thread();
         let asked = id.clone();
@@ -1027,26 +1050,82 @@ impl qobject::Backend {
             .name("game trailer".into())
             .spawn(move || {
                 // Only a location the window plays (`trailer_url`); anything else is none.
-                let answer = daemon_link::trailer(&link, &id, daemon_link::TRAILER_WAIT).map(|t| {
-                    t.as_deref()
-                        .and_then(library_rows::trailer_url)
-                        .unwrap_or_default()
-                });
-                if let Err(e) = &answer {
-                    // The machine key only: no game id, no URL.
-                    crate::log(&format!("trailer lookup failed: {}", e.kind()));
-                }
-                let _ = qt.queue(move |mut this| {
-                    this.as_mut().rust_mut().trailers_asked.remove(&id);
-                    let url = match answer {
-                        Ok(url) => {
-                            this.as_mut().rust_mut().trailers.insert(id, url.clone());
-                            url
+                let shown = |state: &TrailerState| -> (String, &'static str, i32) {
+                    let percent = |p: &Option<u8>| p.map_or(-1, i32::from);
+                    let url = |path: &str| library_rows::trailer_url(path).unwrap_or_default();
+                    match state {
+                        TrailerState::Pending(p) => (String::new(), "pending", percent(p)),
+                        TrailerState::Partial { path, progress } => match url(path) {
+                            u if u.is_empty() => (u, "none", -1),
+                            u => (u, "partial", percent(progress)),
+                        },
+                        TrailerState::Complete(path) => match url(path) {
+                            u if u.is_empty() => (u, "none", -1),
+                            u => (u, "complete", -1),
+                        },
+                        TrailerState::None => (String::new(), "none", -1),
+                    }
+                };
+                let send = |shown: (String, &'static str, i32), keep: bool| {
+                    let (id, qid, stop) = (id.clone(), qid.clone(), Arc::clone(&stop));
+                    let _ = qt.queue(move |mut this| {
+                        if stop.load(Ordering::Acquire) {
+                            return;
                         }
-                        Err(_) => String::new(),
-                    };
-                    this.trailer_ready(qid, QString::from(&url));
-                });
+                        let (url, state, progress) = shown;
+                        if keep {
+                            this.as_mut().rust_mut().trailers_asked.remove(&id);
+                            if state != "pending" && state != "partial" {
+                                this.as_mut().rust_mut().trailers.insert(id, url.clone());
+                            }
+                        }
+                        this.trailer_state(
+                            qid,
+                            QString::from(&url),
+                            QString::from(state),
+                            progress,
+                        );
+                    });
+                };
+                let mut report = |state: &TrailerState| {
+                    if !stop.load(Ordering::Acquire) {
+                        send(shown(state), false);
+                    }
+                };
+                let stopped = || stop.load(Ordering::Acquire);
+                match daemon_link::follow_trailer(
+                    &link,
+                    &id,
+                    daemon_link::TRAILER_WAIT,
+                    &stopped,
+                    &mut report,
+                ) {
+                    // Complete or none is kept for the session (a page opened again asks
+                    // nothing); anything else asks again next time.
+                    Ok(last) if last.is_final() => send(shown(&last), true),
+                    Ok(_) => {
+                        let id = id.clone();
+                        let stop = Arc::clone(&stop);
+                        let _ = qt.queue(move |mut this| {
+                            if !stop.load(Ordering::Acquire) {
+                                this.as_mut().rust_mut().trailers_asked.remove(&id);
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        // The machine key only: no game id, no URL. The window shows the cover.
+                        crate::log(&format!("trailer lookup failed: {}", e.kind()));
+                        let id = id.clone();
+                        let (qid, stop) = (qid.clone(), Arc::clone(&stop));
+                        let _ = qt.queue(move |mut this| {
+                            if stop.load(Ordering::Acquire) {
+                                return;
+                            }
+                            this.as_mut().rust_mut().trailers_asked.remove(&id);
+                            this.trailer_state(qid, QString::default(), QString::from("none"), -1);
+                        });
+                    }
+                }
             });
         if spawned.is_err() {
             self.as_mut().rust_mut().trailers_asked.remove(&asked);

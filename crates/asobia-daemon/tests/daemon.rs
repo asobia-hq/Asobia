@@ -38,7 +38,9 @@ use asobia_platform::channel::{ChannelName, Stream, read_redirect};
 use asobia_platform::opener::{Opener, StoreLink};
 use asobia_provider_steam::test_support::{app, file};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
-use asobia_rpc::methods::library::{GameInstall, GameTrailer, LibraryList, LibraryListParams};
+use asobia_rpc::methods::library::{
+    GameInstall, GameTrailer, GameTrailerParams, LibraryList, LibraryListParams,
+};
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, Limits, StreamTransport};
 use asobia_store::Store;
@@ -76,7 +78,9 @@ impl Fetch for FakeStore {
             return match path {
                 "/hls_264_master.m3u8?t=1" => Ok(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\nv.m3u8\n".to_vec()),
                 "/v.m3u8" => Ok(b"#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-MAP:URI=\"i.m4s\"\n#EXTINF:3\nc1.m4s\n#EXT-X-ENDLIST\n".to_vec()),
-                "/i.m4s" | "/c1.m4s" => Ok(vec![1u8; 64]),
+                // An init piece and a media piece: ISO BMFF boxes of 64 bytes.
+                "/i.m4s" => Ok([&[0, 0, 0, 64][..], b"ftyp", &[0; 56]].concat()),
+                "/c1.m4s" => Ok([&[0, 0, 0, 64][..], b"styp", &[0; 56]].concat()),
                 _ => Err(NetError::Status(404)),
             };
         }
@@ -289,6 +293,13 @@ fn game(id: &str) -> GameRef {
     }
 }
 
+fn trailer_of(id: &str) -> GameTrailerParams {
+    GameTrailerParams {
+        game: GameId(id.into()),
+        playing: false,
+    }
+}
+
 fn error_kind<T: std::fmt::Debug>(result: Result<T, CallError>) -> String {
     match result {
         Err(CallError::Rpc(e)) => e.kind,
@@ -342,39 +353,46 @@ fn the_trailer_comes_from_the_store_once_and_then_from_the_cache() {
     let (stop, daemon) = start_with(&s.config, outside);
     let client = client(&s.config.channel, Duration::from_secs(10));
     // Pending while the daemon downloads, then a local file in its media cache.
-    let first = client.call::<GameTrailer>(&game("steam-70")).unwrap();
+    let first = client.call::<GameTrailer>(&trailer_of("steam-70")).unwrap();
     assert!(first.pending && first.trailer.is_none(), "{first:?}");
     let deadline = Instant::now() + Duration::from_secs(10);
     let ready = loop {
-        let answer = client.call::<GameTrailer>(&game("steam-70")).unwrap();
-        if !answer.pending || Instant::now() > deadline {
+        let answer = client.call::<GameTrailer>(&trailer_of("steam-70")).unwrap();
+        if answer.is_complete() || Instant::now() > deadline {
             break answer;
         }
         thread::sleep(Duration::from_millis(20));
     };
+    assert_eq!(ready.complete, Some(true), "{ready:?}");
     let path = PathBuf::from(ready.trailer.as_deref().unwrap());
+    let folder = path.parent().unwrap();
     assert!(
-        path.starts_with(s.data.join("media/trailers/70")),
+        folder.starts_with(s.data.join("media/trailers"))
+            && folder
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("70-v2-"),
         "a local file"
     );
     assert!(path.is_file() && path.ends_with("master.m3u8"));
     assert_eq!(store.downloads.load(Ordering::Acquire), 4);
-    let again = client.call::<GameTrailer>(&game("steam-70")).unwrap();
+    let again = client.call::<GameTrailer>(&trailer_of("steam-70")).unwrap();
     assert_eq!(again, ready);
     assert_eq!(store.asked.load(Ordering::Acquire), 1, "cached");
     assert_eq!(store.downloads.load(Ordering::Acquire), 4, "cached");
     // The store does not answer for 10: unavailable, and remembered.
     assert_eq!(
-        error_kind(client.call::<GameTrailer>(&game("steam-10"))),
+        error_kind(client.call::<GameTrailer>(&trailer_of("steam-10"))),
         "net.unavailable"
     );
     assert_eq!(
-        error_kind(client.call::<GameTrailer>(&game("steam-10"))),
+        error_kind(client.call::<GameTrailer>(&trailer_of("steam-10"))),
         "net.unavailable"
     );
     assert_eq!(store.asked.load(Ordering::Acquire), 2);
     assert_eq!(
-        error_kind(client.call::<GameTrailer>(&game("steam-404"))),
+        error_kind(client.call::<GameTrailer>(&trailer_of("steam-404"))),
         "library.unknown_game"
     );
     client.close();

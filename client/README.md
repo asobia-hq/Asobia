@@ -390,28 +390,44 @@ Where trailers come from: the daemon, always as the absolute local path of a fil
 media cache (`docs/spec/ipc.md`, "Trailers"). `library_rows.rs` keeps only such paths
 (`trailer_url`, the same checks as covers, unit-tested: no URL of any scheme, no `file:` URL,
 no network share, device path or device name) and turns them into `file:` URLs itself. The
-window opens no network connection: `main.rs` always sets Qt's FFmpeg to the one protocol
-`file` (`QT_FFMPEG_PROTOCOL_WHITELIST`), also for the files a playlist names. (Until
-22.11.2026 the window streamed Steam's https trailers itself; the red team showed that Qt's
-FFmpeg checks no certificate and that a playlist could pull local files and network shares, so
-all downloading moved to the daemon's network module.)
+window opens no network connection: `main.rs` limits Qt's FFmpeg to the one protocol `file`
+(`QT_FFMPEG_PROTOCOL_WHITELIST`), also for the files a playlist names. It sets the variable
+through Qt's `qputenv` (`cpp/app_support.cpp`), in the C runtime's environment that Qt reads,
+before Qt starts, and reads it back there (a unit test does the same). Until 22.11.2026 it used
+Rust's `std::env::set_var`, which changes only the process block: Qt never saw it, and a
+parent's value would have won (red team, 22.11.2026; FFmpeg's own default for a local file,
+`file,crypto,data`, opens no network either). (Until 22.11.2026 the window also streamed
+Steam's https trailers itself; the red team showed that Qt's FFmpeg checks no certificate and
+that a playlist could pull local files and network shares, so all downloading moved to the
+daemon's network module.)
 
 Real Steam trailers come from the daemon (`game.trailer`, protocol 1.1): when the game page
 opens for a game whose listing has no trailer, and only while video plays at all (not in the
-Feather mode or with reduced motion), the window asks; while the daemon downloads the trailer
-the answer is `pending`, and the window asks again every second for up to 150 s. The daemon
-downloads one HLS variant of at most about 2.5 Mbit/s and its audio into
-`media/trailers/<appid>` and writes local playlists that name only its own files. Measured
-22.11.2026 on one home connection: a Steam trailer of 23 to 28 MB took 18 to 23 s to
-download (the window then showed its first frame 0.2 s after the page opened; streaming it had
-taken about 8 s to the first frame); a trailer played before comes from the cache at once.
-Answers are kept for the session; a failed lookup is asked again on the next opening (the
-daemon remembers failures for 10 minutes). The fake daemon gives four games the synthetic clips
-of `assets/trailers` in their listing and one more (Saltwind Harbor) through `game.trailer`,
-`pending` for its first 1.5 s; `ASOBIA_FAKE_ONLINE_TRAILER=<path>` puts another local file
-there (a trailer a real daemon downloaded) to watch it play. `scripts/make-trailers.ps1` makes
-the clips from FFmpeg's own test patterns (H.264 High in MP4, 640 x 360, 30 fps, 3 to 4 s, no
-audio, 5 to 200 KB; the same ffmpeg build makes the same bytes).
+Feather mode or with reduced motion), the window asks (`Backend.requestTrailer`, which follows
+the answers in `daemon_link::follow_trailer` and tells the page each change through
+`trailerState`). While the daemon starts the download the answer is `pending` (asked again
+every 250 ms) and the page shows the kit's `LoadingIndicator` on the hero, with the download's
+progress once the daemon knows it. Once a few seconds are there, the daemon hands out local
+playlists of the pieces so far, which Qt's FFmpeg plays as a live stream while the rest
+downloads (waiting for each piece); the window keeps asking every second, with `playing`, until
+the trailer is complete, and an error or "none" (the download failed) quietly puts the hero's
+colour back. Qt does not loop a stream that was live when it opened, so `VideoLayer.qml` starts
+it again when it ends; a whole file loops by itself. How it was measured, and why the daemon
+hands each answer a playlist of its own: `docs/spec/ipc.md`, "Online trailers". Measured
+22.11.2026 on one home connection against a Steam trailer of 49 MB: the first frame came 2.5
+to 4.9 s after the first ask, where before (the whole download first) it came after 22.5 to
+87 s; a trailer played before comes from the cache at once. Complete answers and
+"none" are kept for the session; anything else is asked again on the next opening (the daemon
+remembers failures for 10 minutes). The fake daemon gives four games the synthetic clips of
+`assets/trailers` in their listing and one more (Saltwind Harbor) through `game.trailer`: a
+download that grows (`src/fake_stream.rs`: the pieces of `assets/trailers/stream`, one of each
+track every 0.4 s, playlists written as the daemon writes them), so the smoke test sees the
+indicator, a first frame before the download is complete, and the end;
+`ASOBIA_FAKE_ONLINE_TRAILER=<path>` puts another local file there (a trailer a real daemon
+downloaded) to watch it play. `scripts/make-trailers.ps1` makes the clips from FFmpeg's own
+test patterns (H.264 High in MP4, 640 x 360, 30 fps, 3 to 4 s, no audio, 5 to 200 KB; the same
+ffmpeg build makes the same bytes) and the stream (8 s in 1 s pieces of fragmented MP4, the
+video and a silent AAC track apart, as Steam cuts its trailers; 43 KB).
 
 ### Clipping a playing video, compared (18.11.2026, Qt 6.12.0)
 
