@@ -60,6 +60,12 @@ pub mod qobject {
         /// The library arrived (status "ready") or loading failed (status "failed").
         #[qsignal]
         fn loaded(self: Pin<&mut Backend>);
+
+        /// The colour of a game's cover is known (or known to be missing): `requestScheme`
+        /// answers for it now.
+        #[qsignal]
+        #[cxx_name = "schemeReady"]
+        fn scheme_ready(self: Pin<&mut Backend>, game_id: QString);
     }
 
     extern "RustQt" {
@@ -92,10 +98,18 @@ pub mod qobject {
         #[cxx_name = "storeName"]
         fn store_name(self: &Backend, id: &QString) -> QString;
 
-        /// Packed M3 scheme of the game (see `scheme.rs`), "" for an unknown id.
+        /// Packed M3 scheme of the game (see `scheme.rs`), "" for an unknown id, and "" while
+        /// the colour of its cover is being worked out: `schemeReady` follows.
         #[qinvokable]
         #[cxx_name = "requestScheme"]
-        fn request_scheme(self: &Backend, id: &QString) -> QString;
+        fn request_scheme(self: Pin<&mut Backend>, id: &QString) -> QString;
+
+        /// Where the game's colour comes from: "daemon", "cover", "hue" (its own hue: no cover,
+        /// or the cover gave none), "pending" (the cover is on its way, or not asked for yet),
+        /// "" for an unknown id.
+        #[qinvokable]
+        #[cxx_name = "seedSource"]
+        fn seed_source(self: &Backend, id: &QString) -> QString;
 
         /// Packed scheme of the brand colour.
         #[qinvokable]
@@ -236,6 +250,11 @@ use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QStringList, QVariant,
 };
 
+use std::collections::HashMap;
+
+use material_colors::color::Argb;
+
+use crate::cover_seed::{self, SeedWorker};
 use crate::daemon_link::{self, Link};
 use crate::library_rows::{self, Filter, Row, SORT_BY_NAME};
 use crate::scheme;
@@ -308,6 +327,24 @@ pub struct BackendRust {
     sort: i32,
     /// Kept open for the calls the window will make next (game page, snapshots).
     link: Option<Link>,
+    /// Colours taken from covers, by game id, with the cover each came from (a reload with a
+    /// new cover asks again). `None`: the cover gave none, the game wears its own hue.
+    cover_seeds: HashMap<String, (String, Option<Argb>)>,
+    /// Works covers out in the background; started on the first cover asked for.
+    seed_worker: Option<SeedWorker>,
+}
+
+/// The most cover colours kept; beyond it the cache starts over (each is a few dozen bytes,
+/// and only covers the window asked for are in it).
+const MAX_COVER_SEEDS: usize = 4096;
+
+/// Where a game's colour comes from now.
+enum Seed {
+    Daemon(Argb),
+    Cover(Argb),
+    Hue(Argb),
+    /// The cover's colour is not known yet.
+    Pending(cover_seed::Job),
 }
 
 impl Default for BackendRust {
@@ -328,6 +365,8 @@ impl Default for BackendRust {
             filter: Filter::default(),
             sort: SORT_BY_NAME,
             link: None,
+            cover_seeds: HashMap::new(),
+            seed_worker: None,
         }
     }
 }
@@ -594,13 +633,107 @@ impl qobject::Backend {
         }
     }
 
-    pub fn request_scheme(&self, id: &QString) -> QString {
-        let id = id.to_string();
-        let Some(row) = self.rows.iter().find(|r| r.id == id) else {
-            return QString::default();
+    /// The daemon's colour, else the cover's (worked out once, in the background), else the
+    /// game's own hue. A game with a cover never gets its hue while the cover is on its way:
+    /// the window keeps the colours it has until `schemeReady`.
+    fn seed_of(&self, id: &str) -> Option<Seed> {
+        let row = self.rows.iter().find(|r| r.id == id)?;
+        let hue = || Seed::Hue(scheme::hue_seed(row.hue));
+        Some(match row.seed {
+            Some(seed) => Seed::Daemon(seed),
+            None if row.cover.is_empty() => hue(),
+            None => match self.cover_seeds.get(id) {
+                Some((cover, seed)) if *cover == row.cover => seed.map_or_else(hue, Seed::Cover),
+                _ => Seed::Pending(cover_seed::Job {
+                    id: row.id.clone(),
+                    cover: row.cover.clone(),
+                }),
+            },
+        })
+    }
+
+    pub fn request_scheme(mut self: Pin<&mut Self>, id: &QString) -> QString {
+        let seed = match self.seed_of(&id.to_string()) {
+            None => return QString::default(),
+            Some(Seed::Pending(job)) => {
+                self.as_mut().ask_for_cover(job);
+                return QString::default();
+            }
+            Some(Seed::Daemon(seed) | Seed::Cover(seed) | Seed::Hue(seed)) => seed,
         };
         let variant = scheme::variant_by_name(&self.variant.to_string());
-        QString::from(&scheme::pack(row.seed, &variant))
+        QString::from(&scheme::pack(seed, &variant))
+    }
+
+    pub fn seed_source(&self, id: &QString) -> QString {
+        QString::from(match self.seed_of(&id.to_string()) {
+            None => "",
+            Some(Seed::Daemon(_)) => "daemon",
+            Some(Seed::Cover(_)) => "cover",
+            Some(Seed::Hue(_)) => "hue",
+            Some(Seed::Pending(_)) => "pending",
+        })
+    }
+
+    /// Hands a cover to the worker (started on the first one). Asking again for one already
+    /// on its way only moves it to the front.
+    fn ask_for_cover(mut self: Pin<&mut Self>, job: cover_seed::Job) {
+        if self.seed_worker.is_none() {
+            let qt = self.qt_thread();
+            let worker = SeedWorker::start(move |outcome| {
+                // Err only when the Backend is already gone; then nobody waits.
+                let _ = qt.queue(move |this| this.cover_done(outcome));
+            });
+            if worker.is_none() {
+                crate::log("scheme: no thread for cover colours; games wear their own hues");
+            }
+            self.as_mut().rust_mut().seed_worker = worker;
+        }
+        match &self.seed_worker {
+            Some(worker) => worker.request(job),
+            None => {
+                // No worker: the game wears its own hue, as if the cover had no colour.
+                let id = QString::from(&job.id);
+                self.as_mut()
+                    .rust_mut()
+                    .cover_seeds
+                    .insert(job.id, (job.cover, None));
+                self.as_mut().scheme_ready(id);
+            }
+        }
+    }
+
+    fn cover_done(mut self: Pin<&mut Self>, outcome: cover_seed::Outcome) {
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+        // Never the path or the title: the cost, the sample's size and the result.
+        let total = ms(outcome.decode + outcome.quantize);
+        match outcome.seed {
+            Ok(seed) => crate::log(&format!(
+                "scheme: cover colour #{:02x}{:02x}{:02x} in {total:.1} ms (read and decode \
+                 {:.1} ms to {}x{} px, quantize and score {:.1} ms)",
+                seed.red,
+                seed.green,
+                seed.blue,
+                ms(outcome.decode),
+                outcome.sample.0,
+                outcome.sample.1,
+                ms(outcome.quantize)
+            )),
+            Err(e) => crate::log(&format!(
+                "scheme: the cover gave no colour ({}, {total:.1} ms); the game wears its own hue",
+                e.kind()
+            )),
+        }
+        let id = QString::from(&outcome.id);
+        {
+            let mut r = self.as_mut().rust_mut();
+            if r.cover_seeds.len() >= MAX_COVER_SEEDS {
+                r.cover_seeds.clear();
+            }
+            r.cover_seeds
+                .insert(outcome.id, (outcome.cover, outcome.seed.ok()));
+        }
+        self.as_mut().scheme_ready(id);
     }
 
     pub fn brand_scheme(&self) -> QString {
