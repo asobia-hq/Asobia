@@ -127,10 +127,17 @@ pub mod qobject {
 
         /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): one mouse event at
         /// `x`, `y` in window coordinates; `kind` 0 moves (no button held), 1 presses the
-        /// left button, 2 releases it.
+        /// left button, 2 releases it, 3 moves with the left button held.
         #[qinvokable]
         #[cxx_name = "smokePointer"]
         fn smoke_pointer(self: &Backend, kind: i32, x: f64, y: f64);
+
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): one wheel event at
+        /// `x`, `y` in window coordinates; `angle` in eighths of a degree (a mouse notch is
+        /// 120), `pixels` as a precision touchpad gives them (0 for a mouse), Qt modifiers.
+        #[qinvokable]
+        #[cxx_name = "smokeWheel"]
+        fn smoke_wheel(self: &Backend, x: f64, y: f64, angle: i32, pixels: i32, modifiers: i32);
 
         /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise -1): the colour the window shows at
         /// `x`, `y` in window coordinates, as 0xRRGGBB, rendered now.
@@ -271,6 +278,14 @@ unsafe extern "C" {
     fn asobia_send_key(key: std::ffi::c_int, modifiers: std::ffi::c_int);
     /// `cpp/app_support.cpp`.
     fn asobia_send_pointer(kind: std::ffi::c_int, x: f64, y: f64);
+    /// `cpp/app_support.cpp`.
+    fn asobia_send_wheel(
+        x: f64,
+        y: f64,
+        angle: std::ffi::c_int,
+        pixels: std::ffi::c_int,
+        modifiers: std::ffi::c_int,
+    );
     /// `cpp/app_support.cpp`.
     fn asobia_pixel_at(x: f64, y: f64) -> std::ffi::c_int;
     /// `cpp/app_support.cpp`.
@@ -642,6 +657,13 @@ impl qobject::Backend {
         if std::env::var("ASOBIA_SMOKE").as_deref() == Ok("1") {
             // SAFETY: a plain Qt call on the GUI thread (QML calls this).
             unsafe { asobia_send_pointer(kind, x, y) };
+        }
+    }
+
+    pub fn smoke_wheel(&self, x: f64, y: f64, angle: i32, pixels: i32, modifiers: i32) {
+        if std::env::var("ASOBIA_SMOKE").as_deref() == Ok("1") {
+            // SAFETY: a plain Qt call on the GUI thread (QML calls this).
+            unsafe { asobia_send_wheel(x, y, angle, pixels, modifiers) };
         }
     }
 

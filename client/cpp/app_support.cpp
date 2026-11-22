@@ -5,6 +5,7 @@
 #include <QtGui/QImage>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QWheelEvent>
 #include <QtGui/QWindow>
 #include <QtQuick/QQuickWindow>
 #include <QtCore/QtMath>
@@ -32,9 +33,10 @@ extern "C" void asobia_send_key(int key, int modifiers)
 
 // Sends one mouse event to the first top-level window at `x`, `y` (window coordinates), as a
 // real mouse would: `kind` 0 moves with no button held, 1 presses the left button, 2 releases
-// it. Used only by the smoke test (Backend.smokePointer) to check hover and clicks: Qt Quick
-// keeps the last position and checks hover again every frame while things under it move,
-// the same as for a real pointer that stands still.
+// it, 3 moves with the left button held (a drag). Used only by the smoke test
+// (Backend.smokePointer) to check hover, clicks and drags: Qt Quick keeps the last position
+// and checks hover again every frame while things under it move, the same as for a real
+// pointer that stands still.
 extern "C" void asobia_send_pointer(int kind, double x, double y)
 {
     const auto windows = QGuiApplication::topLevelWindows();
@@ -45,9 +47,27 @@ extern "C" void asobia_send_pointer(int kind, double x, double y)
     const QEvent::Type type = kind == 1   ? QEvent::MouseButtonPress
                               : kind == 2 ? QEvent::MouseButtonRelease
                                           : QEvent::MouseMove;
-    const Qt::MouseButton button = kind == 0 ? Qt::NoButton : Qt::LeftButton;
-    const Qt::MouseButtons held = kind == 1 ? Qt::MouseButtons(Qt::LeftButton) : Qt::MouseButtons();
+    // A move reports no button of its own, only the buttons held.
+    const Qt::MouseButton button = kind == 1 || kind == 2 ? Qt::LeftButton : Qt::NoButton;
+    const Qt::MouseButtons held = kind == 1 || kind == 3 ? Qt::MouseButtons(Qt::LeftButton) : Qt::MouseButtons();
     QMouseEvent event(type, local, local, window->mapToGlobal(local), button, held, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &event);
+}
+
+// Sends one wheel event to the first top-level window at `x`, `y` (window coordinates):
+// `angle` in eighths of a degree (a mouse notch is 120), `pixels` as a precision touchpad
+// gives them (0 for a mouse), with Qt modifier codes. Used only by the smoke test
+// (Backend.smokeWheel) to check how the library grid scrolls.
+extern "C" void asobia_send_wheel(double x, double y, int angle, int pixels, int modifiers)
+{
+    const auto windows = QGuiApplication::topLevelWindows();
+    if (windows.isEmpty())
+        return;
+    QWindow *window = windows.first();
+    const QPointF local(x, y);
+    QWheelEvent event(local, window->mapToGlobal(local), QPoint(0, pixels), QPoint(0, angle),
+                      Qt::NoButton, Qt::KeyboardModifiers(modifiers),
+                      pixels != 0 ? Qt::ScrollUpdate : Qt::NoScrollPhase, false);
     QCoreApplication::sendEvent(window, &event);
 }
 
