@@ -75,6 +75,7 @@ const RESTRICTED_EXTERNAL: &[(&str, &str)] = &[
     ("windows-registry", PLATFORM),
     ("winreg", PLATFORM),
     ("winapi", PLATFORM),
+    ("libc", PLATFORM),
     ("rusqlite", STORE),
 ];
 

@@ -43,6 +43,7 @@ thiserror = "2.0.21"                                                      # MIT 
 uuid = { version = "1.29.2", features = ["v7", "serde"] }                 # Apache-2.0 OR MIT
 zstd = "0.14.4"                                                           # MIT (bundled C zstd: BSD-3-Clause)
 windows-sys = { version = "0.61.2", default-features = false }            # MIT OR Apache-2.0 (Windows API, asobia-platform only)
+libc = "0.2.191"                                                          # MIT OR Apache-2.0 (Unix API, asobia-platform only; already in the tree through getrandom)
 
 # Test-only crates.
 proptest = "1.12.0"                                                       # MIT OR Apache-2.0

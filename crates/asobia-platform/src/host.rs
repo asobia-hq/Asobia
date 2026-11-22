@@ -1,25 +1,40 @@
 //! `LocalHost`: the provider host of this computer, read-only.
 //!
 //! The one door a provider has to the system (`HostApi`, see
-//! `docs/spec/providers.md`, "The host"). It keeps the rules written on the
-//! trait:
+//! `docs/spec/providers.md`, "The host"). Store folders are user-writable
+//! (Steam's is writable by every user of the computer), so everything in
+//! them is hostile, links included. The host keeps these rules:
 //!
 //! - **reads only**: there is no write call;
 //! - **local paths only**: anything that is not
 //!   `HostPath::is_local_absolute` is refused with `InvalidPath` before the
 //!   path is touched; so is a Windows path with a device name in it
-//!   (`C:\x\CON`, `NUL.txt`), which would open a device, not a file;
-//! - **regular files only**: `read_file` opens without waiting (a FIFO on
-//!   Linux would block the open) and refuses whatever is not a regular
-//!   file;
+//!   (`C:\x\CON`, `NUL.txt`, `NUL:`), which would open a device;
+//! - **Windows: no links, local drives only**. Before a path is touched,
+//!   its drive must be a local one (fixed, removable, optical or RAM disk;
+//!   never a network drive), and no part of it below the drive's root may
+//!   be a reparse point (symbolic link, junction, mount point, or any
+//!   other kind): a link could lead to a network share (Windows would send
+//!   the user's credentials there) or to a pipe. Each part is looked at
+//!   without following it, from the root down. A file is opened without
+//!   following a reparse point, with `SECURITY_IDENTIFICATION` (a server
+//!   at the other end could never act as the user), and must be a disk
+//!   file (`FILE_TYPE_DISK`) on a local volume. So `stat` and reads never
+//!   follow a link on Windows: a link is `InvalidPath`;
+//! - **Unix: no FIFOs, devices or final links for reads**: a file is
+//!   opened with `O_NOFOLLOW | O_NONBLOCK` and must be a regular file. On
+//!   Unix `stat` follows links (`~/.steam/steam` is one); network file
+//!   systems there are mounts the user made, not something a file can
+//!   point to;
 //! - **limits are counted**: at most `max_bytes + 1` bytes are ever read,
-//!   whatever the size on disk says; a listing stops past `max_entries`;
-//! - **links**: listings report links (and Windows junctions) as links
-//!   without following them; `stat` and reads follow them.
+//!   whatever the size on disk says; a listing stops past `max_entries`.
+//!   Reads are of local disk files only, so none waits on another program;
+//! - **listings** report links (and every reparse point) as links,
+//!   without following them.
 //!
 //! Errors carry only a kind (`HostError`), never the path.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -48,7 +63,8 @@ impl LocalHost {
         }
     }
 
-    /// The path as the system will open it, if the host may open it.
+    /// The path as the system will open it, if its spelling is one the
+    /// host may open.
     fn checked<'a>(&self, path: &'a HostPath) -> Result<&'a Path, HostError> {
         if !path.is_local_absolute(self.os) {
             return Err(HostError::InvalidPath);
@@ -58,16 +74,25 @@ impl LocalHost {
         }
         Ok(Path::new(path.as_str()))
     }
+
+    /// [`LocalHost::checked`], then what the disk says (Windows: a local
+    /// drive, no reparse point on the way).
+    fn on_disk<'a>(&self, path: &'a HostPath) -> Result<&'a Path, HostError> {
+        let path = self.checked(path)?;
+        os::check_on_disk(path)?;
+        Ok(path)
+    }
 }
 
 /// Whether a part of a Windows path is a device name, with or without an
-/// extension (`CON`, `nul.txt`, `COM1`, also with trailing dots or
-/// spaces, which Windows drops). Opening such a path opens the device.
-/// The window asks too, before it shows a picture the daemon named.
+/// extension or a colon (`CON`, `nul.txt`, `COM1`, `NUL:`, also with
+/// trailing dots or spaces, which Windows drops). Opening such a path
+/// opens the device. The window asks too, before it shows a picture the
+/// daemon named.
 pub fn has_device_name(path: &str) -> bool {
     path.split(['/', '\\']).any(|part| {
         let stem = part.split('.').next().unwrap_or("");
-        let stem = stem.trim_end_matches([' ', '.']).to_ascii_uppercase();
+        let stem = stem.trim_end_matches([' ', '.', ':']).to_ascii_uppercase();
         matches!(
             stem.as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
@@ -88,27 +113,6 @@ fn io_error(error: &io::Error) -> HostError {
     }
 }
 
-fn kind_of(file_type: fs::FileType) -> EntryKind {
-    if file_type.is_symlink() {
-        EntryKind::Link
-    } else if file_type.is_dir() {
-        EntryKind::Dir
-    } else if file_type.is_file() {
-        EntryKind::File
-    } else {
-        EntryKind::Other
-    }
-}
-
-/// Opens for reading without blocking on a FIFO (Linux) and without
-/// following anything but the path itself.
-fn open_for_read(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    os::no_wait_on_open(&mut options);
-    options.open(path)
-}
-
 impl HostApi for LocalHost {
     fn os(&self) -> HostOs {
         self.os
@@ -122,9 +126,15 @@ impl HostApi for LocalHost {
     }
 
     fn stat(&self, path: &HostPath) -> Result<FsStat, HostError> {
-        let path = self.checked(path)?;
-        let meta = fs::metadata(path).map_err(|e| io_error(&e))?;
-        let kind = kind_of(meta.file_type());
+        let path = self.on_disk(path)?;
+        let meta = os::stat(path)?;
+        let kind = if meta.is_dir() {
+            EntryKind::Dir
+        } else if meta.is_file() {
+            EntryKind::File
+        } else {
+            EntryKind::Other
+        };
         let modified_unix = meta
             .modified()
             .ok()
@@ -142,7 +152,7 @@ impl HostApi for LocalHost {
     }
 
     fn list_dir(&self, dir: &HostPath, max_entries: u32) -> Result<Vec<DirEntry>, HostError> {
-        let dir = self.checked(dir)?;
+        let dir = self.on_disk(dir)?;
         let mut out = Vec::new();
         for entry in fs::read_dir(dir).map_err(|e| io_error(&e))? {
             let entry = entry.map_err(|e| io_error(&e))?;
@@ -153,24 +163,18 @@ impl HostApi for LocalHost {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let kind = entry.file_type().map_or(EntryKind::Other, kind_of);
-            out.push(DirEntry { name, kind });
+            out.push(DirEntry {
+                name,
+                kind: os::entry_kind(&entry),
+            });
         }
         Ok(out)
     }
 
     fn read_file(&self, path: &HostPath, max_bytes: u64) -> Result<Vec<u8>, HostError> {
-        let path = self.checked(path)?;
-        // Looked at before opening: a folder, a FIFO or a device is never
-        // opened. The open handle is checked again (it may have changed).
-        if !fs::metadata(path).map_err(|e| io_error(&e))?.is_file() {
-            return Err(HostError::InvalidPath);
-        }
-        let file = open_for_read(path).map_err(|e| io_error(&e))?;
+        let path = self.on_disk(path)?;
+        let file = os::open_regular(path)?;
         let meta = file.metadata().map_err(|e| io_error(&e))?;
-        if !meta.is_file() {
-            return Err(HostError::InvalidPath);
-        }
         if meta.len() > max_bytes {
             return Err(HostError::TooLarge);
         }
@@ -192,12 +196,18 @@ impl HostApi for LocalHost {
 
 #[cfg(windows)]
 mod os {
-    use std::fs::OpenOptions;
-    use std::path::PathBuf;
+    use std::fs::{self, File, OpenOptions};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
     use std::ptr;
 
-    use asobia_api::{HostError, KnownDir, RegistryHive, RegistryKey, RegistryValue};
+    use asobia_api::{EntryKind, HostError, KnownDir, RegistryHive, RegistryKey, RegistryValue};
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_TYPE_DISK, GetDriveTypeW,
+        GetFileType, GetFinalPathNameByHandleW, SECURITY_IDENTIFICATION, VOLUME_NAME_DOS,
+    };
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_QWORD, REG_SZ, RRF_RT_REG_DWORD,
         RRF_RT_REG_QWORD, RRF_RT_REG_SZ, RegGetValueW,
@@ -206,13 +216,128 @@ mod os {
         FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
     };
 
+    use super::io_error;
+
     /// The most a registry value may be: the values providers read are
     /// short paths and numbers.
     const MAX_VALUE_BYTES: u32 = 64 * 1024;
 
-    pub(super) fn no_wait_on_open(_options: &mut OpenOptions) {
-        // Opening a file never waits on Windows; devices are refused by
-        // name before (`has_device_name`) and pipes by `is_local_absolute`.
+    /// `GetDriveTypeW` answers for drives a file may live on: removable,
+    /// fixed, optical, RAM disk. Not: unknown (0), no root (1), network (4).
+    const LOCAL_DRIVES: [u32; 4] = [2, 3, 5, 6];
+
+    fn is_reparse(meta: &fs::Metadata) -> bool {
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+
+    /// The drive is local, and no part of the path below its root is a
+    /// reparse point. Each part is looked at without following it, from
+    /// the root down, so no link on the way is ever followed.
+    pub(super) fn check_on_disk(path: &Path) -> Result<(), HostError> {
+        let text = path.to_str().ok_or(HostError::InvalidPath)?;
+        // `is_local_absolute` made sure of `X:\` or `X:/`.
+        let root = text.get(..2).ok_or(HostError::InvalidPath)?.to_owned() + "\\";
+        let wide_root = wide(&root)?;
+        // SAFETY: a NUL-terminated root path.
+        let drive = unsafe { GetDriveTypeW(wide_root.as_ptr()) };
+        if !LOCAL_DRIVES.contains(&drive) {
+            return Err(HostError::InvalidPath);
+        }
+        let mut current = PathBuf::from(&root);
+        let rest = text.get(3..).unwrap_or("");
+        for part in rest
+            .split(['/', '\\'])
+            .filter(|p| !p.is_empty() && *p != ".")
+        {
+            current.push(part);
+            let meta = fs::symlink_metadata(&current).map_err(|e| io_error(&e))?;
+            if is_reparse(&meta) {
+                return Err(HostError::InvalidPath);
+            }
+        }
+        Ok(())
+    }
+
+    /// The path itself (checked by `check_on_disk`: no reparse point).
+    pub(super) fn stat(path: &Path) -> Result<fs::Metadata, HostError> {
+        let meta = fs::symlink_metadata(path).map_err(|e| io_error(&e))?;
+        if is_reparse(&meta) {
+            return Err(HostError::InvalidPath);
+        }
+        Ok(meta)
+    }
+
+    /// Every reparse point is a link to the provider, whatever its kind.
+    pub(super) fn entry_kind(entry: &fs::DirEntry) -> EntryKind {
+        match entry.metadata() {
+            Ok(meta) if is_reparse(&meta) => EntryKind::Link,
+            Ok(meta) if meta.is_dir() => EntryKind::Dir,
+            Ok(meta) if meta.is_file() => EntryKind::File,
+            _ => EntryKind::Other,
+        }
+    }
+
+    /// Opens a regular disk file on a local volume, without following a
+    /// reparse point and with `SECURITY_IDENTIFICATION`.
+    pub(super) fn open_regular(path: &Path) -> Result<File, HostError> {
+        // Looked at first, so a folder is refused as one; the open handle
+        // is checked again below.
+        if !stat(path)?.is_file() {
+            return Err(HostError::InvalidPath);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(path)
+            .map_err(|e| io_error(&e))?;
+        let handle = file.as_raw_handle();
+        // SAFETY: a valid handle owned by `file`.
+        if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+            return Err(HostError::InvalidPath);
+        }
+        let meta = file.metadata().map_err(|e| io_error(&e))?;
+        if is_reparse(&meta) || !meta.is_file() {
+            return Err(HostError::InvalidPath);
+        }
+        if !on_local_volume(&file)? {
+            return Err(HostError::InvalidPath);
+        }
+        Ok(file)
+    }
+
+    /// Whether the open file lives on a drive letter's volume, not on a
+    /// network share (`\\?\UNC\...`), whatever path led there.
+    fn on_local_volume(file: &File) -> Result<bool, HostError> {
+        let mut buffer = vec![0u16; 1024];
+        loop {
+            let len = u32::try_from(buffer.len()).map_err(|_| HostError::Io)?;
+            // SAFETY: a valid handle; `buffer` has room for `len` units.
+            let n = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle(),
+                    buffer.as_mut_ptr(),
+                    len,
+                    VOLUME_NAME_DOS,
+                )
+            } as usize;
+            if n == 0 {
+                return Err(HostError::Io);
+            }
+            if n < buffer.len() {
+                let path = String::from_utf16_lossy(&buffer[..n]);
+                let rest = path.strip_prefix(r"\\?\").unwrap_or(&path);
+                let bytes = rest.as_bytes();
+                return Ok(bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && bytes[2] == b'\\');
+            }
+            if buffer.len() >= 1 << 16 {
+                return Err(HostError::Io);
+            }
+            buffer.resize(n + 1, 0);
+        }
     }
 
     pub(super) fn known_dir(which: KnownDir) -> Option<PathBuf> {
@@ -311,19 +436,47 @@ mod os {
 
 #[cfg(not(windows))]
 mod os {
-    use std::fs::OpenOptions;
+    use std::fs::{self, File, OpenOptions};
     use std::os::unix::fs::OpenOptionsExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use asobia_api::{HostError, KnownDir, RegistryKey, RegistryValue};
+    use asobia_api::{EntryKind, HostError, KnownDir, RegistryKey, RegistryValue};
 
-    /// `O_NONBLOCK` on Linux (x86, x86-64, ARM, AArch64, RISC-V): an open
-    /// of a FIFO returns at once instead of waiting for a writer. Reads of
-    /// regular files are not affected.
-    const O_NONBLOCK: i32 = 0o4000;
+    use super::io_error;
 
-    pub(super) fn no_wait_on_open(options: &mut OpenOptions) {
-        options.custom_flags(O_NONBLOCK);
+    pub(super) fn check_on_disk(_path: &Path) -> Result<(), HostError> {
+        Ok(())
+    }
+
+    /// Follows links, like opening the path would (`~/.steam/steam`).
+    pub(super) fn stat(path: &Path) -> Result<fs::Metadata, HostError> {
+        fs::metadata(path).map_err(|e| io_error(&e))
+    }
+
+    pub(super) fn entry_kind(entry: &fs::DirEntry) -> EntryKind {
+        match entry.file_type() {
+            Ok(t) if t.is_symlink() => EntryKind::Link,
+            Ok(t) if t.is_dir() => EntryKind::Dir,
+            Ok(t) if t.is_file() => EntryKind::File,
+            _ => EntryKind::Other,
+        }
+    }
+
+    /// Opens without following a final link and without waiting on a FIFO;
+    /// only a regular file is kept.
+    pub(super) fn open_regular(path: &Path) -> Result<File, HostError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|e| match e.raw_os_error() {
+                Some(libc::ELOOP) => HostError::InvalidPath,
+                _ => io_error(&e),
+            })?;
+        if !file.metadata().map_err(|e| io_error(&e))?.is_file() {
+            return Err(HostError::InvalidPath);
+        }
+        Ok(file)
     }
 
     pub(super) fn known_dir(which: KnownDir) -> Option<PathBuf> {
@@ -374,6 +527,10 @@ mod tests {
             r"C:\x\lpt9.log",
             r"C:\x\AUX . ",
             r"C:\x\com¹",
+            r"C:\x\NUL:",
+            r"C:\x\CON:",
+            r"C:\x\COM1:",
+            r"C:\x\nul:.txt",
         ] {
             assert!(has_device_name(device), "{device}");
         }
@@ -450,5 +607,102 @@ mod tests {
                 assert_eq!(host.read_registry(&missing), Err(HostError::NotSupported));
             }
         }
+    }
+
+    /// Real links in a temporary folder: a junction (any user may make
+    /// one) and, where this account may, symbolic links, also one to a
+    /// pipe. None is followed: the host refuses them, and a listing shows
+    /// them as links.
+    #[cfg(windows)]
+    #[test]
+    fn windows_links_and_junctions_are_never_followed() {
+        use std::process::Command;
+        let host = LocalHost::new();
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("cover.jpg"), b"x").unwrap();
+        let junction = dir.path().join("junction");
+        let made = Command::new(
+            Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe"),
+        )
+        .args(["/c", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&real)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+        assert!(made.success(), "a junction needs no privilege");
+        let through = junction.join("cover.jpg");
+        assert_eq!(
+            host.read_file(&path(&through), 10),
+            Err(HostError::InvalidPath)
+        );
+        assert_eq!(host.stat(&path(&through)), Err(HostError::InvalidPath));
+        assert_eq!(host.stat(&path(&junction)), Err(HostError::InvalidPath));
+        assert_eq!(
+            host.list_dir(&path(&junction), 10),
+            Err(HostError::InvalidPath)
+        );
+        let listed = host.list_dir(&path(dir.path()), 10).unwrap();
+        let kind = |name: &str| listed.iter().find(|e| e.name == name).map(|e| e.kind);
+        assert_eq!(kind("junction"), Some(EntryKind::Link));
+        assert_eq!(kind("real"), Some(EntryKind::Dir));
+        assert_eq!(
+            host.read_file(&path(&real.join("cover.jpg")), 10).unwrap(),
+            b"x"
+        );
+
+        // Symbolic links need Developer Mode or a privilege; without them
+        // this part cannot be made here and is skipped, saying so.
+        let file_link = dir.path().join("file-link.jpg");
+        let pipe_link = dir.path().join("pipe-link");
+        let to_file = std::os::windows::fs::symlink_file(real.join("cover.jpg"), &file_link);
+        let to_pipe = std::os::windows::fs::symlink_file(r"\\.\pipe\asobia-test-none", &pipe_link);
+        match (to_file, to_pipe) {
+            (Ok(()), Ok(())) => {
+                assert_eq!(
+                    host.read_file(&path(&file_link), 10),
+                    Err(HostError::InvalidPath)
+                );
+                assert_eq!(host.stat(&path(&file_link)), Err(HostError::InvalidPath));
+                assert_eq!(
+                    host.read_file(&path(&pipe_link), 10),
+                    Err(HostError::InvalidPath)
+                );
+            }
+            _ => eprintln!("skipped: this account may not make symbolic links"),
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_final_links_and_fifos_are_not_read() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let host = LocalHost::new();
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.vdf");
+        fs::write(&real, b"x").unwrap();
+        let link = dir.path().join("link.vdf");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            host.read_file(&path(&link), 10),
+            Err(HostError::InvalidPath)
+        );
+        let fifo = dir.path().join("fifo");
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            host.read_file(&path(&fifo), 10),
+            Err(HostError::InvalidPath)
+        );
+        let listed = host.list_dir(&path(dir.path()), 10).unwrap();
+        assert!(
+            listed
+                .iter()
+                .any(|e| e.name == "link.vdf" && e.kind == EntryKind::Link)
+        );
     }
 }
