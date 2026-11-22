@@ -24,11 +24,13 @@
 //! | `config` | options and variables: channel, data folder, Steam folder |
 //! | `serve` | one run: the channel, the threads, the hello deadline, the idle stop |
 //! | `library` | Steam scan into the store, and the store into the served list |
+//! | `accounts` | the store accounts of each game, with their names cleaned |
 //! | `methods` | the protocol methods: `library.list` with paging |
-//! | `log` | `logs/daemon.log`, lines without paths or titles |
+//! | `log` | `logs/daemon.log`, lines without paths, titles or account names |
 
 #![forbid(unsafe_code)]
 
+pub mod accounts;
 pub mod config;
 pub mod library;
 pub mod log;

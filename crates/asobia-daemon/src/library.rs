@@ -14,6 +14,8 @@
 //! vault); and a game whose copies are gone but that has snapshots (its
 //! saves are still there). Tools, DLC and redistributables never become
 //! games.
+//!
+//! Each game lists the store accounts that have it (`accounts.rs`).
 
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -28,6 +30,8 @@ use asobia_rpc::methods::library::{GameSummary, Protection};
 use asobia_saves::GameKey;
 use asobia_store::{Game, Reader, Store, StoreError, StoredCopy};
 use jiff::Timestamp;
+
+use crate::accounts::AccountBook;
 
 /// The namespace of Steam app ids in a game's external ids.
 const STEAM_NAMESPACE: &str = "steam";
@@ -252,6 +256,7 @@ fn skippable(error: &StoreError) -> bool {
 /// The games as the window gets them; see the module docs for which.
 fn build_games(r: &Reader<'_>, host: &dyn HostApi) -> Result<Vec<GameSummary>, StoreError> {
     let mut out = Vec::new();
+    let mut accounts = AccountBook::default();
     for game in r.games()? {
         if game.hidden {
             continue;
@@ -300,6 +305,7 @@ fn build_games(r: &Reader<'_>, host: &dyn HostApi) -> Result<Vec<GameSummary>, S
                 Protection::UnknownPaths
             },
             trailer: None,
+            accounts: accounts.of_game(r, &game.key)?,
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));

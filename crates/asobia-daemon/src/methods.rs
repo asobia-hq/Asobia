@@ -100,6 +100,7 @@ mod tests {
                     seed_color: None,
                     protection: Protection::UnknownPaths,
                     trailer: None,
+                    accounts: Vec::new(),
                 })
                 .collect(),
         }

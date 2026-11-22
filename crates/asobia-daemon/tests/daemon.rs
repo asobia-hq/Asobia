@@ -9,13 +9,14 @@
 //!
 //! | App | What |
 //! |---|---|
-//! | 10 "Fake Ten" | installed, with a cover, 97 minutes of Steam play time |
+//! | 10 "Fake Ten" | installed, with a cover, 97 minutes on account 1001 and 5 on 1002 |
 //! | 20 "The Fake Twenty" | installed, no pictures |
-//! | 70 "Fake Seventy" | not installed, played (a last play time), with a cover |
+//! | 70 "Fake Seventy" | not installed, played on 1001 (a last play time), with a cover |
 //! | 75 "Fake Seventy-Five" | not installed, never played, with a cover: not in the library |
 //! | 80 "Fake SDK" | an installed tool: never a game |
 //!
-//! One account, "Player" (1001), with a `localconfig.vdf`.
+//! Accounts: 1001 "Player" (most recent) and 1002, whose name carries a
+//! bidi override, a tab and spaces around it; both with a `localconfig.vdf`.
 
 // `allow-unwrap-in-tests` covers `#[test]` functions only, not the helpers
 // of an integration test.
@@ -97,7 +98,14 @@ fn fake_steam(root: &Path) -> PathBuf {
     write(
         &steam.join("config/loginusers.vdf"),
         "\"users\"\n{\n\t\"76561197960266729\"\n\t{\n\t\t\"PersonaName\"\t\t\"Player\"\n\
-         \t\t\"MostRecent\"\t\t\"1\"\n\t\t\"Timestamp\"\t\t\"1700000500\"\n\t}\n}\n",
+         \t\t\"MostRecent\"\t\t\"1\"\n\t\t\"Timestamp\"\t\t\"1700000500\"\n\t}\n\
+         \t\"76561197960266730\"\n\t{\n\t\t\"PersonaName\"\t\t\" Second\u{202E}\tOne \"\n\
+         \t\t\"Timestamp\"\t\t\"1700000400\"\n\t}\n}\n",
+    );
+    write(
+        &steam.join("userdata/1002/config/localconfig.vdf"),
+        "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"Apps\"\n{\n\
+         \"10\"\n{\n\"Playtime\"\t\"5\"\n}\n}\n}\n}\n}\n}\n",
     );
     write(
         &steam.join("userdata/1001/config/localconfig.vdf"),
@@ -217,9 +225,9 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
     let library = Library::new(store.clone(), Arc::new(host));
     let summary = sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
     assert_eq!(summary.games, 3, "{summary:?}");
-    assert_eq!(summary.accounts, 1);
-    // 10 and 70; 75 has no copy (never played, so not in the library).
-    assert_eq!(summary.playtimes, 2);
+    assert_eq!(summary.accounts, 2);
+    // 10 twice and 70; 75 has no copy (never played, so not in the library).
+    assert_eq!(summary.playtimes, 3);
     assert_eq!(library.refresh().unwrap(), 3);
     let view = library.view();
     let ids: Vec<&str> = view.games.iter().map(|g| g.id.0.as_str()).collect();
@@ -233,8 +241,27 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
     assert_eq!(ten.provider, "steam");
     assert_eq!(ten.provider_name.as_deref(), Some("Steam"));
     assert!(ten.installed);
-    assert_eq!(ten.playtime_s, 97 * 60);
+    // Steam's counts of both accounts (Asobia's own sessions would win if larger).
+    assert_eq!(ten.playtime_s, (97 + 5) * 60);
     assert_eq!(ten.last_played.map(|t| t.as_second()), Some(1_700_000_000));
+    // Both accounts, the one played longest first, keys of the daemon's own,
+    // the second name cleaned (no bidi override, one space, trimmed).
+    let accounts: Vec<(&str, Option<&str>, bool, u64)> = ten
+        .accounts
+        .iter()
+        .map(|a| (a.key.as_str(), a.name.as_deref(), a.played, a.playtime_s))
+        .collect();
+    assert_eq!(
+        accounts,
+        [
+            ("steam-1", Some("Player"), true, 97 * 60),
+            ("steam-2", Some("Second One"), true, 5 * 60),
+        ]
+    );
+    let seventy = &view.games[2];
+    assert_eq!(seventy.accounts.len(), 1);
+    assert!(seventy.accounts[0].played && seventy.accounts[0].playtime_s == 0);
+    assert!(view.games[1].accounts.is_empty(), "nobody played 20");
     let cover = ten.cover.as_deref().unwrap();
     assert!(
         Path::new(cover).starts_with(&s.steam) && cover.ends_with("library_600x900.jpg"),
@@ -245,7 +272,7 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
         view.games[1].cover, None,
         "no picture: the window draws one"
     );
-    assert!(!view.games[2].installed, "owned, not installed");
+    assert!(!view.games[2].installed, "played, not installed");
     let first_version = view.version;
 
     // The same scan again changes nothing, so cursors stay valid.

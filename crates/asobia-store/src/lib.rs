@@ -75,6 +75,8 @@ pub use migrate::{Migrated, SCHEMA_VERSION};
 pub use rebuild::{IndexProblem, ProblemKind, SyncReport, VaultIndex};
 pub use restores::{RestoreRecord, RestoreState};
 pub use save_rules::SaveConfig;
-pub use sessions::{EndReason, MAX_SESSION_SECONDS, Playtime, Session, SessionOrigin};
+pub use sessions::{
+    EndReason, ImportedPlaytime, MAX_SESSION_SECONDS, Playtime, Session, SessionOrigin,
+};
 pub use snapshots::{IndexGeneration, SnapshotRow};
 pub use store::{Health, Store};

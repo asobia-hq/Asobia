@@ -16,6 +16,8 @@
 //! | `core.hello` | [`handshake::HelloParams`] | [`handshake::HelloResult`] |
 //! | `library.list` | [`library::LibraryListParams`] | [`library::LibraryListResult`] (paged) |
 //! | `game.get` | [`GameRef`] | [`library::GameDetails`] |
+//! | `game.install` (1.1) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
+//! | `game.trailer` (1.1) | [`GameRef`] | [`library::GameTrailerResult`] |
 //! | `saves.list` | [`GameRef`] | [`saves::SavesListResult`] |
 //! | `saves.snapshot` | [`saves::SnapshotParams`] | [`jobs::JobTicket`] |
 //! | `saves.restore.plan` | [`saves::RestoreTarget`] | [`saves::RestorePlan`] |
@@ -38,7 +40,7 @@ pub mod saves;
 
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion =
-    handshake::ProtocolVersion { major: 1, minor: 0 };
+    handshake::ProtocolVersion { major: 1, minor: 1 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`
 /// or `local-<uuid>`. Stable across devices.

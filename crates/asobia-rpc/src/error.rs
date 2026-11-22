@@ -77,8 +77,18 @@ pub mod codes {
     pub const UNKNOWN_GAME: Code = code(1101, "library.unknown_game", false);
     /// The library changed since the first page of a listing; list again.
     pub const CURSOR_EXPIRED: Code = code(1102, "library.cursor_expired", false);
+    /// `game.install`: the game has no store copy Asobia can install from,
+    /// or it is installed already.
+    pub const NOT_INSTALLABLE: Code = code(1103, "library.not_installable", false);
+    /// `game.install`: the store's client could not be opened.
+    pub const STORE_UNAVAILABLE: Code = code(1104, "library.store_unavailable", true);
     /// No running job with this id (finished jobs are forgotten).
     pub const UNKNOWN_JOB: Code = code(1201, "jobs.unknown_job", false);
+    /// A network request failed (offline, a timeout, an odd answer), now or
+    /// a moment ago (failures are remembered briefly).
+    pub const NET_UNAVAILABLE: Code = code(1301, "net.unavailable", true);
+    /// Asobia holds back so as not to go over the service's limit.
+    pub const NET_RATE_LIMITED: Code = code(1302, "net.rate_limited", true);
 
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
@@ -110,7 +120,11 @@ pub mod codes {
         RESULT_TOO_LARGE,
         UNKNOWN_GAME,
         CURSOR_EXPIRED,
+        NOT_INSTALLABLE,
+        STORE_UNAVAILABLE,
         UNKNOWN_JOB,
+        NET_UNAVAILABLE,
+        NET_RATE_LIMITED,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,
         NOTHING_TO_UNDO,
