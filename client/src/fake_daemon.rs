@@ -23,6 +23,14 @@
 //! there, such as a trailer a real daemon downloaded, to watch it play). The hostile mode
 //! answers a URL and a `file:` share there, which the window must not play.
 //!
+//! Settings (protocol 1.2): `settings.get` and `settings.set` against the real allowlist
+//! (`asobia_rpc::methods::settings`), kept in memory for the life of the process (so a
+//! reload or a second connection sees them, a new window starts from the defaults). The
+//! trailer cache is made up: [`FAKE_CACHE_BYTES`] in [`FAKE_CACHE_TRAILERS`] trailers until it
+//! is cleared. The `fail` mode answers every settings call with `rpc.internal` (the window
+//! must show its defaults and say so); the `hostile` mode keeps values of the wrong types
+//! for some keys, which the window must read as their defaults.
+//!
 //! Trailers: with `ASOBIA_FAKE_TRAILERS` set to a folder (the synthetic clips of
 //! `assets/trailers`, made by `scripts/make-trailers.ps1`; `scripts/env.ps1` sets it), a few
 //! games get a trailer there, as the absolute path a daemon's media cache would give. Unset,
@@ -32,21 +40,29 @@
 //! there), the two games without a colour of their own get a cover from it, so the window
 //! takes their colours from the pictures. Unset, every game gets the generated cover.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use asobia_rpc::error::codes;
-use asobia_rpc::method::NoResult;
+use asobia_rpc::method::{NoParams, NoResult};
 use asobia_rpc::methods::library::{
     GameAccount, GameDetails, GameGet, GameInstall, GameSummary, GameTrailer, GameTrailerResult,
     LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult, PlayState, Protection,
 };
+use asobia_rpc::methods::media::{
+    TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
+};
 use asobia_rpc::methods::saves::{SavesList, SavesListResult, SnapshotKind, SnapshotSummary};
+use asobia_rpc::methods::settings::{
+    self as settings, SETTINGS, SettingsGet, SettingsGetParams, SettingsGetResult, SettingsSet,
+    SettingsSetParams, SettingsSetResult,
+};
 use asobia_rpc::methods::{GameId, GameRef, SnapshotId};
 use asobia_rpc::transport::MemoryTransport;
 use asobia_rpc::{CallContext, EventBus, Limits, Router, RpcError, Server, ServerInfo, loopback};
 use jiff::{SignedDuration, Timestamp};
+use serde_json::{Map, Value};
 
 /// How the fake daemon behaves (`ASOBIA_FAKE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +103,13 @@ pub fn start_in(mode: Mode) -> std::io::Result<(MemoryTransport, EventBus)> {
     let info = ServerInfo {
         name: "asobia-fake-daemon".into(),
         version: env!("CARGO_PKG_VERSION").into(),
-        features: vec!["saves".into(), "install".into(), "trailers".into()],
+        features: vec![
+            "saves".into(),
+            "install".into(),
+            "trailers".into(),
+            "settings".into(),
+            "trailer_cache".into(),
+        ],
     };
     let server = Server::new(router(mode), info);
     let events = server.events();
@@ -111,6 +133,61 @@ pub fn install_calls() -> usize {
 
 static INSTALL_CALLS: AtomicUsize = AtomicUsize::new(0);
 
+/// The made-up trailer cache: its size until it is cleared, and how many trailers.
+pub const FAKE_CACHE_BYTES: u64 = 312 * 1024 * 1024 + 417 * 1024;
+pub const FAKE_CACHE_TRAILERS: u32 = 7;
+/// The real daemon's cap (`trailers::media::Caps`).
+const FAKE_CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
+static CACHE_BYTES: AtomicU64 = AtomicU64::new(FAKE_CACHE_BYTES);
+
+/// The settings stored in this process: shared by every fake daemon and connection.
+fn stored_settings() -> &'static Mutex<Map<String, Value>> {
+    static STORED: std::sync::OnceLock<Mutex<Map<String, Value>>> = std::sync::OnceLock::new();
+    STORED.get_or_init(|| Mutex::new(Map::new()))
+}
+
+/// `settings.get` as the daemon answers it: the stored value, else the default.
+fn settings_get(mode: Mode, params: &SettingsGetParams) -> Result<SettingsGetResult, RpcError> {
+    if mode == Mode::Fail {
+        return Err(RpcError::internal());
+    }
+    let stored = stored_settings()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let keys: Vec<&str> = if params.keys.is_empty() {
+        SETTINGS.iter().map(|s| s.key).collect()
+    } else {
+        params.keys.iter().map(String::as_str).collect()
+    };
+    let mut values = Map::new();
+    for key in keys {
+        let spec = settings::known(key)?;
+        let value = match (mode, spec.key) {
+            // Values of the wrong type, as a broken daemon might send: the window must read
+            // them as the defaults.
+            (Mode::Hostile, settings::keys::THEME) => Value::from(42),
+            (Mode::Hostile, settings::keys::HIDDEN_ACCOUNTS) => Value::from("steam-1"),
+            (Mode::Hostile, settings::keys::LANGUAGE) => Value::from("<b>ru</b>"),
+            _ => spec.read(stored.get(spec.key)),
+        };
+        values.insert(spec.key.to_owned(), value);
+    }
+    Ok(SettingsGetResult { values })
+}
+
+fn settings_set(mode: Mode, params: &SettingsSetParams) -> Result<SettingsSetResult, RpcError> {
+    if mode == Mode::Fail {
+        return Err(RpcError::internal());
+    }
+    let value = settings::check(&params.key, &params.value)?;
+    stored_settings()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(params.key.clone(), value.clone());
+    Ok(SettingsSetResult { value })
+}
+
 /// The game whose trailer only `game.trailer` gives (none in its listing).
 pub const ONLINE_TRAILER_ID: &str = "steam-900005";
 
@@ -133,6 +210,22 @@ fn router(mode: Mode) -> Router {
     let trailer = Arc::clone(&library);
     let saves = library;
     Router::new()
+        .method::<SettingsGet, _>(move |params: SettingsGetParams, _| settings_get(mode, &params))
+        .method::<SettingsSet, _>(move |params: SettingsSetParams, _| settings_set(mode, &params))
+        .method::<TrailerCacheGet, _>(|_: NoParams, _| {
+            let bytes = CACHE_BYTES.load(Ordering::Acquire);
+            Ok(TrailerCache {
+                bytes,
+                trailers: if bytes == 0 { 0 } else { FAKE_CACHE_TRAILERS },
+                limit_bytes: FAKE_CACHE_LIMIT,
+            })
+        })
+        .method::<TrailerCacheClear, _>(|_: NoParams, _| {
+            Ok(TrailerCacheCleared {
+                freed_bytes: CACHE_BYTES.swap(0, Ordering::AcqRel),
+                left_bytes: 0,
+            })
+        })
         .method::<LibraryList, _>(move |params: LibraryListParams, ctx| {
             if mode == Mode::Fail && !failed_once.swap(true, Ordering::AcqRel) {
                 return Err(RpcError::internal());
@@ -382,6 +475,10 @@ fn trailer_clip(clip: &str) -> Option<String> {
     )
 }
 
+/// The keys of the two made-up accounts, shaped like the daemon's (`steam-` and 10 hex digits).
+pub const KITSUNE: &str = "steam-4b1d7c0a9e";
+pub const MORI: &str = "steam-c3f08e2d51";
+
 /// The made-up accounts of a game: Steam games played for a while list "Kitsune" with the
 /// time, and the long-played ones "Mori" too (with a tenth of it); a game nobody played lists
 /// none.
@@ -399,10 +496,10 @@ fn accounts_for(game: &GameSummary) -> Vec<GameAccount> {
     let mut accounts = Vec::new();
     // A game that is not installed was played on the second account only.
     if game.installed {
-        accounts.push(account("steam-1", "Kitsune", game.playtime_s));
+        accounts.push(account(KITSUNE, "Kitsune", game.playtime_s));
     }
     if !game.installed || game.playtime_s >= 20 * 3600 {
-        accounts.push(account("steam-2", "Mori", game.playtime_s / 10));
+        accounts.push(account(MORI, "Mori", game.playtime_s / 10));
     }
     accounts
 }
@@ -732,15 +829,44 @@ mod tests {
         let keys = |id: &str| -> Vec<String> {
             by_id(id).accounts.iter().map(|a| a.key.clone()).collect()
         };
-        assert_eq!(keys("steam-900001"), ["steam-1", "steam-2"]);
-        assert_eq!(keys("steam-900002"), ["steam-1"]);
-        assert_eq!(
-            keys("steam-900003"),
-            ["steam-2"],
-            "not installed: one account"
-        );
+        assert_eq!(keys("steam-900001"), [KITSUNE, MORI]);
+        assert_eq!(keys("steam-900002"), [KITSUNE]);
+        assert_eq!(keys("steam-900003"), [MORI], "not installed: one account");
         assert!(keys("steam-900004").is_empty(), "never played");
         assert!(keys("local-0193a5e2-0001").is_empty(), "not a store game");
+    }
+
+    #[test]
+    fn settings_are_checked_and_kept_for_the_process() {
+        let first = client(Mode::Normal);
+        let set = |key: &str, value: Value| {
+            first.call::<SettingsSet>(&SettingsSetParams {
+                key: key.into(),
+                value,
+            })
+        };
+        set("ui.color_source", Value::from("brand")).unwrap();
+        let err = set("ui.color_source", Value::from("plaid")).unwrap_err();
+        assert!(matches!(err, CallError::Rpc(e) if e.kind == "settings.invalid_value"));
+        let err = set("ui.nope", Value::from(true)).unwrap_err();
+        assert!(matches!(err, CallError::Rpc(e) if e.kind == "settings.unknown_key"));
+        // Another connection (a reload) sees it.
+        let values = client(Mode::Normal)
+            .call::<SettingsGet>(&SettingsGetParams::default())
+            .unwrap()
+            .values;
+        assert_eq!(values.len(), SETTINGS.len());
+        assert_eq!(values["ui.color_source"], Value::from("brand"));
+        set("ui.color_source", Value::from("cover")).unwrap();
+        let hostile = client(Mode::Hostile)
+            .call::<SettingsGet>(&SettingsGetParams::default())
+            .unwrap()
+            .values;
+        assert_eq!(hostile["ui.theme"], Value::from(42));
+        let err = client(Mode::Fail)
+            .call::<SettingsGet>(&SettingsGetParams::default())
+            .unwrap_err();
+        assert!(matches!(err, CallError::Rpc(e) if e.kind == "rpc.internal"));
     }
 
     #[test]

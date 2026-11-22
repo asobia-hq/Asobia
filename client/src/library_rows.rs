@@ -231,6 +231,12 @@ impl Row {
         {
             return false;
         }
+        if !filter.hidden.is_empty()
+            && !self.accounts.is_empty()
+            && self.accounts.iter().all(|a| filter.hidden.contains(&a.key))
+        {
+            return false;
+        }
         if flags & FILTER_INSTALLED != 0 && !self.installed {
             return false;
         }
@@ -333,12 +339,14 @@ pub fn rows(games: &[GameSummary]) -> (Vec<Row>, usize) {
 /// The filters of the library: flags ([`FILTER_INSTALLED`], [`FILTER_RECENT`]), the stores
 /// (provider ids) whose games are shown, and the accounts (keys) whose games are shown (a game
 /// any of them has). No stores means every store, no accounts every account, as no flags means
-/// every game.
+/// every game. `hidden` are the accounts the settings hide (`library.hidden_accounts`): a
+/// game that only they have is not shown; a game no account is known for always is.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
     pub flags: i32,
     pub stores: Vec<String>,
     pub accounts: Vec<String>,
+    pub hidden: Vec<String>,
 }
 
 /// The accounts the library's games have, as (key, name): the most games first, then by key.
@@ -773,6 +781,7 @@ mod tests {
                 flags: FILTER_INSTALLED,
                 stores: vec!["manual".into()],
                 accounts: Vec::new(),
+                hidden: vec!["steam-1".into()],
             },
         ] {
             for query in ["", "bra", "zzz"] {
@@ -826,6 +835,15 @@ mod tests {
         assert_eq!(shown(&by(&[])), ["A", "B", "C"]);
         assert!(shown(&by(&["steam-9"])).is_empty());
         assert_eq!(count(&r, "", &by(&["steam-2"]), NOW), 1);
+        // Hidden by the settings: a game only hidden accounts have goes, one that another
+        // account has too stays, and one without accounts always stays.
+        let hide = |keys: &[&str]| Filter {
+            hidden: keys.iter().map(|k| (*k).to_owned()).collect(),
+            ..Filter::default()
+        };
+        assert_eq!(shown(&hide(&["steam-1"])), ["B", "C"]);
+        assert_eq!(shown(&hide(&["steam-2"])), ["A", "B", "C"]);
+        assert_eq!(shown(&hide(&["steam-1", "steam-2"])), ["C"]);
     }
 
     #[test]

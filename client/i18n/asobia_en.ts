@@ -18,6 +18,18 @@
             <source>%1 h</source>
             <translation>%1 h</translation>
         </message>
+        <message id="format.megabytes">
+            <source>%1 MB</source>
+            <translation>%1 MB</translation>
+        </message>
+        <message id="format.kilobytes">
+            <source>%1 KB</source>
+            <translation>%1 KB</translation>
+        </message>
+        <message id="format.gigabytes">
+            <source>%1 GB</source>
+            <translation>%1 GB</translation>
+        </message>
         <message id="format.today">
             <source>Today</source>
             <translation>Today</translation>
@@ -120,6 +132,14 @@
         <message id="error.unsupported">
             <source>This Asobia service cannot start downloads.</source>
             <translation>This Asobia service cannot start downloads.</translation>
+        </message>
+        <message id="error.setting_not_saved">
+            <source>The setting could not be kept. Try again in a moment.</source>
+            <translation>The setting could not be kept. Try again in a moment.</translation>
+        </message>
+        <message id="error.setting_invalid">
+            <source>This value does not fit the setting.</source>
+            <translation>This value does not fit the setting.</translation>
         </message>
         <message id="error.unknown">
             <source>Something went wrong.</source>
@@ -232,10 +252,6 @@
         <message id="soon.stores.body">
             <source>Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves.</source>
             <translation>Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves.</translation>
-        </message>
-        <message id="soon.settings.body">
-            <source>Theme, grid density and the Feather mode for modest hardware.</source>
-            <translation>Theme, grid density and the Feather mode for modest hardware.</translation>
         </message>
         <message id="game.back">
             <source>Back to the library</source>
@@ -481,6 +497,277 @@
                 <numerusform>Show %n game</numerusform>
                 <numerusform>Show %n games</numerusform>
             </translation>
+        </message>
+        <message id="settings.cache.freed">
+            <source>Freed %1</source>
+            <translation>Freed %1</translation>
+        </message>
+        <message id="settings.account.unnamed">
+            <source>Unnamed account</source>
+            <translation>Unnamed account</translation>
+        </message>
+        <message id="settings.accounts.none">
+            <source>No store accounts yet</source>
+            <translation>No store accounts yet</translation>
+        </message>
+        <message id="settings.accounts.none.body">
+            <source>Accounts of Steam on this computer show up here once the library has them.</source>
+            <translation>Accounts of Steam on this computer show up here once the library has them.</translation>
+        </message>
+        <message id="settings.appearance">
+            <source>Appearance</source>
+            <translation>Appearance</translation>
+        </message>
+        <message id="settings.appearance.body">
+            <source>How the window looks and moves</source>
+            <translation>How the window looks and moves</translation>
+        </message>
+        <message id="settings.theme">
+            <source>Theme</source>
+            <translation>Theme</translation>
+        </message>
+        <message id="settings.theme.body">
+            <source>Light, dark, or as the system has it</source>
+            <translation>Light, dark, or as the system has it</translation>
+        </message>
+        <message id="settings.theme.system">
+            <source>System</source>
+            <translation>System</translation>
+        </message>
+        <message id="settings.theme.light">
+            <source>Light</source>
+            <translation>Light</translation>
+        </message>
+        <message id="settings.theme.dark">
+            <source>Dark</source>
+            <translation>Dark</translation>
+        </message>
+        <message id="settings.color">
+            <source>Window colour</source>
+            <translation>Window colour</translation>
+        </message>
+        <message id="settings.color.body">
+            <source>From the game you look at, or Asobia's own</source>
+            <translation>From the game you look at, or Asobia's own</translation>
+        </message>
+        <message id="settings.color.cover">
+            <source>Game cover</source>
+            <translation>Game cover</translation>
+        </message>
+        <message id="settings.color.brand">
+            <source>Asobia</source>
+            <translation>Asobia</translation>
+        </message>
+        <message id="settings.motion">
+            <source>Less motion</source>
+            <translation>Less motion</translation>
+        </message>
+        <message id="settings.motion.body">
+            <source>Shorter, calmer movement, and no trailers</source>
+            <translation>Shorter, calmer movement, and no trailers</translation>
+        </message>
+        <message id="settings.language">
+            <source>Language</source>
+            <translation>Language</translation>
+        </message>
+        <message id="settings.language.body">
+            <source>Changes at once, no restart</source>
+            <translation>Changes at once, no restart</translation>
+        </message>
+        <message id="settings.library">
+            <source>Library</source>
+            <translation>Library</translation>
+        </message>
+        <message id="settings.library.body">
+            <source>Which games the library shows</source>
+            <translation>Which games the library shows</translation>
+        </message>
+        <message id="settings.not_installed">
+            <source>Games that are not installed</source>
+            <translation>Games that are not installed</translation>
+        </message>
+        <message id="settings.not_installed.body">
+            <source>Games your accounts own or played, ready to download</source>
+            <translation>Games your accounts own or played, ready to download</translation>
+        </message>
+        <message id="settings.accounts">
+            <source>Store accounts</source>
+            <translation>Store accounts</translation>
+        </message>
+        <message id="settings.trailers">
+            <source>Trailers and network</source>
+            <translation>Trailers and network</translation>
+        </message>
+        <message id="settings.trailers.body">
+            <source>What plays, and what Asobia may fetch</source>
+            <translation>What plays, and what Asobia may fetch</translation>
+        </message>
+        <message id="settings.trailers.play">
+            <source>Trailers</source>
+            <translation>Trailers</translation>
+        </message>
+        <message id="settings.trailers.play.body">
+            <source>On a card you rest on, and behind the game page</source>
+            <translation>On a card you rest on, and behind the game page</translation>
+        </message>
+        <message id="settings.trailers.sound">
+            <source>Trailer sound</source>
+            <translation>Trailer sound</translation>
+        </message>
+        <message id="settings.trailers.sound.soon">
+            <source>Trailers are silent for now. Sound comes later.</source>
+            <translation>Trailers are silent for now. Sound comes later.</translation>
+        </message>
+        <message id="settings.trailers.download">
+            <source>Download trailers from Steam</source>
+            <translation>Download trailers from Steam</translation>
+        </message>
+        <message id="settings.trailers.download.body">
+            <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
+            <translation>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</translation>
+        </message>
+        <message id="settings.cache">
+            <source>Trailer cache</source>
+            <translation>Trailer cache</translation>
+        </message>
+        <message id="settings.saves">
+            <source>Saves</source>
+            <translation>Saves</translation>
+        </message>
+        <message id="settings.saves.body">
+            <source>Snapshots and rollback</source>
+            <translation>Snapshots and rollback</translation>
+        </message>
+        <message id="settings.saves.soon">
+            <source>Coming soon</source>
+            <translation>Coming soon</translation>
+        </message>
+        <message id="settings.saves.soon.body">
+            <source>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</source>
+            <translation>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</translation>
+        </message>
+        <message id="settings.about">
+            <source>About</source>
+            <translation>About</translation>
+        </message>
+        <message id="settings.about.body">
+            <source>Version, licences, how Asobia is made</source>
+            <translation>Version, licences, how Asobia is made</translation>
+        </message>
+        <message id="settings.ai">
+            <source>Made with AI assistants, openly</source>
+            <translation>Made with AI assistants, openly</translation>
+        </message>
+        <message id="settings.ai.body">
+            <source>Most of the code is written by AI coding assistants, directed by the maintainer, who decides what gets built and what ships. Every change passes the same tests and checks.</source>
+            <translation>Most of the code is written by AI coding assistants, directed by the maintainer, who decides what gets built and what ships. Every change passes the same tests and checks.</translation>
+        </message>
+        <message id="settings.licences">
+            <source>Made with</source>
+            <translation>Made with</translation>
+        </message>
+        <message id="settings.licence.qt">
+            <source>The window's toolkit, as separate libraries you can replace</source>
+            <translation>The window's toolkit, as separate libraries you can replace</translation>
+        </message>
+        <message id="settings.licence.ffmpeg">
+            <source>Plays the trailers, through Qt Multimedia, as separate libraries</source>
+            <translation>Plays the trailers, through Qt Multimedia, as separate libraries</translation>
+        </message>
+        <message id="settings.licence.font">
+            <source>The typeface</source>
+            <translation>The typeface</translation>
+        </message>
+        <message id="settings.licence.material">
+            <source>The icons, and the shapes of buttons and badges</source>
+            <translation>The icons, and the shapes of buttons and badges</translation>
+        </message>
+        <message id="settings.licence.crates">
+            <source>Rust crates</source>
+            <translation>Rust crates</translation>
+        </message>
+        <message id="settings.licence.crates.body">
+            <source>cxx-qt, material-colors, serde, rusqlite and others, under MIT, Apache-2.0 and similar licences</source>
+            <translation>cxx-qt, material-colors, serde, rusqlite and others, under MIT, Apache-2.0 and similar licences</translation>
+        </message>
+        <message id="settings.licence.texts">
+            <source>Licence texts</source>
+            <translation>Licence texts</translation>
+        </message>
+        <message id="settings.licence.texts.body">
+            <source>The full texts come with the release package, which is not built yet.</source>
+            <translation>The full texts come with the release package, which is not built yet.</translation>
+        </message>
+        <message id="settings.search">
+            <source>Search the settings</source>
+            <translation>Search the settings</translation>
+        </message>
+        <message id="settings.offline">
+            <source>The Asobia service is not reachable, so these are the defaults. Changes apply to this window until it closes.</source>
+            <translation>The Asobia service is not reachable, so these are the defaults. Changes apply to this window until it closes.</translation>
+        </message>
+        <message id="settings.nothing">
+            <source>No setting matches “%1”</source>
+            <translation>No setting matches “%1”</translation>
+        </message>
+        <message id="settings.nothing.body">
+            <source>Try another word, or clear the search</source>
+            <translation>Try another word, or clear the search</translation>
+        </message>
+        <message id="settings.nothing.clear">
+            <source>Clear the search</source>
+            <translation>Clear the search</translation>
+        </message>
+        <message id="settings.about.versions">
+            <source>Window %1 · service %2</source>
+            <translation>Window %1 · service %2</translation>
+        </message>
+        <message id="settings.about.version">
+            <source>Window %1</source>
+            <translation>Window %1</translation>
+        </message>
+        <message id="settings.about.licence">
+            <source>Open source, MIT OR Apache-2.0. No ads, no telemetry.</source>
+            <translation>Open source, MIT OR Apache-2.0. No ads, no telemetry.</translation>
+        </message>
+        <message id="settings.trailers.play.motion">
+            <source>Off while there is less motion</source>
+            <translation>Off while there is less motion</translation>
+        </message>
+        <message id="settings.cache.unknown">
+            <source>The size is not known: the Asobia service does not answer</source>
+            <translation>The size is not known: the Asobia service does not answer</translation>
+        </message>
+        <message id="settings.cache.empty">
+            <source>Empty</source>
+            <translation>Empty</translation>
+        </message>
+        <message id="settings.cache.size" numerus="yes">
+            <source>%1 in %n trailer(s), up to %2</source>
+            <translation>
+                <numerusform>%1 in %n trailer, up to %2</numerusform>
+                <numerusform>%1 in %n trailers, up to %2</numerusform>
+            </translation>
+        </message>
+        <message id="settings.cache.clear">
+            <source>Clear</source>
+            <translation>Clear</translation>
+        </message>
+        <message id="settings.cache.confirm">
+            <source>Delete %1 of trailers? They download again the next time a game page wants one.</source>
+            <translation>Delete %1 of trailers? They download again the next time a game page wants one.</translation>
+        </message>
+        <message id="settings.cache.keep">
+            <source>Keep</source>
+            <translation>Keep</translation>
+        </message>
+        <message id="settings.cache.delete">
+            <source>Delete</source>
+            <translation>Delete</translation>
+        </message>
+        <message id="settings.nav">
+            <source>Sections</source>
+            <translation>Sections</translation>
         </message>
     </context>
 </TS>

@@ -72,6 +72,12 @@ Window {
     readonly property alias windowControls: windowControls
     readonly property alias titleBand: titleBand
     readonly property Item navRail: rail
+    // The settings page (pages/Settings.qml) and the settings themselves (parts/SettingsState.qml).
+    readonly property alias settingsPage: settingsPage
+    readonly property alias prefs: prefs
+    readonly property bool settingsOpen: rail.current === rail.settingsIndex
+    // Where Esc (or Back) from the settings goes.
+    property int lastDestination: 0
 
     // No system title bar (Windows): the window draws its own buttons, and the system still
     // moves, snaps and resizes it (cpp/window_frame.h). Elsewhere the system frame stays.
@@ -122,17 +128,26 @@ Window {
         }
     }
 
+    // The user's settings: their values and what each changes. The daemon's values arrive
+    // with the first load; until then (and without a daemon) the defaults apply.
+    SettingsState {
+        id: prefs
+        backend: appBackend
+        shell: app
+        systemReducedMotion: frame.reducedMotion
+    }
+
     Component.onCompleted: {
         // Placed once. Left as bindings, x and y would re-centre the window whenever it is
         // resized from an edge or moved to another screen.
         x = x
         y = y
-        Theme.reducedMotion = frame.reducedMotion
-        // The Feather mode, until the settings page exists: no trailers (later: light effects).
+        // The Feather mode: no trailers (later: light effects). Not a setting before release.
         Theme.feather = appBackend.env("ASOBIA_FEATHER") === "1"
         Theme.setScheme(appBackend.brandScheme(), false)
-        if (appBackend.env("ASOBIA_THEME") === "light")
-            Theme.setDark(false, false)
+        // The defaults (theme "system" reads ASOBIA_THEME, then the system's), until the
+        // daemon's values arrive.
+        prefs.applyAll(false)
         appBackend.load()
         entranceClose.start()
         libraryPage.focusCards()
@@ -307,9 +322,10 @@ Window {
         tintId = id
         applyTint()
     }
-    // The scheme of `tintId`, once it is known (see schemeReady above).
+    // The scheme of `tintId`, once it is known (see schemeReady above). With Asobia's own
+    // colours chosen in the settings (`ui.color_source`), always the brand's.
     function applyTint() {
-        const s = appBackend.requestScheme(tintId)
+        const s = prefs.brandColours ? appBackend.brandScheme() : appBackend.requestScheme(tintId)
         if (s !== "")
             Theme.setScheme(s, true)
     }
@@ -329,7 +345,7 @@ Window {
     }
     function cycleVariant() {
         const name = appBackend.cycleVariant()
-        const s = tintId !== "" ? appBackend.requestScheme(tintId) : appBackend.brandScheme()
+        const s = tintId !== "" && !prefs.brandColours ? appBackend.requestScheme(tintId) : appBackend.brandScheme()
         if (s !== "")
             Theme.setScheme(s, true)
         const labels = {
@@ -346,6 +362,38 @@ Window {
         }
         //% "Scheme %1"
         notify(qsTrId("shell.variant_changed").arg(labels[name] || name), "palette")
+    }
+
+    // The colour source setting changed: the brand's colours, or back to the game's.
+    function colourSourceChanged(animate) {
+        if (prefs.brandColours || tintId === "")
+            Theme.setScheme(appBackend.brandScheme(), animate)
+        else
+            applyTint()
+    }
+    // The rail's and the library's theme buttons, Ctrl+T: the other look, kept as a setting.
+    function toggleTheme() {
+        prefs.set("ui.theme", Theme.dark ? "light" : "dark")
+    }
+
+    // ---- the settings page: a destination of its own (the rail's settings button)
+    function openSettings() {
+        if (settingsOpen)
+            return
+        if (detailOpen)
+            closeDetail()
+        closeFilters()
+        lastDestination = rail.current
+        rail.current = rail.settingsIndex
+        settingsPage.opened()
+        settingsPage.focusStart()
+    }
+    function closeSettings() {
+        if (!settingsOpen)
+            return
+        rail.current = lastDestination
+        if (rail.current === 0)
+            libraryPage.focusCards()
     }
 
     // ---- game page (container transform)
@@ -480,6 +528,11 @@ Window {
         id: findShortcut
         sequences: [StandardKey.Find]
         onActivated: {
+            // On the settings page: its own search.
+            if (app.settingsOpen) {
+                app.settingsPage.search.focusSearch()
+                return
+            }
             // The search belongs to the library page: leave the game page and the filters first.
             app.closeFilters()
             if (app.detailOpen)
@@ -493,7 +546,10 @@ Window {
         onActivated: {
             if (app.filtersOpen)
                 app.closeFilters()
-            else if (app.detailOpen)
+            else if (app.settingsOpen) {
+                if (!app.settingsPage.dismiss())
+                    app.closeSettings()
+            } else if (app.detailOpen)
                 app.closeDetail()
             else
                 libraryPage.search.clearSearch()
@@ -501,7 +557,7 @@ Window {
     }
     Shortcut {
         sequence: "Ctrl+T"
-        onActivated: Theme.setDark(!Theme.dark, true)
+        onActivated: app.toggleTheme()
     }
 
     // ================================================================ layout
@@ -569,6 +625,14 @@ Window {
             //% "Settings"
             settingsTip: qsTrId("nav.settings")
             onNavigate: index => {
+                if (index === rail.settingsIndex) {
+                    // The settings button again: back where you were.
+                    if (app.settingsOpen)
+                        app.closeSettings()
+                    else
+                        app.openSettings()
+                    return
+                }
                 if (app.detailOpen)
                     app.closeDetail()
                 rail.current = index
@@ -579,7 +643,7 @@ Window {
                 //% "the last game"
                 app.play({ gameId: appBackend.startId, name: appBackend.startName || qsTrId("nav.last_game") })
             }
-            onThemeToggled: Theme.setDark(!Theme.dark, true)
+            onThemeToggled: app.toggleTheme()
         }
 
         // The content pane: one big extra-large-cornered surface, as in Google's desktop apps.
@@ -622,7 +686,7 @@ Window {
                 Spring {
                     id: elseFade
                     motion: "effectsDefault"
-                    target: rail.current !== 0 ? 1 : 0
+                    target: rail.current !== 0 && !app.settingsOpen ? 1 : 0
                 }
                 readonly property var pages: [
                     null,
@@ -647,19 +711,32 @@ Window {
                         //% "Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves."
                         body: qsTrId("soon.stores.body")
                     },
-                    {
-                        shape: "flower", icon: "tune",
-                        //% "Settings"
-                        title: qsTrId("nav.settings"),
-                        //% "Theme, grid density and the Feather mode for modest hardware."
-                        body: qsTrId("soon.settings.body")
-                    }
                 ]
                 readonly property var page: pages[Math.max(1, rail.current)] || pages[1]
                 shape: page.shape
                 icon: page.icon
                 title: page.title
                 body: page.body
+            }
+
+            // ------------------------------------------------ settings
+            Settings {
+                id: settingsPage
+                anchors.fill: parent
+                shell: app
+                backend: appBackend
+                prefs: prefs
+                side: pane.side
+                findHint: findShortcut.nativeText
+                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                opacity: settingsFade.value
+                visible: opacity > 0.001
+                enabled: app.settingsOpen
+                Spring {
+                    id: settingsFade
+                    motion: "effectsDefault"
+                    target: app.settingsOpen ? 1 : 0
+                }
             }
 
             // ------------------------------------------------ game page

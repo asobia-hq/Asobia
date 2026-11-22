@@ -37,9 +37,14 @@ client/
     Main.qml                the window: rail, pane, shared state, colour, game page
     Format.qml              numbers, dates and states in words (singleton)
     Smoke.qml               the headless smoke test
+    SmokeSettings.qml       its walk through the settings page
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     pages/Library.qml       the library grid with search, sort and filters
     pages/Game.qml          the game page and the flying cover
+    pages/Settings.qml      the settings page: sections, search, rows from data
+    parts/SettingsState.qml the settings' values and what each one changes
+    parts/SettingsNav.qml   the settings page's list of sections
+    parts/SettingsEntry.qml one row of the settings page, made from its data
     parts/GameCard.qml      one card of the grid
     parts/GridScrollBar.qml the grid's scrollbar
     parts/FallbackCover.qml generated cover for games without art
@@ -52,7 +57,10 @@ client/
     qml/VideoSurface.qml    muted looping video clipped to a rounded shape (trailers)
     qml/VideoLayer.qml      its player, loaded on demand (the kit's only Qt Multimedia import)
     shaders/roundclip.frag  the clip, compiled with Qt's qsb by kit/build.rs
-    qml/...                 buttons, chips, badge, rail, search bar, sheet, snackbar, shapes
+    qml/Switch.qml          the M3 Expressive switch (icon on the thumb)
+    qml/SettingRow.qml      a row of a settings list; SectionHeader.qml, a section's head
+    qml/...                 buttons, chips, badge, rail, search bar, sheet, snackbar, shapes,
+                            the brand mark
     assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0), subset
   assets/trailers/          synthetic trailers for the fake daemon and the smoke test
   i18n/asobia_{en,ru}.ts    translations (strings are qsTrId ids)
@@ -129,10 +137,11 @@ daemon sends the path of the picture Steam keeps on disk, the window shows it as
 URL and accepts nothing else (no URLs, no network shares, no device names); a game without one
 gets the generated cover.
 
-Settings by environment: `ASOBIA_LANG=ru|en` (default: the system language),
-`ASOBIA_THEME=light`, `ASOBIA_WINDOW=1280x800`, `ASOBIA_LOG=<file>` (log lines also go there),
+Settings by environment: `ASOBIA_LANG=ru|en` (default: the system language; also what the
+language setting's "System" means), `ASOBIA_THEME=light|dark` (what the theme setting's
+"System" means; default: the system's), `ASOBIA_WINDOW=1280x800`, `ASOBIA_LOG=<file>` (log lines also go there),
 `ASOBIA_FRAME=system` (the system title bar instead of the window's own, Windows),
-`ASOBIA_FEATHER=1` (the Feather mode: no trailers, until the settings page exists),
+`ASOBIA_FEATHER=1` (the Feather mode: no trailers; not a setting before release),
 `ASOBIA_FAKE_TRAILERS=<folder>` (where the fake daemon's trailers are; `env.ps1` points it at
 `assets/trailers`).
 
@@ -201,8 +210,18 @@ in layout steps, at most one per
 the layout fitting the width at rest; then ten random drags (seeded by `ASOBIA_SMOKE_SEED`, or
 the clock; the seed is logged) stop at random widths and moments, and at rest the grid must
 show the layout computed fresh for the final width: the page's layout, the columns GridView
-really lays out and every card's slot (one `settle:` line per drag in the log). Every check
-prints `PASS` or `FAIL`.
+really lays out and every card's slot (one `settle:` line per drag in the log). The settings
+page comes last (`qml/SmokeSettings.qml`): it opens from the rail's settings button (a real
+click; a click on the page reaches nothing under it), has its five sections; the search
+filters the rows, marks the match and says when nothing matches; a switch toggles by a click,
+reaches the daemon and is still set when the settings are read again; the theme (light, then
+the system's), the colour source and the language (live, and back) apply; the keyboard moves
+through the list of sections and Tab and Space toggle a switch; the trailer cache shows its
+size, Clear asks inside its row, Esc keeps and Delete clears; the narrow layout is one column;
+Esc and the rail leave the page; twenty openings leave memory flat and the open page draws no
+frame while it rests (`fail`: the defaults and the calm note, a change that applies but is
+not kept; `hostile`: values of the wrong types read as the defaults). Every check prints
+`PASS` or `FAIL`.
 
 `-Fake` runs it against a fake daemon that misbehaves (`ASOBIA_FAKE`, see
 `src/fake_daemon.rs`): `slow` (filters chosen while loading must apply), `fail` (the error is
@@ -213,7 +232,8 @@ playtime of their own). `-All` runs every scenario in English and Russian.
 `ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library, the game page and the
 window buttons at rest and hovered, the library at each checked width, the rail at each checked height, the filter sheet open
 and applied, the scrolled grid under the top bar, a lit card and the game page with a trailer,
-and every eighth frame of the live resize. `smoke.ps1` gives a run 180 s (`-Seconds`).
+and every eighth frame of the live resize, and the settings page (`-settings`, `-search`,
+`-light`, `-confirm`, `-narrow`, `-about`). `smoke.ps1` gives a run 360 s (`-Seconds`).
 
 The smoke test renders in software, which draws shapes and text its own way. `ASOBIA_PROBE=shapes`
 with `QT_QUICK_BACKEND=rhi` (and `ASOBIA_SMOKE=1`, `QT_QPA_PLATFORM=offscreen`) instead keeps the
@@ -268,6 +288,50 @@ run at build time.
 | filter sheet | Space, Enter | turns an option on or off; on Show, applies and closes |
 | filter sheet | Esc | closes without applying (the focus goes back to the Filters button) |
 | game page | Enter | plays |
+| settings | Ctrl+F | goes to the settings' search |
+| settings | Esc | closes the cache's confirmation, else clears the search, else leaves the page |
+| settings: list of sections | Up, Down, Home, End | goes to that section (the page scrolls there) |
+| settings: a switch row | Space, Enter | turns it on or off |
+| settings: a choice | Left, Right | the other choice |
+
+## Settings
+
+The rail's settings button opens the settings page (`qml/pages/Settings.qml`); Esc, the
+button again or another destination of the rail go back. Every setting is on one page that
+scrolls, in sections (Appearance, Library, Trailers and network, Saves, About); on a wide
+pane a list of sections on the left jumps to one and follows the one in view (its indicator
+slides and stretches on springs), on a narrow pane (under 1080 px) the list goes and the page
+is one column. The search on top filters the rows: every word typed must be in a row's
+title, its line of text, its search words (English and Russian) or its section; the match is
+marked in the title.
+
+The settings are data: `sections` in `Settings.qml` lists each row's kind (a switch, a choice,
+a store account, the trailer cache, words only, a licence), the setting it shows, its words
+and its search words. The rows are the kit's `SettingRow` (with `Switch` and `ButtonGroup`)
+under `SectionHeader`s, so the look changes in the kit, not here.
+
+The daemon owns the values (`settings.get`, `settings.set`, protocol 1.2, `docs/spec/ipc.md`,
+"Settings"). `parts/SettingsState.qml` holds them in the window and applies each change at
+once; nothing waits for the daemon. Until the daemon answers, and without one, the window uses
+the defaults from the protocol's allowlist (`Backend.settingDefaults`), and the page says so
+calmly; changes then last until the window closes. What each one does:
+
+| Setting | In the window |
+|---|---|
+| Theme: System, Light, Dark | `Theme.setDark`; System follows the system's light or dark live (`Qt.styleHints.colorScheme`, or `ASOBIA_THEME`). The rail's and the library's theme buttons and Ctrl+T set it too. |
+| Window colour: Game cover, Asobia | the brand scheme always, or the game's colours as before |
+| Less motion | `Theme.reducedMotion` on top of the system's own setting (no shape morphs, no trailers) |
+| Language: System, English, Русский | live, without a restart: the new translation replaces the old and the QML engine evaluates every `qsTrId` again (`QQmlEngine::retranslate`, `cpp/translations.cpp`) |
+| Games that are not installed | the library hides them (`Backend.setLibraryBase`) |
+| A store account's switch | the library hides the games only hidden accounts have |
+| Trailers | `Theme.trailersOn` (`Theme.videoAllowed`) |
+| Trailer sound | shown as "later" and disabled: trailers have no audio output yet |
+| Download trailers from Steam | the daemon's network switch: off, `game.trailer` asks the network for nothing |
+| Trailer cache | its size (`trailers.cache.get`) and Clear (`trailers.cache.clear`), behind a confirmation inside the row |
+
+Not yet: a second window learns a change at its next start (no `settings.changed` event); the
+language and theme of the daemon's values apply a moment after the window opens (the first
+frames use the defaults); the full licence texts of About come with the release package.
 
 ## Window frame
 
@@ -577,7 +641,7 @@ Accepted exceptions to the rules:
 - The synthetic trailers in `assets/trailers` are ours (made from FFmpeg's test patterns by
   `scripts/make-trailers.ps1`, `MIT OR Apache-2.0` like this code). The ffmpeg used to make them
   is a build tool and is not shipped; no third-party trailer is in the repository.
-- cxx-qt, cxx-qt-lib, cxx-qt-build, material-colors, unicode-normalization:
+- cxx-qt, cxx-qt-lib, cxx-qt-build, material-colors, unicode-normalization, serde_json:
   `MIT OR Apache-2.0`. embed-resource (build only, Windows): `MIT`.
 - resvg renders the icon PNGs when `assets/logo/build-ico.py` runs (`Apache-2.0 OR MIT`); it
   is not part of the build.

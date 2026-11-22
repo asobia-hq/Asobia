@@ -590,7 +590,7 @@ Item {
                      ? qsTrId("shell.theme_light_shortcut")
                      //% "Dark theme (Ctrl+T)"
                      : qsTrId("shell.theme_dark_shortcut")
-                onClicked: Theme.setDark(!Theme.dark, true)
+                onClicked: page.shell.toggleTheme()
             }
         }
     }

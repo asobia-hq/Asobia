@@ -58,6 +58,15 @@ pub mod qobject {
         #[qproperty(bool, can_install, cxx_name = "canInstall")]
         // The daemon looks trailers up online (`game.trailer`, protocol 1.1).
         #[qproperty(bool, can_trailers, cxx_name = "canTrailers")]
+        // The settings (`settings.get`, protocol 1.2) as one JSON object, every key of the
+        // allowlist with a value that fits it: the daemon's, or the default. Set once per
+        // load; the window keeps the values it changes itself.
+        #[qproperty(QString, settings_json, cxx_name = "settingsJson")]
+        // "idle" (not asked yet), "ready" (the daemon's values) or "unavailable" (no daemon,
+        // or one without settings: the defaults, and changes are not kept).
+        #[qproperty(QString, settings_state, cxx_name = "settingsState")]
+        // The daemon sizes and clears its trailer cache (`trailers.cache.*`, protocol 1.2).
+        #[qproperty(bool, can_trailer_cache, cxx_name = "canTrailerCache")]
         type Backend = super::BackendRust;
     }
 
@@ -85,6 +94,39 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "schemeReady"]
         fn scheme_ready(self: Pin<&mut Backend>, game_id: QString);
+
+        /// The answer to `setSetting`: the value as stored (JSON) and "" when the daemon kept
+        /// it, else the machine key of the failure and the value that was asked for.
+        #[qsignal]
+        #[cxx_name = "settingSaved"]
+        fn setting_saved(
+            self: Pin<&mut Backend>,
+            key: QString,
+            value: QString,
+            error_kind: QString,
+        );
+
+        /// The answer to `requestTrailerCache`: bytes, trailers and the cache's limit, or the
+        /// failure's machine key (then the numbers are 0).
+        #[qsignal]
+        #[cxx_name = "trailerCacheReady"]
+        fn trailer_cache_ready(
+            self: Pin<&mut Backend>,
+            bytes: f64,
+            trailers: i32,
+            limit: f64,
+            error_kind: QString,
+        );
+
+        /// The answer to `clearTrailerCache`: bytes freed and left, or the failure's key.
+        #[qsignal]
+        #[cxx_name = "trailerCacheCleared"]
+        fn trailer_cache_cleared(
+            self: Pin<&mut Backend>,
+            freed: f64,
+            left: f64,
+            error_kind: QString,
+        );
     }
 
     extern "RustQt" {
@@ -164,6 +206,59 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "seedSource"]
         fn seed_source(self: &Backend, id: &QString) -> QString;
+
+        /// Every setting's default, as JSON (the protocol's allowlist), for the window to use
+        /// before (or without) the daemon's values.
+        #[qinvokable]
+        #[cxx_name = "settingDefaults"]
+        fn setting_defaults(self: &Backend) -> QString;
+
+        /// Reads the settings from the daemon again (`settings.get`): `settingsJson` and
+        /// `settingsState` follow.
+        #[qinvokable]
+        #[cxx_name = "reloadSettings"]
+        fn reload_settings(self: Pin<&mut Backend>);
+
+        /// Keeps one setting (`settings.set`): `value` is JSON. Ends with `settingSaved`.
+        #[qinvokable]
+        #[cxx_name = "setSetting"]
+        fn set_setting(self: Pin<&mut Backend>, key: &QString, value: &QString);
+
+        /// What the settings ask of the library: games that are not installed shown or not,
+        /// and the accounts whose games are hidden. Applies at once, like `setFilter`.
+        #[qinvokable]
+        #[cxx_name = "setLibraryBase"]
+        fn set_library_base(
+            self: Pin<&mut Backend>,
+            show_not_installed: bool,
+            hidden: &QStringList,
+        );
+
+        /// Asks the daemon how much its trailer cache holds; ends with `trailerCacheReady`.
+        #[qinvokable]
+        #[cxx_name = "requestTrailerCache"]
+        fn request_trailer_cache(self: Pin<&mut Backend>);
+
+        /// Asks the daemon to delete its trailer files; ends with `trailerCacheCleared`.
+        #[qinvokable]
+        #[cxx_name = "clearTrailerCache"]
+        fn clear_trailer_cache(self: Pin<&mut Backend>);
+
+        /// Switches the window's language now ("en", "ru", "" for the system's): the new
+        /// translation replaces the old and every translated text is evaluated again.
+        #[qinvokable]
+        #[cxx_name = "setLanguage"]
+        fn set_language(self: &Backend, lang: &QString) -> bool;
+
+        /// The window's version.
+        #[qinvokable]
+        #[cxx_name = "appVersion"]
+        fn app_version(self: &Backend) -> QString;
+
+        /// The daemon's version from its hello (plain text), "" without a daemon.
+        #[qinvokable]
+        #[cxx_name = "serverVersion"]
+        fn server_version(self: &Backend) -> QString;
 
         /// Packed scheme of the brand colour.
         #[qinvokable]
@@ -313,7 +408,9 @@ use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QStringList, QVariant,
 };
 
+use asobia_rpc::methods::settings::{self, SETTINGS};
 use material_colors::color::Argb;
+use serde_json::{Map, Value};
 
 use crate::cover_seed::{self, SeedWorker};
 use crate::daemon_link::{self, Link};
@@ -374,6 +471,8 @@ unsafe extern "C" {
     fn asobia_private_mb() -> f64;
     /// `cpp/app_support.cpp`.
     fn asobia_thread_count() -> std::ffi::c_int;
+    /// `cpp/translations.cpp`.
+    fn asobia_switch_translator(lang: *const std::ffi::c_char) -> bool;
 }
 
 pub struct BackendRust {
@@ -389,6 +488,13 @@ pub struct BackendRust {
     accounts: QStringList,
     can_install: bool,
     can_trailers: bool,
+    settings_json: QString,
+    settings_state: QString,
+    can_trailer_cache: bool,
+    /// The settings' part of the library's filter (`setLibraryBase`): games that are not
+    /// installed hidden, and the accounts whose games are hidden.
+    hide_not_installed: bool,
+    hidden_accounts: Vec<String>,
     rows: Vec<Row>,
     /// Indices into `rows` of the rows currently exposed to QML.
     visible: Vec<usize>,
@@ -439,6 +545,11 @@ impl Default for BackendRust {
             accounts: QStringList::default(),
             can_install: false,
             can_trailers: false,
+            settings_json: QString::from(&defaults_json()),
+            settings_state: QString::from("idle"),
+            can_trailer_cache: false,
+            hide_not_installed: false,
+            hidden_accounts: Vec::new(),
             rows: Vec::new(),
             visible: Vec::new(),
             query: String::new(),
@@ -472,8 +583,28 @@ fn filter_of(flags: i32, stores: &QStringList, accounts: &QStringList) -> Filter
         flags,
         stores: stores.iter().map(QString::to_string).collect(),
         accounts: accounts.iter().map(QString::to_string).collect(),
+        hidden: Vec::new(),
     }
 }
+
+/// Every key of the allowlist with the value `values` has for it, if it fits, else its
+/// default: what the window may rely on, whatever a daemon sent.
+fn settings_object(values: Option<&Map<String, Value>>) -> Map<String, Value> {
+    SETTINGS
+        .iter()
+        .map(|spec| {
+            let value = spec.read(values.and_then(|v| v.get(spec.key)));
+            (spec.key.to_owned(), value)
+        })
+        .collect()
+}
+
+fn defaults_json() -> String {
+    Value::Object(settings_object(None)).to_string()
+}
+
+/// What the background thread hands back for the settings: the values, or why there are none.
+type SettingsResult = Result<Map<String, Value>, String>;
 
 impl qobject::Backend {
     pub fn load(mut self: Pin<&mut Self>) {
@@ -498,6 +629,21 @@ impl qobject::Backend {
                     }
                     e.kind()
                 };
+                // The settings first: the window takes its theme and language before the
+                // library (a first scan may keep the listing waiting).
+                let settings: SettingsResult = match &link {
+                    Ok(link)
+                        if daemon_link::supports_since(link, 2, daemon_link::FEATURE_SETTINGS) =>
+                    {
+                        daemon_link::settings(link).map_err(|e| e.kind())
+                    }
+                    Ok(_) => Err("link.unsupported".into()),
+                    Err(e) => Err(e.kind()),
+                };
+                if let Err(kind) = &settings {
+                    crate::log(&format!("settings: the defaults ({kind})"));
+                }
+                let _ = qt.queue(move |this| this.apply_settings(settings));
                 let listing = match &link {
                     Ok(link) => daemon_link::library(link).map_err(|e| failed(&e)),
                     Err(e) => Err(failed(e)),
@@ -527,8 +673,198 @@ impl qobject::Backend {
                 let _ = qt.queue(move |this| this.apply_load(result));
             });
         if spawned.is_err() {
+            self.as_mut()
+                .apply_settings(Err("link.connect_failed".into()));
             self.apply_load((None, Err("link.connect_failed".into())));
         }
+    }
+
+    fn apply_settings(mut self: Pin<&mut Self>, result: SettingsResult) {
+        let (values, state) = match &result {
+            Ok(values) => (Some(values), "ready"),
+            Err(_) => (None, "unavailable"),
+        };
+        let json = Value::Object(settings_object(values)).to_string();
+        self.as_mut().set_settings_json(QString::from(&json));
+        self.as_mut().set_settings_state(QString::from(state));
+    }
+
+    pub fn reload_settings(mut self: Pin<&mut Self>) {
+        let link = self.link.clone().filter(|link| {
+            !link.client.is_closed()
+                && daemon_link::supports_since(link, 2, daemon_link::FEATURE_SETTINGS)
+        });
+        let Some(link) = link else {
+            self.as_mut().apply_settings(Err("link.unsupported".into()));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("settings".into())
+            .spawn(move || {
+                let settings: SettingsResult = daemon_link::settings(&link).map_err(|e| e.kind());
+                let _ = qt.queue(move |this| this.apply_settings(settings));
+            });
+        if spawned.is_err() {
+            crate::log("settings: the thread could not start");
+        }
+    }
+
+    pub fn setting_defaults(&self) -> QString {
+        QString::from(&defaults_json())
+    }
+
+    pub fn set_setting(self: Pin<&mut Self>, key: &QString, value: &QString) {
+        let qkey = key.clone();
+        let qvalue = value.clone();
+        let key = key.to_string();
+        // Checked here too: a value that does not fit never leaves the window.
+        let value = serde_json::from_str::<Value>(&value.to_string())
+            .ok()
+            .and_then(|v| settings::check(&key, &v).ok());
+        let Some(value) = value else {
+            self.setting_saved(qkey, qvalue, QString::from("settings.invalid_value"));
+            return;
+        };
+        let link = self.link.clone().filter(|link| {
+            !link.client.is_closed()
+                && daemon_link::supports_since(link, 2, daemon_link::FEATURE_SETTINGS)
+        });
+        let Some(link) = link else {
+            self.setting_saved(qkey, qvalue, QString::from("link.unsupported"));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("setting".into())
+            .spawn(move || {
+                let (stored, kind) = match daemon_link::set_setting(&link, &key, value.clone()) {
+                    Ok(stored) => (stored, String::new()),
+                    Err(e) => (value, e.kind()),
+                };
+                if !kind.is_empty() {
+                    // The key is ours (the allowlist), never the value.
+                    crate::log(&format!("setting {key} not kept: {kind}"));
+                }
+                let stored = QString::from(&stored.to_string());
+                let _ =
+                    qt.queue(move |this| this.setting_saved(qkey, stored, QString::from(&kind)));
+            });
+        if spawned.is_err() {
+            crate::log("setting: the thread could not start");
+        }
+    }
+
+    pub fn set_library_base(
+        mut self: Pin<&mut Self>,
+        show_not_installed: bool,
+        hidden: &QStringList,
+    ) {
+        let hidden: Vec<String> = hidden.iter().map(QString::to_string).collect();
+        if self.hide_not_installed != show_not_installed && self.hidden_accounts == hidden {
+            return;
+        }
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.hide_not_installed = !show_not_installed;
+            r.hidden_accounts = hidden;
+        }
+        let (query, filter, sort) = (self.query.clone(), self.filter.clone(), self.sort);
+        self.show_view(query, filter, sort);
+    }
+
+    /// `filter` with the settings' part added (`setLibraryBase`).
+    fn effective(&self, filter: &Filter) -> Filter {
+        let mut filter = filter.clone();
+        if self.hide_not_installed {
+            filter.flags |= library_rows::FILTER_INSTALLED;
+        }
+        filter.hidden = self.hidden_accounts.clone();
+        filter
+    }
+
+    pub fn request_trailer_cache(self: Pin<&mut Self>) {
+        let Some(link) = self.cache_link() else {
+            self.trailer_cache_ready(0.0, 0, 0.0, QString::from("link.unsupported"));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("trailer cache".into())
+            .spawn(move || {
+                let answer = daemon_link::trailer_cache(&link);
+                let _ = qt.queue(move |this| match answer {
+                    Ok(c) => this.trailer_cache_ready(
+                        c.bytes as f64,
+                        i32::try_from(c.trailers).unwrap_or(i32::MAX),
+                        c.limit_bytes as f64,
+                        QString::default(),
+                    ),
+                    Err(e) => this.trailer_cache_ready(0.0, 0, 0.0, QString::from(&e.kind())),
+                });
+            });
+        if spawned.is_err() {
+            crate::log("trailer cache: the thread could not start");
+        }
+    }
+
+    pub fn clear_trailer_cache(self: Pin<&mut Self>) {
+        let Some(link) = self.cache_link() else {
+            self.trailer_cache_cleared(0.0, 0.0, QString::from("link.unsupported"));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("trailer cache".into())
+            .spawn(move || {
+                let answer = daemon_link::clear_trailer_cache(&link);
+                let _ = qt.queue(move |this| match answer {
+                    Ok(c) => this.trailer_cache_cleared(
+                        c.freed_bytes as f64,
+                        c.left_bytes as f64,
+                        QString::default(),
+                    ),
+                    Err(e) => {
+                        crate::log(&format!("trailer cache: clearing failed: {}", e.kind()));
+                        this.trailer_cache_cleared(0.0, 0.0, QString::from(&e.kind()));
+                    }
+                });
+            });
+        if spawned.is_err() {
+            crate::log("trailer cache: the thread could not start");
+        }
+    }
+
+    fn cache_link(&self) -> Option<Link> {
+        self.link.clone().filter(|link| {
+            !link.client.is_closed()
+                && daemon_link::supports_since(link, 2, daemon_link::FEATURE_TRAILER_CACHE)
+        })
+    }
+
+    pub fn set_language(&self, lang: &QString) -> bool {
+        let lang = lang.to_string();
+        // Only the window's own languages; "" is the system's.
+        if !matches!(lang.as_str(), "" | "en" | "ru") {
+            return false;
+        }
+        let Ok(lang) = std::ffi::CString::new(lang) else {
+            return false;
+        };
+        // SAFETY: a NUL-terminated string that outlives the call; a plain Qt call on the GUI
+        // thread (QML calls this).
+        unsafe { asobia_switch_translator(lang.as_ptr()) }
+    }
+
+    pub fn app_version(&self) -> QString {
+        QString::from(env!("CARGO_PKG_VERSION"))
+    }
+
+    pub fn server_version(&self) -> QString {
+        self.link
+            .as_ref()
+            .map(|link| QString::from(&crate::plain_text(&link.hello.server.version, 32)))
+            .unwrap_or_default()
     }
 
     fn apply_load(mut self: Pin<&mut Self>, (link, result): LoadResult) {
@@ -557,7 +893,13 @@ impl qobject::Backend {
             .max_by(|a, b| a.last_played.total_cmp(&b.last_played))
             .map(|r| (QString::from(&r.id), QString::from(&r.name)));
         // The view the window asked for, even while the rows were still on their way.
-        let view = library_rows::view(&rows, &self.query, &self.filter, self.sort, unix_now());
+        let view = library_rows::view(
+            &rows,
+            &self.query,
+            &self.effective(&self.filter),
+            self.sort,
+            unix_now(),
+        );
         let stores: QStringList = library_rows::stores(&rows)
             .into_iter()
             .map(|(id, _)| QString::from(&id))
@@ -572,6 +914,7 @@ impl qobject::Backend {
                 daemon_link::supports(link, daemon_link::FEATURE_TRAILERS),
             )
         });
+        let can_trailer_cache = self.cache_link().is_some();
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -586,6 +929,7 @@ impl qobject::Backend {
         self.as_mut().set_accounts(accounts);
         self.as_mut().set_can_install(can_install);
         self.as_mut().set_can_trailers(can_trailers);
+        self.as_mut().set_can_trailer_cache(can_trailer_cache);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
         self.as_mut().set_error_kind(QString::default());
@@ -599,7 +943,7 @@ impl qobject::Backend {
     }
 
     pub fn set_filter(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         query: &QString,
         flags: i32,
         stores: &QStringList,
@@ -608,7 +952,19 @@ impl qobject::Backend {
     ) {
         let query = query.to_string();
         let filter = filter_of(flags, stores, accounts);
-        let view = library_rows::view(&self.rows, &query, &filter, sort, unix_now());
+        self.show_view(query, filter, sort);
+    }
+
+    /// Shows the rows of `query`, `filter` (with the settings' part) and `sort`, in as few
+    /// model changes as the change allows (see `set_filter`).
+    fn show_view(mut self: Pin<&mut Self>, query: String, filter: Filter, sort: i32) {
+        let view = library_rows::view(
+            &self.rows,
+            &query,
+            &self.effective(&filter),
+            sort,
+            unix_now(),
+        );
         // The cards glide to their new places when the change comes in a few pieces; a change
         // in thousands of pieces (one of two alternating stores in a big library) took seconds
         // as model signals, and is a reset instead, like a new order.
@@ -925,7 +1281,7 @@ impl qobject::Backend {
         stores: &QStringList,
         accounts: &QStringList,
     ) -> i32 {
-        let filter = filter_of(flags, stores, accounts);
+        let filter = self.effective(&filter_of(flags, stores, accounts));
         to_i32(library_rows::count(
             &self.rows,
             &query.to_string(),

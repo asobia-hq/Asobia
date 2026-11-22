@@ -25,12 +25,20 @@ use std::time::{Duration, Instant};
 use asobia_platform::background::spawn_background;
 use asobia_platform::channel::{ChannelError, ChannelName, Stream, read_redirect};
 use asobia_rpc::error::codes;
+use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::handshake::HelloResult;
 use asobia_rpc::methods::library::{
     GameInstall, GameSummary, GameTrailer, LibraryList, LibraryListParams, LibraryListResult,
 };
+use asobia_rpc::methods::media::{
+    TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
+};
+use asobia_rpc::methods::settings::{
+    SettingsGet, SettingsGetParams, SettingsSet, SettingsSetParams,
+};
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, StreamTransport, Transport};
+use serde_json::{Map, Value};
 
 use crate::fake_daemon;
 
@@ -39,10 +47,54 @@ pub const FEATURE_INSTALL: &str = "install";
 /// The hello feature of a daemon that answers `game.trailer` (protocol 1.1).
 pub const FEATURE_TRAILERS: &str = "trailers";
 
+/// The hello feature of a daemon that answers `settings.get` and `settings.set` (1.2).
+pub const FEATURE_SETTINGS: &str = "settings";
+/// The hello feature of a daemon that answers `trailers.cache.get` and `.clear` (1.2).
+pub const FEATURE_TRAILER_CACHE: &str = "trailer_cache";
+
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
 pub fn supports(link: &Link, feature: &str) -> bool {
-    link.hello.protocol.minor >= 1 && link.hello.features.iter().any(|f| f == feature)
+    supports_since(link, 1, feature)
+}
+
+/// [`supports`] for a feature of minor `minor` (1.2: `minor` 2).
+pub fn supports_since(link: &Link, minor: u32, feature: &str) -> bool {
+    link.hello.protocol.minor >= minor && link.hello.features.iter().any(|f| f == feature)
+}
+
+/// `settings.get` of every key: the stored values, or the defaults (protocol 1.2).
+pub fn settings(link: &Link) -> Result<Map<String, Value>, LinkError> {
+    link.client
+        .call::<SettingsGet>(&SettingsGetParams::default())
+        .map(|r| r.values)
+        .map_err(LinkError::Call)
+}
+
+/// `settings.set`: the value as the daemon stored it.
+pub fn set_setting(link: &Link, key: &str, value: Value) -> Result<Value, LinkError> {
+    let params = SettingsSetParams {
+        key: key.to_owned(),
+        value,
+    };
+    link.client
+        .call::<SettingsSet>(&params)
+        .map(|r| r.value)
+        .map_err(LinkError::Call)
+}
+
+/// `trailers.cache.get`: what the daemon's trailer cache holds.
+pub fn trailer_cache(link: &Link) -> Result<TrailerCache, LinkError> {
+    link.client
+        .call::<TrailerCacheGet>(&NoParams {})
+        .map_err(LinkError::Call)
+}
+
+/// `trailers.cache.clear`: deletes the daemon's trailer files.
+pub fn clear_trailer_cache(link: &Link) -> Result<TrailerCacheCleared, LinkError> {
+    link.client
+        .call::<TrailerCacheClear>(&NoParams {})
+        .map_err(LinkError::Call)
 }
 
 /// `game.install`: the daemon opens the store's download of the game.

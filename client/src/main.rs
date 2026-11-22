@@ -6,12 +6,14 @@
 //! when it does not run; the in-process `fake_daemon.rs` for the smoke test).
 //!
 //! Environment:
-//! - `ASOBIA_LANG`: language of the window (`ru`, `en`); default the system language.
+//! - `ASOBIA_LANG`: language of the window (`ru`, `en`); default the system language. The
+//!   language setting (settings page) switches it live; its "System" means this variable.
 //! - `ASOBIA_SMOKE=1`: run the headless smoke test (`qml/Smoke.qml`) and exit with its result.
 //! - `ASOBIA_LOG`: also append the log lines to this file.
-//! - `ASOBIA_WINDOW=WxH`, `ASOBIA_THEME=light`: start size and theme.
+//! - `ASOBIA_WINDOW=WxH`: start size. `ASOBIA_THEME=light|dark`: what the theme setting's
+//!   "System" means (default: the system's light or dark).
 //! - `ASOBIA_FRAME=system`: keep the system title bar (Windows; elsewhere it always stays).
-//! - `ASOBIA_FEATHER=1`: the Feather mode (no trailers), until the settings page exists.
+//! - `ASOBIA_FEATHER=1`: the Feather mode (no trailers); not a setting before release.
 //! - `ASOBIA_DAEMON=fake|real`, `ASOBIA_CHANNEL=<name>`: which daemon, on which channel (see
 //!   `daemon_link.rs`).
 

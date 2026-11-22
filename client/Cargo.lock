@@ -70,6 +70,7 @@ dependencies = [
  "embed-resource",
  "jiff",
  "material-colors",
+ "serde_json",
  "unicode-normalization",
 ]
 
