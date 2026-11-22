@@ -1,0 +1,16 @@
+[package]
+name = "asobia-net"
+description = "Asobia network module: the only code that speaks HTTP. HTTPS GET to pinned hosts, with timeouts, size limits and a rate limit."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rustls.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
