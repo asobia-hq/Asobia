@@ -47,6 +47,15 @@ mod imp {
     }
 
     pub fn make_dir_link(target: &Path, link: &Path) -> io::Result<()> {
+        // `cmd` reads its own syntax: a path with `&`, `|` and the like would run more
+        // than mklink (red team). Such paths are refused.
+        let unsafe_for_cmd = |p: &Path| {
+            p.to_str()
+                .is_none_or(|s| s.contains(['&', '|', '<', '>', '^', '"', '%', '!', '(', ')']))
+        };
+        if unsafe_for_cmd(target) || unsafe_for_cmd(link) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
         let made = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(link)
@@ -84,6 +93,16 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Red team: a path with `cmd` syntax in it must not run a command.
+    #[test]
+    fn a_link_path_with_shell_syntax_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("inj.txt");
+        let target = dir.path().join(format!("t&echo x>{}", marker.display()));
+        assert!(make_dir_link(&target, &dir.path().join("link")).is_err() || cfg!(unix));
+        assert!(!marker.exists());
+    }
 
     #[test]
     fn a_folder_link_is_a_link_and_its_target_is_not() {

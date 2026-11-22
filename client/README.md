@@ -27,6 +27,7 @@ client/
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
     scheme.rs               Material colour schemes from a source colour
     cover_seed.rs           the source colour from a cover picture, on a background thread
+    look_cache.rs           the window's copy of its last appearance, for the first frame
   cpp/translations.cpp      loads the .qm translation
   cpp/app_support.cpp       window count, window icon, keys, mouse, wheel and pixels for the smoke test
   cpp/cover_pixels.cpp      a cover decoded small (QImageReader) for its colour
@@ -314,7 +315,21 @@ The daemon owns the values (`settings.get`, `settings.set`, protocol 1.2, `docs/
 "Settings"). `parts/SettingsState.qml` holds them in the window and applies each change at
 once; nothing waits for the daemon. Until the daemon answers, and without one, the window uses
 the defaults from the protocol's allowlist (`Backend.settingDefaults`), and the page says so
-calmly; changes then last until the window closes. What each one does:
+calmly; changes then last until the window closes.
+
+- **The first frame.** The daemon's answer comes a moment after the window opens (seconds,
+  when the daemon has to start). So the window keeps its own copy of the appearance (theme,
+  colour source, less motion, language) in `window-look.json` in the Asobia data folder
+  (`src/look_cache.rs`; with the fake daemon only when `ASOBIA_LOOK_CACHE` names a file) and
+  opens in it: the language is installed from it before QML loads, the rest applies before the
+  first frame. The daemon stays the owner; its values replace the copy when they arrive.
+- **Order.** Changes go to the daemon one after another in the order they were made (one
+  worker thread in the backend). A change still on its way wins over daemon values that arrive
+  meanwhile, so a Ctrl+T before the first load is not undone by it.
+- **Refused.** A change the daemon refuses is taken back on screen to its last value, with
+  the reason in the snackbar. A reload that fails keeps what the window shows.
+
+What each one does:
 
 | Setting | In the window |
 |---|---|
@@ -326,12 +341,12 @@ calmly; changes then last until the window closes. What each one does:
 | A store account's switch | the library hides the games only hidden accounts have |
 | Trailers | `Theme.trailersOn` (`Theme.videoAllowed`) |
 | Trailer sound | shown as "later" and disabled: trailers have no audio output yet |
-| Download trailers from Steam | the daemon's network switch: off, `game.trailer` asks the network for nothing |
-| Trailer cache | its size (`trailers.cache.get`) and Clear (`trailers.cache.clear`), behind a confirmation inside the row |
+| Download trailers from Steam | the daemon's network switch: off, `game.trailer` asks the network for nothing (trailers already downloaded still play) |
+| Trailer cache | its size (`trailers.cache.get`) and Clear (`trailers.cache.clear`), behind a confirmation inside the row; a trailer played in the last 10 minutes and a running download stay |
 
-Not yet: a second window learns a change at its next start (no `settings.changed` event); the
-language and theme of the daemon's values apply a moment after the window opens (the first
-frames use the defaults); the full licence texts of About come with the release package.
+Not yet: a second window learns a change at its next start (no `settings.changed` event); on the
+very first start (no copy yet) the first frames use the defaults; the full licence texts of
+About come with the release package.
 
 ## Window frame
 

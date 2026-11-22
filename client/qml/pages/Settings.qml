@@ -61,17 +61,24 @@ Item {
             page.cacheLimit = limit
         }
         function onTrailerCacheCleared(freed, left, errorKind) {
+            // The size first: the row decides where the focus goes when the question closes.
+            if (errorKind === "") {
+                page.cacheBytes = left
+                if (left <= 0)
+                    page.cacheTrailers = 0
+            }
             page.clearing = false
             page.confirmClear = false
             if (errorKind !== "") {
                 page.shell.notify(Format.errorKind(errorKind), "info")
                 return
             }
-            page.cacheBytes = left
-            if (left <= 0)
-                page.cacheTrailers = 0
-            //% "Freed %1"
-            page.shell.notify(qsTrId("settings.cache.freed").arg(Format.bytes(freed)), "hard_drive")
+            if (left > 0)
+                //% "Freed %1. %2 is in use and stays."
+                page.shell.notify(qsTrId("settings.cache.freed_some").arg(Format.bytes(freed)).arg(Format.bytes(left)), "hard_drive")
+            else
+                //% "Freed %1"
+                page.shell.notify(qsTrId("settings.cache.freed").arg(Format.bytes(freed)), "hard_drive")
             page.refreshCache()
         }
     }
@@ -88,6 +95,31 @@ Item {
         else
             search.focusSearch()
     }
+    // The row of a setting (SettingsEntry), or null.
+    function entryFor(key) {
+        const walk = item => {
+            for (let i = 0; i < item.children.length; i++) {
+                const c = item.children[i]
+                if (c.row !== undefined && c.kind !== undefined && c.row.key === key)
+                    return c
+                const found = walk(c)
+                if (found)
+                    return found
+            }
+            return null
+        }
+        return walk(column)
+    }
+    // Where the keyboard goes when the cache's controls cannot keep it (Clear turned
+    // disabled after Delete): the row above, the trailer download switch.
+    function focusAfterCache() {
+        const row = entryFor("trailers.download")
+        if (row)
+            row.forceActiveFocus()
+        else
+            focusStart()
+    }
+
     // Esc on the page: closes the confirmation, else clears the search. False when there was
     // nothing to close (the window then leaves the page).
     function dismiss() {
@@ -116,7 +148,7 @@ Item {
             const shown = name !== "" ? name : qsTrId("settings.account.unnamed")
             accountRows.push({
                 kind: "account", key: key, title: shown,
-                monogram: shown.substring(0, 1).toLocaleUpperCase(),
+                monogram: page.firstLetter(shown),
                 supporting: key.indexOf("steam-") === 0 ? "Steam" : "",
                 keywords: "account steam аккаунт"
             })
@@ -343,6 +375,37 @@ Item {
                 ]
             }
         ]
+    }
+
+    // The first letter of a name for its monogram: a whole code point (an emoji is not cut
+    // in half) with the marks, selectors and joined characters that follow it (é, a skin
+    // tone, a family emoji), or a pair of regional indicators (a flag).
+    function firstLetter(name) {
+        // Code points with their place in the UTF-16 text (no Array.from or regular
+        // expressions with the u flag: plain character codes work in every engine).
+        const points = []
+        for (let i = 0; i < name.length && points.length < 16; ) {
+            const hi = name.charCodeAt(i)
+            const lo = i + 1 < name.length ? name.charCodeAt(i + 1) : 0
+            const pair = hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff
+            points.push({ cp: pair ? (hi - 0xd800) * 0x400 + (lo - 0xdc00) + 0x10000 : hi, end: i + (pair ? 2 : 1) })
+            i += pair ? 2 : 1
+        }
+        if (points.length === 0)
+            return ""
+        const regional = cp => cp >= 0x1f1e6 && cp <= 0x1f1ff
+        const follows = cp => (cp >= 0x300 && cp <= 0x36f) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)
+                              || (cp >= 0x1f3fb && cp <= 0x1f3ff) || (cp >= 0xe0020 && cp <= 0xe007f)
+        let n = 1
+        if (regional(points[0].cp) && points.length > 1 && regional(points[1].cp)) {
+            n = 2
+        } else {
+            while (n < points.length && follows(points[n].cp)) {
+                // A joiner glues the next character on too.
+                n += points[n].cp === 0x200d && n + 1 < points.length ? 2 : 1
+            }
+        }
+        return name.substring(0, points[n - 1].end).toLocaleUpperCase()
     }
 
     // Every word of the search is in the row (its words, its search words, its section).

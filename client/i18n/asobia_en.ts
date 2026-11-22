@@ -137,6 +137,14 @@
             <source>The setting could not be kept. Try again in a moment.</source>
             <translation>The setting could not be kept. Try again in a moment.</translation>
         </message>
+        <message id="error.no_settings">
+            <source>The Asobia service is not reachable, so the setting applies to this window only.</source>
+            <translation>The Asobia service is not reachable, so the setting applies to this window only.</translation>
+        </message>
+        <message id="error.no_cache">
+            <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
+            <translation>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</translation>
+        </message>
         <message id="error.setting_invalid">
             <source>This value does not fit the setting.</source>
             <translation>This value does not fit the setting.</translation>
@@ -497,6 +505,10 @@
                 <numerusform>Show %n game</numerusform>
                 <numerusform>Show %n games</numerusform>
             </translation>
+        </message>
+        <message id="settings.cache.freed_some">
+            <source>Freed %1. %2 is in use and stays.</source>
+            <translation>Freed %1. %2 is in use and stays.</translation>
         </message>
         <message id="settings.cache.freed">
             <source>Freed %1</source>

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use asobia_platform::background::spawn_background;
 use asobia_platform::channel::{ChannelError, ChannelName, Stream, read_redirect};
-use asobia_rpc::error::codes;
+use asobia_rpc::error::{codes, looks_like_method_name};
 use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::handshake::HelloResult;
 use asobia_rpc::methods::library::{
@@ -193,7 +193,10 @@ impl LinkError {
             | Self::NoDaemon
             | Self::Start(_)
             | Self::StartTimeout => "link.connect_failed".into(),
-            Self::Call(CallError::Rpc(e)) => e.kind.clone(),
+            // Only a key the window could translate: anything else from the daemon is
+            // a fixed key (it is logged and shown, so it must stay a short machine word).
+            Self::Call(CallError::Rpc(e)) if looks_like_method_name(&e.kind) => e.kind.clone(),
+            Self::Call(CallError::Rpc(_)) => "rpc.bad_kind".into(),
             Self::Call(CallError::Timeout(_)) => "link.timeout".into(),
             Self::Call(CallError::Disconnected) => "link.disconnected".into(),
             Self::Call(_) => "link.protocol".into(),
@@ -235,6 +238,11 @@ fn source(env: impl Fn(&str) -> Option<String>) -> Source {
         _ if set("ASOBIA_SMOKE") || set("ASOBIA_FAKE") => Source::Fake,
         _ => Source::Real,
     }
+}
+
+/// Whether this window talks to the fake daemon (the smoke test, development).
+pub fn uses_fake_daemon() -> bool {
+    source(|name| std::env::var(name).ok()) == Source::Fake
 }
 
 /// Opens the connection and does the handshake.
@@ -287,7 +295,7 @@ fn daemon_program() -> Result<PathBuf, LinkError> {
 
 /// The daemon's data folder (`ASOBIA_DATA_DIR`, as the daemon reads it), where it records
 /// an alternative channel when its own is held by someone else.
-fn data_dir() -> Option<PathBuf> {
+pub fn data_dir() -> Option<PathBuf> {
     match std::env::var_os("ASOBIA_DATA_DIR").filter(|d| !d.is_empty()) {
         Some(dir) => Some(PathBuf::from(dir)).filter(|d| d.is_absolute()),
         None => asobia_platform::asobia_data_dir(),
@@ -552,6 +560,32 @@ mod tests {
         link.hello.protocol.minor = 1;
         link.hello.features.clear();
         assert!(!supports(&link, FEATURE_TRAILERS));
+    }
+
+    /// Red team: an error kind from the daemon that is no key is not passed on.
+    #[test]
+    fn only_key_shaped_error_kinds_are_passed_on() {
+        let call = |kind: &str| {
+            LinkError::Call(CallError::Rpc(asobia_rpc::RpcError {
+                code: 1,
+                kind: kind.into(),
+                retryable: false,
+                params: serde_json::Map::new(),
+            }))
+            .kind()
+        };
+        assert_eq!(call("settings.not_saved"), "settings.not_saved");
+        let long = "k".repeat(65);
+        for odd in [
+            "a/b",
+            "line\nbreak",
+            "",
+            long.as_str(),
+            "<b>x</b>",
+            "spa ce",
+        ] {
+            assert_eq!(call(odd), "rpc.bad_kind", "{odd:?}");
+        }
     }
 
     #[test]

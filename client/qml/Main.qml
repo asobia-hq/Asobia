@@ -311,7 +311,7 @@ Window {
     }
     function restedOnCard() {
         const card = activeCard
-        if (!card || !card.active || detailOpen || scrolling)
+        if (!card || !card.active || detailOpen || scrolling || settingsOpen)
             return
         if (pointerLooking || card.keyboardCurrent)
             tintTo(card.gameId)
@@ -392,8 +392,15 @@ Window {
         if (!settingsOpen)
             return
         rail.current = lastDestination
-        if (rail.current === 0)
+        // The focus goes where the page was: the cards, or the rail's destination of a page
+        // that is not built yet.
+        if (rail.current === 0) {
             libraryPage.focusCards()
+        } else {
+            const item = rail.destinationItem(rail.current)
+            if (item)
+                item.forceActiveFocus()
+        }
     }
 
     // ---- game page (container transform)

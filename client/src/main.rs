@@ -13,6 +13,7 @@
 //! - `ASOBIA_WINDOW=WxH`: start size. `ASOBIA_THEME=light|dark`: what the theme setting's
 //!   "System" means (default: the system's light or dark).
 //! - `ASOBIA_FRAME=system`: keep the system title bar (Windows; elsewhere it always stays).
+//! - `ASOBIA_LOOK_CACHE=<file>`: where the window keeps its last appearance (`look_cache.rs`).
 //! - `ASOBIA_FEATHER=1`: the Feather mode (no trailers); not a setting before release.
 //! - `ASOBIA_DAEMON=fake|real`, `ASOBIA_CHANNEL=<name>`: which daemon, on which channel (see
 //!   `daemon_link.rs`).
@@ -22,6 +23,7 @@ mod cover_seed;
 mod daemon_link;
 mod fake_daemon;
 mod library_rows;
+mod look_cache;
 mod scheme;
 
 use std::ffi::CString;
@@ -86,9 +88,27 @@ pub fn log(message: &str) {
     }
 }
 
+static START_LANGUAGE: OnceLock<String> = OnceLock::new();
+
+/// The language the window starts in: `ASOBIA_LANG`, else the language the window showed
+/// last time (`look_cache`), else "" (the system's).
+pub fn start_language() -> &'static str {
+    START_LANGUAGE.get_or_init(|| {
+        let env = std::env::var("ASOBIA_LANG").unwrap_or_default();
+        if !env.is_empty() {
+            return env;
+        }
+        look_cache::read()
+            .get("ui.language")
+            .and_then(serde_json::Value::as_str)
+            .filter(|lang| matches!(*lang, "en" | "ru"))
+            .unwrap_or_default()
+            .to_owned()
+    })
+}
+
 fn install_translator() {
-    let lang = std::env::var("ASOBIA_LANG").unwrap_or_default();
-    let lang = CString::new(lang).unwrap_or_default();
+    let lang = CString::new(start_language()).unwrap_or_default();
     // SAFETY: a NUL-terminated string that outlives the call; the application exists.
     if !unsafe { asobia_install_translator(lang.as_ptr()) } {
         log("no translation could be loaded; the window shows string ids");

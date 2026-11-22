@@ -139,6 +139,14 @@
             <source>The setting could not be kept. Try again in a moment.</source>
             <translation>Настройку не удалось сохранить. Попробуй ещё раз чуть позже.</translation>
         </message>
+        <message id="error.no_settings">
+            <source>The Asobia service is not reachable, so the setting applies to this window only.</source>
+            <translation>Служба Asobia не отвечает, поэтому настройка действует только в этом окне.</translation>
+        </message>
+        <message id="error.no_cache">
+            <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
+            <translation>Служба Asobia не отвечает, поэтому кэш трейлеров не узнать и не очистить.</translation>
+        </message>
         <message id="error.setting_invalid">
             <source>This value does not fit the setting.</source>
             <translation>Это значение не подходит для настройки.</translation>
@@ -502,6 +510,10 @@
                 <numerusform>Показать %n игры</numerusform>
                 <numerusform>Показать %n игр</numerusform>
             </translation>
+        </message>
+        <message id="settings.cache.freed_some">
+            <source>Freed %1. %2 is in use and stays.</source>
+            <translation>Освобождено %1. %2 сейчас используется и остаётся.</translation>
         </message>
         <message id="settings.cache.freed">
             <source>Freed %1</source>

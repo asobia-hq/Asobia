@@ -11,14 +11,30 @@ import Asobia.App
 //
 // "system" means the environment's choice for the theme and the language: ASOBIA_THEME and
 // ASOBIA_LANG when set (development and the smoke test), else the operating system's.
+//
+// Order and ownership:
+// - The window opens in the appearance it kept from its last run (Backend.keptLook, theme,
+//   colour source, less motion, language; src/look_cache.rs), so the first frame is not the
+//   defaults; the daemon's values replace them when they arrive.
+// - Changes go to the daemon one after another in the order they were made (the backend's
+//   settings worker). A change the user made wins over daemon values that arrive while it is
+//   on its way (`pending`): a late load never undoes it.
+// - A change the daemon refuses is taken back on screen to the daemon's last value. Without a
+//   daemon nothing is taken back: changes then last for this window (the page says so).
 Item {
     id: prefs
 
     required property var backend
     required property var shell
 
-    // key -> value, every key of the allowlist.
-    property var values: JSON.parse(backend.settingDefaults())
+    // key -> value, every key of the allowlist: the defaults, with the kept appearance over
+    // them, until the daemon's values arrive.
+    property var values: Object.assign(JSON.parse(backend.settingDefaults()), JSON.parse(backend.keptLook()))
+    // The values the daemon has confirmed (read or stored), to take a refused change back to.
+    property var confirmed: ({})
+    // key -> how many changes of it are on their way to the daemon.
+    property var pending: ({})
+    readonly property var lookKeys: ["ui.theme", "ui.color_source", "ui.reduce_motion", "ui.language"]
     readonly property bool available: backend.settingsState === "ready"
     readonly property bool loaded: backend.settingsState !== "idle"
     // The system's own "less motion" (Windows: "Animation effects" off), from the window frame.
@@ -44,8 +60,36 @@ Item {
         const next = Object.assign({}, values)
         next[key] = v
         values = next
+        pending[key] = (pending[key] || 0) + 1
         apply(key, true)
+        keepLook()
         backend.setSetting(key, JSON.stringify(v))
+    }
+    // The appearance for the next start.
+    function keepLook() {
+        const look = {}
+        for (const key of lookKeys)
+            look[key] = values[key]
+        backend.keepLook(JSON.stringify(look))
+    }
+    // The daemon's values: each replaces the shown one, but for a key the user changed and
+    // whose change is still on its way.
+    function takeDaemonValues(daemon, animate) {
+        confirmed = Object.assign({}, daemon)
+        const next = Object.assign({}, values)
+        const changed = []
+        for (const key of Object.keys(daemon)) {
+            if ((pending[key] || 0) > 0)
+                continue
+            if (JSON.stringify(next[key]) !== JSON.stringify(daemon[key])) {
+                next[key] = daemon[key]
+                changed.push(key)
+            }
+        }
+        values = next
+        for (const key of changed)
+            apply(key, animate)
+        keepLook()
     }
 
     // ---- what each setting does
@@ -104,29 +148,42 @@ Item {
             apply(key, animate)
     }
 
-    // The language the window started in (main.rs: ASOBIA_LANG, else the system's).
-    Component.onCompleted: language = envLanguage
+    // The language the window started in (main.rs: ASOBIA_LANG, else the kept one, else the
+    // system's).
+    Component.onCompleted: language = backend.startLanguage()
     onSystemReducedMotionChanged: apply("ui.reduce_motion", false)
 
     Connections {
         target: prefs.backend
-        // The daemon's values (once per load): they replace the defaults and apply, without
-        // motion the first time (the window opens in them).
-        function onSettingsJsonChanged() {
-            prefs.values = JSON.parse(prefs.backend.settingsJson)
-            prefs.applyAll(prefs.daemonSeen)
+        // After every reading of the settings (a failed one keeps what the window has).
+        function onSettingsLoaded() {
+            if (!prefs.available)
+                return
+            prefs.takeDaemonValues(JSON.parse(prefs.backend.settingsJson), prefs.daemonSeen)
             prefs.daemonSeen = true
         }
         function onSettingSaved(key, value, errorKind) {
+            prefs.pending[key] = Math.max(0, (prefs.pending[key] || 0) - 1)
             prefs.lastError = errorKind
             if (errorKind === "") {
-                prefs.saved(key, JSON.parse(value))
+                const stored = JSON.parse(value)
+                prefs.confirmed[key] = stored
+                prefs.saved(key, stored)
                 return
             }
             prefs.backend.log("settings: " + key + " not kept: " + errorKind)
-            // Without a daemon the page says so once; a daemon that refused tells it now.
-            if (prefs.available)
-                prefs.shell.notify(Format.errorKind(errorKind), "info")
+            // Without a daemon the change stays for this window (the page says so); a daemon
+            // that refused it: back to its last value once no newer change is on its way.
+            if (!prefs.available)
+                return
+            if (prefs.pending[key] === 0 && prefs.confirmed[key] !== undefined) {
+                const next = Object.assign({}, prefs.values)
+                next[key] = prefs.confirmed[key]
+                prefs.values = next
+                prefs.apply(key, true)
+                prefs.keepLook()
+            }
+            prefs.shell.notify(Format.errorKind(errorKind), "info")
         }
     }
     // "system" follows the system's light or dark while the window runs.

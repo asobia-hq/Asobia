@@ -118,6 +118,13 @@ pub mod qobject {
             error_kind: QString,
         );
 
+        /// The settings were read (or reading them failed): `settingsJson` and
+        /// `settingsState` hold the result now. Sent after every reading, also when the
+        /// values did not change.
+        #[qsignal]
+        #[cxx_name = "settingsLoaded"]
+        fn settings_loaded(self: Pin<&mut Backend>);
+
         /// The answer to `clearTrailerCache`: bytes freed and left, or the failure's key.
         #[qsignal]
         #[cxx_name = "trailerCacheCleared"]
@@ -212,6 +219,23 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "settingDefaults"]
         fn setting_defaults(self: &Backend) -> QString;
+
+        /// The appearance the window kept from its last run (`look_cache.rs`), as JSON:
+        /// theme, colour source, less motion, language. "{}" when there is none.
+        #[qinvokable]
+        #[cxx_name = "keptLook"]
+        fn kept_look(self: &Backend) -> QString;
+
+        /// Keeps the appearance for the next start (JSON of the same keys); the daemon
+        /// stays the owner of the settings.
+        #[qinvokable]
+        #[cxx_name = "keepLook"]
+        fn keep_look(self: &Backend, look: &QString);
+
+        /// The language the window started in ("en", "ru", "" for the system's).
+        #[qinvokable]
+        #[cxx_name = "startLanguage"]
+        fn start_language(self: &Backend) -> QString;
 
         /// Reads the settings from the daemon again (`settings.get`): `settingsJson` and
         /// `settingsState` follow.
@@ -415,6 +439,7 @@ use serde_json::{Map, Value};
 use crate::cover_seed::{self, SeedWorker};
 use crate::daemon_link::{self, Link};
 use crate::library_rows::{self, Filter, Row, SORT_BY_NAME};
+use crate::look_cache;
 use crate::scheme;
 
 /// The most remove and insert batches a filter change is shown with; more make a reset.
@@ -491,6 +516,9 @@ pub struct BackendRust {
     settings_json: QString,
     settings_state: QString,
     can_trailer_cache: bool,
+    /// Changes of settings go to the daemon one after another, in the order they were
+    /// made, on one worker thread (started on the first change).
+    setting_queue: Option<std::sync::mpsc::Sender<SettingJob>>,
     /// The settings' part of the library's filter (`setLibraryBase`): games that are not
     /// installed hidden, and the accounts whose games are hidden.
     hide_not_installed: bool,
@@ -548,6 +576,7 @@ impl Default for BackendRust {
             settings_json: QString::from(&defaults_json()),
             settings_state: QString::from("idle"),
             can_trailer_cache: false,
+            setting_queue: None,
             hide_not_installed: false,
             hidden_accounts: Vec::new(),
             rows: Vec::new(),
@@ -606,6 +635,13 @@ fn defaults_json() -> String {
 /// What the background thread hands back for the settings: the values, or why there are none.
 type SettingsResult = Result<Map<String, Value>, String>;
 
+/// One change for the settings worker.
+struct SettingJob {
+    link: Link,
+    key: String,
+    value: Value,
+}
+
 impl qobject::Backend {
     pub fn load(mut self: Pin<&mut Self>) {
         if self.status.to_string() == "connecting" {
@@ -637,7 +673,7 @@ impl qobject::Backend {
                     {
                         daemon_link::settings(link).map_err(|e| e.kind())
                     }
-                    Ok(_) => Err("link.unsupported".into()),
+                    Ok(_) => Err("link.no_settings".into()),
                     Err(e) => Err(e.kind()),
                 };
                 if let Err(kind) = &settings {
@@ -679,14 +715,35 @@ impl qobject::Backend {
         }
     }
 
+    /// The daemon's values, or, when they could not be read: the values the daemon gave
+    /// last (a reload that fails changes nothing the user sees), else the defaults.
     fn apply_settings(mut self: Pin<&mut Self>, result: SettingsResult) {
-        let (values, state) = match &result {
-            Ok(values) => (Some(values), "ready"),
-            Err(_) => (None, "unavailable"),
-        };
-        let json = Value::Object(settings_object(values)).to_string();
-        self.as_mut().set_settings_json(QString::from(&json));
-        self.as_mut().set_settings_state(QString::from(state));
+        match &result {
+            Ok(values) => {
+                let json = Value::Object(settings_object(Some(values))).to_string();
+                self.as_mut().set_settings_json(QString::from(&json));
+                self.as_mut().set_settings_state(QString::from("ready"));
+            }
+            Err(_) => {
+                self.as_mut()
+                    .set_settings_state(QString::from("unavailable"));
+            }
+        }
+        self.settings_loaded();
+    }
+
+    pub fn kept_look(&self) -> QString {
+        QString::from(&look_cache::read().to_string())
+    }
+
+    pub fn keep_look(&self, look: &QString) {
+        if let Ok(Value::Object(look)) = serde_json::from_str::<Value>(&look.to_string()) {
+            look_cache::write(&look);
+        }
+    }
+
+    pub fn start_language(&self) -> QString {
+        QString::from(crate::start_language())
     }
 
     pub fn reload_settings(mut self: Pin<&mut Self>) {
@@ -695,7 +752,7 @@ impl qobject::Backend {
                 && daemon_link::supports_since(link, 2, daemon_link::FEATURE_SETTINGS)
         });
         let Some(link) = link else {
-            self.as_mut().apply_settings(Err("link.unsupported".into()));
+            self.as_mut().apply_settings(Err("link.no_settings".into()));
             return;
         };
         let qt = self.qt_thread();
@@ -714,7 +771,7 @@ impl qobject::Backend {
         QString::from(&defaults_json())
     }
 
-    pub fn set_setting(self: Pin<&mut Self>, key: &QString, value: &QString) {
+    pub fn set_setting(mut self: Pin<&mut Self>, key: &QString, value: &QString) {
         let qkey = key.clone();
         let qvalue = value.clone();
         let key = key.to_string();
@@ -731,27 +788,57 @@ impl qobject::Backend {
                 && daemon_link::supports_since(link, 2, daemon_link::FEATURE_SETTINGS)
         });
         let Some(link) = link else {
-            self.setting_saved(qkey, qvalue, QString::from("link.unsupported"));
+            self.setting_saved(qkey, qvalue, QString::from("link.no_settings"));
             return;
         };
+        if self.setting_queue.is_none() {
+            let queue = self.as_mut().start_setting_worker();
+            self.as_mut().rust_mut().setting_queue = queue;
+        }
+        let job = SettingJob { link, key, value };
+        let sent = self
+            .setting_queue
+            .as_ref()
+            .is_some_and(|queue| queue.send(job).is_ok());
+        if !sent {
+            crate::log("setting: the worker is not there");
+            self.as_mut().rust_mut().setting_queue = None;
+            self.setting_saved(qkey, qvalue, QString::from("settings.not_saved"));
+        }
+    }
+
+    /// The worker that sends changes one after another; `None` when its thread could not
+    /// start.
+    fn start_setting_worker(self: Pin<&mut Self>) -> Option<std::sync::mpsc::Sender<SettingJob>> {
+        let (queue, jobs) = std::sync::mpsc::channel::<SettingJob>();
         let qt = self.qt_thread();
         let spawned = std::thread::Builder::new()
-            .name("setting".into())
+            .name("settings".into())
             .spawn(move || {
-                let (stored, kind) = match daemon_link::set_setting(&link, &key, value.clone()) {
-                    Ok(stored) => (stored, String::new()),
-                    Err(e) => (value, e.kind()),
-                };
-                if !kind.is_empty() {
-                    // The key is ours (the allowlist), never the value.
-                    crate::log(&format!("setting {key} not kept: {kind}"));
+                // Ends when the Backend (the sending side) is gone.
+                for job in jobs {
+                    let SettingJob { link, key, value } = job;
+                    let (stored, kind) = match daemon_link::set_setting(&link, &key, value.clone())
+                    {
+                        Ok(stored) => (stored, String::new()),
+                        Err(e) => (value, e.kind()),
+                    };
+                    if !kind.is_empty() {
+                        // The key is ours (the allowlist), never the value.
+                        crate::log(&format!("setting {key} not kept: {kind}"));
+                    }
+                    let (qkey, stored) = (QString::from(&key), QString::from(&stored.to_string()));
+                    let _ = qt.queue(move |this| {
+                        this.setting_saved(qkey, stored, QString::from(&kind));
+                    });
                 }
-                let stored = QString::from(&stored.to_string());
-                let _ =
-                    qt.queue(move |this| this.setting_saved(qkey, stored, QString::from(&kind)));
             });
-        if spawned.is_err() {
-            crate::log("setting: the thread could not start");
+        match spawned {
+            Ok(_) => Some(queue),
+            Err(_) => {
+                crate::log("setting: the thread could not start");
+                None
+            }
         }
     }
 
@@ -785,7 +872,7 @@ impl qobject::Backend {
 
     pub fn request_trailer_cache(self: Pin<&mut Self>) {
         let Some(link) = self.cache_link() else {
-            self.trailer_cache_ready(0.0, 0, 0.0, QString::from("link.unsupported"));
+            self.trailer_cache_ready(0.0, 0, 0.0, QString::from("link.no_cache"));
             return;
         };
         let qt = self.qt_thread();
@@ -805,12 +892,13 @@ impl qobject::Backend {
             });
         if spawned.is_err() {
             crate::log("trailer cache: the thread could not start");
+            self.trailer_cache_ready(0.0, 0, 0.0, QString::from("link.no_cache"));
         }
     }
 
     pub fn clear_trailer_cache(self: Pin<&mut Self>) {
         let Some(link) = self.cache_link() else {
-            self.trailer_cache_cleared(0.0, 0.0, QString::from("link.unsupported"));
+            self.trailer_cache_cleared(0.0, 0.0, QString::from("link.no_cache"));
             return;
         };
         let qt = self.qt_thread();
@@ -832,6 +920,7 @@ impl qobject::Backend {
             });
         if spawned.is_err() {
             crate::log("trailer cache: the thread could not start");
+            self.trailer_cache_cleared(0.0, 0.0, QString::from("link.no_cache"));
         }
     }
 

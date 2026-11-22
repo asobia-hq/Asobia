@@ -14,6 +14,7 @@ pub mod host;
 pub mod known_folders;
 pub mod links;
 pub mod opener;
+pub mod plain_dir;
 pub mod processes;
 
 pub use host::LocalHost;

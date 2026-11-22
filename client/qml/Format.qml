@@ -128,6 +128,10 @@ QtObject {
         case "link.unsupported": return qsTrId("error.unsupported")
         //% "The setting could not be kept. Try again in a moment."
         case "settings.not_saved": return qsTrId("error.setting_not_saved")
+        //% "The Asobia service is not reachable, so the setting applies to this window only."
+        case "link.no_settings": return qsTrId("error.no_settings")
+        //% "The Asobia service does not answer, so the trailer cache cannot be read or cleared."
+        case "link.no_cache": return qsTrId("error.no_cache")
         //% "This value does not fit the setting."
         case "settings.invalid_value": return qsTrId("error.setting_invalid")
         //% "Something went wrong."

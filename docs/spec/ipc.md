@@ -602,25 +602,42 @@ table in code with each key's type, default and allowed values):
 | `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown |
 | `trailers.play` | bool | `true` | the window |
 | `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
-| `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers `{}` without asking the network, and a download under way stops at its next request |
+| `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded before still plays, anything else is `{}`) without asking the network, and a download under way stops at its next request |
 
 `settings.get` without `keys` answers every key. A value is always
 there: the stored one, or the default when nothing (or nothing that
 still fits the key) is stored. `settings.set` checks the value against
 its key (`settings.invalid_value` otherwise), stores its canonical form
-(account keys sorted, no repeats) and answers it. There is no
+(account keys sorted, no repeats) and answers it. The daemon stores a
+value and acts on it under one lock. Its own switch fails closed: off
+takes effect even when it cannot be stored, on only once it is stored,
+and at start a stored switch that cannot be read or is not a bool is off
+(and reads as off). There is no
 `settings.changed` event yet: a second window learns a change at its next
 start.
 
 **The trailer cache** (1.2). `trailers.cache.get` sums the files of the
 media cache (`media/trailers/` in the data folder) with the names the
 daemon gives them; `trailers.cache.clear` deletes those files and then
-the folders left empty, nothing else: no other name, no link or junction
-(a link is neither followed nor removed), and no download that runs at
-that moment (a `<appid>.part-<n>` folder younger than an hour). A file in
-use (a trailer the window plays right now) stays and counts in
-`left_bytes`. A cleared trailer is downloaded again when it is next
-wanted.
+the folders left empty, nothing else.
+
+- No way out of the cache: `media` and `trailers` are opened one by one
+  beneath the data folder and refused when either is a link or junction;
+  every folder of the cache is opened by handle relative to the open cache
+  folder (refused when it is a link or any other reparse point), and its
+  files are deleted relative to that handle (Windows: `NtCreateFile` with
+  `FILE_OPEN_REPARSE_POINT`, delete by the file's own handle; Unix:
+  `openat` with `O_NOFOLLOW`, `unlinkat`). A folder swapped for a link
+  between a look and a delete is refused when it is opened; one swapped
+  after it was opened is still the folder that was opened
+  (`asobia_platform::plain_dir`).
+- What stays, and counts in `left_bytes`: an app whose download runs (the
+  clear holds the downloads' lock, so none starts meanwhile and two clears
+  run one after the other), a `<appid>.part-<n>` folder younger than an
+  hour, a trailer handed out in the last 10 minutes (it may be playing; an
+  HLS trailer reads its pieces one by one), and a file another program
+  holds open without allowing deletes.
+- A cleared trailer is downloaded again when it is next wanted.
 
 **Installing** (1.1). `game.install` opens the store's own download of a
 game that is not installed. For Steam the daemon opens

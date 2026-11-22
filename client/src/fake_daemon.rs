@@ -29,7 +29,8 @@
 //! trailer cache is made up: [`FAKE_CACHE_BYTES`] in [`FAKE_CACHE_TRAILERS`] trailers until it
 //! is cleared. The `fail` mode answers every settings call with `rpc.internal` (the window
 //! must show its defaults and say so); the `hostile` mode keeps values of the wrong types
-//! for some keys, which the window must read as their defaults.
+//! for some keys, which the window must read as their defaults, and refuses to keep the
+//! colour source (`settings.not_saved`), which the window must take back.
 //!
 //! Trailers: with `ASOBIA_FAKE_TRAILERS` set to a folder (the synthetic clips of
 //! `assets/trailers`, made by `scripts/make-trailers.ps1`; `scripts/env.ps1` sets it), a few
@@ -181,6 +182,10 @@ fn settings_set(mode: Mode, params: &SettingsSetParams) -> Result<SettingsSetRes
         return Err(RpcError::internal());
     }
     let value = settings::check(&params.key, &params.value)?;
+    // A daemon that cannot keep one of them: the window must take the change back.
+    if mode == Mode::Hostile && params.key == settings::keys::COLOR_SOURCE {
+        return Err(RpcError::new(codes::SETTING_NOT_SAVED));
+    }
     stored_settings()
         .lock()
         .unwrap_or_else(|p| p.into_inner())

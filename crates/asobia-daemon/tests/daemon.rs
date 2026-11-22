@@ -437,13 +437,33 @@ fn settings_survive_a_restart_and_the_network_switch_stops_trailers() {
     assert!(cache.bytes > 0 && cache.limit_bytes >= cache.bytes);
     set("trailers.download", serde_json::json!(false)).unwrap();
     let asked = store.asked.load(Ordering::Acquire);
+    let downloads = store.downloads.load(Ordering::Acquire);
+    // Off is about the network: the trailer in the cache still plays.
     let answer = first.call::<GameTrailer>(&game("steam-70")).unwrap();
+    assert!(answer.trailer.is_some() && !answer.pending, "{answer:?}");
+    // One the cache does not have is no trailer, and nothing goes out.
+    let answer = first.call::<GameTrailer>(&game("steam-10")).unwrap();
     assert!(answer.trailer.is_none() && !answer.pending, "{answer:?}");
     assert_eq!(
-        store.asked.load(Ordering::Acquire),
-        asked,
-        "no lookup while off"
+        (
+            store.asked.load(Ordering::Acquire),
+            store.downloads.load(Ordering::Acquire)
+        ),
+        (asked, downloads),
+        "nothing asked while off"
     );
+    // Handed out just now, so it may be playing: clearing leaves it.
+    let kept = first.call::<TrailerCacheClear>(&NoParams {}).unwrap();
+    assert_eq!((kept.freed_bytes, kept.left_bytes), (0, cache.bytes));
+    // Not played for a while: it goes.
+    let entry = s.data.join("media/trailers/70/entry.json");
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&entry)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
     let cleared = first.call::<TrailerCacheClear>(&NoParams {}).unwrap();
     assert_eq!((cleared.freed_bytes, cleared.left_bytes), (cache.bytes, 0));
     assert!(!s.data.join("media/trailers/70").exists());

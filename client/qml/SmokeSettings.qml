@@ -47,9 +47,8 @@ Item {
     }
     Connections {
         target: s.backend
-        function onSettingsJsonChanged() {
-            if (JSON.parse(s.backend.settingsJson)["library.show_not_installed"] === false)
-                s.reloaded = true
+        function onSettingsLoaded() {
+            s.reloaded = true
         }
     }
     Connections {
@@ -180,9 +179,12 @@ Item {
                 if (daemonSettings) {
                     smoke.check("switch: the daemon kept it", s.savedCount === 1 && s.lastSaved.key === "library.show_not_installed"
                                 && s.lastSaved.value === false)
-                    // Forget the value here, then read the daemon's again.
+                    // Show the old value here without telling the daemon, then read the
+                    // daemon's again: its value must come back.
+                    const next = Object.assign({}, prefs.values)
+                    next["library.show_not_installed"] = true
+                    prefs.values = next
                     s.reloaded = false
-                    backend.settingsJson = backend.settingDefaults()
                     backend.reloadSettings()
                     return s.waitUntil(() => s.reloaded, 5000)
                 } else {
@@ -197,6 +199,15 @@ Item {
                     smoke.check("switch: still off after a reload (the daemon's value)",
                                 s.reloaded && kept === false && prefs.values["library.show_not_installed"] === false
                                 && backend.count < backend.total)
+                    // A change on its way wins over daemon values that arrive meanwhile (a
+                    // Ctrl+T before the first load, say).
+                    const before = Object.assign({}, prefs.values)
+                    prefs.pending["ui.theme"] = 1
+                    prefs.takeDaemonValues(Object.assign({}, before, { "ui.theme": "light" }), false)
+                    smoke.check("settings: a late load does not undo a change on its way",
+                                prefs.values["ui.theme"] === before["ui.theme"] && Theme.dark)
+                    prefs.pending["ui.theme"] = 0
+                    prefs.confirmed = JSON.parse(backend.settingsJson)
                 }
                 prefs.set("library.show_not_installed", true)
             },
@@ -226,8 +237,24 @@ Item {
             500,
             () => {
                 const brand = backend.brandScheme().split(",")[0]
-                smoke.check("colour: Asobia's own colours (" + Theme.sourceColor + ")", Theme.sourceColor === brand)
+                if (smoke.fake === "hostile") {
+                    // This daemon refuses the change: it is taken back on screen.
+                    smoke.check("colour: a change the daemon refuses is taken back ("
+                                + prefs.values["ui.color_source"] + ", " + prefs.lastError + ")",
+                                prefs.values["ui.color_source"] === "cover" && prefs.lastError === "settings.not_saved"
+                                && Theme.sourceColor !== brand)
+                } else {
+                    smoke.check("colour: Asobia's own colours (" + Theme.sourceColor + ")", Theme.sourceColor === brand)
+                }
                 prefs.set("ui.color_source", "cover")
+                // Monograms of names that start with more than one code unit.
+                const flag = "\ud83c\uddef\ud83c\uddf5", family = "\ud83d\udc69\u200d\ud83d\udc67"
+                const letters = [page.firstLetter("kitsune"), page.firstLetter(flag + " jp"),
+                                 page.firstLetter(family + " fam"), page.firstLetter("e\u0301mile"),
+                                 page.firstLetter("\ud83d\ude00x")]
+                smoke.check("monogram: whole letters, flags and emoji (" + letters.map(l => l.length).join(" ") + ")",
+                            letters[0] === "K" && letters[1] === flag && letters[2] === family
+                            && letters[3] === "E\u0301" && letters[4] === "\ud83d\ude00")
             },
             500,
             () => {

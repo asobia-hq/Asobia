@@ -27,9 +27,11 @@
 //!
 //! **The network switch.** The setting `trailers.download` (off: the user
 //! wants no network for trailers) reaches [`Trailers::set_downloads`]:
-//! while it is off, `game.trailer` answers no trailer without a lookup, and
-//! every request of a download under way is refused, so it stops. Turning it
-//! on again forgets the downloads that failed meanwhile.
+//! while it is off, `game.trailer` answers only from the cache (a trailer
+//! downloaded before still plays; anything else is no trailer), every
+//! request of a download under way is refused, so it stops, and nothing new
+//! is asked. Turning it on again forgets the downloads that failed
+//! meanwhile.
 //!
 //! **The cache from outside** (`trailers.cache.get`, `trailers.cache.clear`):
 //! [`Trailers::cache_usage`] and [`Trailers::clear_cache`], in `cache_files.rs`.
@@ -89,8 +91,8 @@ pub struct Trailers {
     log: Arc<Log>,
     /// `trailers.download`: false, nothing goes out (see [`Gate`]).
     online: Arc<AtomicBool>,
-    /// `media/trailers` of the data folder.
-    media_root: Option<PathBuf>,
+    /// The data folder (the cache is `media/trailers` beneath it).
+    data_dir: Option<PathBuf>,
     cache_limit: u64,
 }
 
@@ -133,8 +135,7 @@ impl Trailers {
             jobs: Arc::new(Mutex::new(HashMap::new())),
             log,
             online,
-            media_root: data_dir
-                .map(|d| d.join(media::MEDIA_FOLDER[0]).join(media::MEDIA_FOLDER[1])),
+            data_dir: data_dir.map(Path::to_path_buf),
             cache_limit: caps.cache_bytes,
         }
     }
@@ -154,7 +155,7 @@ impl Trailers {
 
     /// The daemon's files in the media cache (`trailers.cache.get`).
     pub fn cache_usage(&self) -> cache_files::Usage {
-        self.media_root
+        self.data_dir
             .as_deref()
             .map(cache_files::usage)
             .unwrap_or_default()
@@ -166,13 +167,19 @@ impl Trailers {
     }
 
     /// Deletes the daemon's files of the media cache, nothing else
-    /// (`trailers.cache.clear`, see `cache_files.rs`).
+    /// (`trailers.cache.clear`, see `cache_files.rs`). Holds the downloads'
+    /// lock meanwhile: no download starts, two clears run one after the
+    /// other, and an app whose download runs is left alone (it may be
+    /// putting its result into place).
     pub fn clear_cache(&self) -> cache_files::Cleared {
+        let jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
+        let busy = |appid: u32| matches!(jobs.get(&appid), Some(Job::Running));
         let cleared = self
-            .media_root
+            .data_dir
             .as_deref()
-            .map(cache_files::clear)
+            .map(|d| cache_files::clear(d, &busy))
             .unwrap_or_default();
+        drop(jobs);
         self.log.line(&format!(
             "trailer cache cleared: {} bytes freed, {} left",
             cleared.freed_bytes, cleared.left_bytes
@@ -188,7 +195,8 @@ impl Trailers {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TrailerAnswer, RpcError> {
         if !self.downloads_on() {
-            return Ok(TrailerAnswer::None);
+            // No network: a trailer already in the cache still plays.
+            return Ok(self.cached_trailer(appid));
         }
         let Some(source) = self.store.lookup(appid, cancelled)? else {
             return Ok(TrailerAnswer::None);
@@ -222,6 +230,21 @@ impl Trailers {
         drop(jobs);
         self.start(appid, url, Arc::clone(media));
         Ok(TrailerAnswer::Pending)
+    }
+
+    /// The trailer of `appid` when both the store's answer and the download
+    /// are in the cache already; nothing goes out.
+    fn cached_trailer(&self, appid: &str) -> TrailerAnswer {
+        let Some(Some(source)) = self.store.cached_only(appid) else {
+            return TrailerAnswer::None;
+        };
+        let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
+            return TrailerAnswer::None;
+        };
+        media
+            .ready(appid, &source)
+            .and_then(|path| path.to_str().map(|p| TrailerAnswer::Ready(p.to_owned())))
+            .unwrap_or(TrailerAnswer::None)
     }
 
     fn start(&self, appid: u32, url: HttpsUrl, media: Arc<MediaCache>) {
@@ -347,12 +370,45 @@ mod tests {
         let TrailerAnswer::Ready(path) = wait_ready(&trailers, "10") else {
             panic!("no trailer once downloads are on again");
         };
+        // Off again: the trailer in the cache still plays, nothing goes out.
+        trailers.set_downloads(false);
+        let asked = fake.cdn.asked.load(Ordering::Acquire);
+        assert_eq!(
+            trailers.of_steam_app("10", &|| false).unwrap(),
+            TrailerAnswer::Ready(path.clone())
+        );
+        assert_eq!(
+            trailers.of_steam_app("11", &|| false).unwrap(),
+            TrailerAnswer::None
+        );
+        assert_eq!(fake.cdn.asked.load(Ordering::Acquire), asked);
+        // Handed out just now: it may be playing, so clearing leaves it until later.
+        let kept = trailers.clear_cache();
+        assert_eq!(kept.freed_bytes, 0);
+        age_entry(dir.path(), "10");
         let usage = trailers.cache_usage();
         assert!(usage.bytes > 0 && usage.trailers == 1, "{usage:?}");
         let cleared = trailers.clear_cache();
         assert_eq!(cleared.freed_bytes, usage.bytes);
         assert!(!Path::new(&path).exists());
         assert_eq!(trailers.cache_usage(), cache_files::Usage::default());
+    }
+
+    /// Ages a trailer's `entry.json` past `cache_files::PLAYED_WITHIN`.
+    fn age_entry(data: &Path, appid: &str) {
+        let entry = data
+            .join("media")
+            .join("trailers")
+            .join(appid)
+            .join("entry.json");
+        let old =
+            std::time::SystemTime::now() - cache_files::PLAYED_WITHIN - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(entry)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
     }
 
     #[test]

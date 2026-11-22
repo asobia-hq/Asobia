@@ -5,8 +5,14 @@
 //! The daemon acts on one of them itself: `trailers.download`, the network
 //! switch of the trailer lookup ([`Settings::apply`]). The others belong to
 //! the window; the daemon only keeps them.
+//!
+//! **The switch fails closed.** Storing a value and acting on it happen
+//! under one lock, so two changes at once can never leave the database
+//! saying off and the network on (red team). Off is acted on even when it
+//! cannot be stored; on only once it is stored. At start, a value that
+//! cannot be read, or one that is not a bool, is off.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
@@ -22,6 +28,8 @@ pub struct Settings {
     store: Store,
     trailers: Arc<Trailers>,
     log: Arc<Log>,
+    /// Held while a value is stored and acted on.
+    writing: Mutex<()>,
 }
 
 impl Settings {
@@ -30,6 +38,7 @@ impl Settings {
             store,
             trailers,
             log,
+            writing: Mutex::new(()),
         }
     }
 
@@ -46,7 +55,14 @@ impl Settings {
         let mut values = Map::new();
         for spec in specs {
             let stored = self.stored(spec.key)?;
-            values.insert(spec.key.to_owned(), spec.read(stored.as_ref()));
+            let broken = stored.as_ref().is_some_and(|v| spec.canonical(v).is_none());
+            let value = if broken && spec.key == keys::TRAILERS_DOWNLOAD {
+                // As the daemon acts on it: a broken switch is off.
+                Value::Bool(false)
+            } else {
+                spec.read(stored.as_ref())
+            };
+            values.insert(spec.key.to_owned(), value);
         }
         Ok(values)
     }
@@ -55,6 +71,12 @@ impl Settings {
     pub fn set(&self, key: &str, value: &Value) -> Result<Value, RpcError> {
         let value = settings::check(key, value)?;
         let key = key.to_owned();
+        let _writing = self.writing.lock().unwrap_or_else(|p| p.into_inner());
+        // Turning the network off never waits for the database.
+        let closes = key == keys::TRAILERS_DOWNLOAD && value == Value::Bool(false);
+        if closes {
+            self.apply(&key, &value);
+        }
         let to_store = value.clone();
         let stored = {
             let key = key.clone();
@@ -66,7 +88,9 @@ impl Settings {
                 .line(&format!("settings: cannot store a value: {}", e.key()));
             return Err(RpcError::new(codes::SETTING_NOT_SAVED));
         }
-        self.apply(&key, &value);
+        if !closes {
+            self.apply(&key, &value);
+        }
         Ok(value)
     }
 
@@ -86,20 +110,29 @@ impl Settings {
 
     /// At start: the stored values the daemon acts on.
     pub fn apply_stored(&self) {
-        match self.get(&[keys::TRAILERS_DOWNLOAD.to_owned()]) {
-            Ok(values) => {
-                let on = values
-                    .get(keys::TRAILERS_DOWNLOAD)
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                self.trailers.set_downloads(on);
-                if !on {
-                    self.log.line("settings: trailer downloads off");
-                }
+        let _writing = self.writing.lock().unwrap_or_else(|p| p.into_inner());
+        let raw = self
+            .store
+            .read(|r| r.setting::<Value>(keys::TRAILERS_DOWNLOAD));
+        let on = match raw {
+            // Nothing stored: the default (on, D11).
+            Ok(None) => true,
+            Ok(Some(Value::Bool(on))) => on,
+            // Something else, or nothing readable: off (fail closed).
+            Ok(Some(_)) => {
+                self.log
+                    .line("settings: the stored trailer download switch is not a bool");
+                false
             }
-            Err(e) => self
-                .log
-                .line(&format!("settings: cannot read them: {}", e.kind)),
+            Err(e) => {
+                self.log
+                    .line(&format!("settings: cannot read them: {}", e.key()));
+                false
+            }
+        };
+        self.trailers.set_downloads(on);
+        if !on {
+            self.log.line("settings: trailer downloads off");
         }
     }
 
@@ -168,6 +201,47 @@ mod tests {
             .write(|w| w.set_setting("ui.theme", &json!(42), Timestamp::now()))
             .unwrap();
         assert_eq!(s.get(&[]).unwrap()["ui.theme"], json!("system"));
+    }
+
+    /// Red team 4: four changes of the switch at once, many times. The database and the
+    /// network must agree after every round.
+    #[test]
+    fn changes_at_once_leave_the_store_and_the_network_agreeing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, trailers) = settings(dir.path());
+        let s = Arc::new(s);
+        for round in 0..400 {
+            let barrier = Arc::new(std::sync::Barrier::new(4));
+            let threads: Vec<_> = [false, true, false, true]
+                .into_iter()
+                .map(|v| {
+                    let (s, barrier) = (Arc::clone(&s), Arc::clone(&barrier));
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        s.set("trailers.download", &json!(v)).unwrap();
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap();
+            }
+            let stored =
+                s.get(&["trailers.download".into()]).unwrap()["trailers.download"] == json!(true);
+            assert_eq!(stored, trailers.downloads_on(), "round {round}");
+        }
+    }
+
+    /// Fail closed: a stored switch that is not a bool starts off.
+    #[test]
+    fn a_broken_stored_switch_starts_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, trailers) = settings(dir.path());
+        s.store
+            .write(|w| w.set_setting("trailers.download", &json!("yes"), Timestamp::now()))
+            .unwrap();
+        s.apply_stored();
+        assert!(!trailers.downloads_on());
+        assert_eq!(s.get(&[]).unwrap()["trailers.download"], json!(false));
     }
 
     #[test]

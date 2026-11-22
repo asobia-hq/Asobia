@@ -171,6 +171,19 @@ SettingRow {
             }
         }
     }
+    // The question closed (Keep, Esc, or the cache was cleared) with the focus on its
+    // buttons: back to Clear, or, when Clear has nothing left to clear, the row above.
+    Connections {
+        target: e.page
+        function onConfirmClearChanged() {
+            if (e.page.confirmClear || !(keepButton.activeFocus || deleteButton.activeFocus))
+                return
+            if (e.page.cacheBytes > 0 && !e.page.clearing)
+                clearButton.forceActiveFocus()
+            else
+                e.page.focusAfterCache()
+        }
+    }
     readonly property alias clearButtonItem: clearButton
     readonly property alias deleteButtonItem: deleteButton
     readonly property alias keepButtonItem: keepButton

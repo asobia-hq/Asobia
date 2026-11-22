@@ -17,6 +17,8 @@ thiserror.workspace = true
 # The Windows API calls of this crate. License: see the root Cargo.toml.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
