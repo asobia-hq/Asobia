@@ -2297,7 +2297,7 @@ Item {
                 600,
                 () => {
                     const c = grid.itemAtIndex(0)
-                    const want = page.layoutFor(page.width, page.side)
+                    const want = page.layoutFor(page.layoutWidth, page.side)
                     const allowed = Math.ceil(resize.elapsed / Theme.layoutStep) + 1
                     smoke.backend.log("resize: " + resize.frames + " frames in " + resize.elapsed + " ms, frame time mean "
                                       + resize.mean().toFixed(1) + " ms, max " + resize.max() + " ms")
@@ -2743,7 +2743,7 @@ Item {
             function compare() {
                 const page = smoke.page
                 const grid = smoke.shell.grid
-                const want = page.layoutFor(page.width, page.side)
+                const want = page.layoutFor(page.layoutWidth, page.side)
                 const shown = gridColumns()
                 const wantShown = Math.min(want.columns, grid.count)
                 let off = 0

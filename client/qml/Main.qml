@@ -684,7 +684,11 @@ Window {
             radius: Theme.cornerExtraLarge
             clip: true
 
-            readonly property real side: Math.round(Math.max(28, Math.min(56, width * 0.028)))
+            // The width the pane has once the rail is still. The library lays its cards out for
+            // it, so the rail growing or shrinking reflows the grid once, at its start, and the
+            // spring's last fractions of a pixel cannot flip the column count at the end.
+            readonly property real restWidth: app.width - (rail.expanded ? rail.expandedWidth : rail.collapsedWidth) - 12
+            readonly property real side: Math.round(Math.max(28, Math.min(56, restWidth * 0.028)))
 
             // ------------------------------------------------ library page
             Library {
@@ -693,6 +697,7 @@ Window {
                 shell: app
                 backend: appBackend
                 side: pane.side
+                layoutWidth: pane.restWidth
                 findHint: findShortcut.nativeText
                 trailingInset: windowControls.visible ? windowControls.width + 16 : 0
                 opacity: libFade.value

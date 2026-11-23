@@ -31,6 +31,9 @@ Item {
     // Covers keep a constant size and only scale (GameCard): an image-filled Shape must never
     // change size every frame (it leaks in Qt 6.11 and 6.12, spike S1).
     readonly property real cardWidthStep: 4
+    // The width the layout is chosen for: the page's own, or (from the shell) the width it has
+    // once the rail is still.
+    property real layoutWidth: width
     property var layout: ({ columns: 2, cardW: 148 })
     function layoutFor(w, side) {
         const gap = Theme.gridGap
@@ -42,7 +45,7 @@ Item {
     }
     // Takes the layout for the current width now. True when it changed.
     function takeLayout() {
-        const next = layoutFor(width, side)
+        const next = layoutFor(layoutWidth, side)
         if (next.columns === layout.columns && next.cardW === layout.cardW)
             return false
         if (cards.count > 0)
@@ -51,7 +54,7 @@ Item {
         return true
     }
     function widthMoved() {
-        if (width <= 0)
+        if (layoutWidth <= 0)
             return
         if (layoutStep.running) {
             layoutStep.pending = true
@@ -60,9 +63,9 @@ Item {
         takeLayout()
         layoutStep.start()
     }
-    onWidthChanged: widthMoved()
+    onLayoutWidthChanged: widthMoved()
     onSideChanged: widthMoved()
-    Component.onCompleted: layout = layoutFor(width, side)
+    Component.onCompleted: layout = layoutFor(layoutWidth, side)
     Timer {
         id: layoutStep
         property bool pending: false
