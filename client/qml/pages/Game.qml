@@ -401,7 +401,7 @@ FocusScope {
                         icon: "layers"
                         //% "Mods"
                         tip: qsTrId("game.mods")
-                        //% "Mod layers are still a plan"
+                        //% "Mods are still a plan"
                         onClicked: detail.shell.notify(qsTrId("game.mods_soon"), "layers")
                     }
                     IconButton {
@@ -410,7 +410,7 @@ FocusScope {
                         icon: "folder_open"
                         //% "Game folder"
                         tip: qsTrId("game.folder")
-                        //% "The skeleton does not open folders"
+                        //% "Opening folders comes later"
                         onClicked: detail.shell.notify(qsTrId("game.folder_soon"), "folder_open")
                     }
                 }

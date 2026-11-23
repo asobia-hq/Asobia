@@ -279,9 +279,9 @@ Item {
                     },
                     {
                         kind: "cache", icon: "hard_drive",
-                        //% "Trailer cache"
+                        //% "Downloaded trailers"
                         title: qsTrId("settings.cache"),
-                        keywords: "cache disk space clear delete кэш место очистить удалить"
+                        keywords: "cache downloaded disk space clear delete кэш скачанные место очистить удалить"
                     }
                 ]
             },
@@ -298,7 +298,7 @@ Item {
                         title: qsTrId("settings.saves.soon"),
                         //% "A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet."
                         supporting: qsTrId("settings.saves.soon.body"),
-                        keywords: "saves snapshot backup rollback сейвы снимки бэкап"
+                        keywords: "saves snapshot backup rollback restore сейвы сохранения снимки копии бэкап откат возврат"
                     }
                 ]
             },
@@ -318,7 +318,7 @@ Item {
                         kind: "note", icon: "auto_awesome", tone: "tertiary",
                         //% "Made with AI assistants, openly"
                         title: qsTrId("settings.ai"),
-                        //% "Most of the code is written by AI coding assistants, directed by the maintainer, who decides what gets built and what ships. Every change passes the same tests and checks."
+                        //% "Most of the code is written by AI coding assistants, directed by the project's author, who decides what gets built and what ships. Every change passes the same tests and checks."
                         supporting: qsTrId("settings.ai.body"),
                         keywords: "ai assistant ии ассистент"
                     },
@@ -358,7 +358,7 @@ Item {
                     },
                     {
                         kind: "licence", icon: "extension", licence: "MIT · Apache-2.0",
-                        //% "Rust crates"
+                        //% "Rust libraries"
                         title: qsTrId("settings.licence.crates"),
                         //% "cxx-qt, material-colors, serde, rusqlite and others, under MIT, Apache-2.0 and similar licences"
                         supporting: qsTrId("settings.licence.crates.body"),

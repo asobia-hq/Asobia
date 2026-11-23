@@ -114,8 +114,8 @@
             <translation>The Asobia service sent something this window does not understand.</translation>
         </message>
         <message id="error.channel_taken">
-            <source>Another program holds the channel of the Asobia service. Close that program, or restart the computer.</source>
-            <translation>Another program holds the channel of the Asobia service. Close that program, or restart the computer.</translation>
+            <source>Another program is in Asobia's way. Close it, or restart the computer.</source>
+            <translation>Another program is in Asobia's way. Close it, or restart the computer.</translation>
         </message>
         <message id="error.library_too_large">
             <source>The library is larger than this window can show.</source>
@@ -178,8 +178,8 @@
             <translation>Scheme %1</translation>
         </message>
         <message id="shell.no_launch">
-            <source>This is the skeleton: “%1” does not launch</source>
-            <translation>This is the skeleton: “%1” does not launch</translation>
+            <source>Asobia can't launch “%1” from here yet</source>
+            <translation>Asobia can't launch “%1” from here yet</translation>
         </message>
         <message id="shell.no_install">
             <source>Download “%1” in its store: this Asobia service cannot start downloads</source>
@@ -246,12 +246,12 @@
             <translation>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</translation>
         </message>
         <message id="soon.mods.title">
-            <source>Mods in layers</source>
-            <translation>Mods in layers</translation>
+            <source>Mods that never harm the game</source>
+            <translation>Mods that never harm the game</translation>
         </message>
         <message id="soon.mods.body">
-            <source>A mod profile is put together at launch and taken apart after exit. The game folder stays clean.</source>
-            <translation>A mod profile is put together at launch and taken apart after exit. The game folder stays clean.</translation>
+            <source>Mods go on at launch and come off after you quit. The game folder stays clean.</source>
+            <translation>Mods go on at launch and come off after you quit. The game folder stays clean.</translation>
         </message>
         <message id="soon.stores.title">
             <source>Every store in one library</source>
@@ -321,16 +321,16 @@
             <translation>Mods</translation>
         </message>
         <message id="game.mods_soon">
-            <source>Mod layers are still a plan</source>
-            <translation>Mod layers are still a plan</translation>
+            <source>Mods are still a plan</source>
+            <translation>Mods are still a plan</translation>
         </message>
         <message id="game.folder">
             <source>Game folder</source>
             <translation>Game folder</translation>
         </message>
         <message id="game.folder_soon">
-            <source>The skeleton does not open folders</source>
-            <translation>The skeleton does not open folders</translation>
+            <source>Opening folders comes later</source>
+            <translation>Opening folders comes later</translation>
         </message>
         <message id="game.saves_title">
             <source>A save snapshot before every launch</source>
@@ -643,8 +643,8 @@
             <translation>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</translation>
         </message>
         <message id="settings.cache">
-            <source>Trailer cache</source>
-            <translation>Trailer cache</translation>
+            <source>Downloaded trailers</source>
+            <translation>Downloaded trailers</translation>
         </message>
         <message id="settings.saves">
             <source>Saves</source>
@@ -675,8 +675,8 @@
             <translation>Made with AI assistants, openly</translation>
         </message>
         <message id="settings.ai.body">
-            <source>Most of the code is written by AI coding assistants, directed by the maintainer, who decides what gets built and what ships. Every change passes the same tests and checks.</source>
-            <translation>Most of the code is written by AI coding assistants, directed by the maintainer, who decides what gets built and what ships. Every change passes the same tests and checks.</translation>
+            <source>Most of the code is written by AI coding assistants, directed by the project's author, who decides what gets built and what ships. Every change passes the same tests and checks.</source>
+            <translation>Most of the code is written by AI coding assistants, directed by the project's author, who decides what gets built and what ships. Every change passes the same tests and checks.</translation>
         </message>
         <message id="settings.licences">
             <source>Made with</source>
@@ -699,8 +699,8 @@
             <translation>The icons, and the shapes of buttons and badges</translation>
         </message>
         <message id="settings.licence.crates">
-            <source>Rust crates</source>
-            <translation>Rust crates</translation>
+            <source>Rust libraries</source>
+            <translation>Rust libraries</translation>
         </message>
         <message id="settings.licence.crates.body">
             <source>cxx-qt, material-colors, serde, rusqlite and others, under MIT, Apache-2.0 and similar licences</source>

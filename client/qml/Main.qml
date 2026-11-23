@@ -491,7 +491,7 @@ Window {
             install(game)
             return
         }
-        //% "This is the skeleton: “%1” does not launch"
+        //% "Asobia can't launch “%1” from here yet"
         notify(qsTrId("shell.no_launch").arg(game.name), "rocket_launch")
     }
     // The store accounts that have a game, played ones first: [{ name, played, playtime }].
@@ -731,9 +731,9 @@ Window {
                     },
                     {
                         shape: "clover4", icon: "layers",
-                        //% "Mods in layers"
+                        //% "Mods that never harm the game"
                         title: qsTrId("soon.mods.title"),
-                        //% "A mod profile is put together at launch and taken apart after exit. The game folder stays clean."
+                        //% "Mods go on at launch and come off after you quit. The game folder stays clean."
                         body: qsTrId("soon.mods.body")
                     },
                     {

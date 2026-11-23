@@ -116,7 +116,7 @@ QtObject {
         case "rpc.internal": return qsTrId("error.internal")
         //% "The Asobia service sent something this window does not understand."
         case "link.protocol": return qsTrId("error.protocol")
-        //% "Another program holds the channel of the Asobia service. Close that program, or restart the computer."
+        //% "Another program is in Asobia's way. Close it, or restart the computer."
         case "link.channel_taken": return qsTrId("error.channel_taken")
         //% "The library is larger than this window can show."
         case "link.library_too_large": return qsTrId("error.library_too_large")

@@ -49,39 +49,39 @@
         </message>
         <message id="protection.protected">
             <source>Saves protected</source>
-            <translation>Сейвы сохранены</translation>
+            <translation>Сохранения в безопасности</translation>
         </message>
         <message id="protection.stale">
             <source>Unsaved changes</source>
-            <translation>Есть несохранённые изменения</translation>
+            <translation>Есть изменения без копии</translation>
         </message>
         <message id="protection.partial">
             <source>Partly protected</source>
-            <translation>Защищено частично</translation>
+            <translation>Скопировано не всё</translation>
         </message>
         <message id="protection.unknown_paths">
             <source>Save location unknown</source>
-            <translation>Не знаю, где сейвы</translation>
+            <translation>Не знаю, где сохранения</translation>
         </message>
         <message id="protection.no_saves">
             <source>No saves yet</source>
-            <translation>Сейвов пока нет</translation>
+            <translation>Сохранений пока нет</translation>
         </message>
         <message id="protection.needs_confirm">
             <source>Needs confirmation</source>
-            <translation>Нужно подтверждение</translation>
+            <translation>Нужно твоё подтверждение</translation>
         </message>
         <message id="protection.error">
             <source>Protection error</source>
-            <translation>Ошибка защиты</translation>
+            <translation>Не получилось сделать копию</translation>
         </message>
         <message id="protection.off">
             <source>Protection off</source>
-            <translation>Защита выключена</translation>
+            <translation>Копии выключены</translation>
         </message>
         <message id="protection.unknown">
             <source>Protection state unknown</source>
-            <translation>Состояние защиты неизвестно</translation>
+            <translation>Пока не знаю, что с сохранениями</translation>
         </message>
         <message id="provider.manual">
             <source>Added by hand</source>
@@ -89,11 +89,11 @@
         </message>
         <message id="error.connect_failed">
             <source>The Asobia service is not running.</source>
-            <translation>Служба Asobia не запущена.</translation>
+            <translation>Служба Asobia не запущена. Перезапусти Asobia.</translation>
         </message>
         <message id="error.timeout">
             <source>The Asobia service did not answer in time.</source>
-            <translation>Служба Asobia не ответила вовремя.</translation>
+            <translation>Служба Asobia долго не отвечает.</translation>
         </message>
         <message id="error.disconnected">
             <source>The connection to the Asobia service was lost.</source>
@@ -101,27 +101,27 @@
         </message>
         <message id="error.version_mismatch">
             <source>The Asobia service and this window are different versions. Restart Asobia.</source>
-            <translation>Служба Asobia и это окно разных версий. Перезапустите Asobia.</translation>
+            <translation>Окно и служба Asobia разных версий. Перезапусти Asobia.</translation>
         </message>
         <message id="error.busy">
             <source>The Asobia service is busy. Try again in a moment.</source>
-            <translation>Служба Asobia занята. Попробуйте ещё раз через мгновение.</translation>
+            <translation>Служба Asobia занята. Попробуй ещё раз чуть позже.</translation>
         </message>
         <message id="error.internal">
             <source>Something went wrong inside the Asobia service.</source>
-            <translation>Внутри службы Asobia что-то пошло не так.</translation>
+            <translation>В службе Asobia что-то сломалось.</translation>
         </message>
         <message id="error.protocol">
             <source>The Asobia service sent something this window does not understand.</source>
-            <translation>Служба Asobia прислала то, чего это окно не понимает.</translation>
+            <translation>Служба Asobia ответила что-то непонятное. Перезапусти Asobia.</translation>
         </message>
         <message id="error.channel_taken">
-            <source>Another program holds the channel of the Asobia service. Close that program, or restart the computer.</source>
-            <translation>Канал службы Asobia занят другой программой. Закройте её или перезагрузите компьютер.</translation>
+            <source>Another program is in Asobia's way. Close it, or restart the computer.</source>
+            <translation>Другая программа мешает Asobia. Закрой её или перезагрузи компьютер.</translation>
         </message>
         <message id="error.library_too_large">
             <source>The library is larger than this window can show.</source>
-            <translation>Библиотека больше, чем может показать это окно.</translation>
+            <translation>Игр больше, чем окно может показать.</translation>
         </message>
         <message id="error.not_installable">
             <source>This game cannot be downloaded from here.</source>
@@ -129,11 +129,11 @@
         </message>
         <message id="error.store_unavailable">
             <source>The store's app could not be opened.</source>
-            <translation>Не получилось открыть приложение магазина.</translation>
+            <translation>Не получилось открыть магазин.</translation>
         </message>
         <message id="error.unsupported">
             <source>This Asobia service cannot start downloads.</source>
-            <translation>Эта версия службы Asobia не умеет запускать загрузки.</translation>
+            <translation>Эта версия Asobia пока не умеет запускать загрузки.</translation>
         </message>
         <message id="error.setting_not_saved">
             <source>The setting could not be kept. Try again in a moment.</source>
@@ -141,15 +141,15 @@
         </message>
         <message id="error.no_settings">
             <source>The Asobia service is not reachable, so the setting applies to this window only.</source>
-            <translation>Служба Asobia не отвечает, поэтому настройка действует только в этом окне.</translation>
+            <translation>Служба Asobia не отвечает, поэтому настройка сработает только в этом окне.</translation>
         </message>
         <message id="error.no_cache">
             <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
-            <translation>Служба Asobia не отвечает, поэтому кэш трейлеров не узнать и не очистить.</translation>
+            <translation>Служба Asobia не отвечает, поэтому скачанные трейлеры сейчас не посчитать и не удалить.</translation>
         </message>
         <message id="error.setting_invalid">
             <source>This value does not fit the setting.</source>
-            <translation>Это значение не подходит для настройки.</translation>
+            <translation>Такое значение здесь не подходит.</translation>
         </message>
         <message id="error.unknown">
             <source>Something went wrong.</source>
@@ -157,39 +157,39 @@
         </message>
         <message id="shell.variant.content">
             <source>Content: the cover's colour as it is</source>
-            <translation>Content: цвет обложки как есть</translation>
+            <translation>Цвет обложки как есть</translation>
         </message>
         <message id="shell.variant.tonalspot">
             <source>Tonal spot: calm pastel tones</source>
-            <translation>Tonal spot: спокойные пастельные тона</translation>
+            <translation>Спокойные пастельные тона</translation>
         </message>
         <message id="shell.variant.vibrant">
             <source>Vibrant: a saturated accent</source>
-            <translation>Vibrant: насыщенный акцент</translation>
+            <translation>Яркий акцент</translation>
         </message>
         <message id="shell.variant.expressive">
             <source>Expressive: shifted hues</source>
-            <translation>Expressive: сдвинутые оттенки</translation>
+            <translation>Смелые оттенки</translation>
         </message>
         <message id="shell.variant.fidelity">
             <source>Fidelity: closest to the cover</source>
-            <translation>Fidelity: ближе всего к обложке</translation>
+            <translation>Как можно ближе к обложке</translation>
         </message>
         <message id="shell.variant_changed">
             <source>Scheme %1</source>
-            <translation>Схема %1</translation>
+            <translation>Палитра: %1</translation>
         </message>
         <message id="shell.no_launch">
-            <source>This is the skeleton: “%1” does not launch</source>
-            <translation>Это каркас: «%1» не запускается</translation>
+            <source>Asobia can't launch “%1” from here yet</source>
+            <translation>Запускать «%1» отсюда я пока не умею</translation>
         </message>
         <message id="shell.no_install">
             <source>Download “%1” in its store: this Asobia service cannot start downloads</source>
-            <translation>Скачайте «%1» в магазине: эта версия службы Asobia не умеет запускать загрузки</translation>
+            <translation>Скачай «%1» в магазине: эта версия Asobia пока не умеет запускать загрузки</translation>
         </message>
         <message id="shell.installing">
             <source>Opening the download of “%1” in its store</source>
-            <translation>Открываем загрузку «%1» в магазине</translation>
+            <translation>Открываю «%1» в магазине для загрузки</translation>
         </message>
         <message id="nav.library">
             <source>Library</source>
@@ -197,7 +197,7 @@
         </message>
         <message id="nav.saves">
             <source>Saves</source>
-            <translation>Сейвы</translation>
+            <translation>Сохранения</translation>
         </message>
         <message id="nav.mods">
             <source>Mods</source>
@@ -241,19 +241,19 @@
         </message>
         <message id="soon.saves.title">
             <source>Saves under protection</source>
-            <translation>Сейвы под защитой</translation>
+            <translation>Сохранения под защитой</translation>
         </message>
         <message id="soon.saves.body">
             <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
-            <translation>Снимок перед каждым запуском, откат в одно нажатие и перенос между компьютерами через ваш собственный диск.</translation>
+            <translation>Копия перед каждым запуском, возврат в одно нажатие и перенос между компьютерами через твой собственный диск.</translation>
         </message>
         <message id="soon.mods.title">
-            <source>Mods in layers</source>
-            <translation>Моды слоями</translation>
+            <source>Mods that never harm the game</source>
+            <translation>Моды без вреда игре</translation>
         </message>
         <message id="soon.mods.body">
-            <source>A mod profile is put together at launch and taken apart after exit. The game folder stays clean.</source>
-            <translation>Профиль модов собирается при запуске и снимается после выхода. Папка игры остаётся чистой.</translation>
+            <source>Mods go on at launch and come off after you quit. The game folder stays clean.</source>
+            <translation>Моды подключаются при запуске и убираются после выхода. Папка игры остаётся чистой.</translation>
         </message>
         <message id="soon.stores.title">
             <source>Every store in one library</source>
@@ -261,7 +261,7 @@
         </message>
         <message id="soon.stores.body">
             <source>Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves.</source>
-            <translation>Сейчас подключён Steam. Epic, GOG, Game Pass и Prism будут лежать на тех же полках.</translation>
+            <translation>Сейчас подключён Steam. Epic, GOG, Game Pass и Prism будут на тех же полках.</translation>
         </message>
         <message id="game.back">
             <source>Back to the library</source>
@@ -269,7 +269,7 @@
         </message>
         <message id="game.trailer_loading">
             <source>Loading the trailer</source>
-            <translation>Загружаем трейлер</translation>
+            <translation>Загружаю трейлер</translation>
         </message>
         <message id="card.played">
             <source>%1 played</source>
@@ -313,31 +313,31 @@
         </message>
         <message id="game.snapshots">
             <source>Save snapshots</source>
-            <translation>Снимки сейвов</translation>
+            <translation>Копии сохранений</translation>
         </message>
         <message id="game.snapshots_soon">
             <source>Save snapshots come in the first version</source>
-            <translation>Снимки сейвов появятся в первой версии</translation>
+            <translation>Копии сохранений появятся в первой версии</translation>
         </message>
         <message id="game.mods">
             <source>Mods</source>
             <translation>Моды</translation>
         </message>
         <message id="game.mods_soon">
-            <source>Mod layers are still a plan</source>
-            <translation>Слои модов пока в планах</translation>
+            <source>Mods are still a plan</source>
+            <translation>Моды пока в планах</translation>
         </message>
         <message id="game.folder">
             <source>Game folder</source>
             <translation>Папка игры</translation>
         </message>
         <message id="game.folder_soon">
-            <source>The skeleton does not open folders</source>
-            <translation>Каркас не открывает папки</translation>
+            <source>Opening folders comes later</source>
+            <translation>Открывать папки я пока не умею</translation>
         </message>
         <message id="game.saves_title">
             <source>A save snapshot before every launch</source>
-            <translation>Снимок сейвов перед каждым запуском</translation>
+            <translation>Копия сохранений перед каждым запуском</translation>
         </message>
         <message id="game.saves_body">
             <source>If something breaks, your progress comes back in one click</source>
@@ -369,7 +369,7 @@
         </message>
         <message id="library.sort.playtime">
             <source>Most played</source>
-            <translation>Наиграно</translation>
+            <translation>По времени в игре</translation>
         </message>
         <message id="library.empty.query_title">
             <source>No games match “%1”</source>
@@ -381,11 +381,11 @@
         </message>
         <message id="library.empty.query_body">
             <source>Check the spelling or clear the filters</source>
-            <translation>Проверьте написание или снимите фильтры</translation>
+            <translation>Проверь, как написано, или сними фильтры</translation>
         </message>
         <message id="library.empty.filters_body">
             <source>Turn one of the filters off and the games come back</source>
-            <translation>Снимите один из фильтров, и игры вернутся</translation>
+            <translation>Сними один из фильтров, и игры вернутся</translation>
         </message>
         <message id="library.empty.reset">
             <source>Reset filters</source>
@@ -409,7 +409,7 @@
         </message>
         <message id="library.empty.none_body">
             <source>Games from Steam and the games you add yourself will show up here.</source>
-            <translation>Здесь появятся игры из Steam и те, что вы добавите сами.</translation>
+            <translation>Здесь появятся игры из Steam и те, что добавишь вручную.</translation>
         </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
@@ -425,7 +425,7 @@
         </message>
         <message id="shell.palette">
             <source>Dynamic scheme variant</source>
-            <translation>Вариант динамической схемы</translation>
+            <translation>Сменить палитру окна</translation>
         </message>
         <message id="shell.theme_light_shortcut">
             <source>Light theme (Ctrl+T)</source>
@@ -517,7 +517,7 @@
         </message>
         <message id="settings.cache.freed_some">
             <source>Freed %1. %2 is in use and stays.</source>
-            <translation>Освобождено %1. %2 сейчас используется и остаётся.</translation>
+            <translation>Освобождено %1. Ещё %2 сейчас занято и останется.</translation>
         </message>
         <message id="settings.cache.freed">
             <source>Freed %1</source>
@@ -533,7 +533,7 @@
         </message>
         <message id="settings.accounts.none.body">
             <source>Accounts of Steam on this computer show up here once the library has them.</source>
-            <translation>Аккаунты Steam с этого компьютера появятся здесь, как только они будут в библиотеке.</translation>
+            <translation>Аккаунты Steam с этого компьютера появятся здесь, как только их игры будут в библиотеке.</translation>
         </message>
         <message id="settings.appearance">
             <source>Appearance</source>
@@ -609,7 +609,7 @@
         </message>
         <message id="settings.not_installed.body">
             <source>Games your accounts own or played, ready to download</source>
-            <translation>Игры, которые есть у твоих аккаунтов или в которые ты играл, готовые к загрузке</translation>
+            <translation>Игры с твоих аккаунтов, которые можно скачать</translation>
         </message>
         <message id="settings.accounts">
             <source>Store accounts</source>
@@ -629,7 +629,7 @@
         </message>
         <message id="settings.trailers.play.body">
             <source>On a card you rest on, and behind the game page</source>
-            <translation>На карточке, на которой задержался курсор, и за страницей игры</translation>
+            <translation>На карточке под курсором и на фоне страницы игры</translation>
         </message>
         <message id="settings.trailers.sound">
             <source>Trailer sound</source>
@@ -645,19 +645,19 @@
         </message>
         <message id="settings.trailers.download.body">
             <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
-            <translation>Служба Asobia берёт их в магазине Steam и хранит на этом компьютере. Выключено: никакой сети для трейлеров.</translation>
+            <translation>Asobia берёт их в магазине Steam и хранит на этом компьютере. Если выключить, за трейлерами в сеть не хожу.</translation>
         </message>
         <message id="settings.cache">
-            <source>Trailer cache</source>
-            <translation>Кэш трейлеров</translation>
+            <source>Downloaded trailers</source>
+            <translation>Скачанные трейлеры</translation>
         </message>
         <message id="settings.saves">
             <source>Saves</source>
-            <translation>Сейвы</translation>
+            <translation>Сохранения</translation>
         </message>
         <message id="settings.saves.body">
             <source>Snapshots and rollback</source>
-            <translation>Снимки и откат</translation>
+            <translation>Копии и возврат</translation>
         </message>
         <message id="settings.saves.soon">
             <source>Coming soon</source>
@@ -665,7 +665,7 @@
         </message>
         <message id="settings.saves.soon.body">
             <source>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</source>
-            <translation>Здесь будут снимок перед каждым запуском, откат в один клик и то, сколько хранить снимки. Пока настраивать нечего.</translation>
+            <translation>Здесь будут копия перед каждым запуском, возврат в одно нажатие и то, сколько хранить копии. Пока настраивать нечего.</translation>
         </message>
         <message id="settings.about">
             <source>About</source>
@@ -677,11 +677,11 @@
         </message>
         <message id="settings.ai">
             <source>Made with AI assistants, openly</source>
-            <translation>Сделано с ИИ, открыто</translation>
+            <translation>Сделано с ИИ, и мы этого не скрываем</translation>
         </message>
         <message id="settings.ai.body">
-            <source>Most of the code is written by AI coding assistants, directed by the maintainer, who decides what gets built and what ships. Every change passes the same tests and checks.</source>
-            <translation>Большую часть кода пишут ИИ-ассистенты под руководством мейнтейнера. Он решает, что делать и что попадает в релиз. Каждое изменение проходит одни и те же тесты и проверки.</translation>
+            <source>Most of the code is written by AI coding assistants, directed by the project's author, who decides what gets built and what ships. Every change passes the same tests and checks.</source>
+            <translation>Большую часть кода пишут ИИ-ассистенты, а автор проекта решает, что делать и что попадёт в новую версию. Каждое изменение проходит одни и те же тесты и проверки.</translation>
         </message>
         <message id="settings.licences">
             <source>Made with</source>
@@ -689,11 +689,11 @@
         </message>
         <message id="settings.licence.qt">
             <source>The window's toolkit, as separate libraries you can replace</source>
-            <translation>Основа окна, отдельными библиотеками, которые можно заменить</translation>
+            <translation>Основа окна. Её библиотеки лежат отдельно, их можно заменить своими</translation>
         </message>
         <message id="settings.licence.ffmpeg">
             <source>Plays the trailers, through Qt Multimedia, as separate libraries</source>
-            <translation>Играет трейлеры через Qt Multimedia, отдельными библиотеками</translation>
+            <translation>Показывает трейлеры через Qt Multimedia, тоже отдельными библиотеками</translation>
         </message>
         <message id="settings.licence.font">
             <source>The typeface</source>
@@ -704,8 +704,8 @@
             <translation>Иконки, формы кнопок и значков</translation>
         </message>
         <message id="settings.licence.crates">
-            <source>Rust crates</source>
-            <translation>Крейты Rust</translation>
+            <source>Rust libraries</source>
+            <translation>Библиотеки на Rust</translation>
         </message>
         <message id="settings.licence.crates.body">
             <source>cxx-qt, material-colors, serde, rusqlite and others, under MIT, Apache-2.0 and similar licences</source>
@@ -717,7 +717,7 @@
         </message>
         <message id="settings.licence.texts.body">
             <source>The full texts come with the release package, which is not built yet.</source>
-            <translation>Полные тексты будут в пакете релиза, который ещё не собирается.</translation>
+            <translation>Полные тексты будут в установщике, его пока нет.</translation>
         </message>
         <message id="settings.search">
             <source>Search the settings</source>
@@ -725,7 +725,7 @@
         </message>
         <message id="settings.offline">
             <source>The Asobia service is not reachable, so these are the defaults. Changes apply to this window until it closes.</source>
-            <translation>Служба Asobia не отвечает, поэтому здесь значения по умолчанию. Изменения действуют в этом окне, пока оно открыто.</translation>
+            <translation>Служба Asobia не отвечает, поэтому здесь значения по умолчанию. Изменения работают в этом окне, пока оно открыто.</translation>
         </message>
         <message id="settings.nothing">
             <source>No setting matches “%1”</source>
@@ -749,7 +749,7 @@
         </message>
         <message id="settings.about.licence">
             <source>Open source, MIT OR Apache-2.0. No ads, no telemetry.</source>
-            <translation>Открытый код, MIT OR Apache-2.0. Без рекламы и телеметрии.</translation>
+            <translation>Открытый код, MIT OR Apache-2.0. Без рекламы и сбора данных.</translation>
         </message>
         <message id="settings.trailers.play.motion">
             <source>Off while there is less motion</source>
@@ -766,9 +766,9 @@
         <message id="settings.cache.size" numerus="yes">
             <source>%1 in %n trailer(s), up to %2</source>
             <translation>
-                <numerusform>%1 в %n трейлере, до %2</numerusform>
-                <numerusform>%1 в %n трейлерах, до %2</numerusform>
-                <numerusform>%1 в %n трейлерах, до %2</numerusform>
+                <numerusform>%n трейлер, %1 из %2</numerusform>
+                <numerusform>%n трейлера, %1 из %2</numerusform>
+                <numerusform>%n трейлеров, %1 из %2</numerusform>
             </translation>
         </message>
         <message id="settings.cache.clear">
@@ -777,7 +777,7 @@
         </message>
         <message id="settings.cache.confirm">
             <source>Delete %1 of trailers? They download again the next time a game page wants one.</source>
-            <translation>Удалить %1 трейлеров? Они скачаются снова, когда понадобятся странице игры.</translation>
+            <translation>Удалить скачанные трейлеры (%1)? Они скачаются снова, когда понадобятся.</translation>
         </message>
         <message id="settings.cache.keep">
             <source>Keep</source>
