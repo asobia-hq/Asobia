@@ -26,10 +26,9 @@ function New-SmokeCovers {
         @{ Name = 'orbit.jpg'; Main = '#e0622a'; Band = '#1a2440'; Format = 'Jpeg' },
         @{ Name = 'garden.png'; Main = '#3f8f3a'; Band = '#f2ead8'; Format = 'Png' }
     )
-    if (($covers | Where-Object { -not (Test-Path (Join-Path $dir $_.Name)) }).Count -eq 0) { return $dir }
     New-Item -ItemType Directory -Force $dir | Out-Null
     Add-Type -AssemblyName System.Drawing
-    foreach ($c in $covers) {
+    foreach ($c in $covers | Where-Object { -not (Test-Path (Join-Path $dir $_.Name)) }) {
         # Steam's portrait cover size.
         $bmp = [System.Drawing.Bitmap]::new(600, 900)
         $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -45,7 +44,108 @@ function New-SmokeCovers {
             $bmp.Dispose()
         }
     }
+    New-SmokePictures $dir
     return $dir
+}
+
+# The game page's pictures for the fake daemon (src/fake_daemon.rs, `game.get`), made here as
+# well, never store art: heroes in Steam's hero size (1920 x 620), a dusk sky with hills and
+# a sun or a comet, its busy part on the right (the page fades the left into its colour);
+# logos as the game's title in outlined capitals on a transparent background, cut to the
+# letters (Steam's logo.png is a transparent PNG too). Each is made once per build folder.
+function New-SmokePictures([string]$dir) {
+    $heroes = @(
+        @{ Name = 'lantern-hero.jpg'; Sky = '#173a4a'; Glow = '#f0a46a'; Sun = '#ffd88f'; Hills = '#2b5d63', '#1a3d44', '#0f262b'; Lights = $true },
+        @{ Name = 'comet-hero.jpg'; Sky = '#2a1838'; Glow = '#d0603e'; Sun = '#fff1dc'; Hills = '#6b2f3c', '#46202f', '#26121d'; Comet = $true },
+        @{ Name = 'moss-hero.jpg'; Sky = '#c9d6c0'; Glow = '#f3f0dc'; Sun = '#fffbe9'; Hills = '#86a06a', '#5d7a3a', '#33461f' }
+    )
+    $logos = @(
+        @{ Name = 'lantern-logo.png'; Text = "LANTERN`nTIDE"; Fill = '#ffe3a8'; Line = '#3a2412' },
+        @{ Name = 'comet-logo.png'; Text = 'PAPER COMET'; Fill = '#fff4e6'; Line = '#5a1a26' },
+        @{ Name = 'saltwind-logo.png'; Text = 'SALTWIND HARBOR'; Fill = '#f7d27a'; Line = '#2b2208' }
+    )
+    $color = { param($hex) [System.Drawing.ColorTranslator]::FromHtml($hex) }
+    foreach ($h in $heroes | Where-Object { -not (Test-Path (Join-Path $dir $_.Name)) }) {
+        $bmp = [System.Drawing.Bitmap]::new(1920, 620)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $sky = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
+                [System.Drawing.Point]::new(0, 0), [System.Drawing.Point]::new(0, 620),
+                (& $color $h.Sky), (& $color $h.Glow))
+            $g.FillRectangle($sky, 0, 0, 1920, 620)
+            $sky.Dispose()
+            $sun = [System.Drawing.SolidBrush]::new((& $color $h.Sun))
+            $g.FillEllipse($sun, 1380, 150, 190, 190)
+            if ($h.Comet) {
+                $tail = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
+                    [System.Drawing.Point]::new(980, 60), [System.Drawing.Point]::new(1380, 250),
+                    [System.Drawing.Color]::FromArgb(0, 255, 255, 255), [System.Drawing.Color]::FromArgb(220, 255, 244, 230))
+                $g.FillPolygon($tail, [System.Drawing.Point[]]@(
+                        [System.Drawing.Point]::new(980, 40), [System.Drawing.Point]::new(1400, 230),
+                        [System.Drawing.Point]::new(1380, 262), [System.Drawing.Point]::new(980, 70)))
+                $tail.Dispose()
+                $g.FillEllipse($sun, 1360, 216, 52, 52)
+            }
+            $sun.Dispose()
+            # Three ranges of hills, the far one first.
+            $level = 0
+            foreach ($tone in $h.Hills) {
+                $base = 330 + 90 * $level
+                $points = [System.Collections.Generic.List[System.Drawing.Point]]::new()
+                $points.Add([System.Drawing.Point]::new(0, 620))
+                for ($x = 0; $x -le 1920; $x += 60) {
+                    $y = $base + [int](40 * [Math]::Sin(($x + 400 * $level) / (170 + 40 * $level)) + 22 * [Math]::Sin($x / 61.0))
+                    $points.Add([System.Drawing.Point]::new($x, $y))
+                }
+                $points.Add([System.Drawing.Point]::new(1920, 620))
+                $brush = [System.Drawing.SolidBrush]::new((& $color $tone))
+                $g.FillPolygon($brush, $points.ToArray())
+                $brush.Dispose()
+                $level += 1
+            }
+            if ($h.Lights) {
+                # Lanterns along the near shore.
+                $glow = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(230, 255, 200, 120))
+                foreach ($x in 1060, 1190, 1300, 1460, 1610, 1760) {
+                    $g.FillEllipse($glow, $x, 470 + ($x % 37), 18, 18)
+                }
+                $glow.Dispose()
+            }
+            $bmp.Save((Join-Path $dir $h.Name), [System.Drawing.Imaging.ImageFormat]::Jpeg)
+        } finally {
+            $g.Dispose()
+            $bmp.Dispose()
+        }
+    }
+    foreach ($l in $logos | Where-Object { -not (Test-Path (Join-Path $dir $_.Name)) }) {
+        $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
+        $family = [System.Drawing.FontFamily]::new('Georgia')
+        $path.AddString($l.Text, $family, [int][System.Drawing.FontStyle]::Bold, 150,
+            [System.Drawing.Point]::new(0, 0), [System.Drawing.StringFormat]::GenericTypographic)
+        $box = $path.GetBounds()
+        $pad = 12
+        $bmp = [System.Drawing.Bitmap]::new([int]($box.Width + 2 * $pad), [int]($box.Height + 2 * $pad))
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $g.Clear([System.Drawing.Color]::Transparent)
+            $g.TranslateTransform($pad - $box.X, $pad - $box.Y)
+            $pen = [System.Drawing.Pen]::new((& $color $l.Line), 10)
+            $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+            $g.DrawPath($pen, $path)
+            $fill = [System.Drawing.SolidBrush]::new((& $color $l.Fill))
+            $g.FillPath($fill, $path)
+            $pen.Dispose()
+            $fill.Dispose()
+            $bmp.Save((Join-Path $dir $l.Name), [System.Drawing.Imaging.ImageFormat]::Png)
+        } finally {
+            $g.Dispose()
+            $bmp.Dispose()
+            $path.Dispose()
+            $family.Dispose()
+        }
+    }
 }
 
 function Invoke-Smoke([string]$lang, [string]$fake) {

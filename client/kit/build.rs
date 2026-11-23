@@ -39,10 +39,12 @@ const COMPONENTS: &[&str] = &[
     "qml/WindowButton.qml",
     "qml/VideoSurface.qml",
     "qml/VideoLayer.qml",
+    "qml/ClipWindow.qml",
+    "qml/RoundClip.qml",
 ];
 
 /// Shaders compiled with Qt's `qsb` into `qrc:/qt/qml/Asobia/Kit/shaders/<name>.qsb`.
-const SHADERS: &[&str] = &["roundclip.frag"];
+const SHADERS: &[&str] = &["roundclip.frag", "windowclip.frag"];
 
 fn main() {
     let shaders = compile_shaders();

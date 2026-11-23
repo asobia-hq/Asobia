@@ -100,6 +100,15 @@ Item {
     // Reflow (FLIP): the slot moves at once, the body springs over from where it was.
     Spring { id: moveX; motion: "spatialDefault"; epsilon: 0.5 }
     Spring { id: moveY; motion: "spatialDefault"; epsilon: 0.5 }
+    // Pressed to open its page: the cover sinks a little first (Main.qml waits
+    // Theme.openPressDelay for it), then the page grows out of it ("Растущая 2.0").
+    readonly property bool pressedDown: shell.pressingId === gameId
+    Spring {
+        id: sink
+        motion: "spatialFast"
+        epsilon: 0.001
+        target: card.pressedDown && !Theme.reducedMotion ? Theme.openPressScale : 1
+    }
     // Resize (FLIP too): a new card width is laid out at once, and the body springs over from
     // the size it had by scaling (the width on screen over the laid-out width). Nothing is
     // laid out again per frame, and the cover never changes size.
@@ -166,7 +175,7 @@ Item {
         enterDelay.stop()
         entered = true
         previewing = false
-        lift.snap(); corner.snap(); tone.snap(); moveX.snap(); moveY.snap(); enter.snap(); resize.snap()
+        lift.snap(); corner.snap(); tone.snap(); moveX.snap(); moveY.snap(); enter.snap(); resize.snap(); sink.snap()
         _lx = NaN
         _lw = NaN
         _lastId = ""
@@ -227,7 +236,7 @@ Item {
         y: moveY.value - moveY.target + (1 - enter.value) * 28
         width: card.cardWidth
         height: card.cardHeight
-        opacity: Math.max(0, Math.min(1, enter.value)) * (card.shell.flyingId === card.gameId ? 0 : 1)
+        opacity: Math.max(0, Math.min(1, enter.value))
         scale: 0.94 + 0.06 * enter.value
         transform: Scale { xScale: resize.value; yScale: resize.value }
         visible: opacity > 0.001
@@ -278,13 +287,16 @@ Item {
             shown: card.keyboardCurrent
         }
 
-        // The cover keeps its size and only scales (see the flying cover in Game.qml).
+        // The cover keeps its size and only scales. While its game's page is open (and while
+        // the page grows out of it or shrinks back into it) the page's window stands in for
+        // it: hidden here (Game.qml), the caption stays.
         Item {
             id: coverSlot
             width: card.cardWidth
             height: card.coverHeight
             readonly property real radius: corner.value
-            scale: body.coverScale
+            scale: body.coverScale * sink.value
+            opacity: card.shell.flyingId === card.gameId ? 0 : 1
 
             Surface {
                 anchors.fill: parent

@@ -42,6 +42,12 @@
 //! Covers: with `ASOBIA_FAKE_COVERS` set to a folder (`scripts/smoke.ps1` makes two pictures
 //! there), the two games without a colour of their own get a cover from it, so the window
 //! takes their colours from the pictures. Unset, every game gets the generated cover.
+//!
+//! The game page's pictures (`game.get`, protocol 1.3): from the same folder, where
+//! `scripts/smoke.ps1` also draws heroes and logos of its own (never store art). Lantern Tide
+//! and Paper Comet have both, Moss and Iron a hero only (the page writes its title), Saltwind
+//! Harbor a logo only (the page draws its header from the game's colour), the rest neither.
+//! The hostile mode answers a URL and a network share there, which the window must not load.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -123,6 +129,7 @@ pub fn start_with(
             "trailers".into(),
             "settings".into(),
             "trailer_cache".into(),
+            "details".into(),
         ],
     };
     let server = Server::new(router(mode, stream), info);
@@ -257,12 +264,15 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             let state_seq = ctx.events().state_seq();
             let game = find(&get, &params.game)?;
             let snapshots = snapshots(&game);
+            let (hero, logo) = pictures_for(mode, &game.id.0);
             Ok(GameDetails {
                 state: PlayState::Idle,
                 snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
                 last_snapshot: snapshots.into_iter().next(),
                 game,
                 state_seq,
+                hero,
+                logo,
             })
         })
         .method::<GameInstall, _>(move |params: GameRef, _| {
@@ -545,6 +555,46 @@ fn cover_for(id: &str) -> Option<String> {
             .to_string_lossy()
             .into_owned(),
     )
+}
+
+/// The game page's pictures in `ASOBIA_FAKE_COVERS`: (game, hero, logo).
+const PICTURES: &[(&str, Option<&str>, Option<&str>)] = &[
+    (
+        "steam-900001",
+        Some("lantern-hero.jpg"),
+        Some("lantern-logo.png"),
+    ),
+    (
+        "steam-900002",
+        Some("comet-hero.jpg"),
+        Some("comet-logo.png"),
+    ),
+    ("steam-900003", Some("moss-hero.jpg"), None),
+    ("steam-900005", None, Some("saltwind-logo.png")),
+];
+
+/// The hero and the logo of a made-up game (`game.get`): paths in the `ASOBIA_FAKE_COVERS`
+/// folder, if set. The hostile mode's markup game gets locations the window must refuse.
+fn pictures_for(mode: Mode, id: &str) -> (Option<String>, Option<String>) {
+    if mode == Mode::Hostile && id == HOSTILE_MARKUP_ID {
+        return (
+            Some("https://cdn.example/library_hero.jpg".into()),
+            Some(r"\\192.0.2.1\share\logo.png".into()),
+        );
+    }
+    let Some(folder) = std::env::var_os("ASOBIA_FAKE_COVERS").filter(|f| !f.is_empty()) else {
+        return (None, None);
+    };
+    let Some((_, hero, logo)) = PICTURES.iter().find(|(game, _, _)| *game == id) else {
+        return (None, None);
+    };
+    let path = |name: &&str| {
+        std::path::Path::new(&folder)
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    };
+    (hero.as_ref().map(path), logo.as_ref().map(path))
 }
 
 /// Ids of the hostile mode's extra games (the smoke test looks for them).
@@ -831,6 +881,14 @@ mod tests {
             })
             .unwrap();
         assert_eq!(details.snapshot_count, 2);
+        // Pictures only with ASOBIA_FAKE_COVERS (unset in unit tests).
+        assert_eq!(pictures_for(Mode::Normal, "steam-900004"), (None, None));
+        let (hero, logo) = pictures_for(Mode::Hostile, HOSTILE_MARKUP_ID);
+        assert!(
+            crate::library_rows::cover_url(&hero.unwrap_or_default()).is_none()
+                && crate::library_rows::cover_url(&logo.unwrap_or_default()).is_none(),
+            "the hostile pictures are refused by the window"
+        );
         let err = client
             .call::<GameGet>(&GameRef {
                 game: GameId("steam-1".into()),

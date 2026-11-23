@@ -40,9 +40,14 @@ Item {
         color: Theme.primaryContainer
     }
 
+    // The shape is 38/48 of the indicator, rounded so that the margin around it is a whole
+    // pixel on every side: a fractional size and place drew it (through its layer, a texture of
+    // whole pixels) up to a pixel off the circle's centre.
     MorphShape {
-        anchors.centerIn: parent
-        width: li.size * 38 / 48
+        readonly property int inset: Math.round((li.size - li.size * 38 / 48) / 2)
+        x: inset
+        y: inset
+        width: li.size - 2 * inset
         height: width
         from: li.determinate ? li.sequence[li._from] : li.sequence[li.index % li.sequence.length]
         to: li.determinate ? li.sequence[li._from + 1] : li.sequence[(li.index + 1) % li.sequence.length]

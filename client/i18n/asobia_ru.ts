@@ -271,6 +271,14 @@
             <source>Loading the trailer</source>
             <translation>Загружаю трейлер</translation>
         </message>
+        <message id="game.trailers_turn_off">
+            <source>Turn trailers off</source>
+            <translation>Выключить трейлеры</translation>
+        </message>
+        <message id="shell.trailers_off">
+            <source>Trailers are off. You can turn them back on in Settings.</source>
+            <translation>Трейлеры выключены. Включить их снова можно в настройках.</translation>
+        </message>
         <message id="card.played">
             <source>%1 played</source>
             <translation>%1 в игре</translation>
@@ -283,10 +291,6 @@
             <source>Installed</source>
             <translation>Установлена</translation>
         </message>
-        <message id="game.not_installed">
-            <source>Not installed</source>
-            <translation>Не установлена</translation>
-        </message>
         <message id="game.play">
             <source>Play</source>
             <translation>Играть</translation>
@@ -294,6 +298,26 @@
         <message id="game.download">
             <source>Download</source>
             <translation>Скачать</translation>
+        </message>
+        <message id="game.ledger_from">
+            <source>From</source>
+            <translation>Откуда</translation>
+        </message>
+        <message id="game.ledger_accounts">
+            <source>Accounts</source>
+            <translation>Аккаунты</translation>
+        </message>
+        <message id="game.ledger_count" numerus="yes">
+            <source>%n snapshot(s)</source>
+            <translation>
+                <numerusform>%n копия</numerusform>
+                <numerusform>%n копии</numerusform>
+                <numerusform>%n копий</numerusform>
+            </translation>
+        </message>
+        <message id="game.ledger_latest">
+            <source>Latest</source>
+            <translation>Последняя</translation>
         </message>
         <message id="game.account_unnamed">
             <source>Unnamed account</source>
@@ -334,14 +358,6 @@
         <message id="game.folder_soon">
             <source>Opening folders comes later</source>
             <translation>Открывать папки я пока не умею</translation>
-        </message>
-        <message id="game.saves_title">
-            <source>A save snapshot before every launch</source>
-            <translation>Копия сохранений перед каждым запуском</translation>
-        </message>
-        <message id="game.saves_body">
-            <source>If something breaks, your progress comes back in one click</source>
-            <translation>Если что-то сломается, прогресс вернётся одним нажатием</translation>
         </message>
         <message id="library.grid">
             <source>Games</source>

@@ -1,7 +1,8 @@
 //! The protocol methods this daemon answers, so far what the window asks:
-//! `library.list`, (protocol 1.1) `game.install` and `game.trailer`, and
+//! `library.list`, (protocol 1.1) `game.install` and `game.trailer`,
 //! (protocol 1.2) `settings.get`, `settings.set`, `trailers.cache.get` and
-//! `trailers.cache.clear` (the handshake is the server's own). Every other method is
+//! `trailers.cache.clear`, and (protocol 1.3) `game.get` (the handshake is the
+//! server's own). Every other method is
 //! `rpc.method_not_found`; the hello names the optional features
 //! [`FEATURES`], so the window offers only what is there.
 
@@ -13,8 +14,8 @@ use asobia_rpc::error::codes;
 use asobia_rpc::method::{NoParams, NoResult};
 use asobia_rpc::methods::GameRef;
 use asobia_rpc::methods::library::{
-    GameInstall, GameTrailer, GameTrailerParams, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList,
-    LibraryListParams, LibraryListResult,
+    GameDetails, GameGet, GameInstall, GameTrailer, GameTrailerParams, GameTrailerResult,
+    LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult, PlayState,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -37,8 +38,15 @@ use crate::trailers::{TrailerAnswer, Trailers};
 pub const FIRST_SCAN_WAIT: Duration = Duration::from_secs(15);
 
 /// The hello's features: `game.install` and `game.trailer` (1.1),
-/// `settings.*` and `trailers.cache.*` (1.2) are answered.
-pub const FEATURES: &[&str] = &["install", "trailers", "settings", "trailer_cache"];
+/// `settings.*` and `trailers.cache.*` (1.2), `game.get` with the page's
+/// pictures (1.3) are answered.
+pub const FEATURES: &[&str] = &[
+    "install",
+    "trailers",
+    "settings",
+    "trailer_cache",
+    "details",
+];
 
 /// What the methods reach outside the library: the system's handler of
 /// store links and the trailer lookup (with its network client).
@@ -53,7 +61,9 @@ pub struct Services {
 pub fn router(library: Arc<Library>, services: Services) -> Router {
     let lister = Arc::clone(&library);
     let installer = Arc::clone(&library);
+    let getter = Arc::clone(&library);
     let looker = library;
+    let get_log = Arc::clone(&services.log);
     let install_services = services.clone();
     let reader = Arc::clone(&services.settings);
     let writer = Arc::clone(&services.settings);
@@ -90,6 +100,28 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
             // Read before the state (see EventBus::state_seq).
             let state_seq = ctx.events().state_seq();
             page(&lister.view(), &params, state_seq)
+        })
+        .method::<GameGet, _>(move |params: GameRef, ctx| {
+            ready(&getter, ctx)?;
+            // Read before the state (see EventBus::state_seq).
+            let state_seq = ctx.events().state_seq();
+            match getter.details(&params.game) {
+                Ok(d) => Ok(GameDetails {
+                    game: d.game,
+                    // The daemon launches nothing yet: no game of it runs.
+                    state: PlayState::Idle,
+                    snapshot_count: d.snapshot_count,
+                    last_snapshot: d.last_snapshot,
+                    state_seq,
+                    hero: d.hero,
+                    logo: d.logo,
+                }),
+                Err(None) => Err(RpcError::new(codes::UNKNOWN_GAME)),
+                Err(Some(e)) => {
+                    get_log.line(&format!("game page: cannot read the library: {}", e.key()));
+                    Err(RpcError::internal())
+                }
+            }
         })
         .method::<GameInstall, _>(move |params: GameRef, ctx| {
             ready(&installer, ctx)?;

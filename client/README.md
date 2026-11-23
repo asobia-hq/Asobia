@@ -41,7 +41,7 @@ client/
     SmokeSettings.qml       its walk through the settings page
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     pages/Library.qml       the library grid with search, sort and filters
-    pages/Game.qml          the game page and the flying cover
+    pages/Game.qml          the game page and its opening out of the cover
     pages/Settings.qml      the settings page: sections, search, rows from data
     parts/SettingsState.qml the settings' values and what each one changes
     parts/SettingsNav.qml   the settings page's list of sections
@@ -202,10 +202,21 @@ it (its lines mapped onto the card), or stays full size only when that would tak
 view starts its flight from where it was and lands in the new order, and the current card keeps
 its game and the focus where it was (on the card, or on the sort buttons), with every frame of
 the change in the log (`sort frame` lines); the scrim of the game page ends in the colour under
-it; on the way to the game page and back the card or its flying cover is on screen at every
-frame, the page's container never reaches past the pane and its corners stay concentric with
-the pane's, the cover lands on the card's slot and the card is back on that frame (a card
-scrolled away gets a fading cover instead); and in a live resize (80 frames) the grid follows
+it; on the way to the game page and back the card's cover or the page's window is on screen
+at every frame, the window never reaches past the pane and its corners stay concentric with
+the pane's, the window lands on the card's slot and the cover is back on that frame (a card
+scrolled away gets a fading window instead); then the game page itself with every effect on
+and no trailer (the ordinary library only): the pressed cover sinks first, the window starts
+on the cover's rectangle, its spring swings past by less than 1 %, the hero art eases in from
+its zoom, the library recedes and blurs during the motion only (no blur once covered, none at
+rest), the window casts a shadow while it flies, the logo, the actions and the ledger rise in
+that order, the page at rest is drawn without the window's texture, the hero and the logo
+from `game.get` load, the art stands still at rest with the page's top-left corner rounded over it, Play is the 56 px pill, the ledger lists the accounts
+and the snapshots, the art ends in exactly the page's colour; on Back the content is gone
+before the window has shrunk much and the window lands on the cover; a game with only a
+cover, one with nothing (the game's colours) and one that is not installed (Download, the
+title in words) get their stand-ins; with less motion the page only fades, at the pane's
+size, and the library neither recedes nor blurs; and in a live resize (80 frames) the grid follows
 in layout steps, at most one per
 `Theme.layoutStep`, with card widths on the step, the cards gliding and scaling into each, and
 the layout fitting the width at rest; then ten random drags (seeded by `ASOBIA_SMOKE_SEED`, or
@@ -233,7 +244,10 @@ playtime of their own). `-All` runs every scenario in English and Russian.
 `ASOBIA_SMOKE_SHOT=<file.png>` also saves screenshots of the library, the game page and the
 window buttons at rest and hovered, the library at each checked width, the rail at each checked height, the filter sheet open
 and applied, the scrolled grid under the top bar, a lit card and the game page with a trailer,
-and every eighth frame of the live resize, and the settings page (`-settings`, `-search`,
+the game page's opening (`-motion-1` to `-4`), the page in both themes (`-page-dark`,
+`-page-light`), its stand-ins (`-page-fallback-cover`, `-page-fallback-colour`,
+`-page-not-installed`) and the crossfade with less motion (`-less-motion-*`), every eighth
+frame of the live resize, and the settings page (`-settings`, `-search`,
 `-light`, `-confirm`, `-narrow`, `-about`). `smoke.ps1` gives a run 360 s (`-Seconds`).
 
 The smoke test renders in software, which draws shapes and text its own way. `ASOBIA_PROBE=shapes`
@@ -242,6 +256,18 @@ window hidden and saves one picture of the kit's morph shapes (`<ASOBIA_SMOKE_SH
 in device pixels) as the GPU draws them: a hidden window is rendered offscreen by the real
 graphics API (`Backend.smokeGrab`). `QT_SCALE_FACTOR=1.25` and `1.5` check other scales. This
 is how the seam in the morph shapes was found and checked (`kit/qml/MorphShape.qml`).
+
+The software renderer draws no shaders either: there the hero art, the growing window's
+rounded corners, the logo's shadow and the library's blur are missing from the pictures (the
+kit's `RoundClip` and `ClipWindow` fall back to plain rectangular clips, so the checks still
+hold). `ASOBIA_PROBE=page` (same environment as `shapes`) keeps the window hidden, opens the
+game pages of the fake library and saves them as the GPU draws them (`-motion-1` to `-4`,
+`-page-dark`, `-page-light`, `-page-fallback-cover`, `-page-fallback-colour`,
+`-page-logo-no-hero`, `-page-not-installed`, `-less-motion-1`, `-2`, `-open`). A second grab
+of the hidden window can come out without the Shapes (the buttons, the brand mark), so
+`ASOBIA_PROBE_ONLY=<name>` takes only that one picture and ends the run: one run per picture
+to keep. Set `ASOBIA_FAKE_COVERS` to the folder `smoke.ps1` makes (`smoke-covers-v1` in the
+build folder) for the heroes and logos.
 
 `ASOBIA_PROBE=video` and `ASOBIA_PROBE=videobench` (same environment) check clipped video on the
 GPU. The software renderer draws no video, and a grab of a hidden window makes a new graphics
@@ -568,10 +594,14 @@ The QML rules of the agent notes apply; the short version:
 - Containers are `Surface`s.
 - Every interactive element has an accessible role and name, and a keyboard path.
 - Every string through `qsTrId`; the kit takes its texts as properties from the app.
-- **The flying cover keeps a constant size** and only moves and scales (`pages/Game.qml`).
-  Resizing an image-filled `Shape` every frame leaks several MB per open in Qt 6.11.3 and
-  still in 6.12.0 (spike S1). The same goes for any image-filled `Shape`: a card's cover is
-  laid out once at the widest card size and scaled to the card (`parts/GameCard.qml`).
+- **No image-filled `Shape` changes size every frame.** Resizing one leaks several MB per
+  open in Qt 6.11.3 and still in 6.12.0 (spike S1): a card's cover is laid out once at the
+  widest card size and scaled to the card (`parts/GameCard.qml`). The game page's opening
+  (`pages/Game.qml`) uses no Shape for anything that grows: the page keeps its full size and is
+  seen through a window (`kit/qml/ClipWindow.qml`, a texture and a shader only while it moves),
+  and the cover in the window is a plain `Image`. The hero art is clipped by
+  `kit/qml/RoundClip.qml` (a texture and the trailers' shader), so it can ease in from a zoom
+  under the page's corners. At rest it stands still: no slow zoom while the trailer loads.
 - **The grid lays out in steps** (`pages/Library.qml`): the column count and a card width on a
   4 px step come from the page width. A new layout is taken at once when it comes alone
   (maximise, snap, the rail growing) and at most once per `Theme.layoutStep` while the width
@@ -599,9 +629,17 @@ The QML rules of the agent notes apply; the short version:
 - **Video only through `VideoSurface`**, never a bare `MediaPlayer` or `VideoOutput` in a
   screen: it keeps the sound off, the Feather mode, the fade on the first frame, the clip and
   the player's end. Keep its size steady while it plays (move and scale it instead).
-- **The game page's container never overshoots the pane** (`g` in `pages/Game.qml`): the pane
-  clips it as a rectangle, so a container past the pane lost its rounded corners at the pane's
-  edges. The cover's flight and the content keep the spring's overshoot.
+- **The game page's window never overshoots the pane** (`g` in `pages/Game.qml`): the pane
+  clips it as a rectangle, so a window past the pane lost its rounded corners at the pane's
+  edges. The spring (`openGrow`, damping 0.85) swings past by 0.6 %; the window eases into the
+  pane instead from 80 % on.
+- **The game page draws only what has data.** No "where you stopped", screenshots, about,
+  add-ons, achievements or theme card until the daemon has them; one tab of content is no tab
+  bar. The header's stand-ins: no hero, the cover blurred into a field of its colours, or the
+  game's colours; no logo, the title in words.
+- **Effects cost nothing at rest.** The library's blur (a `MultiEffect` layer) and the
+  window's texture exist only while the page grows or shrinks; at rest nothing on the page
+  moves except the trailer.
 - **The wheel scrolls the grid by a fixed step on a spring** (`pages/Library.qml`, "the
   wheel"). Qt's Flickable turns each notch into a flick: the first notch of a turn moves 72 px
   (3 lines of 24 px, a quarter of a row of cards), every further one a flick as fast as the
