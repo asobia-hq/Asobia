@@ -307,10 +307,6 @@
                 <numerusform>%n копий</numerusform>
             </translation>
         </message>
-        <message id="game.ledger_none_yet">
-            <source>None yet</source>
-            <translation>Пока ни одной</translation>
-        </message>
         <message id="game.ledger_latest">
             <source>Latest</source>
             <translation>Последняя</translation>

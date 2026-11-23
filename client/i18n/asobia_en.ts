@@ -304,10 +304,6 @@
                 <numerusform>%n snapshots</numerusform>
             </translation>
         </message>
-        <message id="game.ledger_none_yet">
-            <source>None yet</source>
-            <translation>None yet</translation>
-        </message>
         <message id="game.ledger_latest">
             <source>Latest</source>
             <translation>Latest</translation>

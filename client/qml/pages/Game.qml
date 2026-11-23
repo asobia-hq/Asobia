@@ -324,7 +324,9 @@ FocusScope {
             readonly property real logoW: Math.round(Math.min(440, width * 0.32))
             readonly property real logoH: Math.round(Math.max(96, Math.min(180, height * 0.19)))
             readonly property real ledgerW: Math.round(Math.max(240, Math.min(320, width * 0.2)))
-            readonly property real ledgerTop: Math.round(heroH * 0.8)
+            // Low enough that the art has faded out behind it: text over the art's last
+            // details (lights, hills) read badly.
+            readonly property real ledgerTop: Math.round(heroH * 0.95)
 
             Surface {
                 anchors.fill: parent
@@ -735,13 +737,11 @@ FocusScope {
                         label: detail.game ? Format.protection(detail.game.protection) : ""
                         value: ""
                     }
+                    // No copies yet: the protection line above already says so.
                     LedgerRow {
-                        visible: detail.snapshots >= 0
-                        label: detail.snapshots > 0
-                               //% "%n snapshot(s)"
-                               ? qsTrId("game.ledger_count", detail.snapshots)
-                               //% "None yet"
-                               : qsTrId("game.ledger_none_yet")
+                        visible: detail.snapshots > 0
+                        //% "%n snapshot(s)"
+                        label: qsTrId("game.ledger_count", detail.snapshots)
                         value: ""
                     }
                     LedgerRow {
