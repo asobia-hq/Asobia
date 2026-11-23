@@ -211,7 +211,7 @@ on the cover's rectangle, its spring swings past by less than 1 %, the hero art 
 its zoom, the library recedes and blurs during the motion only (no blur once covered, none at
 rest), the window casts a shadow while it flies, the logo, the actions and the ledger rise in
 that order, the page at rest is drawn without the window's texture, the hero and the logo
-from `game.get` load, the art breathes, Play is the 56 px pill, the ledger lists the accounts
+from `game.get` load, the art stands still at rest with the page's top-left corner rounded over it, Play is the 56 px pill, the ledger lists the accounts
 and the snapshots, the art ends in exactly the page's colour; on Back the content is gone
 before the window has shrunk much and the window lands on the cover; a game with only a
 cover, one with nothing (the game's colours) and one that is not installed (Download, the
@@ -600,8 +600,8 @@ The QML rules of the agent notes apply; the short version:
   (`pages/Game.qml`) uses no Shape for anything that grows: the page keeps its full size and is
   seen through a window (`kit/qml/ClipWindow.qml`, a texture and a shader only while it moves),
   and the cover in the window is a plain `Image`. The hero art is clipped by
-  `kit/qml/RoundClip.qml` (a texture and the trailers' shader), so it can zoom and breathe
-  under the page's corners.
+  `kit/qml/RoundClip.qml` (a texture and the trailers' shader), so it can ease in from a zoom
+  under the page's corners. At rest it stands still: no slow zoom while the trailer loads.
 - **The grid lays out in steps** (`pages/Library.qml`): the column count and a card width on a
   4 px step come from the page width. A new layout is taken at once when it comes alone
   (maximise, snap, the rail growing) and at most once per `Theme.layoutStep` while the width
@@ -638,9 +638,8 @@ The QML rules of the agent notes apply; the short version:
   bar. The header's stand-ins: no hero, the cover blurred into a field of its colours, or the
   game's colours; no logo, the title in words.
 - **Effects cost nothing at rest.** The library's blur (a `MultiEffect` layer) and the
-  window's texture exist only while the page grows or shrinks; the art's breath runs only while
-  the page is open, still and without a trailer over it (with less motion and in the Feather
-  mode not at all).
+  window's texture exist only while the page grows or shrinks; at rest nothing on the page
+  moves except the trailer.
 - **The wheel scrolls the grid by a fixed step on a spring** (`pages/Library.qml`, "the
   wheel"). Qt's Flickable turns each notch into a flick: the first notch of a turn moves 72 px
   (3 lines of 24 px, a quarter of a row of cards), every further one a flick as fast as the

@@ -18,7 +18,8 @@ import Asobia.App
 // seen through a window (ClipWindow) that grows from the cover's rectangle into the pane on a
 // spring (`grow`, swinging past by 0.6 %: the window itself never grows past the pane, see `g`).
 // The cover inside the window fades with a slight zoom, the hero art eases in from a zoom
-// (`heroZoom`) and then breathes until the trailer plays, the library behind recedes (scale,
+// (`heroZoom`) and then stands still (no slow zoom while the trailer loads or when there is
+// none: the author's call, 23.11.2026), the library behind recedes (scale,
 // dim, blur: Main.qml follows `recede`), the window casts a shadow while it flies, and the
 // logo, the actions and the ledger rise in that order. Back: the content fades fast and the
 // window shrinks into the same cover, wherever the card is now (or into the middle, fading,
@@ -149,7 +150,7 @@ FocusScope {
     readonly property alias heroItem: hero
     readonly property alias heroScrim: bottomFade
     readonly property real heroZoomNow: artMotion.zoom
-    readonly property real breathNow: breath.value
+    readonly property alias heroLeftFade: leftFade
     // The content groups as they rise (0..1): the logo, the actions, the ledger.
     readonly property var rises: [riseLogo.value, riseActions.value, riseLedger.value]
 
@@ -219,26 +220,6 @@ FocusScope {
         motion: detail.open ? "contentRise" : "effectsFast"
         epsilon: 0.002
         target: detail.stage >= 3 ? 1 : 0
-    }
-
-    // The art breathes (a slow zoom and drift) while it is on show: the page open and still,
-    // no trailer over it, a hero picture to breathe, motion allowed. A wait turns it around at
-    // each end; at rest nothing runs.
-    readonly property bool breathing: settledOpen && !plain && !Theme.reducedMotion && !Theme.feather
-                                      && heroImage.status === Image.Ready && heroVideo.shown < 0.99
-    Spring {
-        id: breath
-        motion: "heroBreath"
-        epsilon: 0.002
-        target: 0
-    }
-    Timer {
-        interval: Theme.heroBreathPeriod
-        repeat: true
-        triggeredOnStart: true
-        running: detail.breathing
-        onTriggered: breath.target = breath.target > 0.5 ? 0 : 1
-        onRunningChanged: if (!running) breath.target = 0
     }
 
     function lerp(a, b, t) { return a + (b - a) * t }
@@ -348,25 +329,16 @@ FocusScope {
 
                     Item {
                         id: artMotion
-                        // The zoom on the way in (from the cover's centre) and the breath.
+                        // The zoom on the way in (from the cover's centre); at rest the art stands still.
                         readonly property real zoom: detail.plain ? 1 : detail.lerp(1, Theme.openHeroZoom, heroZoom.value)
                         width: hero.width
                         height: hero.height
-                        transform: [
-                            Scale {
-                                origin.x: hero.width / 2
-                                origin.y: hero.height / 2
-                                xScale: 1 + Theme.heroBreathScale * breath.value
-                                yScale: 1 + Theme.heroBreathScale * breath.value
-                            },
-                            Translate { x: -Theme.heroBreathShift * breath.value },
-                            Scale {
-                                origin.x: detail.origin.x
-                                origin.y: detail.origin.y
-                                xScale: artMotion.zoom
-                                yScale: artMotion.zoom
-                            }
-                        ]
+                        transform: Scale {
+                            origin.x: detail.origin.x
+                            origin.y: detail.origin.y
+                            xScale: artMotion.zoom
+                            yScale: artMotion.zoom
+                        }
 
                         // Always underneath: the game's colours (the scheme of its cover or
                         // seed colour). The whole header for a game with neither hero nor cover.
@@ -438,11 +410,14 @@ FocusScope {
                 }
 
                 // The art fades into the page on the left, where the logo and the buttons stand
-                // (wide enough to keep them on the page's colour at any width) ...
+                // (wide enough to keep them on the page's colour at any width) ... Its top-left
+                // corner is the page's: a square one draws a corner of the page's colour over
+                // the pane's rounded one.
                 Rectangle {
                     id: leftFade
                     width: Math.max(hero.width * 0.6, page.side + page.infoW + 160)
                     height: hero.height
+                    topLeftRadius: Theme.cornerExtraLarge
                     gradient: Gradient {
                         orientation: Gradient.Horizontal
                         GradientStop { position: 0; color: Theme.alpha(detail.containerColor, 0.97) }

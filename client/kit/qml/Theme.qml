@@ -214,12 +214,10 @@ QtObject {
         // Opening a game ("Растущая 2.0", the prototype OpenGameMotion): the window grows
         // from the cover into the pane with a swing past of 0.6 % (damping 0.85), settled in
         // about 300 ms; the hero art eases from its zoom in about 0.7 s; the page's content
-        // rises in about 0.45 s; the art breathes over about 12 s each way (critically
-        // damped from rest: it starts and ends softly).
+        // rises in about 0.45 s.
         openGrow: [262, 0.85],
         heroSettle: [60, 1.0],
-        contentRise: [190, 1.0],
-        heroBreath: [0.3, 1.0]
+        contentRise: [190, 1.0]
     })
 
     // ------------------------------------------------------------------ type
@@ -357,9 +355,6 @@ QtObject {
     readonly property real openShadowBlur: 60          // the growing window's shadow
     readonly property real openShadowOffset: 24
     readonly property real openShadowAlpha: 0.45
-    readonly property int heroBreathPeriod: 12000      // ms each way of the art's slow breath
-    readonly property real heroBreathScale: 0.05       // its zoom ...
-    readonly property real heroBreathShift: 14         // ... and drift (px)
 
     // ------------------------------------------------------------------ generated covers
     // A two-tone field in the game's own hue (0..1), for games without cover art.

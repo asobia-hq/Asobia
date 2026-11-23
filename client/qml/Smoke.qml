@@ -2464,8 +2464,10 @@ Item {
                     smoke.check("page: the hero art and the logo from game.get load and show (no title in words)",
                                 d.detailsKnown && d.heroArt.status === Image.Ready && d.logoImage.status === Image.Ready
                                 && d.logoImage.visible && !d.titleText.visible)
-                    smoke.check("page: the art breathes while no trailer plays (" + d.breathNow.toFixed(3) + ")",
-                                d.breathing && d.breathNow > 0.002)
+                    smoke.check("page: the art stands still at rest (zoom " + d.heroZoomNow.toFixed(3) + ")",
+                                Math.abs(d.heroZoomNow - 1) < 0.002)
+                    smoke.check("page: the art's left fade keeps the page's rounded top-left corner",
+                                d.heroLeftFade.topLeftRadius === Theme.cornerExtraLarge && Theme.cornerExtraLarge > 0)
                     smoke.check("page: Play is the 56 px pill (" + d.playButton.height + " px, " + d.playButton.icon + ")",
                                 d.playButton.height === 56 && d.playButton.icon === "play_arrow")
                     smoke.check("page: the ledger has the accounts and the snapshots of a played game ("
@@ -2523,7 +2525,7 @@ Item {
                     const d = detail
                     smoke.check("page without a hero or a logo: its cover, blurred, stands in for the art and the title is in words",
                                 d.detailsKnown && d.hero === "" && d.logo === "" && d.coverFieldShown
-                                && d.titleText.visible && !d.logoImage.visible && !d.breathing)
+                                && d.titleText.visible && !d.logoImage.visible)
                     smoke.shot("-page-fallback-cover")
                     shell.closeDetail()
                 },
@@ -2582,8 +2584,8 @@ Item {
                                 + flight.maxRecede.toFixed(2) + ", " + flight.blurFrames + " blurred frames, cover "
                                 + flight.minCover.toFixed(3) + ")",
                                 flight.maxRecede === 0 && flight.blurFrames === 0 && flight.minCover > 0.999)
-                    smoke.check("less motion: the hero art is not zoomed and does not breathe",
-                                flight.maxZoom <= 1.0001 && !d.breathing)
+                    smoke.check("less motion: the hero art is not zoomed",
+                                flight.maxZoom <= 1.0001)
                     smoke.check("less motion: the card keeps its cover (no window flies)", shell.flyingId === "")
                     smoke.shot("-less-motion-open")
                     shell.closeDetail()

@@ -2,7 +2,7 @@ import QtQuick
 
 // Its children, clipped to its own rounded rectangle (each corner a radius of its own) with an
 // antialiased edge: for content that moves or scales inside a rounded frame, such as the game
-// page's hero art breathing under the page's top corners. The children are drawn into a
+// page's hero art easing in from a zoom under the page's top corners. The children are drawn into a
 // texture of this item's size (a ShaderEffectSource) and kit/shaders/roundclip.frag draws it,
 // as for trailers (VideoLayer.qml). The texture is drawn again only when the children change.
 // Keep the size steady while things move inside: a new size makes a new texture.
