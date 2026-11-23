@@ -271,6 +271,18 @@
             <source>Loading the trailer</source>
             <translation>Загружаю трейлер</translation>
         </message>
+        <message id="game.trailer_loading_pct">
+            <source>Loading the trailer · %1%</source>
+            <translation>Загружаю трейлер · %1%</translation>
+        </message>
+        <message id="game.trailers_turn_off">
+            <source>Turn trailers off</source>
+            <translation>Выключить трейлеры</translation>
+        </message>
+        <message id="shell.trailers_off">
+            <source>Trailers are off. You can turn them back on in Settings.</source>
+            <translation>Трейлеры выключены. Включить их снова можно в настройках.</translation>
+        </message>
         <message id="card.played">
             <source>%1 played</source>
             <translation>%1 в игре</translation>

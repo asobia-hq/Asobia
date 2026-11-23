@@ -577,6 +577,12 @@ Window {
     function notify(text, icon) {
         snackbar.show(text, icon)
     }
+    // The game page's loading pill, pressed: trailers off everywhere (back on in Settings).
+    function turnTrailersOff() {
+        prefs.set("trailers.play", false)
+        //% "Trailers are off. You can turn them back on in Settings."
+        notify(qsTrId("shell.trailers_off"), "movie")
+    }
 
     // ---- input mode: focus rings only while the keyboard drives. Keys reach `shellKeys`
     // (below) when the focused item does not take them; Tab and Backtab are the shortcuts

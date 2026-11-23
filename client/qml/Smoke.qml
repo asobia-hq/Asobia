@@ -121,7 +121,8 @@ Item {
     // Saves ASOBIA_SMOKE_SHOT with: "-motion-1".."-motion-4" (Lantern Tide opening, dark),
     // "-page-dark", "-page-light", "-page-fallback-cover" (Quiet Orbit: a cover, no hero, no
     // logo), "-page-fallback-colour" (Hollow Bell Station: none of them), "-page-logo-no-hero"
-    // (Saltwind Harbor), "-page-not-installed" (Moss and Iron), and "-less-motion-1", "-2" and
+    // (Saltwind Harbor), "-page-not-installed" (Moss and Iron), "-page-trailer-loading" (Saltwind Harbor while its
+    // online trailer is pending: the loading pill), and "-less-motion-1", "-2" and
     // "-open" (the crossfade). Trailers are off meanwhile, so the art shows. The run checks
     // only that each picture was saved.
     Item {
@@ -173,6 +174,9 @@ Item {
                 1200, () => open("steam-900003"),
                 1600, () => grab("-page-not-installed"),
                 () => smoke.shell.closeDetail(),
+                1200, () => { Theme.trailersOn = true; open("steam-900005") },
+                1100, () => grab("-page-trailer-loading"),
+                () => { smoke.shell.closeDetail(); Theme.trailersOn = false },
                 1200, () => { Theme.reducedMotion = true; open("steam-900002") },
                 40, () => grab("-less-motion-1"),
                 60, () => grab("-less-motion-2"),
@@ -1295,6 +1299,7 @@ Item {
         property var threadSamples: []
         // The online trailer that downloads as it plays.
         property bool onlineSawIndicator: false
+        property bool onlinePillPlaced: false
         property bool onlineSawPartial: false
         property string onlineStateAtFrame: ""
         property real onlineOpenedAt: 0
@@ -1456,8 +1461,11 @@ Item {
                     smoke.check("hero: the video lies under the scrim", kids.indexOf(video) >= 0 && kids.indexOf(video) < kids.indexOf(scrim))
                     smoke.check("hero: the video ends inside the scrim's opaque part (" + Math.round(video.height) + " of "
                                 + Math.round(hero.height) + " px)", video.height >= hero.height * 0.9 && video.height <= hero.height)
-                    smoke.check("hero: the video's top corners are the page's",
-                                video.topLeftRadius === Theme.cornerExtraLarge && video.topRightRadius === Theme.cornerExtraLarge
+                    // Top-left a little rounder than the page's: its edge hides under the left fade
+                    // (Game.qml, artCornerTL), so no light rim shows on the corner.
+                    smoke.check("hero: the video's top corners are the page's (top-left just under the fade's)",
+                                video.topLeftRadius === smoke.shell.gamePage.artCornerTL
+                                && video.topLeftRadius > Theme.cornerExtraLarge && video.topRightRadius === Theme.cornerExtraLarge
                                 && video.bottomLeftRadius === 0)
                     // Across the video's bottom edge, everything is the colour under the hero.
                     // In the side margins, where nothing but the scrim lies (the poster and the
@@ -1523,6 +1531,7 @@ Item {
                     smoke.check("online trailer: the game is on screen without a listed trailer",
                                 online !== null && online.trailer === "")
                     onlineSawIndicator = false
+                    onlinePillPlaced = false
                     onlineSawPartial = false
                     onlineStateAtFrame = ""
                     onlineOpenedAt = Date.now()
@@ -1538,7 +1547,16 @@ Item {
                     return waitFor(() => {
                         const detail = smoke.shell.gamePage
                         onlineSawIndicator = onlineSawIndicator
-                            || (detail.trailerLoading && detail.trailerIndicator.visible && detail.trailerIndicator.running)
+                            || (detail.trailerLoading && detail.trailerIndicator.visible)
+                        if (detail.trailerIndicator.visible && !onlinePillPlaced) {
+                            const pill = detail.trailerIndicator, ledger = detail.ledgerItem
+                            onlinePillPlaced = true
+                            smoke.check("online trailer: the loading pill stands in the art's bottom-right corner, above the ledger ("
+                                        + Math.round(pill.x) + ", " + Math.round(pill.y) + ")",
+                                        pill.x > detail.width / 2 && pill.y + pill.height <= ledger.y
+                                        && Math.abs(pill.x + pill.width - (ledger.x + ledger.width)) <= 1
+                                        && pill.width >= pill.children.find(c => c.spacing !== undefined).implicitWidth + 4)
+                        }
                         onlineSawPartial = onlineSawPartial || detail.onlineState === "partial"
                         const met = detail.heroVideo.playing && detail.heroVideo.shown > 0.99
                         if (detail.heroVideo.playing && onlineStateAtFrame === "")

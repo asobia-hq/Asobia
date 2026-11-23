@@ -54,12 +54,14 @@ FocusScope {
     property real lastSnapshot: 0
     // Less motion when this opening started (the shell sets it): a crossfade.
     property bool plain: false
-    // The loading indicator shows on the hero while the online trailer is on its way and has
+    // The loading pill shows on the hero while the online trailer is on its way and has
     // not shown its first frame (for the smoke test too).
     readonly property bool trailerLoading: open && settledOpen && Theme.videoAllowed
         && heroVideo.error === ""
         && (onlineState === "pending" || (onlineState === "partial" && !heroVideo.playing))
-    readonly property alias trailerIndicator: trailerIndicator
+    readonly property alias trailerIndicator: trailerPill
+    readonly property alias ledgerItem: ledger
+    readonly property alias artCornerTL: page.artCornerTL
 
     // An online trailer the player cannot play (a file gone from the cache, a stream that
     // keeps ending at once): the art again; the next opening asks the daemon anew. The
@@ -308,6 +310,11 @@ FocusScope {
             // Low enough that the art has faded out behind it: text over the art's last
             // details (lights, hills) read badly.
             readonly property real ledgerTop: Math.round(heroH * 0.95)
+            // The art's (and the trailer's) top-left corner, a little rounder than the page's:
+            // the left fade over it has the page's corner, and two antialiased edges on the
+            // same curve let the art show through as a light rim. This way the art's edge lies
+            // under the fade and only the fade's edge is seen.
+            readonly property real artCornerTL: Theme.cornerExtraLarge + 3
 
             Surface {
                 anchors.fill: parent
@@ -324,7 +331,7 @@ FocusScope {
 
                 RoundClip {
                     anchors.fill: parent
-                    topLeftRadius: Theme.cornerExtraLarge
+                    topLeftRadius: page.artCornerTL
                     topRightRadius: Theme.cornerExtraLarge
 
                     Item {
@@ -403,7 +410,7 @@ FocusScope {
                     height: hero.height
                     source: detail.game ? detail.game.trailer || detail.onlineTrailer : ""
                     active: detail.settledOpen
-                    topLeftRadius: Theme.cornerExtraLarge
+                    topLeftRadius: page.artCornerTL
                     topRightRadius: Theme.cornerExtraLarge
                     bottomLeftRadius: 0
                     bottomRightRadius: 0
@@ -445,28 +452,110 @@ FocusScope {
                     }
                 }
 
-                // While the online trailer is on its way: the kit's loading indicator in the
-                // middle of the art, with the download's progress once the daemon knows it. It
-                // fades out as the trailer's first frame fades in (and stays away when the
-                // download fails: the art simply stays).
-                LoadingIndicator {
-                    id: trailerIndicator
+                // While the online trailer is on its way: a small pill in the art's bottom-right
+                // corner, above the ledger, where the art has faded and nothing else stands
+                // (the author's pick, 24.11.2026): the kit's loading indicator and "Loading the
+                // trailer · 40%". It is also the quick way out: pointed at (or focused), it says
+                // "Turn trailers off", and a press turns them off everywhere (the setting
+                // `trailers.play`, back on in Settings). It stays while the pointer is on it, so
+                // it does not run away from a click when the trailer arrives.
+                Item {
+                    id: trailerPill
+                    readonly property bool asking: hover.hovered || (activeFocus && Theme.keyboard)
                     readonly property real shown: indicatorFade.value
-                    x: Math.round(Math.max(page.side + page.infoW, hero.width * 0.62) - width / 2)
-                    y: Math.round(hero.height * 0.4 - height / 2)
-                    contained: true
-                    size: 56
-                    progress: detail.onlineProgress
+                    readonly property string text: asking
+                        //% "Turn trailers off"
+                        ? qsTrId("game.trailers_turn_off")
+                        : detail.onlineProgress >= 0
+                          //% "Loading the trailer · %1%"
+                          ? qsTrId("game.trailer_loading_pct").arg(Math.round(detail.onlineProgress * 100))
+                          : qsTrId("game.trailer_loading")
+                    x: Math.round(page.width - page.side - width)
+                    y: Math.round(page.ledgerTop - height - 20)
+                    // As wide as its longest text ("· 100%" or "Turn trailers off"), so it never
+                    // changes size as the percentage grows or when it is pointed at.
+                    width: Math.ceil(Math.max(widestLoading.implicitWidth, askingText.implicitWidth)) + 4 + 32 + 8 + 16
+                    height: 40
                     opacity: shown
                     visible: shown > 0.01
-                    running: visible
+                    activeFocusOnTab: visible
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTrId("game.trailers_turn_off")
                     //% "Loading the trailer"
-                    label: qsTrId("game.trailer_loading")
+                    Accessible.description: qsTrId("game.trailer_loading")
+                    Accessible.onPressAction: detail.shell.turnTrailersOff()
+
                     Spring {
                         id: indicatorFade
                         motion: "effectsDefault"
                         epsilon: 0.005
-                        target: detail.trailerLoading ? 1 : 0
+                        target: detail.trailerLoading || (trailerPill.asking && indicatorFade.value > 0.01) ? 1 : 0
+                    }
+                    M3Text {
+                        id: widestLoading
+                        visible: false
+                        role: "labelLarge"
+                        text: qsTrId("game.trailer_loading_pct").arg(100)
+                    }
+                    M3Text {
+                        id: askingText
+                        visible: false
+                        role: "labelLarge"
+                        text: qsTrId("game.trailers_turn_off")
+                    }
+
+                    Surface {
+                        anchors.fill: parent
+                        role: trailerPill.asking ? "secondaryContainer" : "surfaceContainerHigh"
+                        radius: height / 2
+                    }
+                    StateLayer {
+                        anchors.fill: parent
+                        radius: height / 2
+                        color: Theme.contentSurface
+                        hovered: hover.hovered
+                        pressed: tap.pressed
+                        focused: trailerPill.activeFocus && Theme.keyboard
+                    }
+                    Row {
+                        id: pillRow
+                        x: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+                        LoadingIndicator {
+                            contained: true
+                            size: 32
+                            progress: detail.onlineProgress
+                            running: trailerPill.visible
+                            label: ""
+                        }
+                        M3Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            role: "labelLarge"
+                            text: trailerPill.text
+                            color: trailerPill.asking ? Theme.contentSecondaryContainer : Theme.contentSurface
+                        }
+                    }
+                    FocusRing {
+                        targetRadius: trailerPill.height / 2
+                        shown: trailerPill.activeFocus && Theme.keyboard
+                    }
+                    HoverHandler {
+                        id: hover
+                        enabled: trailerPill.visible
+                        cursorShape: Qt.PointingHandCursor
+                    }
+                    TapHandler {
+                        id: tap
+                        enabled: trailerPill.visible
+                        gesturePolicy: TapHandler.ReleaseWithinBounds
+                        onTapped: detail.shell.turnTrailersOff()
+                    }
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            detail.shell.turnTrailersOff()
+                            event.accepted = true
+                        }
                     }
                 }
             }
