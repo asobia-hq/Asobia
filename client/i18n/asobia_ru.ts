@@ -271,10 +271,6 @@
             <source>Loading the trailer</source>
             <translation>Загружаю трейлер</translation>
         </message>
-        <message id="game.trailer_loading_pct">
-            <source>Loading the trailer · %1%</source>
-            <translation>Загружаю трейлер · %1%</translation>
-        </message>
         <message id="game.trailers_turn_off">
             <source>Turn trailers off</source>
             <translation>Выключить трейлеры</translation>

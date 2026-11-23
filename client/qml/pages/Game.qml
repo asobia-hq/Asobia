@@ -455,7 +455,7 @@ FocusScope {
                 // While the online trailer is on its way: a small pill in the art's bottom-right
                 // corner, above the ledger, where the art has faded and nothing else stands
                 // (the author's pick, 24.11.2026): the kit's loading indicator and "Loading the
-                // trailer · 40%". It is also the quick way out: pointed at (or focused), it says
+                // trailer" (no percentage: the author's call). It is also the quick way out: pointed at (or focused), it says
                 // "Turn trailers off", and a press turns them off everywhere (the setting
                 // `trailers.play`, back on in Settings). It stays while the pointer is on it, so
                 // it does not run away from a click when the trailer arrives.
@@ -466,15 +466,12 @@ FocusScope {
                     readonly property string text: asking
                         //% "Turn trailers off"
                         ? qsTrId("game.trailers_turn_off")
-                        : detail.onlineProgress >= 0
-                          //% "Loading the trailer · %1%"
-                          ? qsTrId("game.trailer_loading_pct").arg(Math.round(detail.onlineProgress * 100))
-                          : qsTrId("game.trailer_loading")
+                        : qsTrId("game.trailer_loading")
                     x: Math.round(page.width - page.side - width)
                     y: Math.round(page.ledgerTop - height - 20)
-                    // As wide as its longest text ("· 100%" or "Turn trailers off"), so it never
-                    // changes size as the percentage grows or when it is pointed at.
-                    width: Math.ceil(Math.max(widestLoading.implicitWidth, askingText.implicitWidth)) + 4 + 32 + 8 + 16
+                    // As wide as what it says, nothing to spare: pointed at, it grows (or
+                    // shrinks) to the new words on a spring, towards the left.
+                    width: Math.round(pillWidth.value)
                     height: 40
                     opacity: shown
                     visible: shown > 0.01
@@ -491,18 +488,19 @@ FocusScope {
                         epsilon: 0.005
                         target: detail.trailerLoading || (trailerPill.asking && indicatorFade.value > 0.01) ? 1 : 0
                     }
-                    M3Text {
-                        id: widestLoading
-                        visible: false
-                        role: "labelLarge"
-                        text: qsTrId("game.trailer_loading_pct").arg(100)
+                    Spring {
+                        id: pillWidth
+                        motion: "spatialFast"
+                        epsilon: 0.5
+                        target: Math.ceil(pillRow.implicitWidth) + 4 + 16
                     }
-                    M3Text {
-                        id: askingText
-                        visible: false
-                        role: "labelLarge"
-                        text: qsTrId("game.trailers_turn_off")
+                    // Hidden, it already has its width: it never grows out of nothing.
+                    function snapWidth() {
+                        pillWidth.value = pillWidth.target
+                        pillWidth.velocity = 0
                     }
+                    Component.onCompleted: snapWidth()
+                    onVisibleChanged: if (!visible) snapWidth()
 
                     Surface {
                         anchors.fill: parent

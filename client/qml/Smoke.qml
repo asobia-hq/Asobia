@@ -1555,7 +1555,8 @@ Item {
                                         + Math.round(pill.x) + ", " + Math.round(pill.y) + ")",
                                         pill.x > detail.width / 2 && pill.y + pill.height <= ledger.y
                                         && Math.abs(pill.x + pill.width - (ledger.x + ledger.width)) <= 1
-                                        && pill.width >= pill.children.find(c => c.spacing !== undefined).implicitWidth + 4)
+                                        && Math.abs(pill.width - (pill.children.find(c => c.spacing !== undefined).implicitWidth + 20)) <= 1
+                                        && pill.text.indexOf("%") < 0)
                         }
                         onlineSawPartial = onlineSawPartial || detail.onlineState === "partial"
                         const met = detail.heroVideo.playing && detail.heroVideo.shown > 0.99
