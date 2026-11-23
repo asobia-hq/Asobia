@@ -220,10 +220,10 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
 ```jsonc
 // client -> daemon
 {"jsonrpc":"2.0","id":1,"method":"core.hello",
- "params":{"client":{"name":"asobia-ui","version":"0.1.0"},"protocol":{"major":1,"minor":2}}}
+ "params":{"client":{"name":"asobia-ui","version":"0.1.0"},"protocol":{"major":1,"minor":3}}}
 // daemon -> client
 {"jsonrpc":"2.0","id":1,
- "result":{"protocol":{"major":1,"minor":2},"server":{"name":"asobia-daemon","version":"0.1.0"},
+ "result":{"protocol":{"major":1,"minor":3},"server":{"name":"asobia-daemon","version":"0.1.0"},
            "features":["saves"]}}
 ```
 
@@ -422,7 +422,7 @@ client does not know read as `unknown`.
 |---|---|---|---|
 | `core.hello` | `HelloParams` | `HelloResult` | `protocol.version_mismatch` |
 | `library.list` | `{cursor?: string, limit?: u32}` | `{games: GameSummary[], state_seq: u64, next_cursor?: string}` (one page) | `library.cursor_expired` |
-| `game.get` | `{game: GameId}` | `GameDetails` | `library.unknown_game` |
+| `game.get` (the daemon answers it from 1.3, feature `details`) | `{game: GameId}` | `GameDetails` | `library.unknown_game` |
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool}` | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
@@ -470,6 +470,8 @@ type Protection = "protected" | "stale" | "partial" | "unknown_paths" | "no_save
 type GameDetails = {
   game: GameSummary, state: PlayState, snapshot_count: u32,
   last_snapshot?: SnapshotSummary, state_seq: u64,
+  hero?: string,               // 1.3: the wide art across the top of the game's page, see below
+  logo?: string,               // 1.3: the game's logo, a picture with transparency, see below
 }
 type PlayState = "idle" | "launching" | "running" | "exiting"
 
@@ -766,6 +768,24 @@ are real folders, never links (red team H2). Like
 `trailer`, this field carries a path on purpose: the window needs it to
 load the picture. It never goes into a log or an error.
 
+**The game page's pictures** (1.3, feature `details`). `game.get` is
+asked when a game's page opens. `GameDetails.hero` is the wide art the
+page lays across its top (Steam's `library_hero.jpg`, 1920 x 620), and
+`GameDetails.logo` the game's logo with a transparent background, set over
+that art (Steam's `logo.png`). Both follow the rules of covers to the
+letter: the absolute local path of a picture the store keeps on disk, the
+default language and the normal size first, sent only after the provider
+host passed it as a plain file just then; the window turns it into a
+`file:` URL with the checks it makes for covers, and anything else, or a
+picture that does not load, is none. Without a hero the window draws the
+header from the cover or the game's colour; without a logo it writes the
+title. A daemon before 1.3 leaves both out (and the real daemon did not
+answer `game.get` at all before 1.3), so the window asks only a daemon of
+minor 3 or more that names the feature. `snapshot_count` and
+`last_snapshot` come from the store's index of the vault; `state` is
+`idle` while the daemon launches nothing itself. Like `cover`, these fields
+carry paths on purpose and never go into a log or an error.
+
 **Paging.** `library.list` answers one page of at most 2000 games.
 `limit` asks for fewer: 1 to 2000; more is cut to 2000, and 0 is
 `rpc.invalid_params`. `next_cursor` is opaque (the daemon's cursor carries a library version
@@ -855,16 +875,19 @@ which is always correct, only less live.
   are far from it (a few accounts per game, short names); a smaller page
   would be the fix.
 - The daemon (`crates/asobia-daemon`) answers `library.list`,
-  `game.install`, `game.trailer`, `settings.*` and `trailers.cache.*` so
-  far; its hello names the features `install`, `trailers`, `settings` and
-  `trailer_cache`. A window calls the 1.1 methods only when the daemon's
-  minor is 1 or more and it names the feature, the 1.2 ones only from minor
-  2. The
-  handlers of `game.get`, `saves.*` and `jobs.cancel`: the types are fixed,
-  and the in-process fake daemon of the window answers only `library.list`,
+  `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*` and
+  (1.3) `game.get` so far; its hello names the features `install`,
+  `trailers`, `settings`, `trailer_cache` and `details`. A window calls the
+  1.1 methods only when the daemon's minor is 1 or more and it names the
+  feature, the 1.2 ones only from minor 2, the 1.3 ones only from minor 3.
+  The handlers of `saves.*` and `jobs.cancel`: the types are fixed, and the
+  in-process fake daemon of the window answers only `library.list`,
   `game.get` and `saves.list` with made-up data.
 - The daemon picks no `seed_color` from a cover yet; the window takes the
   colour from the cover picture itself meanwhile (`client/src/cover_seed.rs`).
+  The game page's colours come from the cover too, not from the hero art.
+- `game.get` reports `state: idle` always: the daemon does not launch or
+  watch games yet.
 - Subscriptions to event topics, `core.shutdown`, `ui.requestShow` and the
   rest of the method catalogue of the architecture plan.
 - A JSON schema of the types for plugin authors in other languages.

@@ -40,7 +40,7 @@ use asobia_provider_steam::test_support::{app, file};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
 use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::library::{
-    GameInstall, GameTrailer, GameTrailerParams, LibraryList, LibraryListParams,
+    GameGet, GameInstall, GameTrailer, GameTrailerParams, LibraryList, LibraryListParams,
 };
 use asobia_rpc::methods::media::{TrailerCacheClear, TrailerCacheGet};
 use asobia_rpc::methods::settings::{
@@ -183,6 +183,15 @@ fn fake_steam(root: &Path) -> PathBuf {
         );
     }
     write(&steam.join("appcache/librarycache/80/header.jpg"), b"x");
+    // The page's pictures of Fake Ten (game.get); Fake Seventy has a cover only.
+    write(
+        &steam.join("appcache/librarycache/10/library_hero.jpg"),
+        b"not really a jpeg",
+    );
+    write(
+        &steam.join("appcache/librarycache/10/logo.png"),
+        b"not really a png",
+    );
     write(
         &steam.join("config/loginusers.vdf"),
         "\"users\"\n{\n\t\"76561197960266729\"\n\t{\n\t\t\"PersonaName\"\t\t\"Player\"\n\
@@ -366,6 +375,33 @@ fn download_opens_steams_install_link_for_a_game_that_is_not_installed_only() {
         "{log}"
     );
     assert!(!log.contains("steam://"), "{log}");
+}
+
+#[test]
+fn the_game_page_gets_the_hero_and_the_logo_steam_keeps() {
+    let s = setup("details");
+    let (_opener, _store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    assert!(asobia_daemon::methods::FEATURES.contains(&"details"));
+    let ten = client.call::<GameGet>(&game("steam-10")).unwrap();
+    let cache = s.steam.join("appcache/librarycache/10");
+    let path = |name: &str| cache.join(name).to_str().unwrap().replace('/', "\\");
+    assert_eq!(ten.game.id.0, "steam-10");
+    assert_eq!(ten.hero.as_deref(), Some(path("library_hero.jpg").as_str()));
+    assert_eq!(ten.logo.as_deref(), Some(path("logo.png").as_str()));
+    assert_eq!((ten.snapshot_count, ten.last_snapshot), (0, None));
+    let seventy = client.call::<GameGet>(&game("steam-70")).unwrap();
+    assert!(seventy.game.cover.is_some());
+    assert_eq!((seventy.hero, seventy.logo), (None, None));
+    assert_eq!(
+        error_kind(client.call::<GameGet>(&game("steam-80"))),
+        "library.unknown_game",
+        "a tool is not in the library"
+    );
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
 }
 
 #[test]

@@ -251,6 +251,18 @@ pub struct GameDetails {
     #[serde(default)]
     pub last_snapshot: Option<SnapshotSummary>,
     pub state_seq: u64,
+    /// The wide art across the top of the game's page (protocol 1.3,
+    /// feature `details`): the absolute local path of a picture, under the
+    /// same rules as [`GameSummary::cover`] (Steam's `library_hero.jpg`).
+    /// `None` (or missing, from older daemons): the window draws the
+    /// header from the cover or the game's colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero: Option<String>,
+    /// The game's logo, a picture with transparency the window sets over
+    /// the hero (protocol 1.3, feature `details`; Steam's `logo.png`), under
+    /// the same rules as the cover. `None`: the window writes the title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
 }
 
 /// Whether the game is running. Changes arrive as `game.state` events.
@@ -320,6 +332,30 @@ mod tests {
             with.trailer.as_deref(),
             Some("file:///media/trailers/steam-1.mp4")
         );
+    }
+
+    #[test]
+    fn hero_and_logo_are_optional_both_ways() {
+        let summary = serde_json::json!({
+            "id": "steam-1", "title": "T", "sort_title": "t", "provider": "steam",
+            "installed": true, "protection": "protected",
+        });
+        // A daemon before 1.3: no pictures.
+        let old: GameDetails = serde_json::from_value(serde_json::json!({
+            "game": summary, "state": "idle", "snapshot_count": 2, "state_seq": 7,
+        }))
+        .unwrap();
+        assert_eq!((old.hero.as_deref(), old.logo.as_deref()), (None, None));
+        // Without them nothing new goes over the wire: older windows read the same.
+        let sent = serde_json::to_value(&old).unwrap();
+        assert!(sent.get("hero").is_none() && sent.get("logo").is_none());
+        let with: GameDetails = serde_json::from_value(serde_json::json!({
+            "game": summary, "state": "idle", "snapshot_count": 0, "state_seq": 7,
+            "hero": r"C:\S\library_hero.jpg", "logo": r"C:\S\logo.png",
+        }))
+        .unwrap();
+        assert_eq!(with.hero.as_deref(), Some(r"C:\S\library_hero.jpg"));
+        assert_eq!(with.logo.as_deref(), Some(r"C:\S\logo.png"));
     }
 
     #[test]

@@ -25,10 +25,11 @@ use asobia_api::{
     ProviderError, ProviderId, ScanRequest,
 };
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamProvider};
-use asobia_rpc::methods::GameId;
 use asobia_rpc::methods::library::{GameSummary, Protection};
-use asobia_saves::GameKey;
-use asobia_store::{Game, Reader, Store, StoreError, StoredCopy};
+use asobia_rpc::methods::saves::{SnapshotKind, SnapshotSummary};
+use asobia_rpc::methods::{GameId, SnapshotId};
+use asobia_saves::{GameKey, SnapshotKind as ManifestKind};
+use asobia_store::{Game, Reader, SnapshotRow, Store, StoreError, StoredCopy};
 use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
@@ -169,6 +170,78 @@ impl Library {
                 .iter()
                 .any(|c| matches!(c.record.install, InstallState::Installed(_))),
         }))
+    }
+}
+
+impl Library {
+    /// What the game's page shows besides the listing (`game.get`): the
+    /// summary as listed, the snapshot count and the newest snapshot, and
+    /// the header art and logo of its copies (a plain local file now, see
+    /// [`picture_of`]). `Err(None)` for a game the library does not show,
+    /// `Err(Some(e))` when the store could not be read.
+    pub fn details(&self, id: &GameId) -> Result<Details, Option<StoreError>> {
+        let Some(game) = self.view().games.iter().find(|g| &g.id == id).cloned() else {
+            return Err(None);
+        };
+        let key = GameKey::new(id.0.clone()).map_err(|_| None)?;
+        let (copies, snapshots) = self
+            .store
+            .read(|r| Ok((r.copies_of_game(&key)?, r.snapshots_of_game(&key)?)))
+            .map_err(Some)?;
+        let mut live: Vec<&StoredCopy> = copies
+            .iter()
+            .filter(|c| c.removed_at.is_none() && c.record.kind.is_playable())
+            .collect();
+        // The copy the card shows first (installed ones), as for the cover.
+        live.sort_by_key(|c| !matches!(c.record.install, InstallState::Installed(_)));
+        let host = self.host.as_ref();
+        let picture = |kind| {
+            live.iter()
+                .find_map(|c| picture_of(&c.record.local_assets, kind, host))
+        };
+        let last_snapshot = snapshots
+            .iter()
+            .max_by_key(|s| s.created_at)
+            .map(snapshot_summary);
+        Ok(Details {
+            snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
+            last_snapshot,
+            hero: picture(AssetKind::Hero),
+            logo: picture(AssetKind::Logo),
+            game,
+        })
+    }
+}
+
+/// [`Library::details`]: what `game.get` answers, but for the event number.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Details {
+    pub game: GameSummary,
+    pub snapshot_count: u32,
+    pub last_snapshot: Option<SnapshotSummary>,
+    pub hero: Option<String>,
+    pub logo: Option<String>,
+}
+
+/// A snapshot of the index as the protocol carries it.
+fn snapshot_summary(row: &SnapshotRow) -> SnapshotSummary {
+    SnapshotSummary {
+        id: SnapshotId(row.id.to_string()),
+        kind: match row.kind {
+            ManifestKind::PreLaunch => SnapshotKind::PreLaunch,
+            ManifestKind::PostExit => SnapshotKind::PostExit,
+            ManifestKind::PreRestore => SnapshotKind::PreRestore,
+            ManifestKind::Manual => SnapshotKind::Manual,
+            ManifestKind::ExternalChange => SnapshotKind::ExternalChange,
+            ManifestKind::Baseline => SnapshotKind::Baseline,
+            ManifestKind::Unknown => SnapshotKind::Unknown,
+        },
+        created_at: row.created_at,
+        label: row.label.clone(),
+        pinned: row.pinned,
+        complete: row.complete,
+        files: row.file_count,
+        bytes: row.bytes,
     }
 }
 
@@ -382,12 +455,19 @@ fn sort_title(title: &str) -> String {
 /// disk file): the window opens it as a `file:` URL, and a link there
 /// could lead it to a network share.
 fn cover_of(assets: &[LocalAsset], host: &dyn HostApi) -> Option<String> {
-    let mut covers: Vec<&LocalAsset> = assets
+    picture_of(assets, AssetKind::Cover, host)
+}
+
+/// A picture of one kind (the cover, the hero, the logo) under the cover's
+/// rules: see [`cover_of`]. The normal size first for the hero too: it is
+/// already as wide as a large window (Steam's is 1920 px).
+fn picture_of(assets: &[LocalAsset], kind: AssetKind, host: &dyn HostApi) -> Option<String> {
+    let mut pictures: Vec<&LocalAsset> = assets
         .iter()
-        .filter(|a| a.kind == AssetKind::Cover && a.path.is_local_absolute(host.os()))
+        .filter(|a| a.kind == kind && a.path.is_local_absolute(host.os()))
         .collect();
-    covers.sort_by_key(|a| (a.language.is_some(), a.high_res));
-    covers
+    pictures.sort_by_key(|a| (a.language.is_some(), a.high_res));
+    pictures
         .into_iter()
         .find(|a| host.stat(&a.path).is_ok_and(|s| s.kind == EntryKind::File))
         .map(|a| a.path.as_str().to_owned())
@@ -444,6 +524,43 @@ mod tests {
             cover_of(&assets[2..4], &host),
             None,
             "a share, a missing file"
+        );
+    }
+
+    #[test]
+    fn hero_and_logo_follow_the_cover_rules() {
+        let mut host = FakeHost::new(HostOs::Windows);
+        for file in [r"C:\S\hero.jpg", r"C:\S\hero_2x.jpg", r"C:\S\logo.png"] {
+            host.add_file(file, b"x".to_vec());
+        }
+        let picture = |kind, language: Option<&str>, high_res, path: &str| LocalAsset {
+            kind,
+            language: language.map(str::to_owned),
+            high_res,
+            path: HostPath::new(path),
+        };
+        let assets = vec![
+            picture(AssetKind::Hero, None, true, r"C:\S\hero_2x.jpg"),
+            picture(AssetKind::Hero, None, false, r"C:\S\hero.jpg"),
+            picture(AssetKind::Logo, None, false, r"\server\share\logo.png"),
+            picture(AssetKind::Logo, Some("russian"), false, r"C:\S\logo.png"),
+            picture(AssetKind::Cover, None, false, r"C:\S\hero.jpg"),
+        ];
+        assert_eq!(
+            picture_of(&assets, AssetKind::Hero, &host).as_deref(),
+            Some(r"C:\S\hero.jpg"),
+            "the normal size first"
+        );
+        assert_eq!(
+            picture_of(&assets, AssetKind::Logo, &host).as_deref(),
+            Some(r"C:\S\logo.png"),
+            "never a share; a localized one when it is the only file"
+        );
+        assert_eq!(picture_of(&assets[..2], AssetKind::Logo, &host), None);
+        assert_eq!(
+            picture_of(&assets[2..3], AssetKind::Logo, &host),
+            None,
+            "a share only"
         );
     }
 
