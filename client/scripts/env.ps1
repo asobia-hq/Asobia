@@ -9,6 +9,9 @@
 # at a Qt kit folder (the one that holds bin\qmake.exe). The lab folder (tools and build
 # output, many GB) is ASOBIA_LAB when set, so it can live on a roomier disk than the system
 # one; otherwise %LOCALAPPDATA%\asobia-lab.
+# A terminal started before the variable was set (or by an app started before it) does not
+# have it in its environment, so the user's saved value is read as well.
+if (-not $env:ASOBIA_LAB) { $env:ASOBIA_LAB = [Environment]::GetEnvironmentVariable('ASOBIA_LAB', 'User') }
 $lab = if ($env:ASOBIA_LAB) { $env:ASOBIA_LAB } else { Join-Path $env:LOCALAPPDATA 'asobia-lab' }
 # A tool running inside a packaged (MSIX) app writes %LOCALAPPDATA% into the package's own
 # LocalCache instead; a plain terminal sees that folder only under Packages\<app>\LocalCache.
