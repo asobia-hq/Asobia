@@ -28,8 +28,8 @@ use asobia_rpc::error::{codes, looks_like_method_name};
 use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::handshake::HelloResult;
 use asobia_rpc::methods::library::{
-    GameInstall, GameSummary, GameTrailer, GameTrailerParams, GameTrailerResult, LibraryList,
-    LibraryListParams, LibraryListResult,
+    GameDetails, GameGet, GameInstall, GameSummary, GameTrailer, GameTrailerParams,
+    GameTrailerResult, LibraryList, LibraryListParams, LibraryListResult,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -52,6 +52,8 @@ pub const FEATURE_TRAILERS: &str = "trailers";
 pub const FEATURE_SETTINGS: &str = "settings";
 /// The hello feature of a daemon that answers `trailers.cache.get` and `.clear` (1.2).
 pub const FEATURE_TRAILER_CACHE: &str = "trailer_cache";
+/// The hello feature of a daemon that answers `game.get` with the page's pictures (1.3).
+pub const FEATURE_DETAILS: &str = "details";
 
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
@@ -106,6 +108,16 @@ pub fn install(link: &Link, id: &str) -> Result<(), LinkError> {
     link.client
         .call::<GameInstall>(&params)
         .map(drop)
+        .map_err(LinkError::Call)
+}
+
+/// `game.get`: what the game's page shows besides the listing (protocol 1.3).
+pub fn details(link: &Link, id: &str) -> Result<GameDetails, LinkError> {
+    let params = GameRef {
+        game: GameId(id.to_owned()),
+    };
+    link.client
+        .call::<GameGet>(&params)
         .map_err(LinkError::Call)
 }
 
@@ -624,6 +636,20 @@ mod tests {
         link.hello.protocol.minor = 1;
         link.hello.features.clear();
         assert!(!supports(&link, FEATURE_TRAILERS));
+    }
+
+    #[test]
+    fn the_game_page_asks_for_details_only_from_protocol_1_3() {
+        let mut link = fake();
+        assert!(supports_since(&link, 3, FEATURE_DETAILS));
+        let d = details(&link, "steam-900001").unwrap();
+        assert_eq!(d.game.id.0, "steam-900001");
+        assert_eq!(
+            details(&link, "nope").unwrap_err().kind(),
+            "library.unknown_game"
+        );
+        link.hello.protocol.minor = 2;
+        assert!(!supports_since(&link, 3, FEATURE_DETAILS));
     }
 
     /// Red team: an error kind from the daemon that is no key is not passed on.

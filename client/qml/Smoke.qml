@@ -112,6 +112,112 @@ Item {
                                     .replace(/^([A-Za-z])%3A/, "$1:") + "/" + name
     }
 
+    // ---- ASOBIA_PROBE=page: the game page as the GPU draws it
+    //
+    // The window stays hidden (as for `shapes`); with QT_QUICK_BACKEND=rhi each picture is a
+    // grab of the hidden window by the real graphics API (Backend.smokeGrab), so the hero art,
+    // its rounded clip, the logo's shadow, the growing window and the library's blur show as
+    // they do on screen (the software renderer of the plain smoke test draws no shaders).
+    // Saves ASOBIA_SMOKE_SHOT with: "-motion-1".."-motion-4" (Lantern Tide opening, dark),
+    // "-page-dark", "-page-light", "-page-fallback-cover" (Quiet Orbit: a cover, no hero, no
+    // logo), "-page-fallback-colour" (Hollow Bell Station: none of them), "-page-logo-no-hero"
+    // (Saltwind Harbor), "-page-not-installed" (Moss and Iron), and "-less-motion-1", "-2" and
+    // "-open" (the crossfade). Trailers are off meanwhile, so the art shows. The run checks
+    // only that each picture was saved.
+    Item {
+        id: pageProbe
+        property var steps: []
+        property var marks: []
+        property int taken: 0
+
+        // ASOBIA_PROBE_ONLY=<name> ("-page-dark"): only that picture, then the run ends. A
+        // second grab of the hidden window can come out without the Shapes (buttons, the
+        // brand mark; see `shapes` above), so the pictures to keep are taken one per run.
+        readonly property string only: smoke.backend.env("ASOBIA_PROBE_ONLY")
+        function grab(name) {
+            if (only !== "" && only !== name)
+                return
+            const base = smoke.backend.env("ASOBIA_SMOKE_SHOT").replace(/\.png$/, "")
+            smoke.check("page probe: " + name + " saved",
+                        smoke.backend.smokeGrab(base + name + ".png", 0, 0, smoke.shell.width, smoke.shell.height, 1))
+            if (only !== "")
+                smoke.finish()
+        }
+        function open(id) {
+            const card = smoke.shell.cardOf(id)
+            smoke.check("page probe: " + id + " on screen", card !== null)
+            if (card)
+                smoke.shell.openDetail(card)
+        }
+        function begin() {
+            Theme.trailersOn = false
+            Theme.feather = false
+            Theme.reducedMotion = false
+            Theme.setDark(true, false)
+            steps = [
+                400,
+                () => { marks = [0.12, 0.4, 0.7, 0.95]; taken = 0; watcher.start(); open("steam-900001") },
+                2000, () => grab("-page-dark"),
+                () => Theme.setDark(false, false),
+                700, () => grab("-page-light"),
+                () => smoke.shell.closeDetail(),
+                1200, () => open("local-0193a5e2-0001"),
+                1600, () => grab("-page-fallback-cover"),
+                () => smoke.shell.closeDetail(),
+                1200, () => open("steam-900004"),
+                1600, () => grab("-page-fallback-colour"),
+                () => smoke.shell.closeDetail(),
+                1200, () => open("steam-900005"),
+                1600, () => grab("-page-logo-no-hero"),
+                () => smoke.shell.closeDetail(),
+                1200, () => open("steam-900003"),
+                1600, () => grab("-page-not-installed"),
+                () => smoke.shell.closeDetail(),
+                1200, () => { Theme.reducedMotion = true; open("steam-900002") },
+                40, () => grab("-less-motion-1"),
+                60, () => grab("-less-motion-2"),
+                900, () => grab("-less-motion-open"),
+                () => smoke.shell.closeDetail(),
+                800, () => smoke.finish()
+            ]
+            next()
+        }
+        function next() {
+            while (steps.length > 0) {
+                const s = steps.shift()
+                if (typeof s === "number") {
+                    probePause.interval = s
+                    probePause.restart()
+                    return
+                }
+                s()
+            }
+        }
+        Timer {
+            id: probePause
+            onTriggered: pageProbe.next()
+        }
+        // The opening's frames: a grab as soon as the window has grown past each mark.
+        FrameAnimation {
+            id: watcher
+            running: false
+            onTriggered: {
+                const d = smoke.shell.gamePage
+                if (pageProbe.marks.length === 0) {
+                    stop()
+                    return
+                }
+                if (d.visible && d.g >= pageProbe.marks[0]) {
+                    pageProbe.taken += 1
+                    smoke.backend.log("page probe: motion " + pageProbe.taken + " at g " + d.g.toFixed(3)
+                                      + ", p " + d.p.toFixed(3) + ", hero zoom " + d.heroZoomNow.toFixed(3))
+                    pageProbe.grab("-motion-" + pageProbe.taken)
+                    pageProbe.marks = pageProbe.marks.slice(1)
+                }
+            }
+        }
+    }
+
     // ---- ASOBIA_PROBE=video and ASOBIA_PROBE=videobench: clipped video on the GPU
     //
     // The window stays hidden; RenderBench (cpp/render_bench.h) renders qml/VideoBench.qml
@@ -412,6 +518,8 @@ Item {
         }
         function onLoaded() {
             const b = smoke.backend
+            if (smoke.probe === "page")
+                pageProbe.begin()
             if (smoke.probe !== "")
                 return
             if (smoke.fake === "fail" && !smoke.retried) {
@@ -553,6 +661,11 @@ Item {
                                 && b.isInstalled("nope") === -1)
                 }
                 if (smoke.fake === "hostile") {
+                    // The markup game is first: its hero is a URL and its logo on a network share.
+                    smoke.check("hostile: the page loads no hero URL and no logo from a network share ("
+                                + detail.detailsKnown + ")",
+                                smoke.shell.selected.gameId !== "local-hostile-markup"
+                                || (detail.detailsKnown && detail.hero === "" && detail.logo === ""))
                     const names = smoke.shell.gameAccounts("local-hostile-markup").map(a => a.name)
                     smoke.check("accounts: hostile names arrive as short plain lines, odd keys dropped ("
                                 + names.length + ")",
@@ -563,10 +676,11 @@ Item {
             }
             case 9:
                 if (smoke.shell.windowFrame.custom) {
-                    // The game page's header drags the window too, except its back button.
-                    const top = smoke.page.mapToItem(null, 0, 0)
+                    // The game page's header drags the window too, except its back button. (The
+                    // game page's own corner: the library behind it has stepped back.)
+                    const top = smoke.shell.gamePage.mapToItem(null, 0, 0)
                     smoke.check("hit test: game page header drags the window",
-                                smoke.shell.windowFrame.hitAt(top.x + smoke.page.width / 2, top.y + 40) === "caption")
+                                smoke.shell.windowFrame.hitAt(top.x + smoke.shell.gamePage.width / 2, top.y + 40) === "caption")
                     smoke.check("hit test: game page back button is the app's",
                                 smoke.shell.windowFrame.hitAt(top.x + 44, top.y + 44) === "client")
                 }
@@ -1611,6 +1725,8 @@ Item {
         // The wheel and scrollbar checks: where the grid was, where the thumb was.
         property real scrollFrom: 0
         property real thumbFrom: 0
+        // The page walk: the theme's switches as they were.
+        property var pageWas: ({})
 
         // At width `w`: the first row of cards starts below the header's controls (the sort
         // buttons and the Filters button), however many lines they take.
@@ -2224,8 +2340,8 @@ Item {
                     page.focusCards()
                 },
                 300,
-                // The flight to the game page and back: at every frame either the flying cover or
-                // the card is on screen, and the card is back on the frame the cover lands.
+                // The flight to the game page and back: at every frame either the page's window or
+                // the card's cover is on screen, and the cover is back on the frame the window lands.
                 () => {
                     card = grid.itemAtIndex(1)
                     flight.watch(card, "opening")
@@ -2244,7 +2360,7 @@ Item {
                 1300,
                 () => {
                     flight.stop()
-                    smoke.check("opening: the card or its flying cover on screen at every frame (gaps: "
+                    smoke.check("opening: the card's cover or the growing page on screen at every frame (gaps: "
                                 + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
                     flight.checkContainer()
                     flight.watch(card, "closing")
@@ -2253,9 +2369,9 @@ Item {
                     return "wait" // flight calls next() once the page has closed
                 },
                 () => {
-                    smoke.check("closing: the card or its flying cover on screen at every frame (gaps: "
+                    smoke.check("closing: the card's cover or the shrinking page on screen at every frame (gaps: "
                                 + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
-                    smoke.check("closing: the card is back on the frame the cover lands ("
+                    smoke.check("closing: the card's cover is back on the frame the page lands ("
                                 + flight.lateFrames + " frames late)", flight.lateFrames === 0)
                     flight.checkContainer()
                     smoke.backend.log("closing: card back " + flight.backMs + " ms after Back")
@@ -2290,6 +2406,198 @@ Item {
                     grid.contentY = page.scrollTop
                 },
                 400,
+                // The game page of the v6 mockup and its opening, "Растущая 2.0", with every
+                // effect on (the Feather mode is off for it) and no trailer, so the header shows
+                // the art (the trailers have their own walk). The ordinary library only: it
+                // knows which made-up game has which pictures (src/fake_daemon.rs).
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    pageWas = { feather: Theme.feather, trailers: Theme.trailersOn, reduced: Theme.reducedMotion, dark: Theme.dark }
+                    Theme.feather = false
+                    Theme.trailersOn = false
+                    Theme.reducedMotion = false
+                    page.scrollToTop()
+                },
+                400,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    card = shell.cardOf("steam-900001")
+                    flight.watch(card, "opening the page")
+                    flight.shotMarks = [0.2, 0.45, 0.7, 0.93]
+                    shell.openDetail(card)
+                },
+                1700,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    flight.stop()
+                    const d = detail
+                    const off = Math.hypot(flight.firstBox.x - flight.firstCover.x, flight.firstBox.y - flight.firstCover.y)
+                                + Math.abs(flight.firstBox.width - flight.firstCover.width)
+                    smoke.check("opening: the pressed cover sinks first (to " + flight.minCover.toFixed(3) + ")",
+                                flight.minCover < 0.99 && flight.minCover > Theme.openPressScale - 0.01)
+                    smoke.check("opening: the window starts on the cover's rectangle (off by " + off.toFixed(2) + " px)",
+                                flight.boxSeen && off < 1.5)
+                    smoke.check("opening: the spring swings past by less than 1 % (" + ((flight.maxP - 1) * 100).toFixed(2) + " %)",
+                                flight.maxP >= 1 && flight.maxP < 1.01)
+                    flight.checkContainer()
+                    smoke.check("opening: the card's cover or the growing page on screen at every frame (gaps: "
+                                + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
+                    smoke.check("opening: the hero art eases in from its zoom (largest " + flight.maxZoom.toFixed(3)
+                                + ", now " + d.heroZoomNow.toFixed(3) + ")",
+                                flight.maxZoom > 1.15 && d.heroZoomNow < 1.01)
+                    smoke.check("opening: the library recedes and blurs while the page grows (deepest "
+                                + flight.maxRecede.toFixed(2) + ", blurred in " + flight.blurFrames + " frames)",
+                                flight.maxRecede > 0.95 && flight.blurFrames > 0)
+                    smoke.check("opening: once the page covers the pane the library draws nothing, its blur is off",
+                                !page.blurred && !page.visible && d.covering)
+                    smoke.check("opening: the window casts a shadow while it flies (strongest " + flight.maxShadow.toFixed(2) + ")",
+                                flight.maxShadow > 0.3)
+                    const at = flight.riseAt
+                    smoke.check("opening: the logo, the actions and the ledger rise in that order (half risen at "
+                                + at.join(", ") + " ms; " + flight.riseOutOfOrder + " frames out of order)",
+                                at[0] > 0 && at[0] < at[2] && at[1] > 0 && flight.riseOutOfOrder === 0)
+                    smoke.check("opening: at rest the page is drawn as it is, without the window's layer",
+                                !d.clipWindow.layered)
+                    smoke.check("page: the hero art and the logo from game.get load and show (no title in words)",
+                                d.detailsKnown && d.heroArt.status === Image.Ready && d.logoImage.status === Image.Ready
+                                && d.logoImage.visible && !d.titleText.visible)
+                    smoke.check("page: the art breathes while no trailer plays (" + d.breathNow.toFixed(3) + ")",
+                                d.breathing && d.breathNow > 0.002)
+                    smoke.check("page: Play is the 56 px pill (" + d.playButton.height + " px, " + d.playButton.icon + ")",
+                                d.playButton.height === 56 && d.playButton.icon === "play_arrow")
+                    smoke.check("page: the ledger has the accounts and the snapshots of a played game ("
+                                + d.accounts.length + " accounts, " + d.snapshots + " snapshots)",
+                                d.accountsShown && d.accounts.length === 2 && d.snapshots === 2 && d.lastSnapshot > 0)
+                    // The header ends in exactly the page's colour: right of the ledger and
+                    // below the art.
+                    const hero = d.heroItem
+                    const seams = []
+                    for (const y of [hero.height - 0.5, hero.height + 0.5]) {
+                        const q = hero.mapToItem(null, hero.width - d.width * 0.01, y)
+                        const px = smoke.backend.smokePixel(q.x, q.y)
+                        if (!smoke.near(px, d.containerColor))
+                            seams.push(smoke.hex(px) + " at " + Math.round(y))
+                    }
+                    smoke.check("page: the art fades into the page's colour at its bottom ("
+                                + (seams.length ? seams.join(", ") : "all " + d.containerColor) + ")", seams.length === 0)
+                    Theme.setDark(true, false)
+                },
+                400, () => smoke.shot("-page-dark"), 300,
+                () => { if (smoke.ordinary) Theme.setDark(false, false) },
+                400, () => smoke.shot("-page-light"), 300,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    Theme.setDark(pageWas.dark, false)
+                    flight.watch(card, "closing the page")
+                    shell.closeDetail()
+                    flight.target = detail.coverRect
+                    return "wait" // flight calls next() once the page has closed
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    smoke.check("closing the page: the window or the card's cover on screen at every frame (gaps: "
+                                + flight.gaps + " of " + flight.frames + ")", flight.gaps === 0)
+                    smoke.check("closing the page: the cover is back on the frame the window lands ("
+                                + flight.lateFrames + " frames late)", flight.lateFrames === 0)
+                    flight.checkContainer()
+                    smoke.check("closing the page: the content fades out fast, before the window shrinks much (left at 80 %: "
+                                + flight.contentAtShrink.toFixed(2) + ")", flight.contentAtShrink < 0.35)
+                    const now = card.coverItem.mapToItem(detail, 0, 0)
+                    smoke.check("closing the page: the window lands on the cover's slot (off by "
+                                + Math.round(Math.hypot(now.x - flight.target.x, now.y - flight.target.y)) + " px)",
+                                Math.hypot(now.x - flight.target.x, now.y - flight.target.y) < 1)
+                    smoke.check("closing the page: the library stands as it was, unblurred",
+                                !page.blurred && page.visible && detail.recede === 0)
+                    // A game with a cover but neither hero nor logo (Quiet Orbit).
+                    shell.openDetail(shell.cardOf("local-0193a5e2-0001"))
+                },
+                1500,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const d = detail
+                    smoke.check("page without a hero or a logo: its cover, blurred, stands in for the art and the title is in words",
+                                d.detailsKnown && d.hero === "" && d.logo === "" && d.coverFieldShown
+                                && d.titleText.visible && !d.logoImage.visible && !d.breathing)
+                    smoke.shot("-page-fallback-cover")
+                    shell.closeDetail()
+                },
+                1200,
+                () => { if (smoke.ordinary) shell.openDetail(shell.cardOf("steam-900004")) },
+                1500,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const d = detail
+                    // Hollow Bell Station: no cover, no hero, no logo, never played.
+                    smoke.check("page without a hero, a logo or a cover: the game's colours and the title in words",
+                                d.detailsKnown && !d.coverFieldShown && d.titleText.visible && !d.logoImage.visible)
+                    smoke.check("page: a game nobody played lists no accounts and no snapshots ("
+                                + d.accounts.length + ", " + d.snapshots + ")",
+                                !d.accountsShown && d.snapshots === 0)
+                    smoke.shot("-page-fallback-colour")
+                    shell.closeDetail()
+                },
+                1200,
+                () => { if (smoke.ordinary) shell.openDetail(shell.cardOf("steam-900003")) },
+                1500,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const d = detail
+                    // Moss and Iron: not installed, a hero, no logo.
+                    smoke.check("page of a game that is not installed: Download, the hero art, the title in words ("
+                                + d.playButton.label + ")",
+                                d.playButton.icon === "download" && d.heroArt.status === Image.Ready
+                                && d.titleText.visible && !d.logoImage.visible)
+                    smoke.shot("-page-not-installed")
+                    shell.closeDetail()
+                },
+                1200,
+                // Less motion: a short crossfade; nothing grows, scales or blurs.
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    Theme.reducedMotion = true
+                    card = shell.cardOf("steam-900002")
+                    flight.watch(card, "less motion")
+                    shell.openDetail(card)
+                },
+                50, () => smoke.shot("-less-motion-1"),
+                50, () => smoke.shot("-less-motion-2"),
+                900,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    flight.stop()
+                    const d = detail
+                    smoke.check("less motion: the page fades in at the pane's size (smallest window "
+                                + (flight.minScale * 100).toFixed(1) + " %)", d.plain && flight.measured > 0 && flight.minScale > 0.999)
+                    smoke.check("less motion: the library neither recedes nor blurs, the cover does not sink (deepest "
+                                + flight.maxRecede.toFixed(2) + ", " + flight.blurFrames + " blurred frames, cover "
+                                + flight.minCover.toFixed(3) + ")",
+                                flight.maxRecede === 0 && flight.blurFrames === 0 && flight.minCover > 0.999)
+                    smoke.check("less motion: the hero art is not zoomed and does not breathe",
+                                flight.maxZoom <= 1.0001 && !d.breathing)
+                    smoke.check("less motion: the card keeps its cover (no window flies)", shell.flyingId === "")
+                    smoke.shot("-less-motion-open")
+                    shell.closeDetail()
+                },
+                700,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    smoke.check("less motion: the page is gone after its crossfade", !detail.visible)
+                    Theme.reducedMotion = pageWas.reduced
+                    Theme.trailersOn = pageWas.trailers
+                    Theme.feather = pageWas.feather
+                },
+                300,
                 // A live resize, one step per frame: the grid follows in layout steps, at most
                 // one per Theme.layoutStep, the cards glide and scale into each on springs, and
                 // at rest the layout fits the width.
@@ -2499,12 +2807,35 @@ Item {
             property real backMs: -1
             property rect target
             property bool flyerWasShown: false
-            // The game page's container against the pane (pages/Game.qml): how far it reached
+            // The game page's window against the pane (pages/Game.qml): how far it reached
             // past the pane's edges, and how far its corner fell short of concentric with the
-            // pane's corner (the pane's radius minus the container's distance to its edge).
+            // pane's corner (the pane's radius minus the window's distance to its edge).
             property real maxOutside: 0
             property real maxCornerShort: 0
             property int measured: 0
+            // The opening ("Растущая 2.0"): the window on its first frame and the cover it
+            // should start on; how far the spring swung past; the hero art's largest zoom; how
+            // far the library receded and in how many frames it was blurred; the strongest
+            // shadow; the smallest window (against the pane); how far the pressed cover sank;
+            // when the logo, the actions and the ledger were half risen (ms after the watch
+            // began); the most content left once a closing window was below 80 %.
+            property rect firstBox
+            property rect firstCover
+            property bool boxSeen: false
+            property real maxP: 0
+            property real maxZoom: 0
+            property real maxRecede: 0
+            property int blurFrames: 0
+            property real maxShadow: 0
+            property real minScale: 1
+            property real minCover: 1
+            property var riseAt: [-1, -1, -1]
+            // Frames where a later group had risen further than an earlier one (opening).
+            property int riseOutOfOrder: 0
+            property real contentAtShrink: 0
+            // Screenshots ("-motion-N") once the window has grown past each of these.
+            property var shotMarks: []
+            property int shotsTaken: 0
             running: false
 
             function watch(c, name) {
@@ -2519,6 +2850,19 @@ Item {
                 maxOutside = 0
                 maxCornerShort = 0
                 measured = 0
+                boxSeen = false
+                maxP = 0
+                maxZoom = 0
+                maxRecede = 0
+                blurFrames = 0
+                maxShadow = 0
+                minScale = 1
+                minCover = 1
+                riseAt = [-1, -1, -1]
+                riseOutOfOrder = 0
+                contentAtShrink = 0
+                shotMarks = []
+                shotsTaken = 0
                 started = Date.now()
                 start()
             }
@@ -2538,11 +2882,45 @@ Item {
                     maxOutside = Math.max(maxOutside, -gap)
                     maxCornerShort = Math.max(maxCornerShort, Theme.cornerExtraLarge - Math.max(0, gap) - box.radius)
                     measured += 1
+                    if (!boxSeen) {
+                        boxSeen = true
+                        firstBox = Qt.rect(box.x, box.y, box.width, box.height)
+                        firstCover = detail.coverRect
+                    }
+                    minScale = Math.min(minScale, box.width / Math.max(1, detail.width))
                 }
-                const flyer = detail.flyerShown
+                maxP = Math.max(maxP, detail.p)
+                maxZoom = Math.max(maxZoom, detail.heroZoomNow)
+                maxRecede = Math.max(maxRecede, detail.recede)
+                if (smoke.shell.libraryView.blurred)
+                    blurFrames += 1
+                maxShadow = Math.max(maxShadow, detail.shadowShown)
+                if (card !== null)
+                    minCover = Math.min(minCover, card.coverItem.scale)
+                const rises = detail.rises
+                if (phase.indexOf("opening") === 0 && (rises[1] > rises[0] + 0.001 || rises[2] > rises[1] + 0.001))
+                    riseOutOfOrder += 1
+                for (let i = 0; i < 3; i++) {
+                    if (riseAt[i] < 0 && rises[i] >= 0.5) {
+                        const at = riseAt.slice()
+                        at[i] = Date.now() - started
+                        riseAt = at
+                    }
+                }
+                if (phase.indexOf("closing") === 0 && detail.visible && detail.g < 0.8)
+                    contentAtShrink = Math.max(contentAtShrink, Math.max.apply(null, rises))
+                if (shotMarks.length > 0 && detail.visible && detail.g >= shotMarks[0]) {
+                    shotsTaken += 1
+                    smoke.shot("-motion-" + shotsTaken)
+                    shotMarks = shotMarks.slice(1)
+                }
+                // The page's window stands in for the card's cover, from the press until it has
+                // shrunk back into it: one of them must be on screen at every frame.
+                const flyer = detail.windowShown
                 if (flyer)
                     lastOpacity = detail.flyerOpacity
                 const cardShown = card !== null && card.body.visible && card.body.opacity > 0.99
+                                  && card.coverItem.opacity > 0.99
                 if (card !== null && !flyer && !cardShown)
                     gaps += 1
                 if (flyer)

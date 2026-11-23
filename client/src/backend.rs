@@ -58,6 +58,8 @@ pub mod qobject {
         #[qproperty(bool, can_install, cxx_name = "canInstall")]
         // The daemon looks trailers up online (`game.trailer`, protocol 1.1).
         #[qproperty(bool, can_trailers, cxx_name = "canTrailers")]
+        // The daemon answers `game.get` with the game page's pictures (protocol 1.3).
+        #[qproperty(bool, can_details, cxx_name = "canDetails")]
         // The settings (`settings.get`, protocol 1.2) as one JSON object, every key of the
         // allowlist with a value that fits it: the daemon's, or the default. Set once per
         // load; the window keeps the values it changes itself.
@@ -91,6 +93,22 @@ pub mod qobject {
             url: QString,
             state: QString,
             progress: i32,
+        );
+
+        /// The answer to `requestDetails`: the hero art and the logo as URLs the window may
+        /// load ("" for none, or for a location it must not load), how many save snapshots
+        /// the game has and when the newest was taken (Unix seconds, 0 for none). `snapshots`
+        /// is -1 when the daemon could not say (an older daemon, a failed call): the page
+        /// then shows nothing about snapshots.
+        #[qsignal]
+        #[cxx_name = "detailsReady"]
+        fn details_ready(
+            self: Pin<&mut Backend>,
+            id: QString,
+            hero: QString,
+            logo: QString,
+            snapshots: i32,
+            last_snapshot: f64,
         );
 
         /// The answer to `install`: `error_kind` is "" when the store's download was opened,
@@ -204,6 +222,12 @@ pub mod qobject {
         /// (`game.install`); ends with `installFinished`. Only on the user's press.
         #[qinvokable]
         fn install(self: Pin<&mut Backend>, id: &QString);
+
+        /// Asks the daemon what the game's page shows besides the listing (`game.get`, each
+        /// time the page opens); answers with `detailsReady`, also when it cannot ask.
+        #[qinvokable]
+        #[cxx_name = "requestDetails"]
+        fn request_details(self: Pin<&mut Backend>, id: &QString);
 
         /// Asks the daemon for the game's trailer (`game.trailer`, each time the game page
         /// opens); follows it with `trailerState` until it is complete or none, or ends with
@@ -538,6 +562,7 @@ pub struct BackendRust {
     accounts: QStringList,
     can_install: bool,
     can_trailers: bool,
+    can_details: bool,
     settings_json: QString,
     settings_state: QString,
     can_trailer_cache: bool,
@@ -596,6 +621,7 @@ impl Default for BackendRust {
             accounts: QStringList::default(),
             can_install: false,
             can_trailers: false,
+            can_details: false,
             settings_json: QString::from(&defaults_json()),
             settings_state: QString::from("idle"),
             can_trailer_cache: false,
@@ -1019,12 +1045,14 @@ impl qobject::Backend {
             .into_iter()
             .map(|(key, _)| QString::from(&key))
             .collect();
-        let (can_install, can_trailers) = self.link.as_ref().map_or((false, false), |link| {
-            (
-                daemon_link::supports(link, daemon_link::FEATURE_INSTALL),
-                daemon_link::supports(link, daemon_link::FEATURE_TRAILERS),
-            )
-        });
+        let (can_install, can_trailers, can_details) =
+            self.link.as_ref().map_or((false, false, false), |link| {
+                (
+                    daemon_link::supports(link, daemon_link::FEATURE_INSTALL),
+                    daemon_link::supports(link, daemon_link::FEATURE_TRAILERS),
+                    daemon_link::supports_since(link, 3, daemon_link::FEATURE_DETAILS),
+                )
+            });
         let can_trailer_cache = self.cache_link().is_some();
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
@@ -1040,6 +1068,7 @@ impl qobject::Backend {
         self.as_mut().set_accounts(accounts);
         self.as_mut().set_can_install(can_install);
         self.as_mut().set_can_trailers(can_trailers);
+        self.as_mut().set_can_details(can_details);
         self.as_mut().set_can_trailer_cache(can_trailer_cache);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
@@ -1467,6 +1496,46 @@ impl qobject::Backend {
             });
         if spawned.is_err() {
             crate::log("install: the thread could not start");
+        }
+    }
+
+    pub fn request_details(self: Pin<&mut Self>, id: &QString) {
+        let qid = id.clone();
+        let id = id.to_string();
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_details);
+        let Some(link) = link else {
+            self.details_ready(qid, QString::default(), QString::default(), -1, 0.0);
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game details".into())
+            .spawn(move || {
+                // Only locations the window loads (the cover's rules); anything else is none.
+                let url = |path: Option<&str>| {
+                    QString::from(&path.and_then(library_rows::cover_url).unwrap_or_default())
+                };
+                let (hero, logo, snapshots, last) = match daemon_link::details(&link, &id) {
+                    Ok(d) => (
+                        url(d.hero.as_deref()),
+                        url(d.logo.as_deref()),
+                        i32::try_from(d.snapshot_count).unwrap_or(i32::MAX),
+                        d.last_snapshot
+                            .map_or(0.0, |s| s.created_at.as_second() as f64),
+                    ),
+                    Err(e) => {
+                        // The machine key only: no game id, no path.
+                        crate::log(&format!("game page details failed: {}", e.kind()));
+                        (QString::default(), QString::default(), -1, 0.0)
+                    }
+                };
+                let _ = qt.queue(move |this| this.details_ready(qid, hero, logo, snapshots, last));
+            });
+        if spawned.is_err() {
+            crate::log("game page details: the thread could not start");
         }
     }
 

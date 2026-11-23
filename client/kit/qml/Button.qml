@@ -1,8 +1,10 @@
 import QtQuick
 import QtQuick.Shapes
 
-// M3 common button (40 px): `variant` "filled", "tonal" or "text". Full-round at rest; the
-// corners spring towards a rounded square while pressed (the Expressive shape morph). `badge`
+// M3 common button: `variant` "filled", "tonal" or "text"; `size` "small" (40 px, the
+// default) or "medium" (56 px, the Expressive medium button: the game page's Play). Full-round
+// at rest; the corners spring towards a rounded square while pressed (the Expressive shape
+// morph). `badge`
 // puts an M3 badge on the top right corner (a count, say); empty hides it. Disabled
 // (`enabled: false`) it greys out in the M3 disabled colours and takes no input.
 Item {
@@ -11,18 +13,22 @@ Item {
     property string label: ""
     property string icon: ""
     property string variant: "tonal"
+    property string size: "small"
     property string badge: ""
     readonly property bool hovered: hover.hovered
     readonly property bool pressed: tap.pressed
     readonly property alias badgeItem: badgeItem
     signal clicked()
 
+    readonly property bool medium: size === "medium"
     // M3 paddings: 24 at the sides (16 before an icon); a text button 12 (16 after an icon).
-    readonly property real leading: variant === "text" ? 12 : (icon !== "" ? 16 : 24)
-    readonly property real trailing: variant === "text" ? (icon !== "" ? 16 : 12) : 24
-    readonly property real iconRoom: icon !== "" ? Theme.iconExtraSmall + 8 : 0
+    // Medium: 24, and 28 after the label.
+    readonly property real leading: medium ? 24 : (variant === "text" ? 12 : (icon !== "" ? 16 : 24))
+    readonly property real trailing: medium ? 28 : (variant === "text" ? (icon !== "" ? 16 : 12) : 24)
+    readonly property real iconSize: medium ? Theme.iconMedium : Theme.iconExtraSmall
+    readonly property real iconRoom: icon !== "" ? iconSize + 8 : 0
 
-    implicitHeight: 40
+    implicitHeight: medium ? 56 : 40
     implicitWidth: leading + iconRoom + text.implicitWidth + trailing
     activeFocusOnTab: enabled
     Accessible.role: Accessible.Button
@@ -52,7 +58,7 @@ Item {
         id: corner
         motion: "spatialFast"
         epsilon: 0.05
-        target: tap.pressed ? Theme.cornerSmall : btn.height / 2
+        target: tap.pressed ? (btn.medium ? Theme.cornerLarge : Theme.cornerSmall) : btn.height / 2
     }
     Shape {
         anchors.fill: parent
@@ -83,14 +89,16 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         visible: btn.icon !== ""
         name: btn.icon
-        size: Theme.iconExtraSmall
+        size: btn.iconSize
+        filled: btn.medium
         color: btn.contentColor
     }
     M3Text {
         id: text
         x: btn.leading + btn.iconRoom
         anchors.verticalCenter: parent.verticalCenter
-        role: "labelLarge"
+        role: btn.medium ? "titleMedium" : "labelLarge"
+        emphasized: btn.medium
         text: btn.label
         color: btn.contentColor
     }

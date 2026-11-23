@@ -210,7 +210,16 @@ QtObject {
         loadingMorph: [200, 0.6],
         // Scrolling by the wheel and by the scrollbar's track: critically damped (no swing
         // past the bounds), close to the target in about 170 ms.
-        scroll: [800, 1.0]
+        scroll: [800, 1.0],
+        // Opening a game ("Растущая 2.0", the prototype OpenGameMotion): the window grows
+        // from the cover into the pane with a swing past of 0.6 % (damping 0.85), settled in
+        // about 300 ms; the hero art eases from its zoom in about 0.7 s; the page's content
+        // rises in about 0.45 s; the art breathes over about 12 s each way (critically
+        // damped from rest: it starts and ends softly).
+        openGrow: [262, 0.85],
+        heroSettle: [60, 1.0],
+        contentRise: [190, 1.0],
+        heroBreath: [0.3, 1.0]
     })
 
     // ------------------------------------------------------------------ type
@@ -329,6 +338,28 @@ QtObject {
     readonly property int videoRestartDelay: 300       // a stream that ended starts again after this, times the quick ends so far
     readonly property int videoQuickEnd: 2000          // a stream that ends this soon after it started ended "at once"
     readonly property int videoQuickEndsMost: 3        // that many ends at once in a row: the player gives up
+
+    // ------------------------------------------------------------------ opening a game
+    // The game page grows out of the pressed cover ("Растущая 2.0"; Game.qml, Main.qml).
+    readonly property int openPressDelay: 110          // ms the cover sinks under the press first
+    readonly property real openPressScale: 0.965       // how far it sinks
+    readonly property int openContentDelay: 270        // ms from the start of the growth to the logo
+    readonly property int openContentStagger: 90       // ms between the logo, the actions and the ledger
+    readonly property real openRiseLogo: 26            // px each group rises from
+    readonly property real openRiseActions: 22
+    readonly property real openRiseLedger: 30
+    readonly property real openCoverZoom: 1.18         // the cover zooms in as it fades
+    readonly property real openHeroZoom: 1.22          // the hero art starts this close
+    readonly property real openRecedeScale: 0.92       // the library steps back ...
+    readonly property real openRecedeOpacity: 0.25     // ... dims ...
+    readonly property real openRecedeBlur: 0.35        // ... and blurs (MultiEffect blur, of openBlurMax)
+    readonly property real openBlurMax: 32
+    readonly property real openShadowBlur: 60          // the growing window's shadow
+    readonly property real openShadowOffset: 24
+    readonly property real openShadowAlpha: 0.45
+    readonly property int heroBreathPeriod: 12000      // ms each way of the art's slow breath
+    readonly property real heroBreathScale: 0.05       // its zoom ...
+    readonly property real heroBreathShift: 14         // ... and drift (px)
 
     // ------------------------------------------------------------------ generated covers
     // A two-tone field in the game's own hue (0..1), for games without cover art.

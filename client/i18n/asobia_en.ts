@@ -281,10 +281,6 @@
             <source>Installed</source>
             <translation>Installed</translation>
         </message>
-        <message id="game.not_installed">
-            <source>Not installed</source>
-            <translation>Not installed</translation>
-        </message>
         <message id="game.play">
             <source>Play</source>
             <translation>Play</translation>
@@ -292,6 +288,29 @@
         <message id="game.download">
             <source>Download</source>
             <translation>Download</translation>
+        </message>
+        <message id="game.ledger_from">
+            <source>From</source>
+            <translation>From</translation>
+        </message>
+        <message id="game.ledger_accounts">
+            <source>Accounts</source>
+            <translation>Accounts</translation>
+        </message>
+        <message id="game.ledger_count" numerus="yes">
+            <source>%n snapshot(s)</source>
+            <translation>
+                <numerusform>%n snapshot</numerusform>
+                <numerusform>%n snapshots</numerusform>
+            </translation>
+        </message>
+        <message id="game.ledger_none_yet">
+            <source>None yet</source>
+            <translation>None yet</translation>
+        </message>
+        <message id="game.ledger_latest">
+            <source>Latest</source>
+            <translation>Latest</translation>
         </message>
         <message id="game.account_unnamed">
             <source>Unnamed account</source>
@@ -331,14 +350,6 @@
         <message id="game.folder_soon">
             <source>Opening folders comes later</source>
             <translation>Opening folders comes later</translation>
-        </message>
-        <message id="game.saves_title">
-            <source>A save snapshot before every launch</source>
-            <translation>A save snapshot before every launch</translation>
-        </message>
-        <message id="game.saves_body">
-            <source>If something breaks, your progress comes back in one click</source>
-            <translation>If something breaks, your progress comes back in one click</translation>
         </message>
         <message id="library.grid">
             <source>Games</source>

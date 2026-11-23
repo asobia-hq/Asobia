@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
+import QtQuick.Effects
 import Asobia.Kit
 import Asobia.App
 
@@ -46,7 +47,11 @@ Window {
     // ---- shell state shared with cards, the pages and the smoke test
     property bool detailOpen: false
     property var selected: null
+    // The game whose page stands in for its card's cover (from the press until the page has
+    // shrunk back into it), and the card pressed to open a page, while its cover sinks.
     property string flyingId: ""
+    property string pressingId: ""
+    property Item pressCard: null
     readonly property bool scrolling: libraryPage.scrolling
     property int sort: 0
     // The library's filters, as the option keys of the filter sheet (parts/FilterSheet.qml):
@@ -125,6 +130,17 @@ Window {
                 detail.onlineTrailer = ""
             else if (url !== "" && detail.onlineTrailer === "")
                 detail.onlineTrailer = url
+        }
+        // What the open page shows besides the listing (game.get): the hero art, the logo
+        // and the snapshots. Late answers for another page are dropped.
+        onDetailsReady: (id, hero, logo, snapshots, lastSnapshot) => {
+            if (!app.selected || app.selected.gameId !== id)
+                return
+            detail.hero = hero
+            detail.logo = logo
+            detail.snapshots = snapshots
+            detail.lastSnapshot = lastSnapshot
+            detail.detailsKnown = true
         }
         onInstallFinished: (id, errorKind) => {
             if (errorKind !== "")
@@ -414,8 +430,34 @@ Window {
         }
     }
 
-    // ---- game page (container transform)
+    // ---- game page ("Растущая 2.0", pages/Game.qml): the pressed cover sinks for a moment,
+    // then the page grows out of it. With less motion it simply fades in.
+    Timer {
+        id: pressHold
+        interval: Theme.openPressDelay
+        onTriggered: app.beginOpen()
+    }
     function openDetail(card) {
+        if (detailOpen || pressingId !== "" || !card)
+            return
+        pressCard = card
+        pressingId = card.gameId
+        if (Theme.reducedMotion)
+            beginOpen()
+        else
+            pressHold.restart()
+    }
+    // The card of a game in the grid now, or null (scrolled away, filtered out).
+    function cardOf(id) {
+        const row = id !== "" ? appBackend.indexOf(id) : -1
+        return row >= 0 ? grid.itemAtIndex(row) : null
+    }
+    function beginOpen() {
+        const id = pressingId
+        // The pressed card may have been handed to another game meanwhile (a scroll).
+        const card = pressCard && pressCard.gameId === id ? pressCard : cardOf(id)
+        pressingId = ""
+        pressCard = null
         if (detailOpen || !card)
             return
         const g = {
@@ -424,16 +466,23 @@ Window {
             protection: card.protection, provider: card.provider, providerName: card.providerName,
             trailer: card.trailer
         }
-        // Start from the card's tonal container as it is on screen right now (grown or not).
-        const box = card.containerItem
-        detail.cardRect = box.mapToItem(detail, 0, 0, box.width, box.height)
-        detail.coverRect = card.coverItem.mapToItem(detail, 0, 0, card.coverItem.width, card.coverItem.height)
-        detail.cardRadius = box.radius
-        detail.coverRadius = card.coverItem.radius
+        // Start from the cover as it is on screen right now (lit, sunk under the press).
+        const cover = card.coverItem
+        const r = cover.mapToItem(detail, 0, 0, cover.width, cover.height)
+        detail.coverRect = r
+        detail.coverRadius = cover.radius * r.width / Math.max(1, cover.width)
         detail.cardCoverDecode = card.coverDecodeWidth
+        detail.coverBaseWidth = card.coverBaseWidth
         detail.landsOnCard = true
+        detail.plain = Theme.reducedMotion
         selected = g
-        flyingId = card.gameId
+        // The page stands in for the cover while it grows from it (not in a crossfade).
+        flyingId = detail.plain ? "" : card.gameId
+        detail.detailsKnown = false
+        detail.hero = ""
+        detail.logo = ""
+        detail.snapshots = -1
+        detail.lastSnapshot = 0
         // A trailer from the store's data online, when the listing has none: asked once the
         // page opens (never for the whole library), and only where video plays at all.
         detail.onlineTrailer = ""
@@ -443,6 +492,7 @@ Window {
         tintTo(card.gameId)
         detailOpen = true
         // After the page counts as open: an answer already in hand comes at once.
+        appBackend.requestDetails(card.gameId)
         if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
             appBackend.requestTrailer(card.gameId)
     }
@@ -451,29 +501,34 @@ Window {
         appBackend.stopTrailers()
     }
     function closeDetail() {
+        // A press that has not opened the page yet: let go.
+        if (pressingId !== "") {
+            pressHold.stop()
+            pressingId = ""
+            pressCard = null
+        }
         if (!detailOpen)
             return
         // Nobody waits for the trailer any more (red team I3).
         stopTrailers()
-        const row = selected ? appBackend.indexOf(selected.gameId) : -1
-        const item = row >= 0 ? grid.itemAtIndex(row) : null
+        const item = selected ? cardOf(selected.gameId) : null
         let target = null
         if (item) {
-            const r = item.mapToItem(detail, 0, 0, item.cardWidth, item.cardHeight)
+            // Where the cover will be once the library stands where it was again: in the
+            // library page's own coordinates (without its recession), the same as the game
+            // page's (both fill the pane).
+            const r = item.coverItem.mapToItem(libraryPage, 0, 0, item.cardWidth, item.coverHeight)
             if (r.y + r.height > 0 && r.y < detail.height)
                 target = r
         }
         detail.landsOnCard = target !== null
         if (target) {
-            detail.cardRect = target
-            detail.coverRect = item.coverItem.mapToItem(detail, 0, 0, item.cardWidth, item.coverHeight)
+            detail.coverRect = target
         } else {
             // The card scrolled away (or was filtered out): shrink towards the middle.
             const w = grid.cardW, h = grid.cardW * 1.5
-            detail.cardRect = Qt.rect(detail.width / 2 - w / 2, detail.height / 2 - h / 2, w, h + Theme.cardTextHeight)
             detail.coverRect = Qt.rect(detail.width / 2 - w / 2, detail.height / 2 - h / 2, w, h)
         }
-        detail.cardRadius = Theme.cornerLarge
         detail.coverRadius = Theme.cornerLarge
         // The card the page lands on (or the one under a pointer that did not move) is not
         // looked at yet: the window keeps the page's game until the pointer moves.
@@ -700,8 +755,24 @@ Window {
                 layoutWidth: pane.restWidth
                 findHint: findShortcut.nativeText
                 trailingInset: windowControls.visible ? windowControls.width + 16 : 0
-                opacity: libFade.value
+                // While a game page grows over it, the library steps back towards the pressed
+                // cover, dims and blurs (Game.qml's `recede`; nothing with less motion). The
+                // blur is a layer only during that motion: at rest, or covered, there is none.
+                opacity: libFade.value * (1 - (1 - Theme.openRecedeOpacity) * detail.recede)
                 visible: opacity > 0.001 && !detail.covering
+                transform: Scale {
+                    origin.x: detail.origin.x
+                    origin.y: detail.origin.y
+                    xScale: 1 - (1 - Theme.openRecedeScale) * detail.recede
+                    yScale: 1 - (1 - Theme.openRecedeScale) * detail.recede
+                }
+                readonly property bool blurred: layer.enabled
+                layer.enabled: detail.recede > 0.002 && !detail.covering && !Theme.feather
+                layer.effect: MultiEffect {
+                    blurEnabled: true
+                    blurMax: Theme.openBlurMax
+                    blur: Theme.openRecedeBlur * detail.recede
+                }
                 Spring {
                     id: libFade
                     motion: "effectsDefault"
