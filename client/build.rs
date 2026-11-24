@@ -61,6 +61,12 @@ fn main() {
         // The smoke test's offscreen GPU renderer (its probes and benches only).
         .cpp_file("cpp/render_bench.h")
         .cpp_file("cpp/render_bench.cpp");
+    // The live mode (feature qml-live, src/live.rs) only where asked for.
+    let builder = if std::env::var_os("CARGO_FEATURE_QML_LIVE").is_some() {
+        builder.cpp_file("cpp/live_reload.cpp")
+    } else {
+        builder
+    };
     let release = std::env::var("PROFILE").as_deref() == Ok("release");
     let trims = trimmed_prefixes();
     let rhi_headers = rhi_include_dir();
