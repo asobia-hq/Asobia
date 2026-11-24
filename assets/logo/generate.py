@@ -86,6 +86,17 @@ def main(out=HERE, rf=FILLET_R):
         "0 0 120 120",
         512,
     )
+    # Square avatar for sites that crop it themselves (GitHub: circle for accounts, rounded square
+    # for organizations), so the tile fills the whole square with no corners of its own.
+    write(
+        out,
+        "asobia-avatar.svg",
+        f'  <rect width="120" height="120" fill="{TILE}"/>\n'
+        f'  <path d="{centered}" fill="{CLOUD}"/>\n'
+        f"  {spiral(SPIRAL, 'translate(60 60) ')}",
+        "0 0 120 120",
+        512,
+    )
     write(
         out,
         "asobia-mark.svg",

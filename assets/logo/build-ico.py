@@ -9,6 +9,8 @@ In:   asobia-icon.svg (made by generate.py; never edit it by hand)
       asobia-icon-small.svg, if it exists: used instead for the sizes up to SMALL_MAX
       (a simplified variant for 16-24 px; there is none yet, see the client README)
 Out:  icon/asobia-<size>.png for every size below, and asobia.ico holding all of them.
+      asobia-avatar-1024.png from asobia-avatar.svg: the square avatar for GitHub and other
+      sites (they take PNG, not SVG, up to 1 MB).
 
 The outputs are committed, so a normal build needs neither resvg nor Python: the client's
 build.rs embeds asobia.ico into the exe and the PNGs into the window (Linux taskbars).
@@ -26,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 # Windows picks from these for Explorer (16-256 at every DPI scale), the taskbar, Alt+Tab.
 SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
 SMALL_MAX = 24
+AVATAR_SIZE = 1024
 
 
 def resvg_path():
@@ -66,6 +69,7 @@ def main():
         render(resvg, svg, size, png)
         pngs.append((size, png.read_bytes()))
     write_ico(pngs, HERE / "asobia.ico")
+    render(resvg, HERE / "asobia-avatar.svg", AVATAR_SIZE, HERE / "asobia-avatar-1024.png")
 
 
 if __name__ == "__main__":
