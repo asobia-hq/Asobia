@@ -19,9 +19,14 @@ use std::process::Command;
 
 use crate::Violation;
 
-/// The project identity every commit must use. The placeholder is replaced
-/// in the whole history before publishing (see the pre-publish checklist).
-const IDENTITY_EMAILS: &[&str] = &["dev@asobia.invalid"];
+/// The project identity every commit must use: the GitHub noreply address of
+/// the project account. The old placeholder stays allowed for the commits made
+/// before the account existed; it is replaced in the whole history before
+/// publishing (see the pre-publish checklist).
+const IDENTITY_EMAILS: &[&str] = &[
+    "360505120+asobia-dev@users.noreply.github.com",
+    "dev@asobia.invalid",
+];
 
 /// UI experiments from before the stack was chosen. They contain local
 /// paths and are removed from the whole history before the repository is
