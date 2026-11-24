@@ -386,10 +386,17 @@ fn the_game_page_gets_the_hero_and_the_logo_steam_keeps() {
     assert!(asobia_daemon::methods::FEATURES.contains(&"details"));
     let ten = client.call::<GameGet>(&game("steam-10")).unwrap();
     let cache = s.steam.join("appcache/librarycache/10");
-    let path = |name: &str| cache.join(name).to_str().unwrap().replace('/', "\\");
+    // Compared as paths, not strings: the separators differ between Windows and Linux.
+    let path = |name: &str| cache.join(name);
     assert_eq!(ten.game.id.0, "steam-10");
-    assert_eq!(ten.hero.as_deref(), Some(path("library_hero.jpg").as_str()));
-    assert_eq!(ten.logo.as_deref(), Some(path("logo.png").as_str()));
+    assert_eq!(
+        ten.hero.as_deref().map(std::path::Path::new),
+        Some(path("library_hero.jpg").as_path())
+    );
+    assert_eq!(
+        ten.logo.as_deref().map(std::path::Path::new),
+        Some(path("logo.png").as_path())
+    );
     assert_eq!((ten.snapshot_count, ten.last_snapshot), (0, None));
     let seventy = client.call::<GameGet>(&game("steam-70")).unwrap();
     assert!(seventy.game.cover.is_some());
