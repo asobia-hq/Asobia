@@ -1,9 +1,10 @@
 //! The spot under the game page's logo and buttons (`qml/pages/Game.qml`, drawn by
 //! `kit/shaders/herofade.frag`), and the logo's own size.
 //!
-//! The spot is the art itself, blurred, in a rounded box around the logo, the buttons and the
-//! meta line with a soft edge, and a dark veil over it (the author's pick, 25.11.2026: just
-//! under them, not half the screen). Two numbers set it:
+//! The spot is the art itself, blurred, in a soft ellipse around the logo, the buttons and the
+//! meta line, and a veil over it (the author's pick, 25.11.2026: just under them, not half the
+//! screen; a rounded box with a short edge read as a grey box on light art, so its edge is long,
+//! as in the concept). Two numbers set it:
 //!
 //! - **blur**, from how busy the art is there ([`busyness`]): only art crowded with small,
 //!   sharp details (a battle painting, a town) gets blurred. Most art, a beautiful painted
@@ -75,13 +76,11 @@ pub const BUSY_TO: f64 = 0.20;
 pub struct Query {
     /// The text's box: left, top, right, bottom.
     pub region: [f64; 4],
-    /// The spot's box: centre x, centre y, half width, half height.
+    /// The spot's core, an ellipse: centre x, centre y, half width, half height.
     pub spot: [f64; 4],
-    /// The spot's soft edge and its box's corner radius, in pixels of the page.
-    pub spot_px: [f64; 2],
-    /// The art's painted size on the page in pixels (width, height): turns the art's
-    /// coordinates into the page's for the spot's edge.
-    pub painted: [f64; 2],
+    /// Where the spot's soft edge ends, in the core's radii (1.7: seven tenths of a radius
+    /// beyond it).
+    pub spot_edge: f64,
     /// The bottom fade's coordinate (0..1 of its height) at the box's top and bottom edges.
     pub bottom: [f64; 2],
     /// Where the bottom fade starts and where it is full (0..1 of its height); past 1 for
@@ -112,23 +111,22 @@ fn read(url: &str) -> Result<Vec<u8>, SeedError> {
 }
 
 /// The query from what QML passes (`Backend::hero_shade`): `geometry` is the text's box (4),
-/// the spot's box (4), its soft edge and corner (2), the art's painted size (2), the bottom
-/// fade's coordinates at the text box's edges (2) and its curve (2). `None` when malformed.
+/// the spot's core (4), where its soft edge ends (1), the bottom fade's coordinates at the text
+/// box's edges (2) and its curve (2). `None` when malformed.
 pub fn query_from(geometry: &[f64], text: Argb, veil: Argb, fade: Argb) -> Option<Query> {
-    if geometry.len() != 16 || geometry.iter().any(|v| !v.is_finite()) {
+    if geometry.len() != 13 || geometry.iter().any(|v| !v.is_finite()) {
         return None;
     }
     let g = geometry;
-    if g[6] < 0.0 || g[7] < 0.0 || g[10] <= 0.0 || g[11] <= 0.0 {
+    if g[6] <= 0.0 || g[7] <= 0.0 {
         return None;
     }
     Some(Query {
         region: [g[0], g[1], g[2], g[3]],
         spot: [g[4], g[5], g[6], g[7]],
-        spot_px: [g[8].max(1.0), g[9].max(0.0)],
-        painted: [g[10], g[11]],
-        bottom: [g[12], g[13]],
-        bottom_curve: [g[14], g[15]],
+        spot_edge: g[8].max(1.0 + 1e-3),
+        bottom: [g[9], g[10]],
+        bottom_curve: [g[11], g[12]],
         text,
         veil,
         fade,
@@ -327,20 +325,16 @@ fn pixel_range(art: &Sample, region: [f64; 4]) -> ((usize, usize), (usize, usize
     (axis(x0, x1, art.width), axis(y0, y1, art.height))
 }
 
-/// The spot's coverage at a point of the art: full in its rounded box, thinning to nothing
-/// over its soft edge outside it (the shader's curve: the rounded box's distance, then a
+/// The spot's coverage at a point of the art: full in its core ellipse, thinning to nothing by
+/// [`Query::spot_edge`] of its radii (the shader's curve: the distance in radii, then a
 /// smoothstep).
 pub fn spot_mask(q: &Query, nx: f64, ny: f64) -> f64 {
     let [cx, cy, hx, hy] = q.spot;
-    let [feather, corner] = q.spot_px;
-    let [pw, ph] = q.painted;
-    // In pixels of the page, from the box's centre.
-    let (hx, hy) = (hx * pw, hy * ph);
-    let corner = corner.min(hx).min(hy);
-    let dx = ((nx - cx) * pw).abs() - hx + corner;
-    let dy = ((ny - cy) * ph).abs() - hy + corner;
-    let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - corner;
-    1.0 - smoothstep(0.0, feather, outside)
+    if hx <= 0.0 || hy <= 0.0 {
+        return 0.0;
+    }
+    let r = ((nx - cx) / hx).hypot((ny - cy) / hy);
+    1.0 - smoothstep(1.0, q.spot_edge, r)
 }
 
 /// The veil one pixel of art `colour` needs where the spot covers `m` of it and the bottom
@@ -442,9 +436,8 @@ mod tests {
     fn query(bottom_fade: bool) -> Query {
         Query {
             region: [0.05, 0.6, 0.35, 0.8],
-            spot: [0.2, 0.7, 0.16, 0.12],
-            spot_px: [40.0, 10.0],
-            painted: [1000.0, 300.0],
+            spot: [0.2, 0.7, 0.2, 0.15],
+            spot_edge: 1.5,
             bottom: [0.55, 0.75],
             bottom_curve: if bottom_fade { [0.5, 0.97] } else { [2.0, 3.0] },
             text: WHITE,
@@ -577,13 +570,27 @@ mod tests {
     }
 
     #[test]
-    fn spot_is_full_inside_and_nothing_outside() {
+    fn dark_text_on_light_art_needs_no_veil_and_white_text_does() {
+        // The light theme's island picks the text's colour by the art (Game.qml): on snow, dark
+        // text with a light veil instead of white text under a grey one.
+        let snow = flat(Argb::new(255, 230, 236, 238));
+        let mut dark = query(false);
+        dark.text = Argb::new(255, 40, 42, 46);
+        dark.veil = WHITE;
+        assert_eq!(veil(Some(&snow), &dark), 0.0);
+        assert!(veil(Some(&snow), &query(false)) > 0.5);
+    }
+
+    #[test]
+    fn spot_is_full_in_its_core_and_nothing_past_its_edge() {
         let q = query(false);
         assert!((spot_mask(&q, 0.2, 0.7) - 1.0).abs() < 1e-9);
-        // The box's own corner region is covered too.
-        assert!((spot_mask(&q, 0.05, 0.6) - 1.0).abs() < 1e-9);
-        // 20 px past the box's right edge (of a 40 px edge): half way.
-        assert!((spot_mask(&q, 0.38, 0.7) - 0.5).abs() < 1e-6);
+        // On the core's rim (one radius right, then up): still full.
+        assert!((spot_mask(&q, 0.4, 0.7) - 1.0).abs() < 1e-9);
+        assert!((spot_mask(&q, 0.2, 0.55) - 1.0).abs() < 1e-9);
+        // Half way through the edge (1.25 radii of 1 to 1.5): half.
+        assert!((spot_mask(&q, 0.45, 0.7) - 0.5).abs() < 1e-6);
+        assert!(spot_mask(&q, 0.5, 0.7).abs() < 1e-9);
         assert!(spot_mask(&q, 0.9, 0.7).abs() < 1e-9);
     }
 

@@ -1468,7 +1468,7 @@ Item {
                     smoke.check("hero: the video's corners are the art's (top the page's, bottom "
                                 + (detail.island ? "rounded on the island" : "square under the fade") + ")",
                                 video.topLeftRadius === Theme.cornerExtraLarge && video.topRightRadius === Theme.cornerExtraLarge
-                                && video.bottomLeftRadius === (detail.island ? Theme.cornerExtraLarge : 0))
+                                && Math.abs(video.bottomLeftRadius - (detail.island ? Theme.cornerExtraLarge : 0)) < 0.5)
                     // Across the video's bottom edge, everything is the colour under the hero.
                     // In the side margins, where nothing but the scrim lies (the poster and the
                     // title stand between them).

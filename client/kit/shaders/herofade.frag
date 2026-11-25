@@ -1,10 +1,11 @@
 #version 440
 // What the game page draws over its art (and trailer), in one pass, dithered:
 //
-// 1. The spot under the logo, the buttons and the meta line: the art itself, blurred, in their
-//    rounded box with a soft edge around it (`blur` of it: 0 leaves the art as it is), with a
-//    veil of `veilColor` over it (`veil`). Both amounts come from the app's src/hero_shade.rs: the blur only for art crowded
-//    with small sharp details, the veil only as dark as the text on it needs.
+// 1. The spot under the logo, the buttons and the meta line: the art itself, blurred, in a
+//    soft ellipse around them (`blur` of it: 0 leaves the art as it is), with a veil of
+//    `veilColor` over it (`veil`). Both amounts come from the app's src/hero_shade.rs: the blur
+//    only for art crowded with small sharp details, the veil only as strong as the text on it
+//    needs. The edge is long, most of a radius: a short one drew a box on light art.
 // 2. The bottom fade: the art ends in exactly the page's colour, a smoothstep from
 //    `bottomFrom` to `bottomTo` of the height (past 1 for none: the light theme's art ends in
 //    its own rounded edge instead).
@@ -31,13 +32,12 @@ layout(std140, binding = 0) uniform buf {
     vec4 veilColor;
     // The area `spotTex` covers, in item units: x, y, width, height.
     vec4 spotRect;
-    // The item's size; the spot's box (centre, half size), in item units.
+    // The item's size; the spot's core ellipse (centre, radii), in item units.
     vec2 size;
     vec2 spotCenter;
     vec2 spotHalf;
-    // The spot's soft edge outside its box, and the box's corner radius, in item units.
-    float spotFeather;
-    float spotCorner;
+    // Where the spot's soft edge ends, in the core's radii.
+    float spotEdge;
     // 0..1: how much of the spot is the blurred art, and how dark its veil is.
     float blur;
     float veil;
@@ -77,12 +77,10 @@ void main()
 {
     vec2 p = qt_TexCoord0 * size;
 
-    // The spot: full in its rounded box, thinning to nothing over its soft edge (the rounded
-    // box's distance; src/hero_shade.rs spot_mask is the same).
-    float corner = min(spotCorner, min(spotHalf.x, spotHalf.y));
-    vec2 d = abs(p - spotCenter) - spotHalf + corner;
-    float outside = length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0) - corner;
-    float m = 1.0 - smoothstep(0.0, max(spotFeather, 1.0), outside);
+    // The spot: full in its core ellipse, thinning to nothing by `spotEdge` of its radii
+    // (src/hero_shade.rs spot_mask is the same).
+    float r = length((p - spotCenter) / max(spotHalf, vec2(1.0)));
+    float m = 1.0 - smoothstep(1.0, max(spotEdge, 1.001), r);
 
     // Premultiplied, layer over layer: the blurred art, the veil, the bottom fade.
     float a1 = m * blur;

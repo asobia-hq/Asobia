@@ -321,15 +321,45 @@ FocusScope {
             // (the author, 25.11.2026: store logos are drawn for dark art, and a fade into white
             // reads as fog).
             readonly property bool island: !Theme.dark
+            // 0 in the dark theme, 1 on the island: everything that differs between the two
+            // moves with the theme's own colours on the same spring, so switching the theme
+            // slides and blends instead of jumping (the author saw it flicker, 25.11.2026).
+            readonly property real islandT: islandSpring.value
+            Spring {
+                id: islandSpring
+                motion: "effectsSlow"
+                epsilon: 0.001
+                target: page.island ? 1 : 0
+            }
             // Low enough that the art has faded out behind it (text over the art's last details
             // read badly); on the island, below the art.
-            readonly property real ledgerTop: island ? heroH + 28 : Math.round(heroH * 0.95)
-            // The colours of what stands on the art.
-            readonly property color onArt: island ? Theme.inverseOnSurface : Theme.contentSurface
-            readonly property color onArtQuiet: island ? Theme.alpha(Theme.inverseOnSurface, 0.78) : Theme.contentSurfaceVariant
+            readonly property real ledgerTop: Math.round(detail.lerp(heroH * 0.95, heroH + 28, islandT))
+
+            // The colours of what stands on the art: the dark theme's (in either theme, the
+            // light island is dark art too); on the island over light art (snow, a yellow
+            // city), the light theme's dark text with a light veil instead, whichever needs the
+            // weaker veil (src/hero_shade.rs; white text there needed a grey veil that read as
+            // a dirty box, the author, 25.11.2026). A clear margin keeps it from flipping.
+            readonly property color inkLight: Theme.darkContentSurface
+            readonly property color inkLightQuiet: Theme.darkContentSurfaceVariant
+            readonly property color inkDark: Theme.contentSurface
+            readonly property color inkDarkQuiet: Theme.contentSurfaceVariant
+            readonly property bool darkInk: island && veilDarkInk + 0.1 < veilLightInk
+            readonly property real inkT: inkSpring.value
+            Spring {
+                id: inkSpring
+                motion: "effectsSlow"
+                epsilon: 0.001
+                target: page.darkInk ? 1 : 0
+            }
+            function mixColour(a, b, t) {
+                return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1)
+            }
+            readonly property color onArt: mixColour(inkLight, inkDark, inkT)
+            readonly property color onArtQuiet: mixColour(inkLightQuiet, inkDarkQuiet, inkT)
             // The art's corners: the page's at the top, and on the island its own at the bottom.
             readonly property real artCornerTL: Theme.cornerExtraLarge
-            readonly property real artCornerBottom: island ? Theme.cornerExtraLarge : 0
+            readonly property real artCornerBottom: Theme.cornerExtraLarge * islandT
 
             // The logo, sized by its area rather than by a fixed width: its transparent margins
             // cut off (Backend.logoTrim, the drawn part and the picture's aspect), then as big as
@@ -364,10 +394,14 @@ FocusScope {
             // it, the blurred cover in its place: unknown).
             readonly property bool artSampled: detail.game !== null && heroImage.status === Image.Ready
                                                && detail.backend.heroSampleId === detail.game.gameId
-            // How dark the spot's veil must be for the page's own text on the art to read
+            // How strong the spot's veil must be for the page's own text on the art to read
             // (src/hero_shade.rs): the meta line, and the title when there is no logo (a logo is
-            // drawn for its art, and keeps its shadow).
-            readonly property real veilNeed: {
+            // drawn for its art, and keeps its shadow). For light text under a dark veil, and
+            // on the island for dark text under a light one (see darkInk).
+            readonly property real veilNeed: darkInk ? veilDarkInk : veilLightInk
+            readonly property real veilLightInk: shadeFor(inkLightQuiet, Theme.darkSurface)
+            readonly property real veilDarkInk: island ? shadeFor(inkDarkQuiet, fades.end) : 1
+            function shadeFor(text, veilColour) {
                 const g = detail.game
                 if (!g)
                     return 0
@@ -379,16 +413,15 @@ FocusScope {
                                   box.y + box.height - top)
                 }
                 const sb = spotBox
+                // The bottom fade where it settles (on the island: none).
                 const geometry = [(box.x - artX) / artW, (box.y - artY) / artH,
                                   (box.x + box.width - artX) / artW, (box.y + box.height - artY) / artH,
                                   (sb.x + sb.width / 2 - artX) / artW, (sb.y + sb.height / 2 - artY) / artH,
-                                  sb.width / 2 / artW, sb.height / 2 / artH,
-                                  Theme.heroSpotFeather, Theme.heroSpotCorner, artW, artH,
+                                  sb.width / 2 / artW, sb.height / 2 / artH, Theme.heroSpotEdge,
                                   box.y / fades.height, (box.y + box.height) / fades.height,
-                                  fades.bottomFrom, fades.bottomTo]
-                return detail.backend.heroShade(g.gameId, geometry, onArtQuiet.toString(),
-                                                fades.veilColor.toString(), fades.end.toString(),
-                                                artSampled && heroVideo.shown < 0.01)
+                                  island ? 2 : 0.5, island ? 3 : 0.97]
+                return detail.backend.heroShade(g.gameId, geometry, text.toString(), veilColour.toString(),
+                                                fades.end.toString(), artSampled && heroVideo.shown < 0.01)
             }
             // A halo behind the logo when it is lost on its art in a way no blur helps (a black
             // logo on a dark art): light behind a dark logo, dark behind a light one
@@ -532,9 +565,11 @@ FocusScope {
                 Item {
                     id: fades
                     readonly property color end: detail.containerColor
-                    readonly property color veilColor: page.island ? Theme.inverseSurface : end
-                    readonly property real bottomFrom: page.island ? 2 : 0.5
-                    readonly property real bottomTo: page.island ? 3 : 0.97
+                    // Dark under light text, the page's own colour under dark text.
+                    readonly property color veilColor: page.mixColour(Theme.darkSurface, end, page.inkT)
+                    // On the island the fade slides down past the art's edge and is gone.
+                    readonly property real bottomFrom: detail.lerp(0.5, 2, page.islandT)
+                    readonly property real bottomTo: detail.lerp(0.97, 3, page.islandT)
                     readonly property real veil: veilSpring.value
                     readonly property real blur: blurSpring.value
                     // The software renderer (the smoke test's, a computer without a GPU) draws no
@@ -557,15 +592,17 @@ FocusScope {
                         target: page.blurNeed
                     }
 
-                    // The art and the trailer under the spot and its soft edge, mipmapped: the
+                    // The art and the trailer under the spot, to the end of its soft edge, mipmapped: the
                     // shader's blur samples a deep level. Drawn only while there is a blur.
                     ShaderEffectSource {
                         id: spotSource
                         readonly property rect area: {
-                            const f = Theme.heroSpotFeather, b = page.spotBox
-                            const x0 = Math.max(0, Math.floor(b.x - f)), y0 = Math.max(0, Math.floor(b.y - f))
-                            const x1 = Math.min(hero.width, Math.ceil(b.x + b.width + f))
-                            const y1 = Math.min(hero.height, Math.ceil(b.y + b.height + f))
+                            const b = page.spotBox, e = Theme.heroSpotEdge
+                            const cx = b.x + b.width / 2, cy = b.y + b.height / 2
+                            const hx = b.width / 2 * e, hy = b.height / 2 * e
+                            const x0 = Math.max(0, Math.floor(cx - hx)), y0 = Math.max(0, Math.floor(cy - hy))
+                            const x1 = Math.min(hero.width, Math.ceil(cx + hx))
+                            const y1 = Math.min(hero.height, Math.ceil(cy + hy))
                             return Qt.rect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0))
                         }
                         width: area.width
@@ -591,8 +628,7 @@ FocusScope {
                         property point spotCenter: Qt.point(page.spotBox.x + 1 + page.spotBox.width / 2,
                                                             page.spotBox.y + page.spotBox.height / 2)
                         property size spotHalf: Qt.size(page.spotBox.width / 2, page.spotBox.height / 2)
-                        property real spotFeather: Theme.heroSpotFeather
-                        property real spotCorner: Theme.heroSpotCorner
+                        property real spotEdge: Theme.heroSpotEdge
                         property real blur: fades.blur
                         property real veil: fades.veil
                         // One texel of spotTex (its texture is the area in device pixels).

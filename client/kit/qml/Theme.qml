@@ -97,6 +97,13 @@ QtObject {
     readonly property color primaryFixed: _role(34)
     readonly property color primaryFixedDim: _role(35)
     readonly property color surfaceTint: _role(36)
+    // A few of the dark scheme's roles, in either theme: what stands on a game's art keeps the
+    // dark theme's colours on the light theme's dark island too, so switching the theme does
+    // not swap them through a flash (blended like the rest).
+    readonly property var _darkExtras: [16, 17, 19]
+    readonly property color darkSurface: _role(roleCount)
+    readonly property color darkContentSurface: _role(roleCount + 1)
+    readonly property color darkContentSurfaceVariant: _role(roleCount + 2)
 
     // packed: "#source,<37 dark roles>,<37 light roles>" from Backend.requestScheme().
     function setScheme(packed, animate) {
@@ -118,16 +125,17 @@ QtObject {
         _retarget(animate)
     }
     function _retarget(animate) {
-        const hex = dark ? _schemeDark : _schemeLight
-        if (hex.length !== roleCount)
+        const scheme = dark ? _schemeDark : _schemeLight
+        if (scheme.length !== roleCount || _schemeDark.length !== roleCount)
             return
+        const hex = scheme.concat(_darkExtras.map(i => _schemeDark[i]))
         if (_toHex.length === hex.length && _toHex.every((h, i) => h === hex[i]))
             return
         if (animate && _ready) {
             // Restart from what is on screen right now: an interrupted blend never jumps.
             const t = _t
             const from = []
-            for (let i = 0; i < roleCount; i++) {
+            for (let i = 0; i < hex.length; i++) {
                 const a = _fromLab.length ? _fromLab[i] : _toLab[i]
                 const b = _toLab[i]
                 from.push(t >= 0.9995 ? b : [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t])
@@ -284,11 +292,11 @@ QtObject {
     readonly property real gameLogoMaxWidth: 560
     readonly property real gameLogoMaxHeight: 180
     // The spot under the game page's logo, buttons and meta line (kit/shaders/herofade.frag):
-    // how far it reaches past them, its soft edge beyond that, its corner, and the mip level its
-    // blur samples (one level doubles the blur's width).
+    // how far its core ellipse reaches past their box, where its soft edge ends (in the core's
+    // radii: a long edge, a short one drew a box on light art, the author, 25.11.2026), and the
+    // mip level its blur samples (one level doubles the blur's width).
     readonly property real heroSpotPad: 20
-    readonly property real heroSpotFeather: 72
-    readonly property real heroSpotCorner: 40
+    readonly property real heroSpotEdge: 1.7
     readonly property real heroSpotBlurLod: 3.5
     readonly property real fallbackTitleMinSize: 18    // title on a generated cover
     readonly property real pageTitleTracking: -0.4
