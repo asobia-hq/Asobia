@@ -155,30 +155,6 @@
             <source>Something went wrong.</source>
             <translation>Что-то пошло не так.</translation>
         </message>
-        <message id="shell.variant.content">
-            <source>Content: the cover's colour as it is</source>
-            <translation>Цвет обложки как есть</translation>
-        </message>
-        <message id="shell.variant.tonalspot">
-            <source>Tonal spot: calm pastel tones</source>
-            <translation>Спокойные пастельные тона</translation>
-        </message>
-        <message id="shell.variant.vibrant">
-            <source>Vibrant: a saturated accent</source>
-            <translation>Яркий акцент</translation>
-        </message>
-        <message id="shell.variant.expressive">
-            <source>Expressive: shifted hues</source>
-            <translation>Смелые оттенки</translation>
-        </message>
-        <message id="shell.variant.fidelity">
-            <source>Fidelity: closest to the cover</source>
-            <translation>Как можно ближе к обложке</translation>
-        </message>
-        <message id="shell.variant_changed">
-            <source>Scheme %1</source>
-            <translation>Палитра: %1</translation>
-        </message>
         <message id="shell.no_launch">
             <source>Asobia can't launch “%1” from here yet</source>
             <translation>Запускать «%1» отсюда я пока не умею</translation>
@@ -438,18 +414,6 @@
         <message id="library.search.leave_hint">
             <source>Esc</source>
             <translation>Esc</translation>
-        </message>
-        <message id="shell.palette">
-            <source>Dynamic scheme variant</source>
-            <translation>Сменить палитру окна</translation>
-        </message>
-        <message id="shell.theme_light_shortcut">
-            <source>Light theme (Ctrl+T)</source>
-            <translation>Светлая тема (Ctrl+T)</translation>
-        </message>
-        <message id="shell.theme_dark_shortcut">
-            <source>Dark theme (Ctrl+T)</source>
-            <translation>Тёмная тема (Ctrl+T)</translation>
         </message>
         <message id="card.play_named">
             <source>Play %1</source>

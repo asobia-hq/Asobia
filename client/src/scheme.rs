@@ -57,7 +57,8 @@ pub const ROLES: [&str; 37] = [
 /// Brand colour when there is nothing to take colour from: 瑠璃色 (ruri-iro), lapis blue.
 pub const BRAND_SEED: u32 = 0xFF1E_50A2;
 
-/// The variants the palette button cycles through, default first.
+/// The scheme variants the window knows; it wears the first. (A palette button cycled through
+/// them in the demo days; the author took it out, 25.11.2026.)
 pub const VARIANTS: [&str; 5] = ["content", "tonalspot", "vibrant", "expressive", "fidelity"];
 
 pub fn variant_by_name(name: &str) -> Variant {
@@ -68,15 +69,6 @@ pub fn variant_by_name(name: &str) -> Variant {
         "fidelity" => Variant::Fidelity,
         _ => Variant::Content,
     }
-}
-
-/// The variant after `name` in [`VARIANTS`] (wraps around; unknown names restart).
-pub fn next_variant(name: &str) -> &'static str {
-    let next = VARIANTS
-        .iter()
-        .position(|v| *v == name)
-        .map_or(0, |i| (i + 1) % VARIANTS.len());
-    VARIANTS[next]
 }
 
 /// `#rrggbb`, or `#aarrggbb` as Qt writes it (the alpha is ignored: a source colour is
@@ -145,12 +137,31 @@ fn roles(s: &DynamicScheme) -> [Argb; ROLES.len()] {
     ]
 }
 
-/// Dark and light scheme of one source colour, packed for QML.
+/// The light scheme's surfaces, their text and outlines: from "surface" to "inverseOnSurface"
+/// in [`ROLES`].
+const LIGHT_CALM_ROLES: std::ops::RangeInclusive<usize> = 16..=30;
+
+/// Dark and light scheme of one source colour, packed for QML. The light one takes its
+/// surfaces (and their text and outlines) from the Neutral variant: with a saturated cover the
+/// whole light window turned its colour, pink pages and rails (the author, 25.11.2026); the
+/// accents keep the game's colour.
 pub fn pack(source: Argb, variant: &Variant) -> String {
     let mut out = hex(source);
     for dark in [true, false] {
         let scheme = DynamicScheme::by_variant(source, variant, dark, Some(0.0));
-        for c in roles(&scheme) {
+        let mut colours = roles(&scheme);
+        if !dark {
+            let calm = roles(&DynamicScheme::by_variant(
+                source,
+                &Variant::Neutral,
+                false,
+                Some(0.0),
+            ));
+            for i in LIGHT_CALM_ROLES {
+                colours[i] = calm[i];
+            }
+        }
+        for c in colours {
             out.push(',');
             out.push_str(&hex(c));
         }
@@ -178,6 +189,27 @@ mod tests {
     }
 
     #[test]
+    fn the_light_pages_are_calm_and_the_accents_keep_the_colour() {
+        // A saturated red cover.
+        let red = Argb::new(255, 200, 30, 40);
+        let s = pack(red, &Variant::Content);
+        let parts: Vec<&str> = s.split(',').collect();
+        let light = |name: &str| {
+            let i = ROLES.iter().position(|r| *r == name).unwrap_or(0);
+            parse_hex(parts[1 + ROLES.len() + i]).unwrap_or(red)
+        };
+        let chroma = |c: Argb| Hct::new(c).get_chroma();
+        assert_eq!(ROLES[*LIGHT_CALM_ROLES.start()], "surface");
+        assert_eq!(ROLES[*LIGHT_CALM_ROLES.end()], "inverseOnSurface");
+        assert!(
+            chroma(light("surfaceContainer")) < 4.0,
+            "{}",
+            chroma(light("surfaceContainer"))
+        );
+        assert!(chroma(light("primary")) > 20.0);
+    }
+
+    #[test]
     fn hex_parsing_is_strict() {
         assert_eq!(parse_hex("#1e50a2"), Some(brand_seed()));
         assert_eq!(parse_hex("1e50a2"), None);
@@ -188,12 +220,5 @@ mod tests {
         assert_eq!(parse_hex("# 12345"), None);
         assert_eq!(parse_hex("#801e50a2"), Some(brand_seed()));
         assert_eq!(parse_hex("#1e50a2ff0"), None);
-    }
-
-    #[test]
-    fn variants_cycle() {
-        assert_eq!(next_variant("content"), "tonalspot");
-        assert_eq!(next_variant("fidelity"), "content");
-        assert_eq!(next_variant("unknown"), "content");
     }
 }

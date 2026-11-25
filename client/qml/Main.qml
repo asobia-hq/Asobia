@@ -372,26 +372,6 @@ Window {
             tintRest.stop()
         }
     }
-    function cycleVariant() {
-        const name = appBackend.cycleVariant()
-        const s = tintId !== "" && !prefs.brandColours ? appBackend.requestScheme(tintId) : appBackend.brandScheme()
-        if (s !== "")
-            Theme.setScheme(s, true)
-        const labels = {
-            //% "Content: the cover's colour as it is"
-            content: qsTrId("shell.variant.content"),
-            //% "Tonal spot: calm pastel tones"
-            tonalspot: qsTrId("shell.variant.tonalspot"),
-            //% "Vibrant: a saturated accent"
-            vibrant: qsTrId("shell.variant.vibrant"),
-            //% "Expressive: shifted hues"
-            expressive: qsTrId("shell.variant.expressive"),
-            //% "Fidelity: closest to the cover"
-            fidelity: qsTrId("shell.variant.fidelity")
-        }
-        //% "Scheme %1"
-        notify(qsTrId("shell.variant_changed").arg(labels[name] || name), "palette")
-    }
 
     // The colour source setting changed: the brand's colours, or back to the game's.
     function colourSourceChanged(animate) {
@@ -400,7 +380,7 @@ Window {
         else
             applyTint()
     }
-    // The rail's and the library's theme buttons, Ctrl+T: the other look, kept as a setting.
+    // The rail's theme button, Ctrl+T: the other look, kept as a setting.
     function toggleTheme() {
         prefs.set("ui.theme", Theme.dark ? "light" : "dark")
     }
@@ -896,6 +876,7 @@ Window {
                 game: app.selected
                 open: app.detailOpen
                 shell: app
+                backend: appBackend
                 onClosed: app.flyingId = ""
             }
 

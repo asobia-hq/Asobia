@@ -112,7 +112,6 @@ Item {
         return false
     }
     readonly property alias topBar: topBar
-    readonly property alias barButtons: buttons
     readonly property bool scrolling: cards.moving || scrollSpring.running || gliding || scrollBar.dragging
     readonly property bool gliding: glide.running
     readonly property alias scrollBar: scrollBar
@@ -195,7 +194,7 @@ Item {
     readonly property bool underBar: cards.contentY > scrollTop + 1
 
     // The grid fills the page's height; the top bar floats over it, and the cards scroll on
-    // under the search bar and the buttons (there is no band or clip below the bar).
+    // under the search bar and the window buttons (there is no band or clip below the bar).
     //
     // Its width comes from the layout, not from the page. GridView counts its columns itself,
     // as floor((width - leftMargin - rightMargin) / cellWidth), and only when its width or
@@ -502,7 +501,7 @@ Item {
         body: qsTrId("library.empty.none_body")
     }
 
-    // ---- the top bar: the search bar and the buttons float over the grid
+    // ---- the top bar: the search bar floats over the grid (the window buttons are the shell's)
     //
     // No band of its own: the cards scroll on under it and show around the pills. Once
     // something has scrolled in under the bar, the pills cast a soft shadow, and the buttons on
@@ -533,28 +532,6 @@ Item {
             color: Theme.alpha(Theme.shadow, 0.3 * barLift.value)
             visible: barLift.value > 0.01
         }
-        RectangularShadow {
-            x: buttonsPill.x
-            y: buttonsPill.y
-            width: buttonsPill.width
-            height: buttonsPill.height
-            radius: buttonsPill.radius
-            offset.y: 2
-            blur: 10
-            color: Theme.alpha(Theme.shadow, 0.3 * barLift.value)
-            visible: barLift.value > 0.01
-        }
-        Surface {
-            id: buttonsPill
-            role: "surfaceContainerHigh"
-            x: buttons.x - 4
-            y: search.y
-            width: buttons.width + 8
-            height: search.height
-            radius: height / 2
-            opacity: barLift.value
-            visible: opacity > 0.01
-        }
 
         SearchBar {
             id: search
@@ -571,30 +548,6 @@ Item {
             leaveHint: qsTrId("library.search.leave_hint")
             onQueryChanged: page.shell.searchChanged()
             onLeaveDown: page.focusCards()
-        }
-        Row {
-            id: buttons
-            anchors.right: parent.right
-            anchors.rightMargin: page.side - 8 + page.trailingInset
-            y: 20
-            spacing: 4
-            IconButton {
-                size: 48
-                icon: "palette"
-                //% "Dynamic scheme variant"
-                tip: qsTrId("shell.palette")
-                onClicked: page.shell.cycleVariant()
-            }
-            IconButton {
-                size: 48
-                icon: Theme.dark ? "light_mode" : "dark_mode"
-                tip: Theme.dark
-                     //% "Light theme (Ctrl+T)"
-                     ? qsTrId("shell.theme_light_shortcut")
-                     //% "Dark theme (Ctrl+T)"
-                     : qsTrId("shell.theme_dark_shortcut")
-                onClicked: page.shell.toggleTheme()
-            }
         }
     }
 }

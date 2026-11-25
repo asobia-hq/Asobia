@@ -28,6 +28,8 @@ pub mod qobject {
         type QHash_i32_QByteArray = cxx_qt_lib::QHash<cxx_qt_lib::QHashPair_i32_QByteArray>;
         include!("cxx-qt-lib/qstringlist.h");
         type QStringList = cxx_qt_lib::QStringList;
+        include!("cxx-qt-lib/qlist.h");
+        type QList_f64 = cxx_qt_lib::QList<f64>;
     }
 
     extern "RustQt" {
@@ -46,6 +48,11 @@ pub mod qobject {
         // The most recently played game: the window opens in its colours.
         #[qproperty(QString, start_id, cxx_name = "startId")]
         #[qproperty(QString, start_name, cxx_name = "startName")]
+        // The game whose hero art is sampled for the game page's spot (`heroShade`,
+        // `heroBusy`); a change means a new sample.
+        #[qproperty(QString, hero_sample_id, cxx_name = "heroSampleId")]
+        // The game whose logo's margins are known (`logoTrim`).
+        #[qproperty(QString, logo_trim_id, cxx_name = "logoTrimId")]
         // Dynamic scheme variant: content (default), tonalspot, vibrant, expressive, fidelity.
         #[qproperty(QString, variant)]
         // The stores (provider ids) the library has games from, the most games first: the
@@ -261,6 +268,41 @@ pub mod qobject {
         #[cxx_name = "seedSource"]
         fn seed_source(self: &Backend, id: &QString) -> QString;
 
+        /// How dark the game page's spot must be (0..1) for its text to read on the art
+        /// (`hero_shade.rs`): `geometry` as `hero_shade::query_from` takes it, colours as
+        /// `#rrggbb`. With `art_seen` false, or no sample of this game's hero yet, the art is
+        /// taken as the worst it could be. 1 when the query is malformed.
+        #[qinvokable]
+        #[cxx_name = "heroShade"]
+        fn hero_shade(
+            self: &Backend,
+            id: &QString,
+            geometry: &QList_f64,
+            text: &QString,
+            veil: &QString,
+            fade: &QString,
+            art_seen: bool,
+        ) -> f64;
+
+        /// How busy the game's hero is in `region` (left, top, right, bottom on the art, 0..1),
+        /// 0..1 (`hero_shade::busyness`); -1 while its hero is not sampled.
+        #[qinvokable]
+        #[cxx_name = "heroBusy"]
+        fn hero_busy(self: &Backend, id: &QString, region: &QList_f64) -> f64;
+
+        /// The drawn part of the game's logo: left, top, right, bottom (0..1 of the picture) and
+        /// the picture's width / height; empty while unknown (`hero_shade::logo`).
+        #[qinvokable]
+        #[cxx_name = "logoTrim"]
+        fn logo_trim(self: &Backend, id: &QString) -> QList_f64;
+
+        /// The halo the game's logo needs where it stands (`place`: its drawn part's box on the
+        /// art, 0..1): `[strength 0..1, 1 for a light halo]`; empty while the logo or the art is
+        /// not read (`hero_shade::logo_halo`).
+        #[qinvokable]
+        #[cxx_name = "logoHalo"]
+        fn logo_halo(self: &Backend, id: &QString, place: &QList_f64) -> QList_f64;
+
         /// Every setting's default, as JSON (the protocol's allowlist), for the window to use
         /// before (or without) the daemon's values.
         #[qinvokable]
@@ -335,11 +377,6 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "brandScheme"]
         fn brand_scheme(self: &Backend) -> QString;
-
-        /// Switches to the next scheme variant; returns its name.
-        #[qinvokable]
-        #[cxx_name = "cycleVariant"]
-        fn cycle_variant(self: Pin<&mut Backend>) -> QString;
 
         /// Row of the game among the shown rows, -1 when hidden or unknown.
         #[qinvokable]
@@ -478,7 +515,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{
-    QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QStringList, QVariant,
+    QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QStringList, QVariant,
 };
 
 use asobia_rpc::methods::settings::{self, SETTINGS};
@@ -487,6 +524,7 @@ use serde_json::{Map, Value};
 
 use crate::cover_seed::{self, SeedWorker};
 use crate::daemon_link::{self, Link, TrailerState};
+use crate::hero_shade;
 use crate::library_rows::{self, Filter, Row, SORT_BY_NAME};
 use crate::look_cache;
 use crate::scheme;
@@ -591,6 +629,13 @@ pub struct BackendRust {
     cover_seeds: HashMap<String, (String, Option<Argb>)>,
     /// Works covers out in the background; started on the first cover asked for.
     seed_worker: Option<SeedWorker>,
+    /// The latest game page's hero, decoded small and at its own size, and its game
+    /// (`hero_shade.rs`).
+    hero_sample: Option<(String, cover_seed::Sample, cover_seed::Sample)>,
+    hero_sample_id: QString,
+    /// The latest game page's logo, small, with its margins, and its game.
+    logo_trim: Option<(String, cover_seed::Sample, [f64; 5])>,
+    logo_trim_id: QString,
 }
 
 /// The most cover colours kept; beyond it the cache starts over (each is a few dozen bytes,
@@ -637,6 +682,10 @@ impl Default for BackendRust {
             trailers_asked: HashMap::new(),
             cover_seeds: HashMap::new(),
             seed_worker: None,
+            hero_sample: None,
+            hero_sample_id: QString::default(),
+            logo_trim: None,
+            logo_trim_id: QString::default(),
         }
     }
 }
@@ -1268,6 +1317,102 @@ impl qobject::Backend {
         })
     }
 
+    pub fn hero_shade(
+        &self,
+        id: &QString,
+        geometry: &QList<f64>,
+        text: &QString,
+        veil: &QString,
+        fade: &QString,
+        art_seen: bool,
+    ) -> f64 {
+        let geometry: Vec<f64> = geometry.iter().copied().collect();
+        let colour = |c: &QString| scheme::parse_hex(&c.to_string());
+        let (Some(text), Some(veil), Some(fade)) = (colour(text), colour(veil), colour(fade))
+        else {
+            return 1.0;
+        };
+        let Some(query) = hero_shade::query_from(&geometry, text, veil, fade) else {
+            return 1.0;
+        };
+        let art = self
+            .hero_sample_of(id)
+            .filter(|_| art_seen)
+            .map(|(small, _)| small);
+        hero_shade::veil(art, &query)
+    }
+
+    pub fn hero_busy(&self, id: &QString, region: &QList<f64>) -> f64 {
+        let r: Vec<f64> = region.iter().copied().collect();
+        let [x0, y0, x1, y1] = r[..] else {
+            return -1.0;
+        };
+        let full = self.hero_sample_of(id).map(|(_, full)| full);
+        hero_shade::busyness(full, [x0, y0, x1, y1]).unwrap_or(-1.0)
+    }
+
+    pub fn logo_trim(&self, id: &QString) -> QList<f64> {
+        let mut list = QList::default();
+        let id = id.to_string();
+        if let Some((_, _, trim)) = self.logo_trim.as_ref().filter(|(of, _, _)| *of == id) {
+            for v in trim {
+                list.append(*v);
+            }
+        }
+        list
+    }
+
+    pub fn logo_halo(&self, id: &QString, place: &QList<f64>) -> QList<f64> {
+        let mut list = QList::default();
+        let p: Vec<f64> = place.iter().copied().collect();
+        let [x0, y0, x1, y1] = p[..] else {
+            return list;
+        };
+        let key = id.to_string();
+        let Some((_, logo, trim)) = self.logo_trim.as_ref().filter(|(of, _, _)| *of == key) else {
+            return list;
+        };
+        let full = self.hero_sample_of(id).map(|(_, full)| full);
+        if let Some((need, light)) = hero_shade::logo_halo(full, logo, *trim, [x0, y0, x1, y1]) {
+            list.append(need);
+            list.append(if light { 1.0 } else { 0.0 });
+        }
+        list
+    }
+
+    /// The samples of game `id`'s hero, when they are the ones kept.
+    fn hero_sample_of(&self, id: &QString) -> Option<(&cover_seed::Sample, &cover_seed::Sample)> {
+        let id = id.to_string();
+        self.hero_sample
+            .as_ref()
+            .filter(|(of, _, _)| *of == id)
+            .map(|(_, small, full)| (small, full))
+    }
+
+    /// The hero of game `id` read (on the details thread): kept for the spot, the latest only.
+    fn hero_sampled(
+        mut self: Pin<&mut Self>,
+        id: String,
+        small: cover_seed::Sample,
+        full: cover_seed::Sample,
+    ) {
+        let qid = QString::from(&id);
+        self.as_mut().rust_mut().hero_sample = Some((id, small, full));
+        self.as_mut().set_hero_sample_id(qid);
+    }
+
+    /// The margins of game `id`'s logo found (on the details thread), the latest only.
+    fn logo_trimmed(
+        mut self: Pin<&mut Self>,
+        id: String,
+        sample: cover_seed::Sample,
+        trim: [f64; 5],
+    ) {
+        let qid = QString::from(&id);
+        self.as_mut().rust_mut().logo_trim = Some((id, sample, trim));
+        self.as_mut().set_logo_trim_id(qid);
+    }
+
     /// Hands a cover to the worker (started on the first one). Asking again for one already
     /// on its way only moves it to the front.
     fn ask_for_cover(mut self: Pin<&mut Self>, job: cover_seed::Job) {
@@ -1332,12 +1477,6 @@ impl qobject::Backend {
     pub fn brand_scheme(&self) -> QString {
         let variant = scheme::variant_by_name(&self.variant.to_string());
         QString::from(&scheme::pack(scheme::brand_seed(), &variant))
-    }
-
-    pub fn cycle_variant(mut self: Pin<&mut Self>) -> QString {
-        let next = QString::from(scheme::next_variant(&self.variant.to_string()));
-        self.as_mut().set_variant(next.clone());
-        next
     }
 
     pub fn index_of(&self, id: &QString) -> i32 {
@@ -1532,7 +1671,33 @@ impl qobject::Backend {
                         (QString::default(), QString::default(), -1, 0.0)
                     }
                 };
+                let (hero_url, logo_url) = (hero.to_string(), logo.to_string());
                 let _ = qt.queue(move |this| this.details_ready(qid, hero, logo, snapshots, last));
+                // Then the logo's margins and the art read for the spot: after the page has its
+                // art to show.
+                if let Some((sample, trim)) = Some(&logo_url)
+                    .filter(|u| !u.is_empty())
+                    .and_then(|u| hero_shade::logo(u))
+                {
+                    let id = id.clone();
+                    let _ = qt.queue(move |this| this.logo_trimmed(id, sample, trim));
+                }
+                if !hero_url.is_empty() {
+                    let started = std::time::Instant::now();
+                    match hero_shade::samples(&hero_url) {
+                        Ok((small, full)) => {
+                            crate::log(&format!(
+                                "hero shade: art read {}x{} in {:.1} ms",
+                                full.width,
+                                full.height,
+                                started.elapsed().as_secs_f64() * 1e3
+                            ));
+                            let _ = qt.queue(move |this| this.hero_sampled(id, small, full));
+                        }
+                        // The kind only, never the path.
+                        Err(e) => crate::log(&format!("hero shade: no sample ({})", e.kind())),
+                    }
+                }
             });
         if spawned.is_err() {
             crate::log("game page details: the thread could not start");
