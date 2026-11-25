@@ -118,6 +118,14 @@ QtObject {
         _retarget(animate)
         return true
     }
+    // A role of the scheme a switch is heading to, as it will be when the blend is over
+    // (`darkScheme`: the dark or the light one): for sums that must not follow the blend
+    // frame by frame (the game page's veil, worked out once for where it lands).
+    function settled(name, darkScheme) {
+        const hex = darkScheme ? _schemeDark : _schemeLight
+        const i = roleNames.indexOf(name)
+        return hex.length === roleCount && i >= 0 ? hex[i] : "#000000"
+    }
     function setDark(d, animate) {
         if (d === dark)
             return

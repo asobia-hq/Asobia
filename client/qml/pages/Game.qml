@@ -399,8 +399,13 @@ FocusScope {
             // drawn for its art, and keeps its shadow). For light text under a dark veil, and
             // on the island for dark text under a light one (see darkInk).
             readonly property real veilNeed: darkInk ? veilDarkInk : veilLightInk
-            readonly property real veilLightInk: shadeFor(inkLightQuiet, Theme.darkSurface)
-            readonly property real veilDarkInk: island ? shadeFor(inkDarkQuiet, fades.end) : 1
+            // With the colours where a theme switch lands, not as they blend: worked out per
+            // frame of the blend, the veil swelled into a dark ellipse for a moment (the
+            // author, 25.11.2026).
+            readonly property real veilLightInk: shadeFor(Theme.settled("contentSurfaceVariant", true),
+                                                          Theme.settled("surface", true))
+            readonly property real veilDarkInk: island ? shadeFor(Theme.settled("contentSurfaceVariant", false),
+                                                                  Theme.settled("surface", false)) : 1
             function shadeFor(text, veilColour) {
                 const g = detail.game
                 if (!g)
@@ -420,8 +425,8 @@ FocusScope {
                                   sb.width / 2 / artW, sb.height / 2 / artH, Theme.heroSpotEdge,
                                   box.y / fades.height, (box.y + box.height) / fades.height,
                                   island ? 2 : 0.5, island ? 3 : 0.97]
-                return detail.backend.heroShade(g.gameId, geometry, text.toString(), veilColour.toString(),
-                                                fades.end.toString(), artSampled && heroVideo.shown < 0.01)
+                return detail.backend.heroShade(g.gameId, geometry, text, veilColour,
+                                                Theme.settled("surface", !island), artSampled && heroVideo.shown < 0.01)
             }
             // A halo behind the logo when it is lost on its art in a way no blur helps (a black
             // logo on a dark art): light behind a dark logo, dark behind a light one
