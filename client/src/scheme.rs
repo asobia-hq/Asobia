@@ -57,7 +57,8 @@ pub const ROLES: [&str; 37] = [
 /// Brand colour when there is nothing to take colour from: 瑠璃色 (ruri-iro), lapis blue.
 pub const BRAND_SEED: u32 = 0xFF1E_50A2;
 
-/// The variants the palette button cycles through, default first.
+/// The scheme variants the window knows; it wears the first. (A palette button cycled through
+/// them in the demo days; the author took it out, 25.11.2026.)
 pub const VARIANTS: [&str; 5] = ["content", "tonalspot", "vibrant", "expressive", "fidelity"];
 
 pub fn variant_by_name(name: &str) -> Variant {
@@ -68,15 +69,6 @@ pub fn variant_by_name(name: &str) -> Variant {
         "fidelity" => Variant::Fidelity,
         _ => Variant::Content,
     }
-}
-
-/// The variant after `name` in [`VARIANTS`] (wraps around; unknown names restart).
-pub fn next_variant(name: &str) -> &'static str {
-    let next = VARIANTS
-        .iter()
-        .position(|v| *v == name)
-        .map_or(0, |i| (i + 1) % VARIANTS.len());
-    VARIANTS[next]
 }
 
 /// `#rrggbb`, or `#aarrggbb` as Qt writes it (the alpha is ignored: a source colour is
@@ -188,12 +180,5 @@ mod tests {
         assert_eq!(parse_hex("# 12345"), None);
         assert_eq!(parse_hex("#801e50a2"), Some(brand_seed()));
         assert_eq!(parse_hex("#1e50a2ff0"), None);
-    }
-
-    #[test]
-    fn variants_cycle() {
-        assert_eq!(next_variant("content"), "tonalspot");
-        assert_eq!(next_variant("fidelity"), "content");
-        assert_eq!(next_variant("unknown"), "content");
     }
 }

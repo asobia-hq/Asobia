@@ -399,7 +399,7 @@ What each one does:
 
 | Setting | In the window |
 |---|---|
-| Theme: System, Light, Dark | `Theme.setDark`; System follows the system's light or dark live (`Qt.styleHints.colorScheme`, or `ASOBIA_THEME`). The rail's and the library's theme buttons and Ctrl+T set it too. |
+| Theme: System, Light, Dark | `Theme.setDark`; System follows the system's light or dark live (`Qt.styleHints.colorScheme`, or `ASOBIA_THEME`). The rail's theme button and Ctrl+T set it too. |
 | Window colour: Game cover, Asobia | the brand scheme always, or the game's colours as before |
 | Less motion | `Theme.reducedMotion` on top of the system's own setting (no shape morphs, no trailers) |
 | Language: System, English, Русский | live, without a restart: the new translation replaces the old and the QML engine evaluates every `qsTrId` again (`QQmlEngine::retranslate`, `cpp/translations.cpp`) |

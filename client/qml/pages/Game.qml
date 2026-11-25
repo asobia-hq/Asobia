@@ -33,6 +33,8 @@ FocusScope {
     property var game: null
     property bool open: false
     property var shell
+    // The window's Backend: the art's left fade asks it how strong to be (heroShade).
+    required property var backend
     // The trailer the daemon found online for this game ("" for none, or not yet): set by the
     // shell when `game.trailer` answers, cleared when another page opens. It may still be
     // downloading: it plays as it grows.
@@ -147,12 +149,14 @@ FocusScope {
     readonly property real flyerOpacity: windowOpacity * coverShown
     readonly property bool windowShown: visible && windowOpacity > 0.01 && frame.width > 1
     readonly property color containerColor: Theme.surface
-    readonly property color scrimEnd: bottomFade.end
+    readonly property color scrimEnd: fades.end
     readonly property alias heroVideo: heroVideo
     readonly property alias heroItem: hero
-    readonly property alias heroScrim: bottomFade
+    readonly property alias heroScrim: fades
     readonly property real heroZoomNow: artMotion.zoom
-    readonly property alias heroLeftFade: leftFade
+    readonly property alias heroFades: fades
+    // How strong the left fade has to be on this art (see page.shadeNeed).
+    readonly property real shadeNeed: page.shadeNeed
     // The content groups as they rise (0..1): the logo, the actions, the ledger.
     readonly property var rises: [riseLogo.value, riseActions.value, riseLedger.value]
 
@@ -310,6 +314,35 @@ FocusScope {
             // Low enough that the art has faded out behind it: text over the art's last
             // details (lights, hills) read badly.
             readonly property real ledgerTop: Math.round(heroH * 0.95)
+            // How much of the art's left fade the page's own text needs on this art (0..1):
+            // the meta line, and the title when the game has no logo (a logo is made to stand on
+            // its art, and keeps its shadow). The art counts as unknown (black and white both)
+            // while it is not shown as decoded: not loaded yet, a trailer over it, the blurred
+            // cover in its place.
+            readonly property real shadeNeed: {
+                const g = detail.game
+                if (!g)
+                    return 1
+                let box = Qt.rect(info.x + meta.x, info.y + meta.y, meta.width, meta.height)
+                if (titleText.visible) {
+                    const top = info.y + logoBox.y + titleText.y + titleText.height - titleText.contentHeight
+                    const left = Math.min(box.x, info.x + logoBox.x)
+                    box = Qt.rect(left, top, Math.max(box.x + box.width, info.x + logoBox.x + titleText.contentWidth) - left,
+                                  box.y + box.height - top)
+                }
+                const pw = Math.max(1, heroImage.paintedWidth), ph = Math.max(1, heroImage.paintedHeight)
+                const ox = (hero.width - pw) / 2, oy = (hero.height - ph) / 2
+                const geometry = [(box.x - ox) / pw, (box.y - oy) / ph,
+                                  (box.x + box.width - ox) / pw, (box.y + box.height - oy) / ph,
+                                  box.x / fades.leftWidth, (box.x + box.width) / fades.leftWidth,
+                                  box.y / fades.height, (box.y + box.height) / fades.height,
+                                  fades.bottomFrom, fades.bottomTo]
+                const seen = heroImage.status === Image.Ready && heroVideo.shown < 0.01
+                             && detail.backend.heroSampleId === g.gameId
+                return detail.backend.heroShade(g.gameId, geometry, fades.leftStops,
+                                                         Theme.contentSurfaceVariant.toString(),
+                                                         detail.containerColor.toString(), seen)
+            }
             // The art's (and the trailer's) top-left corner, a little rounder than the page's:
             // the left fade over it has the page's corner, and two antialiased edges on the
             // same curve let the art show through as a light rim. This way the art's edge lies
@@ -416,39 +449,80 @@ FocusScope {
                     bottomRightRadius: 0
                 }
 
-                // The art fades into the page on the left, where the logo and the buttons stand
-                // (wide enough to keep them on the page's colour at any width) ... Its top-left
-                // corner is the page's: a square one draws a corner of the page's colour over
-                // the pane's rounded one.
-                Rectangle {
-                    id: leftFade
-                    width: Math.max(hero.width * 0.6, page.side + page.infoW + 160)
-                    height: hero.height
-                    topLeftRadius: Theme.cornerExtraLarge
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: Theme.alpha(detail.containerColor, 0.97) }
-                        GradientStop { position: 0.43; color: Theme.alpha(detail.containerColor, 0.9) }
-                        GradientStop { position: 0.77; color: Theme.alpha(detail.containerColor, 0.35) }
-                        GradientStop { position: 1; color: Theme.alpha(detail.containerColor, 0) }
-                    }
-                }
-                // ... and at the bottom into exactly the page's colour (a smoothstep: no band),
-                // one screen pixel wider than the art on each side, so no edge of the art can
-                // show beside it while the window moves.
-                Rectangle {
-                    id: bottomFade
+                // The art fades into the page, in one dithered pass (kit/shaders/herofade.frag):
+                // at the bottom into exactly the page's colour (a smoothstep: no band), and on
+                // the left where the page's own text stands, as strong as this art needs for
+                // that text to read and no stronger (`shade`, worked out by src/hero_shade.rs;
+                // the author, 25.11.2026). One screen pixel wider than the art on each side, so
+                // no edge of the art can show beside it while the window moves; the left fade's
+                // top-left corner is the page's rounded one.
+                Item {
+                    id: fades
                     readonly property color end: detail.containerColor
+                    // The left fade's stops, position and alpha; heroShade gets the same.
+                    readonly property var leftStops: [0, 0.97, 0.43, 0.9, 0.77, 0.35, 1, 0]
+                    readonly property real leftWidth: Math.max(hero.width * 0.6, page.side + page.infoW + 160)
+                    readonly property real radius: Theme.cornerExtraLarge
+                    readonly property real strength: shade.value
+                    readonly property real bottomFrom: 0.5
+                    readonly property real bottomTo: 0.97
+                    // The software renderer (the smoke test's, a computer without a GPU) draws no
+                    // shaders: there, two plain gradients.
+                    readonly property bool shaders: GraphicsInfo.api !== GraphicsInfo.Software
                     x: -1
                     width: parent.width + 2
                     height: parent.height + 1
-                    gradient: Gradient {
-                        GradientStop { position: 0.5; color: Theme.alpha(bottomFade.end, 0) }
-                        GradientStop { position: 0.6; color: Theme.alpha(bottomFade.end, 0.104) }
-                        GradientStop { position: 0.7; color: Theme.alpha(bottomFade.end, 0.352) }
-                        GradientStop { position: 0.8; color: Theme.alpha(bottomFade.end, 0.648) }
-                        GradientStop { position: 0.9; color: Theme.alpha(bottomFade.end, 0.896) }
-                        GradientStop { position: 0.97; color: bottomFade.end }
+
+                    Spring {
+                        id: shade
+                        motion: "effectsDefault"
+                        epsilon: 0.002
+                        target: page.shadeNeed
+                    }
+
+                    ShaderEffect {
+                        anchors.fill: parent
+                        visible: fades.shaders
+                        property color fadeColor: fades.end
+                        property vector4d leftPos: Qt.vector4d(fades.leftStops[0], fades.leftStops[2], fades.leftStops[4], fades.leftStops[6])
+                        property vector4d leftAlpha: Qt.vector4d(fades.leftStops[1], fades.leftStops[3], fades.leftStops[5], fades.leftStops[7])
+                        property size size: Qt.size(width, height)
+                        property real leftWidth: fades.leftWidth
+                        property real radius: fades.radius
+                        property real inset: 1
+                        property real strength: fades.strength
+                        property real bottomFrom: fades.bottomFrom
+                        property real bottomTo: fades.bottomTo
+                        fragmentShader: "qrc:/qt/qml/Asobia/Kit/shaders/herofade.frag.qsb"
+                    }
+
+                    // Without shaders: the same fades, undithered (the bottom one's stops follow
+                    // the shader's smoothstep).
+                    Rectangle {
+                        visible: !fades.shaders
+                        x: 1
+                        width: fades.leftWidth
+                        height: parent.height - 1
+                        topLeftRadius: fades.radius
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: fades.leftStops[0]; color: Theme.alpha(fades.end, fades.leftStops[1] * fades.strength) }
+                            GradientStop { position: fades.leftStops[2]; color: Theme.alpha(fades.end, fades.leftStops[3] * fades.strength) }
+                            GradientStop { position: fades.leftStops[4]; color: Theme.alpha(fades.end, fades.leftStops[5] * fades.strength) }
+                            GradientStop { position: fades.leftStops[6]; color: Theme.alpha(fades.end, fades.leftStops[7] * fades.strength) }
+                        }
+                    }
+                    Rectangle {
+                        visible: !fades.shaders
+                        anchors.fill: parent
+                        gradient: Gradient {
+                            GradientStop { position: 0.5; color: Theme.alpha(fades.end, 0) }
+                            GradientStop { position: 0.6; color: Theme.alpha(fades.end, 0.104) }
+                            GradientStop { position: 0.7; color: Theme.alpha(fades.end, 0.352) }
+                            GradientStop { position: 0.8; color: Theme.alpha(fades.end, 0.648) }
+                            GradientStop { position: 0.9; color: Theme.alpha(fades.end, 0.896) }
+                            GradientStop { position: 0.97; color: fades.end }
+                        }
                     }
                 }
 

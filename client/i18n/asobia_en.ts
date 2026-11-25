@@ -153,30 +153,6 @@
             <source>Something went wrong.</source>
             <translation>Something went wrong.</translation>
         </message>
-        <message id="shell.variant.content">
-            <source>Content: the cover's colour as it is</source>
-            <translation>Content: the cover's colour as it is</translation>
-        </message>
-        <message id="shell.variant.tonalspot">
-            <source>Tonal spot: calm pastel tones</source>
-            <translation>Tonal spot: calm pastel tones</translation>
-        </message>
-        <message id="shell.variant.vibrant">
-            <source>Vibrant: a saturated accent</source>
-            <translation>Vibrant: a saturated accent</translation>
-        </message>
-        <message id="shell.variant.expressive">
-            <source>Expressive: shifted hues</source>
-            <translation>Expressive: shifted hues</translation>
-        </message>
-        <message id="shell.variant.fidelity">
-            <source>Fidelity: closest to the cover</source>
-            <translation>Fidelity: closest to the cover</translation>
-        </message>
-        <message id="shell.variant_changed">
-            <source>Scheme %1</source>
-            <translation>Scheme %1</translation>
-        </message>
         <message id="shell.no_launch">
             <source>Asobia can't launch “%1” from here yet</source>
             <translation>Asobia can't launch “%1” from here yet</translation>
@@ -434,18 +410,6 @@
         <message id="library.search.leave_hint">
             <source>Esc</source>
             <translation>Esc</translation>
-        </message>
-        <message id="shell.palette">
-            <source>Dynamic scheme variant</source>
-            <translation>Dynamic scheme variant</translation>
-        </message>
-        <message id="shell.theme_light_shortcut">
-            <source>Light theme (Ctrl+T)</source>
-            <translation>Light theme (Ctrl+T)</translation>
-        </message>
-        <message id="shell.theme_dark_shortcut">
-            <source>Dark theme (Ctrl+T)</source>
-            <translation>Dark theme (Ctrl+T)</translation>
         </message>
         <message id="card.play_named">
             <source>Play %1</source>

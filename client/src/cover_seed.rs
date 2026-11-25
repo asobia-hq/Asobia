@@ -108,7 +108,7 @@ pub fn cover_path(url: &str) -> Option<PathBuf> {
 
 /// The file's bytes, at most [`MAX_COVER_BYTES`]. Only a plain file: the type is looked at
 /// before opening (a FIFO would block the open) and again on the open file.
-fn read_capped(path: &Path) -> Result<Vec<u8>, SeedError> {
+pub fn read_capped(path: &Path) -> Result<Vec<u8>, SeedError> {
     let before = std::fs::metadata(path).map_err(|_| SeedError::Unreadable)?;
     if !before.is_file() {
         return Err(SeedError::Unreadable);
@@ -155,7 +155,13 @@ pub struct Sample {
 
 /// Decodes a picture at most [`SAMPLE_SIDE`] pixels wide and high.
 pub fn decode(bytes: &[u8]) -> Result<Sample, SeedError> {
-    let side = usize::try_from(SAMPLE_SIDE).unwrap_or(128);
+    decode_at(bytes, SAMPLE_SIDE)
+}
+
+/// Decodes a picture at most `max_side` pixels wide and high (the game page's hero is read
+/// larger, `hero_shade.rs`).
+pub fn decode_at(bytes: &[u8], max_side: i32) -> Result<Sample, SeedError> {
+    let side = usize::try_from(max_side.max(1)).unwrap_or(128);
     let mut out = vec![0u32; side * side];
     let (mut width, mut height) = (0, 0);
     // SAFETY: `bytes` and `out` are valid for the lengths given and outlive the call, which
@@ -164,7 +170,7 @@ pub fn decode(bytes: &[u8]) -> Result<Sample, SeedError> {
         asobia_cover_pixels(
             bytes.as_ptr(),
             bytes.len(),
-            SAMPLE_SIDE,
+            max_side.max(1),
             MAX_COVER_PIXELS,
             out.as_mut_ptr(),
             out.len(),

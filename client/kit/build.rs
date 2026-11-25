@@ -44,7 +44,7 @@ const COMPONENTS: &[&str] = &[
 ];
 
 /// Shaders compiled with Qt's `qsb` into `qrc:/qt/qml/Asobia/Kit/shaders/<name>.qsb`.
-const SHADERS: &[&str] = &["roundclip.frag", "windowclip.frag"];
+const SHADERS: &[&str] = &["roundclip.frag", "windowclip.frag", "herofade.frag"];
 
 fn main() {
     let shaders = compile_shaders();

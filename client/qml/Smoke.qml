@@ -2177,10 +2177,10 @@ Item {
                 // window, so even the small library scrolls far enough.
                 () => { h0 = shell.height; shell.height = shell.minimumHeight }, 400,
                 () => {
-                    // A card of the first row between the search bar and the buttons, with the
-                    // middle of its cover scrolled up to the middle of the top bar.
+                    // A card of the first row between the search bar and the window buttons, with
+                    // the middle of its cover scrolled up to the middle of the top bar.
                     const from = page.search.mapToItem(page, page.search.width, 0).x + 30
-                    const to = page.barButtons.mapToItem(page, 0, 0).x - 30
+                    const to = page.width - page.trailingInset - 30
                     under = null
                     for (let i = 0; i < grid.columns && under === null; i++) {
                         const c = grid.itemAtIndex(i)
@@ -2486,7 +2486,10 @@ Item {
                     smoke.check("page: the art stands still at rest (zoom " + d.heroZoomNow.toFixed(3) + ")",
                                 Math.abs(d.heroZoomNow - 1) < 0.002)
                     smoke.check("page: the art's left fade keeps the page's rounded top-left corner",
-                                d.heroLeftFade.topLeftRadius === Theme.cornerExtraLarge && Theme.cornerExtraLarge > 0)
+                                d.heroFades.radius === Theme.cornerExtraLarge && Theme.cornerExtraLarge > 0)
+                    // As strong as the art needs (src/hero_shade.rs): a number, within 0..1.
+                    smoke.check("page: the left fade's strength is worked out for the art (" + d.shadeNeed.toFixed(3) + ")",
+                                d.shadeNeed >= 0 && d.shadeNeed <= 1)
                     smoke.check("page: Play is the 56 px pill (" + d.playButton.height + " px, " + d.playButton.icon + ")",
                                 d.playButton.height === 56 && d.playButton.icon === "play_arrow")
                     smoke.check("page: the ledger has the accounts and the snapshots of a played game ("
