@@ -109,6 +109,8 @@ Window {
                 // The window opens wearing the colours of the last game played.
                 app.tintTo(appBackend.startId)
                 appBackend.log("qml: library ready, " + appBackend.count + " games from " + appBackend.serverName)
+                if (app.liveReturn)
+                    Qt.callLater(app.applyLiveReturn)
             } else {
                 // The library page shows the failure; a reload that fails over a library
                 // already on screen is told in the snackbar.
@@ -452,7 +454,8 @@ Window {
         const row = id !== "" ? appBackend.indexOf(id) : -1
         return row >= 0 ? grid.itemAtIndex(row) : null
     }
-    function beginOpen() {
+    // `instant`: no growing out of the cover, the page simply fades in (the live mode).
+    function beginOpen(instant) {
         const id = pressingId
         // The pressed card may have been handed to another game meanwhile (a scroll).
         const card = pressCard && pressCard.gameId === id ? pressCard : cardOf(id)
@@ -474,7 +477,7 @@ Window {
         detail.cardCoverDecode = card.coverDecodeWidth
         detail.coverBaseWidth = card.coverBaseWidth
         detail.landsOnCard = true
-        detail.plain = Theme.reducedMotion
+        detail.plain = Theme.reducedMotion || instant === true
         selected = g
         // The page stands in for the cover while it grows from it (not in a crossfade).
         flyingId = detail.plain ? "" : card.gameId
@@ -496,6 +499,44 @@ Window {
         if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
             appBackend.requestTrailer(card.gameId)
     }
+    // ---- the live mode (scripts/live.ps1, cpp/live_reload.cpp): after a QML edit the window
+    // is made anew; these carry what was open over to the new one. Nothing else calls them.
+    property var liveReturn: null
+    function liveState() {
+        return {
+            settings: settingsOpen,
+            game: detailOpen && selected ? selected.gameId : "",
+            top: grid.contentY
+        }
+    }
+    function liveRestore(state) {
+        liveReturn = state
+        if (appBackend.status === "ready")
+            Qt.callLater(applyLiveReturn)
+    }
+    function applyLiveReturn() {
+        const state = liveReturn
+        liveReturn = null
+        if (!state)
+            return
+        if (state.settings) {
+            openSettings()
+            return
+        }
+        // The grid starts above its origin (its top margin): kept within what it can show.
+        grid.contentY = Math.max(grid.originY - grid.topMargin,
+                                 Math.min(state.top, grid.originY + grid.contentHeight + grid.bottomMargin - grid.height))
+        const row = state.game !== "" ? appBackend.indexOf(state.game) : -1
+        if (row < 0)
+            return
+        // Its card scrolled away meanwhile (the list changed): brought into view.
+        if (!cardOf(state.game))
+            grid.positionViewAtIndex(row, GridView.Contain)
+        pressCard = cardOf(state.game)
+        pressingId = state.game
+        beginOpen(true)
+    }
+
     // No more news of online trailers: the page closed, or video went off.
     function stopTrailers() {
         appBackend.stopTrailers()

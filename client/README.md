@@ -28,11 +28,13 @@ client/
     scheme.rs               Material colour schemes from a source colour
     cover_seed.rs           the source colour from a cover picture, on a background thread
     look_cache.rs           the window's copy of its last appearance, for the first frame
+    live.rs                 the live mode's entry (feature qml-live, scripts/live.ps1)
   cpp/translations.cpp      loads the .qm translation
   cpp/app_support.cpp       window count, window icon, keys, mouse, wheel and pixels for the smoke test
   cpp/cover_pixels.cpp      a cover decoded small (QImageReader) for its colour
   cpp/window_frame.*        WindowFrame: no system title bar, the system's window behaviour kept
   cpp/render_bench.*        RenderBench: offscreen GPU rendering for the smoke test's probes
+  cpp/live_reload.cpp       the live mode: QML from the sources, the window made anew on an edit
   asobia-ui.rc              the exe icon (Windows resource)
   qml/
     Main.qml                the window: rail, pane, shared state, colour, game page
@@ -90,6 +92,7 @@ cd client
 cargo build --release
 .\scripts\smoke.ps1          # headless check, exit code 0 = passed (fake daemon)
 .\scripts\try.ps1            # the real window from a copy, with the daemon: your Steam library
+.\scripts\live.ps1           # the same, and QML edits show in it at once ("Changing the look live")
 & $AsobiaUiExe               # the real window from the build (needs the daemon next to it)
 ```
 
@@ -292,6 +295,43 @@ Strings in QML are `qsTrId("area.name")` with the English text in a `//%` commen
 `scripts/update-translations.ps1` (Qt's `lupdate`) adds new ids to `i18n/*.ts`; translate them
 there. `build.rs` compiles the `.ts` files with Qt's `lrelease` into the exe. Both tools only
 run at build time.
+
+## Changing the look live
+
+Everything you see is QML (`qml/` for the window's pages and parts, `kit/qml/` for the design
+system). To work on it, start the window in the live mode and keep it open beside your editor:
+
+```powershell
+cd client
+.\scripts\live.ps1           # your Steam library (read-only, the daemon of try.ps1)
+.\scripts\live.ps1 -Fake     # the made-up games of the smoke test, no daemon
+```
+
+Save a `.qml` file and the window shows the change about a second later. It is made anew from
+the sources, at the same place and size, on the same page (the library at the same scroll, the
+open game's page, or the settings), and without taking the focus from your editor. A file
+with an error leaves the window as it was; the error, with its file and line, comes in the
+terminal of the script, along with a line for each reload.
+
+What needs a restart of the script (it rebuilds, a minute or so):
+
+- a new `.qml` file: add it to the list in `build.rs` (`kit/build.rs` for the kit) first;
+- Rust (`src/`), C++ (`cpp/`) or a shader (`kit/shaders/`);
+- new strings: until the translations are rebuilt, a new `qsTrId` shows as its id
+  (`scripts/update-translations.ps1`, then the restart).
+
+How it works: the script builds the window with the cargo feature `qml-live` into its own
+folder (`asobia-lab\target\live`). The usual build, the smoke test, CI and every build that
+leaves the computer never have it. The QML modules normally come from the exe's resources;
+in the live mode `cpp/live_reload.cpp` lays them out in `asobia-lab\live\qml` in the same
+shape, with the QML files copied from the sources, and loads the window from there. It looks at
+the sources four times a second, compiles the changed QML in a scratch engine first, and only
+then replaces the window (`Main.qml`'s `liveState` and `liveRestore` carry the page over). The
+Rust and C++ types, shaders, fonts and translations still come from the exe.
+
+QML from disk runs without the ahead-of-time compilation of the real build: it looks the same,
+but measure speed only with the smoke test. And the live window is a look, not a check: before
+a change goes in, run `scripts/smoke.ps1` as usual.
 
 ## Keyboard
 

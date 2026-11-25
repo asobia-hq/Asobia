@@ -17,6 +17,8 @@
 //! - `ASOBIA_FEATHER=1`: the Feather mode (no trailers); not a setting before release.
 //! - `ASOBIA_DAEMON=fake|real`, `ASOBIA_CHANNEL=<name>`: which daemon, on which channel (see
 //!   `daemon_link.rs`).
+//! - `ASOBIA_QML_LIVE`, `ASOBIA_QML_LIVE_MIRROR`: the live mode, only in a build with the
+//!   feature `qml-live` (`live.rs`, `scripts/live.ps1`).
 
 mod backend;
 mod cover_seed;
@@ -24,6 +26,8 @@ mod daemon_link;
 mod fake_daemon;
 mod fake_stream;
 mod library_rows;
+#[cfg(feature = "qml-live")]
+mod live;
 mod look_cache;
 mod scheme;
 
@@ -172,6 +176,20 @@ const FFMPEG_PROTOCOLS: &str = "file";
 /// The variable Qt's FFmpeg backend reads the list from.
 const FFMPEG_ENV: &str = "QT_FFMPEG_PROTOCOL_WHITELIST";
 
+/// Loads `Main.qml`: from the exe, or in the live mode from the sources (`live.rs`).
+fn load_window(engine: std::pin::Pin<&mut QQmlApplicationEngine>) {
+    #[cfg(feature = "qml-live")]
+    let mut engine = engine;
+    #[cfg(feature = "qml-live")]
+    if let Some(started) = live::start(engine.as_mut()) {
+        if !started {
+            log("the live mode did not start; see the lines above");
+        }
+        return;
+    }
+    engine.load(&QUrl::from(MAIN_QML));
+}
+
 fn main() {
     START.get_or_init(Instant::now);
     // Always ours, whatever the environment held: a wider list from outside would let FFmpeg
@@ -187,7 +205,7 @@ fn main() {
     unsafe { asobia_set_window_icon() };
     let mut engine = QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {
-        engine.load(&QUrl::from(MAIN_QML));
+        load_window(engine);
     }
     // SAFETY: a plain Qt query on the GUI thread, after the application exists.
     let loaded = unsafe { asobia_window_count() } > 0;

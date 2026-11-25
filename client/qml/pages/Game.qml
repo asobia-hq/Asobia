@@ -463,6 +463,9 @@ FocusScope {
                     id: trailerPill
                     readonly property bool asking: hover.hovered || (activeFocus && Theme.keyboard)
                     readonly property real shown: indicatorFade.value
+                    // Laid out like an assist chip with a leading icon: the indicator, then the words.
+                    readonly property int padStart: 12
+                    readonly property int padEnd: 16
                     readonly property string text: asking
                         //% "Turn trailers off"
                         ? qsTrId("game.trailers_turn_off")
@@ -492,7 +495,7 @@ FocusScope {
                         id: pillWidth
                         motion: "spatialFast"
                         epsilon: 0.5
-                        target: Math.ceil(pillRow.implicitWidth) + 4 + 16
+                        target: Math.ceil(pillRow.implicitWidth) + trailerPill.padStart + trailerPill.padEnd
                     }
                     // Hidden, it already has its width: it never grows out of nothing.
                     function snapWidth() {
@@ -517,13 +520,17 @@ FocusScope {
                     }
                     Row {
                         id: pillRow
-                        x: 4
+                        x: trailerPill.padStart
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 8
+                        // Bare, in primary: a container of its own inside the pill read as a
+                        // blot in a circle in a pill (the author, 25.11.2026).
                         LoadingIndicator {
-                            contained: true
-                            size: 32
-                            progress: detail.onlineProgress
+                            anchors.verticalCenter: parent.verticalCenter
+                            size: 24
+                            // Without a percentage beside it, no progress either: the download
+                            // comes in bursts, and a shape that follows it stalled and jerked
+                            // (the author, 25.11.2026). It just keeps morphing.
                             running: trailerPill.visible
                             label: ""
                         }

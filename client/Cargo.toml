@@ -12,6 +12,11 @@ publish = false
 [workspace]
 members = ["kit"]
 
+[features]
+# The live mode for working on the look (scripts/live.ps1, src/live.rs): QML edits show in the
+# open window without a rebuild. Off by default: never in a build that leaves the computer.
+qml-live = []
+
 [dependencies]
 asobia-platform = { path = "../crates/asobia-platform" }
 asobia-rpc = { path = "../crates/asobia-rpc" }
