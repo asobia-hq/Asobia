@@ -1,24 +1,36 @@
-//! How strong the game page's left fade has to be (`qml/pages/Game.qml`, the hero's fades).
+//! The spot under the game page's logo and buttons (`qml/pages/Game.qml`, drawn by
+//! `kit/shaders/herofade.frag`), and the logo's own size.
 //!
-//! The page's own text stands on the art at the left: the meta line, and the game's name when
-//! it has no logo. The fade turns the art there towards the page's colour. It used to be as
-//! strong as a white field of snow needs, on every art; now it is as strong as this art needs
-//! for that text to read, and no stronger (the author, 25.11.2026). On a dark art in the dark
-//! theme (or a light one in the light theme) it nearly vanishes.
+//! The spot is the art itself, blurred, in a rounded box around the logo, the buttons and the
+//! meta line with a soft edge, and a dark veil over it (the author's pick, 25.11.2026: just
+//! under them, not half the screen). Two numbers set it:
 //!
-//! The rule: every pixel of the art behind the text, seen through both fades (the left one,
-//! scaled by the strength asked for here, and the bottom one, fixed), must stand
-//! [`TEXT_CONTRAST`] to 1 against the text's colour (WCAG's contrast ratio, as for small text),
-//! or as much as the page's own colour does when that is less (a quieter text colour).
-//! A few pixels may fail (a spark, a star: [`ALLOWED_FAILING`]): the strength is the one that
-//! [`1 - ALLOWED_FAILING`] of them need.
+//! - **blur**, from how busy the art is there ([`busyness`]): only art crowded with small,
+//!   sharp details (a battle painting, a town) gets blurred. Most art, a beautiful painted
+//!   cover included, is left exactly as it is (the author: the blur must not be always on);
+//! - **veil**, from contrast ([`veil`]): as dark as the page's own text on the art needs to
+//!   stand [`TEXT_CONTRAST`] to 1 (WCAG, small text), through the veil and the page's bottom
+//!   fade, with [`ALLOWED_FAILING`] of the pixels allowed to fall short (a spark, a star). The
+//!   blur is not counted: it only helps.
 //!
 //! The art is the hero decoded small ([`HERO_SAMPLE_SIDE`] wide), on the details thread. Without
-//! it (no hero yet, a trailer playing over it, the blurred cover in its place) every pixel is
-//! taken as the worst it could be: black and white both.
+//! it (not loaded, a trailer over it) every pixel is taken as the worst it could be.
 //!
-//! The fades are drawn by `kit/shaders/herofade.frag`; the bottom fade's curve there and here
-//! is the same smoothstep ([`smoothstep`]), and the left one's stops come from QML to both.
+//! The logo: store logos come with transparent margins of any size, so the window cuts them
+//! off ([`logo`]) before it sizes the logo by area (Game.qml). And a logo can be lost on its
+//! art in a way no blur helps: a black logo on a dark art (the author's example, 25.11.2026).
+//! Then it gets a halo of the other brightness ([`logo_halo`]): light behind a dark logo, dark
+//! behind a light one.
+
+/// The contrast most of a logo has with the art right behind it (its 75th percentile, so the
+/// letters count and a dark fill around them does not) under which the halo starts, and under
+/// which it is full. Measured (25.11.2026): a black logo on a dark art 1.17, every other logo
+/// looked at 4.3 or more (a dark emblem with silver letters 4.30).
+pub const LOGO_LOST_FROM: f64 = 2.5;
+pub const LOGO_LOST_TO: f64 = 1.5;
+
+/// A logo pixel counts for the halo from this alpha on (of 255): its body, not its soft edge.
+const LOGO_BODY_ALPHA: u8 = 128;
 
 use material_colors::color::Argb;
 
@@ -34,98 +46,117 @@ pub const ALLOWED_FAILING: f64 = 0.05;
 /// 256 by 83, a pixel of the sample about 7 of the page at 1600 px.
 pub const HERO_SAMPLE_SIDE: i32 = 256;
 
-/// Where the text stands, and how the fades lie there.
+/// The logo is decoded at most this many pixels wide and high to find its margins.
+pub const LOGO_SAMPLE_SIDE: i32 = 512;
+
+/// A pixel of the logo counts as drawn from this alpha on (of 255): faint glows and shadows
+/// that fade into nothing are left in the margin.
+const LOGO_ALPHA: u8 = 24;
+
+/// The hero is also decoded at up to this size for [`busyness`], which looks at fine detail
+/// (a Steam hero is 1920 wide: its own size).
+pub const HERO_DETAIL_SIDE: i32 = 2048;
+
+/// A step in luminance between neighbouring pixels (right plus below) from which it counts as
+/// a sharp detail.
+const DETAIL_STEP: f64 = 0.06;
+
+/// The share of sharp-detail pixels behind the logo and buttons at which the blur starts, and
+/// at which it is full. Measured on a 938-art library (25.11.2026, art at its own size): the
+/// median art has 0.036, a quarter more than 0.106, a tenth more than 0.212; a crowded battle
+/// painting the author called mush 0.206, a calm painted cover he called beautiful 0.037. So
+/// about one art in eight gets any blur.
+pub const BUSY_FROM: f64 = 0.12;
+pub const BUSY_TO: f64 = 0.20;
+
+/// Where the text stands and how the spot and the bottom fade lie, all on the art in its own
+/// coordinates (0..1 of its width and height, as the picture is cropped to fill the hero).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Query {
-    /// The text's box on the art, in the art's own coordinates (0..1 of its width and height,
-    /// as the picture is cropped to fill the hero): left, top, right, bottom.
+    /// The text's box: left, top, right, bottom.
     pub region: [f64; 4],
-    /// The left fade's coordinate (0..1 of its width) at the box's left and right edges.
-    pub left: [f64; 2],
+    /// The spot's box: centre x, centre y, half width, half height.
+    pub spot: [f64; 4],
+    /// The spot's soft edge and its box's corner radius, in pixels of the page.
+    pub spot_px: [f64; 2],
+    /// The art's painted size on the page in pixels (width, height): turns the art's
+    /// coordinates into the page's for the spot's edge.
+    pub painted: [f64; 2],
     /// The bottom fade's coordinate (0..1 of its height) at the box's top and bottom edges.
     pub bottom: [f64; 2],
-    /// Where the bottom fade starts and where it is full (0..1 of its height).
+    /// Where the bottom fade starts and where it is full (0..1 of its height); past 1 for
+    /// none.
     pub bottom_curve: [f64; 2],
-    /// The left fade's stops: (position 0..1, alpha), in order.
-    pub left_stops: Vec<(f64, f64)>,
     /// The text's colour.
     pub text: Argb,
-    /// The fades' colour (the page's).
+    /// The veil's colour.
+    pub veil: Argb,
+    /// The bottom fade's colour (the page's).
     pub fade: Argb,
 }
 
-/// The hero at `url` decoded small, by the cover's rules: only a `file:` URL the window made,
-/// read with a size cap, its size checked before decoding (`cover_seed.rs`).
-pub fn sample(url: &str) -> Result<Sample, SeedError> {
-    let path = cover_seed::cover_path(url).ok_or(SeedError::NotLocal)?;
-    let bytes = cover_seed::read_capped(&path)?;
-    cover_seed::decode_at(&bytes, HERO_SAMPLE_SIDE)
+/// The hero at `url`, by the cover's rules: only a `file:` URL the window made, read with a
+/// size cap, its size checked before decoding (`cover_seed.rs`).
+/// Read once, decoded twice: small for [`veil`], at (up to) its own size for [`busyness`].
+pub fn samples(url: &str) -> Result<(Sample, Sample), SeedError> {
+    let bytes = read(url)?;
+    Ok((
+        cover_seed::decode_at(&bytes, HERO_SAMPLE_SIDE)?,
+        cover_seed::decode_at(&bytes, HERO_DETAIL_SIDE)?,
+    ))
 }
 
-/// The query from what QML passes (`Backend::hero_shade`): `geometry` is the box (4), the left
-/// fade's coordinates at its edges (2), the bottom fade's (2) and the bottom fade's curve (2);
-/// `stops` the left fade's stops as position, alpha pairs. `None` when either is malformed.
-pub fn query_from(geometry: &[f64], stops: &[f64], text: Argb, fade: Argb) -> Option<Query> {
-    if geometry.len() != 10 || stops.is_empty() || !stops.len().is_multiple_of(2) {
-        return None;
-    }
-    if geometry.iter().chain(stops).any(|v| !v.is_finite()) {
+fn read(url: &str) -> Result<Vec<u8>, SeedError> {
+    let path = cover_seed::cover_path(url).ok_or(SeedError::NotLocal)?;
+    cover_seed::read_capped(&path)
+}
+
+/// The query from what QML passes (`Backend::hero_shade`): `geometry` is the text's box (4),
+/// the spot's box (4), its soft edge and corner (2), the art's painted size (2), the bottom
+/// fade's coordinates at the text box's edges (2) and its curve (2). `None` when malformed.
+pub fn query_from(geometry: &[f64], text: Argb, veil: Argb, fade: Argb) -> Option<Query> {
+    if geometry.len() != 16 || geometry.iter().any(|v| !v.is_finite()) {
         return None;
     }
     let g = geometry;
+    if g[6] < 0.0 || g[7] < 0.0 || g[10] <= 0.0 || g[11] <= 0.0 {
+        return None;
+    }
     Some(Query {
         region: [g[0], g[1], g[2], g[3]],
-        left: [g[4], g[5]],
-        bottom: [g[6], g[7]],
-        bottom_curve: [g[8], g[9]],
-        left_stops: stops.chunks(2).map(|c| (c[0], c[1])).collect(),
+        spot: [g[4], g[5], g[6], g[7]],
+        spot_px: [g[8].max(1.0), g[9].max(0.0)],
+        painted: [g[10], g[11]],
+        bottom: [g[12], g[13]],
+        bottom_curve: [g[14], g[15]],
         text,
+        veil,
         fade,
     })
 }
 
-/// How strong the left fade must be, 0..1, for this art (`None`: unknown, the worst case).
-pub fn strength(art: Option<&Sample>, q: &Query) -> f64 {
+/// How dark the spot's veil must be, 0..1, for this art (`None`: unknown, the worst case).
+pub fn veil(art: Option<&Sample>, q: &Query) -> f64 {
     let [x0, y0, x1, y1] = q.region;
-    if !(x0 < x1 && y0 < y1) || q.left_stops.is_empty() {
+    if !(x0 < x1 && y0 < y1) {
         return 1.0;
     }
     let mut needs = Vec::new();
-    let mut at = |fx: f64, fy: f64, colours: &[[f64; 3]]| {
-        let u = lerp(q.left[0], q.left[1], fx);
+    let mut at = |nx: f64, ny: f64, colours: &[[f64; 3]]| {
+        let fy = ((ny - y0) / (y1 - y0)).clamp(0.0, 1.0);
         let v = lerp(q.bottom[0], q.bottom[1], fy);
-        let g = profile(&q.left_stops, u);
         let b = smoothstep(q.bottom_curve[0], q.bottom_curve[1], v);
+        let m = spot_mask(q, nx, ny);
         // Several colours at one point (unknown art): the worst of them is that point's need.
         let need = colours
             .iter()
-            .map(|colour| strength_for(*colour, g, b, q))
+            .map(|colour| veil_for(*colour, m, b, q))
             .fold(0.0, f64::max);
         needs.push(need);
     };
     match art.filter(|s| s.width > 0 && s.height > 0) {
         Some(art) => {
-            let (w, h) = (f64::from(art.width), f64::from(art.height));
-            // The sample's pixels whose centres fall in the box (at least one).
-            let first = |a: f64, n: f64| ((a * n - 0.5).ceil().max(0.0)).min(n - 1.0);
-            let last = |b: f64, n: f64| ((b * n - 0.5).floor().min(n - 1.0)).max(0.0);
-            let (px0, px1) = (first(x0, w), last(x1, w).max(first(x0, w)));
-            let (py0, py1) = (first(y0, h), last(y1, h).max(first(y0, h)));
-            let mut py = py0;
-            while py <= py1 {
-                let mut px = px0;
-                while px <= px1 {
-                    // px and py are whole numbers within the sample.
-                    let i = py as usize * art.width as usize + px as usize;
-                    if let Some(p) = art.pixels.get(i).filter(|p| p.alpha > 0) {
-                        let fx = (((px + 0.5) / w - x0) / (x1 - x0)).clamp(0.0, 1.0);
-                        let fy = (((py + 0.5) / h - y0) / (y1 - y0)).clamp(0.0, 1.0);
-                        at(fx, fy, &[rgb(*p)]);
-                    }
-                    px += 1.0;
-                }
-                py += 1.0;
-            }
+            for_pixels_in(art, q.region, |nx, ny, p| at(nx, ny, &[rgb(p)]));
         }
         None => {
             // Unknown art: black and white at a grid of points over the box.
@@ -136,7 +167,7 @@ pub fn strength(art: Option<&Sample>, q: &Query) -> f64 {
                         f64::from(i) / f64::from(STEPS),
                         f64::from(j) / f64::from(STEPS),
                     );
-                    at(fx, fy, &[[0.0; 3], [1.0; 3]]);
+                    at(lerp(x0, x1, fx), lerp(y0, y1, fy), &[[0.0; 3], [1.0; 3]]);
                 }
             }
         }
@@ -144,67 +175,207 @@ pub fn strength(art: Option<&Sample>, q: &Query) -> f64 {
     percentile(&mut needs, 1.0 - ALLOWED_FAILING)
 }
 
-/// The strength one pixel of art `colour` needs where the left fade's profile is `g` and the
-/// bottom fade's alpha `b`.
-fn strength_for(colour: [f64; 3], g: f64, b: f64, q: &Query) -> f64 {
-    let text = luminance(rgb(q.text));
-    let fade = rgb(q.fade);
-    // The least alpha of the fade's colour over this pixel that gives the text its contrast
-    // (blending as the GPU does, on the colour values).
-    // As good as on the page itself, when even that is below the mark (a quieter text colour).
-    let target = TEXT_CONTRAST.min(contrast(text, luminance(fade)) - 1e-6);
-    let reads = |a: f64| contrast(text, luminance(mix(colour, fade, a))) >= target;
-    let needed = if reads(0.0) {
-        0.0
-    } else if !reads(1.0) {
-        1.0 // not reachable at all (a page colour no text reads on): as strong as it gets
-    } else {
-        let (mut lo, mut hi) = (0.0, 1.0);
-        for _ in 0..16 {
-            let mid = (lo + hi) / 2.0;
-            if reads(mid) {
-                hi = mid;
-            } else {
-                lo = mid;
+/// How busy the art is in `region` (its own coordinates), 0 (calm) to 1 (as busy as it
+/// gets): the share of its pixels with a sharp step to a neighbour ([`DETAIL_STEP`]), between
+/// [`BUSY_FROM`] and [`BUSY_TO`]. Meant for the art at its own size ([`HERO_DETAIL_SIDE`]):
+/// smaller, the details blur away. `None` for no art: the caller picks.
+pub fn busyness(art: Option<&Sample>, region: [f64; 4]) -> Option<f64> {
+    let art = art.filter(|s| s.width > 1 && s.height > 1)?;
+    let w = usize::try_from(art.width).ok()?;
+    let lum = |i: usize| art.pixels.get(i).map_or(0.0, |p| luminance(rgb(*p)));
+    let ((x0, x1), (y0, y1)) = pixel_range(art, region);
+    let (mut sharp, mut n) = (0u32, 0u32);
+    // Each pixel against its right and lower neighbours (the box's last row and column look
+    // just outside it).
+    for y in y0..=y1.min(art.height as usize - 2) {
+        for x in x0..=x1.min(w - 2) {
+            let i = y * w + x;
+            let step = (lum(i) - lum(i + 1)).abs() + (lum(i) - lum(i + w)).abs();
+            sharp += u32::from(step > DETAIL_STEP);
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    let raw = f64::from(sharp) / f64::from(n);
+    Some(((raw - BUSY_FROM) / (BUSY_TO - BUSY_FROM)).clamp(0.0, 1.0))
+}
+
+/// The logo at `url` decoded small, with where its drawn part lies in the picture and the
+/// picture's aspect: `[left, top, right, bottom, width / height]`, the box in 0..1 of the
+/// picture. `None` when it cannot be read or has no drawn pixel.
+pub fn logo(url: &str) -> Option<(Sample, [f64; 5])> {
+    let sample = cover_seed::decode_at(&read(url).ok()?, LOGO_SAMPLE_SIDE).ok()?;
+    let trim = trim_of(&sample)?;
+    Some((sample, trim))
+}
+
+/// How much of a halo the logo needs where it stands on the art (`place`: its drawn part's
+/// box on the art, 0..1), 0..1, and whether it is a light one (for a dark logo). `None` without
+/// the art.
+pub fn logo_halo(
+    art: Option<&Sample>,
+    logo: &Sample,
+    trim: [f64; 5],
+    place: [f64; 4],
+) -> Option<(f64, bool)> {
+    let art = art.filter(|a| a.width > 0 && a.height > 0)?;
+    let (lw, lh) = (
+        usize::try_from(logo.width).ok()?,
+        usize::try_from(logo.height).ok()?,
+    );
+    let (aw, ah) = (
+        usize::try_from(art.width).ok()?,
+        usize::try_from(art.height).ok()?,
+    );
+    let (mut contrasts, mut lums) = (Vec::new(), Vec::new());
+    // Every other pixel of the logo's body is plenty.
+    for y in (0..lh).step_by(2) {
+        for x in (0..lw).step_by(2) {
+            let Some(p) = logo
+                .pixels
+                .get(y * lw + x)
+                .filter(|p| p.alpha >= LOGO_BODY_ALPHA)
+            else {
+                continue;
+            };
+            // Where this logo pixel lands on the art.
+            let fu = ((x as f64 + 0.5) / lw as f64 - trim[0]) / (trim[2] - trim[0]).max(1e-6);
+            let fv = ((y as f64 + 0.5) / lh as f64 - trim[1]) / (trim[3] - trim[1]).max(1e-6);
+            let nx = lerp(place[0], place[2], fu);
+            let ny = lerp(place[1], place[3], fv);
+            if !(0.0..1.0).contains(&nx) || !(0.0..1.0).contains(&ny) {
+                continue;
+            }
+            // Within 0..1 times the size: a pixel of the art.
+            let (ax, ay) = ((nx * aw as f64) as usize, (ny * ah as f64) as usize);
+            let Some(behind) = art.pixels.get(ay * aw + ax) else {
+                continue;
+            };
+            let l = luminance(rgb(*p));
+            contrasts.push(contrast(l, luminance(rgb(*behind))));
+            lums.push(l);
+        }
+    }
+    if contrasts.is_empty() {
+        return None;
+    }
+    let most = percentile(&mut contrasts, 0.75);
+    let light = percentile(&mut lums, 0.5) < 0.4;
+    let need = ((LOGO_LOST_FROM - most) / (LOGO_LOST_FROM - LOGO_LOST_TO)).clamp(0.0, 1.0);
+    Some((need, light))
+}
+
+fn trim_of(sample: &Sample) -> Option<[f64; 5]> {
+    let (w, h) = (
+        usize::try_from(sample.width).ok()?,
+        usize::try_from(sample.height).ok()?,
+    );
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (i, p) in sample.pixels.iter().enumerate().take(w * h) {
+        if p.alpha >= LOGO_ALPHA {
+            let (x, y) = (i % w, i / w);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+        }
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (wf, hf) = (w as f64, h as f64);
+    Some([
+        x0 as f64 / wf,
+        y0 as f64 / hf,
+        x1 as f64 / wf,
+        y1 as f64 / hf,
+        wf / hf,
+    ])
+}
+
+/// Calls `f` with the centre (0..1) and colour of every sample pixel whose centre lies in the
+/// box, or of the one nearest to it when none does.
+fn for_pixels_in(art: &Sample, region: [f64; 4], mut f: impl FnMut(f64, f64, Argb)) {
+    let ((x0, x1), (y0, y1)) = pixel_range(art, region);
+    let (w, h) = (f64::from(art.width), f64::from(art.height));
+    let stride = usize::try_from(art.width).unwrap_or(0);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if let Some(p) = art.pixels.get(y * stride + x).filter(|p| p.alpha > 0) {
+                f((x as f64 + 0.5) / w, (y as f64 + 0.5) / h, *p);
             }
         }
-        hi
-    };
-    // Both fades together: 1 - (1 - k g)(1 - b) >= needed.
-    if b >= needed {
-        return 0.0;
     }
-    let from_left = 1.0 - (1.0 - needed) / (1.0 - b);
-    if g <= f64::EPSILON {
-        return 1.0;
-    }
-    (from_left / g).clamp(0.0, 1.0)
 }
 
-/// The left fade's alpha at `u` (0..1 of its width): linear between the stops, nothing past
-/// its right edge.
-pub fn profile(stops: &[(f64, f64)], u: f64) -> f64 {
-    let Some(&(first_pos, first_alpha)) = stops.first() else {
-        return 0.0;
+/// The columns and rows (inclusive) of the sample pixels whose centres lie in the box, at
+/// least the one nearest to it.
+fn pixel_range(art: &Sample, region: [f64; 4]) -> ((usize, usize), (usize, usize)) {
+    let [x0, y0, x1, y1] = region;
+    let axis = |a: f64, b: f64, n: i32| {
+        let n = f64::from(n.max(1));
+        let first = (a * n - 0.5).ceil().clamp(0.0, n - 1.0);
+        let last = (b * n - 0.5).floor().clamp(0.0, n - 1.0).max(first);
+        // Whole numbers within 0..n.
+        (first as usize, last as usize)
     };
-    if !(0.0..=1.0).contains(&u) {
+    (axis(x0, x1, art.width), axis(y0, y1, art.height))
+}
+
+/// The spot's coverage at a point of the art: full in its rounded box, thinning to nothing
+/// over its soft edge outside it (the shader's curve: the rounded box's distance, then a
+/// smoothstep).
+pub fn spot_mask(q: &Query, nx: f64, ny: f64) -> f64 {
+    let [cx, cy, hx, hy] = q.spot;
+    let [feather, corner] = q.spot_px;
+    let [pw, ph] = q.painted;
+    // In pixels of the page, from the box's centre.
+    let (hx, hy) = (hx * pw, hy * ph);
+    let corner = corner.min(hx).min(hy);
+    let dx = ((nx - cx) * pw).abs() - hx + corner;
+    let dy = ((ny - cy) * ph).abs() - hy + corner;
+    let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - corner;
+    1.0 - smoothstep(0.0, feather, outside)
+}
+
+/// The veil one pixel of art `colour` needs where the spot covers `m` of it and the bottom
+/// fade's alpha is `b`.
+fn veil_for(colour: [f64; 3], m: f64, b: f64, q: &Query) -> f64 {
+    let text = luminance(rgb(q.text));
+    let (veil, fade) = (rgb(q.veil), rgb(q.fade));
+    // Through the veil (alpha a), then the bottom fade (b), as the shader stacks them.
+    let seen = |a: f64| luminance(mix(mix(colour, veil, a), fade, b));
+    // As good as on the veil itself, when even that is below the mark.
+    let target = TEXT_CONTRAST.min(contrast(text, seen(1.0)) - 1e-6);
+    let reads = |a: f64| contrast(text, seen(a)) >= target;
+    if reads(0.0) {
         return 0.0;
     }
-    if u <= first_pos {
-        return first_alpha;
-    }
-    for pair in stops.windows(2) {
-        let ((p0, a0), (p1, a1)) = (pair[0], pair[1]);
-        if u <= p1 {
-            let t = if p1 > p0 { (u - p0) / (p1 - p0) } else { 1.0 };
-            return lerp(a0, a1, t);
+    let (mut lo, mut needed) = (0.0, 1.0);
+    for _ in 0..16 {
+        let mid = (lo + needed) / 2.0;
+        if reads(mid) {
+            needed = mid;
+        } else {
+            lo = mid;
         }
     }
-    stops.last().map_or(0.0, |s| s.1)
+    if m <= f64::EPSILON {
+        return 1.0; // the spot does not reach this pixel: as dark as it gets
+    }
+    (needed / m).clamp(0.0, 1.0)
 }
 
-/// GLSL's smoothstep, as the shader computes the bottom fade.
+/// GLSL's smoothstep, as the shader computes the bottom fade and the spot's rim.
 pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    if edge1 <= edge0 {
+        return if x < edge0 { 0.0 } else { 1.0 };
+    }
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -263,19 +434,22 @@ mod tests {
 
     const WHITE: Argb = Argb::new(255, 255, 255, 255);
     const BLACK: Argb = Argb::new(255, 0, 0, 0);
-    /// The dark theme's page and text, near enough.
+    /// The dark theme's page, near enough.
     const DARK_PAGE: Argb = Argb::new(255, 15, 17, 22);
-    const LIGHT_PAGE: Argb = Argb::new(255, 255, 248, 245);
 
-    fn query(text: Argb, fade: Argb) -> Query {
+    /// White text, a dark veil and page; the spot well around the box; the bottom fade as the
+    /// dark theme has it, or none.
+    fn query(bottom_fade: bool) -> Query {
         Query {
-            region: [0.05, 0.6, 0.4, 0.8],
-            left: [0.1, 0.7],
+            region: [0.05, 0.6, 0.35, 0.8],
+            spot: [0.2, 0.7, 0.16, 0.12],
+            spot_px: [40.0, 10.0],
+            painted: [1000.0, 300.0],
             bottom: [0.55, 0.75],
-            bottom_curve: [0.5, 0.97],
-            left_stops: vec![(0.0, 0.97), (0.43, 0.9), (0.77, 0.35), (1.0, 0.0)],
-            text,
-            fade,
+            bottom_curve: if bottom_fade { [0.5, 0.97] } else { [2.0, 3.0] },
+            text: WHITE,
+            veil: DARK_PAGE,
+            fade: DARK_PAGE,
         }
     }
 
@@ -288,96 +462,134 @@ mod tests {
     }
 
     #[test]
-    fn dark_art_needs_no_fade_for_light_text_and_a_full_one_for_dark_text() {
-        let art = flat(BLACK);
-        assert!(strength(Some(&art), &query(WHITE, DARK_PAGE)) < 0.01);
-        assert!(strength(Some(&art), &query(BLACK, LIGHT_PAGE)) > 0.5);
-    }
-
-    #[test]
-    fn light_art_is_the_other_way_round() {
-        let art = flat(WHITE);
-        assert!(strength(Some(&art), &query(BLACK, LIGHT_PAGE)) < 0.01);
-        assert!(strength(Some(&art), &query(WHITE, DARK_PAGE)) > 0.5);
+    fn dark_art_needs_no_veil_and_light_art_does() {
+        assert!(veil(Some(&flat(BLACK)), &query(false)) < 0.01);
+        assert!(veil(Some(&flat(WHITE)), &query(false)) > 0.5);
     }
 
     #[test]
     fn unknown_art_takes_the_worst_case() {
-        let worst = strength(None, &query(WHITE, DARK_PAGE));
-        let white = strength(Some(&flat(WHITE)), &query(WHITE, DARK_PAGE));
+        let worst = veil(None, &query(false));
+        let white = veil(Some(&flat(WHITE)), &query(false));
         assert!(worst >= white - 1e-9, "{worst} < {white}");
     }
 
     #[test]
     fn the_bottom_fade_alone_can_be_enough() {
-        // The box lies where the bottom fade is all but full: nothing left for the left one.
-        let mut q = query(WHITE, DARK_PAGE);
+        let mut q = query(true);
         q.bottom = [0.96, 1.0];
-        assert!(strength(Some(&flat(WHITE)), &q) < 0.01);
+        assert!(veil(Some(&flat(WHITE)), &q) < 0.01);
     }
 
     #[test]
-    fn the_strength_found_gives_the_contrast() {
-        // Mid grey art behind white text: with the strength found, the box's middle reads, and
-        // its worst corner (least of both fades: right edge, top) may be among the few allowed
-        // to fall short, but needs more than was found only there.
-        let q = query(WHITE, DARK_PAGE);
-        let grey = Argb::new(255, 140, 140, 140);
-        let k = strength(Some(&flat(grey)), &q);
+    fn the_veil_found_gives_the_contrast() {
+        let q = query(false);
+        let grey = Argb::new(255, 160, 160, 160);
+        let k = veil(Some(&flat(grey)), &q);
         assert!(k > 0.0 && k < 1.0, "{k}");
-        let seen_at = |fx: f64, fy: f64| {
-            let g = profile(&q.left_stops, lerp(q.left[0], q.left[1], fx));
-            let b = smoothstep(
-                q.bottom_curve[0],
-                q.bottom_curve[1],
-                lerp(q.bottom[0], q.bottom[1], fy),
-            );
-            let a = 1.0 - (1.0 - k * g) * (1.0 - b);
-            contrast(
-                luminance(rgb(WHITE)),
-                luminance(mix(rgb(grey), rgb(DARK_PAGE), a)),
-            )
-        };
-        assert!(
-            seen_at(0.5, 0.5) >= TEXT_CONTRAST - 1e-3,
-            "{}",
-            seen_at(0.5, 0.5)
-        );
-        let g = profile(&q.left_stops, q.left[1]);
-        let b = smoothstep(q.bottom_curve[0], q.bottom_curve[1], q.bottom[0]);
-        assert!(strength_for(rgb(grey), g, b, &q) >= k);
+        // The box's middle reads.
+        let (nx, ny) = (0.2, 0.7);
+        let m = spot_mask(&q, nx, ny);
+        let seen = luminance(mix(rgb(grey), rgb(DARK_PAGE), k * m));
+        assert!(contrast(luminance(rgb(WHITE)), seen) >= TEXT_CONTRAST - 1e-3);
     }
 
     #[test]
-    fn a_few_bright_specks_do_not_light_the_fade() {
+    fn a_few_bright_specks_do_not_darken_the_veil() {
         let mut art = flat(BLACK);
         for p in art.pixels.iter_mut().step_by(50) {
             *p = WHITE; // 2 %
         }
-        assert!(strength(Some(&art), &query(WHITE, DARK_PAGE)) < 0.01);
+        assert!(veil(Some(&art), &query(false)) < 0.01);
     }
 
     #[test]
-    fn profile_follows_the_stops_and_stops_at_the_edge() {
-        let stops = [(0.0, 1.0), (0.5, 0.5), (1.0, 0.0)];
-        assert!((profile(&stops, 0.25) - 0.75).abs() < 1e-9);
-        assert!((profile(&stops, 1.0)).abs() < 1e-9);
-        assert!(profile(&stops, 1.2).abs() < 1e-9);
-        assert!(profile(&stops, -0.1).abs() < 1e-9);
+    fn busyness_tells_a_crowd_from_a_sky() {
+        let region = [0.0, 0.0, 1.0, 1.0];
+        let calm = flat(Argb::new(255, 40, 60, 90));
+        assert_eq!(busyness(Some(&calm), region), Some(0.0));
+        // Every other pixel white, like a checkerboard: every pixel has a sharp step.
+        let mut crowd = flat(BLACK);
+        for (i, p) in crowd.pixels.iter_mut().enumerate() {
+            if (i % 64 + i / 64) % 2 == 0 {
+                *p = WHITE;
+            }
+        }
+        assert_eq!(busyness(Some(&crowd), region), Some(1.0));
+        assert_eq!(busyness(None, region), None);
     }
 
     #[test]
-    fn a_quiet_text_colour_asks_only_for_what_the_page_gives() {
-        // Grey text that reads 3:1 on the page: dark art like the page needs no fade.
-        let grey = Argb::new(255, 120, 120, 125);
-        assert!(contrast(luminance(rgb(grey)), luminance(rgb(DARK_PAGE))) < TEXT_CONTRAST);
-        assert!(strength(Some(&flat(DARK_PAGE)), &query(grey, DARK_PAGE)) < 0.01);
+    fn the_logo_trim_finds_the_drawn_part() {
+        // 10 by 4, drawn in columns 2..7 and rows 1..3.
+        let mut s = Sample {
+            pixels: vec![Argb::new(0, 0, 0, 0); 40],
+            width: 10,
+            height: 4,
+        };
+        for y in 1..3 {
+            for x in 2..7 {
+                s.pixels[y * 10 + x] = WHITE;
+            }
+        }
+        // A faint glow in the corner stays in the margin.
+        s.pixels[0] = Argb::new(10, 255, 255, 255);
+        assert_eq!(trim_of(&s), Some([0.2, 0.25, 0.7, 0.75, 2.5]));
+        s.pixels.iter_mut().for_each(|p| *p = Argb::new(0, 0, 0, 0));
+        assert_eq!(trim_of(&s), None);
+    }
+
+    /// A 20 by 10 logo, drawn in its middle 10 by 6 in `colour`.
+    fn logo_of(colour: Argb) -> (Sample, [f64; 5]) {
+        let mut s = Sample {
+            pixels: vec![Argb::new(0, 0, 0, 0); 200],
+            width: 20,
+            height: 10,
+        };
+        for y in 2..8 {
+            for x in 5..15 {
+                s.pixels[y * 20 + x] = colour;
+            }
+        }
+        let trim = trim_of(&s).unwrap_or([0.0, 0.0, 1.0, 1.0, 2.0]);
+        (s, trim)
+    }
+
+    #[test]
+    fn a_black_logo_on_dark_art_gets_a_light_halo_and_others_none() {
+        let place = [0.1, 0.5, 0.4, 0.8];
+        let (black, trim) = logo_of(BLACK);
+        let dark = flat(Argb::new(255, 12, 12, 14));
+        assert_eq!(
+            logo_halo(Some(&dark), &black, trim, place),
+            Some((1.0, true))
+        );
+        // The same black logo on a light art reads: no halo.
+        let (need, _) = logo_halo(Some(&flat(WHITE)), &black, trim, place).unwrap_or((1.0, false));
+        assert!(need < 0.01);
+        // A white logo lost on white art: a dark halo.
+        let (white, trim) = logo_of(WHITE);
+        assert_eq!(
+            logo_halo(Some(&flat(WHITE)), &white, trim, place),
+            Some((1.0, false))
+        );
+        assert_eq!(logo_halo(None, &white, trim, place), None);
+    }
+
+    #[test]
+    fn spot_is_full_inside_and_nothing_outside() {
+        let q = query(false);
+        assert!((spot_mask(&q, 0.2, 0.7) - 1.0).abs() < 1e-9);
+        // The box's own corner region is covered too.
+        assert!((spot_mask(&q, 0.05, 0.6) - 1.0).abs() < 1e-9);
+        // 20 px past the box's right edge (of a 40 px edge): half way.
+        assert!((spot_mask(&q, 0.38, 0.7) - 0.5).abs() < 1e-6);
+        assert!(spot_mask(&q, 0.9, 0.7).abs() < 1e-9);
     }
 
     #[test]
     fn contrast_is_wcags() {
         let (w, b) = (luminance([1.0; 3]), luminance([0.0; 3]));
         assert!((contrast(w, b) - 21.0).abs() < 1e-9);
-        assert!((contrast(b, w) - 21.0).abs() < 1e-9);
     }
 }

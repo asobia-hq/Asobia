@@ -532,28 +532,6 @@ Item {
             color: Theme.alpha(Theme.shadow, 0.3 * barLift.value)
             visible: barLift.value > 0.01
         }
-        RectangularShadow {
-            x: buttonsPill.x
-            y: buttonsPill.y
-            width: buttonsPill.width
-            height: buttonsPill.height
-            radius: buttonsPill.radius
-            offset.y: 2
-            blur: 10
-            color: Theme.alpha(Theme.shadow, 0.3 * barLift.value)
-            visible: barLift.value > 0.01
-        }
-        Surface {
-            id: buttonsPill
-            role: "surfaceContainerHigh"
-            x: buttons.x - 4
-            y: search.y
-            width: buttons.width + 8
-            height: search.height
-            radius: height / 2
-            opacity: barLift.value
-            visible: opacity > 0.01
-        }
 
         SearchBar {
             id: search

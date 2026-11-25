@@ -155,8 +155,13 @@ FocusScope {
     readonly property alias heroScrim: fades
     readonly property real heroZoomNow: artMotion.zoom
     readonly property alias heroFades: fades
-    // How strong the left fade has to be on this art (see page.shadeNeed).
-    readonly property real shadeNeed: page.shadeNeed
+    readonly property alias heroMedia: media
+    readonly property alias logoBoxItem: logoBox
+    // The spot under the logo and buttons (see page.veilNeed, page.blurNeed), and whether the
+    // art is the light theme's dark island.
+    readonly property real spotVeil: page.veilNeed
+    readonly property real spotBlur: page.blurNeed
+    readonly property bool island: page.island
     // The content groups as they rise (0..1): the logo, the actions, the ledger.
     readonly property var rises: [riseLogo.value, riseActions.value, riseLedger.value]
 
@@ -311,18 +316,61 @@ FocusScope {
             readonly property real logoW: Math.round(Math.min(440, width * 0.32))
             readonly property real logoH: Math.round(Math.max(96, Math.min(180, height * 0.19)))
             readonly property real ledgerW: Math.round(Math.max(240, Math.min(320, width * 0.2)))
-            // Low enough that the art has faded out behind it: text over the art's last
-            // details (lights, hills) read badly.
-            readonly property real ledgerTop: Math.round(heroH * 0.95)
-            // How much of the art's left fade the page's own text needs on this art (0..1):
-            // the meta line, and the title when the game has no logo (a logo is made to stand on
-            // its art, and keeps its shadow). The art counts as unknown (black and white both)
-            // while it is not shown as decoded: not loaded yet, a trailer over it, the blurred
-            // cover in its place.
-            readonly property real shadeNeed: {
+            // The light theme's art is a dark island: it ends in its own rounded edge instead of
+            // fading into the light page, and what stands on it is light, as in the dark theme
+            // (the author, 25.11.2026: store logos are drawn for dark art, and a fade into white
+            // reads as fog).
+            readonly property bool island: !Theme.dark
+            // Low enough that the art has faded out behind it (text over the art's last details
+            // read badly); on the island, below the art.
+            readonly property real ledgerTop: island ? heroH + 28 : Math.round(heroH * 0.95)
+            // The colours of what stands on the art.
+            readonly property color onArt: island ? Theme.inverseOnSurface : Theme.contentSurface
+            readonly property color onArtQuiet: island ? Theme.alpha(Theme.inverseOnSurface, 0.78) : Theme.contentSurfaceVariant
+            // The art's corners: the page's at the top, and on the island its own at the bottom.
+            readonly property real artCornerTL: Theme.cornerExtraLarge
+            readonly property real artCornerBottom: island ? Theme.cornerExtraLarge : 0
+
+            // The logo, sized by its area rather than by a fixed width: its transparent margins
+            // cut off (Backend.logoTrim, the drawn part and the picture's aspect), then as big as
+            // the reference logo's area, within the limits; its bottom stays on the line above
+            // the buttons. Until the margins are known, the whole picture counts.
+            readonly property var logoTrim: detail.game && detail.backend.logoTrimId === detail.game.gameId
+                                            ? detail.backend.logoTrim(detail.game.gameId) : []
+            readonly property var logoFit: {
+                const t = logoTrim, known = t.length === 5
+                const fx = known ? t[2] - t[0] : 1, fy = known ? t[3] - t[1] : 1
+                const aspect = known ? t[4]
+                                     : (logoImage.implicitHeight > 0 ? logoImage.implicitWidth / logoImage.implicitHeight : 2)
+                const ratio = Math.max(0.05, fx * aspect / Math.max(0.001, fy))
+                let w = Math.sqrt(Theme.gameLogoArea * ratio), h = w / ratio
+                const k = Math.min(1, Math.min(Theme.gameLogoMaxWidth, width * 0.45) / w, Theme.gameLogoMaxHeight / h)
+                w *= k
+                h *= k
+                return { w: Math.round(w), h: Math.round(h), fx: fx, fy: fy, x0: known ? t[0] : 0, y0: known ? t[1] : 0 }
+            }
+
+            // ---- the spot under the logo, the buttons and the meta line (fades below)
+            // Their box on the hero, and the spot's: a little larger, its soft edge beyond.
+            readonly property rect infoBox: Qt.rect(info.x, info.y, Math.max(logoBox.width, actions.width, meta.width), info.height)
+            readonly property rect spotBox: Qt.rect(infoBox.x - Theme.heroSpotPad, infoBox.y - Theme.heroSpotPad,
+                                                    infoBox.width + 2 * Theme.heroSpotPad, infoBox.height + 2 * Theme.heroSpotPad)
+            // The art as painted (cropped to fill the hero): its size and its top-left corner.
+            readonly property real artW: Math.max(1, heroImage.paintedWidth)
+            readonly property real artH: Math.max(1, heroImage.paintedHeight)
+            readonly property real artX: (hero.width - artW) / 2
+            readonly property real artY: (hero.height - artH) / 2
+            // The art is only known while it is shown as decoded (not loaded yet, a trailer over
+            // it, the blurred cover in its place: unknown).
+            readonly property bool artSampled: detail.game !== null && heroImage.status === Image.Ready
+                                               && detail.backend.heroSampleId === detail.game.gameId
+            // How dark the spot's veil must be for the page's own text on the art to read
+            // (src/hero_shade.rs): the meta line, and the title when there is no logo (a logo is
+            // drawn for its art, and keeps its shadow).
+            readonly property real veilNeed: {
                 const g = detail.game
                 if (!g)
-                    return 1
+                    return 0
                 let box = Qt.rect(info.x + meta.x, info.y + meta.y, meta.width, meta.height)
                 if (titleText.visible) {
                     const top = info.y + logoBox.y + titleText.y + titleText.height - titleText.contentHeight
@@ -330,24 +378,42 @@ FocusScope {
                     box = Qt.rect(left, top, Math.max(box.x + box.width, info.x + logoBox.x + titleText.contentWidth) - left,
                                   box.y + box.height - top)
                 }
-                const pw = Math.max(1, heroImage.paintedWidth), ph = Math.max(1, heroImage.paintedHeight)
-                const ox = (hero.width - pw) / 2, oy = (hero.height - ph) / 2
-                const geometry = [(box.x - ox) / pw, (box.y - oy) / ph,
-                                  (box.x + box.width - ox) / pw, (box.y + box.height - oy) / ph,
-                                  box.x / fades.leftWidth, (box.x + box.width) / fades.leftWidth,
+                const sb = spotBox
+                const geometry = [(box.x - artX) / artW, (box.y - artY) / artH,
+                                  (box.x + box.width - artX) / artW, (box.y + box.height - artY) / artH,
+                                  (sb.x + sb.width / 2 - artX) / artW, (sb.y + sb.height / 2 - artY) / artH,
+                                  sb.width / 2 / artW, sb.height / 2 / artH,
+                                  Theme.heroSpotFeather, Theme.heroSpotCorner, artW, artH,
                                   box.y / fades.height, (box.y + box.height) / fades.height,
                                   fades.bottomFrom, fades.bottomTo]
-                const seen = heroImage.status === Image.Ready && heroVideo.shown < 0.01
-                             && detail.backend.heroSampleId === g.gameId
-                return detail.backend.heroShade(g.gameId, geometry, fades.leftStops,
-                                                         Theme.contentSurfaceVariant.toString(),
-                                                         detail.containerColor.toString(), seen)
+                return detail.backend.heroShade(g.gameId, geometry, onArtQuiet.toString(),
+                                                fades.veilColor.toString(), fades.end.toString(),
+                                                artSampled && heroVideo.shown < 0.01)
             }
-            // The art's (and the trailer's) top-left corner, a little rounder than the page's:
-            // the left fade over it has the page's corner, and two antialiased edges on the
-            // same curve let the art show through as a light rim. This way the art's edge lies
-            // under the fade and only the fade's edge is seen.
-            readonly property real artCornerTL: Theme.cornerExtraLarge + 3
+            // A halo behind the logo when it is lost on its art in a way no blur helps (a black
+            // logo on a dark art): light behind a dark logo, dark behind a light one
+            // (src/hero_shade.rs logo_halo). [strength, 1 for light].
+            readonly property var logoHalo: {
+                const g = detail.game
+                if (!g || !logoBox.logoShown || !artSampled || logoTrim.length !== 5)
+                    return [0, 0]
+                const x = info.x + logoBox.x, y = info.y + logoBox.y
+                const h = detail.backend.logoHalo(g.gameId, [(x - artX) / artW, (y - artY) / artH,
+                                                             (x + logoBox.width - artX) / artW, (y + logoBox.height - artY) / artH])
+                return h.length === 2 ? h : [0, 0]
+            }
+            // How much of the spot is the blurred art: only for art crowded with small sharp
+            // details behind the logo and buttons (most art is left exactly as it is, the
+            // author: a beautiful cover must not be blurred). A trailer keeps its art's value.
+            readonly property real blurNeed: {
+                const g = detail.game
+                if (!g || !fades.shaders || !artSampled)
+                    return 0
+                const b = infoBox
+                const busy = detail.backend.heroBusy(g.gameId, [(b.x - artX) / artW, (b.y - artY) / artH,
+                                                                (b.x + b.width - artX) / artW, (b.y + b.height - artY) / artH])
+                return Math.max(0, busy)
+            }
 
             Surface {
                 anchors.fill: parent
@@ -362,75 +428,82 @@ FocusScope {
                 width: page.width
                 height: page.heroH
 
-                RoundClip {
+                // The art and the trailer: the spot's blur reads them as one picture.
+                Item {
+                    id: media
                     anchors.fill: parent
-                    topLeftRadius: page.artCornerTL
-                    topRightRadius: Theme.cornerExtraLarge
 
-                    Item {
-                        id: artMotion
-                        // The zoom on the way in (from the cover's centre); at rest the art stands still.
-                        readonly property real zoom: detail.plain ? 1 : detail.lerp(1, Theme.openHeroZoom, heroZoom.value)
-                        width: hero.width
-                        height: hero.height
-                        transform: Scale {
-                            origin.x: detail.origin.x
-                            origin.y: detail.origin.y
-                            xScale: artMotion.zoom
-                            yScale: artMotion.zoom
-                        }
+                    RoundClip {
+                        anchors.fill: parent
+                        topLeftRadius: page.artCornerTL
+                        topRightRadius: Theme.cornerExtraLarge
+                        bottomLeftRadius: page.artCornerBottom
+                        bottomRightRadius: page.artCornerBottom
 
-                        // Always underneath: the game's colours (the scheme of its cover or
-                        // seed colour). The whole header for a game with neither hero nor cover.
-                        Rectangle {
-                            anchors.fill: parent
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0; color: Theme.primaryContainer }
-                                GradientStop { position: 1; color: Theme.tertiaryContainer }
+                        Item {
+                            id: artMotion
+                            // The zoom on the way in (from the cover's centre); at rest the art stands still.
+                            readonly property real zoom: detail.plain ? 1 : detail.lerp(1, Theme.openHeroZoom, heroZoom.value)
+                            width: hero.width
+                            height: hero.height
+                            transform: Scale {
+                                origin.x: detail.origin.x
+                                origin.y: detail.origin.y
+                                xScale: artMotion.zoom
+                                yScale: artMotion.zoom
+                            }
+
+                            // Always underneath: the game's colours (the scheme of its cover or
+                            // seed colour). The whole header for a game with neither hero nor cover.
+                            Rectangle {
+                                anchors.fill: parent
+                                gradient: Gradient {
+                                    orientation: Gradient.Horizontal
+                                    GradientStop { position: 0; color: Theme.primaryContainer }
+                                    GradientStop { position: 1; color: Theme.tertiaryContainer }
+                                }
+                            }
+                            // No hero but a cover: the cover, blown up and blurred into a field of
+                            // its colours.
+                            Image {
+                                id: coverField
+                                anchors.fill: parent
+                                readonly property bool wanted: detail.detailsKnown && detail.game !== null
+                                                               && detail.game.cover !== ""
+                                                               && (detail.hero === "" || heroImage.status === Image.Error)
+                                source: wanted ? detail.game.cover : ""
+                                sourceSize.width: 300
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                visible: false
+                            }
+                            MultiEffect {
+                                anchors.fill: parent
+                                source: coverField
+                                visible: coverField.wanted && coverField.status === Image.Ready
+                                blurEnabled: true
+                                blurMax: 64
+                                blur: 1
+                                saturation: 0.1
+                            }
+                            // The hero art, faded in once decoded. Steam's is 1920 px wide: never
+                            // decoded larger than that.
+                            Image {
+                                id: heroImage
+                                anchors.fill: parent
+                                source: detail.hero
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                opacity: artIn.value
+                                visible: opacity > 0.001
+                                Spring {
+                                    id: artIn
+                                    motion: "effectsSlow"
+                                    epsilon: 0.005
+                                    target: heroImage.status === Image.Ready ? 1 : 0
+                                }
                             }
                         }
-                        // No hero but a cover: the cover, blown up and blurred into a field of
-                        // its colours.
-                        Image {
-                            id: coverField
-                            anchors.fill: parent
-                            readonly property bool wanted: detail.detailsKnown && detail.game !== null
-                                                           && detail.game.cover !== ""
-                                                           && (detail.hero === "" || heroImage.status === Image.Error)
-                            source: wanted ? detail.game.cover : ""
-                            sourceSize.width: 300
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            visible: false
-                        }
-                        MultiEffect {
-                            anchors.fill: parent
-                            source: coverField
-                            visible: coverField.wanted && coverField.status === Image.Ready
-                            blurEnabled: true
-                            blurMax: 64
-                            blur: 1
-                            saturation: 0.1
-                        }
-                        // The hero art, faded in once decoded. Steam's is 1920 px wide: never
-                        // decoded larger than that.
-                        Image {
-                            id: heroImage
-                            anchors.fill: parent
-                            source: detail.hero
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            opacity: artIn.value
-                            visible: opacity > 0.001
-                            Spring {
-                                id: artIn
-                                motion: "effectsSlow"
-                                epsilon: 0.005
-                                target: heroImage.status === Image.Ready ? 1 : 0
-                            }
-                        }
-                    }
                 }
 
                 // The trailer, over the art (which stays as its poster) and under the fades. It
@@ -445,75 +518,96 @@ FocusScope {
                     active: detail.settledOpen
                     topLeftRadius: page.artCornerTL
                     topRightRadius: Theme.cornerExtraLarge
-                    bottomLeftRadius: 0
-                    bottomRightRadius: 0
+                    bottomLeftRadius: page.artCornerBottom
+                    bottomRightRadius: page.artCornerBottom
+                }
                 }
 
-                // The art fades into the page, in one dithered pass (kit/shaders/herofade.frag):
-                // at the bottom into exactly the page's colour (a smoothstep: no band), and on
-                // the left where the page's own text stands, as strong as this art needs for
-                // that text to read and no stronger (`shade`, worked out by src/hero_shade.rs;
-                // the author, 25.11.2026). One screen pixel wider than the art on each side, so
-                // no edge of the art can show beside it while the window moves; the left fade's
-                // top-left corner is the page's rounded one.
+                // Over the art, in one dithered pass (kit/shaders/herofade.frag): the spot under the
+                // logo, the buttons and the meta line (the art blurred, only where it is crowded
+                // with detail, and a veil only as dark as the text needs; src/hero_shade.rs), and
+                // the bottom fade into exactly the page's colour (none on the light theme's
+                // island). One screen pixel wider than the art on each side, so no edge of the
+                // art can show beside it while the window moves.
                 Item {
                     id: fades
                     readonly property color end: detail.containerColor
-                    // The left fade's stops, position and alpha; heroShade gets the same.
-                    readonly property var leftStops: [0, 0.97, 0.43, 0.9, 0.77, 0.35, 1, 0]
-                    readonly property real leftWidth: Math.max(hero.width * 0.6, page.side + page.infoW + 160)
-                    readonly property real radius: Theme.cornerExtraLarge
-                    readonly property real strength: shade.value
-                    readonly property real bottomFrom: 0.5
-                    readonly property real bottomTo: 0.97
+                    readonly property color veilColor: page.island ? Theme.inverseSurface : end
+                    readonly property real bottomFrom: page.island ? 2 : 0.5
+                    readonly property real bottomTo: page.island ? 3 : 0.97
+                    readonly property real veil: veilSpring.value
+                    readonly property real blur: blurSpring.value
                     // The software renderer (the smoke test's, a computer without a GPU) draws no
-                    // shaders: there, two plain gradients.
+                    // shaders: there, the bottom fade as a plain gradient, and no spot.
                     readonly property bool shaders: GraphicsInfo.api !== GraphicsInfo.Software
                     x: -1
                     width: parent.width + 2
                     height: parent.height + 1
 
                     Spring {
-                        id: shade
+                        id: veilSpring
                         motion: "effectsDefault"
                         epsilon: 0.002
-                        target: page.shadeNeed
+                        target: page.veilNeed
+                    }
+                    Spring {
+                        id: blurSpring
+                        motion: "effectsDefault"
+                        epsilon: 0.002
+                        target: page.blurNeed
+                    }
+
+                    // The art and the trailer under the spot and its soft edge, mipmapped: the
+                    // shader's blur samples a deep level. Drawn only while there is a blur.
+                    ShaderEffectSource {
+                        id: spotSource
+                        readonly property rect area: {
+                            const f = Theme.heroSpotFeather, b = page.spotBox
+                            const x0 = Math.max(0, Math.floor(b.x - f)), y0 = Math.max(0, Math.floor(b.y - f))
+                            const x1 = Math.min(hero.width, Math.ceil(b.x + b.width + f))
+                            const y1 = Math.min(hero.height, Math.ceil(b.y + b.height + f))
+                            return Qt.rect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0))
+                        }
+                        width: area.width
+                        height: area.height
+                        sourceItem: media
+                        sourceRect: area
+                        live: fades.shaders && fades.blur > 0.005
+                        mipmap: true
+                        hideSource: false
+                        visible: false
                     }
 
                     ShaderEffect {
                         anchors.fill: parent
                         visible: fades.shaders
                         property color fadeColor: fades.end
-                        property vector4d leftPos: Qt.vector4d(fades.leftStops[0], fades.leftStops[2], fades.leftStops[4], fades.leftStops[6])
-                        property vector4d leftAlpha: Qt.vector4d(fades.leftStops[1], fades.leftStops[3], fades.leftStops[5], fades.leftStops[7])
+                        property color veilColor: fades.veilColor
+                        property var spotTex: spotSource
+                        // In this item's units: it starts one pixel left of the art.
+                        property vector4d spotRect: Qt.vector4d(spotSource.area.x + 1, spotSource.area.y,
+                                                                spotSource.area.width, spotSource.area.height)
                         property size size: Qt.size(width, height)
-                        property real leftWidth: fades.leftWidth
-                        property real radius: fades.radius
-                        property real inset: 1
-                        property real strength: fades.strength
+                        property point spotCenter: Qt.point(page.spotBox.x + 1 + page.spotBox.width / 2,
+                                                            page.spotBox.y + page.spotBox.height / 2)
+                        property size spotHalf: Qt.size(page.spotBox.width / 2, page.spotBox.height / 2)
+                        property real spotFeather: Theme.heroSpotFeather
+                        property real spotCorner: Theme.heroSpotCorner
+                        property real blur: fades.blur
+                        property real veil: fades.veil
+                        // One texel of spotTex (its texture is the area in device pixels).
+                        property size spotTexel: Qt.size(1 / Math.max(1, spotSource.area.width * Screen.devicePixelRatio),
+                                                         1 / Math.max(1, spotSource.area.height * Screen.devicePixelRatio))
+                        property real lod: Theme.heroSpotBlurLod
                         property real bottomFrom: fades.bottomFrom
                         property real bottomTo: fades.bottomTo
                         fragmentShader: "qrc:/qt/qml/Asobia/Kit/shaders/herofade.frag.qsb"
                     }
 
-                    // Without shaders: the same fades, undithered (the bottom one's stops follow
-                    // the shader's smoothstep).
+                    // Without shaders: the bottom fade, undithered (its stops follow the
+                    // shader's smoothstep).
                     Rectangle {
-                        visible: !fades.shaders
-                        x: 1
-                        width: fades.leftWidth
-                        height: parent.height - 1
-                        topLeftRadius: fades.radius
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: fades.leftStops[0]; color: Theme.alpha(fades.end, fades.leftStops[1] * fades.strength) }
-                            GradientStop { position: fades.leftStops[2]; color: Theme.alpha(fades.end, fades.leftStops[3] * fades.strength) }
-                            GradientStop { position: fades.leftStops[4]; color: Theme.alpha(fades.end, fades.leftStops[5] * fades.strength) }
-                            GradientStop { position: fades.leftStops[6]; color: Theme.alpha(fades.end, fades.leftStops[7] * fades.strength) }
-                        }
-                    }
-                    Rectangle {
-                        visible: !fades.shaders
+                        visible: !fades.shaders && !page.island
                         anchors.fill: parent
                         gradient: Gradient {
                             GradientStop { position: 0.5; color: Theme.alpha(fades.end, 0) }
@@ -664,29 +758,41 @@ FocusScope {
                 // title never flashes before the logo.
                 Item {
                     id: logoBox
-                    width: page.logoW
-                    height: page.logoH
+                    width: logoShown ? page.logoFit.w : page.logoW
+                    height: logoShown ? page.logoFit.h : page.logoH
                     opacity: riseLogo.value
                     transform: Translate { y: (detail.plain ? 0 : Theme.openRiseLogo) * (1 - riseLogo.value) }
                     readonly property bool logoShown: detail.logo !== "" && logoImage.status !== Image.Error
 
+                    // The whole picture, placed so that its drawn part fills the box.
                     Image {
                         id: logoImage
-                        anchors.fill: parent
+                        x: -page.logoFit.x0 * width
+                        y: -page.logoFit.y0 * height
+                        width: page.logoFit.w / page.logoFit.fx
+                        height: page.logoFit.h / page.logoFit.fy
                         source: detail.logo
-                        fillMode: Image.PreserveAspectFit
-                        horizontalAlignment: Image.AlignLeft
-                        verticalAlignment: Image.AlignBottom
+                        fillMode: Image.Stretch
                         asynchronous: true
                         visible: logoBox.logoShown && status === Image.Ready
-                        // A light logo on a light page, a dark one on a dark page: a soft shadow
-                        // keeps its edge.
+                        // A soft shadow keeps a logo's edge on any art; a logo lost on its art gets
+                        // a wide halo of the other brightness instead (page.logoHalo).
+                        readonly property real halo: haloSpring.value
+                        readonly property bool lightHalo: page.logoHalo[1] > 0.5
+                        Spring {
+                            id: haloSpring
+                            motion: "effectsDefault"
+                            epsilon: 0.005
+                            target: page.logoHalo[0]
+                        }
                         layer.enabled: visible
                         layer.effect: MultiEffect {
                             shadowEnabled: true
-                            shadowColor: Theme.alpha(Theme.shadow, Theme.dark ? 0.55 : 0.45)
-                            shadowBlur: 0.5
-                            shadowVerticalOffset: 2
+                            shadowColor: logoImage.lightHalo && logoImage.halo > 0.01 ? page.onArt : Theme.shadow
+                            shadowOpacity: detail.lerp(0.55, 0.95, logoImage.halo)
+                            shadowBlur: detail.lerp(0.5, 1, logoImage.halo)
+                            shadowScale: detail.lerp(1, 1.04, logoImage.halo)
+                            shadowVerticalOffset: detail.lerp(2, 0, logoImage.halo)
                         }
                         Accessible.role: Accessible.Heading
                         Accessible.name: detail.game ? detail.game.name : ""
@@ -702,7 +808,7 @@ FocusScope {
                         weight: Theme.weightGameTitle
                         widthAxis: 112
                         text: detail.game ? detail.game.name : ""
-                        color: Theme.contentSurface
+                        color: page.onArt
                         wrapMode: Text.WordWrap
                         maximumLineCount: 2
                         elide: Text.ElideRight
@@ -786,6 +892,7 @@ FocusScope {
                     M3Text {
                         role: "bodyLarge"
                         emphasized: true
+                        color: page.onArt
                         text: detail.game && detail.game.playtime > 0
                               //% "%1 played"
                               ? qsTrId("card.played").arg(Format.playtime(detail.game.playtime))
@@ -795,7 +902,7 @@ FocusScope {
                     M3Text {
                         visible: lastPlayedText.visible
                         role: "bodyLarge"
-                        color: Theme.contentSurfaceVariant
+                        color: page.onArtQuiet
                         text: "·"
                         Accessible.ignored: true
                     }
@@ -803,7 +910,7 @@ FocusScope {
                         id: lastPlayedText
                         visible: detail.game ? detail.game.lastPlayed > 0 : false
                         role: "bodyLarge"
-                        color: Theme.contentSurfaceVariant
+                        color: page.onArtQuiet
                         text: detail.game ? Format.lastPlayed(detail.game.lastPlayed) : ""
                     }
                 }

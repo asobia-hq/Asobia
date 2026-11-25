@@ -137,12 +137,31 @@ fn roles(s: &DynamicScheme) -> [Argb; ROLES.len()] {
     ]
 }
 
-/// Dark and light scheme of one source colour, packed for QML.
+/// The light scheme's surfaces, their text and outlines: from "surface" to "inverseOnSurface"
+/// in [`ROLES`].
+const LIGHT_CALM_ROLES: std::ops::RangeInclusive<usize> = 16..=30;
+
+/// Dark and light scheme of one source colour, packed for QML. The light one takes its
+/// surfaces (and their text and outlines) from the Neutral variant: with a saturated cover the
+/// whole light window turned its colour, pink pages and rails (the author, 25.11.2026); the
+/// accents keep the game's colour.
 pub fn pack(source: Argb, variant: &Variant) -> String {
     let mut out = hex(source);
     for dark in [true, false] {
         let scheme = DynamicScheme::by_variant(source, variant, dark, Some(0.0));
-        for c in roles(&scheme) {
+        let mut colours = roles(&scheme);
+        if !dark {
+            let calm = roles(&DynamicScheme::by_variant(
+                source,
+                &Variant::Neutral,
+                false,
+                Some(0.0),
+            ));
+            for i in LIGHT_CALM_ROLES {
+                colours[i] = calm[i];
+            }
+        }
+        for c in colours {
             out.push(',');
             out.push_str(&hex(c));
         }
@@ -167,6 +186,27 @@ mod tests {
         assert_eq!(parts[0], "#1e50a2");
         let surface = ROLES.iter().position(|r| *r == "surface").unwrap();
         assert!(luma(parts[1 + surface]) < luma(parts[1 + ROLES.len() + surface]));
+    }
+
+    #[test]
+    fn the_light_pages_are_calm_and_the_accents_keep_the_colour() {
+        // A saturated red cover.
+        let red = Argb::new(255, 200, 30, 40);
+        let s = pack(red, &Variant::Content);
+        let parts: Vec<&str> = s.split(',').collect();
+        let light = |name: &str| {
+            let i = ROLES.iter().position(|r| *r == name).unwrap_or(0);
+            parse_hex(parts[1 + ROLES.len() + i]).unwrap_or(red)
+        };
+        let chroma = |c: Argb| Hct::new(c).get_chroma();
+        assert_eq!(ROLES[*LIGHT_CALM_ROLES.start()], "surface");
+        assert_eq!(ROLES[*LIGHT_CALM_ROLES.end()], "inverseOnSurface");
+        assert!(
+            chroma(light("surfaceContainer")) < 4.0,
+            "{}",
+            chroma(light("surfaceContainer"))
+        );
+        assert!(chroma(light("primary")) > 20.0);
     }
 
     #[test]

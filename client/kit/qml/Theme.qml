@@ -277,6 +277,19 @@ QtObject {
     readonly property real pageTitleSize: 44           // "Library" headline
     readonly property real gameTitleMinSize: 40        // game page title, small windows
     readonly property real gameTitleMaxSize: 76        // game page title, large windows
+    // The game page's logo is sized by its area, its transparent margins cut off: as big as
+    // the reference logo (286 x 145, the author's pick, 25.11.2026), within these limits (and
+    // never wider than 45 % of the page).
+    readonly property real gameLogoArea: 286 * 145
+    readonly property real gameLogoMaxWidth: 560
+    readonly property real gameLogoMaxHeight: 180
+    // The spot under the game page's logo, buttons and meta line (kit/shaders/herofade.frag):
+    // how far it reaches past them, its soft edge beyond that, its corner, and the mip level its
+    // blur samples (one level doubles the blur's width).
+    readonly property real heroSpotPad: 20
+    readonly property real heroSpotFeather: 72
+    readonly property real heroSpotCorner: 40
+    readonly property real heroSpotBlurLod: 3.5
     readonly property real fallbackTitleMinSize: 18    // title on a generated cover
     readonly property real pageTitleTracking: -0.4
     readonly property real gameTitleTracking: -0.5

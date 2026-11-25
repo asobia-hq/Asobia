@@ -1458,15 +1458,17 @@ Item {
                     smoke.check("hero: the trailer plays once the page is open (first frame "
                                 + video.firstFrameMs + " ms after it started)", ok)
                     const kids = Array.from(hero.children)
-                    smoke.check("hero: the video lies under the scrim", kids.indexOf(video) >= 0 && kids.indexOf(video) < kids.indexOf(scrim))
+                    smoke.check("hero: the video lies under the scrim (with the art, read as one by the spot's blur)",
+                                video.parent === detail.heroMedia && kids.indexOf(detail.heroMedia) >= 0
+                                && kids.indexOf(detail.heroMedia) < kids.indexOf(scrim))
                     smoke.check("hero: the video ends inside the scrim's opaque part (" + Math.round(video.height) + " of "
                                 + Math.round(hero.height) + " px)", video.height >= hero.height * 0.9 && video.height <= hero.height)
-                    // Top-left a little rounder than the page's: its edge hides under the left fade
-                    // (Game.qml, artCornerTL), so no light rim shows on the corner.
-                    smoke.check("hero: the video's top corners are the page's (top-left just under the fade's)",
-                                video.topLeftRadius === smoke.shell.gamePage.artCornerTL
-                                && video.topLeftRadius > Theme.cornerExtraLarge && video.topRightRadius === Theme.cornerExtraLarge
-                                && video.bottomLeftRadius === 0)
+                    // The page's corners at the top; at the bottom its own on the light theme's
+                    // island, none where it fades into the page.
+                    smoke.check("hero: the video's corners are the art's (top the page's, bottom "
+                                + (detail.island ? "rounded on the island" : "square under the fade") + ")",
+                                video.topLeftRadius === Theme.cornerExtraLarge && video.topRightRadius === Theme.cornerExtraLarge
+                                && video.bottomLeftRadius === (detail.island ? Theme.cornerExtraLarge : 0))
                     // Across the video's bottom edge, everything is the colour under the hero.
                     // In the side margins, where nothing but the scrim lies (the poster and the
                     // title stand between them).
@@ -2485,11 +2487,20 @@ Item {
                                 && d.logoImage.visible && !d.titleText.visible)
                     smoke.check("page: the art stands still at rest (zoom " + d.heroZoomNow.toFixed(3) + ")",
                                 Math.abs(d.heroZoomNow - 1) < 0.002)
-                    smoke.check("page: the art's left fade keeps the page's rounded top-left corner",
-                                d.heroFades.radius === Theme.cornerExtraLarge && Theme.cornerExtraLarge > 0)
-                    // As strong as the art needs (src/hero_shade.rs): a number, within 0..1.
-                    smoke.check("page: the left fade's strength is worked out for the art (" + d.shadeNeed.toFixed(3) + ")",
-                                d.shadeNeed >= 0 && d.shadeNeed <= 1)
+                    // The spot under the logo and buttons (src/hero_shade.rs): numbers within 0..1;
+                    // no blur without shaders (the smoke test's software renderer).
+                    smoke.check("page: the spot's veil and blur are worked out for the art (veil "
+                                + d.spotVeil.toFixed(3) + ", blur " + d.spotBlur.toFixed(3) + ")",
+                                d.spotVeil >= 0 && d.spotVeil <= 1 && d.spotBlur >= 0 && d.spotBlur <= 1
+                                && (d.heroFades.shaders || d.spotBlur === 0))
+                    // The logo by its area: within its limits, its bottom on the line above Play.
+                    const lb = d.logoBoxItem
+                    smoke.check("page: the logo is sized by its area (" + Math.round(lb.width) + " x " + Math.round(lb.height) + ")",
+                                lb.width <= Math.min(Theme.gameLogoMaxWidth, d.width * 0.45) + 1
+                                && lb.height <= Theme.gameLogoMaxHeight + 1
+                                && Math.abs(lb.width * lb.height - Theme.gameLogoArea) < Theme.gameLogoArea * 0.05
+                                   || lb.width >= Math.min(Theme.gameLogoMaxWidth, d.width * 0.45) - 1
+                                   || lb.height >= Theme.gameLogoMaxHeight - 1)
                     smoke.check("page: Play is the 56 px pill (" + d.playButton.height + " px, " + d.playButton.icon + ")",
                                 d.playButton.height === 56 && d.playButton.icon === "play_arrow")
                     smoke.check("page: the ledger has the accounts and the snapshots of a played game ("
