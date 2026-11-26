@@ -1,29 +1,59 @@
-//! The binary `appcache/appinfo.vdf`: what Steam knows about every app it
-//! has seen. We take only the name, the type (game, tool, DLC...), the
-//! parent of a DLC and whether Steam Cloud is set up.
+//! Steam's binary appinfo: what Steam knows about every app it has seen.
+//! We take only the name, the type (game, tool, DLC...), the parent of a
+//! DLC and whether Steam Cloud is set up.
 //!
-//! Layout (little-endian), versions 28 and 29:
+//! # Versions
+//!
+//! The version is the low byte of the magic number, as in Steam's own
+//! numbering (and SteamDatabase/SteamAppInfo, whose README is our source
+//! for the layout):
+//!
+//! | Version | Magic | Where | Keys of the KeyValues |
+//! |---|---|---|---|
+//! | 40 | `0x07564428` | one file, `appcache/appinfo.vdf` | NUL-ended text |
+//! | 41 | `0x07564429` | one file, `appcache/appinfo.vdf` | u32 index into the file's string table |
+//! | 42 | `0x0756442A` | 256 shards, `appcache/appinfo/appinfo_XX.vdf` | u32 index into the shard's string table |
+//!
+//! Anything else (39 and older, 43 and newer, not appinfo at all) gives no
+//! metadata and an `unknown_format` issue: we never guess at a layout.
+//! Version 42 is read in [`shard`]; which files are read is decided in
+//! [`files`].
+//!
+//! # One file: versions 40 and 41
+//!
+//! Little-endian:
 //!
 //! ```text
-//! header   magic u32 (0x07564428 = v28, 0x07564429 = v29), universe u32
-//!          v29 only: offset of the key string table, u64
+//! header   magic u32, universe u32
+//!          v41 only: offset of the key string table, u64
 //! records  appid u32 (0 ends the list), size u32, then `size` bytes:
 //!          state u32, last update u32, token u64, sha1 [20],
 //!          change number u32, sha1 of the data [20], binary KeyValues
-//! v29      string table at its offset: count u32, then NUL-ended strings
+//! v41      string table at its offset: count u32, then NUL-ended strings
 //! ```
 //!
-//! Binary KeyValues: a type byte, a key (v28: NUL-ended text; v29: u32
-//! index into the string table), then the value. `0x00` opens an object,
-//! `0x08` (or `0x0B`) closes one.
+//! # Binary KeyValues
+//!
+//! A type byte, a key (inline text or a table index, see above), then the
+//! value. `0x00` opens an object, `0x08` (or `0x0B`) closes one.
+//!
+//! | Type | Value |
+//! |---|---|
+//! | `0x00` | object: pairs until its end byte |
+//! | `0x01` | NUL-ended text |
+//! | `0x02` | i32 |
+//! | `0x03`, `0x04`, `0x06` | float, pointer, color: four bytes we skip |
+//! | `0x05` | UTF-16 text ended by two zero bytes, skipped |
+//! | `0x07` | u64 |
+//! | `0x0A` | i64 |
 //!
 //! # Hostile files
 //!
-//! The file is user-writable and may be up to 512 MiB, so:
+//! The files are user-writable and may be up to 512 MiB together, so:
 //! - every read is bounds-checked;
 //! - nothing is built as a tree, and no key is ever copied: the walk only
 //!   compares keys with the few names we need, and keeps only those
-//!   values. The string table is reduced to one byte per string (which of
+//!   values. A string table is reduced to one byte per string (which of
 //!   our names it is, if any), and no list is sized from a count in the
 //!   file. Memory is the file itself plus one small entry per app;
 //! - a broken record is skipped on its own (its size says where the next
@@ -35,10 +65,17 @@ use std::collections::BTreeMap;
 use crate::limits::MAX_APPINFO_DEPTH;
 use crate::numbers::{parse_id, parse_u64};
 
-const MAGIC_V28: u32 = 0x0756_4428;
-const MAGIC_V29: u32 = 0x0756_4429;
+mod crc32;
+mod files;
+mod shard;
 
-/// Bytes between a record's size field and its KeyValues.
+pub(crate) use files::read_appinfo;
+
+const MAGIC_V40: u32 = 0x0756_4428;
+const MAGIC_V41: u32 = 0x0756_4429;
+
+/// Bytes between a record's size field and its KeyValues (versions 40
+/// and 41).
 const RECORD_HEADER: usize = 4 + 4 + 8 + 20 + 4 + 20;
 
 /// What we keep about one app.
@@ -55,17 +92,32 @@ pub(crate) struct AppInfo {
     pub(crate) cloud: Option<bool>,
 }
 
-/// The apps read from the file, and how much was lost.
+/// The apps read from one file (or one shard), and how much was lost.
 #[derive(Debug, Default)]
 pub(crate) struct AppInfoFile {
     pub(crate) apps: BTreeMap<u32, AppInfo>,
     /// Records whose KeyValues could not be read.
     pub(crate) bad_records: u32,
-    /// The file ended in the middle of the record list.
+    /// The record list ended early: the file was cut off, or a shard's
+    /// index does not hold the number of entries its header promises.
     pub(crate) truncated: bool,
 }
 
-/// Why nothing at all could be read.
+impl AppInfoFile {
+    /// Keeps a record's info if it says anything; the first record of an
+    /// app wins.
+    fn keep(&mut self, appid: u32, info: Option<AppInfo>) {
+        match info {
+            Some(info) if info != AppInfo::default() => {
+                self.apps.entry(appid).or_insert(info);
+            }
+            Some(_) => {}
+            None => self.bad_records += 1,
+        }
+    }
+}
+
+/// Why nothing at all could be read from the single file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AppInfoError {
     /// A magic number we do not know (a newer Steam, or not appinfo).
@@ -74,20 +126,23 @@ pub(crate) enum AppInfoError {
     Malformed,
 }
 
+/// Parses the single file, versions 40 and 41.
 pub(crate) fn parse(data: &[u8]) -> Result<AppInfoFile, AppInfoError> {
     let mut header = Reader::new(data);
     let magic = header.u32().ok_or(AppInfoError::Malformed)?;
     let _universe = header.u32().ok_or(AppInfoError::Malformed)?;
     let (keys, records) = match magic {
-        MAGIC_V28 => (Keys::Inline, &data[header.pos..]),
-        MAGIC_V29 => {
+        MAGIC_V40 => (Keys::Inline, &data[header.pos..]),
+        MAGIC_V41 => {
             let table_at = header.u64().ok_or(AppInfoError::Malformed)?;
             let table_at = usize::try_from(table_at).map_err(|_| AppInfoError::Malformed)?;
             if table_at < header.pos || table_at > data.len() {
                 return Err(AppInfoError::Malformed);
             }
-            let table = read_string_table(&data[table_at..]).ok_or(AppInfoError::Malformed)?;
-            (Keys::Table(table), &data[header.pos..table_at])
+            let mut table = Reader::new(&data[table_at..]);
+            let count = table.u32().ok_or(AppInfoError::Malformed)?;
+            let keys = read_strings(&mut table, count).ok_or(AppInfoError::Malformed)?;
+            (Keys::Table(keys), &data[header.pos..table_at])
         }
         _ => return Err(AppInfoError::UnknownVersion),
     };
@@ -109,16 +164,10 @@ fn read_records(data: &[u8], keys: &Keys) -> AppInfoFile {
             out.truncated = true;
             break;
         };
-        match body
+        let info = body
             .get(RECORD_HEADER..)
-            .and_then(|kv| read_record(kv, keys))
-        {
-            Some(info) if info != AppInfo::default() => {
-                out.apps.entry(appid).or_insert(info);
-            }
-            Some(_) => {}
-            None => out.bad_records += 1,
-        }
+            .and_then(|kv| read_record(kv, keys));
+        out.keep(appid, info);
     }
     out
 }
@@ -153,19 +202,17 @@ fn classify(name: &[u8]) -> Key {
         .map_or(Key::Other, |&(_, key)| key)
 }
 
-/// How keys are written: inline text (v28), or indexes into the string
-/// table (v29), kept as one [`Key`] per string.
+/// How keys are written: inline text (v40), or indexes into a string
+/// table (v41, v42), kept as one [`Key`] per string.
 enum Keys {
     Inline,
     Table(Vec<Key>),
 }
 
-/// One [`Key`] per string of the table. The list grows as strings are
-/// read, never from the count in the file, so it is never longer than
-/// the table has bytes.
-fn read_string_table(data: &[u8]) -> Option<Vec<Key>> {
-    let mut r = Reader::new(data);
-    let count = r.u32()?;
+/// `count` NUL-ended strings, as one [`Key`] each. The list grows as
+/// strings are read, never from the count in the file, so it is never
+/// longer than the table has bytes.
+fn read_strings(r: &mut Reader<'_>, count: u32) -> Option<Vec<Key>> {
     let mut keys = Vec::new();
     for _ in 0..count {
         keys.push(classify(r.cstr()?));
@@ -204,6 +251,7 @@ struct Found {
     max_files: u64,
 }
 
+/// The binary KeyValues of one app. `None` if they are broken.
 fn read_record(data: &[u8], keys: &Keys) -> Option<AppInfo> {
     let mut r = Reader::new(data);
     let mut found = Found::default();
@@ -317,6 +365,11 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
+    }
+
+    /// The bytes not read yet.
+    fn rest(&self) -> &'a [u8] {
+        self.data.get(self.pos..).unwrap_or_default()
     }
 
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {

@@ -252,7 +252,7 @@ way: `unavailable` and error 4002.
 | `steamapps/libraryfolders.vdf` | library folders and the apps each lists | 4 MiB |
 | `<library>/steamapps/appmanifest_<id>.acf` | `appid`, name, `installdir`, `StateFlags`, `SizeOnDisk`, `buildid` | 4 MiB each |
 | `<library>/steamapps/common/<installdir>` | whether it is there (one `stat`) | |
-| `appcache/appinfo.vdf` (binary, v28 and v29) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count | 512 MiB |
+| `appcache/appinfo/appinfo_XX.vdf` (binary v42 shards), else `appcache/appinfo.vdf` (binary v40 or v41) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count | 512 MiB (shards: 64 MiB each, 512 MiB together) |
 | `userdata/` (folder names) | accounts with local data | 200 000 entries |
 | `config/loginusers.vdf` | SteamID64, `PersonaName`, `MostRecent`, `Timestamp` | 4 MiB |
 | `appcache/librarycache/<id>/` and one level of subfolders | cover, hero, logo, header, icon, with language variants | 1 000 entries |
@@ -313,6 +313,38 @@ Rules for the data:
 - **A library that cannot be reached:** an issue, and the apps it lists
   become `unavailable` copies instead of disappearing (at most 20 000
   over all such libraries; more is a `too_large` issue).
+- **appinfo versions** use Steam's numbering, the low byte of the magic
+  number (`0x07564428` is v40, `0x07564429` v41, `0x0756442A` v42; older
+  notes here called the first two v28 and v29). Since November 2026
+  Steam splits the single `appcache/appinfo.vdf` into 256 shards
+  `appcache/appinfo/appinfo_XX.vdf` (`XX` the shard index in hex), each
+  with its own header, index, string table and data, and deletes the old
+  file. **If `appinfo.vdf` is there, it is read and the shards are
+  not;** only when it is absent are the shards read (an `appinfo.vdf`
+  that is there but cannot be read is an issue, with no fall back to the
+  shards). Both are on disk only while Steam converts the old file (the
+  shards may be half written) or after going back to an older Steam
+  client (it writes a fresh `appinfo.vdf` and leaves stale shards
+  behind); in both cases the old file is the right one. SteamAppInfo's
+  own tool chooses the same way (decided 26.11.2026). In the shard
+  folder, names other than `appinfo_XX.vdf` are ignored. Both layouts
+  give the same fields, always from the KeyValues (the shard index's
+  summary of type and parent is skipped). The layout comes from the
+  README and
+  `AppInfo.cs` of SteamDatabase/SteamAppInfo (MIT); the parser is our
+  own (`appinfo.rs` and `appinfo/shard.rs` hold the layout tables).
+- **A shard is trusted only whole:** both CRC-32 checksums (header; index
+  and string table) must match, its index must match its file name and
+  be below the shard count (at most 256), and the sizes in its header
+  must fit in the file. Otherwise it is skipped with an issue
+  (`malformed`, or `unknown_format` for another version) and the other
+  shards still count. Issues of broken shards are grouped by kind
+  (`appcache/appinfo/appinfo_00.vdf and 255 more shards`), so a newer
+  Steam gives one clear `unknown_format` issue, not 256. Shards the
+  headers promise but that are not on disk are one `missing` issue
+  (`appcache/appinfo: 3 of 256 shards`). Shards are read one at a time;
+  when the 512 MiB for all of them are spent, the rest are not read (one
+  `too_large` issue for `appcache/appinfo`).
 - The title is the manifest's `name`; appinfo's name is the fallback.
 - `common.type`: `Game`, `Demo`, `DLC`, `Tool` and `Config` (tools and
   redistributables), `Application`, music and video. Steam's tools
@@ -356,13 +388,16 @@ All of Steam's files are user-writable and may be garbage. The provider:
   `[$WIN32]` after a key or a value are ignored;
 - parses binary appinfo with every read bounds-checked and nesting
   limited to 32; a broken record is skipped alone, a cut-off file keeps
-  the records before the cut, an unknown version is `unknown_format`;
+  the records before the cut, a broken v42 shard is skipped alone (see
+  the rules above), an unknown version is `unknown_format` with no
+  metadata and no guess;
 - never panics: property tests feed random bytes to the text parser and
   to a whole scan, and to the appinfo parser both files of random bytes
   and files with a valid header and records of random KeyValues (so the
-  record parsing is reached, not only the magic check). The appinfo
-  parser is also checked against hand-written bytes, not only against
-  the test writer.
+  record parsing is reached, not only the magic check); v42 shards get
+  random indexes and data behind valid checksums, so the index and the
+  KeyValues are reached too. The appinfo parsers are also checked
+  against hand-written bytes, not only against the test writer.
 
 Why our own text parser and not the `keyvalues-parser` crate (0.2.4,
 MIT OR Apache-2.0): it is built on `pest`, its recursion has no depth
@@ -473,10 +508,19 @@ for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
 - **Letter case:** Windows compares names with NTFS's own case table; we
   use Unicode lower case. For a few rare letters two spellings of one
   folder may not match (ASCII and common letters agree).
-- **appinfo is read whole** (about 6 MiB here). A large library may make
-  it much bigger; reading it in pieces needs a ranged read in `HostApi`.
-- **v28** of appinfo is checked only on generated and hand-written files;
-  the real Steam here writes v29.
+- **appinfo v40 and v41 are read whole** (about 6 MiB here). A large
+  library may make the file much bigger; reading it in pieces needs a
+  ranged read in `HostApi`. v42 shards are read one at a time.
+- **v40** of appinfo is checked only on generated and hand-written files;
+  the real Steam here writes v41.
+- **v42 is checked only against the format description** (README and
+  `AppInfo.cs` of SteamDatabase/SteamAppInfo, November 2026) and on
+  generated and hand-written shards: no real v42 file was at hand. Not
+  confirmed on a real file: the CRC-32 variant (we use the common IEEE
+  one, as in Valve's Source SDK), that the header checksum covers all ten
+  fields before it, and that Steam writes
+  all 256 shards even when some are empty (if not, the `missing` issue
+  would show up on every scan).
 - **Play time** unit not confirmed (spike S9).
 - **Big Picture shortcuts, non-Steam games added to Steam, family
   sharing:** not read.
