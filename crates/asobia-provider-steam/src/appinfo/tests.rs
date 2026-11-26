@@ -1,7 +1,10 @@
 use proptest::prelude::*;
 
-use super::writer::{Node, Record, app, file, with_cloud, with_parent, with_ufs};
+use super::writer::{
+    Node, Record, app, file, tree, with_cloud, with_parent, with_ufs, with_ufs_tree,
+};
 use super::*;
+use crate::limits::{MAX_CLOUD_ENTRIES, MAX_CLOUD_TEXT_BYTES};
 
 fn sample() -> Vec<Record> {
     vec![
@@ -71,6 +74,7 @@ fn hand_written_v40_bytes() {
             kind: Some("game".into()),
             parent: Some(5),
             cloud: Some(true),
+            ..AppInfo::default()
         },
         "a file count alone means Steam Cloud"
     );
@@ -113,7 +117,171 @@ fn hand_written_v41_bytes() {
             kind: Some("DLC".into()),
             parent: None,
             cloud: Some(true),
+            ..AppInfo::default()
         }
+    );
+}
+
+/// A `ufs` section with two save files and one root override, the shape a
+/// real appinfo has (made-up game, made-up paths).
+fn cloud_ufs() -> Vec<(&'static str, Node)> {
+    let platforms = tree(vec![("1", Node::Str("Windows".into()))]);
+    let first = tree(vec![
+        ("root", Node::Str("WinAppDataLocalLow".into())),
+        ("path", Node::Str("Studio\\Game\\{64BitSteamID}".into())),
+        ("pattern", Node::Str("*.sav".into())),
+        ("platforms", platforms),
+        ("recursive", Node::I32(1)),
+        ("siblings", Node::Str("x".into())),
+    ]);
+    let second = tree(vec![
+        ("ROOT", Node::Str("gameinstall".into())),
+        ("path", Node::Str("saves".into())),
+        ("pattern", Node::Str("*".into())),
+        ("recursive", Node::Str("0".into())),
+    ]);
+    let transform = tree(vec![
+        ("find", Node::Str("Studio".into())),
+        ("replace", Node::Str("studio".into())),
+    ]);
+    let over = tree(vec![
+        ("root", Node::Str("WinAppDataLocalLow".into())),
+        ("os", Node::Str("MacOS".into())),
+        ("oscompare", Node::Str("=".into())),
+        ("useinstead", Node::Str("MacAppSupport".into())),
+        ("addpath", Node::Str("Extra".into())),
+        ("pathtransforms", tree(vec![("0", transform)])),
+    ]);
+    vec![
+        ("quota", Node::I32(1000)),
+        ("maxnumfiles", Node::I32(10)),
+        ("savefiles", tree(vec![("0", first), ("1", second)])),
+        ("rootoverrides", tree(vec![("0", over)])),
+    ]
+}
+
+#[test]
+fn steam_cloud_files_and_overrides_are_kept_as_written() {
+    for version in [40, 41] {
+        let data = file(version, &[with_ufs_tree(app(9, "G", "Game"), cloud_ufs())]);
+        let info = &parse(&data).unwrap().apps[&9];
+        assert_eq!(info.cloud, Some(true));
+        assert!(!info.too_many_entries);
+        assert_eq!(
+            info.save_files,
+            vec![
+                CloudSaveFile {
+                    root: "WinAppDataLocalLow".into(),
+                    path: "Studio\\Game\\{64BitSteamID}".into(),
+                    pattern: "*.sav".into(),
+                    recursive: true,
+                    platforms: vec!["Windows".into()],
+                },
+                CloudSaveFile {
+                    root: "gameinstall".into(),
+                    path: "saves".into(),
+                    pattern: "*".into(),
+                    recursive: false,
+                    platforms: vec![],
+                },
+            ],
+            "version {version}"
+        );
+        assert_eq!(
+            info.root_overrides,
+            vec![CloudRootOverride {
+                root: "WinAppDataLocalLow".into(),
+                os: Some("MacOS".into()),
+                os_compare: Some("=".into()),
+                use_instead: Some("MacAppSupport".into()),
+                add_path: Some("Extra".into()),
+                path_transforms: vec![("Studio".into(), "studio".into())],
+            }]
+        );
+    }
+}
+
+#[test]
+fn hand_written_save_file_bytes() {
+    // Written byte by byte from the format, not by the test writer.
+    let mut kv: Vec<u8> = Vec::new();
+    kv.extend(b"\x00appinfo\x00");
+    kv.extend(b"\x00ufs\x00");
+    kv.extend(b"\x02quota\x00\x01\x00\x00\x00");
+    kv.extend(b"\x00savefiles\x00\x00" as &[u8]);
+    kv.extend(b"0\x00"); // entry "0"
+    kv.extend(b"\x01root\x00WinMyDocuments\x00");
+    kv.extend(b"\x01path\x00My Games/G\x00");
+    kv.extend(b"\x01pattern\x00*\x00");
+    kv.extend(b"\x08"); // end of entry
+    kv.extend(b"\x08"); // end of savefiles
+    kv.extend(b"\x08\x08\x08"); // ufs, appinfo, record
+    let mut data = b"\x28\x44\x56\x07\x01\x00\x00\x00".to_vec();
+    data.extend(record(11, &kv));
+    data.extend(b"\x00\x00\x00\x00");
+    let parsed = parse(&data).unwrap();
+    assert_eq!(parsed.bad_records, 0);
+    assert_eq!(
+        parsed.apps[&11].save_files,
+        vec![CloudSaveFile {
+            root: "WinMyDocuments".into(),
+            path: "My Games/G".into(),
+            pattern: "*".into(),
+            ..CloudSaveFile::default()
+        }]
+    );
+}
+
+#[test]
+fn savefiles_outside_ufs_are_not_taken() {
+    let mut record = app(9, "G", "Game");
+    if let Node::Obj(top) = &mut record.tree
+        && let Some((_, Node::Obj(children))) = top.first_mut()
+    {
+        let entry = tree(vec![("root", Node::Str("gameinstall".into()))]);
+        children.push(("savefiles".into(), tree(vec![("0", entry)])));
+    }
+    let data = file(41, &[record]);
+    assert!(parse(&data).unwrap().apps[&9].save_files.is_empty());
+}
+
+#[test]
+fn an_app_over_the_cloud_caps_keeps_none_of_its_entries() {
+    let entry = || {
+        tree(vec![
+            ("root", Node::Str("gameinstall".into())),
+            ("pattern", Node::Str("*.sav".into())),
+        ])
+    };
+    let names: Vec<String> = (0..=MAX_CLOUD_ENTRIES).map(|i| i.to_string()).collect();
+    let many = tree(names.iter().map(|n| (n.as_str(), entry())).collect());
+    let long = tree(vec![(
+        "0",
+        tree(vec![
+            ("root", Node::Str("gameinstall".into())),
+            ("path", Node::Str("a".repeat(MAX_CLOUD_TEXT_BYTES + 1))),
+        ]),
+    )]);
+    for (i, files) in [many, long].into_iter().enumerate() {
+        let ufs = vec![("quota", Node::I32(1)), ("savefiles", files)];
+        let data = file(41, &[with_ufs_tree(app(9, "G", "Game"), ufs)]);
+        let info = &parse(&data).unwrap().apps[&9];
+        assert!(info.too_many_entries, "case {i}");
+        assert!(info.save_files.is_empty(), "case {i}");
+        assert_eq!(info.cloud, Some(true), "case {i}: still a cloud game");
+    }
+    // Exactly at the cap is fine.
+    let at_cap = tree(
+        names[..MAX_CLOUD_ENTRIES]
+            .iter()
+            .map(|n| (n.as_str(), entry()))
+            .collect(),
+    );
+    let ufs = vec![("quota", Node::I32(1)), ("savefiles", at_cap)];
+    let data = file(41, &[with_ufs_tree(app(9, "G", "Game"), ufs)]);
+    assert_eq!(
+        parse(&data).unwrap().apps[&9].save_files.len(),
+        MAX_CLOUD_ENTRIES
     );
 }
 

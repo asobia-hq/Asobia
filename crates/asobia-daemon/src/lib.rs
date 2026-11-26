@@ -36,6 +36,7 @@
 //! | `library` | Steam scan into the store, and the store into the served list |
 //! | `accounts` | the store accounts of each game, with their names cleaned |
 //! | `manual` | the games added by hand: the games file into the store, `library.inspect`, `library.add` |
+//! | `save_sources` | where saves are when nobody gave rules: Steam Cloud of the last scan, the ludusavi manifest |
 //! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*` |
 //! | `install` | `game.install`: `steam://install/<appid>` through the system's link handler |
 //! | `launch` | `game.launch`, `jobs.cancel`: the launch pipeline on a thread per game, the providers that launch, where the saves are |
@@ -53,6 +54,7 @@ pub mod library;
 pub mod log;
 pub mod manual;
 pub mod methods;
+pub mod save_sources;
 pub mod serve;
 pub mod settings;
 pub mod trailers;

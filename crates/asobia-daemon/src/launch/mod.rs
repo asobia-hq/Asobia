@@ -28,7 +28,7 @@
 //! |---|---|
 //! | `mod.rs` | [`Launcher`]: start, follow, cancel, the play state of each game |
 //! | `providers.rs` | [`Providers`]: which provider launches a copy |
-//! | `home.rs` | where the saves are, the restores, the device id |
+//! | `home.rs` | where the saves are (the user's rules, else `save_sources`), the restores, the device id |
 //! | `errors.rs` | the pipeline's errors as protocol errors |
 
 mod errors;
@@ -72,6 +72,13 @@ use crate::log::Log;
 
 pub use providers::Providers;
 
+use crate::save_sources::SaveSources;
+use home::PlaceholderValues;
+
+/// How long a launch waits for the first scan of the daemon (it brings the guessed save
+/// rules and the account ids).
+const FIRST_SCAN_WAIT: Duration = Duration::from_secs(5);
+
 /// The method name a launch's jobs carry in `job.progress`.
 pub const OPERATION: &str = "game.launch";
 
@@ -107,6 +114,8 @@ pub struct LaunchSetup {
     pub vault_dir: PathBuf,
     pub world: LaunchWorld,
     pub log: Arc<Log>,
+    /// Where the saves of games without rules of the user's are (Steam Cloud, ludusavi).
+    pub sources: Arc<SaveSources>,
 }
 
 /// The daemon's launches; see the module docs.
@@ -137,6 +146,7 @@ struct Prepared {
     copy: StoredCopy,
     provider: Arc<dyn LibraryProvider>,
     saves: Option<GameSaves>,
+    values: PlaceholderValues,
     lock: File,
 }
 
@@ -178,16 +188,28 @@ impl Launcher {
             return Err(RpcError::new(codes::LAUNCH_ALREADY_RUNNING));
         }
         let (copy, provider) = self.copy_to_launch(&key)?;
-        let saves =
-            home::save_rules(&self.setup.store, &self.setup.data_dir, &key).map_err(|m| {
+        // The guessed rules and the account ids come with the first scan: a launch
+        // right after the daemon started waits for it a little.
+        self.setup.library.wait_ready(FIRST_SCAN_WAIT, || false);
+        let sources = &self.setup.sources;
+        let located = home::save_rules(&self.setup.store, &self.setup.data_dir, &key, sources)
+            .map_err(|m| {
                 self.setup
                     .log
                     .line(&format!("launch: save rules unreadable: {m}"));
                 RpcError::new(codes::LAUNCH_PREFLIGHT_FAILED)
             })?;
-        if saves.is_none() && pre_snapshot != PreSnapshot::Skip {
+        if located.is_none() && pre_snapshot != PreSnapshot::Skip {
             return Err(RpcError::new(codes::LAUNCH_UNKNOWN_SAVE_PATHS));
         }
+        let (saves, game_values) = match located {
+            Some((saves, values)) => (Some(saves), values),
+            None => (None, Vec::new()),
+        };
+        let values = PlaceholderValues {
+            store_user_ids: sources.store_user_ids(&copy.provider.0),
+            game: game_values,
+        };
         let job = JobId(Uuid::now_v7().to_string());
         let cancel = CancelFlag::new();
         // Checked again with the slots held: two calls at once get one launch.
@@ -235,6 +257,7 @@ impl Launcher {
             copy,
             provider,
             saves,
+            values,
             lock,
         };
         let launcher = Arc::clone(self);
@@ -386,6 +409,7 @@ impl Launcher {
             &setup.data_dir,
             &setup.vault_dir,
             &launch_of.copy.record,
+            &launch_of.values,
         );
         let mut saves = VaultSaves::new(&home, launch_of.saves);
         let mut sessions =

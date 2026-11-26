@@ -1024,10 +1024,13 @@ which is always correct, only less live.
 - The daemon picks no `seed_color` from a cover yet; the window takes the
   colour from the cover picture itself meanwhile (`client/src/cover_seed.rs`).
   The game page's colours come from the cover too, not from the hero art.
-- Launching: the daemon has no save rules for Steam games yet, so every
-  Steam launch asks "launch without a copy?". It closes no open session a
-  dead launch left of another game at start (the next launch of that game
-  does), and it does not notice launches outside Asobia. A real Steam launch
+- Launching: a Steam game without rules of the user's gets the guessed
+  rules of `save-paths.md` (Steam Cloud and the ludusavi manifest); a game
+  neither knows still asks "launch without a copy?". The Steam Cloud setup
+  comes with the daemon's first scan (a launch waits up to 5 s for it).
+  The daemon closes no open session a dead launch left of another game at
+  start (the next launch of that game does), and it does not notice
+  launches outside Asobia. A real Steam launch
   was never run by a test (on purpose: tests start no store client).
 - Subscriptions to event topics, `core.shutdown`, `ui.requestShow` and the
   rest of the method catalogue of the architecture plan.

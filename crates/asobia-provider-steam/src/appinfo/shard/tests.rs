@@ -144,6 +144,7 @@ fn hand_written_v42_bytes() {
             kind: Some("Game".into()),
             parent: None,
             cloud: Some(true),
+            ..AppInfo::default()
         },
         "kind and parent come from the KeyValues, not the summary"
     );

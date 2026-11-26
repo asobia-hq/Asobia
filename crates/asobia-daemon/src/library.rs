@@ -19,13 +19,13 @@
 //! games added by hand (`manual.rs`) come with their program's icon and
 //! its colour.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use asobia_api::{
-    AssetKind, EntryKind, HealthState, HostApi, InstallState, LibraryProvider, LocalAsset,
-    ProviderError, ProviderId, ScanRequest,
+    AssetKind, CloudInfo, EntryKind, HealthState, HostApi, InstallState, LibraryProvider,
+    LocalAsset, ProviderError, ProviderId, ScanRequest, StoreUserId,
 };
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamProvider};
 use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
@@ -324,6 +324,13 @@ pub struct SyncSummary {
     /// Issues the provider reported (files skipped, folders missing).
     pub issues: usize,
     pub health: Option<HealthState>,
+    /// The Steam Cloud setup of each playable app the scan saw, by app id
+    /// (layer 1 of the save rules, `save_sources.rs`). Kept in memory only: the
+    /// database does not hold it.
+    pub cloud: BTreeMap<String, CloudInfo>,
+    /// The values of `<storeUserId>` for Steam games (both forms of each account
+    /// with a `userdata` folder; `Debug` hides them).
+    pub store_user_ids: Vec<StoreUserId>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -361,6 +368,7 @@ pub fn sync_steam(
     let mut summary = SyncSummary {
         issues: report.health.issues.len(),
         health: Some(report.health.state),
+        store_user_ids: report.store_user_ids.clone(),
         ..SyncSummary::default()
     };
     store
@@ -374,6 +382,11 @@ pub fn sync_steam(
                 }
             }
             for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
+                if copy.cloud != CloudInfo::default() {
+                    summary
+                        .cloud
+                        .insert(copy.external_id.0.clone(), copy.cloud.clone());
+                }
                 let Ok(key) = GameKey::new(format!("steam-{}", copy.external_id.0)) else {
                     summary.skipped += 1;
                     continue;

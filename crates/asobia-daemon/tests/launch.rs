@@ -27,7 +27,7 @@ use asobia_daemon::{Config, LaunchWorld, Outcome, Outside, run_with_launch};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::opener::{Opener, StoreLink};
-use asobia_provider_steam::test_support::{app, file};
+use asobia_provider_steam::test_support::{Node, app, file, tree, with_ufs_tree};
 use asobia_rpc::methods::events::{GameStateChanged, JobProgress, JobState};
 use asobia_rpc::methods::jobs::{JobId, JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams, LaunchResult, PreSnapshotPolicy};
@@ -457,6 +457,78 @@ fn a_game_with_save_rules_gets_a_copy_before_and_after_and_its_play_time() {
             .is_file()
     );
     assert!(asobia_launch_host::take_game_lock(&s.data, &key).is_ok());
+}
+
+/// App 10 with a Steam Cloud setup: Auto-Cloud files in its install folder and
+/// Steam's storage API folder of account 1001 (made-up data).
+fn with_steam_cloud(s: &Setup) {
+    let entry = tree(vec![
+        ("root", Node::Str("gameinstall".into())),
+        ("path", Node::Str("saves".into())),
+        ("pattern", Node::Str("*.sav".into())),
+    ]);
+    let ufs = vec![
+        ("quota", Node::I32(1_000_000)),
+        ("maxnumfiles", Node::I32(10)),
+        ("savefiles", tree(vec![("0", entry)])),
+    ];
+    write(
+        &s.steam.join("appcache/appinfo.vdf"),
+        file(
+            41,
+            &[
+                with_ufs_tree(app(10, "Fake Ten", "Game"), ufs),
+                app(70, "Fake Seventy", "Game"),
+            ],
+        ),
+    );
+    write(
+        &s.steam.join("userdata/1001/10/remote/profile.dat"),
+        "cloud data",
+    );
+}
+
+#[test]
+fn a_steam_game_without_rules_is_copied_where_steam_cloud_keeps_its_files() {
+    let s = setup("cloud", true);
+    with_steam_cloud(&s);
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Required))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    fake.exit();
+    heard.until(&events, |h| h.end_of(&ticket.job).is_some());
+    let end = heard.end_of(&ticket.job).unwrap();
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    client.close();
+    stop(&stop_flag, daemon);
+
+    let vault = Vault::open(&s.data.join("vault")).unwrap();
+    let key = GameKey::new("steam-10").unwrap();
+    let manifests = vault.list_game_manifests(&key).unwrap();
+    let before = vault.read_manifest(&manifests[0]).unwrap();
+    assert_eq!(before.kind, SnapshotKind::PreLaunch);
+    assert!(before.complete, "{:?}", before.skipped);
+    let mut found: Vec<(String, String)> = before
+        .entries
+        .iter()
+        .map(|e| (e.root.as_str().to_owned(), e.path.as_str().to_owned()))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("base".to_owned(), "saves/slot1.sav".to_owned()),
+            (
+                "root".to_owned(),
+                "userdata/1001/10/remote/profile.dat".to_owned()
+            ),
+        ]
+    );
 }
 
 #[test]

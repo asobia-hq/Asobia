@@ -3,8 +3,8 @@
 //!
 //! | Question | Answer |
 //! |---|---|
-//! | where the saves are | the game's rules in the database (`save_config`), else the command line's games file (`games.json`) |
-//! | what the placeholders mean | the computer's known folders, plus the copy's `<root>` and `<base>` |
+//! | where the saves are | the game's rules in the database (`save_config`), else the command line's games file (`games.json`), else the guessed layers of `save_sources` |
+//! | what the placeholders mean | the computer's known folders, the copy's `<root>`, `<base>` and `<storeGameId>`, the last scan's `<storeUserId>`, the manifest's `<game>` |
 //! | which restore ran last | the newer of the database's record and `restores.json`'s |
 //! | which device this is | `device.json` in the data folder, the command line's file (made on first use) |
 //! | where the vault is | `vault` in the data folder, or `ASOBIA_VAULT` (`Config::vault_dir`) |
@@ -18,12 +18,21 @@ use std::path::{Path, PathBuf};
 use asobia_api::CopyRecord;
 use asobia_launch_host::{GameSaves, LastRestore, SaveHome};
 use asobia_provider_manual::games_file::{GAMES_FILE, GamesFile};
-use asobia_saves::{Anchor, Exclusion, GameInfo, GameKey, Placeholders, SaveRule};
+use asobia_saves::{Anchor, Exclusion, GameInfo, GameKey, Placeholders, SaveRule, Var};
 use asobia_store::{CliData, RestoreState, Store};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::save_sources::{self, Located, SaveSources};
+
 const DEVICE_FILE: &str = "device.json";
+
+/// The values of a launch's value placeholders (see [`DaemonHome::new`]).
+#[derive(Debug, Clone, Default)]
+pub struct PlaceholderValues {
+    pub store_user_ids: Vec<String>,
+    pub game: Vec<String>,
+}
 
 /// One launch's view of the saves.
 pub struct DaemonHome {
@@ -35,8 +44,17 @@ pub struct DaemonHome {
 
 impl DaemonHome {
     /// The known folders of this computer, with `<root>` and `<base>` from `copy` when
-    /// they are local absolute folders.
-    pub fn new(store: Store, data_dir: &Path, vault_dir: &Path, copy: &CopyRecord) -> Self {
+    /// they are local absolute folders, and the value placeholders: `<storeGameId>`
+    /// from the copy, `<storeUserId>` from the provider's last scan (`user_ids`),
+    /// `<game>` from the rules' source (`game_values`). A value that is not a plain
+    /// name is left out (the save engine refuses it), so its rules stay unresolved.
+    pub fn new(
+        store: Store,
+        data_dir: &Path,
+        vault_dir: &Path,
+        copy: &CopyRecord,
+        values: &PlaceholderValues,
+    ) -> Self {
         let os = asobia_platform::host_os();
         let mut places = asobia_launch_host::places::this_computer();
         for (anchor, dir) in [
@@ -47,6 +65,15 @@ impl DaemonHome {
                 // Not absolute: the rules using it stay unresolved, which is right.
                 let _ = places.set_folder(anchor, PathBuf::from(dir.as_str()));
             }
+        }
+        if let Some(id) = &copy.save_roots.store_game_id {
+            let _ = places.add_value(Var::StoreGameId, id.clone());
+        }
+        for id in &values.store_user_ids {
+            let _ = places.add_value(Var::StoreUserId, id.clone());
+        }
+        for name in &values.game {
+            let _ = places.add_value(Var::Game, name.clone());
         }
         Self {
             store,
@@ -106,15 +133,61 @@ impl SaveHome for DaemonHome {
     }
 }
 
-/// Where a game's saves are, as the daemon knows it: the database's rules, else the
-/// command line's games file. `Ok(None)`: nobody knows. A rule the save engine cannot
-/// read makes the whole game unknown (a launch must not take half a copy and call it
-/// whole).
+/// Where a game's saves are, in the layers of `save_sources.rs`: the user's rules
+/// alone when there are any, else the guessed layers (Steam Cloud and the ludusavi
+/// manifest) joined. An empty [`Located`]: nobody knows.
+pub fn locate(
+    store: &Store,
+    data_dir: &Path,
+    key: &GameKey,
+    sources: &SaveSources,
+) -> Result<(GameInfo, Located), String> {
+    let (info, user) = user_rules(store, data_dir, key)?;
+    match user {
+        Some(Some(user)) => {
+            return Ok((info, save_sources::from_user(user.rules, user.exclusions)));
+        }
+        // Rules a person wrote that cannot be read are never swapped for a guess.
+        Some(None) => return Ok((info, Located::default())),
+        None => {}
+    }
+    let located = sources.guessed(info.ext.get(STEAM_NAMESPACE).map(String::as_str));
+    Ok((info, located))
+}
+
+/// The game's own rules, as a launch takes them: `None` when nobody gave any.
 pub fn save_rules(
     store: &Store,
     data_dir: &Path,
     key: &GameKey,
-) -> Result<Option<GameSaves>, String> {
+    sources: &SaveSources,
+) -> Result<Option<(GameSaves, Vec<String>)>, String> {
+    let (info, located) = locate(store, data_dir, key, sources)?;
+    if located.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((
+        GameSaves {
+            info,
+            rules: located.save_rules(),
+            exclusions: located.exclusions,
+        },
+        located.game_values,
+    )))
+}
+
+/// The namespace of Steam app ids in a game's external ids.
+const STEAM_NAMESPACE: &str = "steam";
+
+/// Rules a person gave: the database's rules, else the command line's games file.
+/// `Ok((info, None))`: nobody gave any; `Some(None)`: a rule the save engine cannot
+/// read, which makes the whole game unknown (a launch must not take half a copy and
+/// call it whole).
+fn user_rules(
+    store: &Store,
+    data_dir: &Path,
+    key: &GameKey,
+) -> Result<(GameInfo, Option<Option<GameSaves>>), String> {
     let owned = key.clone();
     let (game, config) = store
         .read(move |r| Ok((r.game(&owned)?, r.save_config(&owned)?)))
@@ -127,11 +200,12 @@ pub fn save_rules(
         ext: game.map(|g| g.ext).unwrap_or_default(),
     };
     if let Some(config) = config.filter(|c| !c.rules.is_empty()) {
-        return Ok(Some(GameSaves {
-            info,
+        let saves = GameSaves {
+            info: info.clone(),
             rules: config.rules,
             exclusions: config.exclusions,
-        }));
+        };
+        return Ok((info, Some(Some(saves))));
     }
     // The games file in its one format (`asobia_provider_manual::games_file`), shared with
     // the command line and the games the window adds.
@@ -144,7 +218,7 @@ pub fn save_rules(
         .and_then(|f| f.games.get(key.as_str()))
         .filter(|g| !g.rules.is_empty())
     else {
-        return Ok(None);
+        return Ok((info, None));
     };
     let rules: Option<Vec<SaveRule>> = entry
         .rules
@@ -156,14 +230,15 @@ pub fn save_rules(
         .iter()
         .map(|t| Exclusion::parse(t).ok())
         .collect();
-    Ok(match (rules, exclusions) {
+    let saves = match (rules, exclusions) {
         (Some(rules), Some(exclusions)) => Some(GameSaves {
-            info,
+            info: info.clone(),
             rules,
             exclusions,
         }),
         _ => None,
-    })
+    };
+    Ok((info, Some(saves)))
 }
 
 #[derive(Serialize, Deserialize)]
