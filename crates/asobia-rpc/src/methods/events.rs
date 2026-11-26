@@ -43,7 +43,8 @@ pub struct JobProgress {
     /// Only with state `done`. Per operation:
     /// `saves.snapshot` gives `{"snapshot": SnapshotSummary}` (or
     /// `{"snapshot": null}` when nothing changed since the last one);
-    /// `saves.restore` and `saves.undo` give `{"undo": SnapshotId}`.
+    /// `saves.restore` and `saves.undo` give `{"undo": SnapshotId}`;
+    /// `game.launch` gives a [`LaunchResult`](super::launch::LaunchResult).
     #[serde(default)]
     pub result: Option<Value>,
     /// Only with state `failed`.
@@ -105,4 +106,11 @@ pub struct GameStateChanged {
     #[serde(default)]
     pub session: Option<String>,
     pub since: Timestamp,
+    /// With `idle` after a session (protocol 1.4): the game's play time now, as the
+    /// library shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playtime_s: Option<u64>,
+    /// With `idle` after a session (1.4): when it was last played.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_played: Option<Timestamp>,
 }

@@ -1,0 +1,670 @@
+//! `game.launch` and `jobs.cancel` against a fake Steam folder, over the real channel,
+//! with the real pipeline, store and vault, but fake processes and a fast clock.
+//!
+//! Nothing is ever started: the processes port of these tests records the step it is
+//! asked to run (Steam's `-silent steam://rungameid/<id>`) and plays a game that runs
+//! until the test lets it exit. The clock moves as fast as the pipeline sleeps (a poll
+//! of 2 s takes a millisecond), so a session of minutes takes a fraction of a second.
+//! Each test has a channel of its own (never the user's) and a data folder, a vault and a
+//! Steam folder in a temporary folder.
+//!
+//! The fake Steam: app 10 "Fake Ten" installed (its folder holds `saves/slot1.sav`), app
+//! 70 "Fake Seventy" not installed but played (so the library lists it), and Steam's
+//! program (`steam.exe`, `steam.sh`) as a file that is never run, unless a test leaves it
+//! out.
+
+#![expect(clippy::unwrap_used, reason = "test helpers, a panic fails the test")]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use asobia_api::LaunchStep;
+use asobia_core::launch::{Clock, PortError, Processes, Sample, Timings, Tracker, Watch};
+use asobia_daemon::{Config, LaunchWorld, Outcome, Outside, run_with_launch};
+use asobia_net::{Fetch, HttpsUrl, NetError};
+use asobia_platform::channel::{ChannelName, Stream};
+use asobia_platform::opener::{Opener, StoreLink};
+use asobia_provider_steam::test_support::{app, file};
+use asobia_rpc::methods::events::{GameStateChanged, JobProgress, JobState};
+use asobia_rpc::methods::jobs::{JobId, JobRef, JobsCancel};
+use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams, LaunchResult, PreSnapshotPolicy};
+use asobia_rpc::methods::library::{
+    GameGet, GameSummary, LibraryList, LibraryListParams, PlayState,
+};
+use asobia_rpc::methods::{GameId, GameRef};
+use asobia_rpc::{CallError, Client, EventStream, Limits, StreamTransport};
+use asobia_saves::{GameKey, SaveRule, SnapshotKind, Vault};
+use asobia_store::{Game, SaveConfig, Store};
+use jiff::Timestamp;
+
+/// Opens nothing and fetches nothing: these tests need neither.
+struct Nothing;
+
+impl Opener for Nothing {
+    fn open(&self, _link: &StoreLink) -> std::io::Result<()> {
+        Err(std::io::Error::other("tests open no links"))
+    }
+}
+
+impl Fetch for Nothing {
+    fn get(&self, _url: &HttpsUrl, _max_bytes: u64) -> Result<Vec<u8>, NetError> {
+        Err(NetError::Unreachable)
+    }
+}
+
+/// Runs as fast as the pipeline sleeps: every sleep moves both clocks on at once.
+struct FastClock {
+    start: Timestamp,
+    nanos: AtomicU64,
+}
+
+impl Clock for FastClock {
+    fn monotonic(&self) -> Duration {
+        Duration::from_nanos(self.nanos.load(Ordering::SeqCst))
+    }
+
+    fn wall(&self) -> Timestamp {
+        self.start
+            .checked_add(jiff::SignedDuration::try_from(self.monotonic()).unwrap())
+            .unwrap()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        let nanos = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+        self.nanos.fetch_add(nanos, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A game that runs from the moment its step is "run" until [`FakeGame::exit`]. Only
+/// records the step; starts nothing.
+#[derive(Clone, Default)]
+struct FakeGame {
+    running: Arc<AtomicBool>,
+    steps: Arc<Mutex<Vec<LaunchStep>>>,
+}
+
+impl FakeGame {
+    fn world(&self) -> LaunchWorld {
+        let game = self.clone();
+        LaunchWorld {
+            clock: Arc::new(FastClock {
+                start: Timestamp::now(),
+                nanos: AtomicU64::new(0),
+            }),
+            processes: Arc::new(move || Box::new(game.clone())),
+            timings: Timings::default(),
+        }
+    }
+
+    fn exit(&self) {
+        self.running.store(false, Ordering::SeqCst);
+    }
+
+    fn steps(&self) -> Vec<LaunchStep> {
+        self.steps.lock().unwrap().clone()
+    }
+}
+
+impl Processes for FakeGame {
+    fn running_in(&mut self, _watch: &Watch) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
+    fn start(&mut self, step: &LaunchStep, _watch: &Watch) -> Result<Box<dyn Tracker>, PortError> {
+        self.steps.lock().unwrap().push(step.clone());
+        self.running.store(true, Ordering::SeqCst);
+        Ok(Box::new(FakeTracker {
+            running: Arc::clone(&self.running),
+        }))
+    }
+}
+
+struct FakeTracker {
+    running: Arc<AtomicBool>,
+}
+
+impl Tracker for FakeTracker {
+    fn sample(&mut self) -> Result<Sample, PortError> {
+        // A store's game: seen in its install folder, never in a tree of ours.
+        Ok(Sample {
+            tree: None,
+            in_dirs: usize::from(self.running.load(Ordering::SeqCst)),
+        })
+    }
+}
+
+fn write(path: &Path, content: impl AsRef<[u8]>) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+/// The fake Steam folder under `root` (see the module docs).
+fn fake_steam(root: &Path, with_program: bool) -> PathBuf {
+    let steam = root.join("Steam");
+    let escaped = steam.to_str().unwrap().replace('\\', "\\\\");
+    write(
+        &steam.join("steamapps/libraryfolders.vdf"),
+        format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{escaped}\"\n\
+             \t\t\"apps\"\n\t\t{{\n\t\t\t\"10\"\t\t\"1\"\n\t\t}}\n\t}}\n}}\n"
+        ),
+    );
+    write(
+        &steam.join("steamapps/appmanifest_10.acf"),
+        "\"AppState\"\n{\n\t\"appid\"\t\t\"10\"\n\t\"name\"\t\t\"Fake Ten\"\n\
+         \t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"Fake Ten\"\n\t\"SizeOnDisk\"\t\t\"1000\"\n}\n",
+    );
+    write(
+        &steam.join("steamapps/common/Fake Ten/saves/slot1.sav"),
+        "level 1",
+    );
+    write(
+        &steam.join("appcache/appinfo.vdf"),
+        file(
+            41,
+            &[app(10, "Fake Ten", "Game"), app(70, "Fake Seventy", "Game")],
+        ),
+    );
+    write(
+        &steam.join("config/loginusers.vdf"),
+        "\"users\"\n{\n\t\"76561197960266729\"\n\t{\n\t\t\"PersonaName\"\t\t\"Player\"\n\
+         \t\t\"MostRecent\"\t\t\"1\"\n\t\t\"Timestamp\"\t\t\"1700000500\"\n\t}\n}\n",
+    );
+    write(
+        &steam.join("userdata/1001/config/localconfig.vdf"),
+        "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"Apps\"\n{\n\
+         \"10\"\n{\n\"LastPlayed\"\t\"1700000000\"\n\"Playtime\"\t\"1\"\n}\n\
+         \"70\"\n{\n\"LastPlayed\"\t\"1700000300\"\n\"Playtime\"\t\"0\"\n}\n}\n}\n}\n}\n}\n",
+    );
+    if with_program {
+        // Never run: the processes of these tests start nothing.
+        write(&steam.join("steam.exe"), b"not a program");
+        write(&steam.join("steam.sh"), b"not a program");
+    }
+    steam
+}
+
+fn unique_channel(tag: &str) -> ChannelName {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    ChannelName::new(&format!(
+        "asobia-test-l-{tag}-{}-{n}-{nanos}",
+        std::process::id()
+    ))
+    .unwrap()
+}
+
+struct Setup {
+    _root: tempfile::TempDir,
+    data: PathBuf,
+    steam: PathBuf,
+    config: Config,
+}
+
+fn setup(tag: &str, with_program: bool) -> Setup {
+    let root = tempfile::tempdir().unwrap();
+    let steam = fake_steam(root.path(), with_program);
+    let data = root.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let config = Config {
+        channel: unique_channel(tag),
+        data_dir: data.clone(),
+        steam_dir: Some(steam.clone()),
+        vault_dir: None,
+        linger: Duration::from_secs(60),
+        hello_within: Duration::from_secs(5),
+        max_connections: 16,
+    };
+    Setup {
+        _root: root,
+        data,
+        steam,
+        config,
+    }
+}
+
+/// Gives a game save rules in the database before the daemon starts.
+fn add_rules(s: &Setup, key: &str, title: &str, rules: &[&str]) {
+    let store = Store::open(&s.data.join("asobia.db")).unwrap();
+    let key = GameKey::new(key).unwrap();
+    let config = SaveConfig {
+        rules: rules.iter().map(|r| SaveRule::parse(r).unwrap()).collect(),
+        ..SaveConfig::default()
+    };
+    let title = title.to_owned();
+    store
+        .write(move |w| {
+            w.put_game(&Game::new(key.clone(), title, Timestamp::now()))?;
+            w.set_save_config(&key, &config, Timestamp::now())
+        })
+        .unwrap();
+    store.close().unwrap();
+}
+
+fn start(s: &Setup, world: LaunchWorld) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let config = s.config.clone();
+    let outside = Outside {
+        opener: Arc::new(Nothing),
+        fetch: Arc::new(Nothing),
+    };
+    let handle = thread::spawn(move || run_with_launch(&config, false, &flag, outside, world));
+    (stop, handle)
+}
+
+fn stop(stop: &AtomicBool, daemon: thread::JoinHandle<Outcome>) {
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+}
+
+/// Connects to the daemon in this process (retrying while it starts) and greets.
+fn connect(channel: &ChannelName) -> (Client, EventStream) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let program = std::env::current_exe().unwrap();
+    let stream = loop {
+        match Stream::connect(channel, Duration::from_secs(2), &program) {
+            Ok(stream) => break stream,
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("no daemon on the channel: {}", e.kind()),
+        }
+    };
+    let (reader, writer, _closer) = stream.into_parts();
+    let (client, events) =
+        Client::new(StreamTransport::new(reader, writer, Limits::default())).unwrap();
+    client.hello("asobia-test", "0").unwrap();
+    (client, events)
+}
+
+fn launch(id: &str, pre_snapshot: PreSnapshotPolicy) -> GameLaunchParams {
+    GameLaunchParams {
+        game: GameId(id.into()),
+        pre_snapshot,
+    }
+}
+
+fn game(id: &str) -> GameRef {
+    GameRef {
+        game: GameId(id.into()),
+    }
+}
+
+fn error_kind<T: std::fmt::Debug>(result: Result<T, CallError>) -> String {
+    match result {
+        Err(CallError::Rpc(e)) => e.kind,
+        other => panic!("not an rpc error: {other:?}"),
+    }
+}
+
+fn listed(client: &Client, id: &str) -> GameSummary {
+    client
+        .call::<LibraryList>(&LibraryListParams::default())
+        .unwrap()
+        .games
+        .into_iter()
+        .find(|g| g.id.0 == id)
+        .unwrap()
+}
+
+/// What the events of a launch told, gathered as they come.
+#[derive(Default)]
+struct Heard {
+    states: Vec<GameStateChanged>,
+    jobs: Vec<JobProgress>,
+}
+
+impl Heard {
+    /// Reads events until `done` says so, or panics after 20 s.
+    fn until(&mut self, events: &EventStream, done: impl Fn(&Heard) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(self) {
+            assert!(Instant::now() < deadline, "the events never came");
+            let Ok(event) = events.recv_timeout(Duration::from_millis(100)) else {
+                continue;
+            };
+            let params = serde_json::Value::Object(event.params);
+            match event.method.as_str() {
+                "game.state" => self.states.push(serde_json::from_value(params).unwrap()),
+                "job.progress" => self.jobs.push(serde_json::from_value(params).unwrap()),
+                _ => {}
+            }
+        }
+    }
+
+    fn last_state(&self) -> Option<PlayState> {
+        self.states.last().map(|s| s.state)
+    }
+
+    fn end_of(&self, job: &JobId) -> Option<&JobProgress> {
+        self.jobs
+            .iter()
+            .find(|j| &j.job == job && j.state.is_final())
+    }
+
+    /// The play states in order, without repeats.
+    fn path(&self) -> Vec<PlayState> {
+        let mut path: Vec<PlayState> = Vec::new();
+        for state in &self.states {
+            if path.last() != Some(&state.state) {
+                path.push(state.state);
+            }
+        }
+        path
+    }
+}
+
+#[test]
+fn a_game_with_save_rules_gets_a_copy_before_and_after_and_its_play_time() {
+    let s = setup("copies", true);
+    add_rules(&s, "steam-10", "Fake Ten", &["<base>/saves"]);
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Required))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    assert_eq!(
+        client.call::<GameGet>(&game("steam-10")).unwrap().state,
+        PlayState::Running
+    );
+    assert_eq!(listed(&client, "steam-10").state, PlayState::Running);
+    assert_eq!(listed(&client, "steam-70").state, PlayState::Idle);
+    assert_eq!(
+        error_kind(client.call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))),
+        "launch.already_running",
+        "one launch of a game at a time"
+    );
+    // Steam's plan, recorded and never run.
+    match fake.steps().as_slice() {
+        [LaunchStep::ClientCommand { client, args }] => {
+            assert!(
+                client.as_str().ends_with("steam.exe") || client.as_str().ends_with("steam.sh")
+            );
+            assert_eq!(
+                args,
+                &["-silent".to_owned(), "steam://rungameid/10".to_owned()]
+            );
+        }
+        other => panic!("not Steam's plan: {other:?}"),
+    }
+
+    // Some minutes of play, in a fraction of a second.
+    thread::sleep(Duration::from_millis(150));
+    fake.exit();
+    heard.until(&events, |h| h.end_of(&ticket.job).is_some());
+    let end = heard.end_of(&ticket.job).unwrap();
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    assert_eq!(end.operation, "game.launch");
+    let result: LaunchResult = serde_json::from_value(end.result.clone().unwrap()).unwrap();
+    assert!(result.played_s > 0, "{result:?}");
+    assert_eq!(result.after_complete, Some(true));
+    assert!(!result.game_may_still_run);
+    assert_eq!(
+        heard.path(),
+        [
+            PlayState::Launching,
+            PlayState::Running,
+            PlayState::Exiting,
+            PlayState::Idle
+        ]
+    );
+    let idle = heard.states.last().unwrap();
+    assert!(idle.session.is_none());
+    // Steam counted a minute; Asobia's own count is larger now and shown.
+    assert!(idle.playtime_s.unwrap() >= result.played_s);
+    assert_eq!(idle.playtime_s, Some(result.playtime_s));
+    let ten = listed(&client, "steam-10");
+    assert_eq!(
+        (ten.state, ten.playtime_s),
+        (PlayState::Idle, result.playtime_s)
+    );
+    assert!(ten.last_played.is_some());
+    client.close();
+    stop(&stop_flag, daemon);
+
+    // The copies before and after, in the vault of the data folder.
+    let vault = Vault::open(&s.data.join("vault")).unwrap();
+    let key = GameKey::new("steam-10").unwrap();
+    let kinds: Vec<SnapshotKind> = vault
+        .list_game_manifests(&key)
+        .unwrap()
+        .iter()
+        .map(|m| vault.read_manifest(m).unwrap().kind)
+        .collect();
+    assert_eq!(kinds, [SnapshotKind::PreLaunch, SnapshotKind::PostExit]);
+    // The session row is closed with the time played.
+    let store = Store::open(&s.data.join("asobia.db")).unwrap();
+    let sessions = store.read(|r| r.sessions_of_game(&key)).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert!(sessions[0].ended_at.is_some());
+    assert_eq!(sessions[0].played_s, result.played_s);
+    store.close().unwrap();
+    // The game's folder is as the game left it, and the lock is free again.
+    assert!(
+        s.steam
+            .join("steamapps/common/Fake Ten/saves/slot1.sav")
+            .is_file()
+    );
+    assert!(asobia_launch_host::take_game_lock(&s.data, &key).is_ok());
+}
+
+#[test]
+fn unknown_save_paths_ask_first_and_cancelling_never_ends_the_game() {
+    let s = setup("unknown", true);
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+
+    // No Steam game has save rules yet: the window must ask.
+    assert_eq!(
+        error_kind(client.call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Required))),
+        "launch.unknown_save_paths"
+    );
+    assert!(fake.steps().is_empty(), "nothing started");
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    client
+        .call::<JobsCancel>(&JobRef {
+            job: ticket.job.clone(),
+        })
+        .unwrap();
+    heard.until(&events, |h| h.end_of(&ticket.job).is_some());
+    assert_eq!(
+        heard.end_of(&ticket.job).unwrap().state,
+        JobState::Cancelled
+    );
+    assert_eq!(heard.last_state(), Some(PlayState::Idle));
+    assert!(fake.running.load(Ordering::SeqCst), "the game still runs");
+    assert_eq!(
+        error_kind(client.call::<JobsCancel>(&JobRef { job: ticket.job })),
+        "jobs.unknown_job"
+    );
+    assert_eq!(listed(&client, "steam-10").state, PlayState::Idle);
+    client.close();
+    stop(&stop_flag, daemon);
+    // No copy at all: the user said so.
+    assert!(!s.data.join("vault").join("VAULT").exists());
+}
+
+#[test]
+fn what_cannot_launch_is_refused_at_once() {
+    let s = setup("refused", true);
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, _events) = connect(&s.config.channel);
+    let skip = |id: &str| client.call::<GameLaunch>(&launch(id, PreSnapshotPolicy::Skip));
+    assert_eq!(error_kind(skip("steam-99")), "library.unknown_game");
+    assert_eq!(
+        error_kind(skip("steam-70")),
+        "launch.not_launchable",
+        "not installed"
+    );
+    assert_eq!(
+        error_kind(client.call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Unknown))),
+        "rpc.invalid_params",
+        "a demand the daemon does not know is never read as a weaker one"
+    );
+    // Another program (a restore, `asobia launch`) holds the game.
+    let key = GameKey::new("steam-10").unwrap();
+    let held = asobia_launch_host::take_game_lock(&s.data, &key).unwrap();
+    let busy = skip("steam-10");
+    assert_eq!(error_kind(busy), "launch.busy");
+    drop(held);
+    assert!(fake.steps().is_empty(), "nothing started");
+    client.close();
+    stop(&stop_flag, daemon);
+}
+
+#[test]
+fn a_launch_without_steams_program_fails_in_words() {
+    let s = setup("nosteam", false);
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))
+        .unwrap();
+    heard.until(&events, |h| h.end_of(&ticket.job).is_some());
+    let end = heard.end_of(&ticket.job).unwrap();
+    assert_eq!(end.state, JobState::Failed);
+    assert_eq!(
+        end.error.as_ref().map(|e| e.kind.as_str()),
+        Some("launch.store_not_found")
+    );
+    assert_eq!(heard.last_state(), Some(PlayState::Idle));
+    assert!(fake.steps().is_empty(), "nothing started");
+    client.close();
+    stop(&stop_flag, daemon);
+}
+
+/// Processes that panic when asked to start anything: a bug inside a launch.
+struct Broken;
+
+impl Processes for Broken {
+    fn running_in(&mut self, _watch: &Watch) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
+    fn start(&mut self, _step: &LaunchStep, _watch: &Watch) -> Result<Box<dyn Tracker>, PortError> {
+        panic!("a bug in the processes port (this test's own)");
+    }
+}
+
+/// Red team: a launch thread that panicked kept the game's slot, so the game stayed
+/// "already running" and the daemon busy until it was killed.
+#[test]
+fn a_launch_that_breaks_off_frees_its_game() {
+    let s = setup("broken", true);
+    let fake = FakeGame::default();
+    let mut world = fake.world();
+    let first = Arc::new(AtomicBool::new(true));
+    let game = fake.clone();
+    world.processes = Arc::new(move || -> Box<dyn Processes + Send> {
+        if first.swap(false, Ordering::SeqCst) {
+            Box::new(Broken)
+        } else {
+            Box::new(game.clone())
+        }
+    });
+    let (stop_flag, daemon) = start(&s, world);
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let broken = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))
+        .unwrap();
+    heard.until(&events, |h| h.end_of(&broken.job).is_some());
+    let end = heard.end_of(&broken.job).unwrap();
+    assert_eq!(end.state, JobState::Failed);
+    assert_eq!(heard.last_state(), Some(PlayState::Idle));
+    assert_eq!(listed(&client, "steam-10").state, PlayState::Idle);
+    // The game launches again, and the lock the broken launch held is free.
+    let again = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    fake.exit();
+    heard.until(&events, |h| h.end_of(&again.job).is_some());
+    assert_eq!(heard.end_of(&again.job).unwrap().state, JobState::Done);
+    client.close();
+    stop(&stop_flag, daemon);
+}
+
+#[test]
+fn the_daemon_stays_while_it_follows_a_game_and_stops_after() {
+    let mut s = setup("stays", true);
+    s.config.linger = Duration::from_millis(200);
+    let fake = FakeGame::default();
+    let (_stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    // The window goes (it unloads while the game runs): the daemon stays.
+    client.close();
+    drop(events);
+    thread::sleep(Duration::from_millis(800));
+    assert!(
+        !daemon.is_finished(),
+        "the daemon stopped while it followed a game"
+    );
+    let (client, events) = connect(&s.config.channel);
+    assert_eq!(
+        client.call::<GameGet>(&game("steam-10")).unwrap().state,
+        PlayState::Running
+    );
+    fake.exit();
+    let mut heard = Heard::default();
+    heard.until(&events, |h| h.end_of(&ticket.job).is_some());
+    assert_eq!(heard.end_of(&ticket.job).unwrap().state, JobState::Done);
+    client.close();
+    // Now nothing keeps it: it stops on its own.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !daemon.is_finished() {
+        assert!(Instant::now() < deadline, "the daemon did not stop");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+}
+
+#[test]
+fn steam_paths_stay_out_of_the_events() {
+    // The copy's folders are local data: no event, answer or error of a launch names them.
+    let s = setup("paths", true);
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    fake.exit();
+    heard.until(&events, |h| h.end_of(&ticket.job).is_some());
+    let root = s.steam.parent().unwrap().to_str().unwrap().to_owned();
+    let text = format!(
+        "{} {}",
+        serde_json::to_string(&heard.states).unwrap(),
+        serde_json::to_string(&heard.jobs).unwrap()
+    );
+    let escaped = root.replace('\\', "\\\\");
+    assert!(!text.contains(&escaped) && !text.contains(&root), "{text}");
+    client.close();
+    stop(&stop_flag, daemon);
+}

@@ -771,5 +771,269 @@
             <source>Sections</source>
             <translation>Разделы</translation>
         </message>
+        <message id="game.play_launching">
+            <source>Starting…</source>
+            <translation>Запускаю…</translation>
+        </message>
+        <message id="game.play_running">
+            <source>Playing</source>
+            <translation>Играешь</translation>
+        </message>
+        <message id="game.play_exiting">
+            <source>Saving a copy…</source>
+            <translation>Сохраняю копию…</translation>
+        </message>
+        <message id="launch.close">
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
+        <message id="launch.no_saves.title">
+            <source>Launch without a copy?</source>
+            <translation>Запустить без копии?</translation>
+        </message>
+        <message id="launch.incomplete.title">
+            <source>Launch with an incomplete copy?</source>
+            <translation>Запустить с неполной копией?</translation>
+        </message>
+        <message id="launch.trouble.title">
+            <source>Something's off with “%1”</source>
+            <translation>С «%1» что-то не так</translation>
+        </message>
+        <message id="launch.failed.title">
+            <source>“%1” didn't start</source>
+            <translation>Не получилось запустить «%1»</translation>
+        </message>
+        <message id="launch.already">
+            <source>“%1” is already running</source>
+            <translation>Игра «%1» уже запущена</translation>
+        </message>
+        <message id="launch.no_saves.body">
+            <source>I don't know where “%1” keeps its saves, so I can't make a copy of them before the game starts.</source>
+            <translation>Я не знаю, где сохранения «%1», поэтому не могу сделать их копию перед запуском.</translation>
+        </message>
+        <message id="launch.incomplete.body">
+            <source>I can't read every save file of “%1” right now, so the copy would be incomplete.</source>
+            <translation>Сейчас не могу прочитать все файлы сохранений «%1», поэтому копия будет неполной.</translation>
+        </message>
+        <message id="launch.error.not_launchable">
+            <source>“%1” isn't installed, or I can't start games of its store yet.</source>
+            <translation>Игра «%1» не установлена, или её магазин я пока не умею запускать.</translation>
+        </message>
+        <message id="launch.error.store_not_found">
+            <source>I can't find the app of this game's store on the computer. Install or repair it, then press Play again.</source>
+            <translation>Не нахожу на компьютере приложение магазина этой игры. Установи или почини его, потом снова нажми «Играть».</translation>
+        </message>
+        <message id="launch.error.busy">
+            <source>I'm working on the saves of “%1” right now (bringing a copy back, say). Try again in a moment.</source>
+            <translation>Я сейчас работаю с сохранениями «%1» (например, возвращаю копию). Попробуй чуть позже.</translation>
+        </message>
+        <message id="launch.error.game_not_seen">
+            <source>The game didn't show up. If its store shows a window, finish there and press Play again.</source>
+            <translation>Игра так и не появилась. Если магазин что-то показывает, закончи там и снова нажми «Играть».</translation>
+        </message>
+        <message id="launch.error.needs_elevation">
+            <source>The game asks for administrator rights, and then I can't follow it. Start it from its store for now.</source>
+            <translation>Игра просит права администратора, а тогда я не могу за ней следить. Пока запускай её из магазина.</translation>
+        </message>
+        <message id="launch.error.pre_snapshot_failed">
+            <source>The copy of the saves didn't work, so the game didn't start. Your saves are as they were.</source>
+            <translation>Копию сохранений сделать не получилось, поэтому игра не запущена. Сохранения остались как были.</translation>
+        </message>
+        <message id="launch.error.tracking_lost">
+            <source>I can't follow the game any more. It may still be running; I'll make the copy of its saves next time.</source>
+            <translation>Больше не могу следить за игрой. Возможно, она ещё идёт; копию сохранений сделаю в следующий раз.</translation>
+        </message>
+        <message id="launch.error.post_snapshot_failed">
+            <source>The game closed, but the copy of its saves after it didn't work. Your saves are as the game left them.</source>
+            <translation>Игра закрылась, но копию сохранений после неё сделать не получилось. Сохранения такие, какими их оставила игра.</translation>
+        </message>
+        <message id="launch.error.no_plan">
+            <source>The game's store gave me no way to start it.</source>
+            <translation>Магазин игры не сказал, как её запустить.</translation>
+        </message>
+        <message id="launch.cancel">
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message id="launch.go">
+            <source>Launch</source>
+            <translation>Запустить</translation>
+        </message>
+        <message id="launch.retry">
+            <source>Try again</source>
+            <translation>Попробовать снова</translation>
+        </message>
+        <message id="launch.ok">
+            <source>OK</source>
+            <translation>Понятно</translation>
+        </message>
+        <message id="launch.incomplete.body_n" numerus="yes">
+            <source>I can't copy %n item(s) of the saves of “%1” right now, so the copy would be incomplete.</source>
+            <translation>
+                <numerusform>Сейчас не могу скопировать %n элемент сохранений «%1», поэтому копия будет неполной.</numerusform>
+                <numerusform>Сейчас не могу скопировать %n элемента сохранений «%1», поэтому копия будет неполной.</numerusform>
+                <numerusform>Сейчас не могу скопировать %n элементов сохранений «%1», поэтому копия будет неполной.</numerusform>
+            </translation>
+        </message>
+        <message id="library.add_game">
+            <source>Add a game</source>
+            <translation>Добавить игру</translation>
+        </message>
+        <message id="library.add_game_hint">
+            <source>Add a game: pick its .exe or shortcut, or drag it onto the window</source>
+            <translation>Добавить игру: выбери её .exe или ярлык или перетащи в окно</translation>
+        </message>
+        <message id="library.empty.none_body_drag">
+            <source>Steam&apos;s games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</source>
+            <translation>Игры из Steam появятся здесь сами. Перетащи в окно .exe игры или её ярлык, и я добавлю и её.</translation>
+        </message>
+        <message id="add.one_at_a_time">
+            <source>One game at a time: drag a single .exe or shortcut</source>
+            <translation>По одной игре за раз: перетащи один .exe или ярлык</translation>
+        </message>
+        <message id="add.not_a_game">
+            <source>That doesn&apos;t look like a game. I add .exe files, shortcuts and Steam links</source>
+            <translation>Это не похоже на игру. Я добавляю .exe, ярлыки и ссылки Steam</translation>
+        </message>
+        <message id="add.dialog_title">
+            <source>Add a game</source>
+            <translation>Добавить игру</translation>
+        </message>
+        <message id="add.dialog_filter">
+            <source>Games and shortcuts</source>
+            <translation>Игры и ярлыки</translation>
+        </message>
+        <message id="add.refused.unsupported_ext">
+            <source>A .%1 file isn&apos;t a game. I add .exe files and their shortcuts</source>
+            <translation>Файл .%1 не игра. Я добавляю .exe и их ярлыки</translation>
+        </message>
+        <message id="add.refused.not_found">
+            <source>I can&apos;t find this file. Maybe it was moved?</source>
+            <translation>Не нахожу этот файл. Может, его перенесли?</translation>
+        </message>
+        <message id="add.refused.broken_shortcut">
+            <source>I can&apos;t tell where this shortcut leads. Drag the game&apos;s .exe instead</source>
+            <translation>Не понимаю, куда ведёт этот ярлык. Перетащи лучше .exe игры</translation>
+        </message>
+        <message id="add.refused.not_a_program">
+            <source>This file isn&apos;t a Windows program, even though it ends in .exe</source>
+            <translation>Это не программа Windows, хоть файл и называется .exe</translation>
+        </message>
+        <message id="add.refused.other_link">
+            <source>This is a link, not a game. Of links I only understand Steam&apos;s</source>
+            <translation>Это ссылка, а не игра. Из ссылок я понимаю только ссылки Steam</translation>
+        </message>
+        <message id="add.refused.not_local">
+            <source>I only add games from this computer&apos;s own drives</source>
+            <translation>Я добавляю игры только с дисков этого компьютера</translation>
+        </message>
+        <message id="add.refused.unreadable">
+            <source>I couldn&apos;t read this file. Try again in a moment</source>
+            <translation>Не получилось прочитать файл. Попробуй ещё раз чуть позже</translation>
+        </message>
+        <message id="add.refused.not_saved">
+            <source>I couldn&apos;t save the game. Try again in a moment</source>
+            <translation>Не получилось сохранить игру. Попробуй ещё раз чуть позже</translation>
+        </message>
+        <message id="add.refused.steam_game">
+            <source>This one comes from Steam, so I don&apos;t add it by hand</source>
+            <translation>Эта игра из Steam, её я вручную не добавляю</translation>
+        </message>
+        <message id="add.refused.no_dialog">
+            <source>I can&apos;t open the file dialog here</source>
+            <translation>Не могу открыть здесь окно выбора файла</translation>
+        </message>
+        <message id="add.refused.unsupported_service">
+            <source>This Asobia service can&apos;t add games yet</source>
+            <translation>Эта версия Asobia пока не умеет добавлять игры</translation>
+        </message>
+        <message id="add.added">
+            <source>“%1” is in your library</source>
+            <translation>«%1» теперь в библиотеке</translation>
+        </message>
+        <message id="add.looking">
+            <source>Looking at the file</source>
+            <translation>Смотрю на файл</translation>
+        </message>
+        <message id="add.overlay.looking">
+            <source>Looking at the file…</source>
+            <translation>Смотрю, что это за файл…</translation>
+        </message>
+        <message id="add.overlay.drop">
+            <source>Let go, and I&apos;ll add the game</source>
+            <translation>Отпусти, и я добавлю игру</translation>
+        </message>
+        <message id="add.overlay.many">
+            <source>One game at a time</source>
+            <translation>По одной игре за раз</translation>
+        </message>
+        <message id="add.overlay.other">
+            <source>That doesn&apos;t look like a game</source>
+            <translation>Это не похоже на игру</translation>
+        </message>
+        <message id="add.overlay.many_body">
+            <source>Drag a single .exe or shortcut</source>
+            <translation>Перетащи один .exe или ярлык</translation>
+        </message>
+        <message id="add.overlay.drop_body">
+            <source>A program, its shortcut or a Steam link</source>
+            <translation>Программа, её ярлык или ссылка Steam</translation>
+        </message>
+        <message id="add.overlay.other_body">
+            <source>I add .exe files, shortcuts and Steam links</source>
+            <translation>Я добавляю .exe, ярлыки и ссылки Steam</translation>
+        </message>
+        <message id="add.sheet.steam_title">
+            <source>A game from Steam</source>
+            <translation>Игра из Steam</translation>
+        </message>
+        <message id="add.sheet.close">
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
+        <message id="add.sheet.title_label">
+            <source>Title</source>
+            <translation>Название</translation>
+        </message>
+        <message id="add.sheet.starts_shortcut">
+            <source>Starts %1, with the shortcut&apos;s settings</source>
+            <translation>Запустится %1, с настройками ярлыка</translation>
+        </message>
+        <message id="add.sheet.starts">
+            <source>Starts %1</source>
+            <translation>Запустится %1</translation>
+        </message>
+        <message id="add.sheet.steam_in_library">
+            <source>“%1” is already in your library: Steam&apos;s games come to it by themselves.</source>
+            <translation>«%1» уже в библиотеке: игры из Steam приходят сюда сами.</translation>
+        </message>
+        <message id="add.sheet.steam_elsewhere">
+            <source>Steam&apos;s games show up here by themselves once Steam has them. Install it in Steam, and I&apos;ll show it.</source>
+            <translation>Игры из Steam появляются здесь сами, когда они есть в Steam. Установи её в Steam, и я её покажу.</translation>
+        </message>
+        <message id="add.sheet.part_of_steam">
+            <source>This is “%1” from Steam: it&apos;s in your library already.</source>
+            <translation>Это «%1» из Steam, она уже в библиотеке.</translation>
+        </message>
+        <message id="add.sheet.already">
+            <source>Already in your library as “%1”.</source>
+            <translation>Уже в библиотеке под названием «%1».</translation>
+        </message>
+        <message id="add.sheet.cancel">
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message id="add.sheet.open">
+            <source>Open</source>
+            <translation>Открыть</translation>
+        </message>
+        <message id="add.sheet.ok">
+            <source>Got it</source>
+            <translation>Понятно</translation>
+        </message>
+        <message id="add.sheet.add">
+            <source>Add</source>
+            <translation>Добавить</translation>
+        </message>
     </context>
 </TS>

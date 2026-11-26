@@ -1,7 +1,9 @@
 //! The protocol methods this daemon answers, so far what the window asks:
 //! `library.list`, (protocol 1.1) `game.install` and `game.trailer`,
 //! (protocol 1.2) `settings.get`, `settings.set`, `trailers.cache.get` and
-//! `trailers.cache.clear`, and (protocol 1.3) `game.get` (the handshake is the
+//! `trailers.cache.clear`, (protocol 1.3) `game.get`, (protocol 1.4)
+//! `game.launch` and `jobs.cancel` (`launch/`), and (protocol 1.5)
+//! `library.inspect` and `library.add` (`manual.rs`; the handshake is the
 //! server's own). Every other method is
 //! `rpc.method_not_found`; the hello names the optional features
 //! [`FEATURES`], so the window offers only what is there.
@@ -13,9 +15,12 @@ use asobia_platform::opener::Opener;
 use asobia_rpc::error::codes;
 use asobia_rpc::method::{NoParams, NoResult};
 use asobia_rpc::methods::GameRef;
+use asobia_rpc::methods::add::{AddParams, InspectParams, LibraryAdd, LibraryInspect};
+use asobia_rpc::methods::jobs::{JobRef, JobsCancel};
+use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
     GameDetails, GameGet, GameInstall, GameTrailer, GameTrailerParams, GameTrailerResult,
-    LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult, PlayState,
+    LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -27,8 +32,10 @@ use asobia_rpc::methods::settings::{
 use asobia_rpc::{CallContext, Router, RpcError};
 
 use crate::install;
+use crate::launch::Launcher;
 use crate::library::{Library, View};
 use crate::log::Log;
+use crate::manual::ManualGames;
 use crate::settings::Settings;
 use crate::trailers::{TrailerAnswer, Trailers};
 
@@ -39,13 +46,17 @@ pub const FIRST_SCAN_WAIT: Duration = Duration::from_secs(15);
 
 /// The hello's features: `game.install` and `game.trailer` (1.1),
 /// `settings.*` and `trailers.cache.*` (1.2), `game.get` with the page's
-/// pictures (1.3) are answered.
+/// pictures (1.3), `game.launch` with `jobs.cancel` (1.4), `library.inspect`
+/// and `library.add` (1.5) are answered.
 pub const FEATURES: &[&str] = &[
     "install",
     "trailers",
     "settings",
     "trailer_cache",
     "details",
+    "launch",
+    // 1.5: `library.inspect` and `library.add` (manual.rs).
+    "add_games",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -55,13 +66,39 @@ pub struct Services {
     pub opener: Arc<dyn Opener>,
     pub trailers: Arc<Trailers>,
     pub settings: Arc<Settings>,
+    pub launcher: Arc<Launcher>,
     pub log: Arc<Log>,
+    /// The games added by hand: `library.inspect`, `library.add`.
+    pub manual: Arc<ManualGames>,
 }
 
 pub fn router(library: Arc<Library>, services: Services) -> Router {
+    let router = add_game_methods(Arc::clone(&library), &services);
+    base_router(router, library, services)
+}
+
+/// `library.inspect` and `library.add` (protocol 1.5, `manual.rs`).
+fn add_game_methods(library: Arc<Library>, services: &Services) -> Router {
+    let (inspector, adder) = (Arc::clone(&library), library);
+    let (inspect, add) = (Arc::clone(&services.manual), Arc::clone(&services.manual));
+    let (inspect_log, add_log) = (Arc::clone(&services.log), Arc::clone(&services.log));
+    Router::new()
+        .method::<LibraryInspect, _>(move |params: InspectParams, ctx| {
+            ready(&inspector, ctx)?;
+            inspect.inspect(&inspector, &params.path, &inspect_log)
+        })
+        .method::<LibraryAdd, _>(move |params: AddParams, ctx| {
+            ready(&adder, ctx)?;
+            add.add(&adder, &params, &add_log)
+        })
+}
+
+/// The methods of protocol 1.0 to 1.4, added to `router`.
+fn base_router(router: Router, library: Arc<Library>, services: Services) -> Router {
     let lister = Arc::clone(&library);
     let installer = Arc::clone(&library);
     let getter = Arc::clone(&library);
+    let launch_library = Arc::clone(&library);
     let looker = library;
     let get_log = Arc::clone(&services.log);
     let install_services = services.clone();
@@ -69,7 +106,18 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
     let writer = Arc::clone(&services.settings);
     let sizer = Arc::clone(&services.trailers);
     let clearer = Arc::clone(&services.trailers);
-    Router::new()
+    let launcher = Arc::clone(&services.launcher);
+    let starter = Arc::clone(&services.launcher);
+    let canceller = Arc::clone(&services.launcher);
+    let get_states = Arc::clone(&services.launcher);
+    router
+        .method::<GameLaunch, _>(move |params: GameLaunchParams, ctx| {
+            ready(&launch_library, ctx)?;
+            starter.start(&params, ctx.events())
+        })
+        .method::<JobsCancel, _>(move |params: JobRef, _| {
+            canceller.cancel(&params.job).map(|()| NoResult {})
+        })
         .method::<SettingsGet, _>(move |params: SettingsGetParams, _| {
             reader
                 .get(&params.keys)
@@ -99,17 +147,21 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
             ready(&lister, ctx)?;
             // Read before the state (see EventBus::state_seq).
             let state_seq = ctx.events().state_seq();
-            page(&lister.view(), &params, state_seq)
+            let mut result = page(&lister.view(), &params, state_seq)?;
+            launcher.mark(&mut result.games);
+            Ok(result)
         })
         .method::<GameGet, _>(move |params: GameRef, ctx| {
             ready(&getter, ctx)?;
             // Read before the state (see EventBus::state_seq).
             let state_seq = ctx.events().state_seq();
             match getter.details(&params.game) {
-                Ok(d) => Ok(GameDetails {
+                Ok(mut d) => Ok(GameDetails {
+                    state: {
+                        d.game.state = get_states.state_of(&params.game);
+                        d.game.state
+                    },
                     game: d.game,
-                    // The daemon launches nothing yet: no game of it runs.
-                    state: PlayState::Idle,
                     snapshot_count: d.snapshot_count,
                     last_snapshot: d.last_snapshot,
                     state_seq,
@@ -248,6 +300,8 @@ mod tests {
                     protection: Protection::UnknownPaths,
                     trailer: None,
                     accounts: Vec::new(),
+                    icon: None,
+                    state: Default::default(),
                 })
                 .collect(),
         }

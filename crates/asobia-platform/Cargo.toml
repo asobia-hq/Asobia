@@ -10,8 +10,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Builders of programs and shortcuts for other crates' tests (`game_file::test_support`).
+# Never on in a release.
+test-support = []
+
 [dependencies]
 asobia-api.workspace = true
+# Icons of programs as PNG files for the window (game_file). License: see the root Cargo.toml.
+png.workspace = true
 thiserror.workspace = true
 
 # The Windows API calls of this crate. License: see the root Cargo.toml.
@@ -20,6 +27,7 @@ windows-sys = { workspace = true, features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
@@ -32,6 +40,8 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
 ] }
 

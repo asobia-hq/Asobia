@@ -95,6 +95,29 @@ pub mod codes {
     pub const INVALID_SETTING: Code = code(1402, "settings.invalid_value", false);
     /// `settings.set`: the database could not be written just now.
     pub const SETTING_NOT_SAVED: Code = code(1403, "settings.not_saved", true);
+    /// `library.inspect`, `library.add`: not a program, a shortcut or a
+    /// Steam link (`params.ext`: the file's extension, when it is a short
+    /// plain one).
+    pub const ADD_UNSUPPORTED_FILE: Code = code(1501, "add.unsupported_file", false);
+    /// The file, or the shortcut's target, is not there.
+    pub const ADD_NOT_FOUND: Code = code(1502, "add.not_found", false);
+    /// A shortcut that does not say where it leads in a way Asobia reads.
+    pub const ADD_BROKEN_SHORTCUT: Code = code(1503, "add.broken_shortcut", false);
+    /// It says `.exe`, but it is not a Windows program.
+    pub const ADD_NOT_A_PROGRAM: Code = code(1504, "add.not_a_program", false);
+    /// A `.url` that is not a Steam game (a web page, another launcher).
+    pub const ADD_OTHER_LINK: Code = code(1505, "add.other_link", false);
+    /// Not on this computer's own drives (a network share, a link or a
+    /// junction on the way).
+    pub const ADD_NOT_LOCAL: Code = code(1506, "add.not_local", false);
+    /// The file could not be read just now (no permission, a disk error).
+    pub const ADD_UNREADABLE: Code = code(1507, "add.unreadable", true);
+    /// `library.add`: the program is in the library already (`params.game`).
+    pub const ADD_ALREADY_ADDED: Code = code(1508, "add.already_added", false);
+    /// `library.add`: a Steam game; Steam's games come from Steam.
+    pub const ADD_STEAM_GAME: Code = code(1509, "add.steam_game", false);
+    /// `library.add`: the games file could not be read or written just now.
+    pub const ADD_NOT_SAVED: Code = code(1510, "add.not_saved", true);
 
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
@@ -108,6 +131,40 @@ pub mod codes {
     pub const GAME_BUSY: Code = code(2005, "saves.game_busy", true);
     /// The save engine does not know where this game keeps its saves.
     pub const UNKNOWN_PATHS: Code = code(2006, "saves.unknown_paths", false);
+
+    // ----- 3xxx: launch (protocol 1.4) ------------------------------------------
+    // 3001 to 3014 are the launch pipeline's own (`asobia_core::launch::LaunchError`,
+    // the same numbers and keys; the daemon's tests compare them); 3015 and up are
+    // the daemon's refusals before the pipeline runs.
+    /// The game runs already, or a launch of it is followed already.
+    pub const LAUNCH_ALREADY_RUNNING: Code = code(3001, "launch.already_running", false);
+    /// The provider gave no plan for another reason than the two below (`params.cause`).
+    pub const LAUNCH_NO_PLAN: Code = code(3002, "launch.no_plan", false);
+    pub const LAUNCH_UNSUPPORTED_PLAN: Code = code(3003, "launch.unsupported_plan", false);
+    /// The lock or the process list could not be checked.
+    pub const LAUNCH_PREFLIGHT_FAILED: Code = code(3004, "launch.preflight_failed", true);
+    /// Nobody knows where the saves are; launch with `pre_snapshot: "skip"` to go on.
+    pub const LAUNCH_UNKNOWN_SAVE_PATHS: Code = code(3005, "launch.unknown_save_paths", false);
+    /// The copy before the launch would miss files (`params.missing`, `params.too_many`);
+    /// `pre_snapshot: "allow_incomplete"` goes on.
+    pub const LAUNCH_PRE_SNAPSHOT_INCOMPLETE: Code =
+        code(3006, "launch.pre_snapshot_incomplete", false);
+    pub const LAUNCH_PRE_SNAPSHOT_FAILED: Code = code(3007, "launch.pre_snapshot_failed", true);
+    pub const LAUNCH_SESSION_STORE_FAILED: Code = code(3008, "launch.session_store_failed", true);
+    pub const LAUNCH_SPAWN_FAILED: Code = code(3009, "launch.spawn_failed", false);
+    pub const LAUNCH_NEEDS_ELEVATION: Code = code(3010, "launch.needs_elevation", false);
+    /// The store's client never brought the game up.
+    pub const LAUNCH_GAME_NOT_SEEN: Code = code(3011, "launch.game_not_seen", true);
+    pub const LAUNCH_TRACKING_LOST: Code = code(3012, "launch.tracking_lost", false);
+    pub const LAUNCH_POST_SNAPSHOT_FAILED: Code = code(3013, "launch.post_snapshot_failed", false);
+    /// The plan names a path that cannot be used (`params.what`).
+    pub const LAUNCH_PLAN_INVALID: Code = code(3014, "launch.plan_invalid", false);
+    /// No installed copy of the game from a store this daemon launches.
+    pub const LAUNCH_NOT_LAUNCHABLE: Code = code(3015, "launch.not_launchable", false);
+    /// The store's client (Steam) is not on this computer.
+    pub const LAUNCH_STORE_NOT_FOUND: Code = code(3016, "launch.store_not_found", false);
+    /// Another Asobia program holds the game now (a restore, a launch from the command line).
+    pub const LAUNCH_BUSY: Code = code(3017, "launch.busy", true);
 
     /// Every code above, in table order.
     pub const ALL: &[Code] = &[
@@ -134,12 +191,39 @@ pub mod codes {
         UNKNOWN_SETTING,
         INVALID_SETTING,
         SETTING_NOT_SAVED,
+        ADD_UNSUPPORTED_FILE,
+        ADD_NOT_FOUND,
+        ADD_BROKEN_SHORTCUT,
+        ADD_NOT_A_PROGRAM,
+        ADD_OTHER_LINK,
+        ADD_NOT_LOCAL,
+        ADD_UNREADABLE,
+        ADD_ALREADY_ADDED,
+        ADD_STEAM_GAME,
+        ADD_NOT_SAVED,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,
         NOTHING_TO_UNDO,
         GAME_RUNNING,
         GAME_BUSY,
         UNKNOWN_PATHS,
+        LAUNCH_ALREADY_RUNNING,
+        LAUNCH_NO_PLAN,
+        LAUNCH_UNSUPPORTED_PLAN,
+        LAUNCH_PREFLIGHT_FAILED,
+        LAUNCH_UNKNOWN_SAVE_PATHS,
+        LAUNCH_PRE_SNAPSHOT_INCOMPLETE,
+        LAUNCH_PRE_SNAPSHOT_FAILED,
+        LAUNCH_SESSION_STORE_FAILED,
+        LAUNCH_SPAWN_FAILED,
+        LAUNCH_NEEDS_ELEVATION,
+        LAUNCH_GAME_NOT_SEEN,
+        LAUNCH_TRACKING_LOST,
+        LAUNCH_POST_SNAPSHOT_FAILED,
+        LAUNCH_PLAN_INVALID,
+        LAUNCH_NOT_LAUNCHABLE,
+        LAUNCH_STORE_NOT_FOUND,
+        LAUNCH_BUSY,
     ];
 }
 

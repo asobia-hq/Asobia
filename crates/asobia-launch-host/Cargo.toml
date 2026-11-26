@@ -1,0 +1,23 @@
+[package]
+name = "asobia-launch-host"
+description = "The real-world adapters of the launch pipeline's ports, shared by the command line and the daemon."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+asobia-api.workspace = true
+asobia-core.workspace = true
+asobia-platform.workspace = true
+asobia-saves.workspace = true
+asobia-store.workspace = true
+jiff.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

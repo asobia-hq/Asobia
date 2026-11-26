@@ -1,14 +1,13 @@
 //! `asobia launch ...`: start a game through the core's launch pipeline.
 //!
-//! The pipeline itself is `asobia_core::launch`; this module only wires its
-//! ports to the real world until the daemon exists:
+//! The pipeline itself is `asobia_core::launch`; its ports are wired to the
+//! real world by `asobia-launch-host`, which the daemon uses too. What is
+//! the command line's own:
 //!
-//! | Port | Adapter | File |
+//! | Port | Adapter | Where |
 //! |---|---|---|
-//! | clock | `Instant`, the system clock, `thread::sleep` | here |
-//! | processes | `asobia-platform::processes` | `processes.rs` |
-//! | saves | `asobia-saves`, the vault of the data folder | `saves.rs` |
-//! | sessions | a lock file and `asobia.db` (`asobia-store`) | `sessions.rs` |
+//! | clock, processes, sessions | `asobia-launch-host` | shared with the daemon |
+//! | saves | `asobia-launch-host`, with the rules of the games file and `restores.json` | [`CliHome`] here |
 //! | events | lines on standard output | here |
 //! | provider | `asobia-provider-manual`, from the games file | here |
 //! | host | `os` and `stat` only | `host.rs` |
@@ -17,28 +16,26 @@
 //! `docs/spec/launch.md`.
 
 mod host;
-mod processes;
-mod saves;
-mod sessions;
 
 use std::fs::File;
-use std::path::Path;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
 
 use asobia_api::{ExternalId, HostPath, LibraryProvider, ScanRequest};
 use asobia_core::launch::{
-    CancelFlag, Clock, EventKind, Events, GameId, LaunchEvent, LaunchOptions, LaunchReport,
-    LaunchRequest, NEVER_THE_GAME, Note, Ports, PreSnapshot, Processes, SessionState, Watch,
-    launch, usable_dir,
+    CancelFlag, EventKind, Events, GameId, LaunchEvent, LaunchOptions, LaunchReport, LaunchRequest,
+    NEVER_THE_GAME, Note, Ports, PreSnapshot, Processes, SessionState, Watch, launch, usable_dir,
+};
+use asobia_launch_host::{
+    LastRestore, LockRefused, OsProcesses, SaveHome, StoreSessions, SystemClock, VaultSaves,
+    take_game_lock,
 };
 use asobia_provider_manual::{ManualGame, ManualProvider};
-use asobia_saves::GameKey;
-use jiff::Timestamp;
+use asobia_saves::{GameKey, Placeholders};
 use uuid::Uuid;
 
 use crate::args::Args;
 use crate::games::{self, GameEntry, GamesFile, LaunchEntry};
+use crate::history::{self, State};
 use crate::outcome::{Done, Fail, Outcome, describe};
 use crate::setup::Setup;
 
@@ -76,12 +73,10 @@ pub fn add(setup: &Setup, args: &Args, key: &str) -> Outcome {
         return Err(Fail::Usage("--title must not be empty".into()));
     }
     let added = !file.games.contains_key(&key);
-    let entry = file.games.entry(key.clone()).or_insert_with(|| GameEntry {
-        title: key.as_str().to_owned(),
-        rules: Vec::new(),
-        exclusions: Vec::new(),
-        launch: None,
-    });
+    let entry = file
+        .games
+        .entry(key.clone())
+        .or_insert_with(|| GameEntry::titled(key.as_str()));
     if let Some(title) = title {
         entry.title = title.to_owned();
     }
@@ -132,6 +127,7 @@ pub fn run(setup: &Setup, args: &Args, key: &str) -> Outcome {
         args: start.args,
         cwd: start.cwd.map(HostPath::new),
         install_dir: start.install_dir.map(HostPath::new),
+        icon: None,
     }]);
     let host = host::StatOnlyHost::new();
     let copy = provider
@@ -143,9 +139,10 @@ pub fn run(setup: &Setup, args: &Args, key: &str) -> Outcome {
         .ok_or_else(|| Fail::error("the manual provider lost the game"))?;
 
     let clock = SystemClock::new();
-    let mut processes = processes::OsProcesses;
-    let mut saves = saves::VaultSaves::new(setup, game);
-    let mut sessions = sessions::StoreSessions::new(setup.data_dir(), key.clone(), entry.title);
+    let mut processes = OsProcesses;
+    let home = CliHome { setup };
+    let mut saves = VaultSaves::new(&home, game);
+    let mut sessions = StoreSessions::new(setup.data_dir(), key.clone(), entry.title);
     let mut events = PrintedEvents;
     let ports = Ports {
         clock: &clock,
@@ -177,13 +174,13 @@ pub fn run(setup: &Setup, args: &Args, key: &str) -> Outcome {
 /// while `asobia launch` follows the game, and no launch starts in the
 /// middle of one. Held until the returned file is dropped.
 pub fn hold_game(data_dir: &Path, key: &GameKey) -> Result<File, Fail> {
-    match sessions::take_game_lock(data_dir, key) {
+    match take_game_lock(data_dir, key) {
         Ok(file) => Ok(file),
-        Err(sessions::LockRefused::Busy) => Err(Fail::error(format!(
+        Err(LockRefused::Busy) => Err(Fail::error(format!(
             "{key} is held by another asobia command (a launch that follows the game, \
              or another restore); try again once it has ended"
         ))),
-        Err(sessions::LockRefused::Failed(message)) => Err(Fail::error(message)),
+        Err(LockRefused::Failed(message)) => Err(Fail::error(message)),
     }
 }
 
@@ -204,6 +201,7 @@ pub fn refuse_if_game_runs(data_dir: &Path, key: &GameKey) -> Result<(), Fail> {
         args: Vec::new(),
         cwd: None,
         install_dir: start.install_dir.map(HostPath::new),
+        icon: None,
     };
     let os = asobia_platform::host_os();
     let dirs: Vec<HostPath> = game
@@ -215,7 +213,7 @@ pub fn refuse_if_game_runs(data_dir: &Path, key: &GameKey) -> Result<(), Fail> {
         dirs,
         exclude: NEVER_THE_GAME.iter().map(|n| (*n).to_owned()).collect(),
     };
-    match processes::OsProcesses.running_in(&watch) {
+    match OsProcesses.running_in(&watch) {
         Ok(false) => Ok(()),
         Ok(true) => Err(Fail::error(format!(
             "{key} is running (a program from its folder runs); close it first, nothing was \
@@ -302,33 +300,6 @@ fn absolute(text: &str, flag: &str) -> Result<String, Fail> {
         .map_err(|_| Fail::Usage(format!("{flag}: the path must be valid Unicode")))
 }
 
-/// The real clocks.
-struct SystemClock {
-    start: Instant,
-}
-
-impl SystemClock {
-    fn new() -> Self {
-        Self {
-            start: Instant::now(),
-        }
-    }
-}
-
-impl Clock for SystemClock {
-    fn monotonic(&self) -> Duration {
-        self.start.elapsed()
-    }
-
-    fn wall(&self) -> Timestamp {
-        Timestamp::now()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        thread::sleep(duration);
-    }
-}
-
 /// Events as lines: each state, each snapshot, each notice. Never a path.
 struct PrintedEvents;
 
@@ -364,5 +335,46 @@ fn notice_text(note: &Note) -> String {
             format!("the session could not be closed ({message}); the next launch closes it")
         }
         other => format!("{other:?}"),
+    }
+}
+
+/// Where the command line's saves are: the data folder and the vault of this run's
+/// options, the known folders (with `--folder` overrides), the device id of the data
+/// folder, and the restores of `restores.json`.
+struct CliHome<'s> {
+    setup: &'s Setup,
+}
+
+impl SaveHome for CliHome<'_> {
+    fn vault_dir(&self) -> &Path {
+        self.setup.vault_dir()
+    }
+
+    fn places(&self) -> &Placeholders {
+        self.setup.places()
+    }
+
+    fn never_enter(&self) -> Vec<PathBuf> {
+        self.setup.never_enter()
+    }
+
+    fn device_id(&self) -> Result<Uuid, String> {
+        self.setup
+            .device_id()
+            .map_err(|fail| fail.message().to_owned())
+    }
+
+    fn last_restore(&self, vault: Uuid, game: &GameKey) -> Result<Option<LastRestore>, String> {
+        let record = history::last_restore(self.setup.data_dir(), vault, game)
+            .map_err(|fail| fail.message().to_owned())?;
+        Ok(record.map(|r| LastRestore {
+            pre_restore: r.pre_restore,
+            target: r.target,
+            ran: r.state == State::Done,
+        }))
+    }
+
+    fn source(&self) -> &'static str {
+        "cli launch"
     }
 }

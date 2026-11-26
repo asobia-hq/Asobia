@@ -45,7 +45,43 @@ function New-SmokeCovers {
         }
     }
     New-SmokePictures $dir
+    New-SmokeIcon $dir
     return $dir
+}
+
+# The program icon the fake daemon's added games get (src/fake_add.rs, `starfall-icon.png`):
+# drawn here, a star on an amber rounded tile with a transparent edge, as a program's 256 px
+# icon looks. Made once per build folder.
+function New-SmokeIcon([string]$dir) {
+    $path = Join-Path $dir 'starfall-icon.png'
+    if (Test-Path $path) { return }
+    $bmp = [System.Drawing.Bitmap]::new(256, 256)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $tile = [System.Drawing.Drawing2D.GraphicsPath]::new()
+        $r = 56
+        $tile.AddArc(16, 16, $r, $r, 180, 90); $tile.AddArc(240 - $r, 16, $r, $r, 270, 90)
+        $tile.AddArc(240 - $r, 240 - $r, $r, $r, 0, 90); $tile.AddArc(16, 240 - $r, $r, $r, 90, 90)
+        $tile.CloseFigure()
+        $fill = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
+            [System.Drawing.Point]::new(0, 16), [System.Drawing.Point]::new(0, 240),
+            [System.Drawing.ColorTranslator]::FromHtml('#f2b544'), [System.Drawing.ColorTranslator]::FromHtml('#d4851f'))
+        $g.FillPath($fill, $tile)
+        $points = for ($i = 0; $i -lt 10; $i++) {
+            $a = -[Math]::PI / 2 + $i * [Math]::PI / 5
+            $len = if ($i % 2 -eq 0) { 82 } else { 36 }
+            [System.Drawing.PointF]::new(128 + $len * [Math]::Cos($a), 134 + $len * [Math]::Sin($a))
+        }
+        $star = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml('#fff6e3'))
+        $g.FillPolygon($star, [System.Drawing.PointF[]]$points)
+        $fill.Dispose(); $star.Dispose(); $tile.Dispose()
+        $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $g.Dispose()
+        $bmp.Dispose()
+    }
 }
 
 # The game page's pictures for the fake daemon (src/fake_daemon.rs, `game.get`), made here as

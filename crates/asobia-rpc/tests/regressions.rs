@@ -166,6 +166,8 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
             protection: asobia_rpc::methods::library::Protection::Off,
             trailer: None,
             accounts: Vec::new(),
+            icon: None,
+            state: Default::default(),
         };
         Ok(LibraryListResult {
             games: vec![game],
@@ -323,6 +325,8 @@ fn f5_a_client_that_never_reads_is_closed_and_blocks_nobody() {
             state: PlayState::Idle,
             session: None,
             since: jiff::Timestamp::UNIX_EPOCH,
+            playtime_s: None,
+            last_played: None,
         })
         .unwrap();
     }
@@ -353,6 +357,8 @@ fn f5_a_client_that_ignores_events_still_gets_answers() {
             state: PlayState::Idle,
             session: None,
             since: jiff::Timestamp::UNIX_EPOCH,
+            playtime_s: None,
+            last_played: None,
         })
         .unwrap();
     }
@@ -604,6 +610,8 @@ fn events_go_out_in_seq_order_even_from_many_threads() {
                         state: PlayState::Idle,
                         session: None,
                         since: jiff::Timestamp::UNIX_EPOCH,
+                        playtime_s: None,
+                        last_played: None,
                     })
                     .unwrap();
                 }
@@ -635,6 +643,8 @@ fn state(game: &str) -> GameStateChanged {
         state: PlayState::Idle,
         session: None,
         since: jiff::Timestamp::UNIX_EPOCH,
+        playtime_s: None,
+        last_played: None,
     }
 }
 

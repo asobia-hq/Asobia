@@ -5,12 +5,13 @@
 //!   │
 //! open asobia.db, the view of the last run
 //!   │
-//! scan thread: Steam -> store -> view, then "ready"
+//! scan thread: Steam, the games added by hand -> store -> view, then "ready"
 //! accept thread: one connection thread per client (at most MAX_CONNECTIONS)
 //! main thread: closes connections that do not greet in time, and stops
-//!              once no client was connected for `linger`
+//!              once no client was connected for `linger` and no launch runs
 //!   │
-//! stop: no more accepts, every connection closed, store closed -> Stopped
+//! stop: no more accepts, launches let go of their games, every connection
+//!       closed, store closed -> Stopped
 //! ```
 //!
 //! The channel comes first, so a second daemon gives up before it touches
@@ -32,8 +33,10 @@ use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
 use asobia_store::Store;
 
 use crate::config::Config;
+use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
 use crate::library::{Library, sync_steam};
 use crate::log::Log;
+use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
 use crate::settings::Settings;
 use crate::trailers::Trailers;
@@ -96,6 +99,18 @@ pub fn run_with(
     stop: &AtomicBool,
     outside: Outside,
 ) -> Outcome {
+    run_with_launch(config, log_to_stderr, stop, outside, LaunchWorld::system())
+}
+
+/// [`run_with`] with the launches' clocks and processes given too (tests: a fast clock
+/// and processes that start nothing).
+pub fn run_with_launch(
+    config: &Config,
+    log_to_stderr: bool,
+    stop: &AtomicBool,
+    outside: Outside,
+    world: LaunchWorld,
+) -> Outcome {
     let (listener, moved) = match take_channel(config) {
         Ok(taken) => taken,
         Err(outcome) => return outcome,
@@ -125,10 +140,35 @@ pub fn run_with(
             SteamProvider::new(SteamConfig::default())
         }
     };
+    let manual = Arc::new(ManualGames::new(
+        &config.data_dir,
+        store.clone(),
+        Arc::new(host),
+    ));
+    // The providers whose games the daemon launches: one line each.
+    let providers = Providers::new(vec![
+        Arc::new(steam.clone()),
+        // The games added by hand, as the games file says now.
+        Arc::new(ManualLaunches::new(Arc::clone(&manual))),
+    ]);
+    let launcher = Arc::new(Launcher::new(LaunchSetup {
+        store: store.clone(),
+        library: Arc::clone(&library),
+        host: Arc::new(host),
+        providers,
+        data_dir: config.data_dir.clone(),
+        vault_dir: config
+            .vault_dir
+            .clone()
+            .unwrap_or_else(|| default_vault_dir(&config.data_dir)),
+        world,
+        log: Arc::clone(&log),
+    }));
     spawn_scan(
         store.clone(),
         steam,
         host,
+        Arc::clone(&manual),
         Arc::clone(&library),
         Arc::clone(&log),
     );
@@ -149,7 +189,9 @@ pub fn run_with(
         opener: outside.opener,
         trailers,
         settings,
+        launcher: Arc::clone(&launcher),
         log: Arc::clone(&log),
+        manual,
     };
     let server = Arc::new(
         Server::new(
@@ -178,9 +220,12 @@ pub fn run_with(
         return Outcome::Failed("daemon.thread");
     };
 
-    watch(config, &connections, &log, stop);
+    watch(config, &connections, &log, stop, &|| launcher.busy());
 
     stopper.stop();
+    if !launcher.stop_all(CLOSE_WAIT) {
+        log.line("stopping while a launch did not let go of its game in time");
+    }
     let _ = accepting.join();
     connections.close_all();
     if !connections.wait_empty(CLOSE_WAIT) {
@@ -241,6 +286,7 @@ fn spawn_scan(
     store: Store,
     steam: SteamProvider,
     host: LocalHost,
+    manual: Arc<ManualGames>,
     library: Arc<Library>,
     log: Arc<Log>,
 ) {
@@ -264,6 +310,19 @@ fn spawn_scan(
                     started.elapsed().as_millis()
                 )),
                 Err(e) => scan_log.line(&format!("steam scan failed: {}", e.key())),
+            }
+            // The games added by hand (the games file), and their old icons.
+            match manual.sync(&scan_library) {
+                Ok(s) => scan_log.line(&format!(
+                    "games added by hand: {} games, {} skipped, {} removed, {} issues, icons \
+                     pruned {}",
+                    s.games,
+                    s.skipped,
+                    s.removed,
+                    s.issues,
+                    manual.prune_icons()
+                )),
+                Err(e) => scan_log.line(&format!("games added by hand: not read: {}", e.key())),
             }
             match scan_library.refresh() {
                 Ok(n) => scan_log.line(&format!("library: {n} games")),
@@ -337,9 +396,16 @@ fn serve_one(
 }
 
 /// Waits for the end: closes connections that did not greet in time, and
-/// returns once no client was connected for `linger`, the accept thread
-/// ended, or `stop` was set.
-fn watch(config: &Config, connections: &Connections, log: &Log, stop: &AtomicBool) {
+/// returns once no client was connected for `linger` while nothing kept the
+/// daemon `busy` (a launch follows a game), the accept thread ended, or
+/// `stop` was set.
+fn watch(
+    config: &Config,
+    connections: &Connections,
+    log: &Log,
+    stop: &AtomicBool,
+    busy: &dyn Fn() -> bool,
+) {
     let Ok(mut state) = connections.state.lock() else {
         return;
     };
@@ -365,8 +431,12 @@ fn watch(config: &Config, connections: &Connections, log: &Log, stop: &AtomicBoo
             ));
         }
         if state.open.is_empty() && now.duration_since(state.idle_since) >= config.linger {
-            log.line("no client for a while: stopping");
-            return;
+            if !busy() {
+                log.line("no client for a while: stopping");
+                return;
+            }
+            // A game is followed: the daemon stays, and the wait starts over once it ends.
+            state.idle_since = now;
         }
         // Wake for the next deadline, a change of the connections, or the
         // stop flag (at least once a second).

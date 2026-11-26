@@ -20,12 +20,16 @@
 //! - `ASOBIA_QML_LIVE`, `ASOBIA_QML_LIVE_MIRROR`: the live mode, only in a build with the
 //!   feature `qml-live` (`live.rs`, `scripts/live.ps1`).
 
+mod add_game;
 mod backend;
 mod cover_seed;
 mod daemon_link;
+mod fake_add;
 mod fake_daemon;
+mod fake_launch;
 mod fake_stream;
 mod hero_shade;
+mod launch_link;
 mod library_rows;
 #[cfg(feature = "qml-live")]
 mod live;

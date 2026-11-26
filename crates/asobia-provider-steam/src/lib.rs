@@ -14,7 +14,7 @@
 //! | `locate` | finds the Steam folder (setting, registry, usual places) |
 //! | `libraries` | library folders from `steamapps/libraryfolders.vdf` |
 //! | `manifests` | installed apps from `appmanifest_*.acf` |
-//! | `appinfo` | names and kinds from the binary `appcache/appinfo.vdf` |
+//! | `appinfo` | names and kinds from Steam's binary appinfo: `appcache/appinfo.vdf` (v40, v41) or the shards `appcache/appinfo/appinfo_XX.vdf` (v42) |
 //! | `accounts` | accounts from `userdata/` and `config/loginusers.vdf` |
 //! | `assets` | pictures in `appcache/librarycache/<appid>/` |
 //! | `playtime` | play time from each account's `localconfig.vdf` |
@@ -59,11 +59,14 @@ mod vdf_text;
 mod tests;
 
 /// Test fixtures for other crates (feature `test-support`): writes
-/// synthetic `appinfo.vdf` files, so a test can build a fake Steam folder
-/// on disk. Never real files: those describe someone's library.
+/// synthetic appinfo files (`appinfo.vdf` and v42 shards), so a test can
+/// build a fake Steam folder on disk. Never real files: those describe someone's library.
 #[cfg(feature = "test-support")]
 pub mod test_support {
-    pub use crate::appinfo::writer::{Node, Record, app, file, with_cloud, with_parent, with_ufs};
+    pub use crate::appinfo::writer::{
+        Node, Record, app, file, shard, shard_from_parts, shard_name, shard_of, shards, with_cloud,
+        with_parent, with_ufs,
+    };
 }
 
 use asobia_api::{

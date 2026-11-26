@@ -13,8 +13,25 @@ Text {
     property real size: Theme.iconMedium
     property bool filled: false
     property int weight: 400    // kept for call sites; the static instances are weight 400
+    // "add" (the plus) is drawn here: the bundled subset of the font has no glyph for it yet
+    // (kit/assets/fonts/NOTICE.txt). Two bars of the glyph's own measures (14 by 2 of 24).
+    readonly property bool drawn: name === "add"
 
-    text: name
+    text: drawn ? "" : name
+    Repeater {
+        model: icon.drawn ? 2 : 0
+        delegate: Rectangle {
+            required property int index
+            readonly property real long: Math.round(icon.size * 14 / 24)
+            readonly property real thick: Math.max(2, Math.round(icon.size * 2 / 24))
+            anchors.centerIn: parent
+            width: index === 0 ? long : thick
+            height: index === 0 ? thick : long
+            radius: thick / 2
+            color: icon.color
+            antialiasing: true
+        }
+    }
     textFormat: Text.PlainText
     color: Theme.contentSurface
     width: size

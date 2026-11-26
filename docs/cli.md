@@ -3,7 +3,9 @@
 The command line runs the save engine by hand: take snapshots, list them,
 put one back, undo that, check and shrink the vault. It also launches games
 added by hand through the core's launch pipeline (`asobia launch`). It runs
-everything in its own process; there is no daemon yet. Until the game
+everything in its own process, without the daemon (which launches the
+window's games with the same adapters, `crates/asobia-launch-host`, and the
+same launch locks, so the two never follow one game at once). Until the game
 library exists, a game is named on the command line and its save rules and
 its program come from a small games file.
 
@@ -89,6 +91,14 @@ otherwise only as "set by an option".
   with 1, not 2.
 - Two `add` commands at the same moment each write a whole file; the later
   one wins and the other's game is lost.
+- The daemon reads the same file (its games with a `launch` entry are the
+  library's games added by hand; a Steam game's, `steam-<app id>`, stays
+  Steam's game there, started through Steam) and adds the window's games to it
+  (`local-<title>` keys, a `launch` entry, and `icon` and `color`: the
+  program's icon as a file name in the data folder's `icons` folder, and
+  its colour `#rrggbb`). The commands keep those two fields as they are.
+  The daemon reads the file when it starts: a game added here meanwhile
+  shows in the window after the daemon's next start.
 - `launch` is optional and written by `launch add`. It holds absolute
   paths (the program, and the folders if given): the file is local data,
   and no command prints them. `saves add` keeps it, `launch add` keeps the

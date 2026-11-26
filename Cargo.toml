@@ -9,6 +9,7 @@ members = [
     "crates/asobia-rpc",
     "crates/asobia-provider-steam",
     "crates/asobia-provider-manual",
+    "crates/asobia-launch-host",
     "crates/asobia-cli",
     "crates/asobia-daemon",
     "crates/asobia-net",
@@ -32,6 +33,7 @@ asobia-rpc = { path = "crates/asobia-rpc" }
 asobia-provider-steam = { path = "crates/asobia-provider-steam" }
 asobia-provider-manual = { path = "crates/asobia-provider-manual" }
 asobia-net = { path = "crates/asobia-net" }
+asobia-launch-host = { path = "crates/asobia-launch-host" }
 
 # External crates. Versions live here only; crates write `name.workspace = true`.
 # Licenses are checked by `cargo deny check` (allowlist in deny.toml).
@@ -52,6 +54,9 @@ ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-pr
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }  # Apache-2.0 OR ISC OR MIT (ring: Apache-2.0 AND ISC)
 # Combining marks, for cleaning account names (the window uses it for search too).
 unicode-normalization = "0.1.25"                                          # MIT OR Apache-2.0
+# PNG decoding and encoding of programs' icons (asobia-platform's game_file). Pure Rust; pulls
+# crc32fast, fdeflate, flate2, miniz_oxide (MIT OR Apache-2.0, miniz_oxide also Zlib), adler2, bitflags.
+png = { version = "0.18.1", default-features = false }                    # MIT OR Apache-2.0
 libc = "0.2.191"                                                          # MIT OR Apache-2.0 (Unix API, asobia-platform only; already in the tree through getrandom)
 
 # Test-only crates.

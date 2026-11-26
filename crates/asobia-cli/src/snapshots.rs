@@ -13,9 +13,7 @@ const MIN_SHOWN_ID: usize = 8;
 /// The snapshot id in a manifest file name
 /// (`<time>-<device id>-<snapshot id>.json`), if the name has that shape.
 pub fn id_of(file_name: &str) -> Option<String> {
-    let stem = file_name.strip_suffix(".json")?;
-    let id = stem.get(stem.len().checked_sub(36)?..)?;
-    Uuid::try_parse(id).ok().map(|id| id.to_string())
+    asobia_launch_host::saves::snapshot_id_of(file_name).map(|id| id.to_string())
 }
 
 /// Finds the one snapshot of `game` that `wanted` names.

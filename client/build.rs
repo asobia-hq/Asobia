@@ -27,7 +27,10 @@ const QML_FILES: &[&str] = &[
     "qml/parts/GridScrollBar.qml",
     "qml/parts/FallbackCover.qml",
     "qml/parts/FilterSheet.qml",
+    "qml/parts/LaunchSheet.qml",
     "qml/parts/WindowControls.qml",
+    "qml/parts/AddGame.qml",
+    "qml/SmokeAddGame.qml",
 ];
 
 /// One `.ts` file per language; each becomes `asobia_<lang>.qm` under `:/i18n`.

@@ -17,7 +17,9 @@ import Asobia.App
 //   big      ASOBIA_FAKE_GAMES games (default 30000) arrive over many pages
 // The ordinary library (normal, slow, fail) also checks the accounts of a game and their
 // filter, Download on the page of a game that is not installed (the fake daemon opens
-// nothing), and a trailer that only the online lookup (game.trailer) gives.
+// nothing), Play through the fake daemon (src/fake_launch.rs, nothing is started: the
+// question for a game whose saves are unknown, an incomplete copy, the button and the play
+// time through a session), and a trailer that only the online lookup (game.trailer) gives.
 Item {
     id: smoke
 
@@ -102,6 +104,11 @@ Item {
     // The settings page, at the end of the walk.
     SmokeSettings {
         id: settingsWalk
+        smoke: smoke
+    }
+    // Adding a game of one's own, just before it.
+    SmokeAddGame {
+        id: addGameWalk
         smoke: smoke
     }
 
@@ -916,8 +923,12 @@ Item {
                 () => watch("from outside straight onto the play button's edge"), () => moveTo(button(45, 24)), 1000,
                 () => expect(true, true, 1, 1),
                 () => click(button(24, 24)), 400,
+                // Plays: the daemon starts it (the card's button moves on), asks first (the
+                // launch sheet), or the store's download opens (the snackbar says so).
                 () => smoke.check("a click on the play button plays, and does not open the page",
-                                  !shell.detailOpen && shell.snackbar.shown && shell.snackbar.message.indexOf(card.name) >= 0),
+                                  !shell.detailOpen && (shell.playStateOf(card.gameId) !== "idle" || shell.launchSheet.open
+                                                        || (shell.snackbar.shown && shell.snackbar.message.indexOf(card.name) >= 0))),
+                () => { shell.launchSheet.open = false }, 300,
                 () => click(cover()), 500,
                 () => smoke.check("a click on the cover opens the game page", shell.detailOpen),
                 () => shell.closeDetail(), 500,
@@ -1303,6 +1314,9 @@ Item {
         property bool onlineSawPartial: false
         property string onlineStateAtFrame: ""
         property real onlineOpenedAt: 0
+        // Play through the fake daemon: the play time before a session, the labels seen.
+        property real launchBefore: 0
+        property bool sawStarting: false
         // Measured play and stop cycles (ASOBIA_TRAILER_CYCLES, default 50), after `warmup`.
         readonly property int cycles: Math.max(20, parseInt(smoke.backend.env("ASOBIA_TRAILER_CYCLES")) || 50)
         readonly property int warmup: 80
@@ -1325,6 +1339,12 @@ Item {
             deadline = waitStart + ms
             waiter.start()
             return "wait"
+        }
+        // A game's play time as its row has it (the card's role, from the backend).
+        function playtimeRow(id) {
+            const row = smoke.backend.indexOf(id)
+            const c = row >= 0 ? smoke.shell.grid.itemAtIndex(row) : null
+            return c ? c.playtime : -1
         }
 
         function start() {
@@ -1521,6 +1541,121 @@ Item {
                     // The fake daemon only counts the call: nothing is opened, no store starts.
                     if (smoke.shell.selected && smoke.shell.selected.gameId === "steam-900003")
                         detail.playButton.clicked()
+                    smoke.shell.closeDetail()
+                },
+                1200,
+                // ---- Play through the fake daemon (src/fake_launch.rs; nothing is started).
+                // Quiet Orbit: nobody knows where its saves are, so the window asks first.
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    launchBefore = smoke.shell.playtimeOf("local-0193a5e2-0001", playtimeRow("local-0193a5e2-0001"))
+                    smoke.shell.play({ gameId: "local-0193a5e2-0001", name: "Quiet Orbit" })
+                    return waitFor(() => smoke.shell.launchSheet.open && smoke.shell.launchSheet.settled, 5000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
+                    smoke.check("launch: unknown save paths ask first (" + sheet.title + ": " + sheet.body() + ")",
+                                ok && sheet.mode === "no_saves" && sheet.body().indexOf("Quiet Orbit") >= 0
+                                && sheet.title === qsTrId("launch.no_saves.title"))
+                    smoke.check("launch: the question offers Launch and Cancel (" + sheet.goButton.label + ", "
+                                + sheet.cancelButton.label + ")",
+                                sheet.goButton.label === qsTrId("launch.go") && sheet.cancelButton.visible
+                                && sheet.cancelButton.label === qsTrId("launch.cancel"))
+                    smoke.check("launch: nothing starts before the answer",
+                                smoke.shell.playStateOf("local-0193a5e2-0001") === "idle")
+                    smoke.shot("-launch-no-saves")
+                    sawStarting = false
+                    sheet.goButton.clicked()
+                    return waitFor(() => {
+                        sawStarting = sawStarting || smoke.shell.playStateOf("local-0193a5e2-0001") === "launching"
+                        return smoke.shell.playStateOf("local-0193a5e2-0001") === "running"
+                    }, 6000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const card = smoke.shell.cardOf("local-0193a5e2-0001")
+                    smoke.check("launch: Launch goes on without a copy: starting, then the game runs (card: "
+                                + (card ? card.playState : "not on screen") + ")",
+                                ok && sawStarting && !smoke.shell.launchSheet.open
+                                && smoke.backend.playStateOf("local-0193a5e2-0001") === "running"
+                                && (card === null || card.playState === "running"))
+                    return waitFor(() => smoke.shell.playStateOf("local-0193a5e2-0001") === "idle", 8000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const card = smoke.shell.cardOf("local-0193a5e2-0001")
+                    const after = playtimeRow("local-0193a5e2-0001")
+                    smoke.check("launch: after the session the card says Play again and its play time grew ("
+                                + launchBefore + " -> " + after + " s)",
+                                ok && after === launchBefore + 25 * 60 && smoke.shell.playtimeOf("local-0193a5e2-0001", -1) === after
+                                && (card === null || (card.playState === "idle" && card.playtime === after)))
+                    // Saltwind Harbor: its copy would miss files; the window says so and asks.
+                    smoke.shell.play({ gameId: "steam-900005", name: "Saltwind Harbor" })
+                    return waitFor(() => smoke.shell.launchSheet.open && smoke.shell.launchSheet.settled, 6000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
+                    smoke.check("launch: an incomplete copy says what it misses and asks (" + sheet.body() + ")",
+                                ok && sheet.mode === "incomplete" && sheet.missing === 2
+                                && sheet.body().indexOf("2") >= 0 && sheet.body().indexOf("Saltwind Harbor") >= 0
+                                && sheet.goButton.label === qsTrId("launch.go"))
+                    smoke.shot("-launch-incomplete")
+                    // The keyboard's way out: Esc keeps everything as it was.
+                    Theme.keyboard = true
+                    sheet.focusFirst()
+                    smoke.backend.smokeKey(Qt.Key_Escape, 0)
+                    return waitFor(() => !sheet.open, 3000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    Theme.keyboard = false
+                    smoke.check("launch: Esc closes the question and launches nothing",
+                                ok && smoke.shell.playStateOf("steam-900005") === "idle")
+                    // The page's Play: Hollow Bell Station, never played.
+                    const row = smoke.backend.indexOf("steam-900004")
+                    const bell = row >= 0 ? grid.itemAtIndex(row) : null
+                    smoke.check("launch: the never played game is on screen", bell !== null)
+                    if (bell)
+                        smoke.shell.openDetail(bell)
+                },
+                1600,
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const detail = smoke.shell.gamePage
+                    smoke.check("game page: Play before a launch (" + detail.playButton.label + ")",
+                                detail.playButton.label === qsTrId("game.play") && detail.playtime === 0)
+                    sawStarting = false
+                    detail.playButton.clicked()
+                    return waitFor(() => {
+                        sawStarting = sawStarting || detail.playButton.label === qsTrId("game.play_launching")
+                        return detail.playButton.label === qsTrId("game.play_running")
+                    }, 6000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const detail = smoke.shell.gamePage
+                    smoke.check("game page: the button says Starting, then Playing (" + detail.playButton.label + ", "
+                                + detail.playButton.icon + ")",
+                                ok && sawStarting && detail.playButton.icon === "stadia_controller")
+                    smoke.shot("-launch-playing")
+                    return waitFor(() => detail.playButton.label === qsTrId("game.play"), 8000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const detail = smoke.shell.gamePage
+                    smoke.check("game page: after the session Play again, and the time played shows ("
+                                + detail.playtime + " s)", ok && detail.playtime === 25 * 60 && detail.lastPlayed > 0)
                     smoke.shell.closeDetail()
                 },
                 1200,
@@ -2663,7 +2798,9 @@ Item {
                 () => { settle.begin(); return "wait" },
                 () => { shell.width = resize.w0; Theme.feather = false },
                 600,
-                // The settings page last (SmokeSettings.qml): it finishes the test.
+                // Adding a game of one's own (SmokeAddGame.qml), then the settings page last
+                // (SmokeSettings.qml): it finishes the test.
+                () => { addGameWalk.begin(() => extra.next()); return "wait" },
                 () => { settingsWalk.begin(); return "wait" }
             ]
             next()

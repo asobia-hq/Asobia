@@ -82,6 +82,14 @@ impl LocalHost {
         os::check_on_disk(path)?;
         Ok(path)
     }
+
+    /// Opens a file under the same rules as [`HostApi::read_file`], for
+    /// reading parts of it (a program can be gigabytes; `game_file` reads
+    /// its headers and resources only).
+    pub fn open_file(&self, path: &HostPath) -> Result<fs::File, HostError> {
+        let path = self.on_disk(path)?;
+        os::open_regular(path)
+    }
 }
 
 /// Whether a part of a Windows path is a device name, with or without an

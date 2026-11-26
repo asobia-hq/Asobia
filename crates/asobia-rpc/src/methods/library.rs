@@ -107,6 +107,17 @@ pub struct GameSummary {
     /// known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<GameAccount>,
+    /// The program's icon of a game added by hand (protocol 1.5): the
+    /// absolute local path of a PNG in the daemon's data folder, under the
+    /// rules of [`GameSummary::cover`]. A game without a cover gets a
+    /// generated one with this icon on it, in [`GameSummary::seed_color`].
+    /// `None` (or missing, from older daemons): none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Whether Asobia is launching or following the game now (protocol 1.4). Missing
+    /// (from older daemons, and for every game nothing runs of): `idle`.
+    #[serde(default, skip_serializing_if = "PlayState::is_idle")]
+    pub state: PlayState,
 }
 
 /// The most accounts one game lists (a library page must stay small).
@@ -266,9 +277,10 @@ pub struct GameDetails {
 }
 
 /// Whether the game is running. Changes arrive as `game.state` events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayState {
+    #[default]
     Idle,
     /// Asobia is preparing the launch (snapshot before launch, ...).
     Launching,
@@ -278,6 +290,12 @@ pub enum PlayState {
     Exiting,
     #[serde(other)]
     Unknown,
+}
+
+impl PlayState {
+    pub fn is_idle(&self) -> bool {
+        *self == Self::Idle
+    }
 }
 
 #[cfg(test)]

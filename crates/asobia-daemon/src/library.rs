@@ -15,8 +15,11 @@
 //! saves are still there). Tools, DLC and redistributables never become
 //! games.
 //!
-//! Each game lists the store accounts that have it (`accounts.rs`).
+//! Each game lists the store accounts that have it (`accounts.rs`). The
+//! games added by hand (`manual.rs`) come with their program's icon and
+//! its colour.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -25,7 +28,7 @@ use asobia_api::{
     ProviderError, ProviderId, ScanRequest,
 };
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamProvider};
-use asobia_rpc::methods::library::{GameSummary, Protection};
+use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
 use asobia_rpc::methods::saves::{SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::{GameId, SnapshotId};
 use asobia_saves::{GameKey, SnapshotKind as ManifestKind};
@@ -59,6 +62,9 @@ pub struct Library {
     ready_changed: Condvar,
     /// The key of account keys (`accounts.rs`), read once.
     secret: std::sync::OnceLock<[u8; 32]>,
+    /// The colours of games added by hand (`#rrggbb`, by game id), from the
+    /// games file (`manual.rs`): their `seed_color`.
+    seeds: RwLock<HashMap<String, String>>,
 }
 
 impl Library {
@@ -75,6 +81,15 @@ impl Library {
             ready: Mutex::new(false),
             ready_changed: Condvar::new(),
             secret: std::sync::OnceLock::new(),
+            seeds: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// The colours of the games added by hand, for the next [`Library::refresh`].
+    pub fn set_seeds(&self, seeds: HashMap<String, String>) {
+        match self.seeds.write() {
+            Ok(mut kept) => *kept = seeds,
+            Err(poisoned) => *poisoned.into_inner() = seeds,
         }
     }
 
@@ -97,7 +112,13 @@ impl Library {
                 account_secret(&self.store).unwrap_or_else(|_| random_secret())
             }),
         };
-        let games = self.store.read(|r| build_games(r, host.as_ref(), secret))?;
+        let seeds = match self.seeds.read() {
+            Ok(seeds) => seeds.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        let games = self
+            .store
+            .read(|r| build_games(r, host.as_ref(), secret, &seeds))?;
         let count = games.len();
         let mut view = match self.view.write() {
             Ok(view) => view,
@@ -174,6 +195,39 @@ impl Library {
 }
 
 impl Library {
+    /// The game of the library whose installed Steam copy holds `exe`
+    /// (a program dropped from its folder): it is in the library already.
+    /// Windows paths compare without case; `None` when the store cannot be
+    /// read.
+    pub fn steam_game_holding(&self, exe: &str) -> Option<GameId> {
+        let exe = exe.replace('/', "\\").to_lowercase();
+        let view = self.view();
+        let steam = view
+            .games
+            .iter()
+            .filter(|g| g.provider == STEAM_PROVIDER_ID);
+        for game in steam {
+            let key = GameKey::new(game.id.0.clone()).ok()?;
+            let copies = self.store.read(|r| r.copies_of_game(&key)).ok()?;
+            let holds = copies.iter().any(|c| {
+                let InstallState::Installed(install) = &c.record.install else {
+                    return false;
+                };
+                let dir = install.dir.as_str().replace('/', "\\").to_lowercase();
+                let dir = dir.trim_end_matches('\\');
+                c.removed_at.is_none()
+                    && !dir.is_empty()
+                    && exe
+                        .strip_prefix(dir)
+                        .is_some_and(|rest| rest.starts_with('\\'))
+            });
+            if holds {
+                return Some(game.id.clone());
+            }
+        }
+        None
+    }
+
     /// What the game's page shows besides the listing (`game.get`): the
     /// summary as listed, the snapshot count and the newest snapshot, and
     /// the header art and logo of its copies (a plain local file now, see
@@ -381,6 +435,7 @@ fn build_games(
     r: &Reader<'_>,
     host: &dyn HostApi,
     secret: [u8; 32],
+    seeds: &HashMap<String, String>,
 ) -> Result<Vec<GameSummary>, StoreError> {
     let mut out = Vec::new();
     let mut accounts = AccountBook::new(secret);
@@ -423,7 +478,7 @@ fn build_games(
             cover: live
                 .iter()
                 .find_map(|c| cover_of(&c.record.local_assets, host)),
-            seed_color: None,
+            seed_color: seeds.get(game.key.as_str()).cloned(),
             // Not checked against the files yet: a snapshot is the best
             // sign there is, no snapshot means Asobia knows of no saves.
             protection: if has_snapshots {
@@ -433,6 +488,11 @@ fn build_games(
             },
             trailer: None,
             accounts: accounts.of_game(r, &game.key)?,
+            icon: live
+                .iter()
+                .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Icon, host)),
+            // The launcher sets it for the games it follows (`launch::Launcher::mark`).
+            state: PlayState::Idle,
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));

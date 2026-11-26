@@ -166,7 +166,7 @@ fn fake_steam(root: &Path) -> PathBuf {
     write(
         &steam.join("appcache/appinfo.vdf"),
         file(
-            29,
+            41,
             &[
                 app(10, "Fake Ten", "Game"),
                 app(20, "The Fake Twenty", "Game"),
@@ -243,6 +243,7 @@ fn setup(tag: &str) -> Setup {
         channel: unique_channel(tag),
         data_dir: data.clone(),
         steam_dir: Some(steam.clone()),
+        vault_dir: None,
         linger: Duration::from_secs(60),
         hello_within: Duration::from_secs(5),
         max_connections: 16,

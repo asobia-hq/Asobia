@@ -1,6 +1,8 @@
 //! Everything that talks to the operating system: known folders, processes,
 //! job objects, the local channel to the daemon, the provider host (file
-//! and registry reads), background processes, later tray and autostart.
+//! and registry reads), background processes, the files the user hands over
+//! as games (`game_file`: shortcuts, a program's version info and icon) and
+//! the system's file dialog (`file_picker`), later tray and autostart.
 //!
 //! This is the only crate allowed to use `windows`/`windows-sys` and
 //! OS-specific `cfg` attributes.
@@ -10,6 +12,8 @@
 
 pub mod background;
 pub mod channel;
+pub mod file_picker;
+pub mod game_file;
 pub mod host;
 pub mod known_folders;
 pub mod links;

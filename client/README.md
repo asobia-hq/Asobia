@@ -23,7 +23,11 @@ client/
     main.rs                 start-up: Qt, translation, QML engine
     backend.rs              Backend: the QML list model + the door to the daemon (cxx-qt bridge)
     daemon_link.rs          connect (or start the daemon), hello, library.list (plain Rust)
+    launch_link.rs          Play: game.launch, and the daemon's events a launch is followed by
     fake_daemon.rs          the stand-in daemon with made-up games (smoke test, development)
+    fake_add.rs             its library.inspect and library.add: made-up answers by the path's text
+    add_game.rs             adding a game of your own: what a drag carries, inspect, add (plain Rust)
+    fake_launch.rs          its made-up launches (nothing is ever started)
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
     scheme.rs               Material colour schemes from a source colour
     cover_seed.rs           the source colour from a cover picture, on a background thread
@@ -41,6 +45,7 @@ client/
     Format.qml              numbers, dates and states in words (singleton)
     Smoke.qml               the headless smoke test
     SmokeSettings.qml       its walk through the settings page
+    SmokeAddGame.qml        its walk through adding a game of one's own
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     pages/Library.qml       the library grid with search, sort and filters
     pages/Game.qml          the game page and its opening out of the cover
@@ -52,6 +57,8 @@ client/
     parts/GridScrollBar.qml the grid's scrollbar
     parts/FallbackCover.qml generated cover for games without art
     parts/FilterSheet.qml   the library's filters in a modal bottom sheet
+    parts/LaunchSheet.qml   Play's questions and failures (launch without a copy, ...)
+    parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the sheet
     parts/WindowControls.qml minimise, maximise or restore, close
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
     qml/Theme.qml           every token: colour roles, corners, motion, type, timing
@@ -149,6 +156,38 @@ language setting's "System" means), `ASOBIA_THEME=light|dark` (what the theme se
 `ASOBIA_FAKE_TRAILERS=<folder>` (where the fake daemon's trailers are; `env.ps1` points it at
 `assets/trailers`).
 
+### Play
+
+Play (on a card, on the game page, Ctrl+Enter, Continue in the rail) asks the daemon to launch
+the game (`game.launch`, protocol 1.4, feature `launch`; `docs/spec/ipc.md`, "Launching"). The
+daemon makes a copy of the saves first, has the game's store start it (Steam:
+`steam.exe -silent steam://rungameid/<id>`), follows it, and makes a copy after it. The window
+follows the daemon's events on a thread of its own (`launch_link.rs`, once per connection):
+the button says Starting…, Playing, Saving a copy…, then Play again, and the card's and the
+page's play time move on with the session. What the daemon cannot do at once opens
+`parts/LaunchSheet.qml`: a game whose saves nobody knows asks "Launch without a copy?" (Launch
+calls again with `pre_snapshot: "skip"`), a copy that would miss files says how many and asks
+(`"allow_incomplete"`), anything else is said in words, with Try again when trying again can
+help. Nothing in the window ends a game. No Steam game has save rules yet, so every Steam game
+asks the first question for now. A daemon before 1.4 gets the old "can't launch from here yet".
+### Adding a game of your own
+
+A program (`.exe`) or its shortcut (`.lnk`) dropped anywhere on the window, or picked with the
+library's Add game button (`parts/AddGame.qml`, `src/add_game.rs`). While a file is dragged
+over the window an overlay says what will happen, judged by the file's name alone: "Let go, and
+I'll add the game" for a program, a shortcut or a `.url`, a calm refusal for anything else or
+for several files. The drop (or the pick) goes to the daemon (`library.inspect`, protocol 1.5,
+`docs/spec/ipc.md`, "Adding games"), and a sheet shows the card it will be (the generated cover
+with the program's icon, in the icon's colour), the suggested title in a field with the focus,
+the program's name, and Add / Cancel; a file that is already in the library (the same program,
+a Steam game's own) offers Open instead, a Steam link says Steam's games come by themselves.
+Add (`library.add`) puts the new card into the grid as one inserted row, makes it the current
+card and scrolls to it. Refusals come in words, with what to do instead. The file dialog is
+the system's (`asobia-platform`'s `file_picker`: `GetOpenFileNameW`, the system's modern
+dialog, on a thread of its own, owned by the window; no Qt module for dialogs). A daemon
+without the feature `add_games` hides the button and takes no drops. The kit's `Icon` draws
+"add" itself: the font's subset has no such glyph yet.
+
 ### The smoke test
 
 `scripts/smoke.ps1` runs the window with `QT_QPA_PLATFORM=offscreen` (Qt renders in memory; no
@@ -160,7 +199,13 @@ arrow, Home, End and Tab keys work, a filter and its reset work (and the Filters
 badge counts it), and the game page opens and closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
 walks over a card: on the cover, onto the play button, along its edges, straight from outside
 onto it; frame by frame the card must stay lit and the button hovered without flipping back
-and forth, and a click on Play must play without opening the page. The window's colour next
+and forth, and a click on Play must play without opening the page. Play through the fake
+daemon (`src/fake_launch.rs`, which starts nothing; the ordinary library only): a game whose
+saves are unknown asks "Launch without a copy?" with Launch and Cancel and starts nothing
+before the answer, Launch goes on (starting, then the game runs), and after the session the
+card says Play again with 25 minutes more; a copy that would miss files says how many and
+asks, and Esc closes the question; on the game page the button says Starting…, then Playing,
+then Play again, with the time played (`-launch-*` screenshots). The window's colour next
 (see "Colour" below): a cover's colour is not worked out before it is wanted; the pointer
 resting on a card whose cover is still being read changes the colours once, straight to the
 cover's; a JPEG and a PNG cover (made by `smoke.ps1` in the build folder, `ASOBIA_FAKE_COVERS`)
@@ -234,7 +279,16 @@ the system's), the colour source and the language (live, and back) apply; the ke
 through the list of sections and Tab and Space toggle a switch; the trailer cache shows its
 size, Clear asks inside its row, Esc keeps and Delete clears; the narrow layout is one column;
 Esc and the rail leave the page; twenty openings leave memory flat and the open page draws no
-frame while it rests (`fail`: the defaults and the calm note, a change that applies but is
+frame while it rests. Just before the settings, adding a game of one's own
+(`qml/SmokeAddGame.qml`, the ordinary library only): no real drag can be made headless, so it
+calls what the window's DropArea calls; the overlay for a program, a text file and two files,
+refusals in words, the sheet with the suggested title focused, Add (one inserted row, no reset,
+the current card with its icon), the same file again (Open opens its page), a Steam link, a
+shortcut, Esc and Cancel, Play on the new game (it asks to launch without a copy, plays and says
+Play again); the Add button with no file picked opens nothing (the smoke test never
+opens the dialog: `ASOBIA_SMOKE_PICK` names the file it would pick).
+`ASOBIA_SMOKE_ADD_SHOTS=<folder>` saves its pictures there (the overlay, the refusal, the sheet
+and the new card in both themes). The settings page in the scenarios (`fail`: the defaults and the calm note, a change that applies but is
 not kept; `hostile`: values of the wrong types read as the defaults). Every check prints
 `PASS` or `FAIL`.
 
@@ -755,7 +809,9 @@ Accepted exceptions to the rules:
   `scripts/make-trailers.ps1`, `MIT OR Apache-2.0` like this code). The ffmpeg used to make them
   is a build tool and is not shipped; no third-party trailer is in the repository.
 - cxx-qt, cxx-qt-lib, cxx-qt-build, material-colors, unicode-normalization, serde_json:
-  `MIT OR Apache-2.0`. embed-resource (build only, Windows): `MIT`.
+  `MIT OR Apache-2.0`. embed-resource (build only, Windows): `MIT`. Through `asobia-platform`
+  (program icons as PNG): png (`MIT OR Apache-2.0`) with crc32fast, fdeflate, flate2 and
+  miniz_oxide (`MIT OR Apache-2.0`, miniz_oxide also `Zlib`).
 - resvg renders the icon PNGs when `assets/logo/build-ico.py` runs (`Apache-2.0 OR MIT`); it
   is not part of the build.
 - `kit/qml/Shapes.qml` holds shape data ported from AndroidX Compose Material3
@@ -772,9 +828,11 @@ Accepted exceptions to the rules:
 - A CI job for `client/` (it needs Qt in CI).
 - `cargo deny` and `cargo xtask check-deps` over `client/` (they cover the root workspace
   only; the client's dependencies are listed with their licenses in `Cargo.toml`).
-- Live events (job progress, game state) in the window, the bridge split of the client plan,
-  covers and trailers from the daemon's own media cache (with the network), Play through
-  the daemon.
+- Live events beyond launches (job progress of saves), the bridge split of the client plan,
+  covers and trailers from the daemon's own media cache (with the network).
+- Play: a real Steam launch from the window was never run by a test (on purpose: the smoke
+  test uses the fake daemon, which starts nothing). No way to stop following a game from the
+  window yet (`jobs.cancel` is in the protocol).
 - FFmpeg prints a file's details (with its path) to the window's stderr when a trailer opens;
   nothing of ours logs it, but a daemon that keeps the window's stderr must filter it.
 - Trailers that skip a publisher's logo intro (the prototype started 4 s in); the daemon can

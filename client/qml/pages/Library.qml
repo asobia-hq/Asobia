@@ -89,6 +89,9 @@ Item {
     readonly property real headerHeight: cards.headerItem ? cards.headerItem.height : 0
     readonly property Item headerControls: cards.headerItem ? cards.headerItem.controls : null
     readonly property Item filtersButton: cards.headerItem ? cards.headerItem.filtersButton : null
+    // Add a game (parts/AddGame.qml): the system's file dialog for a program or a shortcut.
+    readonly property Item addButton: cards.headerItem ? cards.headerItem.addButton : null
+    readonly property alias noGamesState: noGames
     // The item with the keyboard focus now and the one before it (see the grid's
     // onCurrentItemChanged).
     readonly property Item focused: Window.activeFocusItem
@@ -256,6 +259,7 @@ Item {
             id: header
             readonly property alias controls: controls
             readonly property alias filtersButton: filtersButton
+            readonly property alias addButton: addButton
             width: page.width - 2 * page.side
             height: controls.y + controls.height + 36
             Row {
@@ -315,6 +319,19 @@ Item {
                                      ? qsTrId("library.filters_on", page.shell.filters.length)
                                      : label
                     onClicked: page.shell.openFilters()
+                }
+                // A game of your own: a program or its shortcut (it can be dragged onto the
+                // window too, parts/AddGame.qml).
+                Button {
+                    id: addButton
+                    visible: page.backend.canAddGames
+                    variant: "tonal"
+                    icon: "add"
+                    //% "Add a game"
+                    label: qsTrId("library.add_game")
+                    //% "Add a game: pick its .exe or shortcut, or drag it onto the window"
+                    Accessible.description: qsTrId("library.add_game_hint")
+                    onClicked: page.shell.addGame.pick()
                 }
             }
         }
@@ -497,8 +514,13 @@ Item {
         icon: "stadia_controller"
         //% "No games yet"
         title: qsTrId("library.empty.none_title")
-        //% "Games from Steam and the games you add yourself will show up here."
-        body: qsTrId("library.empty.none_body")
+        body: page.backend.canAddGames
+              //% "Steam's games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too."
+              ? qsTrId("library.empty.none_body_drag")
+              //% "Games from Steam and the games you add yourself will show up here."
+              : qsTrId("library.empty.none_body")
+        action: page.backend.canAddGames ? qsTrId("library.add_game") : ""
+        onActionTriggered: page.shell.addGame.pick()
     }
 
     // ---- the top bar: the search bar floats over the grid (the window buttons are the shell's)

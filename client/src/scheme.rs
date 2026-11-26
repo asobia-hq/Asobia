@@ -87,6 +87,25 @@ pub fn hue_seed(hue: f64) -> Argb {
     Hct::from(hue * 360.0, 48.0, 50.0).into()
 }
 
+/// The HSL hue of a colour in 0..1, as a generated cover takes it (`Theme.fallbackTop` is
+/// `Qt.hsla`; HCT's hue is another scale). Grey gives 0.
+pub fn hue_of(colour: Argb) -> f64 {
+    let [r, g, b] = [colour.red, colour.green, colour.blue].map(|c| f64::from(c) / 255.0);
+    let max = r.max(g).max(b);
+    let chroma = max - r.min(g).min(b);
+    if chroma <= 0.0 {
+        return 0.0;
+    }
+    let sector = if max == r {
+        ((g - b) / chroma).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / chroma + 2.0
+    } else {
+        (r - g) / chroma + 4.0
+    };
+    sector / 6.0
+}
+
 pub fn brand_seed() -> Argb {
     Argb::from_u32(BRAND_SEED)
 }

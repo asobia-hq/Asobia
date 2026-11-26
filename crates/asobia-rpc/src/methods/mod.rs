@@ -18,6 +18,7 @@
 //! | `game.get` | [`GameRef`] | [`library::GameDetails`] (1.3: `hero`, `logo`) |
 //! | `game.install` (1.1) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.trailer` (1.1) | [`library::GameTrailerParams`] | [`library::GameTrailerResult`] |
+//! | `game.launch` (1.4) | [`launch::GameLaunchParams`] | [`jobs::JobTicket`] |
 //! | `saves.list` | [`GameRef`] | [`saves::SavesListResult`] |
 //! | `saves.snapshot` | [`saves::SnapshotParams`] | [`jobs::JobTicket`] |
 //! | `saves.restore.plan` | [`saves::RestoreTarget`] | [`saves::RestorePlan`] |
@@ -28,6 +29,8 @@
 //! | `settings.set` (1.2) | [`settings::SettingsSetParams`] | [`settings::SettingsSetResult`] |
 //! | `trailers.cache.get` (1.2) | [`NoParams`](crate::method::NoParams) | [`media::TrailerCache`] |
 //! | `trailers.cache.clear` (1.2) | [`NoParams`](crate::method::NoParams) | [`media::TrailerCacheCleared`] |
+//! | `library.inspect` (1.5) | [`add::InspectParams`] | [`add::InspectResult`] |
+//! | `library.add` (1.5) | [`add::AddParams`] | [`add::AddResult`] |
 //!
 //! | Event | Payload |
 //! |---|---|
@@ -36,9 +39,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod add;
 pub mod events;
 pub mod handshake;
 pub mod jobs;
+pub mod launch;
 pub mod library;
 pub mod media;
 pub mod saves;
@@ -46,7 +51,7 @@ pub mod settings;
 
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion =
-    handshake::ProtocolVersion { major: 1, minor: 3 };
+    handshake::ProtocolVersion { major: 1, minor: 5 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`
 /// or `local-<uuid>`. Stable across devices.
