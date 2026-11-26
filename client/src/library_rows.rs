@@ -54,6 +54,9 @@ pub struct Row {
     /// The cover as a `file:` URL of a local picture, empty when there is none or the daemon
     /// sent something else ([`cover_url`]): the card then draws one from the title.
     pub cover: String,
+    /// The program's icon of a game added by hand (protocol 1.5) as a `file:` URL, under the
+    /// cover's rules ([`cover_url`]); empty for none. The generated cover shows it.
+    pub icon: String,
     /// The store accounts of this computer that have the game, as the daemon ordered them
     /// (played first), at most [`MAX_GAME_ACCOUNTS`] with distinct keys.
     pub accounts: Vec<AccountRow>,
@@ -181,8 +184,13 @@ fn account_rows(game: &GameSummary) -> Vec<AccountRow> {
 
 impl Row {
     pub fn new(game: &GameSummary) -> Self {
-        let hue = hue_of(&game.id.0);
         let seed = game.seed_color.as_deref().and_then(scheme::parse_hex);
+        let icon = game.icon.as_deref().and_then(cover_url).unwrap_or_default();
+        // A generated cover with the program's icon on it wears the icon's colour.
+        let hue = match seed {
+            Some(seed) if !icon.is_empty() => scheme::hue_of(seed),
+            _ => hue_of(&game.id.0),
+        };
         let name = crate::plain_text(&game.title, MAX_TITLE_CHARS);
         Self {
             id: game.id.0.clone(),
@@ -214,6 +222,7 @@ impl Row {
                 .as_deref()
                 .and_then(cover_url)
                 .unwrap_or_default(),
+            icon,
             accounts: account_rows(game),
         }
     }
@@ -656,6 +665,7 @@ mod tests {
             protection: Protection::Protected,
             trailer: None,
             accounts: Vec::new(),
+            icon: None,
         }
     }
 
@@ -668,6 +678,21 @@ mod tests {
             game("c", "Charlie Bravo", "steam", false, 0, None),
         ])
         .0
+    }
+
+    #[test]
+    fn an_icon_is_taken_under_the_covers_rules_and_colours_the_generated_cover() {
+        let mut added = game("local-a", "Added", "manual", true, 0, None);
+        added.icon = Some(r"C:\Data\icons\ab.png".into());
+        added.seed_color = Some("#e39b2f".into());
+        let row = Row::new(&added);
+        assert_eq!(row.icon, "file:///C:/Data/icons/ab.png");
+        // The cover's hue is the icon colour's (HSL: amber is about 36 degrees).
+        assert!((row.hue - 36.0 / 360.0).abs() < 0.01, "{}", row.hue);
+        added.icon = Some(r"\\192.0.2.1\share\icon.png".into());
+        let shared = Row::new(&added);
+        assert_eq!(shared.icon, "");
+        assert_eq!(shared.hue, hue_of("local-a"), "no icon: the game's own hue");
     }
 
     #[test]

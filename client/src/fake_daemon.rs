@@ -25,6 +25,9 @@
 //! there instead, such as a trailer a real daemon downloaded, to watch it play. The hostile
 //! mode answers a URL and a `file:` share there, which the window must not play.
 //!
+//! Adding games (protocol 1.5, `library.inspect` and `library.add`): made-up answers by the
+//! path's text, and the games added are kept for the life of the process (`fake_add.rs`).
+//!
 //! Settings (protocol 1.2): `settings.get` and `settings.set` against the real allowlist
 //! (`asobia_rpc::methods::settings`), kept in memory for the life of the process (so a
 //! reload or a second connection sees them, a new window starts from the defaults). The
@@ -130,6 +133,8 @@ pub fn start_with(
             "settings".into(),
             "trailer_cache".into(),
             "details".into(),
+            // Adding games (protocol 1.5): made-up answers, `fake_add.rs`.
+            crate::add_game::FEATURE_ADD_GAMES.into(),
         ],
     };
     let server = Server::new(router(mode, stream), info);
@@ -142,7 +147,7 @@ pub fn start_with(
 }
 
 /// The version of the fake library. A real daemon bumps it whenever games are added,
-/// removed or changed; the fake library never changes. Cursors carry it, so a listing
+/// removed or changed; the fake library changes only when a game is added (`fake_add.rs`). Cursors carry it, so a listing
 /// expires only when the library changes, not when any event flows.
 const LIBRARY_VERSION: u64 = 1;
 
@@ -234,7 +239,7 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
     let install = Arc::clone(&library);
     let trailer = Arc::clone(&library);
     let saves = library;
-    Router::new()
+    crate::fake_add::methods(Router::new())
         .method::<SettingsGet, _>(move |params: SettingsGetParams, _| settings_get(mode, &params))
         .method::<SettingsSet, _>(move |params: SettingsSetParams, _| settings_set(mode, &params))
         .method::<TrailerCacheGet, _>(|_: NoParams, _| {
@@ -258,11 +263,14 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             if mode == Mode::Slow && params.cursor.is_none() {
                 wait(Duration::from_secs(3), ctx)?;
             }
-            page(&list, &params, LIBRARY_VERSION, ctx.events().state_seq())
+            // With the games added in this process (`fake_add.rs`): each one is a new version.
+            let version = LIBRARY_VERSION + crate::fake_add::added_count();
+            let all = crate::fake_add::with_added(&list);
+            page(&all, &params, version, ctx.events().state_seq())
         })
         .method::<GameGet, _>(move |params: GameRef, ctx| {
             let state_seq = ctx.events().state_seq();
-            let game = find(&get, &params.game)?;
+            let game = find(&crate::fake_add::with_added(&get), &params.game)?;
             let snapshots = snapshots(&game);
             let (hero, logo) = pictures_for(mode, &game.id.0);
             Ok(GameDetails {
@@ -619,6 +627,7 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 protection,
                 trailer: trailer_for(id),
                 accounts: Vec::new(),
+                icon: None,
             },
         )
         .collect();
@@ -654,6 +663,8 @@ fn hostile(base: &[GameSummary]) -> Vec<GameSummary> {
     markup.seed_color = Some("#+12345".into());
     // Trailers the window must not play: plain http, a script, its own resources.
     markup.trailer = Some("http://127.0.0.1:9/beacon.mp4".into());
+    // An icon on a server, which the window must not load.
+    markup.icon = Some(r"\\192.0.2.1\share\icon.png".into());
     let mut long = make("local-hostile-long", "W".repeat(5000));
     long.sort_title = "aab long".into();
     long.trailer = Some("javascript:alert(1)".into());

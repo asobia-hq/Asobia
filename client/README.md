@@ -24,6 +24,8 @@ client/
     backend.rs              Backend: the QML list model + the door to the daemon (cxx-qt bridge)
     daemon_link.rs          connect (or start the daemon), hello, library.list (plain Rust)
     fake_daemon.rs          the stand-in daemon with made-up games (smoke test, development)
+    fake_add.rs             its library.inspect and library.add: made-up answers by the path's text
+    add_game.rs             adding a game of your own: what a drag carries, inspect, add (plain Rust)
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
     scheme.rs               Material colour schemes from a source colour
     cover_seed.rs           the source colour from a cover picture, on a background thread
@@ -41,6 +43,7 @@ client/
     Format.qml              numbers, dates and states in words (singleton)
     Smoke.qml               the headless smoke test
     SmokeSettings.qml       its walk through the settings page
+    SmokeAddGame.qml        its walk through adding a game of one's own
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     pages/Library.qml       the library grid with search, sort and filters
     pages/Game.qml          the game page and its opening out of the cover
@@ -52,6 +55,7 @@ client/
     parts/GridScrollBar.qml the grid's scrollbar
     parts/FallbackCover.qml generated cover for games without art
     parts/FilterSheet.qml   the library's filters in a modal bottom sheet
+    parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the sheet
     parts/WindowControls.qml minimise, maximise or restore, close
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
     qml/Theme.qml           every token: colour roles, corners, motion, type, timing
@@ -149,6 +153,24 @@ language setting's "System" means), `ASOBIA_THEME=light|dark` (what the theme se
 `ASOBIA_FAKE_TRAILERS=<folder>` (where the fake daemon's trailers are; `env.ps1` points it at
 `assets/trailers`).
 
+### Adding a game of your own
+
+A program (`.exe`) or its shortcut (`.lnk`) dropped anywhere on the window, or picked with the
+library's Add game button (`parts/AddGame.qml`, `src/add_game.rs`). While a file is dragged
+over the window an overlay says what will happen, judged by the file's name alone: "Let go, and
+I'll add the game" for a program, a shortcut or a `.url`, a calm refusal for anything else or
+for several files. The drop (or the pick) goes to the daemon (`library.inspect`, protocol 1.5,
+`docs/spec/ipc.md`, "Adding games"), and a sheet shows the card it will be (the generated cover
+with the program's icon, in the icon's colour), the suggested title in a field with the focus,
+the program's name, and Add / Cancel; a file that is already in the library (the same program,
+a Steam game's own) offers Open instead, a Steam link says Steam's games come by themselves.
+Add (`library.add`) puts the new card into the grid as one inserted row, makes it the current
+card and scrolls to it. Refusals come in words, with what to do instead. The file dialog is
+the system's (`asobia-platform`'s `file_picker`: `GetOpenFileNameW`, the system's modern
+dialog, on a thread of its own, owned by the window; no Qt module for dialogs). A daemon
+without the feature `add_games` hides the button and takes no drops. The kit's `Icon` draws
+"add" itself: the font's subset has no such glyph yet.
+
 ### The smoke test
 
 `scripts/smoke.ps1` runs the window with `QT_QPA_PLATFORM=offscreen` (Qt renders in memory; no
@@ -234,7 +256,15 @@ the system's), the colour source and the language (live, and back) apply; the ke
 through the list of sections and Tab and Space toggle a switch; the trailer cache shows its
 size, Clear asks inside its row, Esc keeps and Delete clears; the narrow layout is one column;
 Esc and the rail leave the page; twenty openings leave memory flat and the open page draws no
-frame while it rests (`fail`: the defaults and the calm note, a change that applies but is
+frame while it rests. Just before the settings, adding a game of one's own
+(`qml/SmokeAddGame.qml`, the ordinary library only): no real drag can be made headless, so it
+calls what the window's DropArea calls; the overlay for a program, a text file and two files,
+refusals in words, the sheet with the suggested title focused, Add (one inserted row, no reset,
+the current card with its icon), the same file again (Open opens its page), a Steam link, a
+shortcut, Esc and Cancel; the Add button with no file picked opens nothing (the smoke test never
+opens the dialog: `ASOBIA_SMOKE_PICK` names the file it would pick).
+`ASOBIA_SMOKE_ADD_SHOTS=<folder>` saves its pictures there (the overlay, the refusal, the sheet
+and the new card in both themes) (`fail`: the defaults and the calm note, a change that applies but is
 not kept; `hostile`: values of the wrong types read as the defaults). Every check prints
 `PASS` or `FAIL`.
 
@@ -755,7 +785,9 @@ Accepted exceptions to the rules:
   `scripts/make-trailers.ps1`, `MIT OR Apache-2.0` like this code). The ffmpeg used to make them
   is a build tool and is not shipped; no third-party trailer is in the repository.
 - cxx-qt, cxx-qt-lib, cxx-qt-build, material-colors, unicode-normalization, serde_json:
-  `MIT OR Apache-2.0`. embed-resource (build only, Windows): `MIT`.
+  `MIT OR Apache-2.0`. embed-resource (build only, Windows): `MIT`. Through `asobia-platform`
+  (program icons as PNG): png (`MIT OR Apache-2.0`) with crc32fast, fdeflate, flate2 and
+  miniz_oxide (`MIT OR Apache-2.0`, miniz_oxide also `Zlib`).
 - resvg renders the icon PNGs when `assets/logo/build-ico.py` runs (`Apache-2.0 OR MIT`); it
   is not part of the build.
 - `kit/qml/Shapes.qml` holds shape data ported from AndroidX Compose Material3

@@ -764,5 +764,165 @@
             <source>Sections</source>
             <translation>Sections</translation>
         </message>
+        <message id="library.add_game">
+            <source>Add a game</source>
+            <translation>Add a game</translation>
+        </message>
+        <message id="library.add_game_hint">
+            <source>Add a game: pick its .exe or shortcut, or drag it onto the window</source>
+            <translation>Add a game: pick its .exe or shortcut, or drag it onto the window</translation>
+        </message>
+        <message id="library.empty.none_body_drag">
+            <source>Steam&apos;s games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</source>
+            <translation>Steam&apos;s games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</translation>
+        </message>
+        <message id="add.one_at_a_time">
+            <source>One game at a time: drag a single .exe or shortcut</source>
+            <translation>One game at a time: drag a single .exe or shortcut</translation>
+        </message>
+        <message id="add.not_a_game">
+            <source>That doesn&apos;t look like a game. I add .exe files, shortcuts and Steam links</source>
+            <translation>That doesn&apos;t look like a game. I add .exe files, shortcuts and Steam links</translation>
+        </message>
+        <message id="add.dialog_title">
+            <source>Add a game</source>
+            <translation>Add a game</translation>
+        </message>
+        <message id="add.dialog_filter">
+            <source>Games and shortcuts</source>
+            <translation>Games and shortcuts</translation>
+        </message>
+        <message id="add.refused.unsupported_ext">
+            <source>A .%1 file isn&apos;t a game. I add .exe files and their shortcuts</source>
+            <translation>A .%1 file isn&apos;t a game. I add .exe files and their shortcuts</translation>
+        </message>
+        <message id="add.refused.not_found">
+            <source>I can&apos;t find this file. Maybe it was moved?</source>
+            <translation>I can&apos;t find this file. Maybe it was moved?</translation>
+        </message>
+        <message id="add.refused.broken_shortcut">
+            <source>I can&apos;t tell where this shortcut leads. Drag the game&apos;s .exe instead</source>
+            <translation>I can&apos;t tell where this shortcut leads. Drag the game&apos;s .exe instead</translation>
+        </message>
+        <message id="add.refused.not_a_program">
+            <source>This file isn&apos;t a Windows program, even though it ends in .exe</source>
+            <translation>This file isn&apos;t a Windows program, even though it ends in .exe</translation>
+        </message>
+        <message id="add.refused.other_link">
+            <source>This is a link, not a game. Of links I only understand Steam&apos;s</source>
+            <translation>This is a link, not a game. Of links I only understand Steam&apos;s</translation>
+        </message>
+        <message id="add.refused.not_local">
+            <source>I only add games from this computer&apos;s own drives</source>
+            <translation>I only add games from this computer&apos;s own drives</translation>
+        </message>
+        <message id="add.refused.unreadable">
+            <source>I couldn&apos;t read this file. Try again in a moment</source>
+            <translation>I couldn&apos;t read this file. Try again in a moment</translation>
+        </message>
+        <message id="add.refused.not_saved">
+            <source>I couldn&apos;t save the game. Try again in a moment</source>
+            <translation>I couldn&apos;t save the game. Try again in a moment</translation>
+        </message>
+        <message id="add.refused.steam_game">
+            <source>This one comes from Steam, so I don&apos;t add it by hand</source>
+            <translation>This one comes from Steam, so I don&apos;t add it by hand</translation>
+        </message>
+        <message id="add.refused.no_dialog">
+            <source>I can&apos;t open the file dialog here</source>
+            <translation>I can&apos;t open the file dialog here</translation>
+        </message>
+        <message id="add.refused.unsupported_service">
+            <source>This Asobia service can&apos;t add games yet</source>
+            <translation>This Asobia service can&apos;t add games yet</translation>
+        </message>
+        <message id="add.added">
+            <source>“%1” is in your library</source>
+            <translation>“%1” is in your library</translation>
+        </message>
+        <message id="add.looking">
+            <source>Looking at the file</source>
+            <translation>Looking at the file</translation>
+        </message>
+        <message id="add.overlay.looking">
+            <source>Looking at the file…</source>
+            <translation>Looking at the file…</translation>
+        </message>
+        <message id="add.overlay.drop">
+            <source>Let go, and I&apos;ll add the game</source>
+            <translation>Let go, and I&apos;ll add the game</translation>
+        </message>
+        <message id="add.overlay.many">
+            <source>One game at a time</source>
+            <translation>One game at a time</translation>
+        </message>
+        <message id="add.overlay.other">
+            <source>That doesn&apos;t look like a game</source>
+            <translation>That doesn&apos;t look like a game</translation>
+        </message>
+        <message id="add.overlay.many_body">
+            <source>Drag a single .exe or shortcut</source>
+            <translation>Drag a single .exe or shortcut</translation>
+        </message>
+        <message id="add.overlay.drop_body">
+            <source>A program, its shortcut or a Steam link</source>
+            <translation>A program, its shortcut or a Steam link</translation>
+        </message>
+        <message id="add.overlay.other_body">
+            <source>I add .exe files, shortcuts and Steam links</source>
+            <translation>I add .exe files, shortcuts and Steam links</translation>
+        </message>
+        <message id="add.sheet.steam_title">
+            <source>A game from Steam</source>
+            <translation>A game from Steam</translation>
+        </message>
+        <message id="add.sheet.close">
+            <source>Close</source>
+            <translation>Close</translation>
+        </message>
+        <message id="add.sheet.title_label">
+            <source>Title</source>
+            <translation>Title</translation>
+        </message>
+        <message id="add.sheet.starts_shortcut">
+            <source>Starts %1, with the shortcut&apos;s settings</source>
+            <translation>Starts %1, with the shortcut&apos;s settings</translation>
+        </message>
+        <message id="add.sheet.starts">
+            <source>Starts %1</source>
+            <translation>Starts %1</translation>
+        </message>
+        <message id="add.sheet.steam_in_library">
+            <source>“%1” is already in your library: Steam&apos;s games come to it by themselves.</source>
+            <translation>“%1” is already in your library: Steam&apos;s games come to it by themselves.</translation>
+        </message>
+        <message id="add.sheet.steam_elsewhere">
+            <source>Steam&apos;s games show up here by themselves once Steam has them. Install it in Steam, and I&apos;ll show it.</source>
+            <translation>Steam&apos;s games show up here by themselves once Steam has them. Install it in Steam, and I&apos;ll show it.</translation>
+        </message>
+        <message id="add.sheet.part_of_steam">
+            <source>This is “%1” from Steam: it&apos;s in your library already.</source>
+            <translation>This is “%1” from Steam: it&apos;s in your library already.</translation>
+        </message>
+        <message id="add.sheet.already">
+            <source>Already in your library as “%1”.</source>
+            <translation>Already in your library as “%1”.</translation>
+        </message>
+        <message id="add.sheet.cancel">
+            <source>Cancel</source>
+            <translation>Cancel</translation>
+        </message>
+        <message id="add.sheet.open">
+            <source>Open</source>
+            <translation>Open</translation>
+        </message>
+        <message id="add.sheet.ok">
+            <source>Got it</source>
+            <translation>Got it</translation>
+        </message>
+        <message id="add.sheet.add">
+            <source>Add</source>
+            <translation>Add</translation>
+        </message>
     </context>
 </TS>

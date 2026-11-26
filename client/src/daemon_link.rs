@@ -843,6 +843,7 @@ mod tests {
                         protection: Protection::UnknownPaths,
                         trailer: None,
                         accounts: Vec::new(),
+                        icon: None,
                     }],
                     state_seq: 0,
                     next_cursor: Some("again".into()),

@@ -104,6 +104,11 @@ Item {
         id: settingsWalk
         smoke: smoke
     }
+    // Adding a game of one's own, just before it.
+    SmokeAddGame {
+        id: addGameWalk
+        smoke: smoke
+    }
 
     // The synthetic trailers (assets/trailers, ASOBIA_FAKE_TRAILERS) as file URLs.
     function clipUrl(name) {
@@ -2663,7 +2668,9 @@ Item {
                 () => { settle.begin(); return "wait" },
                 () => { shell.width = resize.w0; Theme.feather = false },
                 600,
-                // The settings page last (SmokeSettings.qml): it finishes the test.
+                // Adding a game of one's own (SmokeAddGame.qml), then the settings page last
+                // (SmokeSettings.qml): it finishes the test.
+                () => { addGameWalk.begin(() => extra.next()); return "wait" },
                 () => { settingsWalk.begin(); return "wait" }
             ]
             next()

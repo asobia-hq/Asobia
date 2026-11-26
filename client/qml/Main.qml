@@ -63,6 +63,8 @@ Window {
     readonly property var filterBits: ({ installed: 1, recent: 2 })
     readonly property bool filtersOpen: filterSheet.open
     readonly property alias filterSheet: filterSheet
+    // Adding a game of your own: drop anywhere, the library's Add button (parts/AddGame.qml).
+    readonly property alias addGame: adder
     property Item activeCard: null
     // The game whose colours the window wears, or is about to (its cover's colour on its way).
     property string tintId: ""
@@ -628,7 +630,8 @@ Window {
         Theme.keyboard = true
         const from = activeFocusItem || contentItem
         // An open sheet keeps the focus inside.
-        const next = filterSheet.open ? filterSheet.nextFocus(from, forward) : from.nextItemInFocusChain(forward)
+        const sheet = filterSheet.open ? filterSheet : (adder.sheetOpen ? adder.sheet : null)
+        const next = sheet ? sheet.nextFocus(from, forward) : from.nextItemInFocusChain(forward)
         if (next)
             next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
     }
@@ -899,6 +902,15 @@ Window {
             query: libraryPage.search.query
             returnFocus: libraryPage.filtersButton
             onDismissed: app.closeFilters()
+        }
+
+        // A game of your own, dropped on the window or picked: the overlay and the sheet.
+        AddGame {
+            id: adder
+            anchors.fill: parent
+            z: 66
+            shell: app
+            backend: appBackend
         }
 
         // Minimise, maximise, close: top right of the pane, in line with the library's top

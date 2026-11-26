@@ -29,6 +29,9 @@ Item {
     required property string providerName
     // The trailer's URL, "" for none (the backend keeps only locations the window may play).
     required property string trailer
+    // The program's icon of a game added by hand (a `file:` URL, "" for none): the generated
+    // cover shows it.
+    required property string icon
 
     property var shell
     property real cardWidth: 180
@@ -470,6 +473,7 @@ Item {
             transformOrigin: Item.TopLeft
             name: card.name
             hue: card.hue
+            icon: card.icon
             radius: corner.value / scale
             titleMargin: 14 / scale
             lit: card.active

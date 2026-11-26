@@ -771,5 +771,165 @@
             <source>Sections</source>
             <translation>Разделы</translation>
         </message>
+        <message id="library.add_game">
+            <source>Add a game</source>
+            <translation>Добавить игру</translation>
+        </message>
+        <message id="library.add_game_hint">
+            <source>Add a game: pick its .exe or shortcut, or drag it onto the window</source>
+            <translation>Добавить игру: выбери её .exe или ярлык или перетащи в окно</translation>
+        </message>
+        <message id="library.empty.none_body_drag">
+            <source>Steam&apos;s games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</source>
+            <translation>Игры из Steam появятся здесь сами. Перетащи в окно .exe игры или её ярлык, и я добавлю и её.</translation>
+        </message>
+        <message id="add.one_at_a_time">
+            <source>One game at a time: drag a single .exe or shortcut</source>
+            <translation>По одной игре за раз: перетащи один .exe или ярлык</translation>
+        </message>
+        <message id="add.not_a_game">
+            <source>That doesn&apos;t look like a game. I add .exe files, shortcuts and Steam links</source>
+            <translation>Это не похоже на игру. Я добавляю .exe, ярлыки и ссылки Steam</translation>
+        </message>
+        <message id="add.dialog_title">
+            <source>Add a game</source>
+            <translation>Добавить игру</translation>
+        </message>
+        <message id="add.dialog_filter">
+            <source>Games and shortcuts</source>
+            <translation>Игры и ярлыки</translation>
+        </message>
+        <message id="add.refused.unsupported_ext">
+            <source>A .%1 file isn&apos;t a game. I add .exe files and their shortcuts</source>
+            <translation>Файл .%1 не игра. Я добавляю .exe и их ярлыки</translation>
+        </message>
+        <message id="add.refused.not_found">
+            <source>I can&apos;t find this file. Maybe it was moved?</source>
+            <translation>Не нахожу этот файл. Может, его перенесли?</translation>
+        </message>
+        <message id="add.refused.broken_shortcut">
+            <source>I can&apos;t tell where this shortcut leads. Drag the game&apos;s .exe instead</source>
+            <translation>Не понимаю, куда ведёт этот ярлык. Перетащи лучше .exe игры</translation>
+        </message>
+        <message id="add.refused.not_a_program">
+            <source>This file isn&apos;t a Windows program, even though it ends in .exe</source>
+            <translation>Это не программа Windows, хоть файл и называется .exe</translation>
+        </message>
+        <message id="add.refused.other_link">
+            <source>This is a link, not a game. Of links I only understand Steam&apos;s</source>
+            <translation>Это ссылка, а не игра. Из ссылок я понимаю только ссылки Steam</translation>
+        </message>
+        <message id="add.refused.not_local">
+            <source>I only add games from this computer&apos;s own drives</source>
+            <translation>Я добавляю игры только с дисков этого компьютера</translation>
+        </message>
+        <message id="add.refused.unreadable">
+            <source>I couldn&apos;t read this file. Try again in a moment</source>
+            <translation>Не получилось прочитать файл. Попробуй ещё раз чуть позже</translation>
+        </message>
+        <message id="add.refused.not_saved">
+            <source>I couldn&apos;t save the game. Try again in a moment</source>
+            <translation>Не получилось сохранить игру. Попробуй ещё раз чуть позже</translation>
+        </message>
+        <message id="add.refused.steam_game">
+            <source>This one comes from Steam, so I don&apos;t add it by hand</source>
+            <translation>Эта игра из Steam, её я вручную не добавляю</translation>
+        </message>
+        <message id="add.refused.no_dialog">
+            <source>I can&apos;t open the file dialog here</source>
+            <translation>Не могу открыть здесь окно выбора файла</translation>
+        </message>
+        <message id="add.refused.unsupported_service">
+            <source>This Asobia service can&apos;t add games yet</source>
+            <translation>Эта версия Asobia пока не умеет добавлять игры</translation>
+        </message>
+        <message id="add.added">
+            <source>“%1” is in your library</source>
+            <translation>«%1» теперь в библиотеке</translation>
+        </message>
+        <message id="add.looking">
+            <source>Looking at the file</source>
+            <translation>Смотрю на файл</translation>
+        </message>
+        <message id="add.overlay.looking">
+            <source>Looking at the file…</source>
+            <translation>Смотрю, что это за файл…</translation>
+        </message>
+        <message id="add.overlay.drop">
+            <source>Let go, and I&apos;ll add the game</source>
+            <translation>Отпусти, и я добавлю игру</translation>
+        </message>
+        <message id="add.overlay.many">
+            <source>One game at a time</source>
+            <translation>По одной игре за раз</translation>
+        </message>
+        <message id="add.overlay.other">
+            <source>That doesn&apos;t look like a game</source>
+            <translation>Это не похоже на игру</translation>
+        </message>
+        <message id="add.overlay.many_body">
+            <source>Drag a single .exe or shortcut</source>
+            <translation>Перетащи один .exe или ярлык</translation>
+        </message>
+        <message id="add.overlay.drop_body">
+            <source>A program, its shortcut or a Steam link</source>
+            <translation>Программа, её ярлык или ссылка Steam</translation>
+        </message>
+        <message id="add.overlay.other_body">
+            <source>I add .exe files, shortcuts and Steam links</source>
+            <translation>Я добавляю .exe, ярлыки и ссылки Steam</translation>
+        </message>
+        <message id="add.sheet.steam_title">
+            <source>A game from Steam</source>
+            <translation>Игра из Steam</translation>
+        </message>
+        <message id="add.sheet.close">
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
+        <message id="add.sheet.title_label">
+            <source>Title</source>
+            <translation>Название</translation>
+        </message>
+        <message id="add.sheet.starts_shortcut">
+            <source>Starts %1, with the shortcut&apos;s settings</source>
+            <translation>Запустится %1, с настройками ярлыка</translation>
+        </message>
+        <message id="add.sheet.starts">
+            <source>Starts %1</source>
+            <translation>Запустится %1</translation>
+        </message>
+        <message id="add.sheet.steam_in_library">
+            <source>“%1” is already in your library: Steam&apos;s games come to it by themselves.</source>
+            <translation>«%1» уже в библиотеке: игры из Steam приходят сюда сами.</translation>
+        </message>
+        <message id="add.sheet.steam_elsewhere">
+            <source>Steam&apos;s games show up here by themselves once Steam has them. Install it in Steam, and I&apos;ll show it.</source>
+            <translation>Игры из Steam появляются здесь сами, когда они есть в Steam. Установи её в Steam, и я её покажу.</translation>
+        </message>
+        <message id="add.sheet.part_of_steam">
+            <source>This is “%1” from Steam: it&apos;s in your library already.</source>
+            <translation>Это «%1» из Steam, она уже в библиотеке.</translation>
+        </message>
+        <message id="add.sheet.already">
+            <source>Already in your library as “%1”.</source>
+            <translation>Уже в библиотеке под названием «%1».</translation>
+        </message>
+        <message id="add.sheet.cancel">
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message id="add.sheet.open">
+            <source>Open</source>
+            <translation>Открыть</translation>
+        </message>
+        <message id="add.sheet.ok">
+            <source>Got it</source>
+            <translation>Понятно</translation>
+        </message>
+        <message id="add.sheet.add">
+            <source>Add</source>
+            <translation>Добавить</translation>
+        </message>
     </context>
 </TS>

@@ -76,6 +76,9 @@ pub mod qobject {
         #[qproperty(QString, settings_state, cxx_name = "settingsState")]
         // The daemon sizes and clears its trailer cache (`trailers.cache.*`, protocol 1.2).
         #[qproperty(bool, can_trailer_cache, cxx_name = "canTrailerCache")]
+        // The daemon adds games the user drops or picks (`library.inspect`, `library.add`,
+        // protocol 1.5).
+        #[qproperty(bool, can_add_games, cxx_name = "canAddGames")]
         type Backend = super::BackendRust;
     }
 
@@ -169,6 +172,45 @@ pub mod qobject {
             left: f64,
             error_kind: QString,
         );
+
+        /// The answer to `inspectFile` (`add_game.rs`): `path` is the local path it looked at
+        /// ("" when the URL named none). `kind` "program" (title, file name, icon URL, colour
+        /// `#rrggbb`) or "steam"; `in_library` the library's game it already is, or "". On a
+        /// refusal `kind` is "" and `error_kind` the machine key (`add.unsupported_file`,
+        /// ...), `error_ext` the file's extension when the daemon named it.
+        #[qsignal]
+        #[cxx_name = "fileInspected"]
+        fn file_inspected(
+            self: Pin<&mut Backend>,
+            path: QString,
+            kind: QString,
+            title: QString,
+            file_name: QString,
+            icon: QString,
+            seed_color: QString,
+            in_library: QString,
+            from_shortcut: bool,
+            error_kind: QString,
+            error_ext: QString,
+        );
+
+        /// The answer to `addGame`: the new game's id (its row is in the grid already) and
+        /// "", or "" and the failure's key (`add.already_added`: `error_game` is the game).
+        #[qsignal]
+        #[cxx_name = "gameAdded"]
+        fn game_added(
+            self: Pin<&mut Backend>,
+            path: QString,
+            id: QString,
+            error_kind: QString,
+            error_game: QString,
+        );
+
+        /// The answer to `pickGameFile`: the path picked, "" when the dialog was cancelled or
+        /// failed (then `error_kind` says why).
+        #[qsignal]
+        #[cxx_name = "filePicked"]
+        fn file_picked(self: Pin<&mut Backend>, path: QString, error_kind: QString);
     }
 
     extern "RustQt" {
@@ -357,6 +399,41 @@ pub mod qobject {
         #[cxx_name = "clearTrailerCache"]
         fn clear_trailer_cache(self: Pin<&mut Backend>);
 
+        /// What files dragged over the window are, by their names only (`add_game::drop_kind`):
+        /// "game", "other", "many" or "none". Asks nobody: it answers on every move.
+        #[qinvokable]
+        #[cxx_name = "dropKind"]
+        fn drop_kind(self: &Backend, urls: &QStringList) -> QString;
+
+        /// Asks the daemon what a dropped or picked file is (a `file:` URL or a local path);
+        /// ends with `fileInspected`.
+        #[qinvokable]
+        #[cxx_name = "inspectFile"]
+        fn inspect_file(self: Pin<&mut Backend>, url: &QString);
+
+        /// Adds the file `inspectFile` looked at with the title the user kept; ends with
+        /// `gameAdded`, the new game's row already in the grid.
+        #[qinvokable]
+        #[cxx_name = "addGame"]
+        fn add_game(self: Pin<&mut Backend>, path: &QString, title: &QString);
+
+        /// Opens the system's file dialog for a program or a shortcut (titles in the window's
+        /// language); ends with `filePicked`. The smoke test never opens it: it answers
+        /// `ASOBIA_SMOKE_PICK` (or a cancel) instead.
+        #[qinvokable]
+        #[cxx_name = "pickGameFile"]
+        fn pick_game_file(self: Pin<&mut Backend>, title: &QString, filter: &QString);
+
+        /// The title of a game of the library (plain text), "" for an unknown id.
+        #[qinvokable]
+        #[cxx_name = "gameName"]
+        fn game_name(self: &Backend, id: &QString) -> QString;
+
+        /// The provider of a game of the library (`steam`, `manual`), "" for an unknown id.
+        #[qinvokable]
+        #[cxx_name = "gameProvider"]
+        fn game_provider(self: &Backend, id: &QString) -> QString;
+
         /// Switches the window's language now ("en", "ru", "" for the system's): the new
         /// translation replaces the old and every translated text is evaluated again.
         #[qinvokable]
@@ -522,6 +599,7 @@ use asobia_rpc::methods::settings::{self, SETTINGS};
 use material_colors::color::Argb;
 use serde_json::{Map, Value};
 
+use crate::add_game;
 use crate::cover_seed::{self, SeedWorker};
 use crate::daemon_link::{self, Link, TrailerState};
 use crate::hero_shade;
@@ -554,6 +632,7 @@ const ROLE_PROTECTION: i32 = 0x0108;
 const ROLE_PROVIDER: i32 = 0x0109;
 const ROLE_PROVIDER_NAME: i32 = 0x010A;
 const ROLE_TRAILER: i32 = 0x010B;
+const ROLE_ICON: i32 = 0x010C;
 
 unsafe extern "C" {
     /// `cpp/app_support.cpp`.
@@ -604,6 +683,7 @@ pub struct BackendRust {
     settings_json: QString,
     settings_state: QString,
     can_trailer_cache: bool,
+    can_add_games: bool,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
     setting_queue: Option<std::sync::mpsc::Sender<SettingJob>>,
@@ -670,6 +750,7 @@ impl Default for BackendRust {
             settings_json: QString::from(&defaults_json()),
             settings_state: QString::from("idle"),
             can_trailer_cache: false,
+            can_add_games: false,
             setting_queue: None,
             hide_not_installed: false,
             hidden_accounts: Vec::new(),
@@ -1103,6 +1184,7 @@ impl qobject::Backend {
                 )
             });
         let can_trailer_cache = self.cache_link().is_some();
+        let can_add_games = self.add_link().is_some();
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -1119,6 +1201,7 @@ impl qobject::Backend {
         self.as_mut().set_can_trailers(can_trailers);
         self.as_mut().set_can_details(can_details);
         self.as_mut().set_can_trailer_cache(can_trailer_cache);
+        self.as_mut().set_can_add_games(can_add_games);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
         self.as_mut().set_error_kind(QString::default());
@@ -1816,6 +1899,217 @@ impl qobject::Backend {
         to_i32(self.trailers_asked.len())
     }
 
+    // ---- adding the user's own games (`add_game.rs`)
+
+    /// The open connection, when the daemon adds games (protocol 1.5).
+    fn add_link(&self) -> Option<Link> {
+        self.link.clone().filter(|link| {
+            !link.client.is_closed()
+                && daemon_link::supports_since(
+                    link,
+                    add_game::ADD_GAMES_MINOR,
+                    add_game::FEATURE_ADD_GAMES,
+                )
+        })
+    }
+
+    pub fn drop_kind(&self, urls: &QStringList) -> QString {
+        let urls: Vec<String> = urls.iter().map(QString::to_string).collect();
+        QString::from(add_game::drop_kind(&urls))
+    }
+
+    pub fn inspect_file(self: Pin<&mut Self>, url: &QString) {
+        let Some(path) = add_game::local_path(&url.to_string()) else {
+            self.inspected(
+                String::new(),
+                Err(add_game::Refusal::default()),
+                "add.not_local",
+            );
+            return;
+        };
+        let Some(link) = self.add_link() else {
+            self.inspected(path, Err(add_game::Refusal::default()), "link.unsupported");
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("inspect file".into())
+            .spawn(move || {
+                let found = add_game::inspect(&link, &path);
+                if let Err(refusal) = &found {
+                    // The machine key only, never the path.
+                    crate::log(&format!("add game: refused ({})", refusal.kind));
+                }
+                let _ = qt.queue(move |this| this.inspected(path, found, ""));
+            });
+        if spawned.is_err() {
+            crate::log("add game: the thread could not start");
+        }
+    }
+
+    /// Hands an inspection to the window; `fallback` is the key when the refusal has none.
+    fn inspected(
+        self: Pin<&mut Self>,
+        path: String,
+        found: Result<add_game::Inspected, add_game::Refusal>,
+        fallback: &str,
+    ) {
+        let q = |s: &str| QString::from(s);
+        match found {
+            Ok(f) => self.file_inspected(
+                q(&path),
+                q(f.kind),
+                q(&f.title),
+                q(&f.file_name),
+                q(&f.icon),
+                q(&f.seed_color),
+                q(&f.in_library),
+                f.from_shortcut,
+                QString::default(),
+                QString::default(),
+            ),
+            Err(r) => {
+                let kind = if r.kind.is_empty() { fallback } else { &r.kind };
+                let empty = QString::default;
+                self.file_inspected(
+                    q(&path),
+                    empty(),
+                    empty(),
+                    empty(),
+                    empty(),
+                    empty(),
+                    empty(),
+                    false,
+                    q(kind),
+                    q(&r.ext),
+                )
+            }
+        }
+    }
+
+    pub fn add_game(self: Pin<&mut Self>, path: &QString, title: &QString) {
+        let qpath = path.clone();
+        let (path, title) = (path.to_string(), title.to_string());
+        let Some(link) = self.add_link() else {
+            let empty = QString::default;
+            self.game_added(qpath, empty(), QString::from("link.unsupported"), empty());
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("add game".into())
+            .spawn(move || {
+                let added = add_game::add(&link, &path, &title);
+                let _ = qt.queue(move |mut this| match added {
+                    Ok(game) => {
+                        let id = QString::from(&game.id.0);
+                        crate::log("add game: added");
+                        this.as_mut().insert_game(&game);
+                        this.game_added(qpath, id, QString::default(), QString::default());
+                    }
+                    Err(r) => {
+                        crate::log(&format!("add game: not added ({})", r.kind));
+                        this.game_added(
+                            qpath,
+                            QString::default(),
+                            QString::from(&r.kind),
+                            QString::from(&r.game),
+                        );
+                    }
+                });
+            });
+        if spawned.is_err() {
+            crate::log("add game: the thread could not start");
+        }
+    }
+
+    /// A game the daemon just added, as a new row: the grid shows it with the change's
+    /// motion (no reset), under the search, filters and sort in force.
+    fn insert_game(mut self: Pin<&mut Self>, game: &asobia_rpc::methods::library::GameSummary) {
+        let row = Row::new(game);
+        {
+            let mut r = self.as_mut().rust_mut();
+            match r.rows.iter().position(|old| old.id == row.id) {
+                Some(i) => r.rows[i] = row,
+                None => {
+                    // The rows stay sorted by name, as `library_rows::rows` gives them; the
+                    // shown rows' indices after it move up by one (the same games, so the
+                    // model does not change).
+                    let at = r
+                        .rows
+                        .partition_point(|old| old.sort_title <= row.sort_title);
+                    r.rows.insert(at, row);
+                    for shown in r.visible.iter_mut().filter(|i| **i >= at) {
+                        *shown += 1;
+                    }
+                }
+            }
+        }
+        let stores: QStringList = library_rows::stores(&self.rows)
+            .into_iter()
+            .map(|(id, _)| QString::from(&id))
+            .collect();
+        let total = to_i32(self.rows.len());
+        self.as_mut().set_total(total);
+        self.as_mut().set_stores(stores);
+        // One insert for the new game, when the search and the filters show it.
+        let (query, filter, sort) = (self.query.clone(), self.filter.clone(), self.sort);
+        self.show_view(query, filter, sort);
+    }
+
+    pub fn pick_game_file(self: Pin<&mut Self>, title: &QString, filter: &QString) {
+        if std::env::var("ASOBIA_SMOKE").as_deref() == Ok("1") {
+            // Never a dialog in the smoke test: it would take the focus.
+            let pick = std::env::var("ASOBIA_SMOKE_PICK").unwrap_or_default();
+            self.file_picked(QString::from(&pick), QString::default());
+            return;
+        }
+        let texts = asobia_platform::file_picker::PickTexts {
+            title: title.to_string(),
+            filter: filter.to_string(),
+        };
+        // The window's own thread knows its active window: the dialog belongs to it.
+        let owner = asobia_platform::file_picker::Owner::active();
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("file dialog".into())
+            .spawn(move || {
+                let picked = asobia_platform::file_picker::pick_game_file(owner, &texts);
+                let (path, kind) = match picked {
+                    Ok(Some(path)) => (path.to_string_lossy().into_owned(), String::new()),
+                    Ok(None) => (String::new(), String::new()),
+                    Err(e) => {
+                        crate::log(&format!("file dialog: {e}"));
+                        (String::new(), "add.no_dialog".to_owned())
+                    }
+                };
+                let _ = qt.queue(move |this| {
+                    this.file_picked(QString::from(&path), QString::from(&kind));
+                });
+            });
+        if spawned.is_err() {
+            crate::log("file dialog: the thread could not start");
+        }
+    }
+
+    pub fn game_name(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| QString::from(&r.name))
+            .unwrap_or_default()
+    }
+
+    pub fn game_provider(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| QString::from(&r.provider))
+            .unwrap_or_default()
+    }
+
     pub fn log(&self, message: &QString) {
         crate::log(&message.to_string());
     }
@@ -1841,6 +2135,7 @@ impl qobject::Backend {
             ROLE_PROVIDER => QVariant::from(&QString::from(&row.provider)),
             ROLE_PROVIDER_NAME => QVariant::from(&QString::from(&row.provider_name)),
             ROLE_TRAILER => QVariant::from(&QString::from(&row.trailer)),
+            ROLE_ICON => QVariant::from(&QString::from(&row.icon)),
             _ => QVariant::default(),
         }
     }
@@ -1859,6 +2154,7 @@ impl qobject::Backend {
             (ROLE_PROVIDER, "provider"),
             (ROLE_PROVIDER_NAME, "providerName"),
             (ROLE_TRAILER, "trailer"),
+            (ROLE_ICON, "icon"),
         ] {
             roles.insert(role, QByteArray::from(name));
         }
