@@ -11,6 +11,14 @@
 //! key, and nobody can work the Steam id out of it. Its name is cleaned by
 //! [`account_name`].
 //!
+//! **Accounts without a name are not shown** (27.11.2026): Steam keeps the data folder of
+//! an account the user signed out of (`userdata/<id>`), but drops it from
+//! `loginusers.vdf`, so it has no name. Such an account is left out of a game's list,
+//! and a game that is not installed and that only such accounts played is not listed at
+//! all ([`GameAccounts::only_unnamed`]). Their saves still count: the provider keeps them
+//! for `<storeUserId>`. An account whose name only cleans down to nothing is still a
+//! named one (the window says "Unnamed account").
+//!
 //! Account names are personal data. They go to the window, which shows
 //! them, and nowhere else: no log line, error or file of the daemon holds
 //! one (the database keeps them, see `docs/spec/store.md`).
@@ -95,8 +103,26 @@ pub fn account_key(secret: &[u8; 32], provider: &str, account_id: &str) -> Strin
     format!("{provider}-{hex}")
 }
 
-/// (key, cleaned name) of every account of one provider, by account id.
-type Book = HashMap<String, (String, Option<String>)>;
+/// One account of a provider as the listing sees it.
+struct Entry {
+    key: String,
+    /// The cleaned name; `None` when nothing visible is left of it.
+    name: Option<String>,
+    /// The store gives no name at all (an account the user signed out of).
+    unnamed: bool,
+}
+
+/// Every account of one provider, by account id.
+type Book = HashMap<String, Entry>;
+
+/// The accounts of one game, as `library.list` sends them.
+pub struct GameAccounts {
+    pub accounts: Vec<GameAccount>,
+    /// The game has store counts, and no account with a name played it (only accounts
+    /// without one did, or a named one only lists it unplayed): a game that is not
+    /// installed is then not listed (see the module docs).
+    pub only_unnamed: bool,
+}
 
 /// The accounts of each provider, read once per listing.
 pub struct AccountBook {
@@ -114,18 +140,20 @@ impl AccountBook {
 
     /// The accounts that have `game`: played ones first, then by play
     /// time, then by key; one entry per key (two counts under one key are
-    /// merged), at most [`MAX_GAME_ACCOUNTS`].
-    pub fn of_game(
-        &mut self,
-        r: &Reader<'_>,
-        game: &GameKey,
-    ) -> Result<Vec<GameAccount>, StoreError> {
+    /// merged), at most [`MAX_GAME_ACCOUNTS`]. Accounts without a name are left out.
+    pub fn of_game(&mut self, r: &Reader<'_>, game: &GameKey) -> Result<GameAccounts, StoreError> {
         let mut out: Vec<GameAccount> = Vec::new();
+        let mut counted = false;
         for count in r.imported_playtimes_of_game(game)? {
             // The account row exists (a foreign key); a missing one is skipped.
-            let Some((key, name)) = self.book(r, &count.provider)?.get(&count.account.0) else {
+            let Some(entry) = self.book(r, &count.provider)?.get(&count.account.0) else {
                 continue;
             };
+            counted = true;
+            if entry.unnamed {
+                continue;
+            }
+            let (key, name) = (&entry.key, &entry.name);
             let played = count.seconds > 0 || count.last_played_at.is_some();
             match out.iter_mut().find(|a| &a.key == key) {
                 Some(same) => {
@@ -151,7 +179,10 @@ impl AccountBook {
                 .then_with(|| a.key.cmp(&b.key))
         });
         out.truncate(MAX_GAME_ACCOUNTS);
-        Ok(out)
+        Ok(GameAccounts {
+            only_unnamed: counted && !out.iter().any(|a| a.played),
+            accounts: out,
+        })
     }
 
     fn book(&mut self, r: &Reader<'_>, provider: &ProviderId) -> Result<&Book, StoreError> {
@@ -161,12 +192,13 @@ impl AccountBook {
                 .into_iter()
                 .map(|stored| {
                     let key = account_key(&self.secret, &provider.0, &stored.account.id.0);
-                    let name = stored
-                        .account
-                        .display_name
-                        .as_deref()
-                        .and_then(account_name);
-                    (stored.account.id.0, (key, name))
+                    let raw = stored.account.display_name.as_deref();
+                    let entry = Entry {
+                        key,
+                        name: raw.and_then(account_name),
+                        unnamed: raw.is_none_or(|n| n.trim().is_empty()),
+                    };
+                    (stored.account.id.0, entry)
                 })
                 .collect();
             self.providers.insert(provider.0.clone(), book);

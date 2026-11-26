@@ -463,6 +463,14 @@ fn build_games(
                 .cloned()
                 .unwrap_or_else(|| "manual".to_owned()),
         };
+        let installed = live
+            .iter()
+            .any(|c| matches!(c.record.install, InstallState::Installed(_)));
+        let game_accounts = accounts.of_game(r, &game.key)?;
+        // Not installed and only accounts the user signed out of have it: not theirs now.
+        if !installed && game_accounts.only_unnamed && !has_snapshots {
+            continue;
+        }
         let playtime = r.playtime(&game.key)?;
         out.push(GameSummary {
             id: GameId(game.key.as_str().to_owned()),
@@ -470,9 +478,7 @@ fn build_games(
             title: game.title.clone(),
             provider_name: (provider == STEAM_PROVIDER_ID).then(|| "Steam".to_owned()),
             provider,
-            installed: live
-                .iter()
-                .any(|c| matches!(c.record.install, InstallState::Installed(_))),
+            installed,
             playtime_s: playtime.shown_seconds(),
             last_played: playtime.last_played_at,
             cover: live
@@ -487,7 +493,7 @@ fn build_games(
                 Protection::UnknownPaths
             },
             trailer: None,
-            accounts: accounts.of_game(r, &game.key)?,
+            accounts: game_accounts.accounts,
             icon: live
                 .iter()
                 .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Icon, host)),
