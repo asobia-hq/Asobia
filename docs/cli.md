@@ -92,7 +92,8 @@ otherwise only as "set by an option".
 - Two `add` commands at the same moment each write a whole file; the later
   one wins and the other's game is lost.
 - The daemon reads the same file (its games with a `launch` entry are the
-  library's games added by hand) and adds the window's games to it
+  library's games added by hand; a Steam game's, `steam-<app id>`, stays
+  Steam's game there, started through Steam) and adds the window's games to it
   (`local-<title>` keys, a `launch` entry, and `icon` and `color`: the
   program's icon as a file name in the data folder's `icons` folder, and
   its colour `#rrggbb`). The commands keep those two fields as they are.

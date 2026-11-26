@@ -639,3 +639,31 @@ fn a_game_added_by_hand_launches_through_the_pipeline_with_copies_of_its_saves()
         .collect();
     assert_eq!(kinds, [SnapshotKind::PreLaunch, SnapshotKind::PostExit]);
 }
+
+/// Red team: `asobia launch add steam-10 --exe ...` made Steam's game a game added by
+/// hand in the window, titled `steam-10` and started without Steam.
+#[test]
+fn a_steam_game_the_command_line_starts_stays_steams() {
+    let s = setup("steam-key");
+    let exe = write(&s.root.path().join("Games/X/x.exe"), red_game(None, None));
+    std::fs::create_dir_all(&s.data).unwrap();
+    let mut file = GamesFile::default();
+    let mut entry = asobia_provider_manual::games_file::GameEntry::titled("steam-10");
+    entry.launch = Some(asobia_provider_manual::games_file::LaunchEntry {
+        exe: exe.clone(),
+        args: Vec::new(),
+        cwd: None,
+        install_dir: None,
+    });
+    file.games.insert("steam-10".into(), entry);
+    std::fs::write(s.data.join("games.json"), file.to_json()).unwrap();
+    let daemon = start(&s.config);
+    let c = client(&s.config.channel);
+    let games = list(&c);
+    let ten = games.iter().find(|g| g.id.0 == "steam-10").unwrap();
+    assert_eq!(
+        (ten.title.as_str(), ten.provider.as_str()),
+        ("Fake Ten", "steam")
+    );
+    stop(daemon);
+}

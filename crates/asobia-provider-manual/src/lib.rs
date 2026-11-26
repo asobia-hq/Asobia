@@ -343,7 +343,7 @@ mod tests {
         host.add_file(r"C:\Data\icons\one.png", b"png".to_vec());
         let mut one = game("one", r"C:\Games\One\one.exe");
         one.icon = Some(HostPath::new(r"C:\Data\icons\one.png"));
-        let mut two = game("two", r"C:\Games\Two	wo.exe");
+        let mut two = game("two", r"C:\Games\Two\two.exe");
         two.icon = Some(HostPath::new(r"C:\Data\icons\gone.png"));
         let report = ManualProvider::new(vec![one, two])
             .scan(&host, &ScanRequest::default())

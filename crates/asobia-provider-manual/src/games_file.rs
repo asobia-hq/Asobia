@@ -33,6 +33,9 @@ use crate::ManualGame;
 pub const GAMES_FILE: &str = "games.json";
 /// The one format this build reads and writes.
 pub const GAMES_FORMAT: u32 = 1;
+/// Keys of the games of a store provider (`steam-<app id>`): never games
+/// of the manual provider, whatever the file says about them.
+pub const STORE_KEY_PREFIXES: &[&str] = &["steam-"];
 /// The folder of the data folder the icons are kept in (`icon` names a
 /// file there).
 pub const ICONS_DIR: &str = "icons";
@@ -136,9 +139,14 @@ impl GamesFile {
     /// The games that say how they start, as the provider takes them.
     /// `icon_path` turns an icon's file name into its absolute path (the
     /// data folder is the caller's); `None` drops the icon.
+    ///
+    /// A store's game ([`STORE_KEY_PREFIXES`]) is left out: the command line
+    /// may say how it starts one (`launch add steam-10`), but in the library
+    /// it stays the store's, with the store's title and launch.
     pub fn manual_games(&self, icon_path: impl Fn(&str) -> Option<HostPath>) -> Vec<ManualGame> {
         self.games
             .iter()
+            .filter(|(key, _)| !STORE_KEY_PREFIXES.iter().any(|p| key.starts_with(p)))
             .filter_map(|(key, entry)| {
                 let launch = entry.launch.as_ref()?;
                 Some(ManualGame {
@@ -258,6 +266,11 @@ mod tests {
         let mut file = GamesFile::default();
         file.games
             .insert("steam-10".into(), GameEntry::titled("Rules only"));
+        // Red team: a store's game with a program (`launch add steam-20`)
+        // became a manual game, titled with its key in the library.
+        let mut steam = GameEntry::titled("steam-20");
+        steam.launch = Some(launch(r"C:\Games\Twenty\twenty.exe"));
+        file.games.insert("steam-20".into(), steam);
         let mut one = GameEntry::titled("One");
         one.launch = Some(launch(r"C:\Games\One\one.exe"));
         one.icon = Some("one.png".into());
