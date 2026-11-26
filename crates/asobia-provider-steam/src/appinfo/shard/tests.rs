@@ -394,6 +394,24 @@ fn an_index_longer_than_its_count_is_damaged() {
     assert_eq!(parsed.file.apps.keys().copied().collect::<Vec<_>>(), [5]);
 }
 
+/// Red team: an index of many entries naming the same big data entry made
+/// the read parse it once per entry (a shard of 64 MiB could take hours).
+#[test]
+fn entries_sharing_their_data_stop_the_index() {
+    let kv = named(&"x".repeat(10_000));
+    let size = (20 + kv.len()) as u32;
+    let mut index = Vec::new();
+    for appid in 1..=1_000u32 {
+        index.extend(index_entry(appid, 0, size, b""));
+    }
+    let mut data = vec![0u8; 20];
+    data.extend(&kv);
+    let shard = shard_from_parts(0, 1_000, &index, 3, TABLE, &data);
+    let parsed = parse_shard(&shard, 0).unwrap();
+    assert!(parsed.file.truncated);
+    assert_eq!(parsed.file.apps.keys().copied().collect::<Vec<_>>(), [1]);
+}
+
 #[test]
 fn the_first_record_of_an_app_wins() {
     let data = shard_of_blobs(&[(5, named("First")), (5, named("Second"))], TABLE, 3);

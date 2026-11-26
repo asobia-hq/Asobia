@@ -51,7 +51,10 @@
 //! index must match the file name and be below the shard count, and the
 //! sizes in the header must fit in the file. A broken index entry stops
 //! the index (the entries before it are kept); a broken data entry is
-//! one bad record.
+//! one bad record. Data entries may not share bytes: the KeyValues read
+//! add up to at most the data's size, so an index of many entries naming
+//! the same big entry cannot make the read take forever (the index stops
+//! there, as for a broken entry).
 
 use super::crc32::crc32;
 use super::{AppInfoFile, Keys, Reader, read_record, read_strings};
@@ -181,15 +184,23 @@ fn read_header(data: &[u8]) -> Result<Header, ShardError> {
 fn read_index(index: &[u8], app_count: u32, records: &[u8], keys: &Keys) -> AppInfoFile {
     let mut out = AppInfoFile::default();
     let mut r = Reader::new(index);
+    // Bytes of KeyValues still to be read: entries that share no bytes fit.
+    let mut budget = records.len();
     for _ in 0..app_count {
         let Some(entry) = read_index_entry(&mut r) else {
             out.truncated = true;
             return out;
         };
-        let info = data_entry(records, entry.offset, entry.size)
-            .and_then(|bytes| bytes.get(DATA_SHA1_BYTES..))
-            .and_then(|kv| read_record(kv, keys));
-        out.keep(entry.appid, info);
+        let kv = data_entry(records, entry.offset, entry.size)
+            .and_then(|bytes| bytes.get(DATA_SHA1_BYTES..));
+        if let Some(kv) = kv {
+            let Some(left) = budget.checked_sub(kv.len()) else {
+                out.truncated = true;
+                return out;
+            };
+            budget = left;
+        }
+        out.keep(entry.appid, kv.and_then(|kv| read_record(kv, keys)));
     }
     // Bytes left over: the index holds more than the header counts.
     out.truncated |= !r.rest().is_empty();
