@@ -748,7 +748,7 @@ fn linux_host(home: &str, rel: &str) -> (FakeHost, String) {
     host.add_dir(&format!("{steam}/steamapps/common/Game Ten"));
     host.add_file(
         &format!("{steam}/appcache/appinfo.vdf"),
-        super::appinfo_file(28),
+        super::appinfo_file(40),
     );
     (host, steam)
 }

@@ -16,6 +16,8 @@ workspace = true
 
 [dependencies]
 asobia-api.workspace = true
+asobia-core.workspace = true
+asobia-launch-host.workspace = true
 asobia-net.workspace = true
 asobia-platform.workspace = true
 asobia-provider-manual.workspace = true

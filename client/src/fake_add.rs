@@ -24,7 +24,7 @@ use asobia_rpc::methods::add::{
     AddParams, AddResult, FileKind, InspectParams, InspectResult, LibraryAdd, LibraryInspect,
     MAX_ADD_TITLE_CHARS,
 };
-use asobia_rpc::methods::library::{GameSummary, Protection};
+use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
 use asobia_rpc::{CallContext, Router};
 
 /// The icon's colour: a warm amber, like the picture `smoke.ps1` draws.
@@ -154,6 +154,7 @@ fn add(params: &AddParams) -> Result<AddResult, RpcError> {
         trailer: None,
         accounts: Vec::new(),
         icon: found.icon,
+        state: PlayState::Idle,
     };
     added.push((params.path.clone(), game.clone()));
     Ok(AddResult { game })

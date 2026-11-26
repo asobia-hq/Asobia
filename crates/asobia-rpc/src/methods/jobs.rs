@@ -11,7 +11,9 @@ impl Method for JobsCancel {
     const NAME: &'static str = "jobs.cancel";
     type Params = JobRef;
     /// Cancelling is a request: the job ends with state `cancelled` (or
-    /// `done`, if it was too late) in a later `job.progress` event.
+    /// `done`, if it was too late) in a later `job.progress` event. For a
+    /// `game.launch` job it stops following the game; the game is never
+    /// ended by it.
     type Result = NoResult;
 }
 

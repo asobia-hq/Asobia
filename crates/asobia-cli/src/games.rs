@@ -24,12 +24,9 @@ pub struct GamesFile {
     pub games: BTreeMap<GameKey, GameEntry>,
 }
 
-/// A game ready to scan: who it is and where its saves are.
-pub struct Game {
-    pub info: GameInfo,
-    pub rules: Vec<SaveRule>,
-    pub exclusions: Vec<Exclusion>,
-}
+/// A game ready to scan: who it is and where its saves are (the launch's
+/// adapters take the same shape).
+pub use asobia_launch_host::GameSaves as Game;
 
 impl GamesFile {
     /// Reads the games file of the data folder; no file means no games.

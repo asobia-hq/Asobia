@@ -20,8 +20,8 @@
 //!
 //! The pipeline sees the world only through [`ports`]: a clock, processes,
 //! saves, sessions, events, and the provider with its host. It depends on
-//! no store, platform or provider crate; the adapters live with the caller
-//! (`asobia-cli` today, the daemon later).
+//! no store, platform or provider crate; the adapters live in
+//! `asobia-launch-host`, shared by the command line and the daemon.
 //!
 //! # Map of the module
 //!

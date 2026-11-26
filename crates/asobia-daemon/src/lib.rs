@@ -12,7 +12,10 @@
 //! pictures Steam already keeps on disk. On request it opens Steam's own
 //! download of a game (`game.install`, on the user's press) and looks a
 //! trailer up in the Steam store's public data (`game.trailer`, through
-//! `asobia-net`, the only code with HTTP).
+//! `asobia-net`, the only code with HTTP). It launches a game when the window
+//! asks (`game.launch`: a copy of the saves before, the store's client or the
+//! game's program started, the game followed, a copy after) and stays while
+//! it follows one.
 //!
 //! # Who starts it, and when it stops
 //!
@@ -35,6 +38,7 @@
 //! | `manual` | the games added by hand: the games file into the store, `library.inspect`, `library.add` |
 //! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*` |
 //! | `install` | `game.install`: `steam://install/<appid>` through the system's link handler |
+//! | `launch` | `game.launch`, `jobs.cancel`: the launch pipeline on a thread per game, the providers that launch, where the saves are |
 //! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing |
 //! | `settings` | `settings.get` / `settings.set`: the allowlist's keys in the database; the network switch of trailers |
 //! | `log` | `logs/daemon.log`, lines without paths, titles or account names |
@@ -44,6 +48,7 @@
 pub mod accounts;
 pub mod config;
 pub mod install;
+pub mod launch;
 pub mod library;
 pub mod log;
 pub mod manual;
@@ -53,7 +58,8 @@ pub mod settings;
 pub mod trailers;
 
 pub use config::Config;
-pub use serve::{Outcome, Outside, run, run_until, run_with};
+pub use launch::LaunchWorld;
+pub use serve::{Outcome, Outside, run, run_until, run_with, run_with_launch};
 
 /// Exit codes of the program.
 pub mod exit {

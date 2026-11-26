@@ -18,6 +18,7 @@
 //! | `game.get` | [`GameRef`] | [`library::GameDetails`] (1.3: `hero`, `logo`) |
 //! | `game.install` (1.1) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.trailer` (1.1) | [`library::GameTrailerParams`] | [`library::GameTrailerResult`] |
+//! | `game.launch` (1.4) | [`launch::GameLaunchParams`] | [`jobs::JobTicket`] |
 //! | `saves.list` | [`GameRef`] | [`saves::SavesListResult`] |
 //! | `saves.snapshot` | [`saves::SnapshotParams`] | [`jobs::JobTicket`] |
 //! | `saves.restore.plan` | [`saves::RestoreTarget`] | [`saves::RestorePlan`] |
@@ -42,6 +43,7 @@ pub mod add;
 pub mod events;
 pub mod handshake;
 pub mod jobs;
+pub mod launch;
 pub mod library;
 pub mod media;
 pub mod saves;

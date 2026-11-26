@@ -164,7 +164,7 @@ Item {
 
     Connections {
         target: root.backend
-        function onFileInspected(path, kind, title, fileName, icon, seedColor, inLibrary, fromShortcut, errorKind, errorExt) {
+        function onFileInspected(path, found, errorKind, errorExt) {
             if (root.phase !== "inspecting")
                 return
             if (errorKind !== "") {
@@ -172,14 +172,13 @@ Item {
                 root.shell.notify(root.refusal(errorKind, errorExt), "info")
                 return
             }
+            // The backend's JSON: { kind, title, fileName, icon, seedColor, inLibrary, fromShortcut }.
+            const f = JSON.parse(found)
             root.path = path
-            root.found = {
-                kind: kind, title: title, fileName: fileName, icon: icon, seedColor: seedColor,
-                inLibrary: inLibrary, fromShortcut: fromShortcut
-            }
-            root.phase = kind
-            root.view = kind
-            titleInput.text = title
+            root.found = f
+            root.phase = f.kind
+            root.view = f.kind
+            titleInput.text = f.title
             sheet.open = true
             // After the sheet's own first focus (ModalSheet): the title is what one edits.
             Qt.callLater(root.focusTitle)

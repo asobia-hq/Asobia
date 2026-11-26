@@ -2,7 +2,8 @@
 //!
 //! The fake Steam is built from small hand-made files in
 //! `tests/fixtures/windows/` (never copies of real ones) plus an
-//! `appinfo.vdf` written by `appinfo::writer`. It holds, on purpose:
+//! `appinfo.vdf` written by `appinfo::writer` (or the same apps as v42
+//! shards, [`windows_host_with_shards`]). It holds, on purpose:
 //!
 //! | What | Where |
 //! |---|---|
@@ -30,7 +31,7 @@ use std::path::Path;
 use asobia_api::fake_host::FakeHost;
 use asobia_api::{HostOs, KnownDir, RegistryValue};
 
-use crate::appinfo::writer::{Node, app, file, with_cloud, with_parent};
+use crate::appinfo::writer::{Node, Record, app, file, shards, with_cloud, with_parent};
 use crate::locate::steam_path_key;
 
 pub(crate) const STEAM: &str = r"C:\Program Files (x86)\Steam";
@@ -48,25 +49,39 @@ pub(crate) fn windows_host() -> FakeHost {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/windows");
     load_tree(&mut host, &fixtures.join("steam"), STEAM);
     load_tree(&mut host, &fixtures.join("library-d"), LIBRARY_D);
-    host.add_file(&format!(r"{STEAM}\appcache\appinfo.vdf"), appinfo_file(29));
+    host.add_file(&format!(r"{STEAM}\appcache\appinfo.vdf"), appinfo_file(41));
     host
 }
 
-/// The fake appinfo: kinds for everything the fixtures mention.
+/// The apps of the fake appinfo: kinds for everything the fixtures
+/// mention.
+pub(crate) fn appinfo_records() -> Vec<Record> {
+    vec![
+        with_cloud(app(10, "Game Ten (appinfo)", "Game"), 100_000),
+        app(20, "Game Twenty (appinfo)", "game"),
+        with_parent(app(30, "Twenty Soundtrack", "DLC"), Node::Str("20".into())),
+        app(40, "Proton Something", "Tool"),
+        app(50, "Game Fifty", "Game"),
+        app(70, "Game Seventy", "Game"),
+        app(80, "Some SDK", "Tool"),
+        app(228_980, "Steamworks Common Redistributables", "Config"),
+    ]
+}
+
+/// The fake appinfo as the single file, version 40 or 41.
 pub(crate) fn appinfo_file(version: u32) -> Vec<u8> {
-    file(
-        version,
-        &[
-            with_cloud(app(10, "Game Ten (appinfo)", "Game"), 100_000),
-            app(20, "Game Twenty (appinfo)", "game"),
-            with_parent(app(30, "Twenty Soundtrack", "DLC"), Node::Str("20".into())),
-            app(40, "Proton Something", "Tool"),
-            app(50, "Game Fifty", "Game"),
-            app(70, "Game Seventy", "Game"),
-            app(80, "Some SDK", "Tool"),
-            app(228_980, "Steamworks Common Redistributables", "Config"),
-        ],
-    )
+    file(version, &appinfo_records())
+}
+
+/// The fake Windows computer with the same appinfo as v42 shards in
+/// `appcache\appinfo\` instead of `appinfo.vdf`.
+pub(crate) fn windows_host_with_shards() -> FakeHost {
+    let mut host = windows_host();
+    host.remove(&format!(r"{STEAM}\appcache\appinfo.vdf"));
+    for (name, bytes) in shards(&appinfo_records()) {
+        host.add_file(&format!(r"{STEAM}\appcache\appinfo\{name}"), bytes);
+    }
+    host
 }
 
 /// Copies a fixture folder into the fake host under `to`.

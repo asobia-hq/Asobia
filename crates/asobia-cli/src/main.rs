@@ -15,7 +15,7 @@
 //! | `restore_cmd.rs` | `saves restore` and `saves undo` |
 //! | `vault_cmd.rs` | `vault info, gc, recover, abandon` |
 //! | `ludusavi_cmd.rs` | `saves ludusavi-stats` |
-//! | `launch_cmd/` | `launch add` and `launch`: the core's launch pipeline with its adapters |
+//! | `launch_cmd/` | `launch add` and `launch`: the core's launch pipeline with the shared adapters (`asobia-launch-host`) |
 
 #![forbid(unsafe_code)]
 

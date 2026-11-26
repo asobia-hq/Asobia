@@ -10,12 +10,16 @@
 #![expect(clippy::unwrap_used, reason = "test helpers, a panic fails the test")]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use asobia_daemon::{Config, Outcome, Outside, run_with};
+use asobia_api::LaunchStep;
+use asobia_core::launch::{
+    Clock, PortError, Processes, Sample, Timings, Tracker, TreeSample, Watch,
+};
+use asobia_daemon::{Config, LaunchWorld, Outcome, Outside, run_with, run_with_launch};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::game_file::test_support::{LinkSpec, NO_LINK, link_bytes, red_game};
@@ -102,6 +106,7 @@ fn setup(tag: &str) -> Setup {
         channel: unique_channel(tag),
         data_dir: data.clone(),
         steam_dir: Some(steam.clone()),
+        vault_dir: None,
         linger: Duration::from_secs(60),
         hello_within: Duration::from_secs(5),
         max_connections: 16,
@@ -124,6 +129,22 @@ fn start(config: &Config) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
         fetch: Arc::new(NoNetwork),
     };
     let handle = thread::spawn(move || run_with(&config, false, &flag, outside));
+    (stop, handle)
+}
+
+/// [`start`] with the launch's world given: fake processes and a fast clock.
+fn start_launching(
+    config: &Config,
+    world: LaunchWorld,
+) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let config = config.clone();
+    let outside = Outside {
+        opener: Arc::new(NoOpener),
+        fetch: Arc::new(NoNetwork),
+    };
+    let handle = thread::spawn(move || run_with_launch(&config, false, &flag, outside, world));
     (stop, handle)
 }
 
@@ -409,4 +430,154 @@ fn games_the_command_line_added_show_and_old_icons_go() {
     assert_eq!(file.games["local-cli"].rules, ["<winAppData>/Cli"]);
     assert!(file.games.contains_key("local-rules"));
     stop(daemon);
+}
+
+// ---------------------------------------------------------------- launching a game added by hand
+
+use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams, PreSnapshotPolicy};
+use asobia_rpc::methods::library::{GameGet, PlayState};
+use asobia_rpc::methods::{GameId, GameRef};
+use asobia_saves::{GameKey, SnapshotKind, Vault};
+
+/// Runs as fast as the pipeline sleeps: every sleep moves both clocks on at once.
+struct FastClock {
+    start: jiff::Timestamp,
+    nanos: AtomicU64,
+}
+
+impl Clock for FastClock {
+    fn monotonic(&self) -> Duration {
+        Duration::from_nanos(self.nanos.load(Ordering::SeqCst))
+    }
+
+    fn wall(&self) -> jiff::Timestamp {
+        self.start
+            .checked_add(jiff::SignedDuration::try_from(self.monotonic()).unwrap())
+            .unwrap()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        let nanos = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+        self.nanos.fetch_add(nanos, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A program "started" by the pipeline: only its step is recorded, nothing runs. It counts
+/// as the one live process of the tree it started until the test lets it go.
+#[derive(Clone, Default)]
+struct FakeProgram {
+    running: Arc<AtomicBool>,
+    steps: Arc<Mutex<Vec<LaunchStep>>>,
+}
+
+impl FakeProgram {
+    fn world(&self) -> LaunchWorld {
+        let program = self.clone();
+        LaunchWorld {
+            clock: Arc::new(FastClock {
+                start: jiff::Timestamp::now(),
+                nanos: AtomicU64::new(0),
+            }),
+            processes: Arc::new(move || Box::new(program.clone())),
+            timings: Timings::default(),
+        }
+    }
+}
+
+impl Processes for FakeProgram {
+    fn running_in(&mut self, _watch: &Watch) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
+    fn start(&mut self, step: &LaunchStep, _watch: &Watch) -> Result<Box<dyn Tracker>, PortError> {
+        self.steps.lock().unwrap().push(step.clone());
+        self.running.store(true, Ordering::SeqCst);
+        Ok(Box::new(FakeTree {
+            running: Arc::clone(&self.running),
+        }))
+    }
+}
+
+struct FakeTree {
+    running: Arc<AtomicBool>,
+}
+
+impl Tracker for FakeTree {
+    fn sample(&mut self) -> Result<Sample, PortError> {
+        let live = usize::from(self.running.load(Ordering::SeqCst));
+        Ok(Sample {
+            tree: Some(TreeSample {
+                live,
+                all_live: live,
+                root_exited: live == 0,
+            }),
+            in_dirs: 0,
+        })
+    }
+}
+
+fn state_of(client: &Client, id: &GameId) -> PlayState {
+    client
+        .call::<GameGet>(&GameRef { game: id.clone() })
+        .unwrap()
+        .state
+}
+
+fn wait_for(client: &Client, id: &GameId, want: PlayState) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while state_of(client, id) != want {
+        assert!(Instant::now() < deadline, "never {want:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_game_added_by_hand_launches_through_the_pipeline_with_copies_of_its_saves() {
+    let s = setup("launch");
+    // A harmless program built by the test, never run: the processes are fakes.
+    let game_dir = s.root.path().join("Games/Ember");
+    let exe = write(&game_dir.join("ember.exe"), red_game(Some("Ember"), None));
+    write(&game_dir.join("saves/slot1.sav"), b"level 3");
+    let fake = FakeProgram::default();
+    let daemon = start_launching(&s.config, fake.world());
+    let c = client(&s.config.channel);
+    let game = add(&c, &exe, "Ember").unwrap();
+    assert!(game.installed, "a program that is there: Play");
+    let launch = |pre_snapshot| GameLaunchParams {
+        game: game.id.clone(),
+        pre_snapshot,
+    };
+    // Without save rules nobody knows where the saves are.
+    match c.call::<GameLaunch>(&launch(PreSnapshotPolicy::Required)) {
+        Err(CallError::Rpc(e)) => assert_eq!(e.kind, "launch.unknown_save_paths"),
+        other => panic!("{other:?}"),
+    }
+    // The command line's `saves add` writes the rules into the same games file.
+    let mut file = games_file(&s.data);
+    file.games.get_mut(&game.id.0).unwrap().rules = vec!["<base>/saves".into()];
+    std::fs::write(s.data.join("games.json"), file.to_json()).unwrap();
+
+    c.call::<GameLaunch>(&launch(PreSnapshotPolicy::Required))
+        .unwrap();
+    wait_for(&c, &game.id, PlayState::Running);
+    match fake.steps.lock().unwrap().as_slice() {
+        [LaunchStep::Spawn { exe: started, .. }] => assert_eq!(started.as_str(), exe),
+        other => panic!("not the program's own start: {other:?}"),
+    }
+    thread::sleep(Duration::from_millis(100));
+    fake.running.store(false, Ordering::SeqCst);
+    wait_for(&c, &game.id, PlayState::Idle);
+    stop(daemon);
+
+    // A copy before and after, in the vault of the data folder.
+    let vault = Vault::open(&s.data.join("vault")).unwrap();
+    let key = GameKey::new(game.id.0.clone()).unwrap();
+    let kinds: Vec<SnapshotKind> = vault
+        .list_game_manifests(&key)
+        .unwrap()
+        .iter()
+        .map(|m| vault.read_manifest(m).unwrap().kind)
+        .collect();
+    assert_eq!(kinds, [SnapshotKind::PreLaunch, SnapshotKind::PostExit]);
 }

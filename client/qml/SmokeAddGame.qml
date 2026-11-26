@@ -237,12 +237,51 @@ Item {
             () => {
                 smoke.check("add game: Cancel closes the sheet and adds nothing",
                             !adder.sheet.open && backend.count === s.countBefore + 1)
+                // ---- Play on the new game (the fake daemon's launch starts nothing): nobody
+                // knows its saves yet, so the window asks first, then it plays.
+                smoke.check("add game: the new game is installed: it has Play", backend.isInstalled(s.addedId) === 1)
+                shell.play({ gameId: s.addedId, name: "Starfall Odyssey" })
+                return waitUntil(() => shell.launchSheet.open && shell.launchSheet.settled, 5000)
+            },
+            () => {
+                smoke.check("add game: Play on it asks to launch without a copy", shell.launchSheet.open)
+                shell.launchSheet.goButton.clicked()
+                return waitUntil(() => shell.playStateOf(s.addedId) === "running", 6000)
+            },
+            () => {
+                smoke.check("add game: it plays (" + shell.playStateOf(s.addedId) + ")",
+                            shell.playStateOf(s.addedId) === "running" && !shell.launchSheet.open)
+                return waitUntil(() => shell.playStateOf(s.addedId) === "idle", 10000)
+            },
+            () => {
+                smoke.check("add game: after the session it says Play again", shell.playStateOf(s.addedId) === "idle")
                 setTheme(s.theme)
             },
             700,
             () => s.done()
         ]
         next()
+    }
+
+    // Holds the walk until `condition` holds (checked every 50 ms), at most `ms`.
+    function waitUntil(condition, ms) {
+        poll.condition = condition
+        poll.deadline = Date.now() + ms
+        poll.start()
+        return "wait"
+    }
+    Timer {
+        id: poll
+        property var condition: null
+        property real deadline: 0
+        interval: 50
+        repeat: true
+        onTriggered: {
+            if (condition() || Date.now() > deadline) {
+                stop()
+                s.next()
+            }
+        }
     }
 
     function next() {
@@ -253,7 +292,8 @@ Item {
                 pause.restart()
                 return
             }
-            step()
+            if (step() === "wait")
+                return
         }
     }
     Timer {

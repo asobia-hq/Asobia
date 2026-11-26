@@ -6,7 +6,7 @@ use asobia_api::fake_host::FakeHost;
 use asobia_api::loopback::LoopbackProvider;
 use asobia_api::{HostOs, LibraryProvider, ScanRequest};
 
-use super::{STEAM, windows_host};
+use super::{STEAM, windows_host, windows_host_with_shards};
 use crate::SteamProvider;
 
 fn assert_same_answers(host: &FakeHost) {
@@ -56,4 +56,17 @@ fn errors_and_broken_files_give_the_same_answers_through_json() {
     );
     broken.deny(&format!(r"{STEAM}\userdata"));
     assert_same_answers(&broken);
+}
+
+#[test]
+fn appinfo_shards_give_the_same_answers_through_json() {
+    let mut host = windows_host_with_shards();
+    assert_same_answers(&host);
+    // A broken shard and a refused one.
+    host.add_file(
+        &format!(r"{STEAM}\appcache\appinfo\appinfo_00.vdf"),
+        b"garbage".to_vec(),
+    );
+    host.deny(&format!(r"{STEAM}\appcache\appinfo\appinfo_01.vdf"));
+    assert_same_answers(&host);
 }

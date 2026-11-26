@@ -21,6 +21,8 @@ Item {
     required property string name
     required property string cover
     required property bool installed
+    // What the daemon does with the game: "idle", "launching", "running", "exiting".
+    required property string playState
     required property real playtime
     required property real lastPlayed
     required property real hue
@@ -365,17 +367,13 @@ Item {
                 // opens the store's download then).
                 Icon {
                     anchors.centerIn: parent
-                    name: card.installed ? "play_arrow" : "download"
+                    name: Format.playIcon(card.playState, card.installed)
                     filled: true
                     size: Theme.iconPlay
                     color: Theme.contentPrimaryContainer
                 }
                 Tooltip {
-                    text: card.installed
-                          //% "Play"
-                          ? qsTrId("game.play")
-                          //% "Download"
-                          : qsTrId("game.download")
+                    text: Format.playLabel(card.playState, card.installed)
                     shown: quick.hot
                 }
             }
@@ -397,11 +395,13 @@ Item {
                 }
                 // Reachable without a mouse: Ctrl+Enter on the card, or Play on its page.
                 Accessible.role: Accessible.Button
-                Accessible.name: card.installed
-                                 //% "Play %1"
-                                 ? qsTrId("card.play_named").arg(card.name)
-                                 //% "Download %1"
-                                 : qsTrId("card.download_named").arg(card.name)
+                Accessible.name: card.playState !== "idle"
+                                 ? Format.playLabel(card.playState, true) + ", " + card.name
+                                 : card.installed
+                                   //% "Play %1"
+                                   ? qsTrId("card.play_named").arg(card.name)
+                                   //% "Download %1"
+                                   : qsTrId("card.download_named").arg(card.name)
                 Accessible.onPressAction: card.shell.play({ gameId: card.gameId, name: card.name })
                 HoverHandler {
                     id: quickHover

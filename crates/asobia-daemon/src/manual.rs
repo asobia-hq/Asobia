@@ -32,7 +32,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use asobia_api::{HostApi, HostPath, LibraryProvider, ProviderError, ProviderId, ScanRequest};
+use asobia_api::{
+    AccountsReport, CopyRecord, HostApi, HostPath, LaunchPlan, LibraryProvider, ProviderDescriptor,
+    ProviderError, ProviderHealth, ProviderId, ScanReport, ScanRequest,
+};
 use asobia_platform::game_file::{self, GameFile, Program, Refusal};
 use asobia_provider_manual::games_file::{
     GAMES_FILE, GameEntry, GamesFile, GamesFileError, ICONS_DIR, LaunchEntry,
@@ -121,6 +124,23 @@ impl ManualGames {
         replace(&self.data_dir, GAMES_FILE, &file.to_json()).map_err(|e| FileError::Io(e.kind()))
     }
 
+    /// The manual provider of the games `file` has, their icons in the icons folder.
+    fn provider_of(&self, file: &GamesFile) -> ManualProvider {
+        let icons = self.icons_dir();
+        ManualProvider::new(file.manual_games(|name| {
+            plain_file_name(name)
+                .then(|| icons.join(name).to_str().map(HostPath::new))
+                .flatten()
+        }))
+    }
+
+    /// The manual provider of the games file as it is now (empty when it cannot be read).
+    pub fn provider(&self) -> ManualProvider {
+        self.load()
+            .map(|file| self.provider_of(&file))
+            .unwrap_or_default()
+    }
+
     /// Reads the games file through the manual provider into the store
     /// (games, their copies; copies of games no longer in the file are
     /// marked removed), and hands the games' colours to the library.
@@ -128,13 +148,8 @@ impl ManualGames {
     pub fn sync(&self, library: &Library) -> Result<SyncSummary, ManualSyncError> {
         // A damaged file keeps what the store has: nothing is removed.
         let file = self.load().map_err(ManualSyncError::File)?;
-        let icons = self.icons_dir();
-        let provider = ManualProvider::new(file.manual_games(|name| {
-            plain_file_name(name)
-                .then(|| icons.join(name).to_str().map(HostPath::new))
-                .flatten()
-        }));
-        let report = provider
+        let report = self
+            .provider_of(&file)
             .scan(self.host.as_ref(), &ScanRequest::default())
             .map_err(ManualSyncError::Provider)?;
         let titles: HashMap<String, String> = file
@@ -358,6 +373,44 @@ impl ManualGames {
             return None;
         }
         Some((name, path.to_str()?.to_owned()))
+    }
+}
+
+/// The manual provider in the daemon's provider registry (`launch/providers.rs`): each
+/// call asks the games file as it is now, so a game added a moment ago launches too.
+pub struct ManualLaunches {
+    games: Arc<ManualGames>,
+}
+
+impl ManualLaunches {
+    pub fn new(games: Arc<ManualGames>) -> Self {
+        Self { games }
+    }
+}
+
+impl LibraryProvider for ManualLaunches {
+    fn descriptor(&self) -> ProviderDescriptor {
+        ManualProvider::default().descriptor()
+    }
+
+    fn health(&self, host: &dyn HostApi) -> ProviderHealth {
+        self.games.provider().health(host)
+    }
+
+    fn accounts(&self, host: &dyn HostApi) -> Result<AccountsReport, ProviderError> {
+        self.games.provider().accounts(host)
+    }
+
+    fn scan(&self, host: &dyn HostApi, request: &ScanRequest) -> Result<ScanReport, ProviderError> {
+        self.games.provider().scan(host, request)
+    }
+
+    fn launch_plan(
+        &self,
+        host: &dyn HostApi,
+        copy: &CopyRecord,
+    ) -> Result<LaunchPlan, ProviderError> {
+        self.games.provider().launch_plan(host, copy)
     }
 }
 

@@ -5,7 +5,8 @@
 //!
 //! Memory stays bounded by the limits: a text file costs at most its size
 //! plus [`MAX_VDF_PAIRS`] small entries; `appinfo.vdf` costs its size plus
-//! one small entry per app (keys are never copied).
+//! one small entry per app (keys are never copied); the v42 shards cost
+//! one shard at a time plus one small entry per app.
 
 /// Small text files: `libraryfolders.vdf`, `loginusers.vdf`,
 /// `appmanifest_*.acf` (real: around 1 to 10 KiB).
@@ -19,6 +20,18 @@ pub(crate) const LOCALCONFIG_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// it grows with every app Steam has seen, not measured on a large
 /// library). Read whole for now.
 pub(crate) const APPINFO_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// One v42 shard, `appcache/appinfo/appinfo_XX.vdf` (not measured: no
+/// real v42 file was at hand; the v41 file above split 256 ways is about
+/// 25 KiB a shard).
+pub(crate) const APPINFO_SHARD_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// All v42 shards together: the same budget as the single file.
+pub(crate) const APPINFO_SHARDS_MAX_BYTES: u64 = APPINFO_MAX_BYTES;
+const _: () = assert!(APPINFO_SHARD_MAX_BYTES <= APPINFO_SHARDS_MAX_BYTES);
+
+/// Entries in the `appcache/appinfo` folder (Steam writes 256 shards).
+pub(crate) const MAX_APPINFO_SHARD_DIR_ENTRIES: u32 = 4_096;
 
 /// Pairs in one text VDF file (a real `localconfig.vdf` of 130 KiB has a
 /// few thousand). Each pair costs about 56 bytes in the tree, so this

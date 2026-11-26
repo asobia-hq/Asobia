@@ -19,18 +19,24 @@ is section 8 of `.private/plans/01-architecture.md` (not public).
 The pipeline depends on no store, platform or provider crate. It works
 through ports (traits), and the caller wires them to the real world:
 
-| Port | What it answers | Adapter today (`asobia-cli/src/launch_cmd/`) |
+| Port | What it answers | Adapter (`crates/asobia-launch-host`, shared by the command line and the daemon) |
 |---|---|---|
 | `Clock` | monotonic time, wall time, sleeping | `Instant`, the system clock, `thread::sleep` |
 | `Processes`, `Tracker` | is the game running already; run the step; one look at the game's processes | `asobia-platform::processes` (`TrackedTree`, `ProcessPoller`, `InstallDirMatcher`) |
-| `Saves` | compare with the last state; take a snapshot; a fingerprint of the files | `asobia-saves` (`scan`, `capture_scan`, `compare_with_snapshot`, `fingerprint`) |
+| `Saves` | compare with the last state; take a snapshot; a fingerprint of the files | `asobia-saves` (`scan`, `capture_scan`, `compare_with_snapshot`, `fingerprint`); where the saves are and which restores ran come from the caller (`SaveHome`) |
 | `Sessions` | the game's launch lock; session rows; play time totals | a lock file in the data folder and `asobia-store` |
-| `Events` | where events go | lines on standard output |
-| provider and host | the `LaunchPlan` | `asobia-provider-manual`, a host with `os` and `stat` only |
 
-The daemon will bring its own adapters (events to the window, the full
-host); the pipeline stays the same. The tests drive it with fakes and a
-fake clock that moves only when the pipeline sleeps.
+What each caller brings itself:
+
+| Caller | Save rules and restores | Events | Provider and host |
+|---|---|---|---|
+| `asobia launch` (`asobia-cli/src/launch_cmd/`) | the games file, `restores.json` | lines on standard output | `asobia-provider-manual`, a host with `os` and `stat` only |
+| the daemon's `game.launch` (`asobia-daemon/src/launch/`) | the database (`save_config`), else the games file; the database's restores and `restores.json` | `game.state` and `job.progress` to the window (`docs/spec/ipc.md`, "Launching") | the provider of the copy (a registry by provider id; Steam today), `LocalHost` |
+
+The tests drive the pipeline with fakes and a fake clock that moves only
+when the pipeline sleeps; the daemon's tests (`asobia-daemon/tests/launch.rs`)
+run it with the real store and vault, fake processes and a clock that runs
+as fast as the pipeline sleeps.
 
 ## The stages
 
@@ -252,7 +258,8 @@ where the launch is:
 | `finalizing` | the game has exited: the wait for the files is cut short and the "after" snapshot is taken (`CancelAfterExit` in the journal) | `finished` |
 
 The command line has no cancel request yet: Ctrl+C ends the `asobia`
-process, and the next launch closes the session at its last heartbeat.
+process, and the next launch closes the session at its last heartbeat. The
+daemon's `jobs.cancel` sets the flag of a `game.launch` job.
 
 ## Error codes
 
@@ -297,8 +304,12 @@ edit the save by hand and launch (an `external_change`).
 - **Steam from the command line.** The Steam provider gives its plan, and
   the pipeline and the process adapter run `ClientCommand` plans, but the
   command line has no real host to scan Steam with (only `os` and `stat`),
-  so `asobia launch` takes games added by hand only. Never tested against
-  a real Steam (on purpose: tests start no store client).
+  so `asobia launch` takes games added by hand only. The daemon launches
+  Steam games (`game.launch`). Never tested against a real Steam (on
+  purpose: tests start no store client).
+- **Save rules of Steam games.** Neither Steam's cloud data nor the
+  ludusavi manifest feeds rules yet, so a Steam game launches only without
+  a copy (the window asks first).
 - **Elevated games** are not matched by exe name when their image path is
   hidden (`or_by_name_when_hidden` is not fed yet).
 - **A game started again during `finalizing`** (after the grace) is not
@@ -308,7 +319,7 @@ edit the save by hand and launch (an `external_change`).
 - **A busy vault does not say who holds it**, so the notice cannot name
   the command.
 - **Environment changes** (`EnvCompose`) and mod layers.
-- **Cancel from the command line** (needs the daemon or a signal handler).
+- **Cancel from the command line** (a signal handler; the daemon has `jobs.cancel`).
 - **The guard** (launches outside Asobia) and the daemon's start-up
   closing of open sessions of all games.
 - **Snapshot rows in the database:** the command line writes snapshots to

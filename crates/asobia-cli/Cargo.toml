@@ -22,6 +22,7 @@ asobia-platform.workspace = true
 asobia-saves.workspace = true
 asobia-provider-steam.workspace = true
 asobia-provider-manual.workspace = true
+asobia-launch-host.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
