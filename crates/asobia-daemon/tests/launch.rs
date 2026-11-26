@@ -28,11 +28,17 @@ use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::opener::{Opener, StoreLink};
 use asobia_provider_steam::test_support::{Node, app, file, tree, with_ufs_tree};
+use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::events::{GameStateChanged, JobProgress, JobState};
 use asobia_rpc::methods::jobs::{JobId, JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams, LaunchResult, PreSnapshotPolicy};
 use asobia_rpc::methods::library::{
     GameGet, GameSummary, LibraryList, LibraryListParams, PlayState,
+};
+use asobia_rpc::methods::saves::{
+    LocationSource, LocationsFrom, PinParams, RestoreParams, RestoreTarget, SavesList,
+    SavesLocations, SavesOverview, SavesPin, SavesRestore, SavesRestorePlan, SavesUndo,
+    SnapshotKind as WireKind,
 };
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, StreamTransport};
@@ -529,6 +535,163 @@ fn a_steam_game_without_rules_is_copied_where_steam_cloud_keeps_its_files() {
             ),
         ]
     );
+}
+
+/// Waits for the end of a job and returns it.
+fn job_end(heard: &mut Heard, events: &EventStream, job: &JobId) -> JobProgress {
+    heard.until(events, |h| h.end_of(job).is_some());
+    heard.end_of(job).unwrap().clone()
+}
+
+#[test]
+fn the_saves_page_lists_copies_pins_them_and_puts_one_back_undoably() {
+    let s = setup("restore", true);
+    with_steam_cloud(&s);
+    let save = s.steam.join("steamapps/common/Fake Ten/saves/slot1.sav");
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let ten = GameId("steam-10".into());
+
+    // Where the saves are, and who says so.
+    let places = client.call::<SavesLocations>(&game("steam-10")).unwrap();
+    assert_eq!(places.from, LocationsFrom::Guessed);
+    let rules: Vec<&str> = places.rules.iter().map(|r| r.rule.as_str()).collect();
+    assert_eq!(
+        rules,
+        [
+            "<root>/userdata/<storeUserId>/<storeGameId>/remote",
+            "<base>/saves/*.sav"
+        ]
+    );
+    assert!(
+        places
+            .rules
+            .iter()
+            .all(|r| r.sources == [LocationSource::SteamCloud])
+    );
+    assert_eq!(
+        client.call::<SavesOverview>(&NoParams {}).unwrap().games,
+        []
+    );
+
+    // One launch: a copy before, then the game changes its save, a copy after.
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Required))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    std::fs::write(&save, "level 2").unwrap();
+    fake.exit();
+    assert_eq!(
+        job_end(&mut heard, &events, &ticket.job).state,
+        JobState::Done
+    );
+
+    let overview = client.call::<SavesOverview>(&NoParams {}).unwrap();
+    assert_eq!(overview.games.len(), 1);
+    assert_eq!(
+        (overview.games[0].game.clone(), overview.games[0].copies),
+        (ten.clone(), 2)
+    );
+    let list = client
+        .call::<SavesList>(&game("steam-10"))
+        .unwrap()
+        .snapshots;
+    let kinds: Vec<_> = list.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        kinds,
+        [WireKind::PostExit, WireKind::PreLaunch],
+        "newest first"
+    );
+    let before = list[1].id.clone();
+
+    // Pin and unpin.
+    let pin = |pinned| PinParams {
+        game: ten.clone(),
+        snapshot: before.clone(),
+        pinned,
+    };
+    client.call::<SavesPin>(&pin(true)).unwrap();
+    assert!(
+        client
+            .call::<SavesList>(&game("steam-10"))
+            .unwrap()
+            .snapshots[1]
+            .pinned
+    );
+    client.call::<SavesPin>(&pin(false)).unwrap();
+    assert!(
+        !client
+            .call::<SavesList>(&game("steam-10"))
+            .unwrap()
+            .snapshots[1]
+            .pinned
+    );
+
+    // Back to the copy before the launch.
+    let target = RestoreTarget {
+        game: ten.clone(),
+        snapshot: before.clone(),
+    };
+    let plan = client.call::<SavesRestorePlan>(&target).unwrap();
+    assert_eq!(plan.totals.replace, 1, "{plan:?}");
+    assert_eq!(plan.changes[0].path, "saves/slot1.sav");
+    // Steam's own folder is left to Steam Cloud, and the plan says so.
+    assert!(
+        plan.warnings.iter().any(|w| w.kind == "saves.client_owned"),
+        "{:?}",
+        plan.warnings
+    );
+    // A plan whose files changed since is refused.
+    std::fs::write(&save, "level 3").unwrap();
+    let stale = client
+        .call::<SavesRestore>(&RestoreParams {
+            game: ten.clone(),
+            snapshot: before.clone(),
+            plan: plan.plan.clone(),
+        })
+        .unwrap();
+    let end = job_end(&mut heard, &events, &stale.job);
+    assert_eq!(end.state, JobState::Failed);
+    assert_eq!(end.error.unwrap().kind, "saves.plan_changed");
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), "level 3");
+    let plan = client.call::<SavesRestorePlan>(&target).unwrap();
+    let done = client
+        .call::<SavesRestore>(&RestoreParams {
+            game: ten.clone(),
+            snapshot: before.clone(),
+            plan: plan.plan,
+        })
+        .unwrap();
+    let end = job_end(&mut heard, &events, &done.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    assert_eq!(end.operation, "saves.restore");
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), "level 1");
+
+    // Undo gives the files of just before the restore back.
+    let undo = client.call::<SavesUndo>(&game("steam-10")).unwrap();
+    let end = job_end(&mut heard, &events, &undo.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), "level 3");
+    let kinds: Vec<_> = client
+        .call::<SavesList>(&game("steam-10"))
+        .unwrap()
+        .snapshots
+        .iter()
+        .map(|c| c.kind)
+        .collect();
+    assert_eq!(
+        kinds.iter().filter(|k| **k == WireKind::PreRestore).count(),
+        2
+    );
+
+    assert_eq!(
+        error_kind(client.call::<SavesList>(&game("steam-99"))),
+        "library.unknown_game"
+    );
+    client.close();
+    stop(&stop_flag, daemon);
 }
 
 #[test]

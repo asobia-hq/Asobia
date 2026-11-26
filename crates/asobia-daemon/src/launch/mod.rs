@@ -31,6 +31,7 @@
 //! | `home.rs` | where the saves are (the user's rules, else `save_sources`), the restores, the device id |
 //! | `errors.rs` | the pipeline's errors as protocol errors |
 
+mod copies;
 mod errors;
 mod home;
 mod providers;
@@ -408,7 +409,7 @@ impl Launcher {
             setup.store.clone(),
             &setup.data_dir,
             &setup.vault_dir,
-            &launch_of.copy.record,
+            Some(&launch_of.copy.record),
             &launch_of.values,
         );
         let mut saves = VaultSaves::new(&home, launch_of.saves);

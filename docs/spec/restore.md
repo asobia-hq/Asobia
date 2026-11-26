@@ -128,7 +128,7 @@ All of these are checked before the first file is written anywhere:
 | a file the restore would replace or remove is not in the `pre_restore` snapshot with the same content, or its object there is not intact | invariants 3 and 5: undo must be able to give it back |
 | the current scan is not complete or stopped early | see above |
 | a root whose placeholder form is not a folder placeholder alone (`<winAppData>`) | the scan writes only this form; anything else would be a guess |
-| the root `<root>` (the store library) or `<winDir>` | invariant 12, see below |
+| (not a refusal) files of the root `<root>` (the store's folder) or `<winDir>`: left as they are, listed in `client_owned` | invariant 12, see below |
 | a path inside a store client's own folder | invariant 12, see below |
 | a root the placeholders do not give, a root folder that is missing, or a root folder that is a link | a missing drive is not a place to write to; a link could lead anywhere |
 | a folder on the way to a target file that is a link, or a file | links are never followed (invariant 9) |
@@ -141,10 +141,19 @@ and checked once more to start with the root folder.
 
 ### Store client folders (invariant 12)
 
-Restore refuses the `<root>` placeholder outright. `<root>` is the store
-library the game is installed in; for Steam it holds `userdata/`, which
-belongs to the client and is synced by Steam Cloud. `<winDir>` is refused
-as well: a save never lives in the Windows folder.
+Restore never writes into, or removes from, the `<root>` placeholder.
+`<root>` is the store's own folder; for Steam it holds `userdata/`, which
+belongs to the client and is synced by Steam Cloud. `<winDir>` is the
+same: a save never lives in the Windows folder.
+
+A snapshot may still hold files under `<root>` (almost every Steam game
+copies `userdata/<id>/<appid>/remote`, `save-paths.md`): such files are
+left as they are, and the plan lists them in `client_owned` ("the store's
+own folder; its cloud puts them back"), so the window can say so. The
+current files under those roots are left alone too
+(`LeftAlone::StoreClientRoot`). The rest of the snapshot is restored as
+usual. (Until 27.11.2026 a snapshot with any `<root>` file was refused as
+a whole, so no Steam game's copy could be put back.)
 
 Client folders can also be reached through allowed placeholders. Restore
 refuses any path (to write or to remove) inside one of these, compared

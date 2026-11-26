@@ -131,6 +131,13 @@ pub mod codes {
     pub const GAME_BUSY: Code = code(2005, "saves.game_busy", true);
     /// The save engine does not know where this game keeps its saves.
     pub const UNKNOWN_PATHS: Code = code(2006, "saves.unknown_paths", false);
+    /// 1.6: the scan of the current files missed some (a folder that could not be
+    /// read, a drive not there): a restore could change files its undo copy lacks.
+    pub const SCAN_INCOMPLETE: Code = code(2007, "saves.scan_incomplete", true);
+    /// 1.6: the restore failed; the files are as they were.
+    pub const RESTORE_FAILED: Code = code(2008, "saves.restore_failed", true);
+    /// 1.6: the vault could not be opened or read just now.
+    pub const VAULT_UNAVAILABLE: Code = code(2009, "saves.vault_unavailable", true);
 
     // ----- 3xxx: launch (protocol 1.4) ------------------------------------------
     // 3001 to 3014 are the launch pipeline's own (`asobia_core::launch::LaunchError`,
@@ -207,6 +214,9 @@ pub mod codes {
         GAME_RUNNING,
         GAME_BUSY,
         UNKNOWN_PATHS,
+        SCAN_INCOMPLETE,
+        RESTORE_FAILED,
+        VAULT_UNAVAILABLE,
         LAUNCH_ALREADY_RUNNING,
         LAUNCH_NO_PLAN,
         LAUNCH_UNSUPPORTED_PLAN,

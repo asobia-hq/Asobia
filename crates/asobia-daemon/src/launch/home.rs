@@ -52,21 +52,21 @@ impl DaemonHome {
         store: Store,
         data_dir: &Path,
         vault_dir: &Path,
-        copy: &CopyRecord,
+        copy: Option<&CopyRecord>,
         values: &PlaceholderValues,
     ) -> Self {
         let os = asobia_platform::host_os();
         let mut places = asobia_launch_host::places::this_computer();
         for (anchor, dir) in [
-            (Anchor::Root, copy.save_roots.root.as_ref()),
-            (Anchor::Base, copy.save_roots.base.as_ref()),
+            (Anchor::Root, copy.and_then(|c| c.save_roots.root.as_ref())),
+            (Anchor::Base, copy.and_then(|c| c.save_roots.base.as_ref())),
         ] {
             if let Some(dir) = dir.filter(|d| d.is_local_absolute(os)) {
                 // Not absolute: the rules using it stay unresolved, which is right.
                 let _ = places.set_folder(anchor, PathBuf::from(dir.as_str()));
             }
         }
-        if let Some(id) = &copy.save_roots.store_game_id {
+        if let Some(id) = copy.and_then(|c| c.save_roots.store_game_id.as_ref()) {
             let _ = places.add_value(Var::StoreGameId, id.clone());
         }
         for id in &values.store_user_ids {

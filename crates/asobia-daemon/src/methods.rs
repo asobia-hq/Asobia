@@ -25,6 +25,10 @@ use asobia_rpc::methods::library::{
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
 };
+use asobia_rpc::methods::saves::{
+    PinParams, RestoreParams, RestoreTarget, SavesList, SavesLocations, SavesOverview, SavesPin,
+    SavesRestore, SavesRestorePlan, SavesUndo,
+};
 use asobia_rpc::methods::settings::{
     SettingsGet, SettingsGetParams, SettingsGetResult, SettingsSet, SettingsSetParams,
     SettingsSetResult,
@@ -57,6 +61,9 @@ pub const FEATURES: &[&str] = &[
     "launch",
     // 1.5: `library.inspect` and `library.add` (manual.rs).
     "add_games",
+    // 1.6: `saves.overview`, `saves.list`, `saves.locations`, `saves.pin`,
+    // `saves.restore.plan`, `saves.restore`, `saves.undo` (launch/copies.rs).
+    "saves",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -74,7 +81,61 @@ pub struct Services {
 
 pub fn router(library: Arc<Library>, services: Services) -> Router {
     let router = add_game_methods(Arc::clone(&library), &services);
+    let router = saves_methods(router, Arc::clone(&library), &services);
     base_router(router, library, services)
+}
+
+/// `saves.*` (protocol 1.6, `launch/copies.rs`): the copies, where the saves are,
+/// pins, restore and undo.
+fn saves_methods(router: Router, library: Arc<Library>, services: &Services) -> Router {
+    let launcher = &services.launcher;
+    let (overview, list, locations, pin) = (
+        Arc::clone(launcher),
+        Arc::clone(launcher),
+        Arc::clone(launcher),
+        Arc::clone(launcher),
+    );
+    let (planner, restorer, undoer) = (
+        Arc::clone(launcher),
+        Arc::clone(launcher),
+        Arc::clone(launcher),
+    );
+    let (l1, l2, l3, l4, l5, l6) = (
+        Arc::clone(&library),
+        Arc::clone(&library),
+        Arc::clone(&library),
+        Arc::clone(&library),
+        Arc::clone(&library),
+        library,
+    );
+    router
+        .method::<SavesOverview, _>(move |_: NoParams, ctx| {
+            ready(&l1, ctx)?;
+            overview.saves_overview()
+        })
+        .method::<SavesList, _>(move |params: GameRef, ctx| {
+            ready(&l2, ctx)?;
+            list.saves_list(&params.game)
+        })
+        .method::<SavesLocations, _>(move |params: GameRef, ctx| {
+            ready(&l3, ctx)?;
+            locations.saves_locations(&params.game)
+        })
+        .method::<SavesPin, _>(move |params: PinParams, ctx| {
+            ready(&l4, ctx)?;
+            pin.saves_pin(&params).map(|()| NoResult {})
+        })
+        .method::<SavesRestorePlan, _>(move |params: RestoreTarget, ctx| {
+            ready(&l5, ctx)?;
+            planner.restore_plan(&params)
+        })
+        .method::<SavesRestore, _>(move |params: RestoreParams, ctx| {
+            restorer.restore(&params, ctx.events())
+        })
+        .method::<SavesUndo, _>(move |params: GameRef, ctx| {
+            ready(&l6, ctx)?;
+            undoer.undo(&params.game, ctx.events())
+        })
 }
 
 /// `library.inspect` and `library.add` (protocol 1.5, `manual.rs`).
