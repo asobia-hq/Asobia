@@ -180,7 +180,7 @@ static INSTALL_CALLS: AtomicUsize = AtomicUsize::new(0);
 pub const FAKE_CACHE_BYTES: u64 = 312 * 1024 * 1024 + 417 * 1024;
 pub const FAKE_CACHE_TRAILERS: u32 = 7;
 /// The real daemon's cap (`trailers::media::Caps`).
-const FAKE_CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
+const FAKE_CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 static CACHE_BYTES: AtomicU64 = AtomicU64::new(FAKE_CACHE_BYTES);
 
 /// The settings stored in this process: shared by every fake daemon and connection.

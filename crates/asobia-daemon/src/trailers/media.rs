@@ -48,6 +48,19 @@
 //! (in memory, [`MediaCache::answer`]), never after a restart, and removed
 //! once nothing wrote to it for [`STALE_PARTIAL`].
 //!
+//! **Only what is watched** (27.11.2026: the cache filled fast, every page
+//! opened for a moment downloaded a whole trailer of 25 to 60 MB):
+//! - a download nobody follows any more stops and its folder goes
+//!   ([`Caps::abandon_after`]: the window asks every second while it
+//!   follows a download, and stops when its page closes; asks that stop
+//!   after a long follow, past [`Caps::follow_limit`], are the window's own
+//!   limit, not a closed page, and never stop a download);
+//! - an entry nobody played for [`Caps::unwatched_for`] goes at the next
+//!   trim, whatever room is left: a game whose page is never opened again
+//!   keeps no trailer;
+//! - the cap itself is [`Caps::cache_bytes`], 512 MiB by default (about 10
+//!   to 20 trailers), least recently played first.
+//!
 //! **Housekeeping** ([`MediaCache::trim`], at start and after each
 //! download). Nothing is renamed or replaced in place: a new download is a
 //! new folder, so a window playing an entry never has it moved away. The
@@ -163,6 +176,13 @@ pub struct Caps {
     pub rate_grace: Duration,
     /// How long a new view holds back ([`VIEW_HOLD`]; tests make it short).
     pub view_hold: Duration,
+    /// A download nobody asked about for this long stops (see the module docs).
+    pub abandon_after: Duration,
+    /// Asks that went on this long are the window's own limit when they stop, not a
+    /// closed page: such a download is never taken as abandoned.
+    pub follow_limit: Duration,
+    /// An entry not played for this long goes at the next trim.
+    pub unwatched_for: Duration,
 }
 
 impl Default for Caps {
@@ -170,11 +190,14 @@ impl Default for Caps {
         Self {
             trailer_bytes: 80 * 1024 * 1024,
             segment_bytes: 16 * 1024 * 1024,
-            cache_bytes: 1024 * 1024 * 1024,
+            cache_bytes: 512 * 1024 * 1024,
             max_time: Duration::from_secs(30 * 60),
             min_rate: 64 * 1024,
             rate_grace: Duration::from_secs(60),
             view_hold: VIEW_HOLD,
+            abandon_after: Duration::from_secs(20),
+            follow_limit: Duration::from_secs(120),
+            unwatched_for: Duration::from_secs(14 * 24 * 3600),
         }
     }
 }
@@ -203,6 +226,9 @@ pub enum MediaError {
     /// `media` or `trailers` is a link or junction: nothing goes there.
     #[error("media.root_link")]
     RootLink,
+    /// Nobody follows the download any more (its page closed): it stopped.
+    #[error("media.abandoned")]
+    Abandoned,
 }
 
 impl MediaError {
@@ -217,6 +243,7 @@ impl MediaError {
             Self::Codec => "media.codec",
             Self::Io => "media.io",
             Self::RootLink => "media.root_link",
+            Self::Abandoned => "media.abandoned",
         }
     }
 
@@ -445,6 +472,7 @@ impl MediaCache {
                 return Answer::Pending { progress: None };
             }
             let now = Instant::now();
+            live.asked(now, self.caps.abandon_after);
             live.refresh(now, REWRITE_PATIENCE);
             let progress = live.lock().progress();
             return match live.view_for_answer(now, playing) {
@@ -556,8 +584,10 @@ impl MediaCache {
             // A window plays it now.
             mark_played(&dir);
         }
-        if result.is_err() && !live.handed_out() {
-            // Nothing was handed out: nobody plays it.
+        let abandoned = matches!(result, Err(MediaError::Abandoned));
+        if result.is_err() && (!live.handed_out() || abandoned) {
+            // Nothing was handed out, or nobody follows it any more: nobody plays it. (A
+            // file a window still holds open stays, and goes with a later trim.)
             let _housekeeping = self.housekeeping();
             cache_files::remove_folder(&root, &name, &entry_rule());
         }
@@ -677,7 +707,9 @@ impl MediaCache {
         }
         kept.sort_by_key(|e| e.used);
         for entry in kept {
-            if total <= self.caps.cache_bytes {
+            let unwatched = older(entry.used, self.caps.unwatched_for);
+            if total <= self.caps.cache_bytes && !unwatched {
+                // Oldest first: the rest were played more recently.
                 break;
             }
             if Some(entry.appid) == keep || in_use(&entry.path, total) {
@@ -1106,11 +1138,18 @@ impl Download<'_> {
         Ok(n)
     }
 
-    /// Still worth going on: under [`Caps::max_time`], and after
+    /// Still worth going on: someone follows it, under [`Caps::max_time`], and after
     /// [`Caps::rate_grace`] at least [`Caps::min_rate`] on average (red team
     /// I5: a fixed deadline for the whole download failed slow links that
     /// kept up).
     fn in_time(&self) -> Result<(), MediaError> {
+        if self.live.abandoned(
+            Instant::now(),
+            self.caps.abandon_after,
+            self.caps.follow_limit,
+        ) {
+            return Err(MediaError::Abandoned);
+        }
         let elapsed = self.started.elapsed();
         let slow = elapsed > self.caps.rate_grace
             && (self.total as f64) < self.caps.min_rate as f64 * elapsed.as_secs_f64();
@@ -2149,5 +2188,117 @@ pub(crate) mod tests {
         ] {
             assert_eq!(classify(other), Folder::Other, "{other}");
         }
+    }
+
+    /// Caps where a download nobody asked about for 200 ms is given up.
+    fn quick_abandon() -> Caps {
+        Caps {
+            view_hold: Duration::from_millis(50),
+            abandon_after: Duration::from_millis(200),
+            ..Caps::default()
+        }
+    }
+
+    /// The page closed a moment after it opened: the download stops at the next piece
+    /// and leaves nothing on disk (27.11.2026: every page opened for a moment filled the
+    /// cache with a whole trailer).
+    #[test]
+    fn a_download_nobody_follows_stops_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = Arc::new(FakeCdn::gated(8));
+        let cache = Arc::new(MediaCache::new(dir.path(), quick_abandon()));
+        let thread = {
+            let (cdn, cache) = (Arc::clone(&cdn), Arc::clone(&cache));
+            std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
+        };
+        assert!(until(|| matches!(
+            cache.answer(10, master().as_str(), false),
+            Answer::Pending { progress: Some(_) }
+        )));
+        cdn.allow(2);
+        assert!(until(|| cdn.pieces_served.load(Ordering::Acquire) == 2));
+        // No more asks: the page is gone.
+        std::thread::sleep(Duration::from_millis(300));
+        cdn.allow(usize::MAX);
+        assert_eq!(thread.join().unwrap(), Err(MediaError::Abandoned));
+        assert!(
+            cdn.pieces_served.load(Ordering::Acquire) <= 3,
+            "it stopped early"
+        );
+        assert!(names(&root(dir.path())).is_empty(), "nothing is left");
+    }
+
+    /// A page that keeps asking keeps its download going, as does one whose asks stop
+    /// only after a long follow (the window's own limit, not a closed page).
+    #[test]
+    fn a_followed_download_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = Arc::new(FakeCdn::gated(8));
+        let cache = Arc::new(MediaCache::new(dir.path(), quick_abandon()));
+        let thread = {
+            let (cdn, cache) = (Arc::clone(&cdn), Arc::clone(&cache));
+            std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
+        };
+        for allowed in (2..=16).step_by(2) {
+            cdn.allow(allowed);
+            for _ in 0..4 {
+                let _ = cache.answer(10, master().as_str(), false);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        cdn.allow(usize::MAX);
+        assert!(thread.join().unwrap().is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = Arc::new(FakeCdn::gated(8));
+        let cache = Arc::new(MediaCache::new(
+            dir.path(),
+            Caps {
+                follow_limit: Duration::from_millis(100),
+                ..quick_abandon()
+            },
+        ));
+        let thread = {
+            let (cdn, cache) = (Arc::clone(&cdn), Arc::clone(&cache));
+            std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
+        };
+        for _ in 0..6 {
+            let _ = cache.answer(10, master().as_str(), false);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        cdn.allow(usize::MAX);
+        assert!(
+            thread.join().unwrap().is_ok(),
+            "a long follow that stops still finishes"
+        );
+    }
+
+    /// A game whose page is not opened again for two weeks keeps no trailer, whatever
+    /// room is left; one played lately stays.
+    #[test]
+    fn an_entry_nobody_played_for_weeks_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        let cache = cache(dir.path());
+        cache.download(&cdn, 1, &master(), HOSTS).unwrap();
+        cache.download(&cdn, 2, &master(), HOSTS).unwrap();
+        let entries = the_entries(dir.path());
+        assert_eq!(entries.len(), 2);
+        let played = |entry: &Path, ago: Duration| {
+            mark_played(entry);
+            set_time(&entry.join(PLAYED_FILE), SystemTime::now() - ago);
+            set_time(&entry.join(ENTRY_FILE), SystemTime::now() - ago);
+        };
+        played(&entries[0], Duration::from_secs(15 * 24 * 3600));
+        played(&entries[1], Duration::from_secs(24 * 3600));
+        cache.trim(None).unwrap();
+        let left = the_entries(dir.path());
+        assert_eq!(
+            left,
+            [entries[1].clone()],
+            "the one not played for 15 days went"
+        );
+        assert_eq!(Caps::default().cache_bytes, 512 * 1024 * 1024);
     }
 }
