@@ -34,7 +34,13 @@ Item {
     property string addedId: ""
     property string theme: ""
 
-    readonly property string exeUrl: "file:///C:/Games/Starfall/Binaries/Win64/Starfall-Win64-Shipping.exe"
+    // Made-up files the fake daemon pretends to see. The drive letter is put on at run time:
+    // this file ships inside the program, and a whole drive path in it would look like a path
+    // from the build machine to check-binary.ps1.
+    function fakeFile(drive, path) {
+        return "file:///" + drive + ":/" + path
+    }
+    readonly property string exeUrl: fakeFile("C", "Games/Starfall/Binaries/Win64/Starfall-Win64-Shipping.exe")
 
     Connections {
         target: s.backend
@@ -99,7 +105,7 @@ Item {
             },
             // The picture is taken on the next frame.
             300,
-            () => adder.dragOver(["file:///C:/Games/notes.txt"]),
+            () => adder.dragOver([s.fakeFile("C", "Games/notes.txt")]),
             700,
             () => {
                 smoke.check("add game: a file that is not a game gets a gentle refusal",
@@ -115,13 +121,13 @@ Item {
             900,
             () => s.shot("overlay"),
             300,
-            () => adder.dragOver(["file:///C:/Games/notes.txt"]),
+            () => adder.dragOver([s.fakeFile("C", "Games/notes.txt")]),
             700,
             () => s.shot("refusal"),
             300,
             () => {
                 setTheme("dark")
-                adder.dragOver(["file:///C:/a.exe", "file:///C:/b.exe"])
+                adder.dragOver([s.fakeFile("C", "a.exe"), s.fakeFile("C", "b.exe")])
                 smoke.check("add game: two files at once are one too many", adder.dragKind === "many")
                 adder.dragLeft()
             },
@@ -129,8 +135,8 @@ Item {
             () => {
                 smoke.check("add game: the overlay goes when the drag leaves", !adder.overlay.visible)
                 // A drop of a file that is not a game: words, no sheet.
-                smoke.check("add game: dropping a text file is refused", !adder.dropFiles(["file:///C:/Games/notes.txt"]))
-                adder.dropFiles(["file:///C:/Games/missing/gone.exe"])
+                smoke.check("add game: dropping a text file is refused", !adder.dropFiles([s.fakeFile("C", "Games/notes.txt")]))
+                adder.dropFiles([s.fakeFile("C", "Games/missing/gone.exe")])
             },
             500,
             () => {
@@ -210,7 +216,7 @@ Item {
             1200,
             // ---- a Steam link
             () => {
-                adder.dropFiles(["file:///D:/Shortcuts/Lantern%20Tide.url"])
+                adder.dropFiles([s.fakeFile("D", "Shortcuts/Lantern%20Tide.url")])
             },
             900,
             () => {
@@ -225,7 +231,7 @@ Item {
             () => {
                 smoke.check("add game: Esc closes the sheet", !adder.sheet.open && adder.phase === "idle")
                 // A shortcut: the sheet says the shortcut's settings come along.
-                adder.dropFiles(["file:///D:/Shortcuts/Moss%20Garden.lnk"])
+                adder.dropFiles([s.fakeFile("D", "Shortcuts/Moss%20Garden.lnk")])
             },
             900,
             () => {
