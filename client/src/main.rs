@@ -24,8 +24,10 @@ mod backend;
 mod cover_seed;
 mod daemon_link;
 mod fake_daemon;
+mod fake_launch;
 mod fake_stream;
 mod hero_shade;
+mod launch_link;
 mod library_rows;
 #[cfg(feature = "qml-live")]
 mod live;

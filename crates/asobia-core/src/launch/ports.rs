@@ -1,7 +1,7 @@
 //! The ports: everything the pipeline needs from the outside world, as
 //! traits. The core never touches the OS, the vault or the database
-//! itself; adapters do (today in `asobia-cli`, later in the daemon), and
-//! the tests use fakes with a fake clock.
+//! itself; adapters do (`asobia-launch-host`, for the command line and the
+//! daemon), and the tests use fakes with a fake clock.
 //!
 //! | Port | What it answers | Real adapter |
 //! |---|---|---|
@@ -9,7 +9,7 @@
 //! | [`Processes`], [`Tracker`] | is the game running; start the step; follow it | `asobia-platform::processes` |
 //! | [`Saves`] | compare with the last snapshot; take a snapshot; have the files settled | `asobia-saves` |
 //! | [`Sessions`] | the game's launch lock; session rows; play time totals | a lock file and `asobia-store` |
-//! | [`Events`] | where state changes go | the window, the CLI's output |
+//! | [`Events`] | where state changes go | the daemon's events to the window, the CLI's output |
 //!
 //! Adapters must keep paths out of every [`PortError`] message: messages
 //! end up in the journal, events and logs.

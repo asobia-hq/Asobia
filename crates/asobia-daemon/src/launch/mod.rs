@@ -1,0 +1,624 @@
+//! `game.launch` and `jobs.cancel` (protocol 1.4): the core's launch pipeline
+//! (`asobia_core::launch`, rules in `docs/spec/launch.md`) run by the daemon, one
+//! thread per launch, at most one launch per game.
+//!
+//! ```text
+//! game.launch -> Launcher::start: the game is listed, not followed already, has an
+//!                installed copy of a provider in the registry, has save rules (or the
+//!                caller said "skip"), and its launch lock is free -> {job}
+//!   thread "launch": the pipeline with the shared adapters (asobia-launch-host)
+//!     events: game.state launching / running / exiting (BusEvents)
+//!   end: the library is read again (play time), the game's slot is freed,
+//!        game.state idle with the play time, job.progress done | failed | cancelled
+//! jobs.cancel -> the launch's CancelFlag: stops following, never ends the game
+//! ```
+//!
+//! | Port | Here |
+//! |---|---|
+//! | clock, processes | [`LaunchWorld`] (the system's; tests hand in fakes) |
+//! | saves | `asobia_launch_host::VaultSaves` with [`home::DaemonHome`] |
+//! | sessions | `asobia_launch_host::StoreSessions` on the daemon's open store, with the lock taken at the answer |
+//! | events | [`BusEvents`]: the protocol's event bus |
+//! | provider, host | the [`Providers`] registry and the daemon's `LocalHost` |
+//!
+//! # Map of the module
+//!
+//! | File | What it holds |
+//! |---|---|
+//! | `mod.rs` | [`Launcher`]: start, follow, cancel, the play state of each game |
+//! | `providers.rs` | [`Providers`]: which provider launches a copy |
+//! | `home.rs` | where the saves are, the restores, the device id |
+//! | `errors.rs` | the pipeline's errors as protocol errors |
+
+mod errors;
+mod home;
+mod providers;
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use asobia_api::{HostApi, InstallState, LibraryProvider};
+use asobia_core::launch::{
+    CancelFlag, Clock, EventKind, Events, GameId as CoreGameId, LaunchEvent, LaunchOptions,
+    LaunchReport, LaunchRequest, Ports, PreSnapshot, Processes, SessionState, Timings, launch,
+};
+use asobia_launch_host::{
+    GameSaves, Gap, LockRefused, OsProcesses, StoreSessions, SystemClock, VaultSaves,
+    take_game_lock,
+};
+use asobia_rpc::EventBus;
+use asobia_rpc::RpcError;
+use asobia_rpc::error::codes;
+use asobia_rpc::methods::GameId;
+use asobia_rpc::methods::events::{
+    GameStateChanged, GameStateEvent, JobProgress, JobProgressEvent, JobState,
+};
+use asobia_rpc::methods::jobs::{JobId, JobTicket};
+use asobia_rpc::methods::launch::{GameLaunchParams, LaunchResult, PreSnapshotPolicy};
+use asobia_rpc::methods::library::{GameSummary, PlayState};
+use asobia_saves::GameKey;
+use asobia_store::{Store, StoredCopy};
+use jiff::Timestamp;
+use uuid::Uuid;
+
+use crate::library::Library;
+use crate::log::Log;
+
+pub use providers::Providers;
+
+/// The method name a launch's jobs carry in `job.progress`.
+pub const OPERATION: &str = "game.launch";
+
+/// What a launch reaches outside the daemon: the clocks and the OS's processes, and how
+/// long the pipeline waits for things. Tests hand in a fake clock that runs as fast as
+/// the pipeline sleeps and processes that start nothing.
+#[derive(Clone)]
+pub struct LaunchWorld {
+    pub clock: Arc<dyn Clock + Send + Sync>,
+    /// Makes the processes port of one launch.
+    pub processes: Arc<dyn Fn() -> Box<dyn Processes + Send> + Send + Sync>,
+    pub timings: Timings,
+}
+
+impl LaunchWorld {
+    /// The real ones: the system's clocks and processes, the pipeline's own timings.
+    pub fn system() -> Self {
+        Self {
+            clock: Arc::new(SystemClock::new()),
+            processes: Arc::new(|| Box::new(OsProcesses)),
+            timings: Timings::default(),
+        }
+    }
+}
+
+/// Where the launcher keeps what it needs from the rest of the daemon.
+pub struct LaunchSetup {
+    pub store: Store,
+    pub library: Arc<Library>,
+    pub host: Arc<dyn HostApi>,
+    pub providers: Providers,
+    pub data_dir: PathBuf,
+    pub vault_dir: PathBuf,
+    pub world: LaunchWorld,
+    pub log: Arc<Log>,
+}
+
+/// The daemon's launches; see the module docs.
+pub struct Launcher {
+    setup: LaunchSetup,
+    /// The games launched or followed now, by id.
+    running: Mutex<HashMap<GameId, Running>>,
+    /// Told whenever a launch ends.
+    ended: Condvar,
+}
+
+/// One launch while it runs.
+struct Running {
+    job: JobId,
+    cancel: CancelFlag,
+    state: PlayState,
+}
+
+/// Everything a launch thread takes along.
+struct Prepared {
+    game: GameId,
+    key: GameKey,
+    title: String,
+    job: JobId,
+    session: Uuid,
+    cancel: CancelFlag,
+    pre_snapshot: PreSnapshot,
+    copy: StoredCopy,
+    provider: Arc<dyn LibraryProvider>,
+    saves: Option<GameSaves>,
+    lock: File,
+}
+
+impl Launcher {
+    pub fn new(setup: LaunchSetup) -> Self {
+        Self {
+            setup,
+            running: Mutex::new(HashMap::new()),
+            ended: Condvar::new(),
+        }
+    }
+
+    /// `game.launch`: the checks that answer at once, then the launch on its own thread.
+    pub fn start(
+        self: &Arc<Self>,
+        params: &GameLaunchParams,
+        bus: &EventBus,
+    ) -> Result<JobTicket, RpcError> {
+        let pre_snapshot = match params.pre_snapshot {
+            PreSnapshotPolicy::Required => PreSnapshot::Required,
+            PreSnapshotPolicy::AllowIncomplete => PreSnapshot::AllowIncomplete,
+            PreSnapshotPolicy::Skip => PreSnapshot::Skip,
+            PreSnapshotPolicy::Unknown => return Err(RpcError::new(codes::INVALID_PARAMS)),
+        };
+        let game = params.game.clone();
+        let Some(listed) = self
+            .setup
+            .library
+            .view()
+            .games
+            .iter()
+            .find(|g| g.id == game)
+            .cloned()
+        else {
+            return Err(RpcError::new(codes::UNKNOWN_GAME));
+        };
+        let key = GameKey::new(game.0.clone()).map_err(|_| RpcError::new(codes::UNKNOWN_GAME))?;
+        if self.slots().contains_key(&game) {
+            return Err(RpcError::new(codes::LAUNCH_ALREADY_RUNNING));
+        }
+        let (copy, provider) = self.copy_to_launch(&key)?;
+        let saves =
+            home::save_rules(&self.setup.store, &self.setup.data_dir, &key).map_err(|m| {
+                self.setup
+                    .log
+                    .line(&format!("launch: save rules unreadable: {m}"));
+                RpcError::new(codes::LAUNCH_PREFLIGHT_FAILED)
+            })?;
+        if saves.is_none() && pre_snapshot != PreSnapshot::Skip {
+            return Err(RpcError::new(codes::LAUNCH_UNKNOWN_SAVE_PATHS));
+        }
+        let job = JobId(Uuid::now_v7().to_string());
+        let cancel = CancelFlag::new();
+        // Checked again with the slots held: two calls at once get one launch.
+        let lock = {
+            let mut slots = self.slots();
+            if slots.contains_key(&game) {
+                return Err(RpcError::new(codes::LAUNCH_ALREADY_RUNNING));
+            }
+            let lock = match take_game_lock(&self.setup.data_dir, &key) {
+                Ok(lock) => lock,
+                Err(LockRefused::Busy) => return Err(RpcError::new(codes::LAUNCH_BUSY)),
+                Err(LockRefused::Failed(message)) => {
+                    self.setup.log.line(&format!("launch: {message}"));
+                    return Err(RpcError::new(codes::LAUNCH_PREFLIGHT_FAILED));
+                }
+            };
+            slots.insert(
+                game.clone(),
+                Running {
+                    job: job.clone(),
+                    cancel: cancel.clone(),
+                    state: PlayState::Launching,
+                },
+            );
+            lock
+        };
+        let session = Uuid::now_v7();
+        emit_state(
+            bus,
+            &game,
+            PlayState::Launching,
+            Some(session),
+            Timestamp::now(),
+        );
+        emit_job(bus, &job, &game, JobState::Running, None, None);
+        self.setup.log.line("launch: started");
+        let prepared = Prepared {
+            game: game.clone(),
+            key,
+            title: listed.title,
+            job: job.clone(),
+            session,
+            cancel,
+            pre_snapshot,
+            copy,
+            provider,
+            saves,
+            lock,
+        };
+        let launcher = Arc::clone(self);
+        let thread_bus = bus.clone();
+        let spawned = thread::Builder::new()
+            .name("launch".into())
+            .spawn(move || launcher.run(prepared, &thread_bus));
+        if spawned.is_err() {
+            self.setup.log.line("launch: the thread could not start");
+            self.free(&game);
+            emit_state(bus, &game, PlayState::Idle, None, Timestamp::now());
+            let error = RpcError::internal();
+            emit_job(
+                bus,
+                &job,
+                &game,
+                JobState::Failed,
+                None,
+                Some(error.clone()),
+            );
+            return Err(error);
+        }
+        Ok(JobTicket { job })
+    }
+
+    /// `jobs.cancel` of a launch: stop following. The game is never ended.
+    pub fn cancel(&self, job: &JobId) -> Result<(), RpcError> {
+        let slots = self.slots();
+        match slots.values().find(|r| &r.job == job) {
+            Some(running) => {
+                running.cancel.cancel();
+                Ok(())
+            }
+            None => Err(RpcError::new(codes::UNKNOWN_JOB)),
+        }
+    }
+
+    /// What the daemon does with a game now.
+    pub fn state_of(&self, game: &GameId) -> PlayState {
+        self.slots().get(game).map_or(PlayState::Idle, |r| r.state)
+    }
+
+    /// Sets each game's play state (a listing page).
+    pub fn mark(&self, games: &mut [GameSummary]) {
+        let slots = self.slots();
+        if slots.is_empty() {
+            return;
+        }
+        for game in games {
+            game.state = slots.get(&game.id).map_or(PlayState::Idle, |r| r.state);
+        }
+    }
+
+    /// Whether any launch runs: the daemon then stays, with or without a window.
+    pub fn busy(&self) -> bool {
+        !self.slots().is_empty()
+    }
+
+    /// Asks every launch to stop following its game and waits up to `wait` for them to
+    /// end (they close their sessions on the way out). True when none is left.
+    pub fn stop_all(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        let mut slots = self.slots();
+        for running in slots.values() {
+            running.cancel.cancel();
+        }
+        while !slots.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            slots = match self.ended.wait_timeout(slots, left) {
+                Ok((slots, _)) => slots,
+                Err(_) => return false,
+            };
+        }
+        true
+    }
+
+    // ----- inside -------------------------------------------------------------
+
+    fn slots(&self) -> MutexGuard<'_, HashMap<GameId, Running>> {
+        match self.running.lock() {
+            Ok(slots) => slots,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn free(&self, game: &GameId) {
+        self.slots().remove(game);
+        self.ended.notify_all();
+    }
+
+    /// The copy to launch: one the last scan still saw, playable and installed, of a
+    /// provider in the registry (installed ones first, as the card shows them).
+    fn copy_to_launch(
+        &self,
+        key: &GameKey,
+    ) -> Result<(StoredCopy, Arc<dyn LibraryProvider>), RpcError> {
+        let owned = key.clone();
+        let copies = self
+            .setup
+            .store
+            .read(move |r| r.copies_of_game(&owned))
+            .map_err(|e| {
+                self.setup
+                    .log
+                    .line(&format!("launch: cannot read the library: {}", e.key()));
+                RpcError::new(codes::LAUNCH_PREFLIGHT_FAILED)
+            })?;
+        copies
+            .into_iter()
+            .filter(|c| {
+                c.removed_at.is_none()
+                    && c.record.kind.is_playable()
+                    && matches!(c.record.install, InstallState::Installed(_))
+            })
+            .find_map(|c| self.setup.providers.get(&c.provider).map(|p| (c, p)))
+            .ok_or_else(|| RpcError::new(codes::LAUNCH_NOT_LAUNCHABLE))
+    }
+
+    /// The launch thread: the pipeline to its end, then the news.
+    fn run(self: Arc<Self>, launch_of: Prepared, bus: &EventBus) {
+        let setup = &self.setup;
+        let home = home::DaemonHome::new(
+            setup.store.clone(),
+            &setup.data_dir,
+            &setup.vault_dir,
+            &launch_of.copy.record,
+        );
+        let mut saves = VaultSaves::new(&home, launch_of.saves);
+        let mut sessions =
+            StoreSessions::new(&setup.data_dir, launch_of.key.clone(), launch_of.title)
+                .with_store(setup.store.clone())
+                .with_lock(launch_of.lock);
+        let mut processes = (setup.world.processes)();
+        let mut events = BusEvents {
+            launcher: &self,
+            bus,
+            game: launch_of.game.clone(),
+        };
+        let ports = Ports {
+            clock: setup.world.clock.as_ref(),
+            processes: &mut *processes,
+            saves: &mut saves,
+            sessions: &mut sessions,
+            events: &mut events,
+            provider: launch_of.provider.as_ref(),
+            host: setup.host.as_ref(),
+        };
+        let request = LaunchRequest {
+            game: CoreGameId(launch_of.key.as_str().to_owned()),
+            session: launch_of.session,
+            copy: launch_of.copy.record,
+            options: LaunchOptions {
+                pre_snapshot: launch_of.pre_snapshot,
+                timings: setup.world.timings,
+            },
+            cancel: launch_of.cancel,
+        };
+        let report = launch(ports, request);
+        let gap = saves.last_gap();
+        self.finish(&launch_of.game, &launch_of.job, bus, &report, gap);
+    }
+
+    /// The end of a launch: the play time read again, the slot freed, the news sent.
+    fn finish(
+        &self,
+        game: &GameId,
+        job: &JobId,
+        bus: &EventBus,
+        report: &LaunchReport,
+        gap: Option<Gap>,
+    ) {
+        let log = &self.setup.log;
+        if let Err(e) = self.setup.library.refresh() {
+            log.line(&format!("launch: cannot read the library: {}", e.key()));
+        }
+        let listed = self
+            .setup
+            .library
+            .view()
+            .games
+            .iter()
+            .find(|g| &g.id == game)
+            .map(|g| (g.playtime_s, g.last_played));
+        let (playtime_s, last_played) =
+            listed.unwrap_or((report.playtime.map_or(0, |p| p.shown_seconds()), None));
+        self.free(game);
+        let _ = bus.emit::<GameStateEvent>(GameStateChanged {
+            game: game.clone(),
+            state: PlayState::Idle,
+            session: None,
+            since: Timestamp::now(),
+            playtime_s: Some(playtime_s),
+            last_played,
+        });
+        let played_s = report.played.as_secs();
+        match (report.state, &report.error) {
+            (SessionState::Finished, _) => {
+                let result = LaunchResult {
+                    session: report.session.to_string(),
+                    played_s,
+                    playtime_s,
+                    game_may_still_run: report.game_may_still_run,
+                    after_complete: report.after.map(|a| a.complete),
+                };
+                emit_job(
+                    bus,
+                    job,
+                    game,
+                    JobState::Done,
+                    serde_json::to_value(result).ok(),
+                    None,
+                );
+            }
+            (SessionState::Cancelled, _) => {
+                emit_job(bus, job, game, JobState::Cancelled, None, None);
+            }
+            (_, error) => {
+                let error = error
+                    .as_ref()
+                    .map_or_else(RpcError::internal, |e| errors::rpc_error(e, gap));
+                emit_job(bus, job, game, JobState::Failed, None, Some(error));
+            }
+        }
+        log.line(&format!(
+            "launch: ended {}{}, played {played_s} s{}",
+            report.state,
+            report
+                .error
+                .as_ref()
+                .map(|e| format!(" ({})", e.key()))
+                .unwrap_or_default(),
+            if report.game_may_still_run {
+                ", the game may still run"
+            } else {
+                ""
+            }
+        ));
+    }
+
+    /// Records a new play state; true when it changed.
+    fn set_state(&self, game: &GameId, state: PlayState) -> bool {
+        let mut slots = self.slots();
+        match slots.get_mut(game) {
+            Some(running) if running.state != state => {
+                running.state = state;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The pipeline's events, as the protocol's: a play state that changed becomes
+/// `game.state`; snapshots and notices go to the log (by kind, never their text).
+struct BusEvents<'a> {
+    launcher: &'a Launcher,
+    bus: &'a EventBus,
+    game: GameId,
+}
+
+impl Events for BusEvents<'_> {
+    fn emit(&mut self, event: &LaunchEvent) {
+        match &event.kind {
+            EventKind::State(state) => {
+                let Some(play) = play_state(*state) else {
+                    // The end is told once the launch is done (`Launcher::finish`).
+                    return;
+                };
+                if self.launcher.set_state(&self.game, play) {
+                    emit_state(self.bus, &self.game, play, Some(event.session), event.at);
+                }
+            }
+            EventKind::Snapshot(taken) => self.launcher.setup.log.line(&format!(
+                "launch: copy {} taken{}",
+                taken.kind.as_str(),
+                if taken.complete { "" } else { ", incomplete" }
+            )),
+            EventKind::Notice(note) => {
+                let text = format!("{note:?}");
+                let name = text
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .next()
+                    .unwrap_or("");
+                self.launcher
+                    .setup
+                    .log
+                    .line(&format!("launch: notice {name}"));
+            }
+        }
+    }
+}
+
+/// What the window shows for a state of the pipeline; `None` for the final ones.
+fn play_state(state: SessionState) -> Option<PlayState> {
+    match state {
+        SessionState::Preparing | SessionState::Starting | SessionState::WaitingProcess => {
+            Some(PlayState::Launching)
+        }
+        // Gone for less than the grace period: it may come back, and it still counts.
+        SessionState::Running | SessionState::Exiting => Some(PlayState::Running),
+        SessionState::Finalizing => Some(PlayState::Exiting),
+        SessionState::Finished | SessionState::Failed | SessionState::Cancelled => None,
+    }
+}
+
+fn emit_state(
+    bus: &EventBus,
+    game: &GameId,
+    state: PlayState,
+    session: Option<Uuid>,
+    at: Timestamp,
+) {
+    let _ = bus.emit::<GameStateEvent>(GameStateChanged {
+        game: game.clone(),
+        state,
+        session: session.map(|s| s.to_string()),
+        since: at,
+        playtime_s: None,
+        last_played: None,
+    });
+}
+
+fn emit_job(
+    bus: &EventBus,
+    job: &JobId,
+    game: &GameId,
+    state: JobState,
+    result: Option<serde_json::Value>,
+    error: Option<RpcError>,
+) {
+    let _ = bus.emit::<JobProgressEvent>(JobProgress {
+        job: job.clone(),
+        operation: OPERATION.to_owned(),
+        game: Some(game.clone()),
+        state,
+        done: 0,
+        total: None,
+        result,
+        error,
+    });
+}
+
+/// The vault of a data folder when nothing else is said (`ASOBIA_VAULT`): `vault` in it,
+/// as for the command line.
+pub fn default_vault_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("vault")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_sees_three_play_states_and_idle() {
+        use SessionState::*;
+        let seen: Vec<Option<PlayState>> = [
+            Preparing,
+            Starting,
+            WaitingProcess,
+            Running,
+            Exiting,
+            Finalizing,
+            Finished,
+            Failed,
+            Cancelled,
+        ]
+        .into_iter()
+        .map(play_state)
+        .collect();
+        use PlayState as P;
+        assert_eq!(
+            seen,
+            [
+                Some(P::Launching),
+                Some(P::Launching),
+                Some(P::Launching),
+                Some(P::Running),
+                Some(P::Running),
+                Some(P::Exiting),
+                None,
+                None,
+                None
+            ]
+        );
+    }
+}

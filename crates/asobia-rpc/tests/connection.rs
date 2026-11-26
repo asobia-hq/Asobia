@@ -326,6 +326,8 @@ fn events_flow_only_after_hello() {
         state: PlayState::Running,
         session: None,
         since: jiff::Timestamp::UNIX_EPOCH,
+        playtime_s: None,
+        last_played: None,
     };
 
     assert_eq!(bus.emit::<GameStateEvent>(state("early")).unwrap(), 1);

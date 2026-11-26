@@ -50,6 +50,11 @@ fn rule_for(krate: &str) -> Option<Allowed> {
         // engine, no storage, no OS code. `asobia-api` is allowed for the
         // day shared contract types move there; today it uses none.
         "asobia-rpc" => Allowed::Only(&[API]),
+        // The real world behind the launch pipeline's ports, shared by the
+        // command line and the daemon: processes (the platform), snapshots
+        // (the save engine) and sessions (the store). No provider, no
+        // protocol: the callers bring those.
+        "asobia-launch-host" => Allowed::Only(&[API, "asobia-core", PLATFORM, SAVES, STORE]),
         "asobia-cli" => Allowed::Any,
         // The daemon wires the pieces together: the store, the providers
         // (through the OS host), the protocol and the channel. It names
@@ -61,6 +66,8 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             SAVES,
             PLATFORM,
             NET,
+            "asobia-core",
+            "asobia-launch-host",
             "asobia-provider-steam",
         ]),
         // The network module is a leaf: HTTPS and nothing of Asobia's own,

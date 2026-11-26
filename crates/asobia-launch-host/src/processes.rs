@@ -21,7 +21,7 @@ use asobia_platform::processes::{
     InstallDirMatcher, LaunchArgs, LaunchEnv, LaunchSpec, ProcessError, ProcessPoller, TrackedTree,
 };
 
-use crate::outcome::describe;
+use crate::describe;
 
 /// The processes of this computer.
 pub struct OsProcesses;

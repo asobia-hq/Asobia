@@ -25,6 +25,34 @@ QtObject {
         return qsTrId("format.hours").arg(text)
     }
 
+    // The Play button's word for what the daemon does with a game (protocol 1.4): Play, then
+    // starting, playing and saving a copy, then Play again. Download for a game that is not
+    // installed.
+    function playLabel(state, installed) {
+        switch (state) {
+        //% "Starting…"
+        case "launching": return qsTrId("game.play_launching")
+        //% "Playing"
+        case "running": return qsTrId("game.play_running")
+        //% "Saving a copy…"
+        case "exiting": return qsTrId("game.play_exiting")
+        }
+        return installed
+               //% "Play"
+               ? qsTrId("game.play")
+               //% "Download"
+               : qsTrId("game.download")
+    }
+    // The icon that goes with playLabel.
+    function playIcon(state, installed) {
+        switch (state) {
+        case "launching": return "timer"
+        case "running": return "stadia_controller"
+        case "exiting": return "cloud_sync"
+        }
+        return installed ? "play_arrow" : "download"
+    }
+
     // A size in bytes as "0 MB", "312 MB", "1.4 GB" (the trailer cache).
     function bytes(n) {
         if (!n || n <= 0)

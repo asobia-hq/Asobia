@@ -6,7 +6,7 @@
 //! The bridge (`backend.rs`) turns the result into fine-grained model signals so the grid can
 //! animate the cards that stay.
 
-use asobia_rpc::methods::library::{GameSummary, Protection};
+use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
 use material_colors::color::Argb;
 
 use crate::scheme;
@@ -57,6 +57,9 @@ pub struct Row {
     /// The store accounts of this computer that have the game, as the daemon ordered them
     /// (played first), at most [`MAX_GAME_ACCOUNTS`] with distinct keys.
     pub accounts: Vec<AccountRow>,
+    /// What the daemon does with the game now, as its wire name (`idle`, `launching`,
+    /// `running`, `exiting`; protocol 1.4), kept up to date by `game.state` events.
+    pub play_state: &'static str,
 }
 
 /// One account of a game, as the window shows it.
@@ -215,6 +218,7 @@ impl Row {
                 .and_then(cover_url)
                 .unwrap_or_default(),
             accounts: account_rows(game),
+            play_state: play_state_name(game.state),
         }
     }
 
@@ -604,6 +608,17 @@ fn longest_in_order(old: &[usize], target: &[usize], size: usize) -> Vec<bool> {
     stay
 }
 
+/// A play state's wire name; one this window does not know reads as `idle` (a newer
+/// daemon's state never keeps the Play button away).
+pub fn play_state_name(state: PlayState) -> &'static str {
+    match state {
+        PlayState::Launching => "launching",
+        PlayState::Running => "running",
+        PlayState::Exiting => "exiting",
+        PlayState::Idle | PlayState::Unknown => "idle",
+    }
+}
+
 pub fn protection_name(p: Protection) -> &'static str {
     match p {
         Protection::Protected => "protected",
@@ -656,6 +671,7 @@ mod tests {
             protection: Protection::Protected,
             trailer: None,
             accounts: Vec::new(),
+            state: PlayState::Idle,
         }
     }
 

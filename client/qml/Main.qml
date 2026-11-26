@@ -83,6 +83,10 @@ Window {
     readonly property bool settingsOpen: rail.current === rail.settingsIndex
     // Where Esc (or Back) from the settings goes.
     property int lastDestination: 0
+    // What the daemon's launches told of each game since the listing (protocol 1.4), by id:
+    // { state, playtime, lastPlayed } (-1: not told). The card has it from its row too.
+    property var playNews: ({})
+    readonly property alias launchSheet: launchSheet
 
     // No system title bar (Windows): the window draws its own buttons, and the system still
     // moves, snaps and resizes it (cpp/window_frame.h). Elsewhere the system frame stays.
@@ -148,6 +152,19 @@ Window {
             if (errorKind !== "")
                 app.notify(Format.errorKind(errorKind), "info")
         }
+        // A launch moved on (launching, running, exiting, idle with the new play time).
+        onPlayStateChanged: (id, state, playtime, lastPlayed) => {
+            const before = app.playNews[id]
+            const news = Object.assign({}, app.playNews)
+            news[id] = {
+                state: state,
+                playtime: playtime >= 0 ? playtime : (before ? before.playtime : -1),
+                lastPlayed: lastPlayed >= 0 ? lastPlayed : (before ? before.lastPlayed : -1)
+            }
+            app.playNews = news
+        }
+        // A launch was refused or failed: the launch sheet asks or says why.
+        onLaunchFailed: (id, errorKind, missing) => launchSheet.failed(id, errorKind, missing)
         // A cover's colour arrived: the window takes it if it still wants that game.
         onSchemeReady: gameId => {
             if (gameId === app.tintId)
@@ -558,8 +575,9 @@ Window {
         libraryPage.focusCards()
     }
 
-    // ---- never launches anything (launching is the daemon's job, later). A game that is not
-    // installed has Download instead of Play, wherever the button is (page, card, keys).
+    // ---- Play: the daemon launches (parts/LaunchSheet.qml asks what it must ask). A game
+    // that is not installed has Download instead of Play, wherever the button is (page, card,
+    // keys).
     function play(game) {
         if (!game)
             return
@@ -567,8 +585,21 @@ Window {
             install(game)
             return
         }
-        //% "Asobia can't launch “%1” from here yet"
-        notify(qsTrId("shell.no_launch").arg(game.name), "rocket_launch")
+        launchSheet.start(game)
+    }
+    // What the daemon does with a game now, its play time and last play: the latest news, else
+    // the listing's (`fallback`).
+    function playStateOf(id) {
+        const news = playNews[id]
+        return news ? news.state : appBackend.playStateOf(id)
+    }
+    function playtimeOf(id, fallback) {
+        const news = playNews[id]
+        return news && news.playtime >= 0 ? news.playtime : fallback
+    }
+    function lastPlayedOf(id, fallback) {
+        const news = playNews[id]
+        return news && news.lastPlayed > 0 ? news.lastPlayed : fallback
     }
     // The store accounts that have a game, played ones first: [{ name, played, playtime }].
     // Names are one plain line (the backend cleaned them), so tab and line break split safely.
@@ -628,7 +659,9 @@ Window {
         Theme.keyboard = true
         const from = activeFocusItem || contentItem
         // An open sheet keeps the focus inside.
-        const next = filterSheet.open ? filterSheet.nextFocus(from, forward) : from.nextItemInFocusChain(forward)
+        const next = filterSheet.open ? filterSheet.nextFocus(from, forward)
+                   : launchSheet.open ? launchSheet.nextFocus(from, forward)
+                   : from.nextItemInFocusChain(forward)
         if (next)
             next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
     }
@@ -653,7 +686,9 @@ Window {
     Shortcut {
         sequence: "Esc"
         onActivated: {
-            if (app.filtersOpen)
+            if (launchSheet.open)
+                launchSheet.open = false
+            else if (app.filtersOpen)
                 app.closeFilters()
             else if (app.settingsOpen) {
                 if (!app.settingsPage.dismiss())
@@ -899,6 +934,16 @@ Window {
             query: libraryPage.search.query
             returnFocus: libraryPage.filtersButton
             onDismissed: app.closeFilters()
+        }
+
+        // Play's questions and failures (launch without a copy, an incomplete copy, what went
+        // wrong): a modal sheet like the filters'.
+        LaunchSheet {
+            id: launchSheet
+            anchors.fill: parent
+            z: 66
+            shell: app
+            backend: appBackend
         }
 
         // Minimise, maximise, close: top right of the pane, in line with the library's top

@@ -376,6 +376,23 @@ Every failed call answers with this error object:
 | 2004 | `saves.game_running` | no | wait until the game exits |
 | 2005 | `saves.game_busy` | yes | another save operation of this game runs |
 | 2006 | `saves.unknown_paths` | no | Asobia does not know where the saves are |
+| 3001 | `launch.already_running` | no | the game runs already, or the daemon follows a launch of it already |
+| 3002 | `launch.no_plan` | no | the game's store gives no way to start it (`params.cause`: the provider's error key) |
+| 3003 | `launch.unsupported_plan` | no | the store's plan is not one this version runs |
+| 3004 | `launch.preflight_failed` | yes | the game's lock or the process list could not be checked |
+| 3005 | `launch.unknown_save_paths` | no | nobody knows where the saves are; `pre_snapshot: "skip"` launches without a copy |
+| 3006 | `launch.pre_snapshot_incomplete` | no | the copy before the launch would miss files (`params.missing`, `params.too_many`); `"allow_incomplete"` goes on |
+| 3007 | `launch.pre_snapshot_failed` | yes | the copy before the launch failed (a full disk, an unfinished restore, a vault busy for 2 minutes); nothing started |
+| 3008 | `launch.session_store_failed` | yes | the play session could not be recorded; nothing started |
+| 3009 | `launch.spawn_failed` | no | the game, or its store's client, could not be started |
+| 3010 | `launch.needs_elevation` | no | the game asks for administrator rights |
+| 3011 | `launch.game_not_seen` | yes | the store's client never brought the game up (it may still) |
+| 3012 | `launch.tracking_lost` | no | looking at the processes kept failing; the game may still run |
+| 3013 | `launch.post_snapshot_failed` | no | the copy after the game failed; the one before and the game's files are intact |
+| 3014 | `launch.plan_invalid` | no | the store's plan names a path that cannot be used (`params.what`) |
+| 3015 | `launch.not_launchable` | no | no installed copy of the game from a store this daemon launches |
+| 3016 | `launch.store_not_found` | no | the game's store client (Steam) is not on this computer |
+| 3017 | `launch.busy` | yes | another Asobia program holds the game now (a restore, a launch from the command line) |
 
 Ranges: 1xxx protocol and core (14xx settings), 2xxx saves, 3xxx launch, 4xxx providers,
 5xxx plugins. A code never changes meaning once released.
@@ -425,12 +442,13 @@ client does not know read as `unknown`.
 | `game.get` (the daemon answers it from 1.3, feature `details`) | `{game: GameId}` | `GameDetails` | `library.unknown_game` |
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool}` | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
+| `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` | `{game: GameId, label?: string}` | `{job: JobId}` | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths` |
 | `saves.restore.plan` | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy` |
 | `saves.restore` | `{game: GameId, snapshot: SnapshotId, plan: string}` | `{job: JobId}` | the plan's, plus `saves.plan_changed` |
 | `saves.undo` | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `saves.nothing_to_undo`, `saves.game_running`, `saves.game_busy` |
-| `jobs.cancel` | `{job: JobId}` | `{}` | `jobs.unknown_job` |
+| `jobs.cancel` (the daemon answers it from 1.4, for `game.launch` jobs) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
 | `settings.get` (1.2, feature `settings`) | `{keys?: string[]}` | `{values: {[key: string]: SettingValue}}` | `settings.unknown_key` |
 | `settings.set` (1.2, feature `settings`) | `{key: string, value: SettingValue}` | `{value: SettingValue}` (as stored) | `settings.unknown_key`, `settings.invalid_value`, `settings.not_saved` |
 | `trailers.cache.get` (1.2, feature `trailer_cache`) | `{}` | `{bytes: u64, trailers: u32, limit_bytes: u64}` | |
@@ -457,6 +475,7 @@ type GameSummary = {
   protection: Protection,
   trailer?: string,            // a short video the window plays muted, see below
   accounts?: GameAccount[],    // 1.1: the store accounts of this computer that have it, see below
+  state?: PlayState,           // 1.4: what Asobia does with it now; missing: "idle"
 }
 type GameAccount = {
   key: string,                 // opaque and stable: `steam-` and 10 hex digits, see below
@@ -782,9 +801,62 @@ header from the cover or the game's colour; without a logo it writes the
 title. A daemon before 1.3 leaves both out (and the real daemon did not
 answer `game.get` at all before 1.3), so the window asks only a daemon of
 minor 3 or more that names the feature. `snapshot_count` and
-`last_snapshot` come from the store's index of the vault; `state` is
-`idle` while the daemon launches nothing itself. Like `cover`, these fields
+`last_snapshot` come from the store's index of the vault; `state` is what
+the daemon's launch of the game does now (1.4, see "Launching"), `idle`
+before 1.4. Like `cover`, these fields
 carry paths on purpose and never go into a log or an error.
+
+**Launching** (1.4, feature `launch`). `game.launch` starts a game through the
+launch pipeline (`docs/spec/launch.md`: a copy of the saves before, follow the game,
+count play time, a copy after) and answers a job at once; the launch runs on its own
+thread of the daemon, at most one per game. Before the job starts the daemon refuses
+what it can tell at once: a game it does not list (`library.unknown_game`), one it
+follows a launch of already (`launch.already_running`), one with no installed copy of a
+store it launches (`launch.not_launchable`; the copy and its store come from the
+library, the store's provider is looked up by the copy's provider id), one whose saves
+nobody knows (`launch.unknown_save_paths`, unless `pre_snapshot` is `"skip"`), and one
+whose launch lock another Asobia program holds (`launch.busy`: a restore or a launch from
+the command line; the lock file is the one the command line takes,
+`locks/launch-<game>.lock` in the data folder). The daemon takes that lock before it
+answers and hands it to the launch, so nothing else starts between the answer and the
+job. A `pre_snapshot` this daemon does not know is `rpc.invalid_params`, never read as a
+weaker demand.
+
+Where the saves are: the game's save rules in the database (`save_config`), else the
+command line's games file (`games.json`) in the data folder. Folder placeholders are the
+computer's known folders plus the copy's own `<root>` and `<base>` (the store's folder
+and the game's). The vault is `vault` in the data folder, or `ASOBIA_VAULT` as for the
+command line. No Steam game has save rules yet (they come from Steam's cloud data and
+the ludusavi manifest, a later step), so a Steam launch with the default
+`pre_snapshot` answers `launch.unknown_save_paths`; the window then asks "launch without
+a copy?" and calls again with `"skip"`.
+
+The job reports through `job.progress` (`operation: "game.launch"`): `running` when it
+starts, then one final event. `done` carries `LaunchResult`; `failed` the pipeline's
+error (3001 to 3014, the numbers and keys of `asobia_core::launch::LaunchError`; a
+provider's "not launchable" and "store not found" as 3015 and 3016; an incomplete copy
+with `params.missing` and `params.too_many`); `cancelled` after `jobs.cancel`. The game's
+state goes with `game.state`: `launching` (checks, the copy before, the store starting
+the game, a launcher stub handing over), `running` (also while the game is briefly gone
+within the grace period), `exiting` (the game exited; waiting for the files, the copy
+after) and `idle` at the end, with the game's play time and last play
+(`playtime_s`, `last_played`) and without a session. `game.get` and `library.list` say
+the same `state`. `jobs.cancel` stops following the game and never ends it: the session
+is closed with the time so far, and no copy is taken after it (the game may still run).
+
+```ts
+type LaunchResult = {
+  session: string,             // the play session (a UUID)
+  played_s: u64,               // this session, sleep left out
+  playtime_s: u64,             // the game's play time now, as the library shows it
+  game_may_still_run: bool,    // the pipeline cannot be sure the game is gone
+  after_complete?: bool,       // the copy after the game: missing when none was taken
+}
+```
+
+While a launch is followed the daemon does not stop for lack of clients: the window
+may close while the game runs. A stop asked for meanwhile (tests) cancels the launches
+(the games go on) and waits up to 3 s for them to close their sessions.
 
 **Paging.** `library.list` answers one page of at most 2000 games.
 `limit` asks for fewer: 1 to 2000; more is cut to 2000, and 0 is
@@ -817,7 +889,7 @@ confirmation first.
 | Event | Payload |
 |---|---|
 | `job.progress` | `JobProgress` |
-| `game.state` | `{game: GameId, state: PlayState, session?: string, since: Time}` |
+| `game.state` | `{game: GameId, state: PlayState, session?: string, since: Time, playtime_s?: u64, last_played?: Time}` (1.4: the last two with `idle` after a session) |
 
 ```ts
 type JobProgress = {
@@ -830,6 +902,7 @@ type JobProgress = {
                                //   saves.snapshot: {snapshot: SnapshotSummary | null}
                                //     (null: nothing changed since the last snapshot)
                                //   saves.restore, saves.undo: {undo: SnapshotId}
+                               //   game.launch: LaunchResult (1.4)
   error?: Error,               // only with "failed": the error object above
 }
 ```
@@ -875,19 +948,24 @@ which is always correct, only less live.
   are far from it (a few accounts per game, short names); a smaller page
   would be the fix.
 - The daemon (`crates/asobia-daemon`) answers `library.list`,
-  `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*` and
-  (1.3) `game.get` so far; its hello names the features `install`,
-  `trailers`, `settings`, `trailer_cache` and `details`. A window calls the
-  1.1 methods only when the daemon's minor is 1 or more and it names the
-  feature, the 1.2 ones only from minor 2, the 1.3 ones only from minor 3.
-  The handlers of `saves.*` and `jobs.cancel`: the types are fixed, and the
-  in-process fake daemon of the window answers only `library.list`,
-  `game.get` and `saves.list` with made-up data.
+  `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*`,
+  (1.3) `game.get` and (1.4) `game.launch` and `jobs.cancel` so far; its
+  hello names the features `install`, `trailers`, `settings`,
+  `trailer_cache`, `details` and `launch`. A window calls the 1.1 methods
+  only when the daemon's minor is 1 or more and it names the feature, the
+  1.2 ones only from minor 2, the 1.3 ones only from minor 3, the 1.4 ones
+  only from minor 4. The handlers of `saves.*`: the types are fixed, and
+  the in-process fake daemon of the window answers only `library.list`,
+  `game.get`, `game.launch`, `jobs.cancel` and `saves.list` with made-up
+  data.
 - The daemon picks no `seed_color` from a cover yet; the window takes the
   colour from the cover picture itself meanwhile (`client/src/cover_seed.rs`).
   The game page's colours come from the cover too, not from the hero art.
-- `game.get` reports `state: idle` always: the daemon does not launch or
-  watch games yet.
+- Launching: the daemon has no save rules for Steam games yet, so every
+  Steam launch asks "launch without a copy?". It closes no open session a
+  dead launch left of another game at start (the next launch of that game
+  does), and it does not notice launches outside Asobia. A real Steam launch
+  was never run by a test (on purpose: tests start no store client).
 - Subscriptions to event topics, `core.shutdown`, `ui.requestShow` and the
   rest of the method catalogue of the architecture plan.
 - A JSON schema of the types for plugin authors in other languages.

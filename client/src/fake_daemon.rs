@@ -25,6 +25,10 @@
 //! there instead, such as a trailer a real daemon downloaded, to watch it play. The hostile
 //! mode answers a URL and a `file:` share there, which the window must not play.
 //!
+//! Launches (protocol 1.4): `game.launch` and `jobs.cancel` play made-up sessions that
+//! start nothing (`fake_launch.rs`): Quiet Orbit asks to launch without a copy, Saltwind
+//! Harbor's copy would be incomplete, the rest play a short session that adds 25 minutes.
+//!
 //! Settings (protocol 1.2): `settings.get` and `settings.set` against the real allowlist
 //! (`asobia_rpc::methods::settings`), kept in memory for the life of the process (so a
 //! reload or a second connection sees them, a new window starts from the defaults). The
@@ -55,6 +59,8 @@ use std::time::{Duration, Instant};
 
 use asobia_rpc::error::codes;
 use asobia_rpc::method::{NoParams, NoResult};
+use asobia_rpc::methods::jobs::{JobRef, JobsCancel};
+use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
     GameAccount, GameDetails, GameGet, GameInstall, GameSummary, GameTrailer, GameTrailerParams,
     GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult,
@@ -74,7 +80,18 @@ use asobia_rpc::{CallContext, EventBus, Limits, Router, RpcError, Server, Server
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value};
 
+use crate::fake_launch::FakeLaunches;
 use crate::fake_stream::FakeStream;
+
+#[cfg(test)]
+pub use crate::fake_launch::INCOMPLETE_MISSING;
+
+/// A game nobody knows the saves of (Play asks to launch without a copy).
+#[cfg(test)]
+pub const NO_SAVES_ID: &str = "local-0193a5e2-0001";
+/// A game whose copy before the launch would miss files.
+#[cfg(test)]
+pub const INCOMPLETE_ID: &str = "steam-900005";
 
 /// How the fake daemon behaves (`ASOBIA_FAKE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +147,7 @@ pub fn start_with(
             "settings".into(),
             "trailer_cache".into(),
             "details".into(),
+            "launch".into(),
         ],
     };
     let server = Server::new(router(mode, stream), info);
@@ -233,8 +251,23 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
     let get = Arc::clone(&library);
     let install = Arc::clone(&library);
     let trailer = Arc::clone(&library);
+    let launchable = Arc::clone(&library);
     let saves = library;
+    let plays = Arc::new(FakeLaunches::default());
+    let (list_plays, get_plays, cancel_plays) =
+        (Arc::clone(&plays), Arc::clone(&plays), Arc::clone(&plays));
     Router::new()
+        .method::<GameLaunch, _>(move |params: GameLaunchParams, ctx| {
+            let game = find(&launchable, &params.game)?;
+            plays.launch(&game, &params, ctx.events())
+        })
+        .method::<JobsCancel, _>(move |params: JobRef, _| {
+            if cancel_plays.cancel(&params.job) {
+                Ok(NoResult {})
+            } else {
+                Err(RpcError::new(codes::UNKNOWN_JOB))
+            }
+        })
         .method::<SettingsGet, _>(move |params: SettingsGetParams, _| settings_get(mode, &params))
         .method::<SettingsSet, _>(move |params: SettingsSetParams, _| settings_set(mode, &params))
         .method::<TrailerCacheGet, _>(|_: NoParams, _| {
@@ -258,15 +291,21 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             if mode == Mode::Slow && params.cursor.is_none() {
                 wait(Duration::from_secs(3), ctx)?;
             }
-            page(&list, &params, LIBRARY_VERSION, ctx.events().state_seq())
+            let mut result = page(&list, &params, LIBRARY_VERSION, ctx.events().state_seq())?;
+            for game in &mut result.games {
+                list_plays.apply(game);
+            }
+            Ok(result)
         })
         .method::<GameGet, _>(move |params: GameRef, ctx| {
             let state_seq = ctx.events().state_seq();
-            let game = find(&get, &params.game)?;
+            let mut game = find(&get, &params.game)?;
+            // The made-up snapshots follow the listing, not this process's sessions.
             let snapshots = snapshots(&game);
+            get_plays.apply(&mut game);
             let (hero, logo) = pictures_for(mode, &game.id.0);
             Ok(GameDetails {
-                state: PlayState::Idle,
+                state: game.state,
                 snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
                 last_snapshot: snapshots.into_iter().next(),
                 game,
@@ -619,6 +658,7 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 protection,
                 trailer: trailer_for(id),
                 accounts: Vec::new(),
+                state: PlayState::Idle,
             },
         )
         .collect();

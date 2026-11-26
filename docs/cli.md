@@ -3,7 +3,9 @@
 The command line runs the save engine by hand: take snapshots, list them,
 put one back, undo that, check and shrink the vault. It also launches games
 added by hand through the core's launch pipeline (`asobia launch`). It runs
-everything in its own process; there is no daemon yet. Until the game
+everything in its own process, without the daemon (which launches the
+window's games with the same adapters, `crates/asobia-launch-host`, and the
+same launch locks, so the two never follow one game at once). Until the game
 library exists, a game is named on the command line and its save rules and
 its program come from a small games file.
 
