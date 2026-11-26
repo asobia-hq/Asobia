@@ -25,7 +25,8 @@
 //! does not parse is left out (no title from the version, no icon) rather
 //! than guessed at. Paths go through [`LocalHost`]'s rules: local drives
 //! only, no link or junction on the way, so nothing here makes Windows
-//! reach a network share.
+//! reach a network share. A shortcut's working folder is kept only when it
+//! is such a folder, and no path may name an alternate data stream.
 //!
 //! Nothing is started or opened besides reading: a program is never run,
 //! a link never followed.
@@ -43,7 +44,7 @@ mod tests;
 
 use std::path::Path;
 
-use asobia_api::{EntryKind, HostApi, HostError, HostPath};
+use asobia_api::{EntryKind, HostApi, HostError, HostOs, HostPath};
 
 use crate::LocalHost;
 
@@ -142,7 +143,7 @@ pub fn inspect(path: &str) -> Result<GameFile, Refusal> {
 
 fn inspect_with(host: &LocalHost, path: &str) -> Result<GameFile, Refusal> {
     let given = HostPath::new(path);
-    if !given.is_local_absolute(host.os()) {
+    if !plain_local(host, path) {
         return Err(Refusal::NotLocal);
     }
     match extension(path).as_deref() {
@@ -167,11 +168,13 @@ fn inspect_with(host: &LocalHost, path: &str) -> Result<GameFile, Refusal> {
                     });
                 }
             }
+            // A folder elsewhere (a share, a mapped network drive, a link)
+            // is left out: the game then starts in its own folder.
             let working_dir = link
                 .working_dir
                 .as_deref()
                 .map(lnk::expand_variables)
-                .filter(|d| !d.trim().is_empty());
+                .filter(|d| local_folder(host, d));
             program(host, &target, args, working_dir, true).map(GameFile::Program)
         }
         Some("url") => {
@@ -201,7 +204,7 @@ fn program(
     from_shortcut: bool,
 ) -> Result<Program, Refusal> {
     let path = HostPath::new(exe);
-    if !path.is_local_absolute(host.os()) {
+    if !plain_local(host, exe) {
         return Err(Refusal::NotLocal);
     }
     match host.stat(&path).map_err(refusal)?.kind {
@@ -224,6 +227,23 @@ fn program(
         title,
         icon,
     })
+}
+
+/// A local absolute path that names a file itself: on Windows no colon
+/// past the drive's, which would name an alternate data stream of a file
+/// (`notes.txt:game.exe`), a program hidden inside another file.
+fn plain_local(host: &LocalHost, path: &str) -> bool {
+    HostPath::new(path).is_local_absolute(host.os())
+        && (host.os() != HostOs::Windows || !path.get(2..).is_some_and(|rest| rest.contains(':')))
+}
+
+/// A shortcut's working folder Asobia may start a game in: a folder that is
+/// there, on a local drive, with no link or junction on the way.
+fn local_folder(host: &LocalHost, dir: &str) -> bool {
+    plain_local(host, dir)
+        && host
+            .stat(&HostPath::new(dir))
+            .is_ok_and(|stat| stat.kind == EntryKind::Dir)
 }
 
 /// The extension of a path's last part, lower case, when it is a short

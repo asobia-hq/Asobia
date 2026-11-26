@@ -232,11 +232,14 @@ impl LibraryProvider for ManualProvider {
             (Some(cwd), _) => Some(cwd.clone()),
             (None, folder) => folder,
         };
-        if cwd
-            .as_ref()
-            .is_some_and(|c| !c.is_local_absolute(host.os()))
-        {
-            return Err(ProviderError::NotLaunchable);
+        // The folder too must be one the host may look at (a local drive, no
+        // link on the way): the game would start in it.
+        if let Some(cwd) = &cwd {
+            match Self::kind_of(host, cwd) {
+                Ok(Some(EntryKind::Dir)) => {}
+                Ok(_) | Err(HostError::InvalidPath) => return Err(ProviderError::NotLaunchable),
+                Err(cause) => return Err(ProviderError::Host { cause }),
+            }
         }
         Ok(LaunchPlan {
             steps: vec![LaunchStep::Spawn {
@@ -378,6 +381,33 @@ mod tests {
         let looped = LoopbackProvider::new(provider.clone());
         assert_eq!(looped.launch_plan(&host, one), Ok(plan));
         assert_eq!(looped.scan(&host, &ScanRequest::default()), Ok(report));
+    }
+
+    /// Red team: the working folder was checked by its spelling only, so a
+    /// game could start in a mapped network drive or behind a link.
+    #[test]
+    fn a_working_folder_the_host_refuses_is_not_launched_in() {
+        let mut host = host();
+        host.add_dir(r"C:\Saves");
+        host.add_link(r"C:\Share", r"\\server\share");
+        host.add_file(r"C:\notes.txt", b"x".to_vec());
+        let plan_with = |cwd: &str| {
+            let mut one = game("one", r"C:\Games\One\one.exe");
+            one.cwd = Some(HostPath::new(cwd));
+            let provider = ManualProvider::new(vec![one]);
+            let report = provider.scan(&host, &ScanRequest::default()).unwrap();
+            provider.launch_plan(&host, &report.copies[0])
+        };
+        assert!(plan_with(r"C:\Saves").is_ok());
+        for cwd in [
+            r"\\server\share",
+            r"C:\Share",
+            r"C:\Share\saves",
+            r"C:\Missing",
+            r"C:\notes.txt",
+        ] {
+            assert_eq!(plan_with(cwd), Err(ProviderError::NotLaunchable), "{cwd}");
+        }
     }
 
     #[test]

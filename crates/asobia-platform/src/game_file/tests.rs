@@ -149,12 +149,14 @@ fn a_shortcut_gives_its_program_arguments_and_folder() {
         "Games/Ember/ember.exe",
         &red_game(Some("Ember"), None),
     );
+    let saves = dir.path().join("Saves Here");
+    fs::create_dir_all(&saves).unwrap();
     let lnk = write(
         dir.path(),
         "Desktop/Ember.lnk",
         &link_bytes(&LinkSpec {
             local_path: Some(&exe),
-            working_dir: Some(r"D:\Saves Here"),
+            working_dir: saves.to_str(),
             arguments: Some(r#"-windowed -profile "Slot 2""#),
             ..NO_LINK
         }),
@@ -162,9 +164,63 @@ fn a_shortcut_gives_its_program_arguments_and_folder() {
     let p = program_of(inspect(&lnk));
     assert_eq!(p.exe, exe);
     assert_eq!(p.args, ["-windowed", "-profile", "Slot 2"]);
-    assert_eq!(p.working_dir.as_deref(), Some(r"D:\Saves Here"));
+    assert_eq!(p.working_dir.as_deref(), saves.to_str());
     assert!(p.from_shortcut);
     assert_eq!(p.title, "Ember");
+}
+
+/// Red team: a shortcut's working folder was kept whatever it was, so a
+/// game could be added that starts in a network share (or that could not
+/// start at all).
+#[test]
+fn a_working_folder_that_is_not_a_local_folder_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = write(dir.path(), "Games/Ember/ember.exe", &red_game(None, None));
+    let a_file = write(dir.path(), "notes.txt", b"not a folder");
+    let gone = dir.path().join("gone");
+    let mut odd = vec![
+        r"\\server\share\saves".to_owned(),
+        r"\\?\C:\Games".to_owned(),
+        r"relative\folder".to_owned(),
+        a_file,
+        gone.to_str().unwrap().to_owned(),
+    ];
+    if cfg!(windows) {
+        odd.push(r"C:\x\NUL".to_owned());
+    }
+    for (i, working_dir) in odd.iter().enumerate() {
+        let lnk = write(
+            dir.path(),
+            &format!("Desktop/{i}.lnk"),
+            &link_bytes(&LinkSpec {
+                local_path: Some(&exe),
+                working_dir: Some(working_dir),
+                ..NO_LINK
+            }),
+        );
+        assert_eq!(program_of(inspect(&lnk)).working_dir, None, "{working_dir}");
+    }
+}
+
+/// Red team: a program hidden in an alternate data stream of another file
+/// (`notes.txt:game.exe`) was taken as a game.
+#[cfg(windows)]
+#[test]
+fn programs_in_alternate_data_streams_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = write(dir.path(), "notes.txt", b"plain text");
+    let hidden = format!("{notes}:game.exe");
+    fs::write(&hidden, red_game(Some("Hidden"), None)).unwrap();
+    assert_eq!(inspect(&hidden), Err(Refusal::NotLocal));
+    let lnk = write(
+        dir.path(),
+        "Hidden.lnk",
+        &link_bytes(&LinkSpec {
+            local_path: Some(&hidden),
+            ..NO_LINK
+        }),
+    );
+    assert_eq!(inspect(&lnk), Err(Refusal::NotLocal));
 }
 
 #[test]
