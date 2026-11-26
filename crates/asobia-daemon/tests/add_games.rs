@@ -258,11 +258,10 @@ fn a_program_is_inspected_added_and_listed_with_its_icon_and_colour() {
         params.get("game").and_then(|v| v.as_str()),
         Some(game.id.0.as_str())
     );
-    // Red team: another spelling of its path added it twice.
-    if cfg!(windows) {
-        let (kind, _) = kind_of(add(&c, &exe.replace('\\', "/"), "Again"));
-        assert_eq!(kind, "add.already_added");
-    }
+    // Red team: another spelling of its path added it twice (on Windows; elsewhere
+    // the path has no `\` and is the same one).
+    let (kind, _) = kind_of(add(&c, &exe.replace('\\', "/"), "Again"));
+    assert_eq!(kind, "add.already_added");
     // Red team: arguments no program can get were taken, and failed only the launch.
     let with_args = |args: Vec<String>| {
         c.call::<LibraryAdd>(&AddParams {
