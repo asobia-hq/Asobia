@@ -45,7 +45,7 @@ use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::GameId;
 use asobia_rpc::methods::add::{
-    AddParams, AddResult, FileKind, InspectResult, MAX_ADD_TITLE_CHARS,
+    AddParams, AddResult, FileKind, InspectResult, MAX_ADD_ARGS, MAX_ADD_TITLE_CHARS,
 };
 use asobia_saves::GameKey;
 use asobia_store::{Game, Store, StoreError};
@@ -271,7 +271,7 @@ impl ManualGames {
             GameFile::Program(program) => {
                 let file = self.load().map_err(|e| file_failed(&e, log))?;
                 let in_library = file
-                    .game_with_program(&program.exe, &program.args)
+                    .game_with_program(&program.exe, &program.args, self.host.os())
                     .map(|key| GameId(key.to_owned()))
                     .or_else(|| library.steam_game_holding(&program.exe));
                 let icon = self.keep_icon(&program, log);
@@ -303,6 +303,14 @@ impl ManualGames {
         {
             return Err(RpcError::new(codes::INVALID_PARAMS));
         }
+        // A NUL would only fail the launch later, far from the cause.
+        if params
+            .args
+            .as_ref()
+            .is_some_and(|args| args.len() > MAX_ADD_ARGS || args.iter().any(|a| a.contains('\0')))
+        {
+            return Err(RpcError::new(codes::INVALID_PARAMS));
+        }
         let program = match game_file::inspect(&params.path).map_err(refused)? {
             GameFile::Program(program) => program,
             GameFile::SteamGame { .. } => return Err(RpcError::new(codes::ADD_STEAM_GAME)),
@@ -311,7 +319,7 @@ impl ManualGames {
         let key = {
             let _one = self.writing.lock().unwrap_or_else(|p| p.into_inner());
             let mut file = self.load().map_err(|e| file_failed(&e, log))?;
-            if let Some(key) = file.game_with_program(&program.exe, &args) {
+            if let Some(key) = file.game_with_program(&program.exe, &args, self.host.os()) {
                 return Err(RpcError::new(codes::ADD_ALREADY_ADDED).with("game", key.to_owned()));
             }
             let key = file.new_key(title);

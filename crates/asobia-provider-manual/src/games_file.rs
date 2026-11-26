@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 
-use asobia_api::{ExternalId, HostPath};
+use asobia_api::{ExternalId, HostOs, HostPath};
 use serde::{Deserialize, Serialize};
 
 use crate::ManualGame;
@@ -155,15 +155,16 @@ impl GamesFile {
     }
 
     /// The key of the game that starts `exe` with `args`, if there is one.
-    /// Windows paths compare without case.
-    pub fn game_with_program(&self, exe: &str, args: &[String]) -> Option<&str> {
-        let same = |a: &str| a.eq_ignore_ascii_case(exe) || a.to_lowercase() == exe.to_lowercase();
+    /// Two spellings of one path on `os` are the same program (on Windows:
+    /// `\` or `/`, letter case, `.` parts; see `HostPath::comparison_key`).
+    pub fn game_with_program(&self, exe: &str, args: &[String], os: HostOs) -> Option<&str> {
+        let wanted = HostPath::new(exe).comparison_key(os);
         self.games
             .iter()
             .find(|(_, e)| {
-                e.launch
-                    .as_ref()
-                    .is_some_and(|l| same(&l.exe) && l.args == args)
+                e.launch.as_ref().is_some_and(|l| {
+                    l.args == args && HostPath::new(&l.exe).comparison_key(os) == wanted
+                })
             })
             .map(|(key, _)| key.as_str())
     }
@@ -268,13 +269,26 @@ mod tests {
             games[0].icon.as_ref().map(HostPath::as_str),
             Some(r"C:\Data\icons\one.png")
         );
+        let w = HostOs::Windows;
         assert_eq!(
-            file.game_with_program(r"c:\games\ONE\one.EXE", &[]),
+            file.game_with_program(r"c:\games\ONE\one.EXE", &[], w),
             Some("local-one")
         );
+        // Red team: other spellings of the same path added the program twice.
+        for spelling in [r"C:/Games/One/one.exe", r"C:\Games\.\One\one.exe"] {
+            assert_eq!(
+                file.game_with_program(spelling, &[], w),
+                Some("local-one"),
+                "{spelling}"
+            );
+        }
         assert_eq!(
-            file.game_with_program(r"C:\Games\One\one.exe", &["-x".into()]),
+            file.game_with_program(r"C:\Games\One\one.exe", &["-x".into()], w),
             None
+        );
+        assert_eq!(
+            file.game_with_program(r"C:\Games\One\one.exe", &[], HostOs::Linux),
+            Some("local-one")
         );
     }
 

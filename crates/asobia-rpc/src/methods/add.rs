@@ -102,13 +102,17 @@ pub struct AddParams {
     /// The title to show: plain text, 1 to [`MAX_ADD_TITLE_CHARS`]
     /// characters once trimmed.
     pub title: String,
-    /// The arguments to start it with. Missing: the shortcut's, or none.
+    /// The arguments to start it with. Missing: the shortcut's, or none. At
+    /// most [`MAX_ADD_ARGS`], none with a NUL (no program could get it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
 }
 
 /// The longest title [`LibraryAdd`] takes.
 pub const MAX_ADD_TITLE_CHARS: usize = 200;
+
+/// The most arguments [`LibraryAdd`] takes (as many as a shortcut gives).
+pub const MAX_ADD_ARGS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddResult {

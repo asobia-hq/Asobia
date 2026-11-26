@@ -464,7 +464,7 @@ client does not know read as `unknown`.
 | `trailers.cache.get` (1.2, feature `trailer_cache`) | `{}` | `{bytes: u64, trailers: u32, limit_bytes: u64}` | |
 | `trailers.cache.clear` (1.2, feature `trailer_cache`) | `{}` | `{freed_bytes: u64, left_bytes: u64}` | |
 | `library.inspect` (1.5, feature `add_games`) | `{path: string}` | `InspectResult` | `add.unsupported_file`, `add.not_found`, `add.broken_shortcut`, `add.not_a_program`, `add.other_link`, `add.not_local`, `add.unreadable`, `add.not_saved` |
-| `library.add` (1.5, feature `add_games`) | `{path: string, title: string, args?: string[]}` | `{game: GameSummary}` | those of `library.inspect`, `add.already_added`, `add.steam_game`, `rpc.invalid_params` (a title empty, over 200 characters or with control characters) |
+| `library.add` (1.5, feature `add_games`) | `{path: string, title: string, args?: string[]}` | `{game: GameSummary}` | those of `library.inspect`, `add.already_added`, `add.steam_game`, `rpc.invalid_params` (a title empty, over 200 characters or with control characters; over 256 `args`, or one with a NUL) |
 
 ```ts
 type HelloParams = { client: PeerInfo, protocol: ProtocolVersion }
