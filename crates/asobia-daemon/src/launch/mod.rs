@@ -10,6 +10,7 @@
 //!     events: game.state launching / running / exiting (BusEvents)
 //!   end: the library is read again (play time), the game's slot is freed,
 //!        game.state idle with the play time, job.progress done | failed | cancelled
+//!        (a launch that panics on the way is caught: its slot is freed, it failed)
 //! jobs.cancel -> the launch's CancelFlag: stops following, never ends the game
 //! ```
 //!
@@ -36,6 +37,7 @@ mod providers;
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -237,9 +239,31 @@ impl Launcher {
         };
         let launcher = Arc::clone(self);
         let thread_bus = bus.clone();
-        let spawned = thread::Builder::new()
-            .name("launch".into())
-            .spawn(move || launcher.run(prepared, &thread_bus));
+        let spawned = thread::Builder::new().name("launch".into()).spawn(move || {
+            let (game, job) = (prepared.game.clone(), prepared.job.clone());
+            // A bug that panics must not keep the game's slot (it could never be
+            // launched again, and the daemon would never leave).
+            let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+                Arc::clone(&launcher).run(prepared, &thread_bus);
+            }));
+            if ran.is_err() {
+                launcher
+                    .setup
+                    .log
+                    .line("launch: the launch broke off (a bug)");
+                launcher.free(&game);
+                emit_state(&thread_bus, &game, PlayState::Idle, None, Timestamp::now());
+                let error = RpcError::internal();
+                emit_job(
+                    &thread_bus,
+                    &job,
+                    &game,
+                    JobState::Failed,
+                    None,
+                    Some(error),
+                );
+            }
+        });
         if spawned.is_err() {
             self.setup.log.line("launch: the thread could not start");
             self.free(&game);

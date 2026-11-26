@@ -552,6 +552,58 @@ fn a_launch_without_steams_program_fails_in_words() {
     stop(&stop_flag, daemon);
 }
 
+/// Processes that panic when asked to start anything: a bug inside a launch.
+struct Broken;
+
+impl Processes for Broken {
+    fn running_in(&mut self, _watch: &Watch) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
+    fn start(&mut self, _step: &LaunchStep, _watch: &Watch) -> Result<Box<dyn Tracker>, PortError> {
+        panic!("a bug in the processes port (this test's own)");
+    }
+}
+
+/// Red team: a launch thread that panicked kept the game's slot, so the game stayed
+/// "already running" and the daemon busy until it was killed.
+#[test]
+fn a_launch_that_breaks_off_frees_its_game() {
+    let s = setup("broken", true);
+    let fake = FakeGame::default();
+    let mut world = fake.world();
+    let first = Arc::new(AtomicBool::new(true));
+    let game = fake.clone();
+    world.processes = Arc::new(move || -> Box<dyn Processes + Send> {
+        if first.swap(false, Ordering::SeqCst) {
+            Box::new(Broken)
+        } else {
+            Box::new(game.clone())
+        }
+    });
+    let (stop_flag, daemon) = start(&s, world);
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let broken = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))
+        .unwrap();
+    heard.until(&events, |h| h.end_of(&broken.job).is_some());
+    let end = heard.end_of(&broken.job).unwrap();
+    assert_eq!(end.state, JobState::Failed);
+    assert_eq!(heard.last_state(), Some(PlayState::Idle));
+    assert_eq!(listed(&client, "steam-10").state, PlayState::Idle);
+    // The game launches again, and the lock the broken launch held is free.
+    let again = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    fake.exit();
+    heard.until(&events, |h| h.end_of(&again.job).is_some());
+    assert_eq!(heard.end_of(&again.job).unwrap().state, JobState::Done);
+    client.close();
+    stop(&stop_flag, daemon);
+}
+
 #[test]
 fn the_daemon_stays_while_it_follows_a_game_and_stops_after() {
     let mut s = setup("stays", true);
