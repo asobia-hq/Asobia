@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ELEVATION_REQUIRED, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA,
-    FILETIME, HANDLE, INVALID_HANDLE_VALUE,
+    FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -35,11 +35,13 @@ use windows_sys::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_PROCESS_INFOW, WTSEnumerateProcessesW,
     WTSFreeMemory,
 };
+/// The most handles one `WaitForMultipleObjects` takes (`MAXIMUM_WAIT_OBJECTS`).
+const MAXIMUM_WAIT_OBJECTS: u32 = 64;
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_SUSPENDED, GetCurrentProcess, GetCurrentProcessId,
     GetProcessTimes, OpenProcess, OpenThread, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ResumeThread,
-    THREAD_SUSPEND_RESUME,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+    ResumeThread, THREAD_SUSPEND_RESUME, WaitForMultipleObjects,
 };
 
 use super::{LaunchSpec, ListedProcess, ProcessError, ProcessInfo};
@@ -222,6 +224,53 @@ fn start_time(process: &OwnedHandle) -> Option<SystemTime> {
         )
     } != 0;
     ok.then(|| filetime_to_system_time(created)).flatten()
+}
+
+/// Waits up to `most` for one of `watched` (pid, start time) to end; true
+/// when one did. Each pid is opened with `SYNCHRONIZE` only if it still
+/// names the process that was listed (the same start time), so a pid
+/// reused since the look is not waited for. At most 64 are watched (the
+/// limit of one wait); a process that cannot be opened (another user's, a
+/// protected one) is not, and with none left this simply sleeps.
+pub(super) fn wait_for_exit(watched: &[(u32, Option<SystemTime>)], most: Duration) -> bool {
+    let mut handles: Vec<OwnedHandle> = Vec::new();
+    for &(pid, started) in watched {
+        if handles.len() == MAXIMUM_WAIT_OBJECTS as usize {
+            break;
+        }
+        // SAFETY: a plain call with a valid access mask; no handle inheritance.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if handle.is_null() {
+            continue;
+        }
+        // SAFETY: a non-null result is a fresh process handle that we own.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        if started.is_some() && start_time(&handle) != started {
+            continue;
+        }
+        handles.push(handle);
+    }
+    if handles.is_empty() {
+        std::thread::sleep(most);
+        return false;
+    }
+    let raw: Vec<HANDLE> = handles.iter().map(|h| h.as_raw_handle()).collect();
+    // Below INFINITE (u32::MAX), which would wait for ever.
+    let ms = u32::try_from(most.as_millis()).map_or(u32::MAX - 1, |ms| ms.min(u32::MAX - 1));
+    // SAFETY: `raw` holds `raw.len()` (at most 64) open process handles,
+    // which `handles` keeps open for the whole call.
+    let woke = unsafe { WaitForMultipleObjects(raw.len() as u32, raw.as_ptr(), 0, ms) };
+    if woke == WAIT_FAILED {
+        std::thread::sleep(most);
+        return false;
+    }
+    woke < WAIT_OBJECT_0 + raw.len() as u32
 }
 
 /// A FILETIME counts 100 ns steps since 1601-01-01 UTC.

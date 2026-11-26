@@ -4,7 +4,7 @@
 
 use asobia_api::fake_host::FakeHost;
 use asobia_api::loopback::LoopbackProvider;
-use asobia_api::{HostOs, LibraryProvider, ScanRequest};
+use asobia_api::{ClientCursor, HostOs, LibraryProvider, ScanRequest};
 
 use super::{STEAM, windows_host, windows_host_with_shards};
 use crate::SteamProvider;
@@ -22,6 +22,43 @@ fn assert_same_answers(host: &FakeHost) {
         assert_eq!(direct.scan(host, &request), looped.scan(host, &request));
     }
     assert_eq!(direct.playtime(host), looped.playtime(host));
+    if let Ok(report) = direct.scan(host, &ScanRequest::default()) {
+        for copy in &report.copies {
+            for since in [None, Some(ClientCursor(0)), Some(ClientCursor(u64::MAX))] {
+                assert_eq!(
+                    direct.launch_news(host, copy, since),
+                    looped.launch_news(host, copy, since)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn what_steam_says_about_a_launch_comes_through_json() {
+    let mut host = windows_host();
+    host.add_file(
+        &format!(r"{STEAM}\logs\console_log.txt"),
+        b"[2026-11-27 01:08:25] GameAction [AppID 10, ActionID 2] : LaunchApp failed with AppError_5 with \"\"\n".to_vec(),
+    );
+    assert_same_answers(&host);
+    let looped = LoopbackProvider::new(SteamProvider::default());
+    let copy = looped
+        .scan(&host, &ScanRequest::default())
+        .unwrap()
+        .copies
+        .into_iter()
+        .find(|c| c.external_id.0 == "10")
+        .unwrap();
+    let news = looped
+        .launch_news(&host, &copy, Some(ClientCursor(0)))
+        .unwrap();
+    assert_eq!(
+        news.said,
+        Some(asobia_api::ClientSays::Refused {
+            reason: asobia_api::ClientRefusal::NotOwned
+        })
+    );
 }
 
 #[test]

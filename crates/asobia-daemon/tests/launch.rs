@@ -85,6 +85,9 @@ impl Clock for FastClock {
 struct FakeGame {
     running: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<LaunchStep>>>,
+    /// Steam's console log: when set, "running" the step writes Steam's refusal there
+    /// (the signed-in account does not own the game) and the game never runs.
+    refused_in: Option<PathBuf>,
 }
 
 impl FakeGame {
@@ -116,6 +119,17 @@ impl Processes for FakeGame {
 
     fn start(&mut self, step: &LaunchStep, _watch: &Watch) -> Result<Box<dyn Tracker>, PortError> {
         self.steps.lock().unwrap().push(step.clone());
+        if let Some(log) = &self.refused_in {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+            file.write_all(
+                b"[2026-11-27 01:08:25] GameAction [AppID 10, ActionID 2] : LaunchApp failed with AppError_5 with \"\"\n",
+            )
+            .unwrap();
+            return Ok(Box::new(FakeTracker {
+                running: Arc::new(AtomicBool::new(false)),
+            }));
+        }
         self.running.store(true, Ordering::SeqCst);
         Ok(Box::new(FakeTracker {
             running: Arc::clone(&self.running),
@@ -421,6 +435,13 @@ fn a_game_with_save_rules_gets_a_copy_before_and_after_and_its_play_time() {
     );
     let idle = heard.states.last().unwrap();
     assert!(idle.session.is_none());
+    // Every state of the launch says that it takes copies (protocol 1.6).
+    let launch_states = &heard.states[..heard.states.len() - 1];
+    assert!(
+        launch_states.iter().all(|s| s.copy == Some(true)),
+        "{launch_states:?}"
+    );
+    assert_eq!(idle.copy, None);
     // Steam counted a minute; Asobia's own count is larger now and shown.
     assert!(idle.playtime_s.unwrap() >= result.played_s);
     assert_eq!(idle.playtime_s, Some(result.playtime_s));
@@ -494,10 +515,57 @@ fn unknown_save_paths_ask_first_and_cancelling_never_ends_the_game() {
         "jobs.unknown_job"
     );
     assert_eq!(listed(&client, "steam-10").state, PlayState::Idle);
+    // Without a copy the states say so: the window must not claim one is made.
+    let launch_states: Vec<_> = heard
+        .states
+        .iter()
+        .filter(|s| s.state != PlayState::Idle)
+        .collect();
+    assert!(!launch_states.is_empty());
+    assert!(
+        launch_states.iter().all(|s| s.copy == Some(false)),
+        "{launch_states:?}"
+    );
     client.close();
     stop(&stop_flag, daemon);
     // No copy at all: the user said so.
     assert!(!s.data.join("vault").join("VAULT").exists());
+}
+
+/// The author's first failed Steam launch: the game was installed, but the account
+/// signed in to Steam did not own it. Steam said so in its console log within the
+/// second; the launch now ends then, with the reason, instead of waiting five minutes
+/// and saying that the game never showed up.
+#[test]
+fn a_game_steam_refuses_fails_at_once_with_the_reason() {
+    let s = setup("refused-by-steam", true);
+    let log = s.steam.join("logs/console_log.txt");
+    write(
+        &log,
+        "[2026-11-27 01:07:23] GameAction [AppID 10, ActionID 1] : LaunchApp changed task to Completed with \"\"\n",
+    );
+    let fake = FakeGame {
+        refused_in: Some(log),
+        ..FakeGame::default()
+    };
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Skip))
+        .unwrap();
+    heard.until(&events, |h| h.end_of(&ticket.job).is_some());
+    let end = heard.end_of(&ticket.job).unwrap();
+    assert_eq!(end.state, JobState::Failed);
+    assert_eq!(end.game, Some(GameId("steam-10".into())));
+    let error = end.error.clone().unwrap();
+    assert_eq!(error.kind, "launch.store_refused");
+    assert_eq!(error.params["reason"], "not_owned");
+    assert_eq!(heard.last_state(), Some(PlayState::Idle));
+    assert!(!heard.path().contains(&PlayState::Running));
+    assert_eq!(listed(&client, "steam-10").state, PlayState::Idle);
+    client.close();
+    stop(&stop_flag, daemon);
 }
 
 #[test]

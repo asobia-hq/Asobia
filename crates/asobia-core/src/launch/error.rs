@@ -1,7 +1,7 @@
 //! Why a launch failed, as stable codes in the 3xxx range of the protocol
 //! (`docs/spec/ipc.md`: 3xxx is launch).
 
-use asobia_api::ProviderError;
+use asobia_api::{ClientRefusal, ProviderError};
 use uuid::Uuid;
 
 /// Why a launch ended in `failed`. Messages come from ports and never hold
@@ -50,8 +50,14 @@ pub enum LaunchError {
     #[error("the game asks for administrator rights")]
     NeedsElevation,
     /// The store client was asked, but no game process showed up in time.
+    /// `client_started`: the client said it started the game (it may run
+    /// from outside its folders, or have closed at once).
     #[error("the game did not show up")]
-    GameNotSeen,
+    GameNotSeen { client_started: bool },
+    /// The store client said it will not start the game (the account
+    /// signed in to it does not own it, say). Nothing was started.
+    #[error("the store client refused to start the game")]
+    StoreRefused { reason: ClientRefusal },
     /// Looking at processes kept failing; the game may still run.
     #[error("lost track of the game")]
     TrackingLost,
@@ -75,10 +81,11 @@ impl LaunchError {
             LaunchError::SessionStore { .. } => 3008,
             LaunchError::SpawnFailed { .. } => 3009,
             LaunchError::NeedsElevation => 3010,
-            LaunchError::GameNotSeen => 3011,
+            LaunchError::GameNotSeen { .. } => 3011,
             LaunchError::TrackingLost => 3012,
             LaunchError::PostSnapshotFailed { .. } => 3013,
             LaunchError::PlanInvalid { .. } => 3014,
+            LaunchError::StoreRefused { .. } => 3018,
         }
     }
 
@@ -95,10 +102,11 @@ impl LaunchError {
             LaunchError::SessionStore { .. } => "launch.session_store_failed",
             LaunchError::SpawnFailed { .. } => "launch.spawn_failed",
             LaunchError::NeedsElevation => "launch.needs_elevation",
-            LaunchError::GameNotSeen => "launch.game_not_seen",
+            LaunchError::GameNotSeen { .. } => "launch.game_not_seen",
             LaunchError::TrackingLost => "launch.tracking_lost",
             LaunchError::PostSnapshotFailed { .. } => "launch.post_snapshot_failed",
             LaunchError::PlanInvalid { .. } => "launch.plan_invalid",
+            LaunchError::StoreRefused { .. } => "launch.store_refused",
         }
     }
 
@@ -107,7 +115,7 @@ impl LaunchError {
     pub fn game_was_started(&self) -> bool {
         matches!(
             self,
-            LaunchError::GameNotSeen
+            LaunchError::GameNotSeen { .. }
                 | LaunchError::TrackingLost
                 | LaunchError::PostSnapshotFailed { .. }
         )

@@ -9,6 +9,9 @@
 //! | protection `partial` (Saltwind Harbor) | a job that fails `launch.pre_snapshot_incomplete` (`missing` = [`INCOMPLETE_MISSING`]), unless `allow_incomplete` or `skip` |
 //! | any other | a session: `launching` for [`LAUNCHING`], `running` for [`RUNNING`], `exiting` for [`EXITING`], then `idle` with [`SESSION_S`] more play time |
 //!
+//! Every state of a session says whether the launch takes copies (`copy`, protocol 1.6):
+//! not for a game whose saves nobody knows.
+//!
 //! A game launched already is `launch.already_running`. `jobs.cancel` ends a session at
 //! once (`cancelled`, the time so far counted: none). Sessions live as long as the
 //! process: a second connection sees the same play states and times.
@@ -48,6 +51,8 @@ pub struct FakeLaunches {
 struct Play {
     state: PlayState,
     job: Option<(JobId, Arc<AtomicBool>)>,
+    /// Whether the session takes copies of the saves (`copy` of its states).
+    copies: bool,
     /// The play time the listing has for the game.
     base_s: u64,
     extra_s: u64,
@@ -84,6 +89,7 @@ impl FakeLaunches {
             }
             play.state = PlayState::Launching;
             play.job = Some((job.clone(), Arc::clone(&cancel)));
+            play.copies = game.protection != Protection::UnknownPaths;
             play.base_s = game.playtime_s;
         }
         let session = format!("fake-session-{}", uuid_like());
@@ -201,6 +207,7 @@ impl FakeLaunches {
             since: Timestamp::now(),
             playtime_s: Some(playtime_s),
             last_played,
+            copy: None,
         });
         let result = result
             .map(|r| LaunchResult { playtime_s, ..r })
@@ -209,9 +216,10 @@ impl FakeLaunches {
     }
 
     fn state(&self, bus: &EventBus, game: &GameId, state: PlayState, session: Option<&str>) {
-        if let Some(play) = self.games().get_mut(game) {
+        let copies = self.games().get_mut(game).map(|play| {
             play.state = state;
-        }
+            play.copies
+        });
         let _ = bus.emit::<GameStateEvent>(GameStateChanged {
             game: game.clone(),
             state,
@@ -219,6 +227,7 @@ impl FakeLaunches {
             since: Timestamp::now(),
             playtime_s: None,
             last_played: None,
+            copy: copies,
         });
     }
 }

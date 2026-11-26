@@ -113,6 +113,15 @@ pub trait Tracker {
     /// Looks at the processes now. A failure is not an absence: the
     /// pipeline skips the look instead of counting it as "nothing runs".
     fn sample(&mut self) -> Result<Sample, PortError>;
+
+    /// Waits about `most` while the game runs, or less: a tracker that can
+    /// tell when a process of the game ends (a handle to wait on) may come
+    /// back at once, so the next look comes sooner. Only a hint for when to
+    /// look: the looks alone decide what runs. The default sleeps on
+    /// `clock`.
+    fn wait(&mut self, clock: &dyn Clock, most: Duration) {
+        clock.sleep(most);
+    }
 }
 
 /// The OS's processes.
@@ -193,6 +202,14 @@ pub trait Saves {
     /// A value that changes when a save file is added, removed, resized or
     /// written. Read-only and cheap (no file is read).
     fn fingerprint(&mut self, game: &GameId) -> Result<u64, PortError>;
+    /// Whether Asobia knows where the game keeps its saves at all. When
+    /// not, the pipeline neither waits for the files to settle nor tries
+    /// an "after" snapshot. The default says it does (the snapshot then
+    /// answers [`Taken::NoRules`] itself).
+    fn knows_paths(&mut self, game: &GameId) -> bool {
+        let _ = game;
+        true
+    }
 }
 
 /// A game's play time totals.

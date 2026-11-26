@@ -8,6 +8,7 @@
 //! started after a failure before the step.
 
 mod cancel;
+mod client;
 mod fakes;
 mod preflight;
 mod saves_rules;
@@ -96,6 +97,8 @@ pub(super) struct Launch {
     pub plan: Result<LaunchPlan, ProviderError>,
     pub options: LaunchOptions,
     pub cancel: CancelFlag,
+    /// What the store client says, by look (see `FakeProvider`).
+    pub words: Vec<(u64, asobia_api::ClientSays)>,
 }
 
 impl Launch {
@@ -107,6 +110,7 @@ impl Launch {
             plan: Ok(plan),
             options: LaunchOptions::default(),
             cancel,
+            words: Vec::new(),
         }
     }
 
@@ -117,7 +121,10 @@ impl Launch {
         let mut saves = self.world.saves();
         let mut sessions = self.world.sessions();
         let mut events = Recorder::default();
-        let provider = FakeProvider { plan: self.plan };
+        let provider = FakeProvider {
+            plan: self.plan,
+            words: self.words,
+        };
         let host = asobia_api::fake_host::FakeHost::new(asobia_api::HostOs::Windows);
         let ports = Ports {
             clock: &self.world.clock,
