@@ -81,7 +81,7 @@ fn steam_with(rel: &str, bytes: Vec<u8>) -> FakeHost {
     host
 }
 
-/// A v29 appinfo with one record holding `pairs` values, all under key
+/// A v41 appinfo with one record holding `pairs` values, all under key
 /// index 0, whose string is `key_len` bytes long.
 fn appinfo_key_bomb(key_len: usize, pairs: usize) -> Vec<u8> {
     let mut kv = Vec::new();
@@ -140,6 +140,84 @@ fn an_appinfo_string_table_of_empty_strings_stays_small() {
     let host = steam_with(r"appcache\appinfo.vdf", data);
     let peak = peak_during(|| {
         let _ = provider().scan(&host, &ScanRequest::default());
+    });
+    assert!(peak < bound(len), "file {len} bytes, peak {peak} bytes");
+}
+
+/// CRC-32 (IEEE), bit by bit: the shard checksums must be right for the
+/// shard to be walked at all.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                0xEDB8_8320 ^ (crc >> 1)
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// A v42 shard (index 0 of 256) with one app holding `pairs` values, all
+/// under key index 0, whose string is `key_len` bytes long.
+fn appinfo_shard_key_bomb(key_len: usize, pairs: usize) -> Vec<u8> {
+    let mut kv = Vec::new();
+    for _ in 0..pairs {
+        kv.push(0x03);
+        kv.extend(0u32.to_le_bytes());
+        kv.extend(0f32.to_le_bytes());
+    }
+    kv.push(0x08);
+    let mut data = vec![0u8; 20]; // sha1
+    data.extend(kv);
+    let mut index = Vec::new();
+    for field in [5, 0, data.len() as u32, 0] {
+        index.extend(u32::to_le_bytes(field)); // app, offset, size, summary size
+    }
+    let mut table: Vec<u8> = std::iter::repeat_n(b'a', key_len).collect();
+    table.push(0);
+    let mut checked = index.clone();
+    checked.extend(&table);
+    let fields = [
+        0x0756_442Au32,
+        1,
+        0,
+        256,
+        1,
+        index.len() as u32,
+        1,
+        table.len() as u32,
+        data.len() as u32,
+        crc32(&checked),
+    ];
+    let mut out: Vec<u8> = fields.iter().flat_map(|f| f.to_le_bytes()).collect();
+    out.extend(crc32(&out).to_le_bytes());
+    out.extend(checked);
+    out.extend(data);
+    out
+}
+
+#[test]
+fn appinfo_shard_keys_are_never_copied() {
+    let _one = ONE_AT_A_TIME.lock();
+    let data = appinfo_shard_key_bomb(64 * 1024, 4_000);
+    let len = data.len();
+    let host = steam_with(r"appcache\appinfo\appinfo_00.vdf", data);
+    let peak = peak_during(|| {
+        let report = provider().scan(&host, &ScanRequest::default()).unwrap();
+        // The shard must really be walked, not refused early: the only
+        // appinfo issue is the 255 other shards that are not there.
+        let appinfo_issues: Vec<_> = report
+            .health
+            .issues
+            .iter()
+            .filter_map(|i| i.subject.as_deref())
+            .filter(|s| s.starts_with("appcache/appinfo"))
+            .collect();
+        assert_eq!(appinfo_issues, ["appcache/appinfo: 255 of 256 shards"]);
     });
     assert!(peak < bound(len), "file {len} bytes, peak {peak} bytes");
 }

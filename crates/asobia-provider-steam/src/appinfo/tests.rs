@@ -43,7 +43,7 @@ fn the_record_header_is_sixty_bytes() {
 }
 
 #[test]
-fn hand_written_v28_bytes() {
+fn hand_written_v40_bytes() {
     // Written byte by byte from the format, not by the test writer.
     let mut kv: Vec<u8> = Vec::new();
     kv.extend(b"\x00appinfo\x00");
@@ -77,7 +77,7 @@ fn hand_written_v28_bytes() {
 }
 
 #[test]
-fn hand_written_v29_bytes() {
+fn hand_written_v41_bytes() {
     let k = |i: u32| i.to_le_bytes();
     let mut kv: Vec<u8> = Vec::new();
     kv.push(0x00);
@@ -130,10 +130,10 @@ fn cloud_needs_a_quota_or_a_file_count_above_zero() {
         (Node::Str("+1".into()), Node::Float, Some(false)),
     ];
     for (i, (quota, max_files, cloud)) in cases.into_iter().enumerate() {
-        let data = file(29, &[with_ufs(app(7, "G", "Game"), quota, max_files)]);
+        let data = file(41, &[with_ufs(app(7, "G", "Game"), quota, max_files)]);
         assert_eq!(parse(&data).unwrap().apps[&7].cloud, cloud, "case {i}");
     }
-    let no_ufs = file(28, &[app(7, "G", "Game")]);
+    let no_ufs = file(40, &[app(7, "G", "Game")]);
     assert_eq!(parse(&no_ufs).unwrap().apps[&7].cloud, None);
 }
 
@@ -149,14 +149,14 @@ fn parent_in_every_number_form() {
         (Node::U64(1 << 40), None),
         (Node::Str("10x".into()), None),
     ] {
-        let data = file(28, &[with_parent(app(7, "D", "DLC"), node.clone())]);
+        let data = file(40, &[with_parent(app(7, "D", "DLC"), node.clone())]);
         assert_eq!(parse(&data).unwrap().apps[&7].parent, parent, "{node:?}");
     }
 }
 
 #[test]
 fn reads_both_versions_the_same() {
-    for version in [28, 29] {
+    for version in [40, 41] {
         let parsed = parse(&file(version, &sample())).unwrap();
         assert_eq!(parsed.apps.len(), 3, "v{version}");
         assert_eq!(parsed.bad_records, 0);
@@ -182,13 +182,13 @@ fn only_the_first_object_of_a_record_counts() {
             )]),
         ));
     }
-    let parsed = parse(&file(29, &[record])).unwrap();
+    let parsed = parse(&file(41, &[record])).unwrap();
     assert_eq!(parsed.apps[&7].name.as_deref(), Some("Real"));
 }
 
 #[test]
 fn unknown_magic_and_short_files_are_refused() {
-    let mut data = file(29, &sample());
+    let mut data = file(41, &sample());
     data[0] = 0x30;
     assert_eq!(parse(&data).err(), Some(AppInfoError::UnknownVersion));
     assert_eq!(parse(&[0x29, 0x44]).err(), Some(AppInfoError::Malformed));
@@ -197,14 +197,14 @@ fn unknown_magic_and_short_files_are_refused() {
 
 #[test]
 fn a_bad_string_table_is_refused() {
-    let mut data = file(29, &sample());
+    let mut data = file(41, &sample());
     data[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
     assert_eq!(parse(&data).err(), Some(AppInfoError::Malformed));
-    let mut data = file(29, &sample());
+    let mut data = file(41, &sample());
     data[8..16].copy_from_slice(&3u64.to_le_bytes());
     assert_eq!(parse(&data).err(), Some(AppInfoError::Malformed));
     // A count far above what the table holds.
-    let mut data = file(29, &sample());
+    let mut data = file(41, &sample());
     let table_at = u64::from_le_bytes(data[8..16].try_into().unwrap()) as usize;
     data[table_at..table_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(parse(&data).err(), Some(AppInfoError::Malformed));
@@ -228,7 +228,7 @@ fn a_key_index_outside_the_table_breaks_only_its_record() {
 
 #[test]
 fn a_cut_off_file_keeps_the_records_before_the_cut() {
-    let data = file(28, &sample());
+    let data = file(40, &sample());
     let cut = &data[..data.len() - 20];
     let parsed = parse(cut).unwrap();
     assert!(parsed.truncated);
@@ -240,7 +240,7 @@ fn a_cut_off_file_keeps_the_records_before_the_cut() {
 
 #[test]
 fn a_broken_record_is_skipped_alone() {
-    let mut data = file(28, &sample());
+    let mut data = file(40, &sample());
     // The first record's first type byte sits after the file header
     // (8), the record's id and size (8) and its header.
     data[8 + 8 + RECORD_HEADER] = 0x42;
@@ -262,7 +262,7 @@ fn deep_nesting_in_a_record_is_refused() {
         appid: 5,
         tree: deep,
     }];
-    let parsed = parse(&file(29, &records)).unwrap();
+    let parsed = parse(&file(41, &records)).unwrap();
     assert_eq!(parsed.bad_records, 1);
 }
 
@@ -279,7 +279,7 @@ fn many_pairs_on_one_long_key_parse_fine() {
         appid: 5,
         tree: Node::Obj(pairs),
     }];
-    let parsed = parse(&file(29, &records)).unwrap();
+    let parsed = parse(&file(41, &records)).unwrap();
     assert_eq!(parsed.bad_records, 0);
 }
 
@@ -287,7 +287,7 @@ fn many_pairs_on_one_long_key_parse_fine() {
 fn garbage_never_panics() {
     // Every prefix of a valid file, and every single byte flipped, must
     // give an answer (good or bad), not a panic.
-    for version in [28, 29] {
+    for version in [40, 41] {
         let data = file(version, &sample());
         for end in 0..data.len() {
             let _ = parse(&data[..end]);
@@ -303,7 +303,7 @@ fn garbage_never_panics() {
 /// A file with a valid header and records of random bytes, so the
 /// generated input reaches the record and KeyValues parsing instead of
 /// dying at the magic number.
-fn file_with_random_records(v29: bool, records: &[(u32, Vec<u8>)], table: &[u8]) -> Vec<u8> {
+fn file_with_random_records(v41: bool, records: &[(u32, Vec<u8>)], table: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
     for (appid, bytes) in records {
         body.extend(appid.max(&1).to_le_bytes());
@@ -312,18 +312,18 @@ fn file_with_random_records(v29: bool, records: &[(u32, Vec<u8>)], table: &[u8])
     }
     body.extend(0u32.to_le_bytes());
     let mut out = Vec::new();
-    if v29 {
-        out.extend(MAGIC_V29.to_le_bytes());
+    if v41 {
+        out.extend(MAGIC_V41.to_le_bytes());
         out.extend(1u32.to_le_bytes());
         out.extend(((16 + body.len()) as u64).to_le_bytes());
         out.extend(body);
-        // A valid table first, so v29 records get read too; random bytes
+        // A valid table first, so v41 records get read too; random bytes
         // after it are never looked at but make the file messier.
         out.extend(3u32.to_le_bytes());
         out.extend(b"common\x00ufs\x00name\x00");
         out.extend(table);
     } else {
-        out.extend(MAGIC_V28.to_le_bytes());
+        out.extend(MAGIC_V40.to_le_bytes());
         out.extend(1u32.to_le_bytes());
         out.extend(body);
     }
@@ -355,11 +355,11 @@ proptest! {
 
     #[test]
     fn records_of_random_bytes_never_panic(
-        v29 in any::<bool>(),
+        v41 in any::<bool>(),
         records in proptest::collection::vec((any::<u32>(), kv_bytes()), 0..6),
         table in proptest::collection::vec(any::<u8>(), 0..64),
     ) {
-        let data = file_with_random_records(v29, &records, &table);
+        let data = file_with_random_records(v41, &records, &table);
         if let Ok(parsed) = parse(&data) {
             prop_assert!(parsed.apps.len() <= records.len());
         }
@@ -367,7 +367,7 @@ proptest! {
 
     #[test]
     fn a_valid_file_with_one_byte_changed_never_panics(
-        version in prop_oneof![Just(28u32), Just(29u32)],
+        version in prop_oneof![Just(40u32), Just(41u32)],
         at in any::<proptest::sample::Index>(),
         byte in any::<u8>(),
     ) {

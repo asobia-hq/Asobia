@@ -26,15 +26,13 @@ use asobia_api::{
 };
 
 use crate::accounts::{placeholder_values, read_accounts};
-use crate::appinfo::{self, AppInfo, AppInfoError};
+use crate::appinfo::{AppInfo, read_appinfo};
 use crate::assets::{cached_app_ids, local_assets};
 use crate::issues::Issues;
 use crate::libraries::{Library, read_libraries};
-use crate::limits::{APPINFO_MAX_BYTES, MAX_UNAVAILABLE_COPIES};
+use crate::limits::MAX_UNAVAILABLE_COPIES;
 use crate::manifests::{AppManifest, read_manifests};
 use crate::playtime::{played_app_ids, read_playtime};
-
-pub(crate) const APPINFO_FILE: &str = "appcache/appinfo.vdf";
 
 /// What every copy record of one scan shares.
 struct Shared<'a> {
@@ -315,37 +313,5 @@ pub(crate) fn app_kind(kind: Option<&str>) -> AppKind {
         "application" => AppKind::Application,
         "music" | "video" | "series" | "episode" | "media" => AppKind::Media,
         _ => AppKind::Other,
-    }
-}
-
-/// The apps in `appinfo.vdf`. Without the file every kind is `Unknown`
-/// and names come from manifests only; that is degraded, not fatal.
-fn read_appinfo(
-    host: &dyn HostApi,
-    steam: &HostPath,
-    issues: &mut Issues,
-) -> BTreeMap<u32, AppInfo> {
-    let bytes = match host.read_file(&steam.join(APPINFO_FILE), APPINFO_MAX_BYTES) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            issues.host(error, APPINFO_FILE);
-            return BTreeMap::new();
-        }
-    };
-    match appinfo::parse(&bytes) {
-        Ok(file) => {
-            if file.truncated || file.bad_records > 0 {
-                issues.add(IssueKind::Malformed, APPINFO_FILE);
-            }
-            file.apps
-        }
-        Err(AppInfoError::UnknownVersion) => {
-            issues.add(IssueKind::UnknownFormat, APPINFO_FILE);
-            BTreeMap::new()
-        }
-        Err(AppInfoError::Malformed) => {
-            issues.add(IssueKind::Malformed, APPINFO_FILE);
-            BTreeMap::new()
-        }
     }
 }

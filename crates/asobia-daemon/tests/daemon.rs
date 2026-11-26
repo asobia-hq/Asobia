@@ -166,7 +166,7 @@ fn fake_steam(root: &Path) -> PathBuf {
     write(
         &steam.join("appcache/appinfo.vdf"),
         file(
-            29,
+            41,
             &[
                 app(10, "Fake Ten", "Game"),
                 app(20, "The Fake Twenty", "Game"),
