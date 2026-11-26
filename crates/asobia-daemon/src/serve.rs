@@ -17,7 +17,7 @@
 //! The channel comes first, so a second daemon gives up before it touches
 //! the database.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -177,6 +177,12 @@ pub fn run_with_launch(
         Arc::clone(&log),
     );
 
+    spawn_ludusavi(
+        config.data_dir.clone(),
+        Arc::clone(&outside.fetch),
+        Arc::clone(&sources),
+        Arc::clone(&log),
+    );
     let trailers = Arc::new(Trailers::new(
         outside.fetch,
         Some(&config.data_dir),
@@ -282,6 +288,32 @@ fn steam_provider(dir: Option<&Path>) -> Option<SteamProvider> {
         None => None,
     };
     Some(SteamProvider::new(SteamConfig { steam_dir }))
+}
+
+/// The ludusavi manifest, on its own thread (a download and seconds of reading):
+/// launches meanwhile use Steam Cloud alone.
+fn spawn_ludusavi(
+    data_dir: PathBuf,
+    fetch: Arc<dyn Fetch>,
+    sources: Arc<SaveSources>,
+    log: Arc<Log>,
+) {
+    let thread_log = Arc::clone(&log);
+    let spawned = thread::Builder::new()
+        .name("ludusavi".into())
+        .spawn(move || {
+            crate::ludusavi::remove_old_drafts(&data_dir);
+            crate::ludusavi::refresh_and_load(
+                &data_dir,
+                fetch.as_ref(),
+                &sources,
+                &thread_log,
+                jiff::Timestamp::now(),
+            );
+        });
+    if spawned.is_err() {
+        log.line("cannot start the ludusavi thread; saves are found by Steam Cloud alone");
+    }
 }
 
 /// The first scan, on its own thread: listings wait for it (up to

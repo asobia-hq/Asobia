@@ -289,6 +289,45 @@ part of the repository or a release). Reading the full file takes a few
 seconds, so it runs on a worker thread, never on the thread that answers
 the window, and the result is kept.
 
+### Getting the file (layer 2 in the daemon)
+
+The daemon (`crates/asobia-daemon/src/ludusavi.rs`) keeps one copy in the
+data folder, `cache/ludusavi/manifest.yaml`, with its ETag and the time
+it was last checked in `state.json` next to it:
+
+- At start, on a thread of its own: a copy checked less than 24 hours ago
+  is read as it is. Otherwise the network module asks
+  `https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/master/data/manifest.yaml`
+  (the project's own published file; the only host this asks) with
+  `If-None-Match` (and `If-Modified-Since` when the server gave a date).
+  A `304` keeps the copy. A `200` goes into a draft, at most
+  `MAX_MANIFEST_BYTES` (64 MiB; the download stops one byte later), within
+  10 minutes at no less than 16 KiB/s on average. The draft replaces the
+  copy only once it reads as a manifest; a file that does not read, a
+  failure or a timeout keeps the old copy, and the next start asks again
+  an hour later at the earliest.
+- No copy and no download: the manifest is "unavailable"; Steam Cloud
+  still works. Until it is read (a few seconds after start), launches use
+  Steam Cloud alone.
+- Network is on by default (decision D11); there is no switch of its own
+  yet (the trailer switch does not cover it).
+- A cache folder that is a link or a junction is not used. Nothing is
+  deleted but this module's own drafts.
+
+Measured in November 2026: about 17.8 MB, downloaded in some seconds,
+read in about 1.4 s (release build). Of 372 games of a real Steam
+library, the two layers together knew 289 (26 from Steam Cloud alone,
+65 from the manifest alone, 198 from both); 83 stay unknown.
+
+**Matching a Steam game:** every entry that lists the app id (main or
+extra id) gives its rules that apply on this system for a game from
+Steam (`when`), whatever their tags (saves, config, none: a copy of a
+config file costs little). An app id several entries share gives the
+rules of all of them. `<game>` gets the install folder names of every
+entry that gave a rule.
+
+### Reading the file
+
 - Each file path goes through `SaveRule::parse` unchanged. A path it
   refuses is kept with the reason, never dropped, so a game whose paths
   are all refused shows up as "paths unknown", not as "nothing to back up".
