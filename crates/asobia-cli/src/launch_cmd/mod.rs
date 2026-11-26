@@ -76,12 +76,10 @@ pub fn add(setup: &Setup, args: &Args, key: &str) -> Outcome {
         return Err(Fail::Usage("--title must not be empty".into()));
     }
     let added = !file.games.contains_key(&key);
-    let entry = file.games.entry(key.clone()).or_insert_with(|| GameEntry {
-        title: key.as_str().to_owned(),
-        rules: Vec::new(),
-        exclusions: Vec::new(),
-        launch: None,
-    });
+    let entry = file
+        .games
+        .entry(key.clone())
+        .or_insert_with(|| GameEntry::titled(key.as_str()));
     if let Some(title) = title {
         entry.title = title.to_owned();
     }
@@ -132,6 +130,7 @@ pub fn run(setup: &Setup, args: &Args, key: &str) -> Outcome {
         args: start.args,
         cwd: start.cwd.map(HostPath::new),
         install_dir: start.install_dir.map(HostPath::new),
+        icon: None,
     }]);
     let host = host::StatOnlyHost::new();
     let copy = provider
@@ -204,6 +203,7 @@ pub fn refuse_if_game_runs(data_dir: &Path, key: &GameKey) -> Result<(), Fail> {
         args: Vec::new(),
         cwd: None,
         install_dir: start.install_dir.map(HostPath::new),
+        icon: None,
     };
     let os = asobia_platform::host_os();
     let dirs: Vec<HostPath> = game

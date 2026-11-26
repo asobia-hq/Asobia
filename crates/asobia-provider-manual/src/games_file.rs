@@ -1,0 +1,298 @@
+//! The games file (`games.json` in the data folder): the user's own list
+//! of games, shared by the command line and the daemon. The command line
+//! keeps each game's save rules and how it starts there (`docs/cli.md`,
+//! "The games file"); the window adds games to it through the daemon
+//! (`library.add`). Its games that say how they start are this provider's
+//! whole store ([`GamesFile::manual_games`]).
+//!
+//! Only the format lives here: reading and writing the file is the
+//! caller's (a provider reaches the disk only through `HostApi`), each with
+//! a whole file written through a draft. Two writers at once each write a
+//! whole file; the later one wins.
+//!
+//! | Field | Written by | Meaning |
+//! |---|---|---|
+//! | `title` | both | the game's title |
+//! | `rules`, `exclusions` | `asobia saves add` | where the saves are (empty: unknown) |
+//! | `launch` | `asobia launch add`, the window | the program, its arguments and folders |
+//! | `icon` | the window | the program's icon, a PNG in the data folder (`icons/<name>.png`) |
+//! | `color` | the window | the icon's colour (`#rrggbb`), the window's scheme for the game |
+//!
+//! Format 1 throughout: the fields after `launch` are optional, and builds
+//! before them ignore them (and keep them when they rewrite the file only
+//! if they know them; the command line does).
+
+use std::collections::BTreeMap;
+
+use asobia_api::{ExternalId, HostPath};
+use serde::{Deserialize, Serialize};
+
+use crate::ManualGame;
+
+/// The file's name in the data folder.
+pub const GAMES_FILE: &str = "games.json";
+/// The one format this build reads and writes.
+pub const GAMES_FORMAT: u32 = 1;
+/// The folder of the data folder the icons are kept in (`icon` names a
+/// file there).
+pub const ICONS_DIR: &str = "icons";
+
+/// The whole file. Keys are game keys of the vault (`a-z`, `0-9`, `-`);
+/// whoever reads the file checks them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GamesFile {
+    pub format: u32,
+    pub games: BTreeMap<String, GameEntry>,
+}
+
+impl Default for GamesFile {
+    fn default() -> Self {
+        Self {
+            format: GAMES_FORMAT,
+            games: BTreeMap::new(),
+        }
+    }
+}
+
+/// One game of the file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameEntry {
+    pub title: String,
+    /// Where the game keeps its saves. Empty for a game added only with
+    /// `launch add` or by the window: it can be launched only without a
+    /// snapshot. Always written (older readers need it).
+    #[serde(default)]
+    pub rules: Vec<String>,
+    #[serde(default)]
+    pub exclusions: Vec<String>,
+    /// How to start the game. Holds absolute paths: local data, never
+    /// printed or logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<LaunchEntry>,
+    /// The program's icon: a file name in [`ICONS_DIR`] (`icons/<name>.png`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The icon's colour, `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+impl GameEntry {
+    /// A game with a title and nothing else.
+    pub fn titled(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            rules: Vec::new(),
+            exclusions: Vec::new(),
+            launch: None,
+            icon: None,
+            color: None,
+        }
+    }
+}
+
+/// The program that starts a game added by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchEntry {
+    /// The program, an absolute path.
+    pub exe: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// The working folder; none for the game's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The game's folder, where its programs run from; none for the
+    /// program's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_dir: Option<String>,
+}
+
+/// Why the file's text could not be taken.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GamesFileError {
+    /// Not JSON, or not this shape. Never holds the text.
+    #[error("the games file is damaged")]
+    Damaged,
+    #[error("the games file has format {0}; this build reads format {GAMES_FORMAT}")]
+    Format(u32),
+}
+
+impl GamesFile {
+    /// Reads the file's bytes.
+    pub fn from_json(bytes: &[u8]) -> Result<GamesFile, GamesFileError> {
+        let file: GamesFile = serde_json::from_slice(bytes).map_err(|_| GamesFileError::Damaged)?;
+        if file.format != GAMES_FORMAT {
+            return Err(GamesFileError::Format(file.format));
+        }
+        Ok(file)
+    }
+
+    /// The file's bytes, as it is written: pretty JSON.
+    pub fn to_json(&self) -> Vec<u8> {
+        // A map of plain strings and structs cannot fail to serialize.
+        serde_json::to_vec_pretty(self).unwrap_or_default()
+    }
+
+    /// The games that say how they start, as the provider takes them.
+    /// `icon_path` turns an icon's file name into its absolute path (the
+    /// data folder is the caller's); `None` drops the icon.
+    pub fn manual_games(&self, icon_path: impl Fn(&str) -> Option<HostPath>) -> Vec<ManualGame> {
+        self.games
+            .iter()
+            .filter_map(|(key, entry)| {
+                let launch = entry.launch.as_ref()?;
+                Some(ManualGame {
+                    id: ExternalId(key.clone()),
+                    title: entry.title.clone(),
+                    exe: HostPath::new(&launch.exe),
+                    args: launch.args.clone(),
+                    cwd: launch.cwd.as_deref().map(HostPath::new),
+                    install_dir: launch.install_dir.as_deref().map(HostPath::new),
+                    icon: entry.icon.as_deref().and_then(&icon_path),
+                })
+            })
+            .collect()
+    }
+
+    /// The key of the game that starts `exe` with `args`, if there is one.
+    /// Windows paths compare without case.
+    pub fn game_with_program(&self, exe: &str, args: &[String]) -> Option<&str> {
+        let same = |a: &str| a.eq_ignore_ascii_case(exe) || a.to_lowercase() == exe.to_lowercase();
+        self.games
+            .iter()
+            .find(|(_, e)| {
+                e.launch
+                    .as_ref()
+                    .is_some_and(|l| same(&l.exe) && l.args == args)
+            })
+            .map(|(key, _)| key.as_str())
+    }
+
+    /// A key for a new game titled `title`: `local-` and the title in
+    /// `a-z`, `0-9` and `-` (at most 40 of them), or `local-game` for a
+    /// title without such letters; `-2`, `-3`, ... when the key is taken.
+    pub fn new_key(&self, title: &str) -> String {
+        let mut slug = String::new();
+        for c in title.chars().flat_map(char::to_lowercase) {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                slug.push(c);
+            } else if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+            if slug.len() >= 40 {
+                break;
+            }
+        }
+        let slug = slug.trim_end_matches('-');
+        let base = if slug.is_empty() {
+            "local-game".to_owned()
+        } else {
+            format!("local-{slug}")
+        };
+        if !self.games.contains_key(&base) {
+            return base;
+        }
+        (2u32..)
+            .map(|n| format!("{base}-{n}"))
+            .find(|key| !self.games.contains_key(key))
+            .unwrap_or(base)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn launch(exe: &str) -> LaunchEntry {
+        LaunchEntry {
+            exe: exe.to_owned(),
+            args: Vec::new(),
+            cwd: None,
+            install_dir: None,
+        }
+    }
+
+    #[test]
+    fn the_file_reads_what_the_command_line_wrote_and_keeps_new_fields() {
+        // As `asobia saves add` and `launch add` write it.
+        let text = r#"{
+          "format": 1,
+          "games": {
+            "local-mygame": {
+              "title": "My Game",
+              "rules": ["<winAppData>/MyGame"],
+              "exclusions": [],
+              "launch": { "exe": "C:\\Games\\My\\my.exe", "args": ["-windowed"] }
+            },
+            "steam-10": { "title": "Rules only", "rules": ["<home>/x"] }
+          }
+        }"#;
+        let mut file = GamesFile::from_json(text.as_bytes()).unwrap();
+        assert_eq!(file.games.len(), 2);
+        let entry = file.games.get_mut("local-mygame").unwrap();
+        entry.icon = Some("ab.png".into());
+        entry.color = Some("#336699".into());
+        let back = GamesFile::from_json(&file.to_json()).unwrap();
+        assert_eq!(back, file);
+        // `rules` is always written, `launch`, `icon` and `color` only when set.
+        let json: serde_json::Value = serde_json::from_slice(&back.to_json()).unwrap();
+        assert_eq!(json["games"]["steam-10"]["rules"][0], "<home>/x");
+        assert!(json["games"]["steam-10"].get("launch").is_none());
+        assert!(json["games"]["steam-10"].get("icon").is_none());
+    }
+
+    #[test]
+    fn odd_files_are_refused_without_their_text() {
+        assert_eq!(
+            GamesFile::from_json(b"{\"format\": 2, \"games\": {}}"),
+            Err(GamesFileError::Format(2))
+        );
+        let err = GamesFile::from_json(b"C:\\secret not json").unwrap_err();
+        assert_eq!(err, GamesFileError::Damaged);
+        assert!(!err.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn only_games_that_start_are_the_providers() {
+        let mut file = GamesFile::default();
+        file.games
+            .insert("steam-10".into(), GameEntry::titled("Rules only"));
+        let mut one = GameEntry::titled("One");
+        one.launch = Some(launch(r"C:\Games\One\one.exe"));
+        one.icon = Some("one.png".into());
+        file.games.insert("local-one".into(), one);
+        let games = file.manual_games(|name| Some(HostPath::new(format!(r"C:\Data\icons\{name}"))));
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id.0, "local-one");
+        assert_eq!(
+            games[0].icon.as_ref().map(HostPath::as_str),
+            Some(r"C:\Data\icons\one.png")
+        );
+        assert_eq!(
+            file.game_with_program(r"c:\games\ONE\one.EXE", &[]),
+            Some("local-one")
+        );
+        assert_eq!(
+            file.game_with_program(r"C:\Games\One\one.exe", &["-x".into()]),
+            None
+        );
+    }
+
+    #[test]
+    fn new_keys_come_from_the_title_and_never_repeat() {
+        let mut file = GamesFile::default();
+        assert_eq!(
+            file.new_key("Hollow Knight: Silksong"),
+            "local-hollow-knight-silksong"
+        );
+        assert_eq!(file.new_key("  ~Ёлка~  "), "local-game");
+        assert_eq!(file.new_key("東方"), "local-game");
+        let long = file.new_key(&"a".repeat(300));
+        assert!(long.len() <= "local-".len() + 40, "{long}");
+        file.games
+            .insert("local-celeste".into(), GameEntry::titled("Celeste"));
+        file.games
+            .insert("local-celeste-2".into(), GameEntry::titled("Celeste"));
+        assert_eq!(file.new_key("Celeste"), "local-celeste-3");
+    }
+}

@@ -18,6 +18,7 @@ workspace = true
 asobia-api.workspace = true
 asobia-net.workspace = true
 asobia-platform.workspace = true
+asobia-provider-manual.workspace = true
 asobia-provider-steam.workspace = true
 asobia-rpc.workspace = true
 asobia-saves.workspace = true
@@ -32,5 +33,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 asobia-api = { workspace = true, features = ["fake-host"] }
+asobia-platform = { workspace = true, features = ["test-support"] }
 asobia-provider-steam = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

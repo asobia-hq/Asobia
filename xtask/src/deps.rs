@@ -62,6 +62,9 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             PLATFORM,
             NET,
             "asobia-provider-steam",
+            // The games added by hand: the provider and the games file's
+            // format, shared with the command line.
+            "asobia-provider-manual",
         ]),
         // The network module is a leaf: HTTPS and nothing of Asobia's own,
         // so what it may do is all in one small crate.

@@ -166,6 +166,7 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
             protection: asobia_rpc::methods::library::Protection::Off,
             trailer: None,
             accounts: Vec::new(),
+            icon: None,
         };
         Ok(LibraryListResult {
             games: vec![game],

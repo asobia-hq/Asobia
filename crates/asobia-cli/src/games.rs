@@ -1,55 +1,27 @@
 //! The games file: the save rules of each game, so they need not be typed
-//! again. A stand-in for the game library, which will replace it; see
-//! `docs/cli.md`, "The games file".
+//! again, and how the games added by hand start. Its format is shared with
+//! the daemon, which adds the window's games to it
+//! (`asobia_provider_manual::games_file`); see `docs/cli.md`, "The games
+//! file".
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use asobia_provider_manual::games_file::{self, GAMES_FILE, GAMES_FORMAT};
 use asobia_saves::{Anchor, Exclusion, GameInfo, GameKey, SaveRule};
-use serde::{Deserialize, Serialize};
 
 use crate::args::Args;
 use crate::files;
 use crate::outcome::Fail;
 
-const GAMES_FILE: &str = "games.json";
-const GAMES_FORMAT: u32 = 1;
+/// One game of the file and how it starts: the shared format, which the
+/// daemon writes too (`asobia_provider_manual::games_file`).
+pub use asobia_provider_manual::games_file::{GameEntry, LaunchEntry};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// The games file with its keys checked as game keys.
+#[derive(Debug, Default)]
 pub struct GamesFile {
-    pub format: u32,
     pub games: BTreeMap<GameKey, GameEntry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GameEntry {
-    pub title: String,
-    /// Where the game keeps its saves. Empty for a game added only with
-    /// `launch add`: it can be launched only without a snapshot.
-    #[serde(default)]
-    pub rules: Vec<String>,
-    #[serde(default)]
-    pub exclusions: Vec<String>,
-    /// How to start the game (`asobia launch add`). Holds absolute paths:
-    /// local data, never printed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch: Option<LaunchEntry>,
-}
-
-/// The program that starts a game added by hand.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LaunchEntry {
-    /// The program, an absolute path.
-    pub exe: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// The working folder; none for the game's folder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    /// The game's folder, where its programs run from; none for the
-    /// program's folder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub install_dir: Option<String>,
 }
 
 /// A game ready to scan: who it is and where its saves are.
@@ -62,23 +34,36 @@ pub struct Game {
 impl GamesFile {
     /// Reads the games file of the data folder; no file means no games.
     pub fn load(data_dir: &Path) -> Result<GamesFile, Fail> {
-        let file = files::read::<GamesFile>(data_dir, GAMES_FILE)?.unwrap_or(GamesFile {
-            format: GAMES_FORMAT,
-            ..GamesFile::default()
-        });
+        let Some(file) = files::read::<games_file::GamesFile>(data_dir, GAMES_FILE)? else {
+            return Ok(GamesFile::default());
+        };
         if file.format != GAMES_FORMAT {
             return Err(Fail::error(format!(
                 "{GAMES_FILE} has format {}; this build reads format {GAMES_FORMAT}",
                 file.format
             )));
         }
-        Ok(file)
+        let mut games = BTreeMap::new();
+        for (key, entry) in file.games {
+            let key = GameKey::new(key)
+                .map_err(|e| Fail::error(format!("{GAMES_FILE}: a game key {e}")))?;
+            games.insert(key, entry);
+        }
+        Ok(GamesFile { games })
     }
 
-    /// Writes the whole file. Two commands writing at once each write a
-    /// whole file; the later one wins.
+    /// Writes the whole file. Two commands (or a command and the daemon)
+    /// writing at once each write a whole file; the later one wins.
     pub fn save(&self, data_dir: &Path) -> Result<(), Fail> {
-        files::replace(data_dir, GAMES_FILE, self)
+        let file = games_file::GamesFile {
+            format: GAMES_FORMAT,
+            games: self
+                .games
+                .iter()
+                .map(|(key, entry)| (key.as_str().to_owned(), entry.clone()))
+                .collect(),
+        };
+        files::replace(data_dir, GAMES_FILE, &file)
     }
 }
 

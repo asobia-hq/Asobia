@@ -370,6 +370,16 @@ Every failed call answers with this error object:
 | 1401 | `settings.unknown_key` | no | `settings.get`, `settings.set`: no setting with this key (`params.key` when it looks like one) |
 | 1402 | `settings.invalid_value` | no | `settings.set`: the value does not fit the key's type or choices (`params.key`) |
 | 1403 | `settings.not_saved` | yes | `settings.set`: the database could not be written just now |
+| 1501 | `add.unsupported_file` | no | `library.inspect`, `library.add`: not a program, a shortcut or a Steam link (`params.ext`: the extension, when it is a short plain one) |
+| 1502 | `add.not_found` | no | the file, or the shortcut's target, is not there |
+| 1503 | `add.broken_shortcut` | no | a shortcut that does not say where it leads in a way Asobia reads (an installer's "advertised" one, a damaged file) |
+| 1504 | `add.not_a_program` | no | it says `.exe`, but it is not a Windows program |
+| 1505 | `add.other_link` | no | a `.url` that is not a Steam game (a web page, another launcher) |
+| 1506 | `add.not_local` | no | not on this computer's own drives: a network share, a link or junction on the way, a device name |
+| 1507 | `add.unreadable` | yes | the file could not be read just now (no permission, a disk error) |
+| 1508 | `add.already_added` | no | `library.add`: the program is in the library already (`params.game`) |
+| 1509 | `add.steam_game` | no | `library.add`: a Steam game; Steam's games come from Steam |
+| 1510 | `add.not_saved` | yes | `library.add`: the games file could not be read or written just now |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -377,7 +387,7 @@ Every failed call answers with this error object:
 | 2005 | `saves.game_busy` | yes | another save operation of this game runs |
 | 2006 | `saves.unknown_paths` | no | Asobia does not know where the saves are |
 
-Ranges: 1xxx protocol and core (14xx settings), 2xxx saves, 3xxx launch, 4xxx providers,
+Ranges: 1xxx protocol and core (14xx settings, 15xx adding games), 2xxx saves, 3xxx launch, 4xxx providers,
 5xxx plugins. A code never changes meaning once released.
 
 ## Events
@@ -435,6 +445,8 @@ client does not know read as `unknown`.
 | `settings.set` (1.2, feature `settings`) | `{key: string, value: SettingValue}` | `{value: SettingValue}` (as stored) | `settings.unknown_key`, `settings.invalid_value`, `settings.not_saved` |
 | `trailers.cache.get` (1.2, feature `trailer_cache`) | `{}` | `{bytes: u64, trailers: u32, limit_bytes: u64}` | |
 | `trailers.cache.clear` (1.2, feature `trailer_cache`) | `{}` | `{freed_bytes: u64, left_bytes: u64}` | |
+| `library.inspect` (1.5, feature `add_games`) | `{path: string}` | `InspectResult` | `add.unsupported_file`, `add.not_found`, `add.broken_shortcut`, `add.not_a_program`, `add.other_link`, `add.not_local`, `add.unreadable`, `add.not_saved` |
+| `library.add` (1.5, feature `add_games`) | `{path: string, title: string, args?: string[]}` | `{game: GameSummary}` | those of `library.inspect`, `add.already_added`, `add.steam_game`, `rpc.invalid_params` (a title empty, over 200 characters or with control characters) |
 
 ```ts
 type HelloParams = { client: PeerInfo, protocol: ProtocolVersion }
@@ -457,6 +469,7 @@ type GameSummary = {
   protection: Protection,
   trailer?: string,            // a short video the window plays muted, see below
   accounts?: GameAccount[],    // 1.1: the store accounts of this computer that have it, see below
+  icon?: string,               // 1.5: a game added by hand: its program's icon, see "Adding games"
 }
 type GameAccount = {
   key: string,                 // opaque and stable: `steam-` and 10 hex digits, see below
@@ -474,6 +487,17 @@ type GameDetails = {
   logo?: string,               // 1.3: the game's logo, a picture with transparency, see below
 }
 type PlayState = "idle" | "launching" | "running" | "exiting"
+
+type InspectResult = {         // 1.5
+  kind: "program" | "steam",
+  title?: string,              // program: the title to suggest (plain text, never empty)
+  file_name?: string,          // program: its own file name ("Game.exe"), no folder
+  from_shortcut?: bool,        // program: the path given was a shortcut to it
+  icon?: string,               // program: its icon, a PNG in the daemon's data folder (cover rules)
+  seed_color?: string,         // program: the icon's colour, "#rrggbb"
+  steam_app?: string,          // steam: the Steam app
+  in_library?: GameId,         // the game of the library this already is
+}
 
 type SnapshotSummary = {
   id: SnapshotId, kind: SnapshotKind, created_at: Time, label?: string,
@@ -786,6 +810,37 @@ minor 3 or more that names the feature. `snapshot_count` and
 `idle` while the daemon launches nothing itself. Like `cover`, these fields
 carry paths on purpose and never go into a log or an error.
 
+**Adding games** (1.5, feature `add_games`). The window lets the user add a
+game of their own: a program (`.exe`), or a shortcut to one (`.lnk`),
+dropped on the window or picked with its Add button (the system's file
+dialog, opened by the window itself). It first asks `library.inspect` with
+the path the user gave (an absolute local path; the daemon never logs or
+echoes it). The daemon reads the file under its host's rules (local drives
+only, no link or junction on the way; nothing is started, no link is
+followed by the shell): a shortcut by its own parser (MS-SHLLINK: the
+local target path, the environment block's target, or the relative path),
+a program's resources for the product name or description and the icon
+(`asobia-platform`'s `game_file`). It answers `program` with a title to
+suggest (the version info's product name or description unless it names
+an engine, a launcher or a helper such as an anti-cheat's bootstrapper,
+else the first folder up with a name of its own, else the program's
+name), the program's file name, the icon (a PNG it keeps in its data
+folder, `icons/<hash>.png`, under the rules of covers) and its colour; or
+`steam` for a Steam link (`.url` with `steam://rungameid/<id>`, or a
+shortcut that starts `steam.exe -applaunch <id>`): Steam's games come
+from Steam. `in_library` names the game the file already is: the same
+program with the same arguments, the Steam game of a link, or the Steam
+game whose installed folder holds the program. Anything else is refused
+with an `add.*` error the window words (`params.ext` for an unsupported
+file's extension when it is a short plain one). `library.add` reads the
+file again, adds the program to the data folder's games file (the command
+line's `games.json`, `docs/cli.md`; a `local-<title>` key, the shortcut's
+arguments unless `args` is given, its working folder), scans the games
+added by hand into the store and answers the game as `library.list` lists
+it from then on: provider `manual`, `icon` and `seed_color` from the
+program's icon. Like `cover`, `icon` carries a path on purpose and never
+goes into a log or an error.
+
 **Paging.** `library.list` answers one page of at most 2000 games.
 `limit` asks for fewer: 1 to 2000; more is cut to 2000, and 0 is
 `rpc.invalid_params`. `next_cursor` is opaque (the daemon's cursor carries a library version
@@ -875,11 +930,21 @@ which is always correct, only less live.
   are far from it (a few accounts per game, short names); a smaller page
   would be the fix.
 - The daemon (`crates/asobia-daemon`) answers `library.list`,
-  `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*` and
-  (1.3) `game.get` so far; its hello names the features `install`,
-  `trailers`, `settings`, `trailer_cache` and `details`. A window calls the
-  1.1 methods only when the daemon's minor is 1 or more and it names the
-  feature, the 1.2 ones only from minor 2, the 1.3 ones only from minor 3.
+  `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*`,
+  (1.3) `game.get` and (1.5) `library.inspect` and `library.add` so far;
+  its hello names the features `install`, `trailers`, `settings`,
+  `trailer_cache`, `details` and `add_games`. A window calls the 1.1
+  methods only when the daemon's minor is 1 or more and it names the
+  feature, the 1.2 ones only from minor 2, the 1.3 ones only from minor 3,
+  the 1.5 ones only from minor 5.
+- Adding games: the games file is read when the daemon starts and after
+  its own `library.add`; a game the command line adds meanwhile shows
+  after the next start. Games are not removed or renamed from the window
+  yet. A shortcut whose target is only a shell item list or an installer's
+  "advertised" component is refused (`add.broken_shortcut`); so is a file
+  on a OneDrive-synced folder, whose files are reparse points the host
+  never opens (`add.not_local`). Old ANSI shortcuts are read in the
+  system's code page on Windows only.
   The handlers of `saves.*` and `jobs.cancel`: the types are fixed, and the
   in-process fake daemon of the window answers only `library.list`,
   `game.get` and `saves.list` with made-up data.

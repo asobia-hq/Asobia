@@ -95,6 +95,29 @@ pub mod codes {
     pub const INVALID_SETTING: Code = code(1402, "settings.invalid_value", false);
     /// `settings.set`: the database could not be written just now.
     pub const SETTING_NOT_SAVED: Code = code(1403, "settings.not_saved", true);
+    /// `library.inspect`, `library.add`: not a program, a shortcut or a
+    /// Steam link (`params.ext`: the file's extension, when it is a short
+    /// plain one).
+    pub const ADD_UNSUPPORTED_FILE: Code = code(1501, "add.unsupported_file", false);
+    /// The file, or the shortcut's target, is not there.
+    pub const ADD_NOT_FOUND: Code = code(1502, "add.not_found", false);
+    /// A shortcut that does not say where it leads in a way Asobia reads.
+    pub const ADD_BROKEN_SHORTCUT: Code = code(1503, "add.broken_shortcut", false);
+    /// It says `.exe`, but it is not a Windows program.
+    pub const ADD_NOT_A_PROGRAM: Code = code(1504, "add.not_a_program", false);
+    /// A `.url` that is not a Steam game (a web page, another launcher).
+    pub const ADD_OTHER_LINK: Code = code(1505, "add.other_link", false);
+    /// Not on this computer's own drives (a network share, a link or a
+    /// junction on the way).
+    pub const ADD_NOT_LOCAL: Code = code(1506, "add.not_local", false);
+    /// The file could not be read just now (no permission, a disk error).
+    pub const ADD_UNREADABLE: Code = code(1507, "add.unreadable", true);
+    /// `library.add`: the program is in the library already (`params.game`).
+    pub const ADD_ALREADY_ADDED: Code = code(1508, "add.already_added", false);
+    /// `library.add`: a Steam game; Steam's games come from Steam.
+    pub const ADD_STEAM_GAME: Code = code(1509, "add.steam_game", false);
+    /// `library.add`: the games file could not be read or written just now.
+    pub const ADD_NOT_SAVED: Code = code(1510, "add.not_saved", true);
 
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
@@ -134,6 +157,16 @@ pub mod codes {
         UNKNOWN_SETTING,
         INVALID_SETTING,
         SETTING_NOT_SAVED,
+        ADD_UNSUPPORTED_FILE,
+        ADD_NOT_FOUND,
+        ADD_BROKEN_SHORTCUT,
+        ADD_NOT_A_PROGRAM,
+        ADD_OTHER_LINK,
+        ADD_NOT_LOCAL,
+        ADD_UNREADABLE,
+        ADD_ALREADY_ADDED,
+        ADD_STEAM_GAME,
+        ADD_NOT_SAVED,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,
         NOTHING_TO_UNDO,

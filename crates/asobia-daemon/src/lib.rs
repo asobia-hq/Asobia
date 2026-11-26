@@ -4,8 +4,11 @@
 //! `docs/spec/ipc.md`.
 //!
 //! This step serves the library: at start it scans Steam (read-only,
-//! never starting it) into `asobia.db` and answers `library.list` from
-//! there, each game with the store accounts that have it. Covers are the
+//! never starting it) and the games added by hand (the data folder's
+//! `games.json`, shared with the command line) into `asobia.db` and
+//! answers `library.list` from there, each game with the store accounts
+//! that have it. The window adds games to it (`library.inspect`,
+//! `library.add`: a program, or a shortcut to one, dropped on it). Covers are the
 //! pictures Steam already keeps on disk. On request it opens Steam's own
 //! download of a game (`game.install`, on the user's press) and looks a
 //! trailer up in the Steam store's public data (`game.trailer`, through
@@ -29,6 +32,7 @@
 //! | `serve` | one run: the channel, the threads, the hello deadline, the idle stop |
 //! | `library` | Steam scan into the store, and the store into the served list |
 //! | `accounts` | the store accounts of each game, with their names cleaned |
+//! | `manual` | the games added by hand: the games file into the store, `library.inspect`, `library.add` |
 //! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*` |
 //! | `install` | `game.install`: `steam://install/<appid>` through the system's link handler |
 //! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing |
@@ -42,6 +46,7 @@ pub mod config;
 pub mod install;
 pub mod library;
 pub mod log;
+pub mod manual;
 pub mod methods;
 pub mod serve;
 pub mod settings;

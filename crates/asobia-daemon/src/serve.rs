@@ -5,7 +5,7 @@
 //!   │
 //! open asobia.db, the view of the last run
 //!   │
-//! scan thread: Steam -> store -> view, then "ready"
+//! scan thread: Steam, the games added by hand -> store -> view, then "ready"
 //! accept thread: one connection thread per client (at most MAX_CONNECTIONS)
 //! main thread: closes connections that do not greet in time, and stops
 //!              once no client was connected for `linger`
@@ -34,6 +34,7 @@ use asobia_store::Store;
 use crate::config::Config;
 use crate::library::{Library, sync_steam};
 use crate::log::Log;
+use crate::manual::ManualGames;
 use crate::methods::{self, Services};
 use crate::settings::Settings;
 use crate::trailers::Trailers;
@@ -125,10 +126,16 @@ pub fn run_with(
             SteamProvider::new(SteamConfig::default())
         }
     };
+    let manual = Arc::new(ManualGames::new(
+        &config.data_dir,
+        store.clone(),
+        Arc::new(host),
+    ));
     spawn_scan(
         store.clone(),
         steam,
         host,
+        Arc::clone(&manual),
         Arc::clone(&library),
         Arc::clone(&log),
     );
@@ -150,6 +157,7 @@ pub fn run_with(
         trailers,
         settings,
         log: Arc::clone(&log),
+        manual,
     };
     let server = Arc::new(
         Server::new(
@@ -241,6 +249,7 @@ fn spawn_scan(
     store: Store,
     steam: SteamProvider,
     host: LocalHost,
+    manual: Arc<ManualGames>,
     library: Arc<Library>,
     log: Arc<Log>,
 ) {
@@ -264,6 +273,19 @@ fn spawn_scan(
                     started.elapsed().as_millis()
                 )),
                 Err(e) => scan_log.line(&format!("steam scan failed: {}", e.key())),
+            }
+            // The games added by hand (the games file), and their old icons.
+            match manual.sync(&scan_library) {
+                Ok(s) => scan_log.line(&format!(
+                    "games added by hand: {} games, {} skipped, {} removed, {} issues, icons \
+                     pruned {}",
+                    s.games,
+                    s.skipped,
+                    s.removed,
+                    s.issues,
+                    manual.prune_icons()
+                )),
+                Err(e) => scan_log.line(&format!("games added by hand: not read: {}", e.key())),
             }
             match scan_library.refresh() {
                 Ok(n) => scan_log.line(&format!("library: {n} games")),

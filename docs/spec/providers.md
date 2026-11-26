@@ -438,6 +438,14 @@ only with `stat`.
   `<storeGameId>`, no accounts.
 - `launch_plan`: built from its own list, not from the copy's fields (the
   copy only names the game).
+- A game's icon (a picture the daemon keeps, the program's own icon) is
+  the copy's `icon` asset when `stat` says it is a file now.
+- Where the list comes from: the data folder's games file (`games.json`),
+  whose format lives in the crate (`games_file`): the command line keeps
+  save rules and `launch add` there, the daemon adds the window's games
+  (`library.add`, `docs/spec/ipc.md`). Its games with a `launch` entry are
+  the provider's; the crate only reads and writes the format, the callers
+  the file.
 
 ## How the CLI and the core call it
 

@@ -1,7 +1,8 @@
 //! The protocol methods this daemon answers, so far what the window asks:
 //! `library.list`, (protocol 1.1) `game.install` and `game.trailer`,
 //! (protocol 1.2) `settings.get`, `settings.set`, `trailers.cache.get` and
-//! `trailers.cache.clear`, and (protocol 1.3) `game.get` (the handshake is the
+//! `trailers.cache.clear`, (protocol 1.3) `game.get`, and (protocol 1.5)
+//! `library.inspect` and `library.add` (the handshake is the
 //! server's own). Every other method is
 //! `rpc.method_not_found`; the hello names the optional features
 //! [`FEATURES`], so the window offers only what is there.
@@ -13,6 +14,7 @@ use asobia_platform::opener::Opener;
 use asobia_rpc::error::codes;
 use asobia_rpc::method::{NoParams, NoResult};
 use asobia_rpc::methods::GameRef;
+use asobia_rpc::methods::add::{AddParams, InspectParams, LibraryAdd, LibraryInspect};
 use asobia_rpc::methods::library::{
     GameDetails, GameGet, GameInstall, GameTrailer, GameTrailerParams, GameTrailerResult,
     LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult, PlayState,
@@ -29,6 +31,7 @@ use asobia_rpc::{CallContext, Router, RpcError};
 use crate::install;
 use crate::library::{Library, View};
 use crate::log::Log;
+use crate::manual::ManualGames;
 use crate::settings::Settings;
 use crate::trailers::{TrailerAnswer, Trailers};
 
@@ -46,6 +49,8 @@ pub const FEATURES: &[&str] = &[
     "settings",
     "trailer_cache",
     "details",
+    // 1.5: `library.inspect` and `library.add` (manual.rs).
+    "add_games",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -56,9 +61,33 @@ pub struct Services {
     pub trailers: Arc<Trailers>,
     pub settings: Arc<Settings>,
     pub log: Arc<Log>,
+    /// The games added by hand: `library.inspect`, `library.add`.
+    pub manual: Arc<ManualGames>,
 }
 
 pub fn router(library: Arc<Library>, services: Services) -> Router {
+    let router = add_game_methods(Arc::clone(&library), &services);
+    base_router(router, library, services)
+}
+
+/// `library.inspect` and `library.add` (protocol 1.5, `manual.rs`).
+fn add_game_methods(library: Arc<Library>, services: &Services) -> Router {
+    let (inspector, adder) = (Arc::clone(&library), library);
+    let (inspect, add) = (Arc::clone(&services.manual), Arc::clone(&services.manual));
+    let (inspect_log, add_log) = (Arc::clone(&services.log), Arc::clone(&services.log));
+    Router::new()
+        .method::<LibraryInspect, _>(move |params: InspectParams, ctx| {
+            ready(&inspector, ctx)?;
+            inspect.inspect(&inspector, &params.path, &inspect_log)
+        })
+        .method::<LibraryAdd, _>(move |params: AddParams, ctx| {
+            ready(&adder, ctx)?;
+            add.add(&adder, &params, &add_log)
+        })
+}
+
+/// The methods of protocol 1.0 to 1.3, added to `router`.
+fn base_router(router: Router, library: Arc<Library>, services: Services) -> Router {
     let lister = Arc::clone(&library);
     let installer = Arc::clone(&library);
     let getter = Arc::clone(&library);
@@ -69,7 +98,7 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
     let writer = Arc::clone(&services.settings);
     let sizer = Arc::clone(&services.trailers);
     let clearer = Arc::clone(&services.trailers);
-    Router::new()
+    router
         .method::<SettingsGet, _>(move |params: SettingsGetParams, _| {
             reader
                 .get(&params.keys)
@@ -248,6 +277,7 @@ mod tests {
                     protection: Protection::UnknownPaths,
                     trailer: None,
                     accounts: Vec::new(),
+                    icon: None,
                 })
                 .collect(),
         }

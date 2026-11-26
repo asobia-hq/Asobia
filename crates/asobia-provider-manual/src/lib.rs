@@ -6,14 +6,18 @@
 //! [`LibraryProvider::scan`] reports each game as a copy, and
 //! [`LibraryProvider::launch_plan`] starts the program ourselves and
 //! follows its process tree. The contract is in `docs/spec/providers.md`.
+//! The list itself comes from the data folder's games file, whose format is
+//! [`games_file`].
 
 #![forbid(unsafe_code)]
 
+pub mod games_file;
+
 use asobia_api::{
-    AccountsReport, AppKind, Capability, CloudInfo, CopyFlags, CopyRecord, EntryKind, ExternalId,
-    HostApi, HostError, HostPath, InstallState, Installation, Issue, IssueKind, LaunchExpectations,
-    LaunchPlan, LaunchStep, LibraryProvider, ProviderDescriptor, ProviderError, ProviderHealth,
-    ProviderId, SaveRoots, ScanReport, ScanRequest, TrackingHint,
+    AccountsReport, AppKind, AssetKind, Capability, CloudInfo, CopyFlags, CopyRecord, EntryKind,
+    ExternalId, HostApi, HostError, HostPath, InstallState, Installation, Issue, IssueKind,
+    LaunchExpectations, LaunchPlan, LaunchStep, LibraryProvider, LocalAsset, ProviderDescriptor,
+    ProviderError, ProviderHealth, ProviderId, SaveRoots, ScanReport, ScanRequest, TrackingHint,
 };
 
 /// The provider's id.
@@ -38,6 +42,9 @@ pub struct ManualGame {
     /// folder of `exe`. A launcher stub that hands over to a program
     /// outside our process tree is still followed by this folder.
     pub install_dir: Option<HostPath>,
+    /// The program's icon, a picture the daemon keeps (absolute). Reported
+    /// as the copy's icon when it is a plain file now.
+    pub icon: Option<HostPath>,
 }
 
 impl ManualGame {
@@ -121,6 +128,17 @@ impl ManualProvider {
             }
         };
         let base = install.installation().map(|i| i.dir.clone());
+        let local_assets = game
+            .icon
+            .iter()
+            .filter(|icon| matches!(Self::kind_of(host, icon), Ok(Some(EntryKind::File))))
+            .map(|icon| LocalAsset {
+                kind: AssetKind::Icon,
+                language: None,
+                high_res: false,
+                path: icon.clone(),
+            })
+            .collect();
         CopyRecord {
             external_id: game.id.clone(),
             account: None,
@@ -132,7 +150,7 @@ impl ManualProvider {
                 base,
                 store_game_id: None,
             },
-            local_assets: Vec::new(),
+            local_assets,
             cloud: CloudInfo::default(),
             flags: CopyFlags::default(),
         }
@@ -251,6 +269,7 @@ mod tests {
             args: vec!["-windowed".to_owned()],
             cwd: None,
             install_dir: None,
+            icon: None,
         }
     }
 
@@ -313,6 +332,26 @@ mod tests {
         let kinds: Vec<IssueKind> = report.health.issues.iter().map(|i| i.kind).collect();
         assert!(kinds.contains(&IssueKind::RefusedPath));
         assert!(kinds.contains(&IssueKind::Missing));
+    }
+
+    #[test]
+    fn an_icon_that_is_there_is_the_copys_icon() {
+        let mut host = host();
+        host.add_file(r"C:\Data\icons\one.png", b"png".to_vec());
+        let mut one = game("one", r"C:\Games\One\one.exe");
+        one.icon = Some(HostPath::new(r"C:\Data\icons\one.png"));
+        let mut two = game("two", r"C:\Games\Two	wo.exe");
+        two.icon = Some(HostPath::new(r"C:\Data\icons\gone.png"));
+        let report = ManualProvider::new(vec![one, two])
+            .scan(&host, &ScanRequest::default())
+            .unwrap();
+        let icons: Vec<Vec<&str>> = report
+            .copies
+            .iter()
+            .map(|c| c.local_assets.iter().map(|a| a.path.as_str()).collect())
+            .collect();
+        assert_eq!(icons, [vec![r"C:\Data\icons\one.png"], vec![]]);
+        assert_eq!(report.copies[0].local_assets[0].kind, AssetKind::Icon);
     }
 
     #[test]

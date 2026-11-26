@@ -1,0 +1,412 @@
+//! Games added by hand (protocol 1.5, `library.inspect` and `library.add`),
+//! against a daemon over the real channel.
+//!
+//! Every test uses a channel of its own (never the user's), a data folder
+//! in a temporary folder, and a small fake Steam folder there: app 10
+//! "Fake Ten", installed, with a program in its folder. The programs,
+//! shortcuts and links the tests hand over are built by the tests
+//! (`asobia_platform::game_file::test_support`); nothing is ever started.
+
+#![expect(clippy::unwrap_used, reason = "test helpers, a panic fails the test")]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use asobia_daemon::{Config, Outcome, Outside, run_with};
+use asobia_net::{Fetch, HttpsUrl, NetError};
+use asobia_platform::channel::{ChannelName, Stream};
+use asobia_platform::game_file::test_support::{LinkSpec, NO_LINK, link_bytes, red_game};
+use asobia_platform::opener::{Opener, StoreLink};
+use asobia_provider_manual::games_file::GamesFile;
+use asobia_provider_steam::test_support::{app, file};
+use asobia_rpc::methods::add::{AddParams, FileKind, InspectParams, LibraryAdd, LibraryInspect};
+use asobia_rpc::methods::library::{GameSummary, LibraryList, LibraryListParams};
+use asobia_rpc::{CallError, Client, Limits, StreamTransport};
+
+/// Opens nothing: a test never starts a store.
+struct NoOpener;
+
+impl Opener for NoOpener {
+    fn open(&self, _link: &StoreLink) -> std::io::Result<()> {
+        Err(std::io::Error::other("tests open nothing"))
+    }
+}
+
+/// Sends nothing: a test never reaches the network.
+struct NoNetwork;
+
+impl Fetch for NoNetwork {
+    fn get(&self, _url: &HttpsUrl, _max_bytes: u64) -> Result<Vec<u8>, NetError> {
+        Err(NetError::Unreachable)
+    }
+}
+
+fn write(path: &Path, content: impl AsRef<[u8]>) -> String {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+/// A Steam folder with app 10 installed in `steamapps/common/Fake Ten`.
+fn fake_steam(root: &Path) -> PathBuf {
+    let steam = root.join("Steam");
+    let escaped = steam.to_str().unwrap().replace('\\', "\\\\");
+    write(
+        &steam.join("steamapps/libraryfolders.vdf"),
+        format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{escaped}\"\n\
+             \t\t\"apps\"\n\t\t{{\n\t\t\t\"10\"\t\t\"1\"\n\t\t}}\n\t}}\n}}\n"
+        ),
+    );
+    write(
+        &steam.join("steamapps/appmanifest_10.acf"),
+        "\"AppState\"\n{\n\t\"appid\"\t\t\"10\"\n\t\"name\"\t\t\"Fake Ten\"\n\
+         \t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"Fake Ten\"\n\t\"SizeOnDisk\"\t\t\"1000\"\n}\n",
+    );
+    write(
+        &steam.join("appcache/appinfo.vdf"),
+        file(29, &[app(10, "Fake Ten", "Game")]),
+    );
+    steam
+}
+
+fn unique_channel(tag: &str) -> ChannelName {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    ChannelName::new(&format!(
+        "asobia-test-add-{tag}-{}-{n}-{nanos}",
+        std::process::id()
+    ))
+    .unwrap()
+}
+
+struct Setup {
+    root: tempfile::TempDir,
+    data: PathBuf,
+    steam: PathBuf,
+    config: Config,
+}
+
+fn setup(tag: &str) -> Setup {
+    let root = tempfile::tempdir().unwrap();
+    let steam = fake_steam(root.path());
+    let data = root.path().join("data");
+    let config = Config {
+        channel: unique_channel(tag),
+        data_dir: data.clone(),
+        steam_dir: Some(steam.clone()),
+        linger: Duration::from_secs(60),
+        hello_within: Duration::from_secs(5),
+        max_connections: 16,
+    };
+    Setup {
+        root,
+        data,
+        steam,
+        config,
+    }
+}
+
+/// Runs the daemon in this process until the returned flag is set.
+fn start(config: &Config) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let config = config.clone();
+    let outside = Outside {
+        opener: Arc::new(NoOpener),
+        fetch: Arc::new(NoNetwork),
+    };
+    let handle = thread::spawn(move || run_with(&config, false, &flag, outside));
+    (stop, handle)
+}
+
+fn stop(daemon: (Arc<AtomicBool>, thread::JoinHandle<Outcome>)) {
+    daemon.0.store(true, Ordering::Release);
+    assert_eq!(daemon.1.join().unwrap(), Outcome::Stopped);
+}
+
+fn client(channel: &ChannelName) -> Client {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let program = std::env::current_exe().unwrap();
+    let stream = loop {
+        match Stream::connect(channel, Duration::from_secs(2), &program) {
+            Ok(stream) => break stream,
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("no daemon on the channel: {}", e.kind()),
+        }
+    };
+    let (reader, writer, _closer) = stream.into_parts();
+    let (client, _events) =
+        Client::new(StreamTransport::new(reader, writer, Limits::default())).unwrap();
+    let hello = client.hello("asobia-test", "0").unwrap();
+    assert!(hello.features.iter().any(|f| f == "add_games"));
+    assert!(hello.protocol.minor >= 5);
+    client
+}
+
+fn list(client: &Client) -> Vec<GameSummary> {
+    client
+        .call::<LibraryList>(&LibraryListParams::default())
+        .unwrap()
+        .games
+}
+
+fn inspect(
+    client: &Client,
+    path: &str,
+) -> Result<asobia_rpc::methods::add::InspectResult, CallError> {
+    client.call::<LibraryInspect>(&InspectParams {
+        path: path.to_owned(),
+    })
+}
+
+fn add(client: &Client, path: &str, title: &str) -> Result<GameSummary, CallError> {
+    client
+        .call::<LibraryAdd>(&AddParams {
+            path: path.to_owned(),
+            title: title.to_owned(),
+            args: None,
+        })
+        .map(|r| r.game)
+}
+
+fn kind_of<T: std::fmt::Debug>(
+    result: Result<T, CallError>,
+) -> (String, serde_json::Map<String, serde_json::Value>) {
+    match result {
+        Err(CallError::Rpc(e)) => (e.kind, e.params),
+        other => panic!("not an rpc error: {other:?}"),
+    }
+}
+
+fn games_file(data: &Path) -> GamesFile {
+    GamesFile::from_json(&std::fs::read(data.join("games.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn a_program_is_inspected_added_and_listed_with_its_icon_and_colour() {
+    let s = setup("program");
+    let exe = write(
+        &s.root.path().join("Games/Ember Saga/ember.exe"),
+        red_game(Some("Ember Saga"), None),
+    );
+    let daemon = start(&s.config);
+    let c = client(&s.config.channel);
+    let found = inspect(&c, &exe).unwrap();
+    assert_eq!(found.kind, FileKind::Program);
+    assert_eq!(found.title.as_deref(), Some("Ember Saga"));
+    assert_eq!(found.file_name.as_deref(), Some("ember.exe"));
+    assert!(!found.from_shortcut);
+    assert_eq!(found.in_library, None);
+    let icon = PathBuf::from(found.icon.clone().unwrap());
+    assert!(icon.starts_with(s.data.join("icons")) && icon.is_file());
+    assert_eq!(found.seed_color.as_deref(), Some("#c81e28"));
+    // Nothing in the answer names the program's folder.
+    let answer = serde_json::to_string(&found).unwrap();
+    assert!(!answer.contains("Games"), "{answer}");
+
+    let game = add(&c, &exe, "  My Ember  ").unwrap();
+    assert_eq!(game.title, "My Ember");
+    assert_eq!(game.provider, "manual");
+    assert!(game.installed);
+    assert_eq!(game.icon.as_deref(), found.icon.as_deref());
+    assert_eq!(game.seed_color.as_deref(), Some("#c81e28"));
+    assert!(list(&c).iter().any(|g| g.id == game.id));
+    // The games file holds it in the command line's format.
+    let file = games_file(&s.data);
+    let entry = file.games.get(&game.id.0).unwrap();
+    assert_eq!(entry.launch.as_ref().unwrap().exe, exe);
+    assert!(
+        entry
+            .icon
+            .as_deref()
+            .is_some_and(|i| i.ends_with(".png") && !i.contains(['/', '\\']))
+    );
+    // The same program again: it is in the library already.
+    assert_eq!(inspect(&c, &exe).unwrap().in_library, Some(game.id.clone()));
+    let (kind, params) = kind_of(add(&c, &exe, "Again"));
+    assert_eq!(kind, "add.already_added");
+    assert_eq!(
+        params.get("game").and_then(|v| v.as_str()),
+        Some(game.id.0.as_str())
+    );
+    stop(daemon);
+
+    // A new start lists it again from the games file.
+    let daemon = start(&s.config);
+    let c = client(&s.config.channel);
+    let again = list(&c).into_iter().find(|g| g.id == game.id).unwrap();
+    assert_eq!(
+        (again.title.as_str(), again.icon.is_some()),
+        ("My Ember", true)
+    );
+    stop(daemon);
+}
+
+#[test]
+fn a_shortcut_brings_its_arguments_and_steam_links_are_steams() {
+    let s = setup("shortcut");
+    let exe = write(
+        &s.root.path().join("Games/Moss/moss.exe"),
+        red_game(None, None),
+    );
+    let lnk = write(
+        &s.root.path().join("Desktop/Moss.lnk"),
+        link_bytes(&LinkSpec {
+            local_path: Some(&exe),
+            arguments: Some("-windowed -w 1280"),
+            ..NO_LINK
+        }),
+    );
+    let url = write(
+        &s.root.path().join("Desktop/Fake Ten.url"),
+        "[InternetShortcut]\r\nURL=steam://rungameid/10\r\n",
+    );
+    let other = write(
+        &s.root.path().join("Desktop/Other.url"),
+        "[InternetShortcut]\r\nURL=steam://rungameid/999\r\n",
+    );
+    let in_steam = write(
+        &s.steam.join("steamapps/common/Fake Ten/bin/ten.exe"),
+        red_game(None, None),
+    );
+    let daemon = start(&s.config);
+    let c = client(&s.config.channel);
+
+    let found = inspect(&c, &lnk).unwrap();
+    assert!(found.from_shortcut);
+    assert_eq!(found.title.as_deref(), Some("Moss"));
+    let game = add(&c, &lnk, "Moss").unwrap();
+    let file = games_file(&s.data);
+    let launch = file.games[&game.id.0].launch.clone().unwrap();
+    assert_eq!(
+        (launch.exe.as_str(), launch.args.as_slice()),
+        (
+            exe.as_str(),
+            &["-windowed".to_owned(), "-w".to_owned(), "1280".to_owned()][..]
+        )
+    );
+
+    let steam = inspect(&c, &url).unwrap();
+    assert_eq!(steam.kind, FileKind::Steam);
+    assert_eq!(steam.steam_app.as_deref(), Some("10"));
+    assert_eq!(steam.in_library.map(|g| g.0).as_deref(), Some("steam-10"));
+    assert_eq!(inspect(&c, &other).unwrap().in_library, None);
+    assert_eq!(kind_of(add(&c, &url, "Ten")).0, "add.steam_game");
+    // A program from a Steam game's folder is that game.
+    let held = inspect(&c, &in_steam).unwrap();
+    assert_eq!(held.in_library.map(|g| g.0).as_deref(), Some("steam-10"));
+    stop(daemon);
+}
+
+#[test]
+fn what_is_not_a_game_is_refused_in_words_ready_codes() {
+    let s = setup("refused");
+    let zip = write(&s.root.path().join("game.zip"), b"PK");
+    let fake = write(&s.root.path().join("fake.exe"), b"not a program");
+    let web = write(
+        &s.root.path().join("Site.url"),
+        "[InternetShortcut]\nURL=https://example.com\n",
+    );
+    let broken = write(&s.root.path().join("broken.lnk"), b"not a shortcut");
+    let gone = s.root.path().join("gone.exe");
+    let exe = write(
+        &s.root.path().join("Games/G/g.exe"),
+        red_game(Some("G"), None),
+    );
+    let daemon = start(&s.config);
+    let c = client(&s.config.channel);
+    let (kind, params) = kind_of(inspect(&c, &zip));
+    assert_eq!(
+        (kind.as_str(), params.get("ext").and_then(|v| v.as_str())),
+        ("add.unsupported_file", Some("zip"))
+    );
+    assert_eq!(kind_of(inspect(&c, &fake)).0, "add.not_a_program");
+    assert_eq!(kind_of(inspect(&c, &web)).0, "add.other_link");
+    assert_eq!(kind_of(inspect(&c, &broken)).0, "add.broken_shortcut");
+    assert_eq!(
+        kind_of(inspect(&c, gone.to_str().unwrap())).0,
+        "add.not_found"
+    );
+    assert_eq!(kind_of(inspect(&c, "relative\\g.exe")).0, "add.not_local");
+    for title in ["", "   ", "a\u{7}b", &"x".repeat(201)] {
+        assert_eq!(
+            kind_of(add(&c, &exe, title)).0,
+            "rpc.invalid_params",
+            "{title:?}"
+        );
+    }
+    assert!(!s.data.join("games.json").exists(), "nothing was written");
+    stop(daemon);
+}
+
+#[test]
+fn games_the_command_line_added_show_and_old_icons_go() {
+    let s = setup("cli");
+    let exe = write(
+        &s.root.path().join("Games/Cli/cli.exe"),
+        red_game(None, None),
+    );
+    std::fs::create_dir_all(&s.data).unwrap();
+    let mut file = GamesFile::default();
+    let mut entry = asobia_provider_manual::games_file::GameEntry::titled("From the CLI");
+    entry.rules = vec!["<winAppData>/Cli".into()];
+    entry.launch = Some(asobia_provider_manual::games_file::LaunchEntry {
+        exe: exe.clone(),
+        args: Vec::new(),
+        cwd: None,
+        install_dir: None,
+    });
+    file.games.insert("local-cli".into(), entry);
+    // Rules only: not a game of the manual provider.
+    file.games.insert(
+        "local-rules".into(),
+        asobia_provider_manual::games_file::GameEntry::titled("Rules only"),
+    );
+    std::fs::write(s.data.join("games.json"), file.to_json()).unwrap();
+    let orphan = write(
+        &s.data.join("icons/0123456789abcdef0123456789abcdef.png"),
+        b"png",
+    );
+    let fresh = write(
+        &s.data.join("icons/fedcba9876543210fedcba9876543210.png"),
+        b"png",
+    );
+    let old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&orphan)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let daemon = start(&s.config);
+    let c = client(&s.config.channel);
+    let games = list(&c);
+    let cli = games.iter().find(|g| g.id.0 == "local-cli").unwrap();
+    assert_eq!(
+        (cli.title.as_str(), cli.provider.as_str(), cli.installed),
+        ("From the CLI", "manual", true)
+    );
+    assert!(
+        !Path::new(&orphan).exists(),
+        "an old icon no game names is removed"
+    );
+    assert!(Path::new(&fresh).exists(), "a new one stays for a day");
+    // The rules survive the daemon's next write.
+    let other = write(
+        &s.root.path().join("Games/Other/other.exe"),
+        red_game(None, None),
+    );
+    add(&c, &other, "Other").unwrap();
+    let file = games_file(&s.data);
+    assert_eq!(file.games["local-cli"].rules, ["<winAppData>/Cli"]);
+    assert!(file.games.contains_key("local-rules"));
+    stop(daemon);
+}

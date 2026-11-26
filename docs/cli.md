@@ -89,6 +89,13 @@ otherwise only as "set by an option".
   with 1, not 2.
 - Two `add` commands at the same moment each write a whole file; the later
   one wins and the other's game is lost.
+- The daemon reads the same file (its games with a `launch` entry are the
+  library's games added by hand) and adds the window's games to it
+  (`local-<title>` keys, a `launch` entry, and `icon` and `color`: the
+  program's icon as a file name in the data folder's `icons` folder, and
+  its colour `#rrggbb`). The commands keep those two fields as they are.
+  The daemon reads the file when it starts: a game added here meanwhile
+  shows in the window after the daemon's next start.
 - `launch` is optional and written by `launch add`. It holds absolute
   paths (the program, and the folders if given): the file is local data,
   and no command prints them. `saves add` keeps it, `launch add` keeps the
