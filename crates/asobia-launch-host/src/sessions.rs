@@ -9,6 +9,11 @@
 //! open rows as stale. `saves restore` and `saves undo` hold the same lock
 //! ([`take_game_lock`]): a restore while the game runs, or a launch in the
 //! middle of a restore, would mix the game's files with the snapshot's.
+//!
+//! The command line opens the database on first use; the daemon hands in the store it
+//! has open ([`StoreSessions::with_store`]). The daemon also takes the lock itself before
+//! it answers `game.launch` ([`StoreSessions::with_lock`]), so a game another `asobia`
+//! command holds is refused at once, and hands it to the launch.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -19,13 +24,14 @@ use asobia_store::{EndReason, Game, SessionOrigin, Store, StoreError};
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::outcome::describe;
+use crate::describe;
 
 /// The database file in the data folder (`docs/spec/store.md`).
 const DATABASE_FILE: &str = "asobia.db";
 const LOCKS_FOLDER: &str = "locks";
 
 /// Why the game's lock was not taken.
+#[derive(Debug)]
 pub enum LockRefused {
     /// Another `asobia` process holds it.
     Busy,
@@ -75,6 +81,19 @@ impl StoreSessions {
         }
     }
 
+    /// Uses `store` (already open on this data folder's database) instead of opening it.
+    pub fn with_store(mut self, store: Store) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// Starts with the game's lock already held ([`take_game_lock`]): the launch takes
+    /// it over, and gives it back at its end like a lock it took itself.
+    pub fn with_lock(mut self, lock: File) -> Self {
+        self.lock = Some(lock);
+        self
+    }
+
     fn store(&mut self) -> Result<&Store, PortError> {
         if self.store.is_none() {
             std::fs::create_dir_all(&self.data_dir).map_err(|e| {
@@ -91,6 +110,10 @@ impl StoreSessions {
 
 impl Sessions for StoreSessions {
     fn lock_game(&mut self, _game: &GameId) -> Result<(), PortError> {
+        if self.lock.is_some() {
+            // Handed in by the caller, who took it for this launch.
+            return Ok(());
+        }
         match take_game_lock(&self.data_dir, &self.key) {
             Ok(file) => {
                 self.lock = Some(file);

@@ -5,6 +5,7 @@
 //! | `--channel <name>` | `ASOBIA_CHANNEL` | the user's channel (`ChannelName::for_current_user`) |
 //! | `--data-dir <folder>` | `ASOBIA_DATA_DIR` | the Asobia data folder (`%LOCALAPPDATA%\Asobia`, `~/.local/share/asobia`) |
 //! | `--steam-dir <folder>` | `ASOBIA_STEAM_DIR` | found by the Steam provider (registry, usual places) |
+//! | | `ASOBIA_VAULT` | `vault` in the data folder (as for the command line): where launches keep the copies of the saves |
 //! | `--linger-ms <n>` | | 30000: how long the daemon stays without any client |
 //!
 //! Options win over variables. The window passes `--channel` only when it
@@ -33,6 +34,8 @@ pub struct Config {
     pub channel: ChannelName,
     pub data_dir: PathBuf,
     pub steam_dir: Option<PathBuf>,
+    /// `None`: `vault` in the data folder.
+    pub vault_dir: Option<PathBuf>,
     pub linger: Duration,
     pub hello_within: Duration,
     pub max_connections: usize,
@@ -94,10 +97,15 @@ impl Config {
             .filter(|dir| !dir.is_empty())
             .map(|dir| absolute(dir, "--steam-dir"))
             .transpose()?;
+        let vault_dir = env("ASOBIA_VAULT")
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| absolute(dir, "ASOBIA_VAULT"))
+            .transpose()?;
         Ok(Config {
             channel,
             data_dir,
             steam_dir,
+            vault_dir,
             linger,
             hello_within: HELLO_WITHIN,
             max_connections: MAX_CONNECTIONS,
@@ -146,7 +154,7 @@ mod tests {
         assert_eq!(config.channel.as_str(), "asobia-test-x");
         assert_eq!(config.data_dir, dir);
         assert_eq!(config.linger, Duration::from_millis(5));
-        assert_eq!(config.steam_dir, None);
+        assert_eq!((config.steam_dir, config.vault_dir), (None, None));
         // The variable's relative folder is refused, without echoing it.
         let err = Config::from_args(args(&[]), env).unwrap_err();
         assert!(matches!(err, ConfigError::NotAbsolute("--data-dir")));

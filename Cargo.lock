@@ -46,6 +46,7 @@ version = "0.1.0"
 dependencies = [
  "asobia-api",
  "asobia-core",
+ "asobia-launch-host",
  "asobia-platform",
  "asobia-provider-manual",
  "asobia-provider-steam",
@@ -73,6 +74,8 @@ name = "asobia-daemon"
 version = "0.1.0"
 dependencies = [
  "asobia-api",
+ "asobia-core",
+ "asobia-launch-host",
  "asobia-net",
  "asobia-platform",
  "asobia-provider-steam",
@@ -86,6 +89,20 @@ dependencies = [
  "tempfile",
  "thiserror",
  "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
+name = "asobia-launch-host"
+version = "0.1.0"
+dependencies = [
+ "asobia-api",
+ "asobia-core",
+ "asobia-platform",
+ "asobia-saves",
+ "asobia-store",
+ "jiff",
+ "tempfile",
  "uuid",
 ]
 

@@ -25,7 +25,7 @@ use asobia_api::{
     ProviderError, ProviderId, ScanRequest,
 };
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamProvider};
-use asobia_rpc::methods::library::{GameSummary, Protection};
+use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
 use asobia_rpc::methods::saves::{SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::{GameId, SnapshotId};
 use asobia_saves::{GameKey, SnapshotKind as ManifestKind};
@@ -433,6 +433,8 @@ fn build_games(
             },
             trailer: None,
             accounts: accounts.of_game(r, &game.key)?,
+            // The launcher sets it for the games it follows (`launch::Launcher::mark`).
+            state: PlayState::Idle,
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));

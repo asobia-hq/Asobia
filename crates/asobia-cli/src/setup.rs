@@ -4,8 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use asobia_platform::KnownFolders;
-use asobia_saves::{Anchor, NameCase, Placeholders, Vault};
+use asobia_saves::{Anchor, Placeholders, Vault};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -70,7 +69,7 @@ impl Setup {
                 None => data_dir.join(VAULT_FOLDER),
             },
         };
-        let mut places = placeholders(&asobia_platform::known_folders());
+        let mut places = asobia_launch_host::places::this_computer();
         for text in args.values("--folder") {
             let (anchor, dir) = folder_override(text)?;
             places
@@ -227,30 +226,4 @@ fn folder_override(text: &str) -> Result<(Anchor, PathBuf), Fail> {
         .filter(|a| !matches!(a, Anchor::Root | Anchor::Base))
         .ok_or_else(|| Fail::Usage(format!("--folder: <{name}> is not a known folder")))?;
     Ok((anchor, absolute(dir, "--folder")?))
-}
-
-/// The computer's known folders as placeholders. A folder the OS has but
-/// cannot find now is marked unavailable, so rules starting there make a
-/// snapshot incomplete instead of looking like "no saves".
-fn placeholders(known: &KnownFolders) -> Placeholders {
-    let case = if known.names_ignore_case {
-        NameCase::Insensitive
-    } else {
-        NameCase::Sensitive
-    };
-    let mut places = Placeholders::new(case);
-    for name in known.missing() {
-        if let Some(anchor) = Anchor::from_name(name) {
-            places.set_unavailable(anchor);
-        }
-    }
-    for (name, dir) in known.by_placeholder_name() {
-        if let (Some(anchor), Some(dir)) = (Anchor::from_name(name), dir) {
-            // The platform hands out only absolute paths, so this cannot
-            // fail; if it ever did, rules using the folder would show up
-            // as unresolved, which is the right outcome.
-            let _ = places.set_folder(anchor, dir.clone());
-        }
-    }
-    places
 }
