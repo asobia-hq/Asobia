@@ -771,5 +771,109 @@
             <source>Sections</source>
             <translation>Разделы</translation>
         </message>
+        <message id="game.play_launching">
+            <source>Starting…</source>
+            <translation>Запускаю…</translation>
+        </message>
+        <message id="game.play_running">
+            <source>Playing</source>
+            <translation>Играешь</translation>
+        </message>
+        <message id="game.play_exiting">
+            <source>Saving a copy…</source>
+            <translation>Сохраняю копию…</translation>
+        </message>
+        <message id="launch.close">
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
+        <message id="launch.no_saves.title">
+            <source>Launch without a copy?</source>
+            <translation>Запустить без копии?</translation>
+        </message>
+        <message id="launch.incomplete.title">
+            <source>Launch with an incomplete copy?</source>
+            <translation>Запустить с неполной копией?</translation>
+        </message>
+        <message id="launch.trouble.title">
+            <source>Something's off with “%1”</source>
+            <translation>С «%1» что-то не так</translation>
+        </message>
+        <message id="launch.failed.title">
+            <source>“%1” didn't start</source>
+            <translation>Не получилось запустить «%1»</translation>
+        </message>
+        <message id="launch.already">
+            <source>“%1” is already running</source>
+            <translation>Игра «%1» уже запущена</translation>
+        </message>
+        <message id="launch.no_saves.body">
+            <source>I don't know where “%1” keeps its saves, so I can't make a copy of them before the game starts.</source>
+            <translation>Я не знаю, где сохранения «%1», поэтому не могу сделать их копию перед запуском.</translation>
+        </message>
+        <message id="launch.incomplete.body">
+            <source>I can't read every save file of “%1” right now, so the copy would be incomplete.</source>
+            <translation>Сейчас не могу прочитать все файлы сохранений «%1», поэтому копия будет неполной.</translation>
+        </message>
+        <message id="launch.error.not_launchable">
+            <source>“%1” isn't installed, or I can't start games of its store yet.</source>
+            <translation>Игра «%1» не установлена, или её магазин я пока не умею запускать.</translation>
+        </message>
+        <message id="launch.error.store_not_found">
+            <source>I can't find the app of this game's store on the computer. Install or repair it, then press Play again.</source>
+            <translation>Не нахожу на компьютере приложение магазина этой игры. Установи или почини его, потом снова нажми «Играть».</translation>
+        </message>
+        <message id="launch.error.busy">
+            <source>I'm working on the saves of “%1” right now (bringing a copy back, say). Try again in a moment.</source>
+            <translation>Я сейчас работаю с сохранениями «%1» (например, возвращаю копию). Попробуй чуть позже.</translation>
+        </message>
+        <message id="launch.error.game_not_seen">
+            <source>The game didn't show up. If its store shows a window, finish there and press Play again.</source>
+            <translation>Игра так и не появилась. Если магазин что-то показывает, закончи там и снова нажми «Играть».</translation>
+        </message>
+        <message id="launch.error.needs_elevation">
+            <source>The game asks for administrator rights, and then I can't follow it. Start it from its store for now.</source>
+            <translation>Игра просит права администратора, а тогда я не могу за ней следить. Пока запускай её из магазина.</translation>
+        </message>
+        <message id="launch.error.pre_snapshot_failed">
+            <source>The copy of the saves didn't work, so the game didn't start. Your saves are as they were.</source>
+            <translation>Копию сохранений сделать не получилось, поэтому игра не запущена. Сохранения остались как были.</translation>
+        </message>
+        <message id="launch.error.tracking_lost">
+            <source>I can't follow the game any more. It may still be running; I'll make the copy of its saves next time.</source>
+            <translation>Больше не могу следить за игрой. Возможно, она ещё идёт; копию сохранений сделаю в следующий раз.</translation>
+        </message>
+        <message id="launch.error.post_snapshot_failed">
+            <source>The game closed, but the copy of its saves after it didn't work. Your saves are as the game left them.</source>
+            <translation>Игра закрылась, но копию сохранений после неё сделать не получилось. Сохранения такие, какими их оставила игра.</translation>
+        </message>
+        <message id="launch.error.no_plan">
+            <source>The game's store gave me no way to start it.</source>
+            <translation>Магазин игры не сказал, как её запустить.</translation>
+        </message>
+        <message id="launch.cancel">
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message id="launch.go">
+            <source>Launch</source>
+            <translation>Запустить</translation>
+        </message>
+        <message id="launch.retry">
+            <source>Try again</source>
+            <translation>Попробовать снова</translation>
+        </message>
+        <message id="launch.ok">
+            <source>OK</source>
+            <translation>Понятно</translation>
+        </message>
+        <message id="launch.incomplete.body_n" numerus="yes">
+            <source>I can't copy %n item(s) of the saves of “%1” right now, so the copy would be incomplete.</source>
+            <translation>
+                <numerusform>Сейчас не могу скопировать %n элемент сохранений «%1», поэтому копия будет неполной.</numerusform>
+                <numerusform>Сейчас не могу скопировать %n элемента сохранений «%1», поэтому копия будет неполной.</numerusform>
+                <numerusform>Сейчас не могу скопировать %n элементов сохранений «%1», поэтому копия будет неполной.</numerusform>
+            </translation>
+        </message>
     </context>
 </TS>

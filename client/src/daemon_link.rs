@@ -20,6 +20,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use asobia_platform::background::spawn_background;
@@ -54,6 +55,8 @@ pub const FEATURE_SETTINGS: &str = "settings";
 pub const FEATURE_TRAILER_CACHE: &str = "trailer_cache";
 /// The hello feature of a daemon that answers `game.get` with the page's pictures (1.3).
 pub const FEATURE_DETAILS: &str = "details";
+/// The hello feature of a daemon that answers `game.launch` and `jobs.cancel` (1.4).
+pub const FEATURE_LAUNCH: &str = "launch";
 
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
@@ -63,7 +66,11 @@ pub fn supports(link: &Link, feature: &str) -> bool {
 
 /// [`supports`] for a feature of minor `minor` (1.2: `minor` 2).
 pub fn supports_since(link: &Link, minor: u32, feature: &str) -> bool {
-    link.hello.protocol.minor >= minor && link.hello.features.iter().any(|f| f == feature)
+    supports_hello(&link.hello, minor, feature)
+}
+
+fn supports_hello(hello: &HelloResult, minor: u32, feature: &str) -> bool {
+    hello.protocol.minor >= minor && hello.features.iter().any(|f| f == feature)
 }
 
 /// `settings.get` of every key: the stored values, or the defaults (protocol 1.2).
@@ -295,6 +302,14 @@ impl LinkError {
 pub struct Link {
     pub client: Client,
     pub hello: HelloResult,
+    /// The daemon's events, until someone takes them ([`take_events`]): the window follows
+    /// launches (`launch_link.rs`). Untaken, the client drops what does not fit its queue.
+    events: Arc<Mutex<Option<EventStream>>>,
+}
+
+/// The connection's events, once: the first caller gets them, every later one `None`.
+pub fn take_events(link: &Link) -> Option<EventStream> {
+    link.events.lock().ok().and_then(|mut slot| slot.take())
 }
 
 /// Where the window's daemon comes from; see the module docs.
@@ -476,13 +491,17 @@ fn connect_stream(stream: Stream) -> Result<Link, LinkError> {
 /// The handshake over an open transport.
 pub(crate) fn connect_over(transport: impl Transport) -> Result<Link, LinkError> {
     let (client, events) = Client::new(transport).map_err(LinkError::Connect)?;
-    // The window shows no live progress yet: dropping the stream tells the client to
-    // drop events instead of keeping them.
-    drop::<EventStream>(events);
     let hello = client
         .hello(CLIENT_NAME, env!("CARGO_PKG_VERSION"))
         .map_err(LinkError::Call)?;
-    Ok(Link { client, hello })
+    // Only a daemon that launches sends events the window follows; for any other the
+    // stream is dropped, which tells the client to drop events instead of keeping them.
+    let events = supports_hello(&hello, 4, FEATURE_LAUNCH).then_some(events);
+    Ok(Link {
+        client,
+        hello,
+        events: Arc::new(Mutex::new(events)),
+    })
 }
 
 /// How often a listing starts over when the library changes between its pages.
@@ -843,6 +862,7 @@ mod tests {
                         protection: Protection::UnknownPaths,
                         trailer: None,
                         accounts: Vec::new(),
+                        state: Default::default(),
                     }],
                     state_seq: 0,
                     next_cursor: Some("again".into()),

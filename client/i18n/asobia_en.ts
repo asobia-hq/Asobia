@@ -764,5 +764,108 @@
             <source>Sections</source>
             <translation>Sections</translation>
         </message>
+        <message id="game.play_launching">
+            <source>Starting…</source>
+            <translation>Starting…</translation>
+        </message>
+        <message id="game.play_running">
+            <source>Playing</source>
+            <translation>Playing</translation>
+        </message>
+        <message id="game.play_exiting">
+            <source>Saving a copy…</source>
+            <translation>Saving a copy…</translation>
+        </message>
+        <message id="launch.close">
+            <source>Close</source>
+            <translation>Close</translation>
+        </message>
+        <message id="launch.no_saves.title">
+            <source>Launch without a copy?</source>
+            <translation>Launch without a copy?</translation>
+        </message>
+        <message id="launch.incomplete.title">
+            <source>Launch with an incomplete copy?</source>
+            <translation>Launch with an incomplete copy?</translation>
+        </message>
+        <message id="launch.trouble.title">
+            <source>Something's off with “%1”</source>
+            <translation>Something's off with “%1”</translation>
+        </message>
+        <message id="launch.failed.title">
+            <source>“%1” didn't start</source>
+            <translation>“%1” didn't start</translation>
+        </message>
+        <message id="launch.already">
+            <source>“%1” is already running</source>
+            <translation>“%1” is already running</translation>
+        </message>
+        <message id="launch.no_saves.body">
+            <source>I don't know where “%1” keeps its saves, so I can't make a copy of them before the game starts.</source>
+            <translation>I don't know where “%1” keeps its saves, so I can't make a copy of them before the game starts.</translation>
+        </message>
+        <message id="launch.incomplete.body">
+            <source>I can't read every save file of “%1” right now, so the copy would be incomplete.</source>
+            <translation>I can't read every save file of “%1” right now, so the copy would be incomplete.</translation>
+        </message>
+        <message id="launch.error.not_launchable">
+            <source>“%1” isn't installed, or I can't start games of its store yet.</source>
+            <translation>“%1” isn't installed, or I can't start games of its store yet.</translation>
+        </message>
+        <message id="launch.error.store_not_found">
+            <source>I can't find the app of this game's store on the computer. Install or repair it, then press Play again.</source>
+            <translation>I can't find the app of this game's store on the computer. Install or repair it, then press Play again.</translation>
+        </message>
+        <message id="launch.error.busy">
+            <source>I'm working on the saves of “%1” right now (bringing a copy back, say). Try again in a moment.</source>
+            <translation>I'm working on the saves of “%1” right now (bringing a copy back, say). Try again in a moment.</translation>
+        </message>
+        <message id="launch.error.game_not_seen">
+            <source>The game didn't show up. If its store shows a window, finish there and press Play again.</source>
+            <translation>The game didn't show up. If its store shows a window, finish there and press Play again.</translation>
+        </message>
+        <message id="launch.error.needs_elevation">
+            <source>The game asks for administrator rights, and then I can't follow it. Start it from its store for now.</source>
+            <translation>The game asks for administrator rights, and then I can't follow it. Start it from its store for now.</translation>
+        </message>
+        <message id="launch.error.pre_snapshot_failed">
+            <source>The copy of the saves didn't work, so the game didn't start. Your saves are as they were.</source>
+            <translation>The copy of the saves didn't work, so the game didn't start. Your saves are as they were.</translation>
+        </message>
+        <message id="launch.error.tracking_lost">
+            <source>I can't follow the game any more. It may still be running; I'll make the copy of its saves next time.</source>
+            <translation>I can't follow the game any more. It may still be running; I'll make the copy of its saves next time.</translation>
+        </message>
+        <message id="launch.error.post_snapshot_failed">
+            <source>The game closed, but the copy of its saves after it didn't work. Your saves are as the game left them.</source>
+            <translation>The game closed, but the copy of its saves after it didn't work. Your saves are as the game left them.</translation>
+        </message>
+        <message id="launch.error.no_plan">
+            <source>The game's store gave me no way to start it.</source>
+            <translation>The game's store gave me no way to start it.</translation>
+        </message>
+        <message id="launch.cancel">
+            <source>Cancel</source>
+            <translation>Cancel</translation>
+        </message>
+        <message id="launch.go">
+            <source>Launch</source>
+            <translation>Launch</translation>
+        </message>
+        <message id="launch.retry">
+            <source>Try again</source>
+            <translation>Try again</translation>
+        </message>
+        <message id="launch.ok">
+            <source>OK</source>
+            <translation>OK</translation>
+        </message>
+        <message id="launch.incomplete.body_n" numerus="yes">
+            <source>I can't copy %n item(s) of the saves of “%1” right now, so the copy would be incomplete.</source>
+            <translation>
+                <numerusform>I can't copy %n item of the saves of “%1” right now, so the copy would be incomplete.</numerusform>
+                <numerusform>I can't copy %n items of the saves of “%1” right now, so the copy would be incomplete.</numerusform>
+            </translation>
+        </message>
     </context>
 </TS>

@@ -91,6 +91,11 @@ FocusScope {
     // The store accounts that have the game: [{ name, played, playtime }] (shell.gameAccounts).
     readonly property var accounts: game && shell ? shell.gameAccounts(game.gameId) : []
     readonly property bool installed: game ? game.installed !== false : true
+    // What the daemon does with the game now ("idle", "launching", "running", "exiting"),
+    // and its play time and last play as the latest session left them (the shell's news).
+    readonly property string playState: game ? shell.playStateOf(game.gameId) : "idle"
+    readonly property real playtime: game ? shell.playtimeOf(game.gameId, game.playtime) : 0
+    readonly property real lastPlayed: game ? shell.lastPlayedOf(game.gameId, game.lastPlayed) : 0
     readonly property alias playButton: playButton
     readonly property alias logoImage: logoImage
     readonly property alias titleText: titleText
@@ -875,12 +880,8 @@ FocusScope {
                         id: playButton
                         size: "medium"
                         variant: "filled"
-                        icon: detail.installed ? "play_arrow" : "download"
-                        label: detail.installed
-                               //% "Play"
-                               ? qsTrId("game.play")
-                               //% "Download"
-                               : qsTrId("game.download")
+                        icon: Format.playIcon(detail.playState, detail.installed)
+                        label: Format.playLabel(detail.playState, detail.installed)
                         onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
                     }
                     // Saves: the protection state as a dot (and in words, in the tip and the
@@ -934,9 +935,9 @@ FocusScope {
                         role: "bodyLarge"
                         emphasized: true
                         color: page.onArt
-                        text: detail.game && detail.game.playtime > 0
+                        text: detail.playtime > 0
                               //% "%1 played"
-                              ? qsTrId("card.played").arg(Format.playtime(detail.game.playtime))
+                              ? qsTrId("card.played").arg(Format.playtime(detail.playtime))
                               //% "Not launched yet"
                               : qsTrId("card.never_launched")
                     }
@@ -949,10 +950,10 @@ FocusScope {
                     }
                     M3Text {
                         id: lastPlayedText
-                        visible: detail.game ? detail.game.lastPlayed > 0 : false
+                        visible: detail.lastPlayed > 0
                         role: "bodyLarge"
                         color: page.onArtQuiet
-                        text: detail.game ? Format.lastPlayed(detail.game.lastPlayed) : ""
+                        text: Format.lastPlayed(detail.lastPlayed)
                     }
                 }
             }
