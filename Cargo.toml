@@ -52,6 +52,9 @@ ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-pr
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }  # Apache-2.0 OR ISC OR MIT (ring: Apache-2.0 AND ISC)
 # Combining marks, for cleaning account names (the window uses it for search too).
 unicode-normalization = "0.1.25"                                          # MIT OR Apache-2.0
+# PNG decoding and encoding of programs' icons (asobia-platform's game_file). Pure Rust; pulls
+# crc32fast, fdeflate, flate2, miniz_oxide (MIT OR Apache-2.0, miniz_oxide also Zlib), adler2, bitflags.
+png = { version = "0.18.1", default-features = false }                    # MIT OR Apache-2.0
 libc = "0.2.191"                                                          # MIT OR Apache-2.0 (Unix API, asobia-platform only; already in the tree through getrandom)
 
 # Test-only crates.
