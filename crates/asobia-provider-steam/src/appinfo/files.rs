@@ -2,8 +2,18 @@
 //!
 //! | On disk | Read |
 //! |---|---|
-//! | shard files in `appcache/appinfo/` | the shards (v42); `appinfo.vdf` is not read, even if it is there |
-//! | no shard file there, or no such folder | `appcache/appinfo.vdf` (v40, v41) |
+//! | `appcache/appinfo.vdf` | that file (v40, v41), even if shards are there too |
+//! | no `appinfo.vdf`, shard files in `appcache/appinfo/` | the shards (v42) |
+//! | neither | nothing: one issue, `appinfo.vdf` not found |
+//!
+//! The old file wins because both are on disk only in two cases, and in
+//! both it is the right one: while Steam converts it into shards (it reads
+//! the old file, writes the shards, then deletes it, so the shards may be
+//! half written), and after going back to an older Steam client (it
+//! writes a fresh `appinfo.vdf` and leaves stale shards behind).
+//! SteamDatabase/SteamAppInfo's own tool chooses the same way. An old
+//! file that is there but cannot be read is an issue, and the shards are
+//! not tried either: it is not "absent".
 //!
 //! A shard file is named `appinfo_XX.vdf`, `XX` two hex digits in either
 //! letter case. Other names in the folder (temporary files, anything) are
@@ -47,28 +57,29 @@ pub(crate) fn read_appinfo(
     steam: &HostPath,
     issues: &mut Issues,
 ) -> BTreeMap<u32, AppInfo> {
-    let shards = list_shards(host, steam, issues);
-    if shards.files.is_empty() {
-        read_single_file(host, steam, issues)
-    } else {
-        read_shards(host, steam, &shards, ShardLimits::DEFAULT, issues)
+    match host.read_file(&steam.join(APPINFO_FILE), APPINFO_MAX_BYTES) {
+        Ok(bytes) => read_single_file(&bytes, issues),
+        Err(HostError::NotFound) => match list_shards(host, steam, issues) {
+            Some(shards) if !shards.files.is_empty() => {
+                read_shards(host, steam, &shards, ShardLimits::DEFAULT, issues)
+            }
+            Some(_) => {
+                issues.host(HostError::NotFound, APPINFO_FILE);
+                BTreeMap::new()
+            }
+            // The folder could not be listed: its issue says so.
+            None => BTreeMap::new(),
+        },
+        Err(error) => {
+            issues.host(error, APPINFO_FILE);
+            BTreeMap::new()
+        }
     }
 }
 
 /// The version 40 or 41 file.
-fn read_single_file(
-    host: &dyn HostApi,
-    steam: &HostPath,
-    issues: &mut Issues,
-) -> BTreeMap<u32, AppInfo> {
-    let bytes = match host.read_file(&steam.join(APPINFO_FILE), APPINFO_MAX_BYTES) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            issues.host(error, APPINFO_FILE);
-            return BTreeMap::new();
-        }
-    };
-    match parse(&bytes) {
+fn read_single_file(bytes: &[u8], issues: &mut Issues) -> BTreeMap<u32, AppInfo> {
+    match parse(bytes) {
         Ok(file) => {
             if is_damaged(&file) {
                 issues.add(IssueKind::Malformed, APPINFO_FILE);
@@ -99,16 +110,16 @@ struct ShardFiles {
     named: BTreeSet<u32>,
 }
 
-/// Lists [`SHARD_DIR`]. No folder means no shards, quietly; a folder that
-/// cannot be listed is an issue, and the single file is tried instead.
-fn list_shards(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> ShardFiles {
+/// Lists [`SHARD_DIR`]. No folder means no shards; a folder that cannot
+/// be listed is an issue and `None`.
+fn list_shards(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Option<ShardFiles> {
     let mut out = ShardFiles::default();
     let mut entries = match host.list_dir(&steam.join(SHARD_DIR), MAX_APPINFO_SHARD_DIR_ENTRIES) {
         Ok(entries) => entries,
-        Err(HostError::NotFound) => return out,
+        Err(HostError::NotFound) => return Some(out),
         Err(error) => {
             issues.host(error, SHARD_DIR);
-            return out;
+            return None;
         }
     };
     // Sorted, so when two names give one index (`appinfo_0a.vdf` and
@@ -127,7 +138,7 @@ fn list_shards(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Sha
         }
         out.files.insert(index, entry.name);
     }
-    out
+    Some(out)
 }
 
 /// The index in a shard file name `appinfo_XX.vdf`, `XX` two hex digits.

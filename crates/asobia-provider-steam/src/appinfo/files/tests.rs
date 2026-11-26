@@ -61,7 +61,9 @@ fn shards_give_the_same_scan_as_the_single_file() {
 }
 
 #[test]
-fn shards_win_over_the_old_file() {
+fn the_old_file_wins_over_shards() {
+    // Steam half way through converting, or an older client after a
+    // newer one: the old file is the one to trust.
     let mut host = windows_host_with_shards();
     let old = file(41, &[app(228_980, "Old Name", "Game")]);
     host.add_file(&format!(r"{STEAM}\appcache\appinfo.vdf"), old);
@@ -69,14 +71,31 @@ fn shards_win_over_the_old_file() {
     let redist = copy(&report, "228980");
     assert_eq!(
         redist.kind,
-        AppKind::Tool,
-        "the shards' kind, not the old file's"
+        AppKind::Game,
+        "the old file's kind, not the shards'"
+    );
+    assert_eq!(
+        copy(&report, "10").kind,
+        AppKind::Unknown,
+        "nothing taken from the shards"
     );
     assert!(appinfo_issues(&report).is_empty());
 }
 
 #[test]
-fn without_shard_files_the_old_file_is_read() {
+fn an_old_file_that_cannot_be_read_does_not_fall_back_to_shards() {
+    let mut host = windows_host_with_shards();
+    host.deny(&format!(r"{STEAM}\appcache\appinfo.vdf"));
+    let report = scan(&host);
+    assert_eq!(
+        appinfo_issues(&report),
+        [(IssueKind::Unreadable, APPINFO_FILE.to_owned())]
+    );
+    assert_eq!(copy(&report, "10").kind, AppKind::Unknown);
+}
+
+#[test]
+fn the_old_file_is_read_whatever_the_folder_holds() {
     // An empty folder, and a folder of other files only.
     for extra in [&[][..], &["appinfo_1.vdf", "appinfo.vdf", "notes.txt"][..]] {
         let mut host = windows_host();
@@ -273,15 +292,21 @@ fn an_unreadable_shard_is_skipped_alone() {
 }
 
 #[test]
-fn a_shard_folder_that_cannot_be_listed_falls_back_to_the_old_file() {
+fn a_shard_folder_that_cannot_be_listed() {
+    // With the old file there, the folder is not even looked at.
     let mut host = windows_host();
     host.deny(&format!(r"{STEAM}\appcache\appinfo"));
+    let report = scan(&host);
+    assert!(appinfo_issues(&report).is_empty());
+    assert_eq!(copy(&report, "10").kind, AppKind::Game);
+    // Without it, the folder's issue is the only one.
+    host.remove(&format!(r"{STEAM}\appcache\appinfo.vdf"));
     let report = scan(&host);
     assert_eq!(
         appinfo_issues(&report),
         [(IssueKind::Unreadable, SHARD_DIR.to_owned())]
     );
-    assert_eq!(copy(&report, "10").kind, AppKind::Game);
+    assert_eq!(copy(&report, "10").kind, AppKind::Unknown);
 }
 
 #[test]
@@ -295,7 +320,7 @@ fn two_spellings_of_one_shard_on_a_case_sensitive_disk() {
     );
     host.add_file(&format!("{steam}/appcache/appinfo/appinfo_0A.vdf"), a);
     let mut issues = Issues::default();
-    let found = list_shards(&host, &HostPath::new(steam), &mut issues);
+    let found = list_shards(&host, &HostPath::new(steam), &mut issues).unwrap();
     // Sorted by name, upper case first: the same one wins every time.
     assert_eq!(
         found.files.get(&10).map(String::as_str),
@@ -315,7 +340,7 @@ fn a_shard_over_its_own_limit_is_skipped_alone() {
     let host = windows_host_with_shards();
     let steam = HostPath::new(STEAM);
     let mut issues = Issues::default();
-    let shards = list_shards(&host, &steam, &mut issues);
+    let shards = list_shards(&host, &steam, &mut issues).unwrap();
     let size = |appid: u32| shard_bytes(&host, shard_of(appid)).len() as u64;
     let limits = ShardLimits {
         per_shard: size(10) - 1,
@@ -343,7 +368,7 @@ fn the_total_limit_stops_reading_with_one_issue() {
     let host = windows_host_with_shards();
     let steam = HostPath::new(STEAM);
     let mut issues = Issues::default();
-    let shards = list_shards(&host, &steam, &mut issues);
+    let shards = list_shards(&host, &steam, &mut issues).unwrap();
     // Enough for the shards up to the one of app 10. App 228980 is in a
     // later shard (151 against 144).
     let last = shard_of(10);

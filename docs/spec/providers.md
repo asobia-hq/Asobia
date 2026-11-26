@@ -319,11 +319,18 @@ Rules for the data:
   Steam splits the single `appcache/appinfo.vdf` into 256 shards
   `appcache/appinfo/appinfo_XX.vdf` (`XX` the shard index in hex), each
   with its own header, index, string table and data, and deletes the old
-  file. If the folder holds at least one file with a shard name, the
-  shards are read and `appinfo.vdf` is not; otherwise `appinfo.vdf` is.
-  Other names in the folder are ignored. Both layouts give the same
-  fields, always from the KeyValues (the shard index's summary of type
-  and parent is skipped). The layout comes from the README and
+  file. **If `appinfo.vdf` is there, it is read and the shards are
+  not;** only when it is absent are the shards read (an `appinfo.vdf`
+  that is there but cannot be read is an issue, with no fall back to the
+  shards). Both are on disk only while Steam converts the old file (the
+  shards may be half written) or after going back to an older Steam
+  client (it writes a fresh `appinfo.vdf` and leaves stale shards
+  behind); in both cases the old file is the right one. SteamAppInfo's
+  own tool chooses the same way (decided 26.11.2026). In the shard
+  folder, names other than `appinfo_XX.vdf` are ignored. Both layouts
+  give the same fields, always from the KeyValues (the shard index's
+  summary of type and parent is skipped). The layout comes from the
+  README and
   `AppInfo.cs` of SteamDatabase/SteamAppInfo (MIT); the parser is our
   own (`appinfo.rs` and `appinfo/shard.rs` hold the layout tables).
 - **A shard is trusted only whole:** both CRC-32 checksums (header; index
@@ -514,12 +521,6 @@ for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
   fields before it, and that Steam writes
   all 256 shards even when some are empty (if not, the `missing` issue
   would show up on every scan).
-- **Old file and shards together:** the shards win. They are together
-  only while Steam converts the old file (shards may be half written;
-  the checksums and the `missing` issue catch that) or after going back
-  to an older Steam client, which writes a fresh `appinfo.vdf` and leaves
-  stale shards behind. SteamAppInfo's own tool prefers the old file when
-  it exists; which is right is an open question.
 - **Play time** unit not confirmed (spike S9).
 - **Big Picture shortcuts, non-Steam games added to Steam, family
   sharing:** not read.
