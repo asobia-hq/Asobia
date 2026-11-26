@@ -454,6 +454,42 @@ fn games_the_command_line_added_show_and_old_icons_go() {
     stop(daemon);
 }
 
+/// Red team: an old icon a window was shown again was pruned at the next start (its
+/// time was that of its first inspection), so the game added from that sheet had none.
+#[test]
+fn an_icon_shown_again_is_not_pruned_as_old() {
+    let s = setup("icon-again");
+    let exe = write(
+        &s.root.path().join("Games/Again/again.exe"),
+        red_game(Some("Again"), None),
+    );
+    let daemon = start(&s.config);
+    let c = client(&s.config.channel);
+    let icon = inspect(&c, &exe).unwrap().icon.unwrap();
+    // The first scan, and its pruning, are done once the library answers.
+    list(&c);
+    let old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&icon)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    assert_eq!(
+        inspect(&c, &exe).unwrap().icon.as_deref(),
+        Some(icon.as_str())
+    );
+    stop(daemon);
+    let daemon = start(&s.config);
+    let c = client(&s.config.channel);
+    list(&c);
+    assert!(
+        Path::new(&icon).is_file(),
+        "the icon shown a moment ago stays"
+    );
+    stop(daemon);
+}
+
 // ---------------------------------------------------------------- launching a game added by hand
 
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams, PreSnapshotPolicy};

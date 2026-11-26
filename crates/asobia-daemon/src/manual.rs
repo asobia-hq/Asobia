@@ -18,9 +18,10 @@
 //! a whole file, and the later one wins (`docs/cli.md`).
 //!
 //! Icons are content-named PNG files (`icons/<hash>.png`): inspecting the
-//! same program again writes nothing new. An icon no game names any more
-//! is removed at the next start once it is a day old (a window may still
-//! show a sheet with it meanwhile).
+//! same program again writes nothing new (it only sets the file's time to
+//! now). An icon no game names any more is removed at the next start once
+//! it was last written or shown a day ago (a window may still show a sheet
+//! with it meanwhile).
 //!
 //! No path goes into the log or an error; the paths in the games file are
 //! local data.
@@ -217,6 +218,8 @@ impl ManualGames {
     /// Removes the icons no game names any more, once they are a day old.
     /// Returns how many went.
     pub fn prune_icons(&self) -> usize {
+        // Not while `library.add` names an icon: it could be the one going.
+        let _one = self.writing.lock().unwrap_or_else(|p| p.into_inner());
         let Ok(file) = self.load() else {
             return 0;
         };
@@ -367,16 +370,22 @@ impl ManualGames {
     }
 
     /// Writes the program's icon into the icons folder (once: the name is
-    /// its content's hash); its file name and absolute path.
+    /// its content's hash); its file name and absolute path. An icon that is
+    /// there already gets its time set to now: it is in use again, and an
+    /// old one would be pruned under the sheet that shows it.
     fn keep_icon(&self, program: &Program, log: &Log) -> Option<(String, String)> {
         let icon = program.icon.as_ref()?;
         let hash = blake3::hash(&icon.png);
         let name = format!("{}.png", &hash.to_hex()[..32]);
         let dir = self.icons_dir();
         let path = dir.join(&name);
-        if !path.is_file()
-            && let Err(e) = replace(&dir, &name, &icon.png)
-        {
+        let reused = path.is_file()
+            && OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_modified(SystemTime::now()))
+                .is_ok();
+        if !reused && let Err(e) = replace(&dir, &name, &icon.png) {
             log.line(&format!("an icon could not be kept: {:?}", e.kind()));
             return None;
         }
