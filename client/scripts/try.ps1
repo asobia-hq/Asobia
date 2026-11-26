@@ -1,6 +1,7 @@
 # Runs a copy of the latest client build, so an open window never locks the exe that the next
 # `cargo build` wants to overwrite. The copy talks to the real daemon: it shows your Steam
-# library (read-only; Steam is never started).
+# library and your own games. Only your press starts something: Play starts the game (a Steam
+# game through Steam), Download opens Steam's install dialog.
 #
 # Usage (from the client folder):  .\scripts\try.ps1
 #
