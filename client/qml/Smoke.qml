@@ -106,7 +106,12 @@ Item {
         id: settingsWalk
         smoke: smoke
     }
-    // Adding a game of one's own, just before it.
+    // The Saves page, just before it.
+    SmokeSaves {
+        id: savesWalk
+        smoke: smoke
+    }
+    // Adding a game of one's own, before that.
     SmokeAddGame {
         id: addGameWalk
         smoke: smoke
@@ -2801,6 +2806,8 @@ Item {
                 // Adding a game of one's own (SmokeAddGame.qml), then the settings page last
                 // (SmokeSettings.qml): it finishes the test.
                 () => { addGameWalk.begin(() => extra.next()); return "wait" },
+                // The Saves page (SmokeSaves.qml).
+                () => { savesWalk.begin(() => extra.next()); return "wait" },
                 () => { settingsWalk.begin(); return "wait" }
             ]
             next()

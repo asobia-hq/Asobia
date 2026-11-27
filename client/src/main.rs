@@ -27,6 +27,7 @@ mod daemon_link;
 mod fake_add;
 mod fake_daemon;
 mod fake_launch;
+mod fake_saves;
 mod fake_stream;
 mod hero_shade;
 mod launch_link;
@@ -34,6 +35,7 @@ mod library_rows;
 #[cfg(feature = "qml-live")]
 mod live;
 mod look_cache;
+mod saves_link;
 mod scheme;
 
 use std::ffi::CString;

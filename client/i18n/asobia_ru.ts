@@ -1035,5 +1035,253 @@
             <source>Add</source>
             <translation>Добавить</translation>
         </message>
+        <message id="saves.undone">
+            <source>The saves are back as they were before.</source>
+            <translation>Сохранения снова такие, как были до возврата.</translation>
+        </message>
+        <message id="saves.restored">
+            <source>The saves are back as in that copy. You can undo it.</source>
+            <translation>Сохранения теперь как в той копии. Это можно отменить.</translation>
+        </message>
+        <message id="saves.error.running">
+            <source>The game is running. Close it first, then try again.</source>
+            <translation>Игра запущена. Закрой её и попробуй снова.</translation>
+        </message>
+        <message id="saves.error.busy">
+            <source>Something else is busy with this game right now. Try again in a moment.</source>
+            <translation>С этой игрой сейчас занято что-то другое. Попробуй чуть позже.</translation>
+        </message>
+        <message id="saves.error.plan_changed">
+            <source>The save files changed meanwhile. Look at the copy again.</source>
+            <translation>Файлы сохранений успели измениться. Посмотри на копию ещё раз.</translation>
+        </message>
+        <message id="saves.error.scan_incomplete">
+            <source>I could not look at all the current save files, so I changed nothing.</source>
+            <translation>Не получилось посмотреть все нынешние файлы сохранений, поэтому я ничего не меняю.</translation>
+        </message>
+        <message id="saves.error.restore_failed">
+            <source>Putting the copy back did not work. Your files are as they were.</source>
+            <translation>Вернуть копию не получилось. Твои файлы остались как были.</translation>
+        </message>
+        <message id="saves.error.nothing_to_undo">
+            <source>There is nothing to undo.</source>
+            <translation>Отменять нечего.</translation>
+        </message>
+        <message id="saves.error.unknown_paths">
+            <source>I don&apos;t know where this game keeps its saves.</source>
+            <translation>Не знаю, где эта игра хранит сохранения.</translation>
+        </message>
+        <message id="saves.error.unknown_snapshot">
+            <source>This copy is no longer there.</source>
+            <translation>Этой копии больше нет.</translation>
+        </message>
+        <message id="saves.error.vault">
+            <source>The copies cannot be read right now. Try again in a moment.</source>
+            <translation>Копии сейчас не читаются. Попробуй чуть позже.</translation>
+        </message>
+        <message id="saves.kind.pre_launch">
+            <source>Before playing</source>
+            <translation>Перед игрой</translation>
+        </message>
+        <message id="saves.kind.post_exit">
+            <source>After playing</source>
+            <translation>После игры</translation>
+        </message>
+        <message id="saves.kind.pre_restore">
+            <source>Before putting a copy back</source>
+            <translation>Перед возвратом копии</translation>
+        </message>
+        <message id="saves.kind.manual">
+            <source>Made by hand</source>
+            <translation>Сделана вручную</translation>
+        </message>
+        <message id="saves.kind.external_change">
+            <source>Changed outside Asobia</source>
+            <translation>Изменения вне Asobia</translation>
+        </message>
+        <message id="saves.kind.baseline">
+            <source>First copy</source>
+            <translation>Первая копия</translation>
+        </message>
+        <message id="saves.kind.other">
+            <source>Copy</source>
+            <translation>Копия</translation>
+        </message>
+        <message id="saves.files" numerus="yes">
+            <source>%n file(s)</source>
+            <translation>
+                <numerusform>%n файл</numerusform>
+                <numerusform>%n файла</numerusform>
+                <numerusform>%n файлов</numerusform>
+            </translation>
+        </message>
+        <message id="saves.incomplete">
+            <source>some files are missing</source>
+            <translation>не все файлы</translation>
+        </message>
+        <message id="saves.copies" numerus="yes">
+            <source>%n copy(ies)</source>
+            <translation>
+                <numerusform>%n копия</numerusform>
+                <numerusform>%n копии</numerusform>
+                <numerusform>%n копий</numerusform>
+            </translation>
+        </message>
+        <message id="saves.place.documents">
+            <source>Documents</source>
+            <translation>Документы</translation>
+        </message>
+        <message id="saves.place.appdata_roaming">
+            <source>AppData › Roaming</source>
+            <translation>AppData › Roaming</translation>
+        </message>
+        <message id="saves.place.appdata_local">
+            <source>AppData › Local</source>
+            <translation>AppData › Local</translation>
+        </message>
+        <message id="saves.place.appdata_locallow">
+            <source>AppData › LocalLow</source>
+            <translation>AppData › LocalLow</translation>
+        </message>
+        <message id="saves.place.home">
+            <source>Your user folder</source>
+            <translation>Папка пользователя</translation>
+        </message>
+        <message id="saves.place.base">
+            <source>The game&apos;s folder</source>
+            <translation>Папка игры</translation>
+        </message>
+        <message id="saves.place.root">
+            <source>Steam&apos;s folder</source>
+            <translation>Папка Steam</translation>
+        </message>
+        <message id="saves.place.public">
+            <source>Public folder</source>
+            <translation>Общая папка</translation>
+        </message>
+        <message id="saves.place.programdata">
+            <source>ProgramData</source>
+            <translation>ProgramData</translation>
+        </message>
+        <message id="saves.place.account">
+            <source>your account</source>
+            <translation>твой аккаунт</translation>
+        </message>
+        <message id="saves.place.game_id">
+            <source>game id</source>
+            <translation>id игры</translation>
+        </message>
+        <message id="saves.place.game">
+            <source>game</source>
+            <translation>игра</translation>
+        </message>
+        <message id="saves.source.steam_cloud">
+            <source>from Steam Cloud</source>
+            <translation>из облака Steam</translation>
+        </message>
+        <message id="saves.source.ludusavi">
+            <source>from the ludusavi list</source>
+            <translation>из базы ludusavi</translation>
+        </message>
+        <message id="saves.source.user">
+            <source>set by you</source>
+            <translation>указано тобой</translation>
+        </message>
+        <message id="saves.summary" numerus="yes">
+            <source>%n game(s) with copies · %1 in the newest copies</source>
+            <translation>
+                <numerusform>%n игра с копиями · %1 в последних копиях</numerusform>
+                <numerusform>%n игры с копиями · %1 в последних копиях</numerusform>
+                <numerusform>%n игр с копиями · %1 в последних копиях</numerusform>
+            </translation>
+        </message>
+        <message id="saves.hide">
+            <source>Hide the copies</source>
+            <translation>Скрыть копии</translation>
+        </message>
+        <message id="saves.show">
+            <source>Show the copies</source>
+            <translation>Показать копии</translation>
+        </message>
+        <message id="saves.where">
+            <source>Where the saves are</source>
+            <translation>Где лежат сохранения</translation>
+        </message>
+        <message id="saves.where_unknown">
+            <source>I don&apos;t know where this game keeps its saves yet, so I cannot make copies of them.</source>
+            <translation>Пока не знаю, где эта игра хранит сохранения, поэтому не могу делать их копии.</translation>
+        </message>
+        <message id="saves.steam_partial">
+            <source>Steam Cloud names a few more places I cannot read, so a copy may miss some files.</source>
+            <translation>Облако Steam называет ещё пару мест, которые я не умею читать, так что в копии может не хватать файлов.</translation>
+        </message>
+        <message id="saves.ludusavi_credit">
+            <source>The ludusavi list is made from PCGamingWiki data (CC BY-NC-SA).</source>
+            <translation>База ludusavi собрана из данных PCGamingWiki (CC BY-NC-SA).</translation>
+        </message>
+        <message id="saves.copies_title">
+            <source>Copies of the saves</source>
+            <translation>Копии сохранений</translation>
+        </message>
+        <message id="saves.undo">
+            <source>Undo the last put back</source>
+            <translation>Отменить последний возврат</translation>
+        </message>
+        <message id="saves.unpin">
+            <source>Unpin: old copies may go</source>
+            <translation>Открепить: со временем эта копия может уйти</translation>
+        </message>
+        <message id="saves.pin">
+            <source>Pin: this copy always stays</source>
+            <translation>Закрепить: эта копия останется всегда</translation>
+        </message>
+        <message id="saves.put_back">
+            <source>Put back</source>
+            <translation>Вернуть</translation>
+        </message>
+        <message id="saves.plan_loading">
+            <source>Looking at the current files…</source>
+            <translation>Смотрю на нынешние файлы…</translation>
+        </message>
+        <message id="saves.plan_nothing">
+            <source>Your files already match this copy.</source>
+            <translation>Твои файлы уже такие же, как в этой копии.</translation>
+        </message>
+        <message id="saves.plan_text">
+            <source>I&apos;ll replace %1, add %2 and remove %3 file(s). First I&apos;ll make a copy of the saves as they are now, so you can always undo it.</source>
+            <translation>Заменю файлов: %1, добавлю: %2, уберу: %3. Сначала сделаю копию сохранений как они есть сейчас, так что всё можно будет отменить.</translation>
+        </message>
+        <message id="saves.plan_client_owned" numerus="yes">
+            <source>I don&apos;t touch %n file(s) in Steam&apos;s own folder: Steam Cloud brings those back.</source>
+            <translation>
+                <numerusform>%n файл в папке Steam не трогаю: его вернёт облако Steam.</numerusform>
+                <numerusform>%n файла в папке Steam не трогаю: их вернёт облако Steam.</numerusform>
+                <numerusform>%n файлов в папке Steam не трогаю: их вернёт облако Steam.</numerusform>
+            </translation>
+        </message>
+        <message id="saves.cancel">
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message id="saves.empty.failed_title">
+            <source>Copies cannot be shown</source>
+            <translation>Не могу показать копии</translation>
+        </message>
+        <message id="saves.empty.loading">
+            <source>Looking at the copies…</source>
+            <translation>Смотрю на копии…</translation>
+        </message>
+        <message id="saves.empty.title">
+            <source>No copies yet</source>
+            <translation>Копий пока нет</translation>
+        </message>
+        <message id="saves.empty.unsupported">
+            <source>This Asobia service does not show copies yet. Update Asobia.</source>
+            <translation>Эта версия Asobia ещё не показывает копии. Обнови Asobia.</translation>
+        </message>
+        <message id="saves.empty.body">
+            <source>I make a copy of a game&apos;s saves before every launch and after you quit, and you can put any of them back here.</source>
+            <translation>Я делаю копию сохранений игры перед каждым запуском и после выхода, а здесь любую из них можно вернуть.</translation>
+        </message>
     </context>
 </TS>

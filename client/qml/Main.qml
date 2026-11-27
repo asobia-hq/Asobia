@@ -89,6 +89,8 @@ Window {
     // { state, playtime, lastPlayed } (-1: not told). The card has it from its row too.
     property var playNews: ({})
     readonly property alias launchSheet: launchSheet
+    // The Saves page (pages/Saves.qml), the rail's second destination.
+    readonly property alias savesPage: savesPage
 
     // No system title bar (Windows): the window draws its own buttons, and the system still
     // moves, snaps and resizes it (cpp/window_frame.h). Elsewhere the system frame stays.
@@ -854,7 +856,7 @@ Window {
                 Spring {
                     id: elseFade
                     motion: "effectsDefault"
-                    target: rail.current !== 0 && !app.settingsOpen ? 1 : 0
+                    target: rail.current !== 0 && !savesPage.active && !app.settingsOpen ? 1 : 0
                 }
                 readonly property var pages: [
                     null,
@@ -885,6 +887,25 @@ Window {
                 icon: page.icon
                 title: page.title
                 body: page.body
+            }
+
+            // ------------------------------------------------ saves (the rail's "Saves")
+            Saves {
+                id: savesPage
+                anchors.fill: parent
+                shell: app
+                backend: appBackend
+                side: pane.side
+                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                active: rail.current === 1 && !app.settingsOpen
+                opacity: savesFade.value
+                visible: opacity > 0.001
+                enabled: active
+                Spring {
+                    id: savesFade
+                    motion: "effectsDefault"
+                    target: savesPage.active ? 1 : 0
+                }
             }
 
             // ------------------------------------------------ settings
