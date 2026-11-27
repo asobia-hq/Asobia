@@ -12,8 +12,9 @@
 //!
 //! Names compare loosely (`asobia_saves::ludusavi::loose_key`). The result is only a guess:
 //! the window asks "Is it X?" and nothing is applied until a person says yes. The store is
-//! never asked with a folder name, and never with a title that is the user's own folder name
-//! (the profile folder is named after the user), so no personal name leaves the computer.
+//! never asked with a title made of the path (a folder's or the program's own name, when it has
+//! no version info), and never with one holding the user's own folder name (the profile folder
+//! is named after the user), so no personal name leaves the computer.
 
 use asobia_net::{Fetch, HttpsUrl, RateLimit};
 use asobia_saves::LudusaviManifest;
@@ -154,6 +155,16 @@ pub fn may_ask_store(title: &str, home_name: Option<&str>) -> bool {
     !key.is_empty() && !home_name.is_some_and(has_home)
 }
 
+/// Whether `title` is only a name of the path `exe` (a folder's or the program's own,
+/// without its extension): the program had no version info to name it.
+pub fn title_from_path(exe: &str, title: &str) -> bool {
+    let key = loose_key(title);
+    exe.split(['/', '\\'])
+        .map(|part| part.rsplit_once('.').map_or(part, |(stem, _)| stem))
+        .chain(exe.split(['/', '\\']))
+        .any(|part| !part.is_empty() && loose_key(part) == key)
+}
+
 /// The store search URL for `title`, its text percent-encoded.
 pub fn search_url(title: &str) -> Option<HttpsUrl> {
     let mut term = String::new();
@@ -291,11 +302,15 @@ impl Identifier {
         };
         let clues = Clues::of(&program.exe, &program.title);
         let manifest = self.sources.manifest();
+        // A title made of the path (no version info) may hold a person's name: the store
+        // only hears titles the program itself carries (red team, 27.11.2026).
+        let store = (!title_from_path(&program.exe, &program.title))
+            .then_some((self.fetch.as_ref() as &dyn Fetch, &self.limit));
         let found = guess(
             manifest.as_deref(),
             &clues,
             &self.os,
-            Some((self.fetch.as_ref(), &self.limit)),
+            store,
             self.home_name.as_deref(),
         );
         Ok(IdentifyResult {
@@ -336,6 +351,18 @@ Quiet Orbit:
 
     fn manifest() -> LudusaviManifest {
         LudusaviManifest::parse(MANIFEST.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_title_made_of_the_path_is_never_sent_to_the_store() {
+        let exe = "D:/Some Person/Games/orbit.exe";
+        assert!(title_from_path(exe, "Some Person"));
+        assert!(title_from_path(exe, "orbit"));
+        assert!(title_from_path(
+            "C:\\Games\\Quiet Orbit\\run.exe",
+            "Quiet Orbit"
+        ));
+        assert!(!title_from_path(exe, "Quiet Orbit"));
     }
 
     #[test]
