@@ -154,8 +154,13 @@ fn entry_rule(
         }
         parts.extend(clean_parts(&variables(pattern)?));
     }
+    // The entry's own parts must name something: a root such as
+    // `<home>/Saved Games` is a known folder of every game too.
+    let names_nothing = parts[1..]
+        .iter()
+        .all(|p| p.chars().all(|c| matches!(c, '*' | '?' | '.')));
     let rule = SaveRule::parse(&parts.join("/")).map_err(LeftOutReason::BadRule)?;
-    if rule.takes_whole_folder() {
+    if names_nothing || rule.takes_whole_folder() {
         return Err(LeftOutReason::WholeFolder);
     }
     Ok(rule)
@@ -380,6 +385,36 @@ mod tests {
         }
         // A pattern with a name of its own is fine, even at the top.
         assert!(one(file("gameinstall", "", "*.sav")).is_ok());
+    }
+
+    /// Red team: `*.*` is every file, and `<home>/Saved Games` (or Application
+    /// Support, Documents on a Mac) is every game's folder. Such an entry would
+    /// copy, and a restore put back or remove, other programs' files.
+    #[test]
+    fn every_file_of_a_shared_folder_is_a_whole_folder_too() {
+        let recursive = |root: &str, path: &str, pattern: &str| {
+            let mut f = file(root, path, pattern);
+            f.recursive = true;
+            f
+        };
+        for entry in [
+            recursive("WindowsHome", "", "*.*"),
+            recursive("gameinstall", "/", "*.*"),
+            file("WinAppDataRoaming", "", "*.*"),
+            file("WinSavedGames", "", "*"),
+            recursive("WinSavedGames", "", "*.*"),
+            recursive("MacAppSupport", "", "*"),
+            file("MacDocuments", "/", "?*.*"),
+        ] {
+            assert_eq!(
+                entry_rule(&entry, &[], &Os::Windows).map(|r| r.as_str().to_owned()),
+                Err(LeftOutReason::WholeFolder),
+                "{entry:?}"
+            );
+        }
+        // A folder or a kind of file of its own is fine.
+        assert!(one(file("WinSavedGames", "Studio", "*.*")).is_ok());
+        assert!(one(recursive("WindowsHome", "", "*.sav")).is_ok());
     }
 
     #[test]

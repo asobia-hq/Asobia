@@ -34,6 +34,15 @@ pub(crate) enum GlobPiece {
     AnyChar,
 }
 
+/// Whether a piece of a name names nothing of its own: `*`, `?`, or only dots
+/// (so `*.*` names nothing: on Windows it is every file).
+pub(crate) fn names_nothing(piece: &GlobPiece) -> bool {
+    match piece {
+        GlobPiece::AnyRun | GlobPiece::AnyChar => true,
+        GlobPiece::Text(text) => text.chars().all(|c| c == '.'),
+    }
+}
+
 impl GlobPart {
     /// Whether the name pattern matches `name`. [`GlobPart::AnyDepth`]
     /// is about folders, not names, and matches no single name here.

@@ -142,11 +142,16 @@ pub fn from_manifest(manifest: &LudusaviManifest, clues: &Clues, os: &Os) -> Vec
     out
 }
 
-/// Whether `title` may be sent to the store: not empty, and not the user's own folder
-/// name (`home_name`, the last part of the profile folder).
+/// Whether `title` may be sent to the store: not empty, and without the user's own folder
+/// name (`home_name`, the last part of the profile folder) in it, alone or among other
+/// words (`Kitsune`, `Kitsune Games`, `Games of Kitsune`).
 pub fn may_ask_store(title: &str, home_name: Option<&str>) -> bool {
     let key = loose_key(title);
-    !key.is_empty() && home_name.is_none_or(|home| loose_key(home) != key)
+    let has_home = |home: &str| {
+        let home = loose_key(home);
+        !home.is_empty() && format!(" {key} ").contains(&format!(" {home} "))
+    };
+    !key.is_empty() && !home_name.is_some_and(has_home)
 }
 
 /// The store search URL for `title`, its text percent-encoded.
@@ -417,6 +422,16 @@ Quiet Orbit:
         assert!(!may_ask_store("Kitsune", Some("kitsune")));
         assert!(!may_ask_store("™", None));
         assert!(may_ask_store("Starfall", Some("kitsune")));
+        // Red team: a folder named after the user with more words (`<name> Games`,
+        // `<name>'s stuff`) was a title the store got.
+        for title in ["Kitsune Games", "Games of KITSUNE", "kitsune's stuff"] {
+            assert!(!may_ask_store(title, Some("Kitsune")), "{title}");
+        }
+        assert!(
+            may_ask_store("Kitsunebi", Some("Kitsune")),
+            "a word of its own"
+        );
+        assert!(may_ask_store("Starfall", Some("")));
         let store = Store(Err(NetError::Unreachable), std::sync::Mutex::default());
         let limit = RateLimit::new(4, Duration::from_secs(1));
         // A made-up profile folder, built at run time (no whole user path in the source).

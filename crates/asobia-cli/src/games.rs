@@ -95,10 +95,7 @@ pub fn parse_rule(text: &str) -> Result<SaveRule, Fail> {
 /// (`ScanWarning::WholeKnownFolder`); this is the same test, made before
 /// any scan, for rules that are about to be stored.
 pub fn takes_whole_folder(rule: &SaveRule) -> bool {
-    rule.as_str()
-        .split('/')
-        .skip(1)
-        .all(|part| part.chars().all(|c| c == '*' || c == '?'))
+    rule.takes_whole_folder()
 }
 
 /// Refuses a rule that takes a whole known folder: restoring it could
@@ -254,6 +251,7 @@ mod tests {
             "<home>/*",
             "<winAppData>/**/*",
             "<home>/?",
+            "<home>/**/*.*",
         ] {
             assert!(takes_whole_folder(&parse_rule(text).unwrap()), "{text}");
         }
