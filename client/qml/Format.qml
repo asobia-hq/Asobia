@@ -27,7 +27,8 @@ QtObject {
 
     // The Play button's word for what the daemon does with a game (protocol 1.4): Play, then
     // starting, playing and saving a copy, then Play again. Download for a game that is not
-    // installed.
+    // installed. "finishing" is the end of a launch that takes no copy of the saves (the
+    // daemon said so, protocol 1.6): never "saving a copy" then.
     function playLabel(state, installed) {
         switch (state) {
         //% "Starting…"
@@ -36,6 +37,8 @@ QtObject {
         case "running": return qsTrId("game.play_running")
         //% "Saving a copy…"
         case "exiting": return qsTrId("game.play_exiting")
+        //% "Finishing…"
+        case "finishing": return qsTrId("game.play_finishing")
         }
         return installed
                //% "Play"
@@ -49,6 +52,7 @@ QtObject {
         case "launching": return "timer"
         case "running": return "stadia_controller"
         case "exiting": return "cloud_sync"
+        case "finishing": return "timer"
         }
         return installed ? "play_arrow" : "download"
     }

@@ -9,7 +9,10 @@
 //!
 //! The window applies a `game.state` only when it is newer than the listing it shows
 //! (`seq > state_seq`, `docs/spec/ipc.md`, "Events"). Every kind it passes on is a short
-//! machine word the window translates, never text from the daemon.
+//! machine word the window translates, never text from the daemon. Two kinds carry a
+//! detail the window words differently (protocol 1.6), folded into the word:
+//! `launch.store_refused.<reason>` (`not_owned`, `not_installed`, `other`) and
+//! `launch.game_not_seen.client_started`.
 
 use asobia_rpc::error::looks_like_method_name;
 use asobia_rpc::methods::GameId;
@@ -38,12 +41,30 @@ pub struct Refusal {
 
 impl Refusal {
     fn of_rpc(error: &RpcError) -> Self {
+        let kind = if looks_like_method_name(&error.kind) {
+            error.kind.clone()
+        } else {
+            "rpc.bad_kind".to_owned()
+        };
+        let kind = match kind.as_str() {
+            "launch.store_refused" => {
+                let reason = error
+                    .params
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|r| matches!(*r, "not_owned" | "not_installed"))
+                    .unwrap_or("other");
+                format!("{kind}.{reason}")
+            }
+            "launch.game_not_seen"
+                if error.params.get("client_started").and_then(|v| v.as_bool()) == Some(true) =>
+            {
+                format!("{kind}.client_started")
+            }
+            _ => kind,
+        };
         Self {
-            kind: if looks_like_method_name(&error.kind) {
-                error.kind.clone()
-            } else {
-                "rpc.bad_kind".to_owned()
-            },
+            kind,
             missing: error.params.get("missing").and_then(|v| v.as_u64()),
         }
     }
@@ -85,13 +106,15 @@ pub fn launch(link: &Link, game: &str, pre_snapshot: PreSnapshotPolicy) -> Resul
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
     /// A game's play state (its wire name); with `idle` after a session the play time
-    /// (seconds) and the last play (Unix seconds).
+    /// (seconds) and the last play (Unix seconds). `copy`: whether the launch takes copies
+    /// of the saves (protocol 1.6; `None` from an older daemon, and with `idle`).
     State {
         seq: u64,
         game: String,
         state: &'static str,
         playtime_s: Option<u64>,
         last_played: Option<i64>,
+        copy: Option<bool>,
     },
     /// A launch ended `failed`.
     Failed { game: String, refusal: Refusal },
@@ -108,6 +131,7 @@ pub fn news(event: &Notification) -> Option<News> {
             state: play_state_name(state.payload.state),
             playtime_s: state.payload.playtime_s,
             last_played: state.payload.last_played.map(|t| t.as_second()),
+            copy: state.payload.copy,
         });
     }
     let progress = event.event::<JobProgressEvent>()?.ok()?.payload;
@@ -195,6 +219,50 @@ mod tests {
         ));
         let broken = notification("game.state", serde_json::json!({"seq": "x"}));
         assert_eq!(news(&broken), None);
+        // A refusal of the store's client and a game the client started but nobody saw
+        // carry their detail in the word; an odd reason is "other".
+        let refused = |reason: serde_json::Value| {
+            notification(
+                "job.progress",
+                serde_json::json!({"seq": 12, "job": "j", "operation": "game.launch", "game": "g",
+                    "state": "failed", "error": {"code": 3018, "message": "launch.store_refused",
+                    "data": {"kind": "launch.store_refused", "retryable": true,
+                             "params": {"reason": reason}}}}),
+            )
+        };
+        let kind_of = |n: &Notification| match news(n) {
+            Some(News::Failed { refusal, .. }) => refusal.kind,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            kind_of(&refused(serde_json::json!("not_owned"))),
+            "launch.store_refused.not_owned"
+        );
+        assert_eq!(
+            kind_of(&refused(serde_json::json!("<b>x</b>"))),
+            "launch.store_refused.other"
+        );
+        let unseen = notification(
+            "job.progress",
+            serde_json::json!({"seq": 13, "job": "j", "operation": "game.launch", "game": "g",
+                "state": "failed", "error": {"code": 3011, "message": "launch.game_not_seen",
+                "data": {"kind": "launch.game_not_seen", "retryable": true,
+                         "params": {"client_started": true}}}}),
+        );
+        assert_eq!(kind_of(&unseen), "launch.game_not_seen.client_started");
+        let without_copy = notification(
+            "game.state",
+            serde_json::json!({"seq": 14, "game": "g", "state": "exiting",
+                               "since": "2026-11-26T12:00:00Z", "copy": false}),
+        );
+        assert!(matches!(
+            news(&without_copy),
+            Some(News::State {
+                state: "exiting",
+                copy: Some(false),
+                ..
+            })
+        ));
         // A kind that is not a machine word is never passed on.
         let hostile = notification(
             "job.progress",
@@ -236,9 +304,15 @@ mod tests {
                 continue;
             };
             if let Some(News::State {
-                state, playtime_s, ..
+                state,
+                playtime_s,
+                copy,
+                ..
             }) = news(&event)
             {
+                // Nobody knows where its saves are: no state claims a copy.
+                let expected = if state == "idle" { None } else { Some(false) };
+                assert_eq!(copy, expected, "{state}");
                 if seen.last() != Some(&state) {
                     seen.push(state);
                 }

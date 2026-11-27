@@ -776,6 +776,10 @@
             <source>Saving a copy…</source>
             <translation>Saving a copy…</translation>
         </message>
+        <message id="game.play_finishing">
+            <source>Finishing…</source>
+            <translation>Finishing…</translation>
+        </message>
         <message id="launch.close">
             <source>Close</source>
             <translation>Close</translation>
@@ -824,6 +828,22 @@
             <source>The game didn't show up. If its store shows a window, finish there and press Play again.</source>
             <translation>The game didn't show up. If its store shows a window, finish there and press Play again.</translation>
         </message>
+        <message id="launch.error.game_not_seen_started">
+            <source>The store says it started the game, but I don't see it running from the game's folder. Maybe it closed at once, or it runs from somewhere else, and then I can't follow it.</source>
+            <translation>The store says it started the game, but I don't see it running from the game's folder. Maybe it closed at once, or it runs from somewhere else, and then I can't follow it.</translation>
+        </message>
+        <message id="launch.error.store_refused_not_owned">
+            <source>The store won't start “%1”: the account you're signed in to there doesn't have it. Sign in to the account that has the game, then press Play again.</source>
+            <translation>The store won't start “%1”: the account you're signed in to there doesn't have it. Sign in to the account that has the game, then press Play again.</translation>
+        </message>
+        <message id="launch.error.store_refused_not_installed">
+            <source>The store says “%1” isn't installed. Have a look at the game there.</source>
+            <translation>The store says “%1” isn't installed. Have a look at the game there.</translation>
+        </message>
+        <message id="launch.error.store_refused_other">
+            <source>The store wouldn't start “%1”. Its window may say why.</source>
+            <translation>The store wouldn't start “%1”. Its window may say why.</translation>
+        </message>
         <message id="launch.error.needs_elevation">
             <source>The game asks for administrator rights, and then I can't follow it. Start it from its store for now.</source>
             <translation>The game asks for administrator rights, and then I can't follow it. Start it from its store for now.</translation>
@@ -835,6 +855,10 @@
         <message id="launch.error.tracking_lost">
             <source>I can't follow the game any more. It may still be running; I'll make the copy of its saves next time.</source>
             <translation>I can't follow the game any more. It may still be running; I'll make the copy of its saves next time.</translation>
+        </message>
+        <message id="launch.error.tracking_lost_no_copy">
+            <source>I can't follow the game any more. It may still be running.</source>
+            <translation>I can't follow the game any more. It may still be running.</translation>
         </message>
         <message id="launch.error.post_snapshot_failed">
             <source>The game closed, but the copy of its saves after it didn't work. Your saves are as the game left them.</source>
