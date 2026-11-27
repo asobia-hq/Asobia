@@ -28,6 +28,8 @@ client/
     fake_add.rs             its library.inspect and library.add: made-up answers by the path's text
     add_game.rs             adding a game of your own: what a drag carries, inspect, add (plain Rust)
     fake_launch.rs          its made-up launches (nothing is ever started)
+    saves_link.rs           the Saves page: the 1.6 saves.* methods it may call, restore ends (plain Rust)
+    fake_saves.rs           the fake daemon's copies, places, pins and restores (nothing on disk)
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
     scheme.rs               Material colour schemes from a source colour
     cover_seed.rs           the source colour from a cover picture, on a background thread
@@ -200,6 +202,21 @@ the system's (`asobia-platform`'s `file_picker`: `GetOpenFileNameW`, the system'
 dialog, on a thread of its own, owned by the window; no Qt module for dialogs). A daemon
 without the feature `add_games` hides the button and takes no drops. The kit's `Icon` draws
 "add" itself: the font's subset has no such glyph yet.
+
+### Saves
+
+The rail's Saves (`pages/Saves.qml`, `src/saves_link.rs`, protocol 1.6, feature `saves`):
+every game with copies, newest first, with how many copies and how big the newest is. A game
+opens in place (one at a time) with where its saves are, each place in words ("Documents ›
+My Games › ...") with who said so ("from Steam Cloud", "from the ludusavi list", "set by
+you"; the ludusavi list names PCGamingWiki and its licence), and its copies: when and why
+(before playing, after playing, before putting a copy back...), files and size, Pin, and Put
+back. Put back asks inside the copy's row first with what would change
+(`saves.restore.plan`), and what is left to Steam Cloud; yes runs the restore as a job, and
+"Undo the last put back" is there afterwards. The page asks the daemon through one invokable,
+`savesRequest(tag, method, params)`, answered by `savesAnswer`; only the methods in
+`saves_link::METHODS` go out. The page uses only icons the font's subset has. A daemon
+without the feature shows a calm empty page. The smoke test walks it (`qml/SmokeSaves.qml`).
 
 ### The smoke test
 

@@ -167,6 +167,7 @@ dependencies = [
 name = "asobia-saves"
 version = "0.1.0"
 dependencies = [
+ "asobia-api",
  "blake3",
  "jiff",
  "proptest",

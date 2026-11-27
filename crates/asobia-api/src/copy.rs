@@ -148,6 +148,66 @@ pub struct CloudInfo {
     /// `Some(true)` if the store syncs saves for it, `Some(false)` if the
     /// store says it does not, `None` if unknown.
     pub store_cloud: Option<bool>,
+    /// The files the store's cloud syncs, as the store writes them (Steam:
+    /// `ufs.savefiles` of appinfo, "Auto-Cloud"). Plain text, not checked:
+    /// `asobia_saves::steam_cloud` decides what they mean
+    /// (`docs/spec/save-paths.md`, "Paths from Steam Cloud").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub save_files: Vec<CloudSaveFile>,
+    /// Where the store moves a root on some systems (Steam:
+    /// `ufs.rootoverrides`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_overrides: Vec<CloudRootOverride>,
+    /// The store lists more entries than a provider reads: `save_files` and
+    /// `root_overrides` are then empty, and the saves the store syncs are
+    /// not all known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub too_many_entries: bool,
+}
+
+/// One entry of the files a store's cloud syncs (Steam: one of
+/// `ufs.savefiles`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CloudSaveFile {
+    /// The store's name of the folder it starts at (`WinAppDataLocal`,
+    /// `gameinstall`).
+    pub root: String,
+    /// The folder inside the root, as written (`/` or `\`, may hold the
+    /// store's variables such as `{64BitSteamID}`).
+    #[serde(default)]
+    pub path: String,
+    /// File name pattern (`*.sav`, `*`).
+    #[serde(default)]
+    pub pattern: String,
+    /// The pattern also matches in folders below `path`.
+    #[serde(default)]
+    pub recursive: bool,
+    /// The systems it applies to (`Windows`, `MacOS`, `Linux`, `all`);
+    /// empty: every system.
+    #[serde(default)]
+    pub platforms: Vec<String>,
+}
+
+/// One root override (Steam: one of `ufs.rootoverrides`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CloudRootOverride {
+    /// The root it moves.
+    pub root: String,
+    /// The system it is about (`Windows`, `MacOS`, `Linux`).
+    #[serde(default)]
+    pub os: Option<String>,
+    /// `=` (on that system) or `<>` (on every other one).
+    #[serde(default)]
+    pub os_compare: Option<String>,
+    /// The root used instead.
+    #[serde(default)]
+    pub use_instead: Option<String>,
+    /// A folder put between the new root and the entry's path.
+    #[serde(default)]
+    pub add_path: Option<String>,
+    /// Text replaced in the entry's path: `(find, replace)`, in order.
+    #[serde(default)]
+    pub path_transforms: Vec<(String, String)>,
 }
 
 /// Extra facts the core needs for warnings. `None` means unknown.

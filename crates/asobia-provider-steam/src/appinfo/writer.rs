@@ -73,6 +73,20 @@ pub fn with_ufs(mut record: Record, quota: Node, max_files: Node) -> Record {
     record
 }
 
+/// Adds a `ufs` section as given (its quota, file count, `savefiles`,
+/// `rootoverrides`).
+pub fn with_ufs_tree(mut record: Record, ufs: Vec<(&str, Node)>) -> Record {
+    if let Some(children) = appinfo_children(&mut record) {
+        children.push(("ufs".into(), obj(ufs)));
+    }
+    record
+}
+
+/// An object from pairs, for trees in tests.
+pub fn tree(pairs: Vec<(&str, Node)>) -> Node {
+    obj(pairs)
+}
+
 /// Adds a `ufs` section with this quota and no file count.
 pub fn with_cloud(record: Record, quota: i32) -> Record {
     with_ufs(record, Node::I32(quota), Node::I32(0))

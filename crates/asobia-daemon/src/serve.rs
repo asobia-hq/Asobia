@@ -17,7 +17,7 @@
 //! The channel comes first, so a second daemon gives up before it touches
 //! the database.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -38,6 +38,7 @@ use crate::library::{Library, sync_steam};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
+use crate::save_sources::SaveSources;
 use crate::settings::Settings;
 use crate::trailers::Trailers;
 
@@ -128,6 +129,7 @@ pub fn run_with_launch(
         }
     };
     let host = LocalHost::new();
+    let sources = Arc::new(SaveSources::new(asobia_platform::host_os()));
     let library = Arc::new(Library::new(store.clone(), Arc::new(host)));
     match library.refresh() {
         Ok(n) => log.line(&format!("library from the last run: {n} games")),
@@ -162,6 +164,7 @@ pub fn run_with_launch(
             .clone()
             .unwrap_or_else(|| default_vault_dir(&config.data_dir)),
         world,
+        sources: Arc::clone(&sources),
         log: Arc::clone(&log),
     }));
     spawn_scan(
@@ -170,9 +173,17 @@ pub fn run_with_launch(
         host,
         Arc::clone(&manual),
         Arc::clone(&library),
+        Arc::clone(&sources),
         Arc::clone(&log),
     );
 
+    let identify_fetch = Arc::clone(&outside.fetch);
+    spawn_ludusavi(
+        config.data_dir.clone(),
+        Arc::clone(&outside.fetch),
+        Arc::clone(&sources),
+        Arc::clone(&log),
+    );
     let trailers = Arc::new(Trailers::new(
         outside.fetch,
         Some(&config.data_dir),
@@ -192,6 +203,10 @@ pub fn run_with_launch(
         launcher: Arc::clone(&launcher),
         log: Arc::clone(&log),
         manual,
+        identifier: Arc::new(crate::identify::Identifier::new(
+            Arc::clone(&sources),
+            Arc::clone(&identify_fetch),
+        )),
     };
     let server = Arc::new(
         Server::new(
@@ -280,6 +295,32 @@ fn steam_provider(dir: Option<&Path>) -> Option<SteamProvider> {
     Some(SteamProvider::new(SteamConfig { steam_dir }))
 }
 
+/// The ludusavi manifest, on its own thread (a download and seconds of reading):
+/// launches meanwhile use Steam Cloud alone.
+fn spawn_ludusavi(
+    data_dir: PathBuf,
+    fetch: Arc<dyn Fetch>,
+    sources: Arc<SaveSources>,
+    log: Arc<Log>,
+) {
+    let thread_log = Arc::clone(&log);
+    let spawned = thread::Builder::new()
+        .name("ludusavi".into())
+        .spawn(move || {
+            crate::ludusavi::remove_old_drafts(&data_dir);
+            crate::ludusavi::refresh_and_load(
+                &data_dir,
+                fetch.as_ref(),
+                &sources,
+                &thread_log,
+                jiff::Timestamp::now(),
+            );
+        });
+    if spawned.is_err() {
+        log.line("cannot start the ludusavi thread; saves are found by Steam Cloud alone");
+    }
+}
+
 /// The first scan, on its own thread: listings wait for it (up to
 /// `methods::FIRST_SCAN_WAIT`) while the channel already answers.
 fn spawn_scan(
@@ -288,6 +329,7 @@ fn spawn_scan(
     host: LocalHost,
     manual: Arc<ManualGames>,
     library: Arc<Library>,
+    sources: Arc<SaveSources>,
     log: Arc<Log>,
 ) {
     let scan_log = Arc::clone(&log);
@@ -297,18 +339,23 @@ fn spawn_scan(
         .spawn(move || {
             let started = Instant::now();
             match sync_steam(&store, &steam, &host) {
-                Ok(s) => scan_log.line(&format!(
-                    "steam scan: {} games, {} accounts, {} play time counts, {} skipped, \
-                     {} removed, {} issues, health {:?}, {} ms",
-                    s.games,
-                    s.accounts,
-                    s.playtimes,
-                    s.skipped,
-                    s.removed,
-                    s.issues,
-                    s.health,
-                    started.elapsed().as_millis()
-                )),
+                Ok(s) => {
+                    scan_log.line(&format!(
+                        "steam scan: {} games, {} accounts, {} play time counts, {} skipped, \
+                         {} removed, {} issues, health {:?}, {} with Steam Cloud, {} ms",
+                        s.games,
+                        s.accounts,
+                        s.playtimes,
+                        s.skipped,
+                        s.removed,
+                        s.issues,
+                        s.health,
+                        s.cloud.len(),
+                        started.elapsed().as_millis()
+                    ));
+                    sources.set_steam_cloud(s.cloud);
+                    sources.set_steam_user_ids(s.store_user_ids);
+                }
                 Err(e) => scan_log.line(&format!("steam scan failed: {}", e.key())),
             }
             // The games added by hand (the games file), and their old icons.

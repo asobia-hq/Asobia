@@ -120,6 +120,36 @@ pub struct AddResult {
     pub game: GameSummary,
 }
 
+/// `library.identify` (1.6, feature `identify`, a prototype): what game a program may be.
+/// Params: [`InspectParams`]. Only a guess; nothing is changed.
+pub struct LibraryIdentify;
+
+impl Method for LibraryIdentify {
+    const NAME: &'static str = "library.identify";
+    type Params = InspectParams;
+    type Result = IdentifyResult;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentifyResult {
+    /// Best first; empty when nothing matched (or for a Steam game).
+    #[serde(default)]
+    pub candidates: Vec<IdentifyCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentifyCandidate {
+    /// Plain text, as the source names the game.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_app: Option<String>,
+    /// `ludusavi_folder`, `ludusavi_name` or `steam_store`.
+    pub source: String,
+    /// How many save rules the ludusavi manifest has for it here (0: none known).
+    #[serde(default)]
+    pub save_rules: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

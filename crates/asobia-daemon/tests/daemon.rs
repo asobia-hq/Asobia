@@ -78,6 +78,10 @@ const VIDEO: &str = "https://video.akamai.steamstatic.com/store_trailers/70/1/ab
 impl Fetch for FakeStore {
     fn get(&self, url: &HttpsUrl, _max_bytes: u64) -> Result<Vec<u8>, NetError> {
         let url = url.as_str();
+        // The daemon also asks for the ludusavi manifest at start: not the store.
+        if url.contains("ludusavi-manifest") {
+            return Err(NetError::Unreachable);
+        }
         if let Some(path) = url.strip_prefix(VIDEO) {
             self.downloads.fetch_add(1, Ordering::AcqRel);
             return match path {

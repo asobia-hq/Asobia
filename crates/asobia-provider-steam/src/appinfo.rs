@@ -1,6 +1,8 @@
 //! Steam's binary appinfo: what Steam knows about every app it has seen.
 //! We take only the name, the type (game, tool, DLC...), the parent of a
-//! DLC and whether Steam Cloud is set up.
+//! DLC, whether Steam Cloud is set up, and which files Steam Cloud syncs
+//! (`ufs.savefiles` and `ufs.rootoverrides`, kept as plain text; what they
+//! mean is decided in `asobia_saves::steam_cloud`).
 //!
 //! # Versions
 //!
@@ -55,14 +57,19 @@
 //!   compares keys with the few names we need, and keeps only those
 //!   values. A string table is reduced to one byte per string (which of
 //!   our names it is, if any), and no list is sized from a count in the
-//!   file. Memory is the file itself plus one small entry per app;
+//!   file. Memory is the file itself plus one small entry per app; the
+//!   Steam Cloud entries of an app are capped (`MAX_CLOUD_ENTRIES`,
+//!   `MAX_CLOUD_TEXT_BYTES` in `limits.rs`), and an app over a cap keeps
+//!   none of them (`too_many_entries`);
 //! - a broken record is skipped on its own (its size says where the next
 //!   one starts); a size that runs past the end stops the read with what
 //!   we have.
 
 use std::collections::BTreeMap;
 
-use crate::limits::MAX_APPINFO_DEPTH;
+use asobia_api::{CloudRootOverride, CloudSaveFile};
+
+use crate::limits::{MAX_APPINFO_DEPTH, MAX_CLOUD_ENTRIES, MAX_CLOUD_LIST, MAX_CLOUD_TEXT_BYTES};
 use crate::numbers::{parse_id, parse_u64};
 
 mod crc32;
@@ -90,6 +97,13 @@ pub(crate) struct AppInfo {
     /// file count above 0, `Some(false)` if it has neither, `None` without
     /// `ufs`.
     pub(crate) cloud: Option<bool>,
+    /// `ufs.savefiles`: the files Steam Cloud syncs (Auto-Cloud).
+    pub(crate) save_files: Vec<CloudSaveFile>,
+    /// `ufs.rootoverrides`.
+    pub(crate) root_overrides: Vec<CloudRootOverride>,
+    /// The app lists more Steam Cloud entries (or longer texts) than we
+    /// read: the two lists above are then empty.
+    pub(crate) too_many_entries: bool,
 }
 
 /// The apps read from one file (or one shard), and how much was lost.
@@ -183,11 +197,25 @@ enum Key {
     Parent,
     Quota,
     MaxNumFiles,
+    SaveFiles,
+    RootOverrides,
+    Root,
+    Path,
+    Pattern,
+    Recursive,
+    Platforms,
+    Os,
+    OsCompare,
+    UseInstead,
+    AddPath,
+    PathTransforms,
+    Find,
+    Replace,
     Other,
 }
 
 fn classify(name: &[u8]) -> Key {
-    const NAMES: [(&[u8], Key); 7] = [
+    const NAMES: [(&[u8], Key); 21] = [
         (b"common", Key::Common),
         (b"ufs", Key::Ufs),
         (b"name", Key::Name),
@@ -195,6 +223,20 @@ fn classify(name: &[u8]) -> Key {
         (b"parent", Key::Parent),
         (b"quota", Key::Quota),
         (b"maxnumfiles", Key::MaxNumFiles),
+        (b"savefiles", Key::SaveFiles),
+        (b"rootoverrides", Key::RootOverrides),
+        (b"root", Key::Root),
+        (b"path", Key::Path),
+        (b"pattern", Key::Pattern),
+        (b"recursive", Key::Recursive),
+        (b"platforms", Key::Platforms),
+        (b"os", Key::Os),
+        (b"oscompare", Key::OsCompare),
+        (b"useinstead", Key::UseInstead),
+        (b"addpath", Key::AddPath),
+        (b"pathtransforms", Key::PathTransforms),
+        (b"find", Key::Find),
+        (b"replace", Key::Replace),
     ];
     NAMES
         .iter()
@@ -238,6 +280,20 @@ enum Section {
     Common,
     /// `appinfo.ufs`.
     Ufs,
+    /// `ufs.savefiles`: a list of entries.
+    SaveFiles,
+    /// One entry of `ufs.savefiles`.
+    SaveFile,
+    /// `platforms` of a save file entry: every text value is a platform.
+    Platforms,
+    /// `ufs.rootoverrides`: a list of overrides.
+    Overrides,
+    /// One override.
+    Override,
+    /// `pathtransforms` of an override: a list of transforms.
+    Transforms,
+    /// One transform (`find`, `replace`).
+    Transform,
     /// Anywhere else: values are skipped.
     Skip,
 }
@@ -249,6 +305,10 @@ struct Found {
     ufs_seen: bool,
     quota: u64,
     max_files: u64,
+    /// The save file entry, override and transform being read.
+    file: CloudSaveFile,
+    over: CloudRootOverride,
+    transform: (String, String),
 }
 
 /// The binary KeyValues of one app. `None` if they are broken.
@@ -259,6 +319,10 @@ fn read_record(data: &[u8], keys: &Keys) -> Option<AppInfo> {
     let mut info = found.info;
     if found.ufs_seen {
         info.cloud = Some(found.quota > 0 || found.max_files > 0);
+    }
+    if info.too_many_entries {
+        info.save_files.clear();
+        info.root_overrides.clear();
     }
     Some(info)
 }
@@ -287,13 +351,22 @@ fn walk(
                     (Section::Root, _) if !app_seen => Section::App,
                     (Section::App, Key::Common) => Section::Common,
                     (Section::App, Key::Ufs) => Section::Ufs,
+                    (Section::Ufs, Key::SaveFiles) => Section::SaveFiles,
+                    (Section::Ufs, Key::RootOverrides) => Section::Overrides,
+                    (Section::SaveFiles, _) => Section::SaveFile,
+                    (Section::SaveFile, Key::Platforms) => Section::Platforms,
+                    (Section::Overrides, _) => Section::Override,
+                    (Section::Override, Key::PathTransforms) => Section::Transforms,
+                    (Section::Transforms, _) => Section::Transform,
                     _ => Section::Skip,
                 };
                 app_seen |= section == Section::Root;
                 if child == Section::Ufs {
                     found.ufs_seen = true;
                 }
+                found.open(child);
                 walk(r, keys, child, depth + 1, found)?;
+                found.close(child);
             }
             0x01 => found.text(section, key, r.cstr()?),
             0x02 => found.number(
@@ -318,7 +391,56 @@ fn walk(
 }
 
 impl Found {
+    /// A Steam Cloud entry starts: a fresh one is filled.
+    fn open(&mut self, section: Section) {
+        match section {
+            Section::SaveFile => self.file = CloudSaveFile::default(),
+            Section::Override => self.over = CloudRootOverride::default(),
+            Section::Transform => self.transform = (String::new(), String::new()),
+            _ => {}
+        }
+    }
+
+    /// A Steam Cloud entry ends: it is kept, within the caps.
+    fn close(&mut self, section: Section) {
+        let info = &mut self.info;
+        match section {
+            Section::SaveFile => {
+                let file = std::mem::take(&mut self.file);
+                if info.save_files.len() >= MAX_CLOUD_ENTRIES {
+                    info.too_many_entries = true;
+                } else if !file.root.is_empty() {
+                    info.save_files.push(file);
+                }
+            }
+            Section::Override => {
+                let over = std::mem::take(&mut self.over);
+                if info.root_overrides.len() >= MAX_CLOUD_ENTRIES {
+                    info.too_many_entries = true;
+                } else if !over.root.is_empty() {
+                    info.root_overrides.push(over);
+                }
+            }
+            Section::Transform => {
+                let transform = std::mem::take(&mut self.transform);
+                if self.over.path_transforms.len() >= MAX_CLOUD_LIST {
+                    info.too_many_entries = true;
+                } else {
+                    self.over.path_transforms.push(transform);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn text(&mut self, section: Section, key: Key, value: &[u8]) {
+        if matches!(
+            section,
+            Section::SaveFile | Section::Platforms | Section::Override | Section::Transform
+        ) {
+            self.cloud_text(section, key, value);
+            return;
+        }
         let text = || String::from_utf8_lossy(value).into_owned();
         match (section, key) {
             (Section::Common, Key::Name) if self.info.name.is_none() => {
@@ -339,12 +461,61 @@ impl Found {
         }
     }
 
+    /// A text value inside a Steam Cloud entry. Only the fields we keep are
+    /// copied; one longer than [`MAX_CLOUD_TEXT_BYTES`] marks the app.
+    fn cloud_text(&mut self, section: Section, key: Key, value: &[u8]) {
+        let kept = matches!(
+            (section, key),
+            (
+                Section::SaveFile,
+                Key::Root | Key::Path | Key::Pattern | Key::Recursive
+            ) | (Section::Platforms, _)
+                | (
+                    Section::Override,
+                    Key::Root | Key::Os | Key::OsCompare | Key::UseInstead | Key::AddPath
+                )
+                | (Section::Transform, Key::Find | Key::Replace)
+        );
+        if !kept {
+            return;
+        }
+        if value.len() > MAX_CLOUD_TEXT_BYTES {
+            self.info.too_many_entries = true;
+            return;
+        }
+        let text = String::from_utf8_lossy(value).into_owned();
+        match (section, key) {
+            (Section::SaveFile, Key::Root) => self.file.root = text,
+            (Section::SaveFile, Key::Path) => self.file.path = text,
+            (Section::SaveFile, Key::Pattern) => self.file.pattern = text,
+            (Section::SaveFile, Key::Recursive) => {
+                self.file.recursive = parse_u64(&text).is_some_and(|n| n != 0);
+            }
+            (Section::Platforms, _) => {
+                if self.file.platforms.len() >= MAX_CLOUD_LIST {
+                    self.info.too_many_entries = true;
+                } else {
+                    self.file.platforms.push(text);
+                }
+            }
+            (Section::Override, Key::Root) => self.over.root = text,
+            (Section::Override, Key::Os) => self.over.os = Some(text),
+            (Section::Override, Key::OsCompare) => self.over.os_compare = Some(text),
+            (Section::Override, Key::UseInstead) => self.over.use_instead = Some(text),
+            (Section::Override, Key::AddPath) => self.over.add_path = Some(text),
+            (Section::Transform, Key::Find) => self.transform.0 = text,
+            (Section::Transform, Key::Replace) => self.transform.1 = text,
+            _ => {}
+        }
+    }
+
     /// A number value. Negative numbers come in as `None`.
     fn number(&mut self, section: Section, key: Key, value: Option<u64>) {
         let Some(value) = value else {
             return;
         };
         match (section, key) {
+            (Section::SaveFile, Key::Recursive) => self.file.recursive = value != 0,
             (Section::Common, Key::Parent) => {
                 let parent = u32::try_from(value).ok().filter(|&p| p != 0);
                 self.info.parent = self.info.parent.or(parent);

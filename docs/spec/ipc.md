@@ -386,6 +386,9 @@ Every failed call answers with this error object:
 | 2004 | `saves.game_running` | no | wait until the game exits |
 | 2005 | `saves.game_busy` | yes | another save operation of this game runs |
 | 2006 | `saves.unknown_paths` | no | Asobia does not know where the saves are |
+| 2007 | `saves.scan_incomplete` | yes | (1.6) the current files could not all be looked at (a folder that cannot be read, a drive not there, a rule that takes a whole known folder): nothing was changed |
+| 2008 | `saves.restore_failed` | yes | (1.6) the restore failed; the files are as they were |
+| 2009 | `saves.vault_unavailable` | yes | (1.6) the vault could not be opened or read just now |
 | 3001 | `launch.already_running` | no | the game runs already, or the daemon follows a launch of it already |
 | 3002 | `launch.no_plan` | no | the game's store gives no way to start it (`params.cause`: the provider's error key) |
 | 3003 | `launch.unsupported_plan` | no | the store's plan is not one this version runs |
@@ -456,7 +459,7 @@ client does not know read as `unknown`.
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` | `{game: GameId, label?: string}` | `{job: JobId}` | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths` |
-| `saves.restore.plan` | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy` |
+| `saves.restore.plan` (the daemon answers it from 1.6) | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` (1.6 warnings: `saves.client_owned` (files in the store's own folder, left to its cloud), `saves.not_restored`, `saves.copy_incomplete`, each with `files`) | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.scan_incomplete` |
 | `saves.restore` | `{game: GameId, snapshot: SnapshotId, plan: string}` | `{job: JobId}` | the plan's, plus `saves.plan_changed` |
 | `saves.undo` | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `saves.nothing_to_undo`, `saves.game_running`, `saves.game_busy` |
 | `jobs.cancel` (the daemon answers it from 1.4, for `game.launch` jobs) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
@@ -465,6 +468,10 @@ client does not know read as `unknown`.
 | `trailers.cache.get` (1.2, feature `trailer_cache`) | `{}` | `{bytes: u64, trailers: u32, limit_bytes: u64}` | |
 | `trailers.cache.clear` (1.2, feature `trailer_cache`) | `{}` | `{freed_bytes: u64, left_bytes: u64}` | |
 | `library.inspect` (1.5, feature `add_games`) | `{path: string}` | `InspectResult` | `add.unsupported_file`, `add.not_found`, `add.broken_shortcut`, `add.not_a_program`, `add.other_link`, `add.not_local`, `add.unreadable`, `add.not_saved` |
+| `library.identify` (1.6, feature `identify`, a prototype) | `{path: string}` | `{candidates: {title: string, steam_app?: string, source: "ludusavi_folder" \| "ludusavi_name" \| "steam_store", save_rules: u32}[]}` (best first, at most 3; empty for a Steam game or no match) | those of `library.inspect` |
+| `saves.overview` (1.6, feature `saves`) | `{}` | `SavesOverview` | `saves.vault_unavailable` |
+| `saves.locations` (1.6, feature `saves`) | `{game: GameId}` | `SaveLocations` | `library.unknown_game` |
+| `saves.pin` (1.6, feature `saves`) | `{game: GameId, snapshot: SnapshotId, pinned: bool}` | `{}` | `library.unknown_game`, `saves.unknown_snapshot`, `saves.vault_unavailable` |
 | `library.add` (1.5, feature `add_games`) | `{path: string, title: string, args?: string[]}` | `{game: GameSummary}` | those of `library.inspect`, `add.already_added`, `add.steam_game`, `rpc.invalid_params` (a title empty, over 200 characters or with control characters; over 256 `args`, or one with a NUL) |
 
 ```ts
@@ -507,6 +514,20 @@ type GameDetails = {
   logo?: string,               // 1.3: the game's logo, a picture with transparency, see below
 }
 type PlayState = "idle" | "launching" | "running" | "exiting"
+
+type SaveLocations = {         // 1.6: saves.locations
+  game: GameId,
+  from: "user" | "guessed" | "none",   // the user's own rules, the layers of save-paths.md, nobody
+  rules: { rule: string,               // placeholder form, never an absolute path
+           sources: ("user" | "steam_cloud" | "ludusavi")[] }[],
+  steam_partial: bool,         // Steam Cloud lists files that gave no rule
+  manifest: "loading" | "ready" | "unavailable",   // the ludusavi manifest now
+}
+type SavesOverview = {         // 1.6: saves.overview
+  games: { game: GameId, title: string, copies: u32, pinned: u32,
+           last_at: Time, bytes: u64 }[],   // newest copy first; bytes: its files
+  bytes: u64,                  // the newest copies together, before compression
+}
 
 type InspectResult = {         // 1.5
   kind: "program" | "steam",
@@ -1025,16 +1046,37 @@ which is always correct, only less live.
   would be the fix.
 - The daemon (`crates/asobia-daemon`) answers `library.list`,
   `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*`,
-  (1.3) `game.get`, (1.4) `game.launch` and `jobs.cancel`, and (1.5)
-  `library.inspect` and `library.add` so far; its hello names the features
-  `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`
-  and `add_games`. A window calls the 1.1 methods only when the daemon's
+  (1.3) `game.get`, (1.4) `game.launch` and `jobs.cancel`, (1.5)
+  `library.inspect` and `library.add`, and (1.6) `saves.overview`,
+  `saves.list`, `saves.locations`, `saves.pin`, `saves.restore.plan`,
+  `saves.restore` and `saves.undo` so far; its hello names the features
+  `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
+  `add_games`, `saves` and `identify`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
-  the 1.5 ones only from minor 5. The handlers of `saves.*`: the types are
-  fixed, and the in-process fake daemon of the window answers only
-  `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
-  `library.inspect`, `library.add` and `saves.list` with made-up data.
+  the 1.5 ones only from minor 5, the 1.6 ones only from minor 6.
+  `saves.snapshot` (a copy on request) is not answered yet. The
+  in-process fake daemon of the window answers `library.list`,
+  `game.get`, `game.launch`, `jobs.cancel`, `library.inspect`,
+  `library.add` and the 1.6 `saves.*` methods with made-up data.
+- Guessing a game added by hand (1.6, `library.identify`, a prototype,
+  `crates/asobia-daemon/src/identify.rs`): the ludusavi manifest by the
+  names of the program's folders (its install folder) and by the title,
+  loosely (letter case, marks and punctuation do not count); only when it
+  knows nothing, the Steam store's public search
+  (`https://store.steampowered.com/api/storesearch/?term=<title>&l=english&cc=US`,
+  no key, at most 256 KiB, 3 at once then one every 2 s), and only an
+  answer whose name matches loosely. The store is asked with the title
+  alone, never with a folder name or a title equal to the user's profile
+  folder name. Nothing is applied: the window has no "Is it X?" yet, and
+  taking a guess (its title, art, description, save rules) is not built.
+  PCGamingWiki's own API is not asked.
+- Restores (1.6): the daemon does not call `Vault::recover_restores` at
+  start yet, so a restore cut off by a crash leaves its game refused
+  (`saves.game_busy`) until `asobia vault recover` runs. `saves.list`
+  reads the vault itself (the database's snapshot rows are not filled by
+  launches); `state_seq` is always 0. A game the library no longer shows
+  is listed by `saves.overview` but cannot be restored from the window.
 - Adding games: the games file is read when the daemon starts and after
   its own `library.add`; a game the command line adds meanwhile shows
   after the next start. Games are not removed or renamed from the window
@@ -1046,10 +1088,13 @@ which is always correct, only less live.
 - The daemon picks no `seed_color` from a cover yet; the window takes the
   colour from the cover picture itself meanwhile (`client/src/cover_seed.rs`).
   The game page's colours come from the cover too, not from the hero art.
-- Launching: the daemon has no save rules for Steam games yet, so every
-  Steam launch asks "launch without a copy?". It closes no open session a
-  dead launch left of another game at start (the next launch of that game
-  does), and it does not notice launches outside Asobia. A real Steam launch
+- Launching: a Steam game without rules of the user's gets the guessed
+  rules of `save-paths.md` (Steam Cloud and the ludusavi manifest); a game
+  neither knows still asks "launch without a copy?". The Steam Cloud setup
+  comes with the daemon's first scan (a launch waits up to 5 s for it).
+  The daemon closes no open session a dead launch left of another game at
+  start (the next launch of that game does), and it does not notice
+  launches outside Asobia. A real Steam launch
   was never run by a test (on purpose: tests start no store client).
 - Subscriptions to event topics, `core.shutdown`, `ui.requestShow` and the
   rest of the method catalogue of the architecture plan.

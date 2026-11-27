@@ -88,6 +88,31 @@ pub struct LudusaviManifest {
     /// Steam app id to positions in `entries`. Positions, not names: a
     /// game with thousands of ids must not copy its name thousands of times.
     by_steam_id: BTreeMap<u64, Vec<usize>>,
+    /// [`loose_key`] of a game's name to positions (games only, no aliases).
+    by_loose_name: BTreeMap<String, Vec<usize>>,
+    /// [`loose_key`] of an install folder name to positions.
+    by_install_dir: BTreeMap<String, Vec<usize>>,
+}
+
+/// A name as loose matching compares it: lower case, only letters and digits
+/// (any script), with single spaces between the runs. `"DOOM™ Eternal"`,
+/// `"doom eternal"` and `"Doom: Eternal"` give the same key. Marks and
+/// punctuation never count; `&` counts as `and`.
+pub fn loose_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len());
+    let mut gap = false;
+    for c in name.replace('&', " and ").chars() {
+        if c.is_alphanumeric() {
+            if gap && !key.is_empty() {
+                key.push(' ');
+            }
+            gap = false;
+            key.extend(c.to_lowercase());
+        } else {
+            gap = true;
+        }
+    }
+    key
 }
 
 /// One entry of the manifest: a game, or an alias of one.
@@ -265,14 +290,53 @@ impl LudusaviManifest {
         LudusaviManifest::parse(&bytes)
     }
 
-    /// Sorts the entries and builds the Steam id index.
+    /// Sorts the entries and builds the indexes: Steam ids, and the loose
+    /// keys of names and install folders ([`loose_key`]) of games that are
+    /// not aliases.
     fn index(&mut self) {
         self.entries.sort_by(|a, b| a.name.cmp(&b.name));
         for (position, entry) in self.entries.iter().enumerate() {
             for id in &entry.steam_ids {
                 self.by_steam_id.entry(*id).or_default().push(position);
             }
+            if entry.alias_of.is_some() {
+                continue;
+            }
+            let key = loose_key(&entry.name);
+            if !key.is_empty() {
+                self.by_loose_name.entry(key).or_default().push(position);
+            }
+            for dir in &entry.install_dirs {
+                let key = loose_key(dir);
+                if !key.is_empty() {
+                    let found = self.by_install_dir.entry(key).or_default();
+                    if found.last() != Some(&position) {
+                        found.push(position);
+                    }
+                }
+            }
         }
+    }
+
+    /// The games whose name matches `title` loosely ([`loose_key`]: letter
+    /// case, marks such as ™ and punctuation do not count). For guessing
+    /// what a game added by hand is; a person confirms the guess.
+    pub fn games_by_loose_name(&self, title: &str) -> impl Iterator<Item = &GameEntry> {
+        self.by_loose_name
+            .get(&loose_key(title))
+            .into_iter()
+            .flatten()
+            .filter_map(|&position| self.entries.get(position))
+    }
+
+    /// The games that install into a folder named like `folder`, loosely
+    /// ([`loose_key`]). For guessing what a game added by hand is.
+    pub fn games_by_install_dir(&self, folder: &str) -> impl Iterator<Item = &GameEntry> {
+        self.by_install_dir
+            .get(&loose_key(folder))
+            .into_iter()
+            .flatten()
+            .filter_map(|&position| self.entries.get(position))
     }
 
     /// The number of entries, aliases included, refused games not.

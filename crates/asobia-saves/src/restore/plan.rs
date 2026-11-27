@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use super::journal::Step;
-use super::{Refusal, hash_file, kind_of, resolve_root, shown, under_root};
+use super::{Refusal, hash_file, is_protected_root, kind_of, resolve_root, shown, under_root};
 use crate::error::SavesError;
 use crate::fs::{EntryKind, Fs};
 use crate::glob::path_matches;
@@ -66,6 +66,9 @@ pub enum LeftAlone {
     SkippedInSnapshot,
     /// It is a file of the vault itself.
     InsideVault,
+    /// It lies in `<root>` or `<winDir>`, the store's or the system's own
+    /// folder, which restore never changes (invariant 12).
+    StoreClientRoot,
 }
 
 /// What a restore would do. Made by [`Vault::plan_restore`].
@@ -84,6 +87,10 @@ pub struct RestorePlan {
     /// current rule reaches them). They are not put back: undo could not
     /// take them away again.
     pub not_restored: Vec<PlannedFile>,
+    /// Snapshot files in `<root>` or `<winDir>` (Steam's `userdata`, synced
+    /// by Steam Cloud). They are not put back: restore never writes there
+    /// (invariant 12); the store's own cloud keeps them.
+    pub client_owned: Vec<PlannedFile>,
 }
 
 /// A plan with what the restore itself needs. It holds absolute folders,
@@ -131,12 +138,24 @@ impl<F: Fs> Vault<F> {
         }
         let mut planner = Planner::new(self, target, current, places);
         for (root, info) in &target.roots {
+            if is_protected_root(root, info) {
+                planner.protected.insert(root.clone());
+                continue;
+            }
             let dir = resolve_root(places, root, info)?;
             planner.add_root(root, dir)?;
         }
         let mut live = planner.index_scan(current)?;
         let mut leftovers = Vec::new();
         for entry in &target.entries {
+            if planner.protected.contains(&entry.root) {
+                planner.shown.client_owned.push(PlannedFile {
+                    root: entry.root.clone(),
+                    path: entry.path.clone(),
+                    size: entry.size,
+                });
+                continue;
+            }
             let found = live.remove(&planner.key(&entry.root, &entry.path));
             leftovers.extend(planner.plan_entry(entry, found)?);
         }
@@ -302,6 +321,8 @@ struct Planner<'a, F: Fs> {
     clients: ClientFolders,
     /// Where the vault really is, as path parts ignoring case.
     vault_place: Vec<String>,
+    /// The snapshot's roots restore never changes (`<root>`, `<winDir>`).
+    protected: BTreeSet<RootToken>,
     roots: BTreeMap<RootToken, Root>,
     /// Folders looked at so far, by root and case key.
     folders: BTreeMap<(RootToken, String), Folder>,
@@ -331,6 +352,7 @@ impl<'a, F: Fs> Planner<'a, F> {
             current_covers: Coverage::new(&current.rules, current.exclusions.clone(), places),
             clients: ClientFolders::new(places),
             vault_place: Vec::new(),
+            protected: BTreeSet::new(),
             roots: BTreeMap::new(),
             folders: BTreeMap::new(),
             make_dirs: BTreeSet::new(),
@@ -348,6 +370,7 @@ impl<'a, F: Fs> Planner<'a, F> {
                 unchanged: Vec::new(),
                 left_alone: Vec::new(),
                 not_restored: Vec::new(),
+                client_owned: Vec::new(),
             },
         };
         planner.vault_place = planner.place_of(vault.dir());
@@ -420,6 +443,10 @@ impl<'a, F: Fs> Planner<'a, F> {
     ) -> Result<BTreeMap<(RootToken, String), &'a FoundFile>, SavesError> {
         let mut live = BTreeMap::new();
         for file in &current.files {
+            if self.protected.contains(&file.root) {
+                self.left_alone(file, LeftAlone::StoreClientRoot);
+                continue;
+            }
             if !self.roots.contains_key(&file.root) {
                 self.left_alone(file, LeftAlone::RootNotInSnapshot);
                 continue;

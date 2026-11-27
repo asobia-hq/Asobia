@@ -260,7 +260,8 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
     let plays = Arc::new(FakeLaunches::default());
     let (list_plays, get_plays, cancel_plays) =
         (Arc::clone(&plays), Arc::clone(&plays), Arc::clone(&plays));
-    crate::fake_add::methods(Router::new())
+    let saves_page = Arc::clone(&saves);
+    crate::fake_saves::methods(crate::fake_add::methods(Router::new()), saves_page)
         .method::<GameLaunch, _>(move |params: GameLaunchParams, ctx| {
             let game = find(&crate::fake_add::with_added(&launchable), &params.game)?;
             plays.launch(&game, &params, ctx.events())
@@ -368,7 +369,7 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             let state_seq = ctx.events().state_seq();
             let game = find(&saves, &params.game)?;
             Ok(SavesListResult {
-                snapshots: snapshots(&game),
+                snapshots: crate::fake_saves::copies_of(&game),
                 state_seq,
             })
         })
@@ -780,7 +781,7 @@ fn sort_title(title: &str) -> String {
 }
 
 /// Two snapshots for every played game, none for the others.
-fn snapshots(game: &GameSummary) -> Vec<SnapshotSummary> {
+pub fn snapshots(game: &GameSummary) -> Vec<SnapshotSummary> {
     let Some(last) = game.last_played else {
         return Vec::new();
     };

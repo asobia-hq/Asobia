@@ -118,6 +118,14 @@ pub enum News {
     },
     /// A launch ended `failed`.
     Failed { game: String, refusal: Refusal },
+    /// A restore or an undo ended (`saves_link.rs`): `done`, `failed` or `cancelled`, and
+    /// the kind of a failure.
+    SavesJob {
+        game: String,
+        operation: String,
+        state: &'static str,
+        error_kind: String,
+    },
 }
 
 /// The news in one event; `None` for events the window does not follow, or that do not

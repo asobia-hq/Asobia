@@ -293,6 +293,7 @@ impl RawCopy {
                 local_assets,
                 cloud: CloudInfo {
                     store_cloud: self.store_cloud,
+                    ..CloudInfo::default()
                 },
                 flags: CopyFlags {
                     anti_cheat: self.anti_cheat,

@@ -99,6 +99,7 @@ pub mod restore;
 pub mod retention;
 pub mod rules;
 pub mod scan;
+pub mod steam_cloud;
 pub mod vault;
 pub mod verify;
 pub mod writer;

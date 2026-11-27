@@ -1,0 +1,368 @@
+//! Where a game's saves are, in the layers of `docs/spec/save-paths.md`
+//! ("Where a game's rules come from"):
+//!
+//! | Source | From | Kept |
+//! |---|---|---|
+//! | `user` | the database's `save_config`, else the games file | read at each ask (`launch/home.rs`) |
+//! | `steam_cloud` | the last Steam scan's `ufs` setup of each app | here, in memory, replaced by each scan |
+//! | `ludusavi` | the manifest downloaded on this computer (`ludusavi.rs`) | here, once it is read |
+//!
+//! Rules of the user's are used alone. Otherwise the two guessed layers are
+//! joined: every rule of both, once, Steam Cloud's first, each with the layers
+//! that gave it. A guessed rule that takes a whole known folder is dropped.
+//! Nothing here touches the disk or the network.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use asobia_api::{CloudInfo, HostOs, StoreUserId};
+use asobia_provider_steam::STEAM_PROVIDER_ID;
+use asobia_saves::ludusavi::{Os, Store};
+use asobia_saves::steam_cloud::{self, LeftOutReason};
+use asobia_saves::{Exclusion, LudusaviManifest, SaveRule};
+
+/// Which layer a rule came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    User,
+    SteamCloud,
+    Ludusavi,
+}
+
+impl Source {
+    /// The word the protocol uses (`saves.locations`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::SteamCloud => "steam_cloud",
+            Self::Ludusavi => "ludusavi",
+        }
+    }
+}
+
+/// One rule and every layer that gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocatedRule {
+    pub rule: SaveRule,
+    pub sources: Vec<Source>,
+}
+
+/// Where a game's saves are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Located {
+    pub rules: Vec<LocatedRule>,
+    pub exclusions: Vec<Exclusion>,
+    /// The values of `<game>` (the manifest's install folder names).
+    pub game_values: Vec<String>,
+    /// Steam Cloud lists files that gave no rule (`steam_cloud::CloudRules::is_partial`).
+    pub steam_partial: bool,
+    /// Guessed rules dropped because they took a whole known folder.
+    pub whole_folders_dropped: usize,
+}
+
+impl Located {
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// The rules alone, in order.
+    pub fn save_rules(&self) -> Vec<SaveRule> {
+        self.rules.iter().map(|r| r.rule.clone()).collect()
+    }
+
+    fn add(&mut self, rule: SaveRule, source: Source) {
+        if rule.takes_whole_folder() {
+            self.whole_folders_dropped += 1;
+            return;
+        }
+        match self
+            .rules
+            .iter_mut()
+            .find(|r| r.rule.as_str() == rule.as_str())
+        {
+            Some(found) => {
+                if !found.sources.contains(&source) {
+                    found.sources.push(source);
+                }
+            }
+            None => self.rules.push(LocatedRule {
+                rule,
+                sources: vec![source],
+            }),
+        }
+    }
+}
+
+/// Where the ludusavi manifest is, for the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestState {
+    /// Not read yet (the daemon just started, or it is being downloaded).
+    Loading,
+    Ready,
+    /// No copy on this computer and none could be downloaded.
+    Unavailable,
+}
+
+impl ManifestState {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Ready => "ready",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// The guessed layers, shared by the launcher and the protocol methods.
+pub struct SaveSources {
+    os: Os,
+    cloud: RwLock<BTreeMap<String, CloudInfo>>,
+    user_ids: RwLock<Vec<StoreUserId>>,
+    manifest: RwLock<(ManifestState, Option<Arc<LudusaviManifest>>)>,
+}
+
+impl SaveSources {
+    pub fn new(host: HostOs) -> Self {
+        let os = match host {
+            HostOs::Windows => Os::Windows,
+            HostOs::Linux => Os::Linux,
+            HostOs::MacOs => Os::Mac,
+        };
+        Self {
+            os,
+            cloud: RwLock::new(BTreeMap::new()),
+            user_ids: RwLock::new(Vec::new()),
+            manifest: RwLock::new((ManifestState::Loading, None)),
+        }
+    }
+
+    /// The Steam Cloud setup of every app of the last scan, by app id.
+    pub fn set_steam_cloud(&self, cloud: BTreeMap<String, CloudInfo>) {
+        match self.cloud.write() {
+            Ok(mut kept) => *kept = cloud,
+            Err(poisoned) => *poisoned.into_inner() = cloud,
+        }
+    }
+
+    /// The `<storeUserId>` values of the last Steam scan.
+    pub fn set_steam_user_ids(&self, ids: Vec<StoreUserId>) {
+        match self.user_ids.write() {
+            Ok(mut kept) => *kept = ids,
+            Err(poisoned) => *poisoned.into_inner() = ids,
+        }
+    }
+
+    /// The `<storeUserId>` values for a game of `provider` (only Steam has any).
+    pub fn store_user_ids(&self, provider: &str) -> Vec<String> {
+        if provider != STEAM_PROVIDER_ID {
+            return Vec::new();
+        }
+        let ids = match self.user_ids.read() {
+            Ok(kept) => kept.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        ids.into_iter().map(|id| id.value).collect()
+    }
+
+    pub fn set_manifest(&self, manifest: Arc<LudusaviManifest>) {
+        self.put_manifest((ManifestState::Ready, Some(manifest)));
+    }
+
+    /// No manifest can be had now (keeps one already read).
+    pub fn manifest_unavailable(&self) {
+        let kept = self.manifest();
+        if kept.is_none() {
+            self.put_manifest((ManifestState::Unavailable, None));
+        }
+    }
+
+    fn put_manifest(&self, value: (ManifestState, Option<Arc<LudusaviManifest>>)) {
+        match self.manifest.write() {
+            Ok(mut kept) => *kept = value,
+            Err(poisoned) => *poisoned.into_inner() = value,
+        }
+    }
+
+    pub fn manifest(&self) -> Option<Arc<LudusaviManifest>> {
+        match self.manifest.read() {
+            Ok(kept) => kept.1.clone(),
+            Err(poisoned) => poisoned.into_inner().1.clone(),
+        }
+    }
+
+    pub fn manifest_state(&self) -> ManifestState {
+        match self.manifest.read() {
+            Ok(kept) => kept.0,
+            Err(poisoned) => poisoned.into_inner().0,
+        }
+    }
+
+    fn cloud_of(&self, appid: &str) -> Option<CloudInfo> {
+        match self.cloud.read() {
+            Ok(kept) => kept.get(appid).cloned(),
+            Err(poisoned) => poisoned.into_inner().get(appid).cloned(),
+        }
+    }
+
+    /// The guessed rules of a Steam game (`steam_app`: its app id), the two
+    /// layers joined. Empty when neither knows the game.
+    pub fn guessed(&self, steam_app: Option<&str>) -> Located {
+        let mut located = Located::default();
+        let Some(appid) = steam_app else {
+            return located;
+        };
+        if let Some(cloud) = self.cloud_of(appid) {
+            let rules = steam_cloud::rules_for(&cloud, &self.os);
+            located.steam_partial = rules.is_partial();
+            located.whole_folders_dropped += rules
+                .left_out
+                .iter()
+                .filter(|l| l.reason == LeftOutReason::WholeFolder)
+                .count();
+            for rule in rules.rules {
+                located.add(rule, Source::SteamCloud);
+            }
+        }
+        if let (Some(manifest), Ok(id)) = (self.manifest(), appid.parse::<u64>()) {
+            for entry in manifest.games_by_steam_id(id) {
+                let mut used = false;
+                for file in entry
+                    .files
+                    .iter()
+                    .filter(|f| f.applies_on(&self.os, Some(&Store::Steam)))
+                {
+                    located.add(file.rule.clone(), Source::Ludusavi);
+                    used = true;
+                }
+                if used {
+                    for value in entry.game_placeholder_values() {
+                        if !located.game_values.iter().any(|v| v == value) {
+                            located.game_values.push(value.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        located
+    }
+}
+
+/// Rules of the user's, as a [`Located`] (one source, their exclusions).
+pub fn from_user(rules: Vec<SaveRule>, exclusions: Vec<Exclusion>) -> Located {
+    Located {
+        rules: rules
+            .into_iter()
+            .map(|rule| LocatedRule {
+                rule,
+                sources: vec![Source::User],
+            })
+            .collect(),
+        exclusions,
+        ..Located::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asobia_api::CloudSaveFile;
+
+    use super::*;
+
+    fn cloud_with(root: &str, path: &str) -> CloudInfo {
+        CloudInfo {
+            store_cloud: Some(true),
+            save_files: vec![CloudSaveFile {
+                root: root.into(),
+                path: path.into(),
+                pattern: "*".into(),
+                ..CloudSaveFile::default()
+            }],
+            ..CloudInfo::default()
+        }
+    }
+
+    const MANIFEST: &str = "\
+Some Game:
+  files:
+    <winDocuments>/My Games/Some Game: {tags: [save]}
+    <base>/save: {}
+    <home>/.local/somegame: {when: [{os: linux}]}
+    <base>: {}
+  installDir:
+    SomeGame: {}
+  steam:
+    id: 10
+";
+
+    fn sources() -> SaveSources {
+        let sources = SaveSources::new(HostOs::Windows);
+        sources.set_steam_cloud(BTreeMap::from([(
+            "10".to_owned(),
+            cloud_with("WinMyDocuments", "My Games/Some Game"),
+        )]));
+        sources
+    }
+
+    #[test]
+    fn steam_cloud_alone_before_the_manifest_is_in() {
+        let sources = sources();
+        assert_eq!(sources.manifest_state(), ManifestState::Loading);
+        let located = sources.guessed(Some("10"));
+        let texts: Vec<&str> = located.rules.iter().map(|r| r.rule.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                steam_cloud::REMOTE_RULE,
+                "<winDocuments>/My Games/Some Game"
+            ]
+        );
+        assert!(
+            located
+                .rules
+                .iter()
+                .all(|r| r.sources == [Source::SteamCloud])
+        );
+        assert!(sources.guessed(Some("11")).is_empty());
+        assert!(sources.guessed(None).is_empty());
+    }
+
+    #[test]
+    fn the_layers_join_and_each_rule_names_its_sources() {
+        let sources = sources();
+        let manifest = LudusaviManifest::parse(MANIFEST.as_bytes()).unwrap();
+        sources.set_manifest(Arc::new(manifest));
+        let located = sources.guessed(Some("10"));
+        let found: Vec<(&str, &[Source])> = located
+            .rules
+            .iter()
+            .map(|r| (r.rule.as_str(), r.sources.as_slice()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (steam_cloud::REMOTE_RULE, &[Source::SteamCloud][..]),
+                (
+                    "<winDocuments>/My Games/Some Game",
+                    &[Source::SteamCloud, Source::Ludusavi][..]
+                ),
+                ("<base>/save", &[Source::Ludusavi][..]),
+            ],
+            "the Linux rule is not for Windows, and `<base>` alone is dropped"
+        );
+        assert_eq!(located.whole_folders_dropped, 1);
+        assert_eq!(located.game_values, ["SomeGame"]);
+        // Steam Cloud gone (not in the last scan): the manifest alone.
+        sources.set_steam_cloud(BTreeMap::new());
+        assert_eq!(sources.guessed(Some("10")).rules.len(), 2);
+        // A manifest once read stays, even when a later download fails.
+        sources.manifest_unavailable();
+        assert_eq!(sources.manifest_state(), ManifestState::Ready);
+    }
+
+    #[test]
+    fn no_manifest_at_all_is_said() {
+        let sources = SaveSources::new(HostOs::Windows);
+        sources.manifest_unavailable();
+        assert_eq!(sources.manifest_state(), ManifestState::Unavailable);
+    }
+}

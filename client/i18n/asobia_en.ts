@@ -1031,5 +1031,249 @@
             <source>Add</source>
             <translation>Add</translation>
         </message>
+        <message id="saves.undone">
+            <source>The saves are back as they were before.</source>
+            <translation>The saves are back as they were before.</translation>
+        </message>
+        <message id="saves.restored">
+            <source>The saves are back as in that copy. You can undo it.</source>
+            <translation>The saves are back as in that copy. You can undo it.</translation>
+        </message>
+        <message id="saves.error.running">
+            <source>The game is running. Close it first, then try again.</source>
+            <translation>The game is running. Close it first, then try again.</translation>
+        </message>
+        <message id="saves.error.busy">
+            <source>Something else is busy with this game right now. Try again in a moment.</source>
+            <translation>Something else is busy with this game right now. Try again in a moment.</translation>
+        </message>
+        <message id="saves.error.plan_changed">
+            <source>The save files changed meanwhile. Look at the copy again.</source>
+            <translation>The save files changed meanwhile. Look at the copy again.</translation>
+        </message>
+        <message id="saves.error.scan_incomplete">
+            <source>I could not look at all the current save files, so I changed nothing.</source>
+            <translation>I could not look at all the current save files, so I changed nothing.</translation>
+        </message>
+        <message id="saves.error.restore_failed">
+            <source>Putting the copy back did not work. Your files are as they were.</source>
+            <translation>Putting the copy back did not work. Your files are as they were.</translation>
+        </message>
+        <message id="saves.error.nothing_to_undo">
+            <source>There is nothing to undo.</source>
+            <translation>There is nothing to undo.</translation>
+        </message>
+        <message id="saves.error.unknown_paths">
+            <source>I don&apos;t know where this game keeps its saves.</source>
+            <translation>I don&apos;t know where this game keeps its saves.</translation>
+        </message>
+        <message id="saves.error.unknown_snapshot">
+            <source>This copy is no longer there.</source>
+            <translation>This copy is no longer there.</translation>
+        </message>
+        <message id="saves.error.vault">
+            <source>The copies cannot be read right now. Try again in a moment.</source>
+            <translation>The copies cannot be read right now. Try again in a moment.</translation>
+        </message>
+        <message id="saves.kind.pre_launch">
+            <source>Before playing</source>
+            <translation>Before playing</translation>
+        </message>
+        <message id="saves.kind.post_exit">
+            <source>After playing</source>
+            <translation>After playing</translation>
+        </message>
+        <message id="saves.kind.pre_restore">
+            <source>Before putting a copy back</source>
+            <translation>Before putting a copy back</translation>
+        </message>
+        <message id="saves.kind.manual">
+            <source>Made by hand</source>
+            <translation>Made by hand</translation>
+        </message>
+        <message id="saves.kind.external_change">
+            <source>Changed outside Asobia</source>
+            <translation>Changed outside Asobia</translation>
+        </message>
+        <message id="saves.kind.baseline">
+            <source>First copy</source>
+            <translation>First copy</translation>
+        </message>
+        <message id="saves.kind.other">
+            <source>Copy</source>
+            <translation>Copy</translation>
+        </message>
+        <message id="saves.files" numerus="yes">
+            <source>%n file(s)</source>
+            <translation>
+                <numerusform>%n file</numerusform>
+                <numerusform>%n files</numerusform>
+            </translation>
+        </message>
+        <message id="saves.incomplete">
+            <source>some files are missing</source>
+            <translation>some files are missing</translation>
+        </message>
+        <message id="saves.copies" numerus="yes">
+            <source>%n copy(ies)</source>
+            <translation>
+                <numerusform>%n copy</numerusform>
+                <numerusform>%n copies</numerusform>
+            </translation>
+        </message>
+        <message id="saves.place.documents">
+            <source>Documents</source>
+            <translation>Documents</translation>
+        </message>
+        <message id="saves.place.appdata_roaming">
+            <source>AppData › Roaming</source>
+            <translation>AppData › Roaming</translation>
+        </message>
+        <message id="saves.place.appdata_local">
+            <source>AppData › Local</source>
+            <translation>AppData › Local</translation>
+        </message>
+        <message id="saves.place.appdata_locallow">
+            <source>AppData › LocalLow</source>
+            <translation>AppData › LocalLow</translation>
+        </message>
+        <message id="saves.place.home">
+            <source>Your user folder</source>
+            <translation>Your user folder</translation>
+        </message>
+        <message id="saves.place.base">
+            <source>The game&apos;s folder</source>
+            <translation>The game&apos;s folder</translation>
+        </message>
+        <message id="saves.place.root">
+            <source>Steam&apos;s folder</source>
+            <translation>Steam&apos;s folder</translation>
+        </message>
+        <message id="saves.place.public">
+            <source>Public folder</source>
+            <translation>Public folder</translation>
+        </message>
+        <message id="saves.place.programdata">
+            <source>ProgramData</source>
+            <translation>ProgramData</translation>
+        </message>
+        <message id="saves.place.account">
+            <source>your account</source>
+            <translation>your account</translation>
+        </message>
+        <message id="saves.place.game_id">
+            <source>game id</source>
+            <translation>game id</translation>
+        </message>
+        <message id="saves.place.game">
+            <source>game</source>
+            <translation>game</translation>
+        </message>
+        <message id="saves.source.steam_cloud">
+            <source>from Steam Cloud</source>
+            <translation>from Steam Cloud</translation>
+        </message>
+        <message id="saves.source.ludusavi">
+            <source>from the ludusavi list</source>
+            <translation>from the ludusavi list</translation>
+        </message>
+        <message id="saves.source.user">
+            <source>set by you</source>
+            <translation>set by you</translation>
+        </message>
+        <message id="saves.summary" numerus="yes">
+            <source>%n game(s) with copies · %1 in the newest copies</source>
+            <translation>
+                <numerusform>%n game with copies · %1 in the newest copies</numerusform>
+                <numerusform>%n games with copies · %1 in the newest copies</numerusform>
+            </translation>
+        </message>
+        <message id="saves.hide">
+            <source>Hide the copies</source>
+            <translation>Hide the copies</translation>
+        </message>
+        <message id="saves.show">
+            <source>Show the copies</source>
+            <translation>Show the copies</translation>
+        </message>
+        <message id="saves.where">
+            <source>Where the saves are</source>
+            <translation>Where the saves are</translation>
+        </message>
+        <message id="saves.where_unknown">
+            <source>I don&apos;t know where this game keeps its saves yet, so I cannot make copies of them.</source>
+            <translation>I don&apos;t know where this game keeps its saves yet, so I cannot make copies of them.</translation>
+        </message>
+        <message id="saves.steam_partial">
+            <source>Steam Cloud names a few more places I cannot read, so a copy may miss some files.</source>
+            <translation>Steam Cloud names a few more places I cannot read, so a copy may miss some files.</translation>
+        </message>
+        <message id="saves.ludusavi_credit">
+            <source>The ludusavi list is made from PCGamingWiki data (CC BY-NC-SA).</source>
+            <translation>The ludusavi list is made from PCGamingWiki data (CC BY-NC-SA).</translation>
+        </message>
+        <message id="saves.copies_title">
+            <source>Copies of the saves</source>
+            <translation>Copies of the saves</translation>
+        </message>
+        <message id="saves.undo">
+            <source>Undo the last put back</source>
+            <translation>Undo the last put back</translation>
+        </message>
+        <message id="saves.unpin">
+            <source>Unpin: old copies may go</source>
+            <translation>Unpin: old copies may go</translation>
+        </message>
+        <message id="saves.pin">
+            <source>Pin: this copy always stays</source>
+            <translation>Pin: this copy always stays</translation>
+        </message>
+        <message id="saves.put_back">
+            <source>Put back</source>
+            <translation>Put back</translation>
+        </message>
+        <message id="saves.plan_loading">
+            <source>Looking at the current files…</source>
+            <translation>Looking at the current files…</translation>
+        </message>
+        <message id="saves.plan_nothing">
+            <source>Your files already match this copy.</source>
+            <translation>Your files already match this copy.</translation>
+        </message>
+        <message id="saves.plan_text">
+            <source>I&apos;ll replace %1, add %2 and remove %3 file(s). First I&apos;ll make a copy of the saves as they are now, so you can always undo it.</source>
+            <translation>I&apos;ll replace %1, add %2 and remove %3 file(s). First I&apos;ll make a copy of the saves as they are now, so you can always undo it.</translation>
+        </message>
+        <message id="saves.plan_client_owned" numerus="yes">
+            <source>I don&apos;t touch %n file(s) in Steam&apos;s own folder: Steam Cloud brings those back.</source>
+            <translation>
+                <numerusform>I don&apos;t touch %n file in Steam&apos;s own folder: Steam Cloud brings it back.</numerusform>
+                <numerusform>I don&apos;t touch %n files in Steam&apos;s own folder: Steam Cloud brings those back.</numerusform>
+            </translation>
+        </message>
+        <message id="saves.cancel">
+            <source>Cancel</source>
+            <translation>Cancel</translation>
+        </message>
+        <message id="saves.empty.failed_title">
+            <source>Copies cannot be shown</source>
+            <translation>Copies cannot be shown</translation>
+        </message>
+        <message id="saves.empty.loading">
+            <source>Looking at the copies…</source>
+            <translation>Looking at the copies…</translation>
+        </message>
+        <message id="saves.empty.title">
+            <source>No copies yet</source>
+            <translation>No copies yet</translation>
+        </message>
+        <message id="saves.empty.unsupported">
+            <source>This Asobia service does not show copies yet. Update Asobia.</source>
+            <translation>This Asobia service does not show copies yet. Update Asobia.</translation>
+        </message>
+        <message id="saves.empty.body">
+            <source>I make a copy of a game&apos;s saves before every launch and after you quit, and you can put any of them back here.</source>
+            <translation>I make a copy of a game&apos;s saves before every launch and after you quit, and you can put any of them back here.</translation>
+        </message>
     </context>
 </TS>

@@ -162,7 +162,11 @@ At most 256 issues are listed; one more says how many were left out.
   now, for example a drive that is not plugged in).
 - `save_roots`: the values of the save-rule placeholders (next section).
 - `local_assets`: pictures the store already keeps on disk.
-- `cloud`: whether the store syncs saves (`true`, `false`, unknown).
+- `cloud`: whether the store syncs saves (`true`, `false`, unknown), and
+  which files it syncs, as the store writes them (Steam: `ufs.savefiles`
+  and `ufs.rootoverrides`; see "The Steam provider"). The database does not
+  keep those entries: the daemon holds the last scan's in memory
+  (`save-paths.md`, "Paths from Steam Cloud").
 - `flags`: anti-cheat (unknown in v0.1), parent game of a DLC.
 
 `Debug` output never shows paths, persona names or account ids:
@@ -252,7 +256,7 @@ way: `unavailable` and error 4002.
 | `steamapps/libraryfolders.vdf` | library folders and the apps each lists | 4 MiB |
 | `<library>/steamapps/appmanifest_<id>.acf` | `appid`, name, `installdir`, `StateFlags`, `SizeOnDisk`, `buildid` | 4 MiB each |
 | `<library>/steamapps/common/<installdir>` | whether it is there (one `stat`) | |
-| `appcache/appinfo/appinfo_XX.vdf` (binary v42 shards), else `appcache/appinfo.vdf` (binary v40 or v41) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count | 512 MiB (shards: 64 MiB each, 512 MiB together) |
+| `appcache/appinfo/appinfo_XX.vdf` (binary v42 shards), else `appcache/appinfo.vdf` (binary v40 or v41) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count, `ufs.savefiles`, `ufs.rootoverrides` | 512 MiB (shards: 64 MiB each, 512 MiB together) |
 | `userdata/` (folder names) | accounts with local data | 200 000 entries |
 | `config/loginusers.vdf` | SteamID64, `PersonaName`, `MostRecent`, `Timestamp` | 4 MiB |
 | `appcache/librarycache/<id>/` and one level of subfolders | cover, hero, logo, header, icon, with language variants | 1 000 entries |
@@ -352,6 +356,13 @@ Rules for the data:
   kind, and the core leaves them out of the library.
 - `ufs` with a quota or a file count above 0 means Steam Cloud is on;
   `ufs` with neither means off; no `ufs` means unknown.
+- `ufs.savefiles` (root, path, pattern, recursive, platforms) and
+  `ufs.rootoverrides` (root, os, oscompare, useinstead, addpath,
+  pathtransforms) go into `cloud.save_files` and `cloud.root_overrides`
+  as written, nothing checked (letter case of keys ignored, `recursive`
+  as a number or text). At most 64 entries of each and 16 platforms or
+  transforms per entry, each text at most 1024 bytes; an app over a cap
+  keeps no entries and says `too_many_entries`.
 - Not installed games (on request only): apps played on at least one
   account of this computer (in its `localconfig.vdf`, a `Playtime` above
   0 or a `LastPlayed` above 0) that appinfo calls a game or demo, with a

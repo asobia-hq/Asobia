@@ -272,6 +272,10 @@ fn print_plan(plan: &RestorePlan) {
         "not restored (no current rule covers it)",
         &plan.not_restored,
     );
+    print_files(
+        "not restored (the store's own folder; its cloud keeps it)",
+        &plan.client_owned,
+    );
     for (file, why) in plan.left_alone.iter().take(SHOWN_FILES) {
         println!(
             "  left alone ({}): <{}>/{}",
@@ -316,6 +320,7 @@ fn left_alone_reason(why: LeftAlone) -> &'static str {
         LeftAlone::RootNotInSnapshot => "the snapshot did not look in this folder",
         LeftAlone::SkippedInSnapshot => "the snapshot skipped it",
         LeftAlone::InsideVault => "a file of the vault",
+        LeftAlone::StoreClientRoot => "the store's own folder, kept by its cloud",
     }
 }
 

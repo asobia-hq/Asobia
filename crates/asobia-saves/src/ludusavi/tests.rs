@@ -610,3 +610,49 @@ Only Bad:
     assert_eq!(stats.refusals[0].count, 2);
     assert_eq!(stats.refusals[0].examples, ["C:/Games/x", "D:/Games/y"]);
 }
+
+#[test]
+fn loose_keys_ignore_case_marks_and_punctuation() {
+    assert_eq!(loose_key("DOOM™ Eternal"), "doom eternal");
+    assert_eq!(loose_key("  Doom: Eternal!! "), "doom eternal");
+    assert_eq!(
+        loose_key("Ori & the Blind Forest"),
+        "ori and the blind forest"
+    );
+    assert_eq!(loose_key("Ведьмак 3"), "ведьмак 3");
+    assert_eq!(loose_key("™®"), "");
+}
+
+#[test]
+fn games_are_found_by_a_loose_name_and_by_install_folder() {
+    let yaml = r#"
+Lantern Valley™:
+  files:
+    <base>/save.dat: {}
+  installDir:
+    LanternValley: {}
+    Lantern Valley Demo: {}
+Lantern: {alias: Lantern Valley™}
+"#;
+    let manifest = parse(yaml);
+    let names = |found: Vec<&GameEntry>| found.iter().map(|g| g.name.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        names(manifest.games_by_loose_name("lantern valley").collect()),
+        ["Lantern Valley™"]
+    );
+    assert_eq!(
+        names(manifest.games_by_install_dir("LANTERNVALLEY").collect()),
+        ["Lantern Valley™"]
+    );
+    assert_eq!(
+        names(
+            manifest
+                .games_by_install_dir("lantern valley demo")
+                .collect()
+        ),
+        ["Lantern Valley™"]
+    );
+    // Aliases are not indexed (their target is), and nothing else matches.
+    assert_eq!(manifest.games_by_loose_name("Lantern").count(), 0);
+    assert_eq!(manifest.games_by_install_dir("Valley").count(), 0);
+}

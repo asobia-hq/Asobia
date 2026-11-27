@@ -449,7 +449,7 @@ fn steam_in_library(library: &Library, appid: u32) -> Option<GameId> {
 }
 
 /// A refusal as the protocol's error.
-fn refused(refusal: Refusal) -> RpcError {
+pub fn refused(refusal: Refusal) -> RpcError {
     let code = match &refusal {
         Refusal::Unsupported { .. } => codes::ADD_UNSUPPORTED_FILE,
         Refusal::NotFound => codes::ADD_NOT_FOUND,

@@ -292,6 +292,9 @@ fn other_copy(
         local_assets,
         cloud: CloudInfo {
             store_cloud: info.and_then(|i| i.cloud),
+            save_files: info.map(|i| i.save_files.clone()).unwrap_or_default(),
+            root_overrides: info.map(|i| i.root_overrides.clone()).unwrap_or_default(),
+            too_many_entries: info.is_some_and(|i| i.too_many_entries),
         },
         flags: CopyFlags {
             anti_cheat: None,

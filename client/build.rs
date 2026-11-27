@@ -19,6 +19,7 @@ const QML_FILES: &[&str] = &[
     "qml/pages/Library.qml",
     "qml/pages/Game.qml",
     "qml/pages/Settings.qml",
+    "qml/pages/Saves.qml",
     "qml/parts/SettingsState.qml",
     "qml/parts/SettingsNav.qml",
     "qml/parts/SettingsEntry.qml",
@@ -31,6 +32,7 @@ const QML_FILES: &[&str] = &[
     "qml/parts/WindowControls.qml",
     "qml/parts/AddGame.qml",
     "qml/SmokeAddGame.qml",
+    "qml/SmokeSaves.qml",
 ];
 
 /// One `.ts` file per language; each becomes `asobia_<lang>.qm` under `:/i18n`.

@@ -596,13 +596,23 @@ fn store_and_system_folders_and_odd_roots_are_refused() {
     places
         .set_folder(Anchor::WinDir, fx.home.path().to_path_buf())
         .unwrap();
+    // `<root>` and `<winDir>` are not refused: they are left as they are
+    // (`files_in_the_stores_folder_are_left_as_they_are`).
+    for token in ["root", "winDir"] {
+        let info = NewSnapshot {
+            roots: BTreeMap::from([(
+                RootToken::new(token).unwrap(),
+                crate::manifest::RootInfo {
+                    resolved: format!("<{token}>"),
+                },
+            )]),
+            ..new_snapshot()
+        };
+        let target = manifest_ref(&vault.begin_snapshot(info).unwrap().finish().unwrap());
+        let plan = vault.plan_restore(&target, &fx.scan(), &places).unwrap();
+        assert!(plan.replace.is_empty() && plan.add.is_empty() && plan.remove.is_empty());
+    }
     let cases = [
-        ("root", "<root>", Refusal::ProtectedRoot("root".into())),
-        (
-            "winDir",
-            "<winDir>",
-            Refusal::ProtectedRoot("winDir".into()),
-        ),
         (
             "steamUser:42",
             "<root>/userdata/<storeUserId>",
@@ -636,6 +646,53 @@ fn store_and_system_folders_and_odd_roots_are_refused() {
             "{token}"
         );
     }
+}
+
+/// Invariant 12 without refusing the whole copy: a snapshot with files in
+/// `<root>` (Steam's `userdata`, synced by Steam Cloud) restores its other
+/// files and never writes, adds or removes a file under `<root>`.
+#[test]
+fn files_in_the_stores_folder_are_left_as_they_are() {
+    let fx = Fixture::new();
+    let store = tempfile::tempdir().unwrap();
+    let mut places = fx.places.clone();
+    places
+        .set_folder(Anchor::Root, store.path().to_path_buf())
+        .unwrap();
+    let remote = store.path().join("userdata").join("1").join("remote");
+    fs::create_dir_all(&remote).unwrap();
+    fs::write(remote.join("cloud.dat"), "cloud, then").unwrap();
+    fx.set_files(&[("Game/a.sav", b"a, then")]);
+    let rules: Vec<_> = ["<home>/Game", "<root>/userdata/1/remote"]
+        .iter()
+        .map(|r| SaveRule::parse(r).unwrap())
+        .collect();
+    let scan_now = || scan(&StdFs, &places, &rules, &ScanOptions::default());
+    let target = fx.snapshot(&scan_now(), SnapshotKind::Manual);
+
+    // Both change; Steam adds a file of its own.
+    fx.set_files(&[("Game/a.sav", b"a, now")]);
+    fs::write(remote.join("cloud.dat"), "cloud, now").unwrap();
+    fs::write(remote.join("new.dat"), "new").unwrap();
+    let report = scan_now();
+    let plan = fx.vault().plan_restore(&target, &report, &places).unwrap();
+    assert_eq!(plan.replace.len(), 1);
+    assert_eq!(plan.replace[0].path.as_str(), "Game/a.sav");
+    assert!(plan.remove.is_empty(), "nothing under <root> is removed");
+    let owned: Vec<&str> = plan.client_owned.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(owned, ["userdata/1/remote/cloud.dat"]);
+    assert!(
+        plan.left_alone
+            .iter()
+            .all(|(f, why)| f.root.as_str() == "root" && *why == LeftAlone::StoreClientRoot)
+    );
+    assert_eq!(plan.left_alone.len(), 2);
+
+    let pre = fx.snapshot(&report, SnapshotKind::PreRestore);
+    fx.vault().restore(&target, &pre, &report, &places).unwrap();
+    assert_eq!(fs::read(fx.path("Game/a.sav")).unwrap(), b"a, then");
+    assert_eq!(fs::read(remote.join("cloud.dat")).unwrap(), b"cloud, now");
+    assert_eq!(fs::read(remote.join("new.dat")).unwrap(), b"new");
 }
 
 #[test]

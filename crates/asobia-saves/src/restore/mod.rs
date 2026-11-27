@@ -454,6 +454,14 @@ impl<F: Fs> Vault<F> {
 
 // ----- helpers shared by the files of this module -----------------------
 
+/// Whether a snapshot root is `<root>` or `<winDir>` in the form the scan
+/// writes: restore leaves its files as they are (invariant 12).
+fn is_protected_root(root: &RootToken, info: &RootInfo) -> bool {
+    Anchor::from_name(root.as_str())
+        .filter(|anchor| info.resolved == format!("<{}>", anchor.name()))
+        .is_some_and(|anchor| matches!(anchor, Anchor::Root | Anchor::WinDir))
+}
+
 /// The folder a snapshot root stands for on this computer, or why restore
 /// does not write there. Only `<anchor>` alone is accepted (see
 /// [`Refusal::RootNotSupported`]), and never `<root>` or `<winDir>`.
