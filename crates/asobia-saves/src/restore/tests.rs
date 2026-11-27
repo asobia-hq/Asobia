@@ -1866,3 +1866,27 @@ fn messages_never_show_absolute_paths() {
     let home = fx.home.path().to_string_lossy().into_owned();
     assert!(!shown.contains(&home), "{shown}");
 }
+
+/// The daemon settles game by game, with each game's own placeholders:
+/// `recover_restores_of` rolls back that game's journal and leaves other
+/// games' journals alone.
+#[test]
+fn recovery_of_one_game_touches_only_its_journals() {
+    let ready = crashed_in_the_swap();
+    let fx = &ready.fx;
+    let other = GameKey::new("steam-2").unwrap();
+    let vault = fx.vault();
+    assert!(
+        vault
+            .recover_restores_of(&other, &fx.places)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(vault.pending_restores().unwrap().len(), 1);
+    let game = vault.pending_restores().unwrap()[0].game.clone();
+    let recovered = vault.recover_restores_of(&game, &fx.places).unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert!(matches!(recovered[0].outcome, Ok(Settled::RolledBack)));
+    assert!(vault.pending_restores().unwrap().is_empty());
+    assert_eq!(fx.files(), as_map(NOW));
+}

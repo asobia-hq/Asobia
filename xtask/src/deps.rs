@@ -143,6 +143,7 @@ const SAVES_FS_FILES: &[&str] = &[
     "src/test_support.rs",
     "src/crash_tests.rs",
     "src/restore/tests.rs",
+    "src/restore/cloud_tests.rs",
 ];
 
 /// A workspace crate as the checks see it.
