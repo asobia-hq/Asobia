@@ -67,7 +67,10 @@ pub fn add(setup: &Setup, args: &Args, key: &str) -> Outcome {
             .collect(),
         launch: kept.as_ref().and_then(|e| e.launch.clone()),
         icon: kept.as_ref().and_then(|e| e.icon.clone()),
-        color: kept.and_then(|e| e.color),
+        color: kept.as_ref().and_then(|e| e.color.clone()),
+        // What the user said the game is (the window's "Is it X?") is not about rules either.
+        steam_app: kept.as_ref().and_then(|e| e.steam_app.clone()),
+        known_as: kept.and_then(|e| e.known_as),
     };
     let replaced = file.games.insert(key.clone(), entry).is_some();
     file.save(setup.data_dir())?;

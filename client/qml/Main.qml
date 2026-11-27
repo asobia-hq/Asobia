@@ -716,6 +716,8 @@ Window {
                     app.closeSettings()
             } else if (app.detailOpen)
                 app.closeDetail()
+            else if (savesPage.active)
+                savesPage.dismiss()
             else
                 libraryPage.search.clearSearch()
         }

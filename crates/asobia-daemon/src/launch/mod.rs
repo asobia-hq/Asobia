@@ -44,7 +44,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_api::{HostApi, InstallState, LibraryProvider};
+use asobia_api::{HostApi, HostPath, InstallState, LibraryProvider};
 use asobia_core::launch::{
     CancelFlag, Clock, EventKind, Events, GameId as CoreGameId, LaunchEvent, LaunchOptions,
     LaunchReport, LaunchRequest, Ports, PreSnapshot, Processes, SessionState, Timings, launch,
@@ -91,8 +91,18 @@ pub struct LaunchWorld {
     pub clock: Arc<dyn Clock + Send + Sync>,
     /// Makes the processes port of one launch.
     pub processes: Arc<dyn Fn() -> Box<dyn Processes + Send> + Send + Sync>,
+    /// Whether Steam runs now, given its folder: a restore into Steam Cloud's folder waits
+    /// while it does (decision D27, `docs/spec/restore.md`). Read-only, never ends Steam.
+    pub steam_running: SteamCheck,
     pub timings: Timings,
 }
+
+/// See [`LaunchWorld::steam_running`]. An error reads as "runs".
+pub type SteamCheck = Arc<dyn Fn(&HostPath) -> Result<bool, String> + Send + Sync>;
+
+/// The names of Steam's programs, for [`LaunchWorld::steam_running`]: also seen where the OS
+/// hides a process's path, or when Steam runs from another folder.
+pub const STEAM_PROGRAMS: &[&str] = &["steam.exe", "steamwebhelper.exe", "steam", "steamwebhelper"];
 
 impl LaunchWorld {
     /// The real ones: the system's clocks and processes, the pipeline's own timings.
@@ -100,6 +110,9 @@ impl LaunchWorld {
         Self {
             clock: Arc::new(SystemClock::new()),
             processes: Arc::new(|| Box::new(OsProcesses)),
+            steam_running: Arc::new(|dir| {
+                asobia_launch_host::processes::client_running(dir, STEAM_PROGRAMS)
+            }),
             timings: Timings::default(),
         }
     }

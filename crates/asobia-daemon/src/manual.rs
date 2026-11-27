@@ -8,8 +8,10 @@
 //! library.inspect {path} ─> asobia_platform::game_file::inspect
 //!     program: title, icon ─> icons/<hash>.png in the data folder
 //!     Steam link: its app, and whether the library has it
-//! library.add {path, title} ─> inspect again ─> games.json (one writer at a time)
-//!     ─> sync: ManualProvider::scan ─> asobia.db ─> Library::refresh
+//! library.add {path, title, guess?} ─> inspect again ─> games.json (one writer at a time)
+//!     guess (the user said yes to "Is it X?"): its Steam app and the manifest's name
+//!     ─> sync: ManualProvider::scan ─> asobia.db (with those as the game's external ids,
+//!        and the pictures Steam's library has for that app) ─> Library::refresh
 //! ```
 //!
 //! The file is read whole and written whole through a draft that gets its
@@ -34,8 +36,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use asobia_api::{
-    AccountsReport, CopyRecord, HostApi, HostPath, LaunchPlan, LibraryProvider, ProviderDescriptor,
-    ProviderError, ProviderHealth, ProviderId, ScanReport, ScanRequest,
+    AccountsReport, AssetKind, CopyRecord, HostApi, HostPath, LaunchPlan, LibraryProvider,
+    ProviderDescriptor, ProviderError, ProviderHealth, ProviderId, ScanReport, ScanRequest,
 };
 use asobia_platform::game_file::{self, GameFile, Program, Refusal};
 use asobia_provider_manual::games_file::{
@@ -158,6 +160,12 @@ impl ManualGames {
             .iter()
             .map(|(key, entry)| (key.clone(), entry.title.clone()))
             .collect();
+        // What the user said each game is (the window's "Is it X?"): its external ids.
+        let said: HashMap<String, Vec<(&'static str, String)>> = file
+            .games
+            .iter()
+            .map(|(key, entry)| (key.clone(), entry.external_ids()))
+            .collect();
         let now = Timestamp::now();
         let mut summary = SyncSummary {
             issues: report.health.issues.len(),
@@ -178,7 +186,7 @@ impl ManualGames {
                         .map(|t| t.trim())
                         .filter(|t| !t.is_empty())
                         .map_or_else(|| key.as_str().to_owned(), str::to_owned);
-                    let game = match w.reader().game(&key)? {
+                    let mut game = match w.reader().game(&key)? {
                         Some(mut game) => {
                             if !game.title_by_user {
                                 game.title = title;
@@ -187,6 +195,12 @@ impl ManualGames {
                         }
                         None => Game::new(key.clone(), title, now),
                     };
+                    let ids = said.get(key.as_str()).cloned().unwrap_or_default();
+                    for (namespace, id) in &ids {
+                        game.ext.insert((*namespace).to_owned(), id.clone());
+                    }
+                    let copy = with_steam_art(&w.reader(), copy, &ids)?;
+                    let copy = &copy;
                     if let Err(e) = w.put_game(&game) {
                         if skippable(&e) {
                             summary.skipped += 1;
@@ -314,6 +328,7 @@ impl ManualGames {
         {
             return Err(RpcError::new(codes::INVALID_PARAMS));
         }
+        let said = said_is(params.guess.as_ref())?;
         let program = match game_file::inspect(&params.path).map_err(refused)? {
             GameFile::Program(program) => program,
             GameFile::SteamGame { .. } => return Err(RpcError::new(codes::ADD_STEAM_GAME)),
@@ -341,6 +356,7 @@ impl ManualGames {
             });
             entry.color = icon.as_ref().and(accent_of(&program));
             entry.icon = icon;
+            (entry.steam_app, entry.known_as) = said;
             file.games.insert(key.clone(), entry);
             self.save(&file).map_err(|e| file_failed(&e, log))?;
             key
@@ -391,6 +407,70 @@ impl ManualGames {
         }
         Some((name, path.to_str()?.to_owned()))
     }
+}
+
+/// The pictures a game added by hand takes from the Steam app the user said it is: the
+/// cover, the wide art and the logo Steam keeps for that app's copies in the library
+/// (`appcache/librarycache`, read by the Steam scan), when the library has them and the
+/// program brought none of that kind. Nothing is downloaded.
+fn with_steam_art(
+    reader: &asobia_store::Reader<'_>,
+    copy: &CopyRecord,
+    ids: &[(&'static str, String)],
+) -> Result<CopyRecord, StoreError> {
+    let mut copy = copy.clone();
+    let Some(app) = ids.iter().find(|(ns, _)| *ns == "steam").map(|(_, id)| id) else {
+        return Ok(copy);
+    };
+    let Ok(steam_key) = GameKey::new(format!("steam-{app}")) else {
+        return Ok(copy);
+    };
+    let pictures = [AssetKind::Cover, AssetKind::Hero, AssetKind::Logo];
+    // Kinds the program brought itself stay its own.
+    let own: Vec<AssetKind> = copy.local_assets.iter().map(|a| a.kind).collect();
+    for steam_copy in reader.copies_of_game(&steam_key)? {
+        for asset in steam_copy.record.local_assets {
+            let there = copy.local_assets.iter().any(|a| a.path == asset.path);
+            if pictures.contains(&asset.kind) && !own.contains(&asset.kind) && !there {
+                copy.local_assets.push(asset);
+            }
+        }
+    }
+    Ok(copy)
+}
+
+/// What the user said the game is, from the guess they said yes to: its Steam app (digits
+/// only) and, for a guess of the ludusavi manifest, its name there. A guess that is not
+/// plain (a title that is empty, too long or with control characters, an app id that is
+/// not a number, a source nobody sends) is `rpc.invalid_params`.
+fn said_is(
+    guess: Option<&asobia_rpc::methods::add::IdentifyCandidate>,
+) -> Result<(Option<String>, Option<String>), RpcError> {
+    let Some(guess) = guess else {
+        return Ok((None, None));
+    };
+    let invalid = || RpcError::new(codes::INVALID_PARAMS);
+    let title = guess.title.trim();
+    if title.is_empty()
+        || title.chars().count() > MAX_ADD_TITLE_CHARS
+        || title.chars().any(char::is_control)
+    {
+        return Err(invalid());
+    }
+    let steam_app = match &guess.steam_app {
+        Some(app)
+            if app.is_empty() || app.len() > 10 || !app.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            return Err(invalid());
+        }
+        app => app.clone(),
+    };
+    let known_as = match guess.source.as_str() {
+        "ludusavi_folder" | "ludusavi_name" => Some(title.to_owned()),
+        "steam_store" if steam_app.is_some() => None,
+        _ => return Err(invalid()),
+    };
+    Ok((steam_app, known_as))
 }
 
 /// The manual provider in the daemon's provider registry (`launch/providers.rs`): each

@@ -225,25 +225,59 @@ impl SaveSources {
         }
         if let (Some(manifest), Ok(id)) = (self.manifest(), appid.parse::<u64>()) {
             for entry in manifest.games_by_steam_id(id) {
-                let mut used = false;
-                for file in entry
-                    .files
-                    .iter()
-                    .filter(|f| f.applies_on(&self.os, Some(&Store::Steam)))
-                {
-                    located.add(file.rule.clone(), Source::Ludusavi);
-                    used = true;
-                }
-                if used {
-                    for value in entry.game_placeholder_values() {
-                        if !located.game_values.iter().any(|v| v == value) {
-                            located.game_values.push(value.to_owned());
-                        }
-                    }
-                }
+                self.add_entry(&mut located, entry, Some(&Store::Steam));
             }
         }
         located
+    }
+
+    /// The guessed rules of a game added by hand that the user said is a known game (the
+    /// window's "Is it X?"): the manifest's rules for its Steam app id (`steam_app`), else
+    /// for the manifest's name of it (`known_as`, loosely), those that apply without a
+    /// store. Never Steam Cloud's: the game does not run from Steam. Empty when the user
+    /// said nothing or the manifest does not know the game (yet).
+    pub fn guessed_by_hand(&self, steam_app: Option<&str>, known_as: Option<&str>) -> Located {
+        let mut located = Located::default();
+        let Some(manifest) = self.manifest() else {
+            return located;
+        };
+        let by_id: Vec<_> = steam_app
+            .and_then(|app| app.parse::<u64>().ok())
+            .map(|id| manifest.games_by_steam_id(id).collect())
+            .unwrap_or_default();
+        let entries = if by_id.is_empty() {
+            known_as
+                .map(|name| manifest.games_by_loose_name(name).collect())
+                .unwrap_or_default()
+        } else {
+            by_id
+        };
+        for entry in entries {
+            self.add_entry(&mut located, entry, None);
+        }
+        located
+    }
+
+    /// The manifest's rules of `entry` that apply here (and in `store`), with the values of
+    /// `<game>` when any rule was taken.
+    fn add_entry(
+        &self,
+        located: &mut Located,
+        entry: &asobia_saves::ludusavi::GameEntry,
+        store: Option<&Store>,
+    ) {
+        let mut used = false;
+        for file in entry.files.iter().filter(|f| f.applies_on(&self.os, store)) {
+            located.add(file.rule.clone(), Source::Ludusavi);
+            used = true;
+        }
+        if used {
+            for value in entry.game_placeholder_values() {
+                if !located.game_values.iter().any(|v| v == value) {
+                    located.game_values.push(value.to_owned());
+                }
+            }
+        }
     }
 }
 
@@ -357,6 +391,39 @@ Some Game:
         // A manifest once read stays, even when a later download fails.
         sources.manifest_unavailable();
         assert_eq!(sources.manifest_state(), ManifestState::Ready);
+    }
+
+    /// A game added by hand that the user said is "Some Game": the manifest's rules for it
+    /// that need no store, never Steam Cloud's; by app id, else by the manifest's name.
+    #[test]
+    fn a_game_added_by_hand_gets_the_manifests_rules_once_the_user_says_what_it_is() {
+        let sources = sources();
+        assert!(
+            sources.guessed_by_hand(Some("10"), None).is_empty(),
+            "no manifest yet"
+        );
+        let manifest = LudusaviManifest::parse(MANIFEST.as_bytes()).unwrap();
+        sources.set_manifest(Arc::new(manifest));
+        let texts = |located: &Located| -> Vec<String> {
+            located
+                .rules
+                .iter()
+                .map(|r| r.rule.as_str().to_owned())
+                .collect()
+        };
+        let by_id = sources.guessed_by_hand(Some("10"), None);
+        assert_eq!(
+            texts(&by_id),
+            ["<winDocuments>/My Games/Some Game", "<base>/save"]
+        );
+        assert!(by_id.rules.iter().all(|r| r.sources == [Source::Ludusavi]));
+        assert_eq!(by_id.game_values, ["SomeGame"]);
+        assert_eq!(
+            texts(&sources.guessed_by_hand(None, Some("some game"))),
+            texts(&by_id)
+        );
+        assert!(sources.guessed_by_hand(Some("11"), None).is_empty());
+        assert!(sources.guessed_by_hand(None, None).is_empty());
     }
 
     #[test]

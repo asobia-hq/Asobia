@@ -9,10 +9,12 @@ import Asobia.App
 //
 // It checks: the rail's Saves opens the page with the games that have copies; a game opens with
 // where its saves are (both sources named, the ludusavi credit shown) and its copies; Pin pins;
-// Put back asks first with what would change (and what Steam Cloud keeps), then puts back and
-// says so; undo is there and says so; Esc closes the question; the Library comes back.
+// Put back asks first with what would change (and that Steam is open, so its cloud files wait),
+// then puts back the rest and asks to close Steam; Try again asks again (Steam now "closed"),
+// puts back and says so; undo is there and says so; Make a copy now makes one and says so, and
+// a second one with nothing changed says so; Esc closes the question; the Library comes back.
 //
-// Screenshots: ASOBIA_SMOKE_SHOT adds "-saves-open" and "-saves-ask".
+// Screenshots: ASOBIA_SMOKE_SHOT adds "-saves-open", "-saves-ask" and "-saves-steam".
 Item {
     id: s
 
@@ -68,15 +70,37 @@ Item {
             () => {
                 smoke.check("saves: Put back asks first, with what would change",
                             page.askingId === page.copies[1].id && page.plan.totals.replace === 2)
-                smoke.check("saves: the question says what Steam Cloud keeps", page.notice("saves.client_owned") === 1)
+                smoke.check("saves: the question says Steam is open, so its cloud files wait",
+                            page.notice("saves.waiting_for_steam") === 1)
                 smoke.shot("-saves-ask")
-                smoke.check("saves: Esc closes the question", page.dismiss() && page.askingId === "")
+                smoke.backend.smokeKey(Qt.Key_Escape, 0)
+            },
+            200,
+            () => {
+                smoke.check("saves: Esc closes the question and the page stays",
+                            page.askingId === "" && page.visible)
                 page.askPutBack(page.copies[1])
                 return waitUntil(() => page.plan !== null, 5000)
             },
             () => {
                 page.putBack()
                 smoke.check("saves: a restore runs", page.restoring)
+                return waitUntil(() => !page.restoring, 5000)
+            },
+            () => {
+                smoke.check("saves: Steam was open: the rest is back and I ask to close Steam ("
+                            + shell.snackbar.message + ")",
+                            page.steamWait !== null && page.steamWait.files === 1
+                            && shell.snackbar.message === qsTrId("saves.close_steam"))
+                smoke.shot("-saves-steam")
+                page.retrySteam()
+                return waitUntil(() => page.plan !== null, 5000)
+            },
+            () => {
+                smoke.check("saves: Try again asks about the same copy, Steam now closed",
+                            page.askingId === page.copies[1].id && page.steamWait === null
+                            && page.notice("saves.waiting_for_steam") === 0)
+                page.putBack()
                 return waitUntil(() => !page.restoring, 5000)
             },
             () => {
@@ -88,6 +112,19 @@ Item {
             () => {
                 smoke.check("saves: undo, and said so (" + shell.snackbar.message + ")",
                             shell.snackbar.message === qsTrId("saves.undone"))
+                page.copyNow()
+                smoke.check("saves: Make a copy now runs a copy", page.copying)
+                return waitUntil(() => !page.copying, 5000)
+            },
+            () => {
+                smoke.check("saves: a copy on request is made, and said so (" + shell.snackbar.message + ")",
+                            shell.snackbar.message === qsTrId("saves.copied"))
+                page.copyNow()
+                return waitUntil(() => !page.copying, 5000)
+            },
+            () => {
+                smoke.check("saves: nothing changed since, so no second copy, and said so (" + shell.snackbar.message + ")",
+                            shell.snackbar.message === qsTrId("saves.copy_unchanged"))
                 page.toggle(s.steamGame)
                 smoke.check("saves: the game closes again", page.openId === "")
                 shell.navRail.current = 0

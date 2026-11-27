@@ -4,7 +4,8 @@
 //! Saves.qml -> backend.savesRequest(tag, method, params JSON)
 //!   -> request(link, method, params): one of METHODS, params checked by their own type
 //!   -> savesAnswer(tag, result JSON, "") or (tag, "", error kind)
-//! events thread: job.progress (saves.restore, saves.undo, final) -> News::SavesJob
+//! events thread: job.progress (saves.restore, saves.undo, saves.snapshot, final)
+//!   -> News::SavesJob (with `waiting_for_steam` of a restore's result)
 //! ```
 //!
 //! Only the methods in [`METHODS`] go out; anything else is refused here (`link.unsupported`),
@@ -16,7 +17,8 @@ use asobia_rpc::error::looks_like_method_name;
 use asobia_rpc::method::Method;
 use asobia_rpc::methods::events::{JobProgressEvent, JobState};
 use asobia_rpc::methods::saves::{
-    SavesList, SavesLocations, SavesOverview, SavesPin, SavesRestore, SavesRestorePlan, SavesUndo,
+    SavesList, SavesLocations, SavesOverview, SavesPin, SavesRestore, SavesRestorePlan,
+    SavesSnapshot, SavesUndo,
 };
 use asobia_rpc::{CallError, Notification};
 use serde_json::Value;
@@ -36,6 +38,7 @@ pub const METHODS: &[&str] = &[
     SavesRestorePlan::NAME,
     SavesRestore::NAME,
     SavesUndo::NAME,
+    SavesSnapshot::NAME,
 ];
 
 /// Whether the daemon answers the page (minor 6 and the feature).
@@ -76,14 +79,18 @@ pub fn request(link: &Link, method: &str, params: Value) -> Result<Value, String
         m if m == SavesRestorePlan::NAME => call::<SavesRestorePlan>(link, params),
         m if m == SavesRestore::NAME => call::<SavesRestore>(link, params),
         m if m == SavesUndo::NAME => call::<SavesUndo>(link, params),
+        m if m == SavesSnapshot::NAME => call::<SavesSnapshot>(link, params),
         _ => Err("link.unsupported".to_owned()),
     }
 }
 
-/// The end of a restore or an undo, from `job.progress`; `None` for anything else.
+/// The end of a restore, an undo or a copy on request, from `job.progress`; `None` for
+/// anything else.
 pub fn news(event: &Notification) -> Option<News> {
     let progress = event.event::<JobProgressEvent>()?.ok()?.payload;
-    if progress.operation != SavesRestore::NAME && progress.operation != SavesUndo::NAME {
+    if ![SavesRestore::NAME, SavesUndo::NAME, SavesSnapshot::NAME]
+        .contains(&progress.operation.as_str())
+    {
         return None;
     }
     let state = match progress.state {
@@ -103,11 +110,27 @@ pub fn news(event: &Notification) -> Option<News> {
             }
         })
         .unwrap_or_default();
+    // Files of Steam Cloud's folder left as they are while Steam runs (D27).
+    let waiting = progress
+        .result
+        .as_ref()
+        .and_then(|r| r.get("waiting_for_steam"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    // A copy on request that found nothing changed: `{snapshot: null}`.
+    let unchanged = progress.operation == SavesSnapshot::NAME
+        && progress
+            .result
+            .as_ref()
+            .and_then(|r| r.get("snapshot"))
+            .is_some_and(serde_json::Value::is_null);
     Some(News::SavesJob {
         game: progress.game?.0,
         operation: progress.operation,
         state,
         error_kind,
+        waiting,
+        unchanged,
     })
 }
 
@@ -161,6 +184,27 @@ mod tests {
                 (state, error_kind.as_str()),
                 ("failed", "saves.plan_changed")
             ),
+            other => panic!("{other:?}"),
+        }
+        // A restore while Steam runs says how many cloud files wait.
+        let mut done = note("saves.restore", "done");
+        done.params.remove("error");
+        done.params.insert(
+            "result".into(),
+            serde_json::json!({"undo": "u", "waiting_for_steam": 2}),
+        );
+        match news(&done) {
+            Some(News::SavesJob { state, waiting, .. }) => {
+                assert_eq!((state, waiting), ("done", 2))
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut same = note("saves.snapshot", "done");
+        same.params.remove("error");
+        same.params
+            .insert("result".into(), serde_json::json!({"snapshot": null}));
+        match news(&same) {
+            Some(News::SavesJob { unchanged, .. }) => assert!(unchanged),
             other => panic!("{other:?}"),
         }
         assert_eq!(news(&note("game.launch", "failed")), None);

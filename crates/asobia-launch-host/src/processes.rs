@@ -172,3 +172,31 @@ fn port_error(err: ProcessError) -> PortError {
     // Process errors never hold paths or names (`docs/spec/processes.md`).
     PortError::new(kind, describe(&err))
 }
+
+/// Whether a store client runs now (read-only; nothing is ended): a process whose program
+/// lies in the client's folder `dir`, or, wherever it runs from, one in this session named
+/// like one of `names` (letter case aside on Windows). The second half also catches a client
+/// whose program path the OS hides (an elevated one) or that runs from another copy. Errs
+/// towards "runs": a process list that cannot be read is an error, which callers take as
+/// "runs". The error carries no path.
+pub fn client_running(dir: &HostPath, names: &[&str]) -> Result<bool, String> {
+    let processes = asobia_platform::processes::snapshot().map_err(|e| describe(&e))?;
+    let in_dir = InstallDirMatcher::new([path(dir)]).or_by_name_when_hidden(names);
+    if !in_dir.find(&processes).is_empty() {
+        return Ok(true);
+    }
+    let session = asobia_platform::processes::current_session();
+    let windows = asobia_platform::host_os() == asobia_api::HostOs::Windows;
+    Ok(processes.iter().any(|process| {
+        let name = process.exe_name.to_string_lossy();
+        session.is_some()
+            && process.session == session
+            && names.iter().any(|wanted| {
+                if windows {
+                    wanted.eq_ignore_ascii_case(&name)
+                } else {
+                    *wanted == name
+                }
+            })
+    }))
+}

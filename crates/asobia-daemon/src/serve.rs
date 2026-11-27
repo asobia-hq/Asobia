@@ -167,6 +167,9 @@ pub fn run_with_launch(
         sources: Arc::clone(&sources),
         log: Arc::clone(&log),
     }));
+    // Once the first scan is in (it brings the Steam account ids the placeholders need):
+    // restores a crash cut off are settled, so no game stays refused.
+    let recovering = Arc::clone(&launcher);
     spawn_scan(
         store.clone(),
         steam,
@@ -175,6 +178,7 @@ pub fn run_with_launch(
         Arc::clone(&library),
         Arc::clone(&sources),
         Arc::clone(&log),
+        Box::new(move || recovering.recover_unfinished_restores()),
     );
 
     let identify_fetch = Arc::clone(&outside.fetch);
@@ -322,7 +326,12 @@ fn spawn_ludusavi(
 }
 
 /// The first scan, on its own thread: listings wait for it (up to
-/// `methods::FIRST_SCAN_WAIT`) while the channel already answers.
+/// `methods::FIRST_SCAN_WAIT`) while the channel already answers. `after` runs on the
+/// same thread once the library is ready (the start-up recovery of restores).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site; the scan's parts, a struct would only move the list"
+)]
 fn spawn_scan(
     store: Store,
     steam: SteamProvider,
@@ -331,6 +340,7 @@ fn spawn_scan(
     library: Arc<Library>,
     sources: Arc<SaveSources>,
     log: Arc<Log>,
+    after: Box<dyn FnOnce() + Send>,
 ) {
     let scan_log = Arc::clone(&log);
     let scan_library = Arc::clone(&library);
@@ -376,6 +386,7 @@ fn spawn_scan(
                 Err(e) => scan_log.line(&format!("cannot read the library: {}", e.key())),
             }
             scan_library.mark_ready();
+            after();
         });
     if spawned.is_err() {
         log.line("cannot start the scan thread; serving the last run's library");

@@ -12,6 +12,13 @@ import Asobia.App
 //   yes runs the restore as a job (`savesJobEnded`). Every restore takes a copy of the files
 //   as they are first, so "Undo the last put back" is always there after one.
 // - Files in Steam's own folder are never put back (the plan says how many); the page says so.
+//   The game's Steam Cloud folder is the exception (D27): put back only while Steam is closed.
+//   A restore while Steam runs puts back the rest, and the page asks to close Steam, with a
+//   "Try again" that asks about the same copy again.
+// - "Make a copy now" (`saves.snapshot`) copies the saves as they are; the daemon refuses it
+//   while the game runs, and makes none when nothing changed since the newest copy.
+// - Games no longer in the library are listed too (their copies stay); putting one back works
+//   when their rules are known, otherwise the plan's refusal says why.
 // - Rules from the ludusavi manifest name their source: PCGamingWiki, CC BY-NC-SA.
 // - Without the 1.6 daemon the page says calmly that it cannot show the copies.
 Item {
@@ -38,6 +45,12 @@ Item {
     property string askingId: ""
     property var plan: null
     property bool restoring: false
+    // The copy a restore runs for, and, after one that found Steam running, the copy whose
+    // cloud files wait and how many: {copy, files}, or null.
+    property string restoringId: ""
+    property var steamWait: null
+    // A copy on request runs.
+    property bool copying: false
 
     onActiveChanged: if (active) refresh()
 
@@ -62,6 +75,7 @@ Item {
     function toggle(id) {
         askingId = ""
         plan = null
+        steamWait = null
         if (openId === id) {
             openId = ""
             return
@@ -70,6 +84,15 @@ Item {
         places = null
         copies = []
         loadGame(id)
+    }
+    // After Steam was closed: the same copy's question again (its plan now has the cloud files).
+    function retrySteam() {
+        if (!steamWait || restoring)
+            return
+        const copy = copies.find(c => c.id === steamWait.copy)
+        steamWait = null
+        if (copy)
+            askPutBack(copy)
     }
     function askPutBack(copy) {
         askingId = copy.id
@@ -80,6 +103,7 @@ Item {
         if (!plan || restoring)
             return
         restoring = true
+        restoringId = askingId
         ask("restore", "saves.restore", { game: openId, snapshot: askingId, plan: plan.plan })
     }
     function undo() {
@@ -87,6 +111,12 @@ Item {
             return
         restoring = true
         ask("undo", "saves.undo", { game: openId })
+    }
+    function copyNow() {
+        if (copying || restoring)
+            return
+        copying = true
+        ask("snapshot", "saves.snapshot", { game: openId })
     }
     // Esc on the page: closes the question. False when there was nothing to close.
     function dismiss() {
@@ -126,6 +156,12 @@ Item {
                 if (kind !== "")
                     page.shell.notify(page.saveError(kind), "info")
                 page.refresh()
+            } else if (tag === "snapshot") {
+                // The job's end comes as savesJobEnded; a refusal at once comes here.
+                if (kind !== "") {
+                    page.copying = false
+                    page.shell.notify(page.saveError(kind), "info")
+                }
             } else if (tag === "restore" || tag === "undo") {
                 // The job's end comes as savesJobEnded; a refusal at once comes here.
                 if (kind !== "") {
@@ -134,13 +170,34 @@ Item {
                 }
             }
         }
-        function onSavesJobEnded(game, operation, state, kind) {
+        function onSavesJobEnded(game, operation, state, kind, outcome) {
             if (game !== page.openId)
                 return
+            // { waiting: files of Steam Cloud left while Steam runs, unchanged: no copy needed }
+            const result = JSON.parse(outcome)
+            const waiting = result.waiting || 0
+            const unchanged = result.unchanged === true
+            if (operation === "saves.snapshot") {
+                page.copying = false
+                if (state !== "done")
+                    page.shell.notify(page.saveError(kind), "info")
+                else if (unchanged)
+                    //% "Nothing changed since the last copy, so I didn't make another one."
+                    page.shell.notify(qsTrId("saves.copy_unchanged"), "info")
+                else
+                    //% "I made a copy of the saves."
+                    page.shell.notify(qsTrId("saves.copied"), "history")
+                page.refresh()
+                return
+            }
             page.restoring = false
             page.askingId = ""
             page.plan = null
-            if (state === "done")
+            page.steamWait = state === "done" && operation === "saves.restore" && waiting > 0
+                             ? { copy: page.restoringId, files: waiting } : null
+            if (page.steamWait)
+                page.shell.notify(qsTrId("saves.close_steam"), "info")
+            else if (state === "done")
                 page.shell.notify(operation === "saves.undo"
                                   //% "The saves are back as they were before."
                                   ? qsTrId("saves.undone")
@@ -428,15 +485,49 @@ Item {
                 //% "Copies of the saves"
                 title: qsTrId("saves.copies_title")
             }
-            Button {
-                visible: page.hasUndo
-                enabled: !page.restoring
-                variant: "text"
-                icon: "history"
-                //% "Undo the last put back"
-                label: qsTrId("saves.undo")
-                Accessible.name: label
-                onClicked: page.undo()
+            // A restore found Steam running: the rest is back, its cloud files wait.
+            SettingRow {
+                width: parent.width
+                visible: page.steamWait !== null
+                icon: "cloud_sync"
+                //% "Close Steam so I can put back the saves from its cloud."
+                title: qsTrId("saves.close_steam")
+                //% "%n file(s) in Steam Cloud are still as they were. The rest of the copy is back."
+                supporting: qsTrId("saves.close_steam_files", page.steamWait ? page.steamWait.files : 0)
+                first: true
+                last: true
+                Button {
+                    variant: "tonal"
+                    icon: "history"
+                    enabled: !page.restoring
+                    //% "Try again"
+                    label: qsTrId("saves.retry")
+                    Accessible.name: label
+                    onClicked: page.retrySteam()
+                }
+            }
+            Row {
+                spacing: 8
+                Button {
+                    visible: page.places !== null && page.places.rules.length > 0
+                    enabled: !page.copying && !page.restoring
+                    variant: "tonal"
+                    icon: "inventory_2"
+                    //% "Make a copy now"
+                    label: qsTrId("saves.copy_now")
+                    Accessible.name: label
+                    onClicked: page.copyNow()
+                }
+                Button {
+                    visible: page.hasUndo
+                    enabled: !page.restoring
+                    variant: "text"
+                    icon: "history"
+                    //% "Undo the last put back"
+                    label: qsTrId("saves.undo")
+                    Accessible.name: label
+                    onClicked: page.undo()
+                }
             }
             Column {
                 width: parent.width
@@ -504,6 +595,15 @@ Item {
                                 wrapMode: Text.WordWrap
                                 //% "I don't touch %n file(s) in Steam's own folder: Steam Cloud brings those back."
                                 text: qsTrId("saves.plan_client_owned", page.notice("saves.client_owned"))
+                            }
+                            M3Text {
+                                width: parent.width
+                                visible: page.notice("saves.waiting_for_steam") > 0
+                                role: "bodySmall"
+                                color: Theme.contentSurfaceVariant
+                                wrapMode: Text.WordWrap
+                                //% "Steam is open, so I'll leave %n file(s) in its cloud as they are for now. Close Steam to put those back too."
+                                text: qsTrId("saves.plan_waiting_for_steam", page.notice("saves.waiting_for_steam"))
                             }
                             Row {
                                 spacing: 8
