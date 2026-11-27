@@ -264,10 +264,10 @@ and the snapshots, the art ends in exactly the page's colour; on Back the conten
 before the window has shrunk much and the window lands on the cover; a game with only a
 cover, one with nothing (the game's colours) and one that is not installed (Download, the
 title in words) get their stand-ins; with less motion the page only fades, at the pane's
-size, and the library neither recedes nor blurs; and in a live resize (80 frames) the grid follows
-in layout steps, at most one per
-`Theme.layoutStep`, with card widths on the step, the cards gliding and scaling into each, and
-the layout fitting the width at rest; then ten random drags (seeded by `ASOBIA_SMOKE_SEED`, or
+size, and the library neither recedes nor blurs; and in a live resize (80 frames) the cards
+follow the window every frame (a card's shown width is the width the row has room for), the grid
+is laid out again at most once per `Theme.layoutStep`, a new column count makes the cards glide
+and scale on springs, and at rest the layout fits the width exactly; then ten random drags (seeded by `ASOBIA_SMOKE_SEED`, or
 the clock; the seed is logged) stop at random widths and moments, and at rest the grid must
 show the layout computed fresh for the final width: the page's layout, the columns GridView
 really lays out and every card's slot (one `settle:` line per drag in the log). The settings

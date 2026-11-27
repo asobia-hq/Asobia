@@ -843,8 +843,20 @@ Item {
             const now = Date.now()
             const grid = smoke.shell.grid
             const c = grid.itemAtIndex(0)
+            // The first card's width on screen, the width a grid that follows the window
+            // fluidly would give it (the layout's columns, unquantised), and how many of the
+            // cards' springs run this frame.
+            const page = smoke.page
+            const room = page.layoutWidth - 2 * page.side
+            const fluid = (room - (grid.columns - 1) * Theme.gridGap) / grid.columns
+            let springs = 0
+            for (const k of grid.contentItem.children)
+                if (k.cardWidth !== undefined && k.visible)
+                    springs += k.springsRunning()
             smoke.backend.log("bench frame " + frames + " dt " + (now - last) + " w " + Math.round(smoke.shell.width)
-                              + " card " + (c ? c.cardWidth.toFixed(1) : "-") + " cols " + grid.columns)
+                              + " card " + (c ? c.cardWidth.toFixed(1) : "-") + " cols " + grid.columns
+                              + " vis " + (c ? (c.cardWidth * c.shownScale).toFixed(2) : "0")
+                              + " ideal " + fluid.toFixed(2) + " springs " + springs + " glide " + (c && c.gliding ? 1 : 0))
             last = now
             frames += 1
             if (leg >= legs.length) {
@@ -2809,9 +2821,10 @@ Item {
                     Theme.feather = pageWas.feather
                 },
                 300,
-                // A live resize, one step per frame: the grid follows in layout steps, at most
-                // one per Theme.layoutStep, the cards glide and scale into each on springs, and
-                // at rest the layout fits the width.
+                // A live resize, one step per frame: the cards on screen follow the window every
+                // frame (their shown width is the width the row has room for), the grid is laid
+                // out again at most once per Theme.layoutStep, a new column count makes the
+                // cards glide and scale on springs, and at rest the layout fits the width.
                 () => { resize.begin(); return "wait" },
                 600,
                 () => {
@@ -2820,12 +2833,15 @@ Item {
                     const allowed = Math.ceil(resize.elapsed / Theme.layoutStep) + 1
                     smoke.backend.log("resize: " + resize.frames + " frames in " + resize.elapsed + " ms, frame time mean "
                                       + resize.mean().toFixed(1) + " ms, max " + resize.max() + " ms")
-                    smoke.check("live resize: the grid follows in steps (" + resize.steps + " in "
-                                + resize.elapsed + " ms, at most " + allowed + ")", resize.steps >= 2 && resize.steps <= allowed)
-                    smoke.check("live resize: card widths are whole steps of " + page.cardWidthStep + " px", !resize.offStep)
-                    smoke.check("live resize: cards glide and scale on springs (largest scale "
+                    smoke.check("live resize: the grid is laid out in steps (" + resize.steps + " in "
+                                + resize.elapsed + " ms, at most " + allowed + "; " + resize.jumps + " new column counts)",
+                                resize.steps >= 2 && resize.steps <= allowed)
+                    smoke.check("live resize: the cards follow the window every frame (" + resize.fluidFrames
+                                + " frames, shown width at most " + resize.maxFluidOff.toFixed(2) + " px off)",
+                                resize.fluidFrames > 40 && resize.maxFluidOff < 0.5)
+                    smoke.check("live resize: a new column count makes the cards glide and scale on springs (largest scale "
                                 + resize.maxScaleOff.toFixed(3) + " off, largest offset " + Math.round(resize.maxShift) + " px)",
-                                resize.maxScaleOff > 0.005 && resize.maxShift > 1)
+                                resize.jumps > 0 && resize.maxScaleOff > 0.005 && resize.maxShift > 1)
                     smoke.check("live resize: at rest the layout fits the width (" + grid.columns + " x " + grid.cardW + " px)",
                                 c !== null && grid.columns === want.columns && grid.cardW === want.cardW
                                 && c.cardWidth === grid.cardW && Math.abs(c.shownScale - 1) < 0.002 && Math.abs(c.body.x) < 0.5)
@@ -3156,9 +3172,10 @@ Item {
             }
         }
 
-        // The live resize: 80 frames, 8 px narrower each. Counts the grid's layout steps and
-        // notes, over the first 30 cards, whether a card width was off the step and how far the
-        // cards were scaled and moved by their springs.
+        // The live resize: 80 frames, 8 px narrower each. Counts the grid's layout steps (and,
+        // apart, the new column counts) and notes, over the first 30 cards, how far a card's
+        // shown width was from the width the row has room for while it followed the window
+        // (not gliding), and how far the cards were scaled and moved by their springs.
         FrameAnimation {
             id: resize
             property real w0: 0
@@ -3168,8 +3185,10 @@ Item {
             property real began: 0
             property real elapsed: 0
             property int steps: 0
+            property int jumps: 0
             property var lastLayout: null
-            property bool offStep: false
+            property real maxFluidOff: 0
+            property int fluidFrames: 0
             property real maxScaleOff: 0
             property real maxShift: 0
             running: false
@@ -3179,8 +3198,10 @@ Item {
                 frames = 0
                 times = []
                 steps = 0
+                jumps = 0
                 lastLayout = smoke.page.layout
-                offStep = false
+                maxFluidOff = 0
+                fluidFrames = 0
                 maxScaleOff = 0
                 maxShift = 0
                 last = Date.now()
@@ -3194,17 +3215,23 @@ Item {
                 if (frames > 0)
                     times.push(now - last)
                 last = now
-                if (smoke.page.layout !== lastLayout) {
-                    steps += 1
-                    lastLayout = smoke.page.layout
+                const page = smoke.page
+                if (page.layout !== lastLayout) {
+                    if (page.layout.columns !== lastLayout.columns)
+                        jumps += 1
+                    else
+                        steps += 1
+                    lastLayout = page.layout
                 }
+                if (page.fluid)
+                    fluidFrames += 1
                 const grid = smoke.shell.grid
                 for (let i = 0; i < Math.min(30, grid.count); i++) {
                     const c = grid.itemAtIndex(i)
                     if (!c)
                         continue
-                    if (c.cardWidth % smoke.page.cardWidthStep !== 0)
-                        offStep = true
+                    if (page.fluid && !c.gliding)
+                        maxFluidOff = Math.max(maxFluidOff, Math.abs(c.cardWidth * c.shownScale - page.fluidW))
                     maxScaleOff = Math.max(maxScaleOff, Math.abs(c.shownScale - 1))
                     maxShift = Math.max(maxShift, Math.hypot(c.body.x, c.body.y))
                 }

@@ -410,10 +410,13 @@ QtObject {
     readonly property real windowGlyph: 10            // box of a window button's glyph (px)
     readonly property real windowGlyphStroke: 1.5      // its line width
     readonly property real windowGlyphCorner: 2        // corners of the maximise square
-    // While the window is being resized, the library grid takes a new layout (column count,
-    // card size) at most this often; the cards then glide into it on springs (a wait between
-    // steps, not motion).
+    // While the window is being resized, the library grid is laid out again at most this
+    // often (the cards on screen follow every frame meanwhile), and this long after the last
+    // change it takes its exact layout at rest (a wait between steps, not motion).
     readonly property int layoutStep: 120
+    // A card width that changes by more than this (px) from one frame to the next is a jump
+    // (maximise, snap), not a drag: the cards glide into it on springs instead of following.
+    readonly property real layoutJump: 12
     // One line of a mouse wheel notch in the library grid (px); a notch scrolls the system's
     // lines per notch (3 by default) of these.
     readonly property real wheelLine: 40
