@@ -170,7 +170,7 @@ the user) decides:
 
 | Warning | When |
 |---|---|
-| whole known folder | a rule is a folder placeholder with nothing after it, or with only `**` (`<winDocuments>`, `<home>/**`) |
+| whole known folder | a rule is a folder placeholder with nothing after it, or with only `**`, `*`, `?` and dots (`<winDocuments>`, `<home>/**`, `<home>/**/*.*`) |
 | many bytes | the files found add up to more than the byte limit |
 | many files | more files than the file limit; **the scan stops there** |
 
@@ -207,9 +207,12 @@ from any layer has unknown saves: a launch asks first
 (`launch.unknown_save_paths`).
 
 Rules a guessed layer gives are never a whole known folder: a rule that is
-a folder placeholder alone, or a placeholder with only `**` after it
-(`<base>`, `<winDocuments>/**`), is dropped and counted with the reason
-`whole_folder`. A whole game folder can be many gigabytes; only a person
+a folder placeholder alone, or a placeholder with only `**` and names of
+wildcards and dots after it (`<base>`, `<winDocuments>/**`,
+`<home>/**/*.*`: `*.*` is every file), is dropped and counted with the
+reason `whole_folder`. A Steam Cloud root that is itself a shared folder
+(`WinSavedGames`, `MacAppSupport`, `MacDocuments`) needs a name of the
+entry's own after it too. A whole game folder can be many gigabytes; only a person
 may ask for it.
 
 ## Paths from Steam Cloud (layer 1)
