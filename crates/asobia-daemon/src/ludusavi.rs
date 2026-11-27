@@ -9,6 +9,7 @@
 //!     200              -> into a draft; read the draft (a file that does not read is
 //!                         thrown away, the old copy stays); the draft replaces the copy
 //!     failure          -> the old copy, if any; asked again after an hour
+//!   a copy said current that does not read -> downloaded again, without validators
 //!   -> SaveSources::set_manifest, or manifest_unavailable when there is no copy
 //! ```
 //!
@@ -153,16 +154,25 @@ pub fn refresh_and_load(
     let recent = |at: Option<Timestamp>, within: SignedDuration| {
         at.is_some_and(|at| now.duration_since(at) < within && at <= now)
     };
-    let outcome = if have_copy && recent(state.checked_at, CHECK_EVERY) {
+    let mut outcome = if have_copy && recent(state.checked_at, CHECK_EVERY) {
         Refreshed::Fresh
     } else if recent(state.failed_at, RETRY_AFTER) {
         Refreshed::Failed("ludusavi.retry_later")
     } else {
         download(&dir, fetch, &mut state, have_copy, now)
     };
-    write_state(&dir, &state);
     let started = Instant::now();
-    match read_manifest(&copy) {
+    let mut read = read_manifest(&copy);
+    if read.is_err() && matches!(outcome, Refreshed::Fresh | Refreshed::NotModified) {
+        // The copy said current does not read (damaged, or a stricter reader
+        // since): its validators would only earn 304s for ever. Forget them
+        // and download it once more in full.
+        state = State::default();
+        outcome = download(&dir, fetch, &mut state, false, now);
+        read = read_manifest(&copy);
+    }
+    write_state(&dir, &state);
+    match read {
         Ok(manifest) => {
             log.line(&format!(
                 "ludusavi: {outcome:?}, {} entries read in {} ms",
@@ -396,6 +406,37 @@ Some Game:
         let outcome = refresh_and_load(data.path(), &server, &sources, &log, day(3));
         assert_eq!(outcome, Refreshed::Failed("ludusavi.retry_later"));
         assert_eq!(server.asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// Red team: a copy that no longer reads (damaged on disk, or a stricter
+    /// reader in a newer Asobia) kept its ETag, so every check earned a 304
+    /// and the manifest stayed unavailable until the file changed upstream.
+    #[test]
+    fn a_copy_that_does_not_read_is_downloaded_again() {
+        let data = tempfile::tempdir().unwrap();
+        let log = quiet_log(data.path());
+        let server = FakeServer::new(Ok(MANIFEST.as_bytes()));
+        refresh_and_load(
+            data.path(),
+            &server,
+            &SaveSources::new(HostOs::Windows),
+            &log,
+            day(0),
+        );
+        let copy = data
+            .path()
+            .join("cache")
+            .join("ludusavi")
+            .join(MANIFEST_FILE);
+        for at in [day(0), day(1)] {
+            // The same day (checked recently) and a day later (a 304 would come).
+            fs::write(&copy, "- not: [a map").unwrap();
+            let sources = SaveSources::new(HostOs::Windows);
+            let outcome = refresh_and_load(data.path(), &server, &sources, &log, at);
+            assert_eq!(outcome, Refreshed::Downloaded, "{at}");
+            assert_eq!(sources.guessed(Some("10")).rules.len(), 1, "{at}");
+            assert_eq!(*server.sent_etag.lock().unwrap(), None, "{at}");
+        }
     }
 
     #[test]
