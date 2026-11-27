@@ -14,7 +14,14 @@ Item {
     // The app's destinations, [{ icon, label }], and every text the rail shows: the kit
     // knows no words of its own (strings are translated by the app with qsTrId).
     property var destinations: []
+    // Continue: the last played game. Not shown without one.
+    property bool continueShown: false
+    property string continueTitle: ""
+    // Its cover (a URL, "" for none: the two tones of its generated cover in `continueHue`).
+    property string continueCover: ""
+    property real continueHue: 0.6
     property string continueLabel: ""
+    // What the tooltip and screen readers say: the game and its time played.
     property string continueTip: ""
     property string expandTip: ""
     property string collapseTip: ""
@@ -26,20 +33,48 @@ Item {
     readonly property real e: Math.max(0, Math.min(1.08, morph.value))
     // True while the rail grows or shrinks.
     readonly property bool moving: morph.moving
-    readonly property real collapsedWidth: 96
+    // The collapsed rail is M3's 96 px, or wider when a destination's label would not fit
+    // under its icon (its bold form, with `labelMargin` on each side): the labels are never
+    // cut (Russian "Библиотека" and "Сохранения" were, 27.11.2026). Measured from the texts
+    // as they are set, so a language or a font with wider letters widens the rail.
+    readonly property real labelMargin: 6
+    readonly property real collapsedWidth: Math.max(96, Math.ceil(labelMeasure.widest + 2 * labelMargin))
+    Column {
+        id: labelMeasure
+        visible: false
+        readonly property real widest: {
+            let w = 0
+            for (let i = 0; i < labelRepeater.count; i++) {
+                const t = labelRepeater.itemAt(i)
+                if (t)
+                    w = Math.max(w, t.implicitWidth)
+            }
+            return w
+        }
+        Repeater {
+            id: labelRepeater
+            model: rail.destinations
+            delegate: M3Text {
+                required property var modelData
+                role: "labelMedium"
+                emphasized: true
+                text: modelData.label
+            }
+        }
+    }
     readonly property real expandedWidth: 232
 
     // Fitting the window's height: no two parts ever overlap. A short window first takes the
     // room from the gaps (above the destinations 36 down to 12 px, below the bottom buttons
     // 20 down to 12, between the destinations and those buttons at least 12); that is enough
-    // down to the window's minimum height (600 px) with four destinations. Shorter still (a
-    // screen smaller than the window, or more destinations), the destinations scroll between
-    // the continue button and the bottom buttons. Only they do: the empty parts above and
+    // down to the window's minimum height (600 px) with the Continue cover and four
+    // destinations. Shorter still (a screen smaller than the window, or more destinations),
+    // the destinations scroll between the continue button and the bottom buttons. Only they do: the empty parts above and
     // below keep moving the window (WindowFrame's drag areas).
     readonly property real minGap: 12
     readonly property real fullTopGap: 36
     readonly property real fullBottomMargin: 20
-    readonly property real headBottom: fab.y + fab.height
+    readonly property real headBottom: fab.visible ? fab.y + fab.height : menu.y + menu.height
     // 1 with the full gaps, 0 with the smallest (minGap for each of the three).
     readonly property real fit: Math.max(0, Math.min(1,
         (height - headBottom - items.height - foot.height - 3 * minGap)
@@ -64,7 +99,7 @@ Item {
     // Brand mark (BrandMark.qml), the one decorative shape of the shell.
     Item {
         id: brand
-        x: 28 + (20 - 28) * rail.e
+        x: (rail.collapsedWidth - width) / 2 + (20 - (rail.collapsedWidth - width) / 2) * rail.e
         y: 20
         width: 40
         height: 40
@@ -94,7 +129,7 @@ Item {
 
     IconButton {
         id: menu
-        x: 24 + (16 - 24) * rail.e
+        x: (rail.collapsedWidth - size) / 2 + (16 - (rail.collapsedWidth - size) / 2) * rail.e
         y: 76
         size: 48
         icon: rail.expanded ? "menu_open" : "menu"
@@ -102,71 +137,165 @@ Item {
         onClicked: rail.expanded = !rail.expanded
     }
 
-    // FAB → extended FAB: continue the last played game.
+    // Continue: the last played game, as a small cover with a play badge in its corner. Under
+    // the pointer (or the keyboard's focus) the cover grows a little on a spring and a play
+    // button shows in its middle; the tooltip names the game and its time played. In the
+    // expanded rail it is a row: the cover, the game's name and "Continue". Without a last
+    // game it is not there at all (and the destinations move up).
     Item {
         id: fab
-        x: 20 + (16 - 20) * rail.e
-        y: 136
-        height: 56
-        width: 56 + (rail.width - 32 - 56) * Math.max(0, rail.e)
+        readonly property real coverW: Theme.railCoverWidth
+        readonly property real coverH: Math.round(coverW * 1.5)
+        readonly property bool hot: fabHover.hovered || (activeFocus && Theme.keyboard)
         readonly property bool pressed: fabTap.pressed
-        activeFocusOnTab: true
+        readonly property alias cover: coverBox
+        x: (rail.collapsedWidth - coverW) / 2 + (16 - (rail.collapsedWidth - coverW) / 2) * rail.e
+        y: 136
+        height: coverH
+        width: coverW + (rail.width - 32 - coverW) * Math.max(0, Math.min(1, rail.e))
+        visible: rail.continueShown
+        activeFocusOnTab: visible
         Accessible.role: Accessible.Button
         Accessible.name: rail.continueTip
         Accessible.onPressAction: rail.continueRequested()
+
         Spring {
-            id: fabCorner
+            id: fabGrow
             motion: "spatialFast"
-            epsilon: 0.05
-            target: fab.pressed ? Theme.cornerMedium : Theme.cornerLarge
+            epsilon: 0.001
+            target: fab.pressed ? 0.98 : (fab.hot && !Theme.reducedMotion ? Theme.railCoverGrow : 1)
         }
-        RectangularShadow {
+        Spring {
+            id: fabHot
+            motion: "effectsDefault"
+            target: fab.hot ? 1 : 0
+        }
+
+        // The row's container in the expanded rail (none in the collapsed one).
+        Surface {
+            id: fabRow
             anchors.fill: parent
-            radius: fabCorner.value
-            offset.y: fabHover.hovered ? 4 : 2
-            blur: fabHover.hovered ? 10 : 6
-            color: Theme.alpha(Theme.shadow, 0.28)
-        }
-        Rectangle {
-            anchors.fill: parent
-            radius: fabCorner.value
-            color: Theme.primaryContainer
-        }
-        StateLayer {
-            radius: fabCorner.value
-            color: Theme.contentPrimaryContainer
-            hovered: fabHover.hovered
-            pressed: fab.pressed
-            focused: fab.activeFocus && Theme.keyboard
-            pressX: fabTap.point.pressPosition.x
-            pressY: fabTap.point.pressPosition.y
-        }
-        Icon {
-            x: 16
-            anchors.verticalCenter: parent.verticalCenter
-            name: "play_arrow"
-            filled: true
-            color: Theme.contentPrimaryContainer
-        }
-        M3Text {
-            x: 52
-            anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - x - 16
-            role: "labelLarge"
-            emphasized: true
-            text: rail.continueLabel
-            color: Theme.contentPrimaryContainer
-            elide: Text.ElideRight
+            anchors.margins: -4
+            role: "surfaceContainerHigh"
+            radius: Theme.cornerLarge
             opacity: Math.max(0, Math.min(1, rail.e * 2 - 1))
             visible: opacity > 0.01
         }
+        StateLayer {
+            anchors.fill: fabRow
+            radius: Theme.cornerLarge
+            color: Theme.contentSurface
+            hovered: fabHover.hovered && rail.e > 0.5
+            pressed: fab.pressed && rail.e > 0.5
+            pressX: fabTap.point.pressPosition.x + 4
+            pressY: fabTap.point.pressPosition.y + 4
+        }
+
+        Item {
+            id: coverBox
+            width: fab.coverW
+            height: fab.coverH
+            scale: fabGrow.value
+            RectangularShadow {
+                anchors.fill: parent
+                radius: Theme.cornerSmall
+                offset.y: 1 + 2 * fabHot.value
+                blur: 4 + 6 * fabHot.value
+                color: Theme.alpha(Theme.shadow, 0.3)
+            }
+            // A game without cover art: the two tones of its generated cover.
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.cornerSmall
+                visible: rail.continueCover === ""
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Theme.fallbackTop(rail.continueHue) }
+                    GradientStop { position: 1; color: Theme.fallbackBottom(rail.continueHue) }
+                }
+            }
+            RoundedImage {
+                anchors.fill: parent
+                visible: rail.continueCover !== ""
+                source: rail.continueCover
+                radius: Theme.cornerSmall
+                decodeWidth: Math.round(fab.coverW * 2)
+            }
+            // The badge in the corner, at rest; under the pointer the play button in the
+            // middle takes over.
+            Rectangle {
+                width: 20
+                height: 20
+                radius: width / 2
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 3
+                color: Theme.primaryContainer
+                opacity: 1 - fabHot.value
+                visible: opacity > 0.01
+                Icon {
+                    anchors.centerIn: parent
+                    name: "play_arrow"
+                    filled: true
+                    size: Theme.iconBadge
+                    color: Theme.contentPrimaryContainer
+                }
+            }
+            Rectangle {
+                width: 32
+                height: 32
+                radius: width / 2
+                anchors.centerIn: parent
+                color: Theme.primaryContainer
+                opacity: fabHot.value
+                scale: Theme.reducedMotion ? 1 : 0.6 + 0.4 * fabHot.value
+                visible: opacity > 0.01
+                Icon {
+                    anchors.centerIn: parent
+                    name: "play_arrow"
+                    filled: true
+                    color: Theme.contentPrimaryContainer
+                }
+            }
+            FocusRing {
+                targetRadius: Theme.cornerSmall
+                shown: fab.activeFocus && Theme.keyboard && rail.e < 0.5
+            }
+        }
+        // The row's words: the game, and what pressing does.
+        Column {
+            x: fab.coverW + 12
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(0, fab.width - x - 4)
+            spacing: 2
+            opacity: Math.max(0, Math.min(1, rail.e * 2 - 1))
+            visible: opacity > 0.01
+            M3Text {
+                width: parent.width
+                role: "titleSmall"
+                text: rail.continueTitle
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            M3Text {
+                width: parent.width
+                role: "labelMedium"
+                emphasized: true
+                text: rail.continueLabel
+                color: Theme.primary
+                elide: Text.ElideRight
+            }
+        }
         FocusRing {
-            targetRadius: fabCorner.value
-            shown: fab.activeFocus && Theme.keyboard
+            target: fabRow
+            x: fabRow.x - gap - thickness
+            y: fabRow.y - gap - thickness
+            targetRadius: Theme.cornerLarge
+            shown: fab.activeFocus && Theme.keyboard && rail.e >= 0.5
         }
         Tooltip {
             text: rail.continueTip
-            shown: fabHover.hovered && rail.e < 0.5
+            shown: fabHover.hovered
         }
         HoverHandler {
             id: fabHover
@@ -174,6 +303,8 @@ Item {
         }
         TapHandler {
             id: fabTap
+            // Takes the press for itself (the rail's empty parts move the window).
+            gesturePolicy: TapHandler.ReleaseWithinBounds
             onTapped: rail.continueRequested()
         }
         Keys.onReturnPressed: rail.continueRequested()
@@ -218,6 +349,7 @@ Item {
                     required property int index
                     readonly property bool selected: rail.current === index
                     readonly property real h: 64 + (56 - 64) * Math.min(1, rail.e)
+                    readonly property Item label: underLabel
                     width: rail.width
                     height: h
                     activeFocusOnTab: true
@@ -285,8 +417,13 @@ Item {
                             shown: item.activeFocus && Theme.keyboard
                         }
                     }
+                    // Under the icon in the collapsed rail: centred in the rail's whole width,
+                    // which is made wide enough for the longest label (`collapsedWidth`).
                     M3Text {
-                        anchors.horizontalCenter: slot.horizontalCenter
+                        id: underLabel
+                        x: rail.labelMargin
+                        width: rail.collapsedWidth - 2 * rail.labelMargin
+                        horizontalAlignment: Text.AlignHCenter
                         y: 36
                         role: "labelMedium"
                         emphasized: item.selected
@@ -319,7 +456,7 @@ Item {
         id: foot
         anchors.bottom: parent.bottom
         anchors.bottomMargin: rail.minGap + (rail.fullBottomMargin - rail.minGap) * rail.fit
-        x: 24 + (16 - 24) * rail.e
+        x: (rail.collapsedWidth - 48) / 2 + (16 - (rail.collapsedWidth - 48) / 2) * rail.e
         spacing: 8
         IconButton {
             id: themeButton

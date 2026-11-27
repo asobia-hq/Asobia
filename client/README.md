@@ -57,8 +57,8 @@ client/
     parts/GridScrollBar.qml the grid's scrollbar
     parts/FallbackCover.qml generated cover for games without art
     parts/FilterSheet.qml   the library's filters in a modal bottom sheet
-    parts/LaunchSheet.qml   Play's questions and failures (launch without a copy, ...)
-    parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the sheet
+    parts/LaunchSheet.qml   Play's questions and failures (launch without a copy, ...), a dialog
+    parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the dialog
     parts/WindowControls.qml minimise, maximise or restore, close
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
     qml/Theme.qml           every token: colour roles, corners, motion, type, timing
@@ -69,7 +69,10 @@ client/
     shaders/roundclip.frag  the clip, compiled with Qt's qsb by kit/build.rs
     qml/Switch.qml          the M3 Expressive switch (icon on the thumb)
     qml/SettingRow.qml      a row of a settings list; SectionHeader.qml, a section's head
-    qml/...                 buttons, chips, badge, rail, search bar, sheet, snackbar, shapes,
+    qml/ModalDialog.qml     questions and warnings: a dialog in the middle of the window
+    qml/ModalSheet.qml      the bottom sheet (the filters; kept for a phone-sized window)
+    qml/Marquee.qml         a line that runs like a ticker when it does not fit (card titles)
+    qml/...                 buttons, chips, badge, rail, search bar, snackbar, shapes,
                             the brand mark
     assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0), subset
   assets/trailers/          synthetic trailers for the fake daemon and the smoke test
@@ -165,7 +168,8 @@ daemon makes a copy of the saves first, has the game's store start it (Steam:
 follows the daemon's events on a thread of its own (`launch_link.rs`, once per connection):
 the button says Starting…, Playing, Saving a copy…, then Play again, and the card's and the
 page's play time move on with the session. What the daemon cannot do at once opens
-`parts/LaunchSheet.qml`: a game whose saves nobody knows asks "Launch without a copy?" (Launch
+`parts/LaunchSheet.qml`, a dialog in the middle of the window (kit `ModalDialog`; on a desktop
+questions never come up from the bottom): a game whose saves nobody knows asks "Launch without a copy?" (Launch
 calls again with `pre_snapshot: "skip"`), a copy that would miss files says how many and asks
 (`"allow_incomplete"`), anything else is said in words, with Try again when trying again can
 help. Nothing in the window ends a game. No Steam game has save rules yet, so every Steam game
@@ -177,7 +181,7 @@ library's Add game button (`parts/AddGame.qml`, `src/add_game.rs`). While a file
 over the window an overlay says what will happen, judged by the file's name alone: "Let go, and
 I'll add the game" for a program, a shortcut or a `.url`, a calm refusal for anything else or
 for several files. The drop (or the pick) goes to the daemon (`library.inspect`, protocol 1.5,
-`docs/spec/ipc.md`, "Adding games"), and a sheet shows the card it will be (the generated cover
+`docs/spec/ipc.md`, "Adding games"), and a dialog shows the card it will be (the generated cover
 with the program's icon, in the icon's colour), the suggested title in a field with the focus,
 the program's name, and Add / Cancel; a file that is already in the library (the same program,
 a Steam game's own) offers Open instead, a Steam link says Steam's games come by themselves.

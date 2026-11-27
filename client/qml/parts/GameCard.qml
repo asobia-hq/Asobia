@@ -46,7 +46,8 @@ Item {
     readonly property alias coverItem: coverSlot
     readonly property alias body: body
     readonly property alias containerItem: container
-    readonly property alias titleItem: titleText
+    readonly property Item titleItem: titleMarquee.label
+    readonly property alias titleMarquee: titleMarquee
     readonly property alias quickItem: quick
     // The size on screen over the laid-out size (1 at rest), and the cover art (an image or a
     // generated cover).
@@ -459,14 +460,15 @@ Item {
             y: card.coverHeight + body.growY + Theme.cardCaptionGap
             width: card.cardWidth * body.coverScaleLit - 2 * Theme.cardCaptionInset
             spacing: 2
-            M3Text {
-                id: titleText
+            // A title too long for the line is elided, and runs like a ticker while the card is
+            // lit (not with less motion).
+            Marquee {
+                id: titleMarquee
                 width: parent.width
                 role: "titleSmall"
                 emphasized: card.active
+                active: card.active
                 text: card.name
-                elide: Text.ElideRight
-                maximumLineCount: 1
                 color: Theme.over(Theme.contentSurface, Theme.contentSecondaryContainer, Math.max(0, Math.min(1, tone.value)))
             }
             M3Text {

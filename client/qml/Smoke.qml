@@ -33,6 +33,15 @@ Item {
     readonly property bool ordinary: backend.serverName === "asobia-fake-daemon"
                                      && (fake === "" || fake === "slow" || fake === "fail")
     readonly property var page: shell.libraryView
+    // A ticker line (kit Marquee, the cards' titles) with a text that cannot fit, out of sight,
+    // for its own check in the first steps of the walk.
+    Marquee {
+        id: probeMarquee
+        x: -4000
+        width: 80
+        role: "titleSmall"
+        text: "A title far too long for its line"
+    }
     property int failures: 0
     property int passes: 0
     property int step: 0
@@ -621,6 +630,12 @@ Item {
                 smoke.page.focusCards()
                 Theme.keyboard = false
                 b.smokeKey(Qt.Key_Right, 0)
+                // The ticker: lit, a line that does not fit waits, then runs (checked in step 5).
+                smoke.check("marquee: a title that does not fit is elided at rest ("
+                            + Math.round(probeMarquee.textWidth) + " px in 80)",
+                            probeMarquee.overflows && !probeMarquee.running && probeMarquee.label.visible
+                            && probeMarquee.label.truncated)
+                probeMarquee.active = true
                 break
             }
             case 2:
@@ -637,11 +652,23 @@ Item {
                 Theme.keyboard = false
                 b.smokeKey(Qt.Key_Tab, 0)
                 break
-            case 5:
+            case 5: {
+                smoke.check("marquee: lit, it runs after its wait (moved " + probeMarquee.offset.toFixed(1) + " px)",
+                            probeMarquee.running && probeMarquee.offset > 1 && !probeMarquee.label.visible)
+                probeMarquee.active = false
+                smoke.check("marquee: dark again, the elided line is back at once",
+                            probeMarquee.offset === 0 && probeMarquee.label.visible)
+                const less = Theme.reducedMotion
+                Theme.reducedMotion = true
+                probeMarquee.active = true
+                smoke.check("marquee: with less motion it never runs", !probeMarquee.running && probeMarquee.label.visible)
+                probeMarquee.active = false
+                Theme.reducedMotion = less
                 smoke.check("Tab turns on keyboard mode (focus rings)", Theme.keyboard)
                 smoke.page.focusCards()
                 smoke.shell.applyFilters(["installed"])
                 break
+            }
             case 6:
                 smoke.check("installed filter hides games: " + b.count, b.count > 0 && b.count < b.total)
                 smoke.check("the Filters button counts the filters in force: badge " + smoke.page.filtersButton.badge,
@@ -1976,6 +2003,19 @@ Item {
                 smoke.check("rail, " + label + ": the gap above the bottom buttons drags the window, the buttons stay the app's",
                             drags && buttonsOurs)
             smoke.shot("-rail-" + label.replace(/ /g, "-") + "-" + Math.round(rail.height))
+            if (!rail.expanded) {
+                // Every label under its icon fits its line, in its bold (selected) form too,
+                // and the line lies inside the rail.
+                const cut = []
+                for (let i = 0; i < rail.destinations.length; i++) {
+                    const t = rail.destinationItem(i).label
+                    const p = t.mapToItem(rail, 0, 0)
+                    if (t.implicitWidth > t.width + 0.5 || p.x < 0 || p.x + t.width > rail.width + 0.5)
+                        cut.push(t.text)
+                }
+                smoke.check("rail, " + label + ": no label is cut (rail " + Math.round(rail.width) + " px"
+                            + (cut.length ? "; cut: " + cut.join(", ") : "") + ")", cut.length === 0)
+            }
             if (!fits) {
                 const shows = index => measure().some(p => p.name === "destination " + (index + 1) && p.whole)
                 const lastIndex = rail.destinations.length - 1

@@ -765,18 +765,23 @@ Window {
                 //% "Library"
                 { icon: "stadia_controller", label: qsTrId("nav.library") },
                 //% "Saves"
-                { icon: "cloud_sync", label: qsTrId("nav.saves") },
-                //% "Mods"
-                { icon: "layers", label: qsTrId("nav.mods") },
-                //% "Stores"
-                { icon: "storefront", label: qsTrId("nav.stores") }
+                { icon: "cloud_sync", label: qsTrId("nav.saves") }
+                // Mods and Stores come back once their pages have something in them.
             ]
+            // Continue: the last played game's cover (not there without a last game).
+            readonly property string lastId: appBackend.startId
+            readonly property real lastPlaytime: app.playtimeOf(lastId, appBackend.gamePlaytime(lastId))
+            continueShown: lastId !== "" && appBackend.gameName(lastId) !== ""
+            continueTitle: appBackend.startName
+            continueCover: lastId !== "" ? appBackend.gameCover(lastId) : ""
+            continueHue: Math.max(0, appBackend.gameHue(lastId))
             //% "Continue"
             continueLabel: qsTrId("nav.continue")
-            continueTip: appBackend.startName !== ""
-                         //% "Continue: %1"
-                         ? qsTrId("nav.continue_game").arg(appBackend.startName)
-                         : qsTrId("nav.continue")
+            continueTip: lastPlaytime > 0
+                         //% "Continue “%1”, %2 played"
+                         ? qsTrId("nav.continue_played").arg(appBackend.startName).arg(Format.playtime(lastPlaytime))
+                         //% "Continue “%1”"
+                         : qsTrId("nav.continue_named").arg(appBackend.startName)
             //% "Expand the rail"
             expandTip: qsTrId("nav.expand")
             //% "Collapse the rail"
@@ -881,20 +886,6 @@ Window {
                         //% "A snapshot before every launch, rollback in one click and moving between computers through your own drive."
                         body: qsTrId("soon.saves.body")
                     },
-                    {
-                        shape: "clover4", icon: "layers",
-                        //% "Mods that never harm the game"
-                        title: qsTrId("soon.mods.title"),
-                        //% "Mods go on at launch and come off after you quit. The game folder stays clean."
-                        body: qsTrId("soon.mods.body")
-                    },
-                    {
-                        shape: "sunny", icon: "storefront",
-                        //% "Every store in one library"
-                        title: qsTrId("soon.stores.title"),
-                        //% "Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves."
-                        body: qsTrId("soon.stores.body")
-                    },
                 ]
                 readonly property var page: pages[Math.max(1, rail.current)] || pages[1]
                 shape: page.shape
@@ -956,7 +947,7 @@ Window {
         }
 
         // Play's questions and failures (launch without a copy, an incomplete copy, what went
-        // wrong): a modal sheet like the filters'.
+        // wrong): a dialog in the middle of the window.
         LaunchSheet {
             id: launchSheet
             anchors.fill: parent

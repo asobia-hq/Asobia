@@ -3,8 +3,8 @@ import QtQuick
 import Asobia.Kit
 import Asobia.App
 
-// Play through the daemon (protocol 1.4), and the questions it can raise, in a modal bottom
-// sheet. The shell's play() calls start(); the backend's launchFailed comes to failed().
+// Play through the daemon (protocol 1.4), and the questions it can raise, in a modal dialog
+// (kit ModalDialog). The shell's play() calls start(); the backend's launchFailed comes to failed().
 //
 //   start(game)        -> Backend.play(id, "required")
 //   unknown save paths -> "Launch without a copy?"            Launch: play(id, "skip")
@@ -13,7 +13,7 @@ import Asobia.App
 //
 // The button on the card and on the page shows the rest (Format.playLabel): starting, playing,
 // saving a copy, then Play again with the new play time. Nothing here ever ends a game.
-ModalSheet {
+ModalDialog {
     id: sheet
 
     required property var shell

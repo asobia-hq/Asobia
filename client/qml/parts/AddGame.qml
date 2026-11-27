@@ -180,7 +180,7 @@ Item {
             root.view = f.kind
             titleInput.text = f.title
             sheet.open = true
-            // After the sheet's own first focus (ModalSheet): the title is what one edits.
+            // After the sheet's own first focus (ModalDialog): the title is what one edits.
             Qt.callLater(root.focusTitle)
         }
         function onGameAdded(path, id, errorKind, errorGame) {
@@ -390,7 +390,10 @@ Item {
     }
 
     // ================================================================ the sheet
-    ModalSheet {
+    // A question (what to call the game, add it?), so a dialog in the middle of the window
+    // (kit ModalDialog), not a bottom sheet. The name `sheet` stays: the smoke test and the
+    // shell know it by it.
+    ModalDialog {
         id: sheet
         anchors.fill: parent
         maxWidth: 600

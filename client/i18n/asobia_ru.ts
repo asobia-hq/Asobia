@@ -175,21 +175,17 @@
             <source>Saves</source>
             <translation>Сохранения</translation>
         </message>
-        <message id="nav.mods">
-            <source>Mods</source>
-            <translation>Моды</translation>
-        </message>
-        <message id="nav.stores">
-            <source>Stores</source>
-            <translation>Магазины</translation>
-        </message>
         <message id="nav.continue">
             <source>Continue</source>
             <translation>Продолжить</translation>
         </message>
-        <message id="nav.continue_game">
-            <source>Continue: %1</source>
-            <translation>Продолжить: %1</translation>
+        <message id="nav.continue_played">
+            <source>Continue “%1”, %2 played</source>
+            <translation>Продолжить «%1», %2 в игре</translation>
+        </message>
+        <message id="nav.continue_named">
+            <source>Continue “%1”</source>
+            <translation>Продолжить «%1»</translation>
         </message>
         <message id="nav.expand">
             <source>Expand the rail</source>
@@ -222,22 +218,6 @@
         <message id="soon.saves.body">
             <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
             <translation>Копия перед каждым запуском, возврат в одно нажатие и перенос между компьютерами через твой собственный диск.</translation>
-        </message>
-        <message id="soon.mods.title">
-            <source>Mods that never harm the game</source>
-            <translation>Моды без вреда игре</translation>
-        </message>
-        <message id="soon.mods.body">
-            <source>Mods go on at launch and come off after you quit. The game folder stays clean.</source>
-            <translation>Моды подключаются при запуске и убираются после выхода. Папка игры остаётся чистой.</translation>
-        </message>
-        <message id="soon.stores.title">
-            <source>Every store in one library</source>
-            <translation>Все магазины в одной библиотеке</translation>
-        </message>
-        <message id="soon.stores.body">
-            <source>Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves.</source>
-            <translation>Сейчас подключён Steam. Epic, GOG, Game Pass и Prism будут на тех же полках.</translation>
         </message>
         <message id="game.back">
             <source>Back to the library</source>
