@@ -3,7 +3,8 @@ import QtQuick
 import Asobia.Kit
 import Asobia.App
 
-// The library's filters in a modal bottom sheet, in Airbnb's pattern: sections with headings,
+// The library's filters in a centred modal dialog (a bottom sheet before; centred reads
+// better on a desktop, the author, 27.11.2026), in Airbnb's pattern: sections with headings,
 // a chip per option, "Clear all" and a primary "Show N games".
 //
 // Choices are a draft until Show applies them; Esc, the scrim or the close button drop it.
@@ -17,8 +18,9 @@ import Asobia.App
 // is an entry here plus its meaning in Main.qml (filterBits) and library_rows.rs. An option is
 // a key in the shell's `filters`: "store:<provider id>", "account:<account key>", or a key of
 // Main.qml's filterBits.
-ModalSheet {
+ModalDialog {
     id: sheet
+    maxWidth: 640
 
     required property var shell
     required property var backend

@@ -2076,6 +2076,13 @@ impl qobject::Backend {
                     self.as_mut()
                         .data_changed(&index, &index, &QList::default());
                 }
+                // Once a session ended, its game is the rail's "Continue" (not while it
+                // runs: the author, 27.11.2026), without waiting for the next listing.
+                if state == "idle" && last_played.is_some_and(|t| t > 0) {
+                    let name = QString::from(&self.rows[at].name);
+                    self.as_mut().set_start_id(QString::from(&game));
+                    self.as_mut().set_start_name(name);
+                }
                 let playtime = playtime_s.map_or(-1.0, |p| p as f64);
                 let last = last_played.map_or(-1.0, |t| t as f64);
                 self.play_state_changed(QString::from(&game), QString::from(state), playtime, last);

@@ -763,6 +763,9 @@ Window {
             id: rail
             x: 0
             y: 0
+            // Above the content pane, so its tooltips (beside the rail) are not covered;
+            // below the sheets and dialogs.
+            z: 2
             height: app.height
             expanded: app.width >= 1800
             destinations: [

@@ -12,6 +12,8 @@ Item {
     property bool toggle: false
     property bool selected: false
     property string tip: ""
+    // The tooltip beside the button, not below it (see Tooltip.beside).
+    property bool tipBeside: false
     property real size: 40
     property real iconSize: size >= 56 ? Theme.iconLarge : Theme.iconMedium
     readonly property bool hovered: hover.hovered
@@ -93,6 +95,7 @@ Item {
     Tooltip {
         text: btn.tip
         shown: btn.hovered && btn.tip !== ""
+        beside: btn.tipBeside
     }
 
     HoverHandler {

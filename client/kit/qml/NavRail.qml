@@ -129,6 +129,7 @@ Item {
 
     IconButton {
         id: menu
+        tipBeside: true
         x: (rail.collapsedWidth - size) / 2 + (16 - (rail.collapsedWidth - size) / 2) * rail.e
         y: 76
         size: 48
@@ -296,6 +297,7 @@ Item {
         Tooltip {
             text: rail.continueTip
             shown: fabHover.hovered
+            beside: true
         }
         HoverHandler {
             id: fabHover
@@ -460,6 +462,7 @@ Item {
         spacing: 8
         IconButton {
             id: themeButton
+            tipBeside: true
             size: 48
             icon: Theme.dark ? "light_mode" : "dark_mode"
             tip: Theme.dark ? rail.lightThemeTip : rail.darkThemeTip
@@ -467,6 +470,7 @@ Item {
         }
         IconButton {
             id: settingsButton
+            tipBeside: true
             size: 48
             icon: "settings"
             // Lit while the settings page is open (it is no destination of the list above).

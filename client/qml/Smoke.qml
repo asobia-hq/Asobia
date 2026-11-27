@@ -2256,9 +2256,10 @@ Item {
                     const b = smoke.backend
                     smoke.check("filters: Enter on the Filters button opens the sheet", sheet.open && sheet.visible)
                     const box = sheet.box.mapToItem(sheet, 0, 0)
-                    smoke.check("filters: the sheet stands at the bottom, at most 640 px wide ("
+                    smoke.check("filters: the dialog stands in the middle, at most 640 px wide ("
                                 + Math.round(sheet.box.width) + " x " + Math.round(sheet.box.height) + ")",
-                                Math.abs(box.y + sheet.box.height - sheet.height) < 1 && sheet.box.width <= 640)
+                                Math.abs(box.y + sheet.box.height / 2 - sheet.height / 2) < 2
+                                && sheet.box.width <= 640)
                     smoke.check("filters: the focus is in the sheet", sheet.holds(shell.activeFocusItem))
                     const ids = b.stores
                     const missing = []
