@@ -66,6 +66,10 @@ pub struct Rules {
     /// The most a question of the store client holds the start timeout, in
     /// all.
     pub ask_hold: Duration,
+    /// The most the first wait for the game lasts from the step, whatever
+    /// the store client says (its words and questions restart or hold the
+    /// start timeout, never past this).
+    pub start_ceiling: Duration,
 }
 
 /// What the store client says now, as the waiting sees it.
@@ -188,6 +192,10 @@ impl Presence {
             return (Seen::Running, switched_now);
         }
         if let Some(since) = self.waiting_since {
+            let past_ceiling = now.saturating_sub(self.started_at) >= self.rules.start_ceiling;
+            if past_ceiling {
+                return (self.give_up(), switched_now);
+            }
             if self.switched && tree_any > 0 {
                 // Our tree still holds something (a store client the stub
                 // started): the hand-over goes on, its clock does not run.
@@ -211,15 +219,7 @@ impl Presence {
             if now.saturating_sub(since) < limit {
                 return (Seen::NotSeenYet, switched_now);
             }
-            self.exited = true;
-            let seen = if self.something_ran {
-                Seen::Exited { sure: false }
-            } else {
-                Seen::NeverShowedUp {
-                    client_started: self.client == Client::Started,
-                }
-            };
-            return (seen, switched_now);
+            return (self.give_up(), switched_now);
         }
         let since = *self.gone_since.get_or_insert(now);
         if now.saturating_sub(since) >= self.rules.grace {
@@ -227,6 +227,18 @@ impl Presence {
             (Seen::Exited { sure: true }, switched_now)
         } else {
             (Seen::Exiting, switched_now)
+        }
+    }
+
+    /// The wait for the game is over without it.
+    fn give_up(&mut self) -> Seen {
+        self.exited = true;
+        if self.something_ran {
+            Seen::Exited { sure: false }
+        } else {
+            Seen::NeverShowedUp {
+                client_started: self.client == Client::Started,
+            }
         }
     }
 
@@ -254,6 +266,7 @@ mod tests {
             handoff_wait: s(60),
             after_started: s(20),
             ask_hold: s(600),
+            start_ceiling: s(3600),
         }
     }
 
@@ -433,6 +446,19 @@ mod tests {
         assert_eq!(p.observe(&dirs(0), s(100)).0, Seen::NotSeenYet);
         assert_eq!(p.observe(&dirs(0), s(114)).0, Seen::NotSeenYet);
         assert_eq!(p.observe(&dirs(0), s(115)).0, NEVER);
+    }
+
+    /// A client that keeps talking restarts the wait, but never past the
+    /// ceiling (red team, 27.11.2026: the game's lock was held forever).
+    #[test]
+    fn a_chatty_client_never_holds_the_wait_past_the_ceiling() {
+        let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
+        for t in (10..3600).step_by(10) {
+            p.heard(ClientSays::Working, s(t));
+            assert_eq!(p.observe(&dirs(0), s(t + 1)).0, Seen::NotSeenYet, "{t}");
+        }
+        p.heard(ClientSays::Working, s(3600));
+        assert_eq!(p.observe(&dirs(0), s(3600)).0, NEVER);
     }
 
     /// A question in the client's window holds the clock, for at most

@@ -557,9 +557,12 @@ impl Events for Recorder {
 /// the calls of [`LibraryProvider::launch_news`], so the word of look `n`
 /// is heard at the `n`-th look after the step (look 1 right after it, then
 /// one every poll). No words: the provider cannot tell (`Unsupported`).
+/// `failing_reads`: how many reads after the step fail first (the log
+/// could not be read just then).
 pub struct FakeProvider {
     pub plan: Result<LaunchPlan, ProviderError>,
     pub words: Vec<(u64, ClientSays)>,
+    pub failing_reads: std::sync::atomic::AtomicU32,
 }
 
 impl LibraryProvider for FakeProvider {
@@ -593,6 +596,14 @@ impl LibraryProvider for FakeProvider {
         since: Option<ClientCursor>,
     ) -> Result<ClientNews, ProviderError> {
         if self.words.is_empty() {
+            return Err(ProviderError::Unsupported);
+        }
+        let failing = self
+            .failing_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if since.is_some() && failing > 0 {
+            self.failing_reads
+                .store(failing - 1, std::sync::atomic::Ordering::Relaxed);
             return Err(ProviderError::Unsupported);
         }
         let look = since.map_or(0, |c| c.0 + 1);

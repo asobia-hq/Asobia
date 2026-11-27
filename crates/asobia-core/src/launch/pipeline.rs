@@ -27,6 +27,11 @@ use super::types::{
     SnapshotRef, Stage,
 };
 
+/// How many reads of the store client's words in a row may fail before
+/// they are no longer asked for (red team 27.11.2026: one failure used to
+/// end them for the whole launch).
+const NEWS_TRIES: u32 = 5;
+
 /// Everything the pipeline works through. The provider and its host give
 /// the plan; the other ports are the outside world.
 pub struct Ports<'a> {
@@ -347,11 +352,13 @@ impl<'a> Run<'a> {
             handoff_wait: timings.handoff_wait,
             after_started: timings.after_client_started,
             ask_hold: timings.client_question_hold,
+            start_ceiling: timings.start_ceiling,
         };
         let mut presence = Presence::new(rules, tracking, spawned, self.monotonic());
         let mut last_beat = self.monotonic();
         let mut failing_since: Option<Duration> = None;
         let mut last_word: Option<ClientSays> = None;
+        let mut news_failures: u32 = 0;
         loop {
             if self.cancelled() {
                 return TrackEnd::Cancelled;
@@ -359,9 +366,14 @@ impl<'a> Run<'a> {
             let (now, wall) = (self.monotonic(), self.wall());
             let mut beat_now = false;
             if let Some(since) = heard_from.filter(|_| presence.awaiting_start()) {
-                // A provider that stops answering is not asked again.
-                heard_from = None;
-                if let Some((cursor, said)) = self.client_news(Some(since)) {
+                // A failed read is tried again from the same place; a
+                // provider that keeps failing is not asked any more.
+                let news = self.client_news(Some(since));
+                news_failures = if news.is_some() { 0 } else { news_failures + 1 };
+                if news.is_none() && news_failures >= NEWS_TRIES {
+                    heard_from = None;
+                }
+                if let Some((cursor, said)) = news {
                     heard_from = Some(cursor);
                     if let Some(said) = said {
                         if let ClientSays::Refused { reason } = said {

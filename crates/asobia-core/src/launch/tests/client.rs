@@ -43,6 +43,29 @@ fn a_refusal_of_the_store_client_ends_the_wait_at_once() {
     assert_eq!(out.world.db.borrow().rows[0].played_s, 0);
 }
 
+/// A read of the client's words that fails is tried again: a refusal
+/// after two failed reads still ends the wait at once (red team,
+/// 27.11.2026: one failure used to turn the words off for the launch).
+#[test]
+fn a_failed_read_of_the_client_is_tried_again() {
+    let world = World::new(folder_between(10_000, 10_000));
+    let mut launch = Launch::new(world, client_plan());
+    launch.words = vec![(
+        1,
+        ClientSays::Refused {
+            reason: ClientRefusal::NotOwned,
+        },
+    )];
+    launch.failing_reads = 2;
+    let out = launch.run();
+    assert_eq!(
+        out.report.error,
+        Some(LaunchError::StoreRefused {
+            reason: ClientRefusal::NotOwned
+        })
+    );
+}
+
 /// A question in the client's own window (a launch option, a cloud
 /// conflict) holds the start timeout: the user may take minutes.
 #[test]

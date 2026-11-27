@@ -215,6 +215,9 @@ pub struct Timings {
     /// The most a question of the store client in its own window (a launch
     /// option, an agreement, a cloud conflict) holds the start timeout.
     pub client_question_hold: Duration,
+    /// The most the first wait for the game lasts from the step, whatever
+    /// the store client says (its words restart the start timeout).
+    pub start_ceiling: Duration,
     /// How often the processes are looked at while the game is gone for
     /// less than the grace period: its end (or its return) is told sooner.
     pub exit_poll: Duration,
@@ -245,6 +248,7 @@ impl Default for Timings {
             handoff_wait: Self::HANDOFF_WAIT,
             after_client_started: Duration::from_secs(60),
             client_question_hold: Duration::from_secs(30 * 60),
+            start_ceiling: Duration::from_secs(60 * 60),
             exit_poll: Duration::from_millis(500),
             vault_busy_wait: Self::VAULT_BUSY_WAIT,
             settle_step: Duration::from_secs(1),

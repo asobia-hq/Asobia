@@ -210,6 +210,10 @@ The pipeline looks at the game every 2 s.
     (`Timings::client_question_hold`); a notice says so. The next word (an
     answer, or a cancel, which the client reports as a failure) ends the
     hold.
+  - **Ceiling:** whatever the client says, the first wait for the game
+    ends one hour after the step (`Timings::start_ceiling`, decision of
+    the author 27.11.2026 after the red team): a client that keeps
+    writing lines cannot hold the launch and the game's lock forever.
   - **Started** (the client created the game's process): the game then
     has 60 s (`Timings::after_client_started`) to show up in its folders.
     One that does not runs from somewhere else or closed at once:

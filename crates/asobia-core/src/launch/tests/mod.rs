@@ -99,6 +99,8 @@ pub(super) struct Launch {
     pub cancel: CancelFlag,
     /// What the store client says, by look (see `FakeProvider`).
     pub words: Vec<(u64, asobia_api::ClientSays)>,
+    /// How many reads of those words fail first (see `FakeProvider`).
+    pub failing_reads: u32,
 }
 
 impl Launch {
@@ -111,6 +113,7 @@ impl Launch {
             options: LaunchOptions::default(),
             cancel,
             words: Vec::new(),
+            failing_reads: 0,
         }
     }
 
@@ -124,6 +127,7 @@ impl Launch {
         let provider = FakeProvider {
             plan: self.plan,
             words: self.words,
+            failing_reads: std::sync::atomic::AtomicU32::new(self.failing_reads),
         };
         let host = asobia_api::fake_host::FakeHost::new(asobia_api::HostOs::Windows);
         let ports = Ports {
