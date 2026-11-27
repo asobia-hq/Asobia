@@ -23,6 +23,10 @@
 //! | `changed task to Completed` | started (Steam created the game's process) |
 //! | any other `changed task to`, `continues with user response` | working |
 //!
+//! Only a line that starts with the time stamp and then `GameAction` counts:
+//! Steam echoes text it is handed (a `steam://` link a web page opened), and
+//! such text must not speak for it.
+//!
 //! The cursor is a byte offset in the file. Steam starts a new log when it
 //! starts (the old one becomes `console_log.previous.txt`), so a file
 //! shorter than the cursor is a new one and is read from its start: a cold
@@ -88,7 +92,10 @@ fn last_word(lines: &[u8], app: u32) -> Option<ClientSays> {
         let Ok(line) = std::str::from_utf8(line) else {
             continue;
         };
-        let Some(rest) = line.find(&marker).map(|at| &line[at + marker.len()..]) else {
+        // Only Steam's own words: the marker right after the time stamp,
+        // never somewhere inside a line (Steam echoes text it was handed,
+        // such as `ExecuteSteamURL: "<a link from a web page>"`).
+        let Some(rest) = after_stamp(line).and_then(|rest| rest.strip_prefix(&marker)) else {
             continue;
         };
         // `<n>] : LaunchApp <what>`
@@ -112,6 +119,17 @@ fn last_word(lines: &[u8], app: u32) -> Option<ClientSays> {
         said = Some(word);
     }
     said
+}
+
+/// The line after its time stamp `[2026-11-27 01:07:23] `: digits, `-`, `:`
+/// and spaces in brackets, at the very start. `None`: not a line of Steam's.
+fn after_stamp(line: &str) -> Option<&str> {
+    let (stamp, rest) = line.strip_prefix('[')?.split_once("] ")?;
+    let plain = !stamp.is_empty()
+        && stamp
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b' '));
+    plain.then_some(rest)
 }
 
 /// What one `LaunchApp ...` line says, if it is one of the known words.
@@ -260,6 +278,34 @@ mod tests {
         let mut host = FakeHost::new(HostOs::Windows);
         host.add_file(r"C:\Steam\logs\console_log.txt", bytes);
         assert_eq!(news(&host, Some(0)).said, None);
+    }
+
+    /// Red team: Steam echoes text handed to it (a `steam://` link from a web
+    /// page, a game's own output). Such text must not speak for Steam: a
+    /// fake refusal would end the launch as if nothing could run, while the
+    /// game starts anyway.
+    #[test]
+    fn steams_words_only_at_the_start_of_a_line() {
+        let fakes = [
+            format!(
+                "[2026-11-27 01:08:25] ExecuteSteamURL: \"steam://run/1/{}\"\n",
+                line(10, "failed with AppError_5 with \"\"").trim_end()
+            ),
+            format!("junk {}", line(10, "changed task to Completed with \"\"")),
+            "[not a time] GameAction [AppID 10, ActionID 1] : LaunchApp failed with AppError_5\n"
+                .to_owned(),
+        ];
+        for fake in fakes {
+            assert_eq!(news(&host(&fake), Some(0)).said, None, "{fake}");
+        }
+        // Steam's own line still counts.
+        let real = line(10, "failed with AppError_5 with \"\"");
+        assert_eq!(
+            news(&host(&real), Some(0)).said,
+            Some(ClientSays::Refused {
+                reason: ClientRefusal::NotOwned
+            })
+        );
     }
 
     #[test]
