@@ -247,6 +247,12 @@ pub enum Protection {
     Error,
     /// The user turned protection off for this game.
     Off,
+    /// (1.6) Asobia knows where the saves are (the user's rules, Steam Cloud or the
+    /// ludusavi manifest) but has no copy yet: the next launch makes one.
+    Known,
+    /// (1.6) A game played only with others (the store's categories): it keeps no saves to
+    /// copy, as far as Asobia knows, and a launch does not ask about a copy.
+    Online,
     /// A value this client does not know yet (from a newer daemon).
     #[serde(other)]
     Unknown,

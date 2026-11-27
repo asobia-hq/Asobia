@@ -71,6 +71,7 @@ use uuid::Uuid;
 use crate::library::Library;
 use crate::log::Log;
 
+pub use home::locate;
 pub use providers::Providers;
 
 use crate::save_sources::SaveSources;
@@ -215,6 +216,15 @@ impl Launcher {
                     .line(&format!("launch: save rules unreadable: {m}"));
                 RpcError::new(codes::LAUNCH_PREFLIGHT_FAILED)
             })?;
+        // A game played only with others keeps no saves as far as anyone knows: it starts
+        // without a copy and without the question (the author, 27.11.2026).
+        let online_only = copy.provider.0 == asobia_provider_steam::STEAM_PROVIDER_ID
+            && sources.online_only(&copy.record.external_id.0);
+        let pre_snapshot = if located.is_none() && online_only {
+            PreSnapshot::Skip
+        } else {
+            pre_snapshot
+        };
         if located.is_none() && pre_snapshot != PreSnapshot::Skip {
             return Err(RpcError::new(codes::LAUNCH_UNKNOWN_SAVE_PATHS));
         }

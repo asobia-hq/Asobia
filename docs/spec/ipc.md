@@ -507,6 +507,8 @@ type GameAccount = {
 }
 type Protection = "protected" | "stale" | "partial" | "unknown_paths" | "no_saves"
                 | "needs_confirm" | "error" | "off"
+                | "known"   // 1.6: the save layers know where the saves are, no copy yet
+                | "online"  // 1.6: played only with others (store categories), nothing to copy
 type GameDetails = {
   game: GameSummary, state: PlayState, snapshot_count: u32,
   last_snapshot?: SnapshotSummary, state_seq: u64,

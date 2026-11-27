@@ -145,6 +145,16 @@ impl SaveSources {
         }
     }
 
+    /// Whether the store says Steam app `app` is played only with others
+    /// (`CloudInfo::online_only`, from its categories).
+    pub fn online_only(&self, app: &str) -> bool {
+        let cloud = match self.cloud.read() {
+            Ok(cloud) => cloud,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        cloud.get(app).is_some_and(|c| c.online_only)
+    }
+
     /// The `<storeUserId>` values of the last Steam scan.
     pub fn set_steam_user_ids(&self, ids: Vec<StoreUserId>) {
         match self.user_ids.write() {

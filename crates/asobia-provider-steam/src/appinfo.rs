@@ -104,7 +104,16 @@ pub(crate) struct AppInfo {
     /// The app lists more Steam Cloud entries (or longer texts) than we
     /// read: the two lists above are then empty.
     pub(crate) too_many_entries: bool,
+    /// `common.category`: the store lists multiplayer and no single-player
+    /// mode (an online game, which usually keeps nothing on the computer).
+    pub(crate) online_only: bool,
 }
+
+/// Steam's store categories that say a game is played with others
+/// (multi-player, PvP, co-op, online and LAN kinds, cross-platform play).
+const PLAYED_WITH_OTHERS: [u32; 10] = [1, 9, 27, 36, 37, 38, 47, 48, 49, 24];
+/// Steam's store category "Single-player".
+const SINGLE_PLAYER: u32 = 2;
 
 /// The apps read from one file (or one shard), and how much was lost.
 #[derive(Debug, Default)]
@@ -211,6 +220,13 @@ enum Key {
     PathTransforms,
     Find,
     Replace,
+    /// `common.category`.
+    Category,
+    /// `category_2`, single-player (a key stays one byte: the string table
+    /// holds one per string, see the memory tests).
+    SinglePlayer,
+    /// A `category_<n>` of [`PLAYED_WITH_OTHERS`].
+    WithOthers,
     Other,
 }
 
@@ -238,6 +254,24 @@ fn classify(name: &[u8]) -> Key {
         (b"find", Key::Find),
         (b"replace", Key::Replace),
     ];
+    if name.eq_ignore_ascii_case(b"category") {
+        return Key::Category;
+    }
+    if let Some(digits) = name.strip_prefix(b"category_")
+        && !digits.is_empty()
+        && digits.len() <= 6
+        && digits.iter().all(u8::is_ascii_digit)
+        && let Some(id) = std::str::from_utf8(digits)
+            .ok()
+            .and_then(|d| d.parse::<u32>().ok())
+    {
+        if id == SINGLE_PLAYER {
+            return Key::SinglePlayer;
+        }
+        if PLAYED_WITH_OTHERS.contains(&id) {
+            return Key::WithOthers;
+        }
+    }
     NAMES
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -294,6 +328,8 @@ enum Section {
     Transforms,
     /// One transform (`find`, `replace`).
     Transform,
+    /// `appinfo.common.category`: `category_<n>` keys.
+    Categories,
     /// Anywhere else: values are skipped.
     Skip,
 }
@@ -309,6 +345,9 @@ struct Found {
     file: CloudSaveFile,
     over: CloudRootOverride,
     transform: (String, String),
+    /// `common.category` lists single-player / a way to play with others.
+    single_player: bool,
+    with_others: bool,
 }
 
 /// The binary KeyValues of one app. `None` if they are broken.
@@ -317,6 +356,7 @@ fn read_record(data: &[u8], keys: &Keys) -> Option<AppInfo> {
     let mut found = Found::default();
     walk(&mut r, keys, Section::Root, 0, &mut found)?;
     let mut info = found.info;
+    info.online_only = found.with_others && !found.single_player;
     if found.ufs_seen {
         info.cloud = Some(found.quota > 0 || found.max_files > 0);
     }
@@ -351,6 +391,7 @@ fn walk(
                     (Section::Root, _) if !app_seen => Section::App,
                     (Section::App, Key::Common) => Section::Common,
                     (Section::App, Key::Ufs) => Section::Ufs,
+                    (Section::Common, Key::Category) => Section::Categories,
                     (Section::Ufs, Key::SaveFiles) => Section::SaveFiles,
                     (Section::Ufs, Key::RootOverrides) => Section::Overrides,
                     (Section::SaveFiles, _) => Section::SaveFile,
@@ -441,6 +482,10 @@ impl Found {
             self.cloud_text(section, key, value);
             return;
         }
+        if section == Section::Categories {
+            self.category(key, value != b"0");
+            return;
+        }
         let text = || String::from_utf8_lossy(value).into_owned();
         match (section, key) {
             (Section::Common, Key::Name) if self.info.name.is_none() => {
@@ -510,11 +555,21 @@ impl Found {
     }
 
     /// A number value. Negative numbers come in as `None`.
+    /// One `category_<n>` that is set.
+    fn category(&mut self, key: Key, set: bool) {
+        match key {
+            Key::SinglePlayer => self.single_player |= set,
+            Key::WithOthers => self.with_others |= set,
+            _ => {}
+        }
+    }
+
     fn number(&mut self, section: Section, key: Key, value: Option<u64>) {
         let Some(value) = value else {
             return;
         };
         match (section, key) {
+            (Section::Categories, _) => self.category(key, value != 0),
             (Section::SaveFile, Key::Recursive) => self.file.recursive = value != 0,
             (Section::Common, Key::Parent) => {
                 let parent = u32::try_from(value).ok().filter(|&p| p != 0);

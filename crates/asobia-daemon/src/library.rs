@@ -65,6 +65,10 @@ pub struct Library {
     /// The colours of games added by hand (`#rrggbb`, by game id), from the
     /// games file (`manual.rs`): their `seed_color`.
     seeds: RwLock<HashMap<String, String>>,
+    /// What the save layers (`save_sources.rs`) say of games without a copy yet, by game
+    /// id: `known` (they know where the saves are) or `online` (played only with others);
+    /// any other game without a copy is `unknown_paths`.
+    save_states: RwLock<HashMap<String, Protection>>,
 }
 
 impl Library {
@@ -82,6 +86,15 @@ impl Library {
             ready_changed: Condvar::new(),
             secret: std::sync::OnceLock::new(),
             seeds: RwLock::new(HashMap::new()),
+            save_states: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// What the save layers say of each game, for the next [`Library::refresh`].
+    pub fn set_save_states(&self, states: HashMap<String, Protection>) {
+        match self.save_states.write() {
+            Ok(mut kept) => *kept = states,
+            Err(poisoned) => *poisoned.into_inner() = states,
         }
     }
 
@@ -116,9 +129,13 @@ impl Library {
             Ok(seeds) => seeds.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
+        let states = match self.save_states.read() {
+            Ok(states) => states.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
         let games = self
             .store
-            .read(|r| build_games(r, host.as_ref(), secret, &seeds))?;
+            .read(|r| build_games(r, host.as_ref(), secret, &seeds, &states))?;
         let count = games.len();
         let mut view = match self.view.write() {
             Ok(view) => view,
@@ -449,6 +466,7 @@ fn build_games(
     host: &dyn HostApi,
     secret: [u8; 32],
     seeds: &HashMap<String, String>,
+    save_states: &HashMap<String, Protection>,
 ) -> Result<Vec<GameSummary>, StoreError> {
     let mut out = Vec::new();
     let mut accounts = AccountBook::new(secret);
@@ -499,11 +517,15 @@ fn build_games(
                 .find_map(|c| cover_of(&c.record.local_assets, host)),
             seed_color: seeds.get(game.key.as_str()).cloned(),
             // Not checked against the files yet: a snapshot is the best
-            // sign there is, no snapshot means Asobia knows of no saves.
+            // sign there is; without one, the save layers say whether the
+            // next launch can make one.
             protection: if has_snapshots {
                 Protection::Protected
             } else {
-                Protection::UnknownPaths
+                save_states
+                    .get(game.key.as_str())
+                    .copied()
+                    .unwrap_or(Protection::UnknownPaths)
             },
             trailer: None,
             accounts: game_accounts.accounts,

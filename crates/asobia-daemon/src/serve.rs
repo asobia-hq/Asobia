@@ -29,6 +29,7 @@ use asobia_platform::LocalHost;
 use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_redirect};
 use asobia_platform::opener::{Opener, SystemOpener};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
+use asobia_rpc::methods::library::Protection;
 use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
 use asobia_store::Store;
 
@@ -178,6 +179,7 @@ pub fn run_with_launch(
         Arc::clone(&library),
         Arc::clone(&sources),
         Arc::clone(&log),
+        config.data_dir.clone(),
         Box::new(move || recovering.recover_unfinished_restores()),
     );
 
@@ -187,6 +189,7 @@ pub fn run_with_launch(
         Arc::clone(&outside.fetch),
         Arc::clone(&sources),
         Arc::clone(&log),
+        (store.clone(), Arc::clone(&library)),
     );
     let trailers = Arc::new(Trailers::new(
         outside.fetch,
@@ -299,6 +302,30 @@ fn steam_provider(dir: Option<&Path>) -> Option<SteamProvider> {
     Some(SteamProvider::new(SteamConfig { steam_dir }))
 }
 
+/// Tells the library what the save layers say of each game (`launch::locate`), so a game
+/// without a copy yet says `known` or `online` instead of `unknown_paths`.
+fn note_known_saves(store: &Store, data_dir: &Path, sources: &SaveSources, library: &Library) {
+    let keys = store
+        .read(|r| Ok(r.games()?.into_iter().map(|g| g.key).collect::<Vec<_>>()))
+        .unwrap_or_default();
+    let mut states = std::collections::HashMap::new();
+    for key in keys {
+        let Ok((info, located)) = crate::launch::locate(store, data_dir, &key, sources) else {
+            continue;
+        };
+        let steam_app = info.ext.get("steam");
+        let state = if !located.is_empty() {
+            Protection::Known
+        } else if steam_app.is_some_and(|app| sources.online_only(app)) {
+            Protection::Online
+        } else {
+            continue;
+        };
+        states.insert(key.as_str().to_owned(), state);
+    }
+    library.set_save_states(states);
+}
+
 /// The ludusavi manifest, on its own thread (a download and seconds of reading):
 /// launches meanwhile use Steam Cloud alone.
 fn spawn_ludusavi(
@@ -306,6 +333,7 @@ fn spawn_ludusavi(
     fetch: Arc<dyn Fetch>,
     sources: Arc<SaveSources>,
     log: Arc<Log>,
+    (store, library): (Store, Arc<Library>),
 ) {
     let thread_log = Arc::clone(&log);
     let spawned = thread::Builder::new()
@@ -319,6 +347,11 @@ fn spawn_ludusavi(
                 &thread_log,
                 jiff::Timestamp::now(),
             );
+            // The manifest knows more games now: their cards say so.
+            note_known_saves(&store, &data_dir, &sources, &library);
+            if let Err(e) = library.refresh() {
+                thread_log.line(&format!("cannot read the library: {}", e.key()));
+            }
         });
     if spawned.is_err() {
         log.line("cannot start the ludusavi thread; saves are found by Steam Cloud alone");
@@ -340,6 +373,7 @@ fn spawn_scan(
     library: Arc<Library>,
     sources: Arc<SaveSources>,
     log: Arc<Log>,
+    data_dir: PathBuf,
     after: Box<dyn FnOnce() + Send>,
 ) {
     let scan_log = Arc::clone(&log);
@@ -381,6 +415,7 @@ fn spawn_scan(
                 )),
                 Err(e) => scan_log.line(&format!("games added by hand: not read: {}", e.key())),
             }
+            note_known_saves(&store, &data_dir, &sources, &scan_library);
             match scan_library.refresh() {
                 Ok(n) => scan_log.line(&format!("library: {n} games")),
                 Err(e) => scan_log.line(&format!("cannot read the library: {}", e.key())),

@@ -67,7 +67,7 @@ mod tests;
 pub mod test_support {
     pub use crate::appinfo::writer::{
         Node, Record, app, file, shard, shard_from_parts, shard_name, shard_of, shards, tree,
-        with_cloud, with_parent, with_ufs, with_ufs_tree,
+        with_categories, with_cloud, with_parent, with_ufs, with_ufs_tree,
     };
 }
 

@@ -295,6 +295,7 @@ fn other_copy(
             save_files: info.map(|i| i.save_files.clone()).unwrap_or_default(),
             root_overrides: info.map(|i| i.root_overrides.clone()).unwrap_or_default(),
             too_many_entries: info.is_some_and(|i| i.too_many_entries),
+            online_only: info.is_some_and(|i| i.online_only),
         },
         flags: CopyFlags {
             anti_cheat: None,

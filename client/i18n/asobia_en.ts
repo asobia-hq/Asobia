@@ -61,6 +61,14 @@
             <source>Save location unknown</source>
             <translation>Save location unknown</translation>
         </message>
+        <message id="protection.known">
+            <source>I&apos;ll copy the saves before you play</source>
+            <translation>I&apos;ll copy the saves before you play</translation>
+        </message>
+        <message id="protection.online">
+            <source>An online game: nothing to copy</source>
+            <translation>An online game: nothing to copy</translation>
+        </message>
         <message id="protection.no_saves">
             <source>No saves yet</source>
             <translation>No saves yet</translation>

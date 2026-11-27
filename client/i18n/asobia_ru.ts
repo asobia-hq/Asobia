@@ -63,6 +63,14 @@
             <source>Save location unknown</source>
             <translation>Не знаю, где сохранения</translation>
         </message>
+        <message id="protection.known">
+            <source>I&apos;ll copy the saves before you play</source>
+            <translation>Скопирую сохранения перед игрой</translation>
+        </message>
+        <message id="protection.online">
+            <source>An online game: nothing to copy</source>
+            <translation>Сетевая игра, копировать нечего</translation>
+        </message>
         <message id="protection.no_saves">
             <source>No saves yet</source>
             <translation>Сохранений пока нет</translation>

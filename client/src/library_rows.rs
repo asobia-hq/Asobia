@@ -638,6 +638,8 @@ pub fn protection_name(p: Protection) -> &'static str {
         Protection::NeedsConfirm => "needs_confirm",
         Protection::Error => "error",
         Protection::Off => "off",
+        Protection::Known => "known",
+        Protection::Online => "online",
         Protection::Unknown => "unknown",
     }
 }

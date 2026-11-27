@@ -102,6 +102,21 @@ pub fn with_parent(mut record: Record, parent: Node) -> Record {
     record
 }
 
+/// Adds `common.category` with these `category_<n>` ids set (as Steam
+/// writes them: the text "1").
+pub fn with_categories(mut record: Record, ids: &[u32]) -> Record {
+    if let Some(children) = appinfo_children(&mut record)
+        && let Some((_, Node::Obj(common))) = children.iter_mut().find(|(k, _)| k == "common")
+    {
+        let pairs = ids
+            .iter()
+            .map(|id| (format!("category_{id}"), Node::Str("1".into())))
+            .collect();
+        common.push(("category".into(), Node::Obj(pairs)));
+    }
+    record
+}
+
 /// The single file, version 40 (inline keys) or 41 (string table). Any
 /// other version is written as 40.
 pub fn file(version: u32, records: &[Record]) -> Vec<u8> {

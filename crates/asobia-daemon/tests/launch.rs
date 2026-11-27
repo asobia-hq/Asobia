@@ -27,13 +27,13 @@ use asobia_daemon::{Config, LaunchWorld, Outcome, Outside, run_with_launch};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::opener::{Opener, StoreLink};
-use asobia_provider_steam::test_support::{Node, app, file, tree, with_ufs_tree};
+use asobia_provider_steam::test_support::{Node, app, file, tree, with_categories, with_ufs_tree};
 use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::events::{GameStateChanged, JobProgress, JobState};
 use asobia_rpc::methods::jobs::{JobId, JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams, LaunchResult, PreSnapshotPolicy};
 use asobia_rpc::methods::library::{
-    GameGet, GameSummary, LibraryList, LibraryListParams, PlayState,
+    GameGet, GameSummary, LibraryList, LibraryListParams, PlayState, Protection,
 };
 use asobia_rpc::methods::saves::{
     LocationSource, LocationsFrom, PinParams, RestoreParams, RestoreTarget, SavesList,
@@ -1095,6 +1095,52 @@ fn unknown_save_paths_ask_first_and_cancelling_never_ends_the_game() {
     client.close();
     stop(&stop_flag, daemon);
     // No copy at all: the user said so.
+    assert!(!s.data.join("vault").join("VAULT").exists());
+}
+
+/// A game played only with others (Steam's categories: multiplayer, no single-player)
+/// with no save rules starts at once, without the question and without a copy; its card
+/// says it is an online game (the author, 27.11.2026).
+#[test]
+fn an_online_only_game_starts_without_asking_about_a_copy() {
+    let s = setup("online-only", true);
+    write(
+        &s.steam.join("appcache/appinfo.vdf"),
+        file(
+            41,
+            &[
+                with_categories(app(10, "Fake Ten", "Game"), &[1, 49]),
+                app(70, "Fake Seventy", "Game"),
+            ],
+        ),
+    );
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+
+    assert_eq!(listed(&client, "steam-10").protection, Protection::Online);
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Required))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    let launch_states: Vec<_> = heard
+        .states
+        .iter()
+        .filter(|s| s.state != PlayState::Idle)
+        .collect();
+    assert!(
+        launch_states.iter().all(|s| s.copy == Some(false)),
+        "{launch_states:?}"
+    );
+    client
+        .call::<JobsCancel>(&JobRef {
+            job: ticket.job.clone(),
+        })
+        .unwrap();
+    heard.until(&events, |h| h.end_of(&ticket.job).is_some());
+    client.close();
+    stop(&stop_flag, daemon);
     assert!(!s.data.join("vault").join("VAULT").exists());
 }
 

@@ -1,7 +1,8 @@
 use proptest::prelude::*;
 
 use super::writer::{
-    Node, Record, app, file, tree, with_cloud, with_parent, with_ufs, with_ufs_tree,
+    Node, Record, app, file, tree, with_categories, with_cloud, with_parent, with_ufs,
+    with_ufs_tree,
 };
 use super::*;
 use crate::limits::{MAX_CLOUD_ENTRIES, MAX_CLOUD_TEXT_BYTES};
@@ -319,6 +320,28 @@ fn parent_in_every_number_form() {
     ] {
         let data = file(40, &[with_parent(app(7, "D", "DLC"), node.clone())]);
         assert_eq!(parse(&data).unwrap().apps[&7].parent, parent, "{node:?}");
+    }
+}
+
+/// A game played only with others (multiplayer, no single-player) is
+/// online only; one with single-player, or with no categories, is not.
+#[test]
+fn categories_tell_an_online_only_game() {
+    for version in [40, 41] {
+        let data = file(
+            version,
+            &[
+                with_categories(app(1, "Arena", "Game"), &[1, 49, 36]),
+                with_categories(app(2, "Coop Story", "Game"), &[2, 1, 38]),
+                with_categories(app(3, "Solo", "Game"), &[2]),
+                app(4, "No Categories", "Game"),
+            ],
+        );
+        let apps = parse(&data).unwrap().apps;
+        assert!(apps[&1].online_only, "v{version}");
+        assert!(!apps[&2].online_only, "v{version}");
+        assert!(!apps[&3].online_only, "v{version}");
+        assert!(!apps[&4].online_only, "v{version}");
     }
 }
 

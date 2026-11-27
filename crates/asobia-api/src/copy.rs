@@ -163,6 +163,12 @@ pub struct CloudInfo {
     /// not all known.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub too_many_entries: bool,
+    /// The store says the game is played only with others (Steam: its
+    /// categories list multiplayer and no single-player): such a game
+    /// usually keeps nothing on the computer, so a launch with unknown save
+    /// paths does not ask about a copy (`docs/spec/launch.md`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub online_only: bool,
 }
 
 /// One entry of the files a store's cloud syncs (Steam: one of

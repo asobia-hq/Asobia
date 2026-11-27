@@ -108,6 +108,10 @@ QtObject {
         case "unknown_paths": return qsTrId("protection.unknown_paths")
         //% "No saves yet"
         case "no_saves": return qsTrId("protection.no_saves")
+        //% "I'll copy the saves before you play"
+        case "known": return qsTrId("protection.known")
+        //% "An online game: nothing to copy"
+        case "online": return qsTrId("protection.online")
         //% "Needs confirmation"
         case "needs_confirm": return qsTrId("protection.needs_confirm")
         //% "Protection error"
