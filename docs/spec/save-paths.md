@@ -215,6 +215,13 @@ reason `whole_folder`. A Steam Cloud root that is itself a shared folder
 entry's own after it too. A whole game folder can be many gigabytes; only a person
 may ask for it.
 
+Nor do they walk a shared folder deep: a rule with `**` before any name of
+its own (`<home>/**/*.sav`, `<winDocuments>/*/**/save.dat`) would pick up
+every game's files there, so it is dropped with the same reason
+(`SaveRule::walks_shared_folder`; decision of the author 27.11.2026 after
+the red team). The game's own install folder may be walked deep
+(`<base>/**/*.sav`).
+
 ## Paths from Steam Cloud (layer 1)
 
 Module `steam_cloud` turns the Steam Cloud setup of one app into rules.

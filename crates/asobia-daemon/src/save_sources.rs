@@ -56,7 +56,8 @@ pub struct Located {
     pub game_values: Vec<String>,
     /// Steam Cloud lists files that gave no rule (`steam_cloud::CloudRules::is_partial`).
     pub steam_partial: bool,
-    /// Guessed rules dropped because they took a whole known folder.
+    /// Guessed rules dropped because they took a whole known folder or walked
+    /// one deep (`SaveRule::walks_shared_folder`).
     pub whole_folders_dropped: usize,
 }
 
@@ -71,7 +72,7 @@ impl Located {
     }
 
     fn add(&mut self, rule: SaveRule, source: Source) {
-        if rule.takes_whole_folder() {
+        if rule.takes_whole_folder() || rule.walks_shared_folder() {
             self.whole_folders_dropped += 1;
             return;
         }

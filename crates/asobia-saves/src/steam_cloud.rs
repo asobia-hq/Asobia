@@ -160,7 +160,7 @@ fn entry_rule(
         .iter()
         .all(|p| p.chars().all(|c| matches!(c, '*' | '?' | '.')));
     let rule = SaveRule::parse(&parts.join("/")).map_err(LeftOutReason::BadRule)?;
-    if names_nothing || rule.takes_whole_folder() {
+    if names_nothing || rule.takes_whole_folder() || rule.walks_shared_folder() {
         return Err(LeftOutReason::WholeFolder);
     }
     Ok(rule)
@@ -412,9 +412,15 @@ mod tests {
                 "{entry:?}"
             );
         }
-        // A folder or a kind of file of its own is fine.
+        // A kind of file walked deep through a shared folder takes every
+        // game's files there (author's decision 27.11.2026): dropped too.
+        assert_eq!(
+            one(recursive("WindowsHome", "", "*.sav")),
+            Err(LeftOutReason::WholeFolder)
+        );
+        // A folder of its own is fine, walked deep or not.
         assert!(one(file("WinSavedGames", "Studio", "*.*")).is_ok());
-        assert!(one(recursive("WindowsHome", "", "*.sav")).is_ok());
+        assert!(one(recursive("WindowsHome", "Studio", "*.sav")).is_ok());
     }
 
     #[test]

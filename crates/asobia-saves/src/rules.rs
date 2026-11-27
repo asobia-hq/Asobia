@@ -200,6 +200,32 @@ impl SaveRule {
         })
     }
 
+    /// Whether the rule walks a shared folder deep before naming a folder of
+    /// its own: `<home>/**/*.sav`, `<winDocuments>/*/**/x` (every game's
+    /// `.sav` files under the home folder). The game's own install folder
+    /// (`<base>`) may be walked deep. Guessed rules like these are dropped
+    /// (`save-paths.md`, decision of the author 27.11.2026 after the red team).
+    pub fn walks_shared_folder(&self) -> bool {
+        if self.anchor == Anchor::Base {
+            return false;
+        }
+        for part in &self.parts {
+            match part {
+                RulePart::AnyDepth => return true,
+                RulePart::Name(pieces) => {
+                    let names_something = pieces.iter().any(|p| match p {
+                        RulePiece::Plain(piece) => !crate::glob::names_nothing(piece),
+                        RulePiece::Value(_) => true,
+                    });
+                    if names_something {
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Whether a value placeholder (`<storeUserId>`) is left in the rule.
     pub(crate) fn has_values(&self) -> bool {
         self.parts.iter().any(|part| match part {
@@ -332,6 +358,31 @@ fn flush_text(text: &mut String, pieces: &mut Vec<RulePiece>) -> Result<(), &'st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_that_walk_a_shared_folder_deep() {
+        for text in [
+            "<home>/**/*.sav",
+            "<winDocuments>/*/**/save.dat",
+            "<winAppData>/**",
+        ] {
+            assert!(
+                SaveRule::parse(text).unwrap().walks_shared_folder(),
+                "{text}"
+            );
+        }
+        for text in [
+            "<base>/**/*.sav",
+            "<winDocuments>/My Games/**/*.sav",
+            "<root>/userdata/<storeUserId>/1/remote/**",
+            "<home>/*.sav",
+        ] {
+            assert!(
+                !SaveRule::parse(text).unwrap().walks_shared_folder(),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn every_placeholder_name_is_a_root_token() {
