@@ -458,8 +458,8 @@ client does not know read as `unknown`.
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool}` | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
-| `saves.snapshot` | `{game: GameId, label?: string}` | `{job: JobId}` | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths` |
-| `saves.restore.plan` (the daemon answers it from 1.6) | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` (1.6 warnings: `saves.client_owned` (files in the store's own folder, left to its cloud), `saves.not_restored`, `saves.copy_incomplete`, each with `files`) | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.scan_incomplete` |
+| `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params` |
+| `saves.restore.plan` (the daemon answers it from 1.6) | `{game: GameId, snapshot: SnapshotId}` | `RestorePlan` (1.6 warnings: `saves.client_owned` (files in the store's own folder, left to its cloud), `saves.waiting_for_steam` (files of the game's Steam Cloud folder that would change, left as they are while Steam runs, see "Steam Cloud's folder" below), `saves.not_restored`, `saves.copy_incomplete`, each with `files`) | `library.unknown_game`, `saves.unknown_snapshot`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `saves.scan_incomplete` |
 | `saves.restore` | `{game: GameId, snapshot: SnapshotId, plan: string}` | `{job: JobId}` | the plan's, plus `saves.plan_changed` |
 | `saves.undo` | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `saves.nothing_to_undo`, `saves.game_running`, `saves.game_busy` |
 | `jobs.cancel` (the daemon answers it from 1.4, for `game.launch` jobs) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
@@ -472,7 +472,7 @@ client does not know read as `unknown`.
 | `saves.overview` (1.6, feature `saves`) | `{}` | `SavesOverview` | `saves.vault_unavailable` |
 | `saves.locations` (1.6, feature `saves`) | `{game: GameId}` | `SaveLocations` | `library.unknown_game` |
 | `saves.pin` (1.6, feature `saves`) | `{game: GameId, snapshot: SnapshotId, pinned: bool}` | `{}` | `library.unknown_game`, `saves.unknown_snapshot`, `saves.vault_unavailable` |
-| `library.add` (1.5, feature `add_games`) | `{path: string, title: string, args?: string[]}` | `{game: GameSummary}` | those of `library.inspect`, `add.already_added`, `add.steam_game`, `rpc.invalid_params` (a title empty, over 200 characters or with control characters; over 256 `args`, or one with a NUL) |
+| `library.add` (1.5, feature `add_games`) | `{path: string, title: string, args?: string[], guess?: IdentifyCandidate}` (1.6: `guess`, the candidate of `library.identify` the user said yes to) | `{game: GameSummary}` | those of `library.inspect`, `add.already_added`, `add.steam_game`, `rpc.invalid_params` (a title empty, over 200 characters or with control characters; over 256 `args`, or one with a NUL; a `guess` whose title is not plain, whose `steam_app` is not digits, or whose `source` is not one of the three) |
 
 ```ts
 type HelloParams = { client: PeerInfo, protocol: ProtocolVersion }
@@ -981,6 +981,21 @@ back the `pre_restore` snapshot of the last restore of the game that really
 ran (the rules of `docs/cli.md`, "undo"); the window shows its own
 confirmation first.
 
+**Steam Cloud's folder** (1.6, decision D27). For a Steam game the daemon
+also puts back the files of the game's Steam Cloud folder
+(`<root>/userdata/<account>/<appid>/remote`), but only while Steam is
+closed: it looks, read-only, before the plan and again right before the
+restore, and never closes Steam itself. While Steam runs, the plan lists
+those files as `saves.waiting_for_steam` instead of in `changes`, the
+restore puts back everything else, and its result says how many waited
+(`waiting_for_steam`). The window then asks the user to close Steam and
+offers to put the same copy back again; that second restore changes only
+the cloud files. Whether Steam runs is part of the plan, so a plan made
+while Steam ran and restored after it closed (or the other way round) is
+refused with `saves.plan_changed`. Rules in `docs/spec/restore.md`, "Steam
+Cloud's folder (D27)", with the risk: Steam Cloud may then ask which
+version is newer.
+
 ## Events of protocol v1
 
 | Event | Payload |
@@ -998,7 +1013,9 @@ type JobProgress = {
   result?: object,             // only with "done", per operation:
                                //   saves.snapshot: {snapshot: SnapshotSummary | null}
                                //     (null: nothing changed since the last snapshot)
-                               //   saves.restore, saves.undo: {undo: SnapshotId}
+                               //   saves.restore, saves.undo: {undo: SnapshotId,
+                               //     waiting_for_steam: u64} (1.6: files of the game's
+                               //     Steam Cloud folder left as they are, Steam runs)
                                //   game.launch: LaunchResult (1.4)
   error?: Error,               // only with "failed": the error object above
 }
@@ -1049,16 +1066,17 @@ which is always correct, only less live.
   (1.3) `game.get`, (1.4) `game.launch` and `jobs.cancel`, (1.5)
   `library.inspect` and `library.add`, and (1.6) `saves.overview`,
   `saves.list`, `saves.locations`, `saves.pin`, `saves.restore.plan`,
-  `saves.restore` and `saves.undo` so far; its hello names the features
+  `saves.restore`, `saves.undo` and `saves.snapshot`, and
+  `library.identify` so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
   `add_games`, `saves` and `identify`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6.
-  `saves.snapshot` (a copy on request) is not answered yet. The
-  in-process fake daemon of the window answers `library.list`,
-  `game.get`, `game.launch`, `jobs.cancel`, `library.inspect`,
-  `library.add` and the 1.6 `saves.*` methods with made-up data.
+  `saves.snapshot` too (1.6). The in-process fake daemon of the window
+  answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
+  `library.inspect`, `library.add`, `library.identify` and the 1.6
+  `saves.*` methods with made-up data.
 - Guessing a game added by hand (1.6, `library.identify`, a prototype,
   `crates/asobia-daemon/src/identify.rs`): the ludusavi manifest by the
   names of the program's folders (its install folder) and by the title,
@@ -1068,15 +1086,34 @@ which is always correct, only less live.
   no key, at most 256 KiB, 3 at once then one every 2 s), and only an
   answer whose name matches loosely. The store is asked with the title
   alone, never with a folder name or a title equal to the user's profile
-  folder name. Nothing is applied: the window has no "Is it X?" yet, and
-  taking a guess (its title, art, description, save rules) is not built.
-  PCGamingWiki's own API is not asked.
-- Restores (1.6): the daemon does not call `Vault::recover_restores` at
-  start yet, so a restore cut off by a crash leaves its game refused
-  (`saves.game_busy`) until `asobia vault recover` runs. `saves.list`
-  reads the vault itself (the database's snapshot rows are not filled by
-  launches); `state_seq` is always 0. A game the library no longer shows
-  is listed by `saves.overview` but cannot be restored from the window.
+  folder name. Nothing is applied by `library.identify` itself.
+  PCGamingWiki's own API is not asked. The window asks "Is it
+  X?" (the best candidate, up to two others, Yes / No) and sends the
+  candidate said yes to as `library.add`'s `guess`; nothing of a guess is
+  taken without it. The daemon keeps its `steam_app` and, for a manifest
+  guess, its title as the manifest's name (`steam_app`, `known_as` in the
+  games file; the game's external ids `steam` and `ludusavi`). The game
+  then takes the cover, wide art and logo that Steam's library already
+  keeps for that app (the Steam game's copies in the database; nothing is
+  downloaded, so an app Steam's library does not have gives no pictures),
+  and the manifest's rules for it that need no store (by app id, else by
+  name; never Steam Cloud's). A description is not taken: the protocol has
+  no field for one yet. A store-only guess with no app id is refused.
+- Restores (1.6): once the first scan is in, the daemon settles every
+  game's unfinished restore (`Vault::recover_restores_of`, with each
+  game's placeholders, under its launch lock), and every saves call of a
+  game settles its own first. One that cannot be settled (a journal that
+  does not match, a game that runs) stays, and the game is refused
+  (`saves.game_busy`) until `asobia vault recover` or `abandon` settles
+  it. `saves.list` reads the vault itself (the database's snapshot rows
+  are not filled by launches); `state_seq` is always 0. A game the
+  library no longer shows but whose copies are in the vault is answered
+  by `saves.list`, `saves.locations`, `saves.pin`, the restore methods and
+  `saves.snapshot`; putting one back needs its rules as for any game (the
+  user's, or the guessed layers by the external ids the database still
+  has), otherwise `saves.unknown_paths`. The rules recorded in a copy are
+  not used when nothing else knows them. A call that finds the vault held
+  by another call of the daemon waits up to 3 s for it.
 - Adding games: the games file is read when the daemon starts and after
   its own `library.add`; a game the command line adds meanwhile shows
   after the next start. Games are not removed or renamed from the window

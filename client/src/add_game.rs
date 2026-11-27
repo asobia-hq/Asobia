@@ -7,7 +7,8 @@
 //! drag over the window ── drop_kind(urls) ──> "game" | "other" | "many" (the overlay's words)
 //! drop / pick ── local_path(url) ── inspect ──> sheet: icon, title, Add / Cancel
 //!                                               (a Steam game: "it comes from Steam")
-//! Add ── add(path, title) ──> GameSummary ──> a new row of the grid
+//!   a program ── identify (1.6) ──> "Is it X?": the best guess and up to 2 others, Yes / No
+//! Add ── add(path, title, guess said yes to) ──> GameSummary ──> a new row of the grid
 //! ```
 //!
 //! The paths travel only between the window, this module and the daemon: never into the log,
@@ -16,17 +17,24 @@
 
 use asobia_rpc::CallError;
 use asobia_rpc::methods::add::{
-    AddParams, FileKind, InspectParams, InspectResult, LibraryAdd, LibraryInspect,
+    AddParams, FileKind, IdentifyCandidate, InspectParams, InspectResult, LibraryAdd,
+    LibraryIdentify, LibraryInspect,
 };
 use asobia_rpc::methods::library::GameSummary;
 
-use crate::daemon_link::{Link, LinkError};
+use crate::daemon_link::{Link, LinkError, supports_since};
 use crate::library_rows;
 
 /// The hello feature of a daemon that answers `library.inspect` and `library.add` (1.5).
 pub const FEATURE_ADD_GAMES: &str = "add_games";
 /// The protocol minor of those methods.
 pub const ADD_GAMES_MINOR: u32 = 5;
+/// The hello feature of a daemon that answers `library.identify` (1.6).
+pub const FEATURE_IDENTIFY: &str = "identify";
+/// The most guesses "Is it X?" offers: the best one and two others.
+pub const MAX_GUESSES: usize = 3;
+/// The sources of a guess the window knows; a guess from any other is left out.
+const GUESS_SOURCES: [&str; 3] = ["ludusavi_folder", "ludusavi_name", "steam_store"];
 
 /// The extensions a drop can be a game by: a program, a shortcut, an Internet shortcut.
 const GAME_EXTENSIONS: [&str; 3] = ["exe", "lnk", "url"];
@@ -187,13 +195,69 @@ pub fn inspect(link: &Link, path: &str) -> Result<Inspected, Refusal> {
     })
 }
 
-/// `library.add`: the new game as the library lists it.
-pub fn add(link: &Link, path: &str, title: &str) -> Result<GameSummary, Refusal> {
+/// Whether the daemon guesses what a program is (minor 6 and the feature).
+pub fn can_identify(link: &Link) -> bool {
+    supports_since(link, 6, FEATURE_IDENTIFY)
+}
+
+/// A guess as the window may show it and send back: a plain title, an app id of digits
+/// only, a source the window knows. `None` for one that is not.
+pub fn clean_guess(guess: IdentifyCandidate) -> Option<IdentifyCandidate> {
+    // One plain line, without the characters that reorder or hide the text around them.
+    let title: String = crate::plain_text(&guess.title, 200)
+        .chars()
+        .filter(|c| {
+            !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+        })
+        .collect();
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let app_ok = guess
+        .steam_app
+        .as_deref()
+        .is_none_or(|a| !a.is_empty() && a.len() <= 10 && a.bytes().all(|b| b.is_ascii_digit()));
+    (!title.is_empty() && app_ok && GUESS_SOURCES.contains(&guess.source.as_str())).then_some(
+        IdentifyCandidate {
+            title,
+            steam_app: guess.steam_app,
+            source: guess.source,
+            save_rules: guess.save_rules,
+        },
+    )
+}
+
+/// `library.identify`: what the program may be, best first, at most [`MAX_GUESSES`], each
+/// cleaned ([`clean_guess`]); a guess the window cannot take is left out. Nothing is applied:
+/// the window asks "Is it X?".
+pub fn identify(link: &Link, path: &str) -> Result<Vec<IdentifyCandidate>, Refusal> {
+    let found = link
+        .client
+        .call::<LibraryIdentify>(&InspectParams {
+            path: path.to_owned(),
+        })
+        .map_err(|e| Refusal::of(LinkError::Call(e)))?;
+    let mut guesses: Vec<IdentifyCandidate> = Vec::new();
+    for guess in found.candidates.into_iter().filter_map(clean_guess) {
+        if guesses.len() < MAX_GUESSES && !guesses.iter().any(|g| g.title == guess.title) {
+            guesses.push(guess);
+        }
+    }
+    Ok(guesses)
+}
+
+/// `library.add`: the new game as the library lists it. `guess` is the one the user said
+/// yes to ("Is it X?"), if any.
+pub fn add(
+    link: &Link,
+    path: &str,
+    title: &str,
+    guess: Option<IdentifyCandidate>,
+) -> Result<GameSummary, Refusal> {
     link.client
         .call::<LibraryAdd>(&AddParams {
             path: path.to_owned(),
             title: title.trim().to_owned(),
             args: None,
+            guess: guess.and_then(clean_guess),
         })
         .map(|r| r.game)
         .map_err(|e| Refusal::of(LinkError::Call(e)))
@@ -227,6 +291,43 @@ mod tests {
             "many"
         );
         assert_eq!(drop_kind(&[]), "none");
+    }
+
+    #[test]
+    fn guesses_the_window_cannot_take_are_left_out() {
+        let guess = |title: &str, app: Option<&str>, source: &str| IdentifyCandidate {
+            title: title.to_owned(),
+            steam_app: app.map(str::to_owned),
+            source: source.to_owned(),
+            save_rules: 1,
+        };
+        let kept = clean_guess(guess(" Ember\u{202e} Tide ", Some("77"), "steam_store")).unwrap();
+        assert_eq!(kept.title, "Ember Tide");
+        for bad in [
+            guess("  ", None, "ludusavi_name"),
+            guess("Ember", Some("7x"), "ludusavi_name"),
+            guess("Ember", Some(""), "ludusavi_name"),
+            guess("Ember", None, "a_rumour"),
+        ] {
+            assert_eq!(clean_guess(bad.clone()), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_fake_daemon_guesses_by_the_path_and_takes_a_yes() {
+        let transport = crate::fake_daemon::start_in(crate::fake_daemon::Mode::Normal)
+            .unwrap()
+            .0;
+        let link = crate::daemon_link::connect_over(transport).unwrap();
+        assert!(can_identify(&link));
+        let guesses = identify(&link, r"C:\Games\Ember Tide\ember.exe").unwrap();
+        assert_eq!(guesses.len(), 3);
+        assert_eq!(guesses[0].title, "Ember Tide");
+        assert!(
+            identify(&link, r"C:\Games\Nothing\x.exe")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

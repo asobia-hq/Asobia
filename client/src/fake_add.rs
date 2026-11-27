@@ -10,9 +10,14 @@
 //! | a path with `missing` in it | `add.not_found` |
 //! | anything else | `add.unsupported_file` with its extension |
 //!
+//! `library.identify` (1.6) guesses by the path's text too: `Starfall` gives two guesses
+//! (the store's "Starfall: Remastered" first), `Ember Tide` three (the manifest's "Ember
+//! Tide", Steam app 900078, first), anything else none.
+//!
 //! Games added stay for the life of the process (every fake daemon of it lists them), as
 //! `local-<title>` games of the provider `manual`. Adding the same path twice is
-//! `add.already_added`.
+//! `add.already_added`. A game added with a guess that has a Steam app gets the fake cover
+//! `ASOBIA_FAKE_COVERS\orbit.jpg` (as Steam's pictures of that app).
 
 use std::sync::Mutex;
 
@@ -21,8 +26,8 @@ use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::GameId;
 use asobia_rpc::methods::add::{
-    AddParams, AddResult, FileKind, InspectParams, InspectResult, LibraryAdd, LibraryInspect,
-    MAX_ADD_TITLE_CHARS,
+    AddParams, AddResult, FileKind, IdentifyCandidate, IdentifyResult, InspectParams,
+    InspectResult, LibraryAdd, LibraryIdentify, LibraryInspect, MAX_ADD_TITLE_CHARS,
 };
 use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
 use asobia_rpc::{CallContext, Router};
@@ -53,15 +58,52 @@ pub fn added_count() -> u64 {
     added().lock().unwrap_or_else(|p| p.into_inner()).len() as u64
 }
 
-/// Registers both methods.
+/// Registers the three methods.
 pub fn methods(router: Router) -> Router {
     router
         .method::<LibraryInspect, _>(|params: InspectParams, _: &CallContext| inspect(&params.path))
         .method::<LibraryAdd, _>(|params: AddParams, _: &CallContext| add(&params))
+        .method::<LibraryIdentify, _>(|params: InspectParams, _: &CallContext| {
+            identify(&params.path)
+        })
+}
+
+/// The made-up guesses of a path (see the module docs).
+fn identify(path: &str) -> Result<IdentifyResult, RpcError> {
+    let found = inspect(path)?;
+    let guess = |title: &str, app: Option<&str>, source: &str, rules: u32| IdentifyCandidate {
+        title: title.to_owned(),
+        steam_app: app.map(str::to_owned),
+        source: source.to_owned(),
+        save_rules: rules,
+    };
+    let candidates = if found.kind != FileKind::Program {
+        Vec::new()
+    } else if path.contains("Starfall") {
+        vec![
+            guess("Starfall: Remastered", Some("900077"), "steam_store", 0),
+            guess("Starfall", None, "ludusavi_name", 2),
+        ]
+    } else if path.contains("Ember Tide") {
+        vec![
+            guess("Ember Tide", Some("900078"), "ludusavi_folder", 1),
+            guess("Ember Tide: Director's Cut", None, "ludusavi_name", 1),
+            guess("Ember", None, "ludusavi_name", 0),
+        ]
+    } else {
+        Vec::new()
+    };
+    Ok(IdentifyResult { candidates })
 }
 
 fn extension(path: &str) -> String {
     crate::add_game::extension(path)
+}
+
+fn cover() -> Option<String> {
+    let folder = std::env::var_os("ASOBIA_FAKE_COVERS").filter(|f| !f.is_empty())?;
+    let path = std::path::Path::new(&folder).join("orbit.jpg");
+    Some(path.to_string_lossy().into_owned())
 }
 
 fn icon() -> Option<String> {
@@ -148,7 +190,12 @@ fn add(params: &AddParams) -> Result<AddResult, RpcError> {
         installed: true,
         playtime_s: 0,
         last_played: None,
-        cover: None,
+        // Steam's pictures of the app the user said it is.
+        cover: params
+            .guess
+            .as_ref()
+            .filter(|g| g.steam_app.is_some())
+            .and_then(|_| cover()),
         seed_color: found.seed_color,
         protection: Protection::UnknownPaths,
         trailer: None,
@@ -192,6 +239,7 @@ mod tests {
                 path: path.into(),
                 title: title.into(),
                 args: None,
+                guess: None,
             })
             .unwrap_err()
             .kind

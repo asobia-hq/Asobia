@@ -1275,5 +1275,79 @@
             <source>I make a copy of a game&apos;s saves before every launch and after you quit, and you can put any of them back here.</source>
             <translation>I make a copy of a game&apos;s saves before every launch and after you quit, and you can put any of them back here.</translation>
         </message>
+        <message id="saves.close_steam">
+            <source>Close Steam so I can put back the saves from its cloud.</source>
+            <translation>Close Steam so I can put back the saves from its cloud.</translation>
+        </message>
+        <message id="saves.close_steam_files" numerus="yes">
+            <source>%n file(s) in Steam Cloud are still as they were. The rest of the copy is back.</source>
+            <translation>
+                <numerusform>%n file in Steam Cloud is still as it was. The rest of the copy is back.</numerusform>
+                <numerusform>%n files in Steam Cloud are still as they were. The rest of the copy is back.</numerusform>
+            </translation>
+        </message>
+        <message id="saves.retry">
+            <source>Try again</source>
+            <translation>Try again</translation>
+        </message>
+        <message id="saves.plan_waiting_for_steam" numerus="yes">
+            <source>Steam is open, so I&apos;ll leave %n file(s) in its cloud as they are for now. Close Steam to put those back too.</source>
+            <translation>
+                <numerusform>Steam is open, so I&apos;ll leave %n file in its cloud as it is for now. Close Steam to put it back too.</numerusform>
+                <numerusform>Steam is open, so I&apos;ll leave %n files in its cloud as they are for now. Close Steam to put those back too.</numerusform>
+            </translation>
+        </message>
+        <message id="saves.copy_now">
+            <source>Make a copy now</source>
+            <translation>Make a copy now</translation>
+        </message>
+        <message id="saves.copied">
+            <source>I made a copy of the saves.</source>
+            <translation>I made a copy of the saves.</translation>
+        </message>
+        <message id="saves.copy_unchanged">
+            <source>Nothing changed since the last copy, so I didn&apos;t make another one.</source>
+            <translation>Nothing changed since the last copy, so I didn&apos;t make another one.</translation>
+        </message>
+        <message id="add.guess.question">
+            <source>Is it “%1”?</source>
+            <translation>Is it “%1”?</translation>
+        </message>
+        <message id="add.guess.brings_all">
+            <source>If so, I&apos;ll take its title, its pictures from Steam (if Steam has them) and where it keeps its saves.</source>
+            <translation>If so, I&apos;ll take its title, its pictures from Steam (if Steam has them) and where it keeps its saves.</translation>
+        </message>
+        <message id="add.guess.brings_pictures">
+            <source>If so, I&apos;ll take its title and its pictures from Steam (if Steam has them).</source>
+            <translation>If so, I&apos;ll take its title and its pictures from Steam (if Steam has them).</translation>
+        </message>
+        <message id="add.guess.brings_saves">
+            <source>If so, I&apos;ll take its title and where it keeps its saves.</source>
+            <translation>If so, I&apos;ll take its title and where it keeps its saves.</translation>
+        </message>
+        <message id="add.guess.brings_title">
+            <source>If so, I&apos;ll take its title.</source>
+            <translation>If so, I&apos;ll take its title.</translation>
+        </message>
+        <message id="add.guess.other">
+            <source>Or “%1”?</source>
+            <translation>Or “%1”?</translation>
+        </message>
+        <message id="add.guess.yes">
+            <source>Yes, it is</source>
+            <translation>Yes, it is</translation>
+        </message>
+        <message id="add.guess.no">
+            <source>No</source>
+            <translation>No</translation>
+        </message>
+        <message id="add.guess.taken">
+            <source>It&apos;s “%1”.</source>
+            <translation>It&apos;s “%1”.</translation>
+        </message>
+        <message id="add.guess.not_it">
+            <source>Not it</source>
+            <translation>Not it</translation>
+        </message>
     </context>
 </TS>

@@ -29,7 +29,7 @@ use asobia_rpc::methods::media::{
 };
 use asobia_rpc::methods::saves::{
     PinParams, RestoreParams, RestoreTarget, SavesList, SavesLocations, SavesOverview, SavesPin,
-    SavesRestore, SavesRestorePlan, SavesUndo,
+    SavesRestore, SavesRestorePlan, SavesSnapshot, SavesUndo, SnapshotParams,
 };
 use asobia_rpc::methods::settings::{
     SettingsGet, SettingsGetParams, SettingsGetResult, SettingsSet, SettingsSetParams,
@@ -64,7 +64,8 @@ pub const FEATURES: &[&str] = &[
     // 1.5: `library.inspect` and `library.add` (manual.rs).
     "add_games",
     // 1.6: `saves.overview`, `saves.list`, `saves.locations`, `saves.pin`,
-    // `saves.restore.plan`, `saves.restore`, `saves.undo` (launch/copies.rs).
+    // `saves.restore.plan`, `saves.restore`, `saves.undo`, `saves.snapshot`
+    // (launch/copies.rs).
     "saves",
     // 1.6: `library.identify` (identify.rs, a prototype).
     "identify",
@@ -92,9 +93,11 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
 }
 
 /// `saves.*` (protocol 1.6, `launch/copies.rs`): the copies, where the saves are,
-/// pins, restore and undo.
+/// pins, restore, undo and a copy on request.
 fn saves_methods(router: Router, library: Arc<Library>, services: &Services) -> Router {
     let launcher = &services.launcher;
+    let snapshotter = Arc::clone(launcher);
+    let snapshot_library = Arc::clone(&library);
     let (overview, list, locations, pin) = (
         Arc::clone(launcher),
         Arc::clone(launcher),
@@ -141,6 +144,10 @@ fn saves_methods(router: Router, library: Arc<Library>, services: &Services) -> 
         .method::<SavesUndo, _>(move |params: GameRef, ctx| {
             ready(&l6, ctx)?;
             undoer.undo(&params.game, ctx.events())
+        })
+        .method::<SavesSnapshot, _>(move |params: SnapshotParams, ctx| {
+            ready(&snapshot_library, ctx)?;
+            snapshotter.snapshot(&params, ctx.events())
         })
 }
 

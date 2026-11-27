@@ -106,6 +106,12 @@ pub struct AddParams {
     /// most [`MAX_ADD_ARGS`], none with a NUL (no program could get it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    /// 1.6: the guess of [`LibraryIdentify`] the user said yes to (the window's "Is it
+    /// X?"), as it came. The daemon keeps its Steam app and the manifest's name of it, and
+    /// takes the game's pictures and save rules from them; `title` stays the title.
+    /// Missing: added as it is. Only a person's yes sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guess: Option<IdentifyCandidate>,
 }
 
 /// The longest title [`LibraryAdd`] takes.

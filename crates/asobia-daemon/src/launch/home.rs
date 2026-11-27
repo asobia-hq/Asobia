@@ -135,7 +135,8 @@ impl SaveHome for DaemonHome {
 
 /// Where a game's saves are, in the layers of `save_sources.rs`: the user's rules
 /// alone when there are any, else the guessed layers (Steam Cloud and the ludusavi
-/// manifest) joined. An empty [`Located`]: nobody knows.
+/// manifest) joined; for a game added by hand, the manifest's rules of the game the user
+/// said it is. An empty [`Located`]: nobody knows.
 pub fn locate(
     store: &Store,
     data_dir: &Path,
@@ -151,7 +152,16 @@ pub fn locate(
         Some(None) => return Ok((info, Located::default())),
         None => {}
     }
-    let located = sources.guessed(info.ext.get(STEAM_NAMESPACE).map(String::as_str));
+    let steam_app = info.ext.get(STEAM_NAMESPACE).map(String::as_str);
+    let located = if key.as_str().starts_with(STEAM_KEY_PREFIX) {
+        sources.guessed(steam_app)
+    } else {
+        // A game added by hand: only what the user said it is (the window's "Is it X?").
+        sources.guessed_by_hand(
+            steam_app,
+            info.ext.get(LUDUSAVI_NAMESPACE).map(String::as_str),
+        )
+    };
     Ok((info, located))
 }
 
@@ -178,6 +188,11 @@ pub fn save_rules(
 
 /// The namespace of Steam app ids in a game's external ids.
 const STEAM_NAMESPACE: &str = "steam";
+/// The namespace of the ludusavi manifest's names in a game's external ids (games added by
+/// hand that the user said are a known game).
+const LUDUSAVI_NAMESPACE: &str = "ludusavi";
+/// The start of the keys of Steam's games.
+const STEAM_KEY_PREFIX: &str = "steam-";
 
 /// Rules a person gave: the database's rules, else the command line's games file.
 /// `Ok((info, None))`: nobody gave any; `Some(None)`: a rule the save engine cannot

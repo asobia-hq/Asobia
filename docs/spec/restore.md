@@ -13,7 +13,9 @@ invariants are 3, 4, 5, 6, 9 and 12 in `saves-invariants.md`.
 
 The caller (the daemon) does this, in order:
 
-1. Checks the game is not running (not the save engine's job). The
+1. Checks the game is not running (not the save engine's job). For a
+   Steam game it also checks, read-only, whether Steam runs, and says so
+   in the options (`StoreClient`, see "Steam Cloud's folder (D27)"). The
    command line holds the game's launch lock for the whole restore (so no
    `asobia launch` follows the game and none starts meanwhile), and also
    refuses while any process runs from the game's folders, the same check
@@ -25,19 +27,26 @@ The caller (the daemon) does this, in order:
    game exits and writes its state. The folders are the game's own (from
    `launch add`); a game Asobia knows no folder of cannot be checked.
 2. Scans the current state with the game's rules (`scan`).
-3. Shows the user the plan: `Vault::plan_restore(target, scan, places)`.
+3. Shows the user the plan: `Vault::plan_restore(target, scan, places)`
+   (`plan_restore_with` with the options).
    Nothing is changed by a plan; it only lists folders and reads files.
 4. Takes a `pre_restore` snapshot of the same scan
    (`capture_scan` with kind `pre_restore`). It must be complete.
-5. Restores: `Vault::restore(target, pre_restore, scan, places)`.
+5. Restores: `Vault::restore(target, pre_restore, scan, places)`
+   (`restore_with` with the options).
 
 Undo is the same call with the `pre_restore` snapshot as the target (and a
 new `pre_restore` of the state the restore made).
 
-At start-up, right after opening the vault, the daemon calls
-`Vault::recover_restores(places)`. It needs the placeholders, because the
-journal holds no absolute paths (see "The journal"); that is why it does
-not run inside `Vault::open`. While a game has an unfinished journal, a new
+At start-up, once its first scan is in (it brings the Steam account ids),
+the daemon settles every game's journals with
+`Vault::recover_restores_of(game, places)`, each with that game's own
+placeholders (its `<root>`, `<base>` and ids), and settles a game's
+journals again before any saves call of that game. (`Vault::recover_restores(places)`
+does all games with one set of placeholders, as the command line does.)
+Recovery needs the placeholders, because the journal holds no absolute
+paths (see "The journal"); that is why it does not run inside
+`Vault::open`. While a game has an unfinished journal, a new
 restore of that game and a new snapshot of it (`capture_scan`) are
 refused. Other games are not affected.
 
@@ -128,7 +137,7 @@ All of these are checked before the first file is written anywhere:
 | a file the restore would replace or remove is not in the `pre_restore` snapshot with the same content, or its object there is not intact | invariants 3 and 5: undo must be able to give it back |
 | the current scan is not complete or stopped early | see above |
 | a root whose placeholder form is not a folder placeholder alone (`<winAppData>`) | the scan writes only this form; anything else would be a guess |
-| (not a refusal) files of the root `<root>` (the store's folder) or `<winDir>`: left as they are, listed in `client_owned` | invariant 12, see below |
+| (not a refusal) files of the root `<root>` (the store's folder) or `<winDir>`: left as they are, listed in `client_owned`; the game's Steam Cloud folder with Steam closed is restored, with Steam running listed in `waiting_for_client` | invariant 12 and D27, see below |
 | a path inside a store client's own folder | invariant 12, see below |
 | a root the placeholders do not give, a root folder that is missing, or a root folder that is a link | a missing drive is not a place to write to; a link could lead anywhere |
 | a folder on the way to a target file that is a link, or a file | links are never followed (invariant 9) |
@@ -153,7 +162,65 @@ own folder; its cloud puts them back"), so the window can say so. The
 current files under those roots are left alone too
 (`LeftAlone::StoreClientRoot`). The rest of the snapshot is restored as
 usual. (Until 27.11.2026 a snapshot with any `<root>` file was refused as
-a whole, so no Steam game's copy could be put back.)
+a whole, so no Steam game's copy could be put back.) The one exception
+follows.
+
+### Steam Cloud's folder (D27)
+
+Many games keep their saves only in Steam's storage API folder,
+`<root>/userdata/<account>/<appid>/remote`; leaving it to Steam Cloud
+means their copies could never be put back. Decision D27 (27.11.2026)
+allows restoring there, exactly under these conditions:
+
+- The folder is the game's own: `<appid>` is the game's `<storeGameId>`
+  and `<account>` one of the `<storeUserId>` values of the placeholders
+  (this computer's Steam accounts), as `steam_cloud::REMOTE_RULE` gives
+  them. Without both values there is no cloud folder. Only files inside
+  `remote` are written or removed; Steam's other files (`remotecache.vdf`
+  next to `remote`, `config/`, another game's folder) stay
+  `client_owned` or `StoreClientRoot`.
+- The caller passes `RestoreOptions { store_client }`, and the save engine
+  acts on it; it does not look at processes itself:
+
+  | `StoreClient` | What happens to the cloud folder |
+  |---|---|
+  | `NotChecked` (the default; `plan_restore` and `restore` use it) | left alone, `client_owned`, as before D27 |
+  | `SteamRunning` | planned, but its replaces, adds and removes are taken out of the plan and listed in `waiting_for_client`; the rest of the copy is restored. The same restore once Steam is closed puts them back |
+  | `SteamClosed` | restored like any save folder |
+
+- Everything else of a restore holds there too: the files it replaces or
+  removes are in the complete `pre_restore` snapshot first, undo puts them
+  back, drafts sit next to their targets, every move is checked.
+- Restore never makes Steam's own folders: when `userdata/<account>/<appid>`
+  is missing, that account's cloud files stay `client_owned`. It may make
+  `remote` and folders below it.
+- The work folder of `<root>` is `~asobia-restore-<op>` at the top of
+  Steam's folder, as for every root; it holds the files moved out of the
+  way only while the restore runs and is removed at the end.
+- On Linux Steam's `userdata` is a client folder of `<home>` or `<xdgData>`
+  (table below); the cloud folder through `<root>` is the one way in.
+  Through any other placeholder it stays refused.
+- Recovery of a journal with steps in `<root>` checks that every one of
+  them lies inside the cloud folder (folders: the folder itself or below)
+  with the placeholders it is given; otherwise the journal is refused
+  (`ProtectedRoot`) and stays. Recovery does not ask about Steam: putting
+  back the state before the restore, or finishing one that was checked, is
+  safer than leaving half of each.
+
+**The daemon** checks, right before the plan and again right before the
+restore, whether any process runs from Steam's folder (or, where the OS
+hides a process's path, one named like Steam's programs), read-only; it
+never closes Steam. Steam can still start between the check and the end of
+the restore; the save engine cannot see it.
+
+**The risk, told to the author:** Steam Cloud keeps its own record of
+which files it last synced (`remotecache.vdf`, which restore does not
+touch). When Steam starts after a restore, it finds the files changed and
+either uploads them or, if the cloud also changed since, asks which
+version to keep ("Cloud Sync Conflict"). Picking the cloud's version there
+throws the restored files away (the undo copy still has them). Modification
+times are not restored (see "Not done yet"), so the restored files look
+newer than the cloud's.
 
 Client folders can also be reached through allowed placeholders. Restore
 refuses any path (to write or to remove) inside one of these, compared
@@ -389,7 +456,10 @@ test crashes the recovery itself at every step and recovers again.
 - Folders are not part of a snapshot. Empty folders the restore leaves
   behind after removing files stay; folders it created are removed again
   only by a rollback.
-- Recovery is not automatic on `Vault::open`: the daemon must call it.
+- Recovery is not automatic on `Vault::open`: the caller must call it. The
+  daemon does, game by game with each game's placeholders
+  (`Vault::recover_restores_of`), once its first scan is in and before
+  every saves call of a game; the command line has `asobia vault recover`.
 - Between the plan and the swap, a folder on the way could be swapped for
   a link by another program and a move would follow it. Opening by file
   id needs `asobia-platform`, as for the scan.
@@ -401,3 +471,6 @@ test crashes the recovery itself at every step and recovers again.
   "What crash means" in `saves-invariants.md`); the check after `committed`
   is what catches a lost rename.
 - The list of client folders is short; it only knows Steam, Xbox and Epic.
+- The command line (`asobia restore`) does not check Steam and so never
+  writes into Steam Cloud's folder (`StoreClient::NotChecked`); only the
+  daemon does.

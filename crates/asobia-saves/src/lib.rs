@@ -126,8 +126,8 @@ pub use names::{GameKey, InvalidName, NameCase, RelPath, RootToken};
 pub use object_id::ObjectId;
 pub use placeholders::{BadValue, NotAbsolute, Placeholders, Unresolved};
 pub use restore::{
-    Abandoned, KeptFile, LeftAlone, PendingRestore, PlannedFile, Recovered, Refusal, RestorePlan,
-    RestoreSummary, Settled,
+    Abandoned, KeptFile, LeftAlone, PendingRestore, PlannedFile, Recovered, Refusal,
+    RestoreOptions, RestorePlan, RestoreSummary, Settled, StoreClient,
 };
 pub use retention::{
     KeepReason, RetentionPlan, RetentionPolicy, SkippedGame, SnapshotFacts, Verdict,

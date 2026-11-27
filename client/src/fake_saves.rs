@@ -7,8 +7,9 @@
 //! | `saves.overview` | every listed game that was played, with its two copies (`saves.list`) |
 //! | `saves.locations` | Steam games: the storage API folder (Steam Cloud) and `<winDocuments>/My Games/<title>` (both layers); others: unknown |
 //! | `saves.pin` | kept for the process |
-//! | `saves.restore.plan` | two files to replace, one left to Steam Cloud; token [`PLAN`] |
-//! | `saves.restore`, `saves.undo` | a job that ends `done` after [`RESTORE_TIME`]; a token other than [`PLAN`] ends `saves.plan_changed`; undo needs a restore first |
+//! | `saves.restore.plan` | two files to replace; a Steam game's first plans also one cloud file waiting for Steam to close (`saves.waiting_for_steam`); token [`PLAN`] |
+//! | `saves.snapshot` | a job that ends `done` after [`RESTORE_TIME`] with a made-up copy; a second one of the same game says nothing changed (`snapshot: null`) |
+//! | `saves.restore`, `saves.undo` | a job that ends `done` after [`RESTORE_TIME`]; a Steam game's first restore with one cloud file waiting (`waiting_for_steam`), the next ones with none ("Steam was closed"); a token other than [`PLAN`] ends `saves.plan_changed`; undo needs a restore first |
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,7 +24,7 @@ use asobia_rpc::methods::saves::{
     ChangeAction, GameCopies, LocationSource, LocationsFrom, ManifestState, Notice, PinParams,
     PlanToken, PlanTotals, PlannedChange, RestoreParams, RestorePlan, RestoreTarget, SaveLocation,
     SaveLocations, SavesLocations, SavesOverview, SavesOverviewResult, SavesPin, SavesRestore,
-    SavesRestorePlan, SavesUndo, SnapshotSummary,
+    SavesRestorePlan, SavesSnapshot, SavesUndo, SnapshotKind, SnapshotParams, SnapshotSummary,
 };
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{EventBus, Router, RpcError};
@@ -34,11 +35,21 @@ pub const PLAN: &str = "fake-plan";
 /// How long a fake restore takes.
 const RESTORE_TIME: Duration = Duration::from_millis(300);
 
-/// The snapshot ids pinned in this process, and the games restored (undo needs one).
+/// The snapshot ids pinned in this process, the games restored (undo needs one), and the
+/// Steam games whose cloud files waited once (D27: the fake Steam "runs" until a restore of
+/// the game found it running; after that it is "closed").
 #[derive(Default)]
 struct State {
     pinned: BTreeSet<String>,
     restored: BTreeSet<String>,
+    steam_waited: BTreeSet<String>,
+    copied: BTreeSet<String>,
+}
+
+/// Whether the fake Steam "runs" for this game's restore: a Steam game until one of its
+/// restores ended with files waiting.
+fn steam_runs_for(game: &GameSummary) -> bool {
+    game.provider == "steam" && !state().steam_waited.contains(&game.id.0)
 }
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -64,6 +75,7 @@ pub fn copies_of(game: &GameSummary) -> Vec<SnapshotSummary> {
 
 /// The 1.6 `saves.*` methods (but `saves.list`, the fake daemon's own) on `router`.
 pub fn methods(router: Router, library: Arc<Vec<GameSummary>>) -> Router {
+    let copier = Arc::clone(&library);
     let (overview, places, pins, planner, restorer, undoer) = (
         Arc::clone(&library),
         Arc::clone(&library),
@@ -123,15 +135,72 @@ pub fn methods(router: Router, library: Arc<Vec<GameSummary>>) -> Router {
                 return Err(RpcError::new(codes::UNKNOWN_SNAPSHOT));
             }
             let error = (params.plan.0 != PLAN).then(|| RpcError::new(codes::PLAN_CHANGED));
-            Ok(run(ctx.events(), SavesRestore::NAME, game.id, error))
+            let waiting = u64::from(steam_runs_for(&game));
+            Ok(run(
+                ctx.events(),
+                SavesRestore::NAME,
+                game.id,
+                error,
+                waiting,
+            ))
         })
         .method::<SavesUndo, _>(move |params: GameRef, ctx| {
             let game = find(&undoer, &params.game)?;
             if !state().restored.contains(&game.id.0) {
                 return Err(RpcError::new(codes::NOTHING_TO_UNDO));
             }
-            Ok(run(ctx.events(), SavesUndo::NAME, game.id, None))
+            Ok(run(ctx.events(), SavesUndo::NAME, game.id, None, 0))
         })
+        .method::<SavesSnapshot, _>(move |params: SnapshotParams, ctx| {
+            let game = find(&copier, &params.game)?;
+            Ok(copy_job(ctx.events(), game.id, params.label))
+        })
+}
+
+/// A copy on request: after a moment `done` with a made-up copy, or with none when this
+/// game was copied once already in this process ("nothing changed").
+fn copy_job(bus: &EventBus, game: GameId, label: Option<String>) -> JobTicket {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let job = JobId(format!("fake-copy-{n}"));
+    let (bus, ticket, key) = (bus.clone(), job.clone(), game.0.clone());
+    let emit = move |state: JobState, result: Option<serde_json::Value>| {
+        let _ = bus.emit::<JobProgressEvent>(JobProgress {
+            job: job.clone(),
+            operation: SavesSnapshot::NAME.to_owned(),
+            game: Some(game.clone()),
+            state,
+            done: 0,
+            total: None,
+            result,
+            error: None,
+        });
+    };
+    emit(JobState::Running, None);
+    let spawned = std::thread::Builder::new()
+        .name("fake copy".into())
+        .spawn(move || {
+            std::thread::sleep(RESTORE_TIME);
+            let first = state().copied.insert(key.clone());
+            let copy = first.then(|| SnapshotSummary {
+                id: asobia_rpc::methods::SnapshotId(format!("{key}-copy-{n}")),
+                kind: SnapshotKind::Manual,
+                created_at: jiff::Timestamp::now(),
+                label,
+                pinned: false,
+                complete: true,
+                files: 2,
+                bytes: 4096,
+            });
+            emit(
+                JobState::Done,
+                Some(serde_json::json!({ "snapshot": copy })),
+            )
+        });
+    if spawned.is_err() {
+        crate::log("fake daemon: the copy thread could not start");
+    }
+    JobTicket { job: ticket }
 }
 
 fn find(games: &[GameSummary], id: &GameId) -> Result<GameSummary, RpcError> {
@@ -188,9 +257,9 @@ fn plan(game: &GameSummary, params: &RestoreTarget) -> RestorePlan {
             unchanged: 1,
         },
         changes: vec![change("slot1.sav"), change("settings.ini")],
-        warnings: if game.provider == "steam" {
+        warnings: if steam_runs_for(game) {
             vec![Notice {
-                kind: "saves.client_owned".into(),
+                kind: "saves.waiting_for_steam".into(),
                 params: files,
             }]
         } else {
@@ -199,20 +268,26 @@ fn plan(game: &GameSummary, params: &RestoreTarget) -> RestorePlan {
     }
 }
 
-/// A job that waits a moment and ends `done`, or `failed` with `error`.
+/// A job that waits a moment and ends `done` (`waiting` cloud files left for Steam), or
+/// `failed` with `error`.
 fn run(
     bus: &EventBus,
     operation: &'static str,
     game: GameId,
     error: Option<RpcError>,
+    waiting: u64,
 ) -> JobTicket {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let job = JobId(format!("fake-restore-{n}"));
     let (bus, ticket, game_id) = (bus.clone(), job.clone(), game.0.clone());
     let emit = move |state: JobState, error: Option<RpcError>| {
-        let result = (state == JobState::Done)
-            .then(|| serde_json::json!({ "undo": format!("{}-undo-{n}", game.0) }));
+        let result = (state == JobState::Done).then(|| {
+            serde_json::json!({
+                "undo": format!("{}-undo-{n}", game.0),
+                "waiting_for_steam": waiting,
+            })
+        });
         let _ = bus.emit::<JobProgressEvent>(JobProgress {
             job: job.clone(),
             operation: operation.to_owned(),
@@ -235,7 +310,11 @@ fn run(
                 None => {
                     // Undo is there once a restore of the game ran.
                     if operation == SavesRestore::NAME {
-                        state().restored.insert(restored);
+                        let mut state = state();
+                        if waiting > 0 {
+                            state.steam_waited.insert(restored.clone());
+                        }
+                        state.restored.insert(restored);
                     }
                     emit(JobState::Done, None)
                 }

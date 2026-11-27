@@ -9,7 +9,9 @@ import Asobia.App
 //
 // No real drag can be made headless, so the walk calls what the window's DropArea calls:
 // `dragOver` (the overlay: a game, a file that is not one, two files), `dragLeft`, then
-// `dropFiles`. It checks: the library's Add button is there with a name and a keyboard path;
+// `dropFiles`. It checks: "Is it X?" asks about the best guess (No keeps the user's title; Yes,
+// after picking another guess and back, takes its title and Steam's cover); the library's Add
+// button is there with a name and a keyboard path;
 // the overlay shows while a file is over the window and says the right thing; a drop opens the
 // sheet with the suggested title in the field (focused), the icon and the program's name; the
 // title can be changed, and Add puts a new card into the grid (no reset), current, with the
@@ -157,6 +159,14 @@ Item {
                             && (backend.env("ASOBIA_FAKE_COVERS") === "" || (adder.found.icon || "") !== ""))
                 smoke.check("add game: Add is ready, Cancel is there",
                             adder.confirmButton.enabled && adder.cancelButton.visible)
+                return waitUntil(() => adder.guesses.length > 0, 5000)
+            },
+            () => {
+                // "Is it X?": the best guess first, the other one offered; nothing taken yet.
+                smoke.check("add game: the sheet asks whether it is the best guess ("
+                            + (adder.guess ? adder.guess.title : "none") + ")",
+                            adder.guessCard.visible && adder.guess.title === "Starfall: Remastered"
+                            && adder.guesses.length === 2 && adder.titleField.text === "Starfall")
                 s.shot("sheet")
             },
             300,
@@ -165,6 +175,13 @@ Item {
             () => s.shot("sheet"),
             300,
             () => {
+                // No: added as it is, the title the user types.
+                click(adder.guessNo)
+            },
+            300,
+            () => {
+                smoke.check("add game: No hides the question and keeps the title",
+                            !adder.guessCard.visible && adder.guessAnswer === "no" && adder.titleField.text === "Starfall")
                 adder.titleField.text = "Starfall Odyssey"
                 click(adder.confirmButton)
             },
@@ -261,6 +278,40 @@ Item {
             },
             () => {
                 smoke.check("add game: after the session it says Play again", shell.playStateOf(s.addedId) === "idle")
+                // ---- "Is it X?" said yes to, after picking another guess
+                s.countBefore = backend.count
+                adder.dropFiles([s.fakeFile("C", "Games/Ember%20Tide/ember.exe")])
+                return waitUntil(() => adder.sheet.visible && adder.guesses.length > 0, 5000)
+            },
+            300,
+            () => {
+                smoke.check("add game: three guesses, the best one asked about first",
+                            adder.guesses.length === 3 && adder.guess.title === "Ember Tide" && adder.guessCard.visible)
+                // Another guess: the question is about it now.
+                adder.guessIndex = 1
+            },
+            300,
+            () => {
+                smoke.check("add game: picking another guess asks about it",
+                            adder.guess.title === "Ember Tide: Director's Cut" && adder.titleField.text === "Ember Tide")
+                adder.guessIndex = 0
+                click(adder.guessYes)
+            },
+            300,
+            () => {
+                smoke.check("add game: Yes takes the guess's title, and says what it is",
+                            adder.guessAnswer === "yes" && !adder.guessCard.visible && adder.titleField.text === "Ember Tide")
+                s.shot("guess")
+                click(adder.confirmButton)
+            },
+            900,
+            () => {
+                const current = shell.grid.currentItem
+                smoke.check("add game: the game said yes to is added with its title and Steam's cover ("
+                            + (current ? current.name : "none") + ")",
+                            !adder.sheet.open && backend.count === s.countBefore + 1 && current !== null
+                            && current.name === "Ember Tide"
+                            && (backend.env("ASOBIA_FAKE_COVERS") === "" || current.cover !== ""))
                 setTheme(s.theme)
             },
             700,

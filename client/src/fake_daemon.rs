@@ -152,6 +152,8 @@ pub fn start_with(
             "launch".into(),
             // Adding games (protocol 1.5): made-up answers, `fake_add.rs`.
             crate::add_game::FEATURE_ADD_GAMES.into(),
+            // "Is it X?" (protocol 1.6): made-up guesses, `fake_add.rs`.
+            crate::add_game::FEATURE_IDENTIFY.into(),
         ],
     };
     let server = Server::new(router(mode, stream), info);

@@ -196,6 +196,11 @@ for several files. The drop (or the pick) goes to the daemon (`library.inspect`,
 with the program's icon, in the icon's colour), the suggested title in a field with the focus,
 the program's name, and Add / Cancel; a file that is already in the library (the same program,
 a Steam game's own) offers Open instead, a Steam link says Steam's games come by themselves.
+For a program the dialog also asks "Is it “X”?" (`library.identify`, protocol 1.6, feature
+`identify`): the daemon's best guess with what a yes brings (its title, its pictures from Steam,
+where it keeps its saves), up to two other guesses to pick from, Yes / No. Nothing of a guess
+is taken without the Yes; then the title field takes its title and Add sends the guess along
+(`library.add`'s `guess`), so the daemon keeps what the game is. No keeps the dialog as it was.
 Add (`library.add`) puts the new card into the grid as one inserted row, makes it the current
 card and scrolls to it. Refusals come in words, with what to do instead. The file dialog is
 the system's (`asobia-platform`'s `file_picker`: `GetOpenFileNameW`, the system's modern
@@ -213,7 +218,13 @@ you"; the ludusavi list names PCGamingWiki and its licence), and its copies: whe
 (before playing, after playing, before putting a copy back...), files and size, Pin, and Put
 back. Put back asks inside the copy's row first with what would change
 (`saves.restore.plan`), and what is left to Steam Cloud; yes runs the restore as a job, and
-"Undo the last put back" is there afterwards. The page asks the daemon through one invokable,
+"Undo the last put back" is there afterwards. Esc closes the question. A Steam game's cloud
+files are put back only while Steam is closed (decision D27): when Steam is open the question
+says so, the rest is put back, and the page asks "Close Steam so I can put back the saves
+from its cloud." with Try again (the same copy's question again). "Make a copy now"
+(`saves.snapshot`) copies the saves as they are and says so, or that nothing changed since
+the last copy. Games no longer in the library are listed too, and their copies can be put back
+when their rules are known. The page asks the daemon through one invokable,
 `savesRequest(tag, method, params)`, answered by `savesAnswer`; only the methods in
 `saves_link::METHODS` go out. The page uses only icons the font's subset has. A daemon
 without the feature shows a calm empty page. The smoke test walks it (`qml/SmokeSaves.qml`).

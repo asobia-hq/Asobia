@@ -17,6 +17,8 @@
 //! | `launch` | `asobia launch add`, the window | the program, its arguments and folders |
 //! | `icon` | the window | the program's icon, a PNG in the data folder (`icons/<name>.png`) |
 //! | `color` | the window | the icon's colour (`#rrggbb`), the window's scheme for the game |
+//! | `steam_app` | the window | the Steam app the user said the game is ("Is it X?"): its pictures from Steam's library, the manifest's rules by its id |
+//! | `known_as` | the window | the ludusavi manifest's name of the game the user said it is: the manifest's rules by that name |
 //!
 //! Format 1 throughout: the fields after `launch` are optional, and builds
 //! before them ignore them (and keep them when they rewrite the file only
@@ -78,6 +80,13 @@ pub struct GameEntry {
     /// The icon's colour, `#rrggbb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The Steam app the user said this game is (the window's "Is it X?"), digits only.
+    /// Only a person's yes sets it; nothing guesses it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_app: Option<String>,
+    /// The name the ludusavi manifest knows the game by, set the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_as: Option<String>,
 }
 
 impl GameEntry {
@@ -90,7 +99,26 @@ impl GameEntry {
             launch: None,
             icon: None,
             color: None,
+            steam_app: None,
+            known_as: None,
         }
+    }
+
+    /// The external ids the user said the game has (`steam` = the app id, `ludusavi` =
+    /// the manifest's name), as a game's external ids in the store.
+    pub fn external_ids(&self) -> Vec<(&'static str, String)> {
+        let mut ids = Vec::new();
+        if let Some(app) = self
+            .steam_app
+            .as_ref()
+            .filter(|a| !a.is_empty() && a.len() <= 10 && a.bytes().all(|b| b.is_ascii_digit()))
+        {
+            ids.push(("steam", app.clone()));
+        }
+        if let Some(name) = self.known_as.as_ref().filter(|n| !n.trim().is_empty()) {
+            ids.push(("ludusavi", name.clone()));
+        }
+        ids
     }
 }
 
@@ -241,6 +269,8 @@ mod tests {
         let entry = file.games.get_mut("local-mygame").unwrap();
         entry.icon = Some("ab.png".into());
         entry.color = Some("#336699".into());
+        entry.steam_app = Some("1001".into());
+        entry.known_as = Some("Lantern Valley™".into());
         let back = GamesFile::from_json(&file.to_json()).unwrap();
         assert_eq!(back, file);
         // `rules` is always written, `launch`, `icon` and `color` only when set.
@@ -248,6 +278,17 @@ mod tests {
         assert_eq!(json["games"]["steam-10"]["rules"][0], "<home>/x");
         assert!(json["games"]["steam-10"].get("launch").is_none());
         assert!(json["games"]["steam-10"].get("icon").is_none());
+        assert!(json["games"]["steam-10"].get("steam_app").is_none());
+        assert_eq!(
+            back.games["local-mygame"].external_ids(),
+            [
+                ("steam", "1001".to_owned()),
+                ("ludusavi", "Lantern Valley™".to_owned())
+            ]
+        );
+        let mut odd = GameEntry::titled("Odd");
+        odd.steam_app = Some("12a".into());
+        assert!(odd.external_ids().is_empty(), "only digits are an app id");
     }
 
     #[test]

@@ -37,8 +37,8 @@ use asobia_rpc::methods::library::{
 };
 use asobia_rpc::methods::saves::{
     LocationSource, LocationsFrom, PinParams, RestoreParams, RestoreTarget, SavesList,
-    SavesLocations, SavesOverview, SavesPin, SavesRestore, SavesRestorePlan, SavesUndo,
-    SnapshotKind as WireKind,
+    SavesLocations, SavesOverview, SavesPin, SavesRestore, SavesRestorePlan, SavesSnapshot,
+    SavesUndo, SnapshotKind as WireKind, SnapshotParams,
 };
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, StreamTransport};
@@ -94,6 +94,8 @@ struct FakeGame {
     /// Steam's console log: when set, "running" the step writes Steam's refusal there
     /// (the signed-in account does not own the game) and the game never runs.
     refused_in: Option<PathBuf>,
+    /// Whether "Steam runs" for a restore's question (D27); never a real process.
+    steam_runs: Arc<AtomicBool>,
 }
 
 impl FakeGame {
@@ -105,6 +107,10 @@ impl FakeGame {
                 nanos: AtomicU64::new(0),
             }),
             processes: Arc::new(move || Box::new(game.clone())),
+            steam_running: {
+                let runs = Arc::clone(&self.steam_runs);
+                Arc::new(move |_| Ok(runs.load(Ordering::SeqCst)))
+            },
             timings: Timings::default(),
         }
     }
@@ -658,12 +664,9 @@ fn the_saves_page_lists_copies_pins_them_and_puts_one_back_undoably() {
     let plan = client.call::<SavesRestorePlan>(&target).unwrap();
     assert_eq!(plan.totals.replace, 1, "{plan:?}");
     assert_eq!(plan.changes[0].path, "saves/slot1.sav");
-    // Steam's own folder is left to Steam Cloud, and the plan says so.
-    assert!(
-        plan.warnings.iter().any(|w| w.kind == "saves.client_owned"),
-        "{:?}",
-        plan.warnings
-    );
+    // Steam is "closed" and its cloud file did not change: nothing to say about it.
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert_eq!(plan.totals.unchanged, 1, "the cloud file");
     // A plan whose files changed since is refused.
     std::fs::write(&save, "level 3").unwrap();
     let stale = client
@@ -707,6 +710,334 @@ fn the_saves_page_lists_copies_pins_them_and_puts_one_back_undoably() {
         2
     );
 
+    assert_eq!(
+        error_kind(client.call::<SavesList>(&game("steam-99"))),
+        "library.unknown_game"
+    );
+    client.close();
+    stop(&stop_flag, daemon);
+}
+
+/// D27: a Steam game's cloud folder is put back only while Steam is closed. While it runs,
+/// the rest is put back, the plan and the job's end say how many files wait, and the same
+/// copy put back again once Steam is closed brings them back too.
+#[test]
+fn steam_clouds_files_wait_while_steam_runs_and_come_back_once_it_is_closed() {
+    let s = setup("cloud-restore", true);
+    with_steam_cloud(&s);
+    let save = s.steam.join("steamapps/common/Fake Ten/saves/slot1.sav");
+    let cloud = s.steam.join("userdata/1001/10/remote/profile.dat");
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let ten = GameId("steam-10".into());
+
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Required))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    std::fs::write(&save, "level 2").unwrap();
+    std::fs::write(&cloud, "cloud, later").unwrap();
+    fake.exit();
+    assert_eq!(
+        job_end(&mut heard, &events, &ticket.job).state,
+        JobState::Done
+    );
+    let list = client
+        .call::<SavesList>(&game("steam-10"))
+        .unwrap()
+        .snapshots;
+    let before = list[1].id.clone();
+    let target = RestoreTarget {
+        game: ten.clone(),
+        snapshot: before.clone(),
+    };
+
+    // Steam runs: the cloud file waits, the plan says so.
+    fake.steam_runs.store(true, Ordering::SeqCst);
+    let plan = client.call::<SavesRestorePlan>(&target).unwrap();
+    assert_eq!(plan.totals.replace, 1, "{plan:?}");
+    let waiting = plan
+        .warnings
+        .iter()
+        .find(|w| w.kind == "saves.waiting_for_steam")
+        .unwrap_or_else(|| panic!("{:?}", plan.warnings));
+    assert_eq!(waiting.params["files"], 1);
+    let done = client
+        .call::<SavesRestore>(&RestoreParams {
+            game: ten.clone(),
+            snapshot: before.clone(),
+            plan: plan.plan,
+        })
+        .unwrap();
+    let end = job_end(&mut heard, &events, &done.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    assert_eq!(end.result.unwrap()["waiting_for_steam"], 1);
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), "level 1");
+    assert_eq!(std::fs::read_to_string(&cloud).unwrap(), "cloud, later");
+
+    // Steam closed: the same copy again brings the cloud file back.
+    fake.steam_runs.store(false, Ordering::SeqCst);
+    let plan = client.call::<SavesRestorePlan>(&target).unwrap();
+    assert_eq!(plan.totals.replace, 1, "{plan:?}");
+    assert_eq!(plan.changes[0].root, "root");
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    let done = client
+        .call::<SavesRestore>(&RestoreParams {
+            game: ten.clone(),
+            snapshot: before,
+            plan: plan.plan,
+        })
+        .unwrap();
+    let end = job_end(&mut heard, &events, &done.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    assert_eq!(end.result.unwrap()["waiting_for_steam"], 0);
+    assert_eq!(std::fs::read_to_string(&cloud).unwrap(), "cloud data");
+
+    // Undo takes the cloud file back too (Steam still closed).
+    let undo = client.call::<SavesUndo>(&game("steam-10")).unwrap();
+    let end = job_end(&mut heard, &events, &undo.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    assert_eq!(std::fs::read_to_string(&cloud).unwrap(), "cloud, later");
+    client.close();
+    stop(&stop_flag, daemon);
+}
+
+/// One launch of app 10 with a save written while it runs: two copies (before, after).
+fn play_once(
+    client: &Client,
+    events: &EventStream,
+    heard: &mut Heard,
+    fake: &FakeGame,
+    save: &Path,
+) {
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Required))
+        .unwrap();
+    heard.until(events, |h| h.last_state() == Some(PlayState::Running));
+    std::fs::write(save, "level 2").unwrap();
+    fake.exit();
+    assert_eq!(job_end(heard, events, &ticket.job).state, JobState::Done);
+}
+
+/// `saves.snapshot`: refused while the game runs; a copy of kind "manual" with its label;
+/// none when nothing changed since the newest copy.
+#[test]
+fn a_copy_on_request_is_made_with_its_label_and_never_while_the_game_runs() {
+    let s = setup("snapshot", true);
+    with_steam_cloud(&s);
+    let save = s.steam.join("steamapps/common/Fake Ten/saves/slot1.sav");
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let ten = GameId("steam-10".into());
+    let ask = |label: Option<&str>| SnapshotParams {
+        game: ten.clone(),
+        label: label.map(str::to_owned),
+    };
+
+    // While Asobia follows the game: refused at once.
+    let ticket = client
+        .call::<GameLaunch>(&launch("steam-10", PreSnapshotPolicy::Required))
+        .unwrap();
+    heard.until(&events, |h| h.last_state() == Some(PlayState::Running));
+    assert_eq!(
+        error_kind(client.call::<SavesSnapshot>(&ask(None))),
+        "saves.game_running"
+    );
+    std::fs::write(&save, "level 2").unwrap();
+    fake.exit();
+    assert_eq!(
+        job_end(&mut heard, &events, &ticket.job).state,
+        JobState::Done
+    );
+
+    // The files changed since the copy after the session? No: nothing to copy.
+    let same = client.call::<SavesSnapshot>(&ask(Some("again"))).unwrap();
+    let end = job_end(&mut heard, &events, &same.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    assert_eq!(end.operation, "saves.snapshot");
+    assert_eq!(end.result.unwrap()["snapshot"], serde_json::Value::Null);
+
+    std::fs::write(&save, "level 3").unwrap();
+    let made = client
+        .call::<SavesSnapshot>(&ask(Some("before the boss")))
+        .unwrap();
+    let end = job_end(&mut heard, &events, &made.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    let result = end.result.unwrap();
+    assert_eq!(result["snapshot"]["kind"], "manual");
+    assert_eq!(result["snapshot"]["label"], "before the boss");
+    let newest = &client
+        .call::<SavesList>(&game("steam-10"))
+        .unwrap()
+        .snapshots[0];
+    assert_eq!(
+        (newest.kind, newest.label.as_deref()),
+        (WireKind::Manual, Some("before the boss"))
+    );
+    assert_eq!(
+        error_kind(client.call::<SavesSnapshot>(&ask(Some("bad\u{7}label")))),
+        "rpc.invalid_params"
+    );
+    assert_eq!(
+        error_kind(client.call::<SavesSnapshot>(&SnapshotParams {
+            game: GameId("steam-99".into()),
+            label: None
+        })),
+        "library.unknown_game"
+    );
+    client.close();
+    stop(&stop_flag, daemon);
+}
+
+/// A restore cut off by a crash leaves its journal in the vault. The daemon settles it
+/// at start (after the first scan), so the game is never left refused.
+#[test]
+fn an_unfinished_restore_is_settled_when_the_daemon_starts() {
+    let s = setup("recover", true);
+    with_steam_cloud(&s);
+    let save = s.steam.join("steamapps/common/Fake Ten/saves/slot1.sav");
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    play_once(&client, &events, &mut heard, &fake, &save);
+    client.close();
+    stop(&stop_flag, daemon);
+
+    // A journal as a restore writes it before it makes anything (`docs/spec/restore.md`,
+    // "The journal"), naming the two copies; nothing was made yet.
+    let vault_dir = s.data.join("vault");
+    let key = GameKey::new("steam-10").unwrap();
+    let ids: Vec<String> = {
+        let vault = Vault::open(&vault_dir).unwrap();
+        vault
+            .list_game_manifests(&key)
+            .unwrap()
+            .iter()
+            .map(|m| vault.read_manifest(m).unwrap().id.to_string())
+            .collect()
+    };
+    let op = uuid::Uuid::now_v7();
+    let journal = serde_json::json!({
+        "format": 1, "op": op.to_string(), "game": "steam-10",
+        "target": ids[0], "pre_restore": ids[1], "state": "staging",
+        "roots": {"base": {"resolved": "<base>"}},
+        "steps": [{"action": "add", "root": "base", "path": "saves/slot2.sav",
+                   "new": format!("b3:{}", "0".repeat(64))}]
+    });
+    let folder = vault_dir.join("restores").join("steam-10");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join(format!("{op}.json")),
+        serde_json::to_vec(&journal).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        Vault::open(&vault_dir)
+            .unwrap()
+            .pending_restores()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let log = s.data.join("logs").join("daemon.log");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("an unfinished restore was looked at: Cleared")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the daemon never settled the restore"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    stop(&stop_flag, daemon);
+    assert!(
+        Vault::open(&vault_dir)
+            .unwrap()
+            .pending_restores()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!folder.join(format!("{op}.json")).exists());
+}
+
+/// A game no longer in the library (uninstalled, never played here) still has its copies
+/// in the vault: the Saves page lists them, and they can be put back when the game's
+/// rules are known.
+#[test]
+fn copies_of_a_game_no_longer_in_the_library_can_be_put_back() {
+    let s = setup("gone", true);
+    let save = s.steam.join("steamapps/common/Fake Ten/saves/slot1.sav");
+    add_rules(&s, "steam-10", "Fake Ten", &["<base>/saves/*.sav"]);
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    play_once(&client, &events, &mut heard, &fake, &save);
+    client.close();
+    stop(&stop_flag, daemon);
+
+    // Steam no longer has it: no manifest, no library entry, no play time here.
+    std::fs::remove_file(s.steam.join("steamapps/appmanifest_10.acf")).unwrap();
+    let escaped = s.steam.to_str().unwrap().replace('\\', "\\\\");
+    write(
+        &s.steam.join("steamapps/libraryfolders.vdf"),
+        format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{escaped}\"\n\
+             \t\t\"apps\"\n\t\t{{\n\t\t}}\n\t}}\n}}\n"
+        ),
+    );
+    write(
+        &s.steam.join("userdata/1001/config/localconfig.vdf"),
+        "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"Apps\"\n{\n\
+         \"70\"\n{\n\"LastPlayed\"\t\"1700000300\"\n\"Playtime\"\t\"0\"\n}\n}\n}\n}\n}\n}\n",
+    );
+
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let listed = client
+        .call::<LibraryList>(&LibraryListParams {
+            cursor: None,
+            limit: None,
+        })
+        .unwrap();
+    assert!(
+        listed.games.iter().all(|g| g.id.0 != "steam-10"),
+        "the library still shows it"
+    );
+    let overview = client.call::<SavesOverview>(&NoParams {}).unwrap();
+    assert!(overview.games.iter().any(|g| g.game.0 == "steam-10"));
+    let copies = client
+        .call::<SavesList>(&game("steam-10"))
+        .unwrap()
+        .snapshots;
+    assert_eq!(copies.len(), 2);
+    let target = RestoreTarget {
+        game: GameId("steam-10".into()),
+        snapshot: copies[1].id.clone(),
+    };
+    let plan = client.call::<SavesRestorePlan>(&target).unwrap();
+    assert_eq!(plan.totals.replace, 1, "{plan:?}");
+    let done = client
+        .call::<SavesRestore>(&RestoreParams {
+            game: target.game.clone(),
+            snapshot: target.snapshot.clone(),
+            plan: plan.plan,
+        })
+        .unwrap();
+    let end = job_end(&mut heard, &events, &done.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), "level 1");
+    // A game that was never anywhere stays unknown.
     assert_eq!(
         error_kind(client.call::<SavesList>(&game("steam-99"))),
         "library.unknown_game"

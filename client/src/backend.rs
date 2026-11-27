@@ -227,6 +227,19 @@ pub mod qobject {
             error_ext: QString,
         );
 
+        /// The answer to `identifyFile`: the daemon's guesses of what the program is, a JSON
+        /// array (best first, at most 3) of `{title, steam_app?, source, save_rules}` as the
+        /// protocol has them, each cleaned (plain titles, digits for the app id); "[]" for
+        /// none. `error_kind` is "" or the machine key of why there are none.
+        #[qsignal]
+        #[cxx_name = "fileIdentified"]
+        fn file_identified(
+            self: Pin<&mut Backend>,
+            path: QString,
+            guesses: QString,
+            error_kind: QString,
+        );
+
         /// The answer to `addGame`: the new game's id (its row is in the grid already) and
         /// "", or "" and the failure's key (`add.already_added`: `error_game` is the game).
         #[qsignal]
@@ -250,8 +263,12 @@ pub mod qobject {
             error_kind: QString,
         );
 
-        /// A restore or an undo of a game ended: `operation` `saves.restore` or `saves.undo`,
-        /// `state` `done`, `failed` or `cancelled`, and the failure's machine key.
+        /// A restore, an undo or a copy on request of a game ended: `operation`
+        /// `saves.restore`, `saves.undo` or `saves.snapshot`, `state` `done`, `failed` or
+        /// `cancelled`, the failure's machine key, and what came of it as a JSON object:
+        /// `waiting`, how many files of Steam Cloud's folder wait for Steam to close (a
+        /// restore while Steam runs), and `unchanged`, whether a copy on request found
+        /// nothing changed since the newest copy (none made).
         #[qsignal]
         #[cxx_name = "savesJobEnded"]
         fn saves_job_ended(
@@ -260,6 +277,7 @@ pub mod qobject {
             operation: QString,
             state: QString,
             error_kind: QString,
+            outcome: QString,
         );
 
         /// The answer to `pickGameFile`: the path picked, "" when the dialog was cancelled or
@@ -511,11 +529,18 @@ pub mod qobject {
         #[cxx_name = "inspectFile"]
         fn inspect_file(self: Pin<&mut Backend>, url: &QString);
 
-        /// Adds the file `inspectFile` looked at with the title the user kept; ends with
-        /// `gameAdded`, the new game's row already in the grid.
+        /// Asks the daemon what the program `inspectFile` looked at may be (protocol 1.6,
+        /// feature `identify`); ends with `fileIdentified`. Only a guess, applied by nothing.
+        #[qinvokable]
+        #[cxx_name = "identifyFile"]
+        fn identify_file(self: Pin<&mut Backend>, path: &QString);
+
+        /// Adds the file `inspectFile` looked at with the title the user kept, and the guess
+        /// the user said yes to ("Is it X?": one of `fileIdentified`'s, as JSON; "" for
+        /// none); ends with `gameAdded`, the new game's row already in the grid.
         #[qinvokable]
         #[cxx_name = "addGame"]
-        fn add_game(self: Pin<&mut Backend>, path: &QString, title: &QString);
+        fn add_game(self: Pin<&mut Backend>, path: &QString, title: &QString, guess: &QString);
 
         /// Opens the system's file dialog for a program or a shortcut (titles in the window's
         /// language); ends with `filePicked`. The smoke test never opens it: it answers
@@ -2060,6 +2085,8 @@ impl qobject::Backend {
                 operation,
                 state,
                 error_kind,
+                waiting,
+                unchanged,
             } => {
                 if !error_kind.is_empty() {
                     crate::log(&format!("{operation} {state}: {error_kind}"));
@@ -2069,6 +2096,10 @@ impl qobject::Backend {
                     QString::from(&operation),
                     QString::from(state),
                     QString::from(&error_kind),
+                    QString::from(
+                        &serde_json::json!({ "waiting": waiting, "unchanged": unchanged })
+                            .to_string(),
+                    ),
                 );
             }
             News::Failed { game, mut refusal } => {
@@ -2341,9 +2372,51 @@ impl qobject::Backend {
         }
     }
 
-    pub fn add_game(self: Pin<&mut Self>, path: &QString, title: &QString) {
+    pub fn identify_file(self: Pin<&mut Self>, path: &QString) {
+        let qpath = path.clone();
+        let path = path.to_string();
+        let Some(link) = self.add_link().filter(add_game::can_identify) else {
+            self.file_identified(
+                qpath,
+                QString::from("[]"),
+                QString::from("link.unsupported"),
+            );
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("identify file".into())
+            .spawn(move || {
+                let found = add_game::identify(&link, &path);
+                let _ = qt.queue(move |this| match found {
+                    Ok(guesses) => {
+                        let json = serde_json::to_string(&guesses).unwrap_or_else(|_| "[]".into());
+                        this.file_identified(qpath, QString::from(&json), QString::default());
+                    }
+                    Err(refusal) => {
+                        // The machine key only, never the path.
+                        crate::log(&format!("add game: no guesses ({})", refusal.kind));
+                        this.file_identified(
+                            qpath,
+                            QString::from("[]"),
+                            QString::from(&refusal.kind),
+                        );
+                    }
+                });
+            });
+        if spawned.is_err() {
+            crate::log("add game: the thread could not start");
+        }
+    }
+
+    pub fn add_game(self: Pin<&mut Self>, path: &QString, title: &QString, guess: &QString) {
         let qpath = path.clone();
         let (path, title) = (path.to_string(), title.to_string());
+        // The guess the user said yes to, as `fileIdentified` gave it; anything else is none.
+        let guess =
+            serde_json::from_str::<asobia_rpc::methods::add::IdentifyCandidate>(&guess.to_string())
+                .ok()
+                .and_then(add_game::clean_guess);
         let Some(link) = self.add_link() else {
             let empty = QString::default;
             self.game_added(qpath, empty(), QString::from("link.unsupported"), empty());
@@ -2353,7 +2426,7 @@ impl qobject::Backend {
         let spawned = std::thread::Builder::new()
             .name("add game".into())
             .spawn(move || {
-                let added = add_game::add(&link, &path, &title);
+                let added = add_game::add(&link, &path, &title, guess);
                 let _ = qt.queue(move |mut this| match added {
                     Ok(game) => {
                         let id = QString::from(&game.id.0);

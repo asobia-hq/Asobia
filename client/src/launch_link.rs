@@ -118,13 +118,17 @@ pub enum News {
     },
     /// A launch ended `failed`.
     Failed { game: String, refusal: Refusal },
-    /// A restore or an undo ended (`saves_link.rs`): `done`, `failed` or `cancelled`, and
-    /// the kind of a failure.
+    /// A restore, an undo or a copy made on request ended (`saves_link.rs`): `done`,
+    /// `failed` or `cancelled`, the kind of a failure, and how many files of Steam Cloud's
+    /// folder wait for Steam to close (a restore while Steam runs, D27).
     SavesJob {
         game: String,
         operation: String,
         state: &'static str,
         error_kind: String,
+        waiting: u64,
+        /// A copy on request found nothing changed since the newest copy (none made).
+        unchanged: bool,
     },
 }
 
