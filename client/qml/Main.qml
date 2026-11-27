@@ -266,9 +266,13 @@ Window {
     }
     // A new sort moves the rows (Backend.setFilter): the cards in view fly to their new places
     // on their springs, as after a filter change, and the ones that come into view rise in.
-    // The current card stays on the same game, so the keyboard focus does too. With the focus
-    // on a card the grid scrolls to it; otherwise it goes to the top. A library too big to
-    // move row by row (Backend's MAX_SORT_MOVES) is reset instead and plays the entrance wave.
+    // The current card stays on the same game, so the keyboard focus does too. While the
+    // keyboard drives and the focus is on a card, the grid scrolls to that card; otherwise
+    // (a click on the sort buttons: they take no focus, so it stays on the card it was on)
+    // the grid goes to the top and its first card becomes the current one. Following the
+    // current card after a click threw the grid to wherever that game landed, often the very
+    // end (27.11.2026). A library too big to move row by row (Backend's MAX_SORT_MOVES) is
+    // reset instead and plays the entrance wave.
     property bool sortChanging: false
     property bool cardsArriving: false
     function setSort(s) {
@@ -277,7 +281,8 @@ Window {
         sort = s
         const was = grid.currentItem
         const current = was ? was.gameId : ""
-        const focused = was !== null && was.activeFocus
+        const focused = was !== null && was.activeFocus && Theme.keyboard
+        const onCards = was !== null && was.activeFocus
         // Elsewhere (the sort buttons) the focus stays: the grid gives it to its current card
         // whenever that card's row moves.
         const focusWas = activeFocusItem
@@ -285,7 +290,7 @@ Window {
         sortChanging = true
         appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), accountsOf(filters), sort)
         sortChanging = false
-        if (current !== "") {
+        if (!onCards || focused) {
             const row = appBackend.indexOf(current)
             if (row >= 0 && grid.currentIndex !== row)
                 grid.currentIndex = row
@@ -298,8 +303,15 @@ Window {
         else
             libraryPage.scrollToTop()
         grid.forceLayout()
+        // After the layout: the grid takes the rows' moves only then, and the current index
+        // moves with its row (read before, it still says where the row was).
+        if (onCards && !focused && grid.count > 0)
+            grid.currentIndex = 0
+        // The layout may have moved the view after the rows moved: the top stays the top.
+        if (!focused)
+            libraryPage.scrollToTop()
         cardsArriving = false
-        if (focused)
+        if (onCards)
             libraryPage.focusCards()
         else if (focusWas && activeFocusItem !== focusWas)
             focusWas.forceActiveFocus()

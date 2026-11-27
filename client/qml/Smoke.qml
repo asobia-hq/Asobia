@@ -2039,6 +2039,27 @@ Item {
                         cur !== null && cur.gameId === sortCurrent
                         && (onCard ? cur.activeFocus : focusNow === focusWas && focusNow !== null))
         }
+        // A sort changed by a click (the mouse: no keyboard mode, the focus stays on the card it
+        // was on, the sort buttons take none): the grid stays at the top and its first card is
+        // the current one, wherever the card that was current lands in the new order.
+        function sortByClick(s) {
+            const shell = smoke.shell
+            const grid = shell.grid
+            const page = smoke.page
+            // A press of the mouse ends keyboard mode (the shell's PointHandler).
+            Theme.keyboard = false
+            shell.setSort(s)
+            smoke.check("sort " + sortNames[s] + " by a click: the grid stays at the top (" + Math.round(grid.contentY)
+                        + ", top " + Math.round(page.scrollTop) + "), the first card is current (" + grid.currentIndex + "), the focus on it ("
+                        + (grid.currentItem !== null && grid.currentItem.activeFocus) + ", " + shell.activeFocusItem + ")",
+                        Math.abs(grid.contentY - page.scrollTop) < 0.5 && grid.currentIndex === 0
+                        && grid.currentItem !== null && grid.currentItem.activeFocus)
+        }
+        function sortByClickSettled(s) {
+            const grid = smoke.shell.grid
+            smoke.check("sort " + sortNames[s] + " by a click: still at the top once the cards have landed",
+                        Math.abs(grid.contentY - smoke.page.scrollTop) < 0.5 && grid.currentIndex === 0)
+        }
         // A moment later: the cards have landed in their slots, and the grid is in the new order.
         function sortSettled(s) {
             const shell = smoke.shell
@@ -2489,6 +2510,17 @@ Item {
                 () => sortTo(2), 1400, () => sortSettled(2),
                 () => page.headerControls.children[0].forceActiveFocus(), 100,
                 () => sortTo(0), 1400, () => sortSettled(0),
+                // By a click, with the last card current (it moves away in the new order).
+                () => {
+                    Theme.keyboard = false
+                    page.scrollToTop()
+                    page.focusCards()
+                    grid.currentIndex = grid.count - 1
+                    page.scrollToTop()
+                },
+                100,
+                () => sortByClick(2), 1400, () => sortByClickSettled(2),
+                () => sortByClick(0), 1400, () => sortByClickSettled(0),
                 () => {
                     Theme.keyboard = false
                     grid.currentIndex = 0
