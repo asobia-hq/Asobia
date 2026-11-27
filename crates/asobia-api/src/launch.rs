@@ -93,6 +93,56 @@ pub struct LaunchExpectations {
     pub client_may_prompt: bool,
 }
 
+/// Where to go on reading what the store client says about a launch: a
+/// position the provider gave back with its last [`ClientNews`]. Opaque to
+/// the core (Steam: a byte offset in its console log).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClientCursor(pub u64);
+
+/// What the store client said about the launch of one copy since a
+/// [`ClientCursor`] ([`LibraryProvider::launch_news`](crate::provider::LibraryProvider::launch_news)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientNews {
+    /// Where to read on next time.
+    pub cursor: ClientCursor,
+    /// The client's last word about this copy since the cursor, if any.
+    pub said: Option<ClientSays>,
+}
+
+/// What a store client says about a launch it was asked for. Only a hint:
+/// the processes stay the proof that the game runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClientSays {
+    /// It works on the launch (an update, the cloud, a licence check).
+    Working,
+    /// It waits for the user in a window of its own (a launch option, an
+    /// agreement, a cloud conflict).
+    Asking,
+    /// It started the game's process.
+    Started,
+    /// It will not start the game.
+    Refused { reason: ClientRefusal },
+    /// A word this build does not know (from a newer plugin).
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a store client will not start a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClientRefusal {
+    /// The account signed in to the client does not own the game.
+    NotOwned,
+    /// The client says the game is not installed.
+    NotInstalled,
+    /// Any other reason, or one this build does not know.
+    #[serde(other)]
+    Other,
+}
+
 impl LaunchPlan {
     /// The one step of a v0.1 plan, if the plan has exactly one.
     pub fn single_step(&self) -> Option<&LaunchStep> {
@@ -135,5 +185,27 @@ mod tests {
         let text = serde_json::to_string(&plan).unwrap();
         let back: LaunchPlan = serde_json::from_str(&text).unwrap();
         assert_eq!(back, plan);
+    }
+
+    #[test]
+    fn client_news_survive_json_and_unknown_words_read_as_unknown() {
+        let news = ClientNews {
+            cursor: ClientCursor(42),
+            said: Some(ClientSays::Refused {
+                reason: ClientRefusal::NotOwned,
+            }),
+        };
+        let text = serde_json::to_string(&news).unwrap();
+        assert_eq!(serde_json::from_str::<ClientNews>(&text).unwrap(), news);
+        let said: ClientSays = serde_json::from_str(r#"{"kind":"downloading"}"#).unwrap();
+        assert_eq!(said, ClientSays::Unknown);
+        let said: ClientSays =
+            serde_json::from_str(r#"{"kind":"refused","reason":"region"}"#).unwrap();
+        assert_eq!(
+            said,
+            ClientSays::Refused {
+                reason: ClientRefusal::Other
+            }
+        );
     }
 }

@@ -41,6 +41,17 @@ pub(crate) const MAX_VDF_PAIRS: usize = 500_000;
 /// Nesting of text VDF objects (real files: at most about 8).
 pub(crate) const MAX_VDF_DEPTH: usize = 32;
 
+/// Steam Cloud entries of one app: `ufs.savefiles` and
+/// `ufs.rootoverrides`, each (real: at most 8 save files and a few
+/// overrides per app, November 2026).
+pub(crate) const MAX_CLOUD_ENTRIES: usize = 64;
+
+/// Platforms of one save file entry, and transforms of one override.
+pub(crate) const MAX_CLOUD_LIST: usize = 16;
+
+/// One text of a Steam Cloud entry (a root, a path, a pattern).
+pub(crate) const MAX_CLOUD_TEXT_BYTES: usize = 1024;
+
 /// Nesting inside one binary appinfo record (real: about 6).
 pub(crate) const MAX_APPINFO_DEPTH: usize = 32;
 

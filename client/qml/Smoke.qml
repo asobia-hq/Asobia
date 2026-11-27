@@ -33,6 +33,15 @@ Item {
     readonly property bool ordinary: backend.serverName === "asobia-fake-daemon"
                                      && (fake === "" || fake === "slow" || fake === "fail")
     readonly property var page: shell.libraryView
+    // A ticker line (kit Marquee, the cards' titles) with a text that cannot fit, out of sight,
+    // for its own check in the first steps of the walk.
+    Marquee {
+        id: probeMarquee
+        x: -4000
+        width: 80
+        role: "titleSmall"
+        text: "A title far too long for its line"
+    }
     property int failures: 0
     property int passes: 0
     property int step: 0
@@ -106,7 +115,12 @@ Item {
         id: settingsWalk
         smoke: smoke
     }
-    // Adding a game of one's own, just before it.
+    // The Saves page, just before it.
+    SmokeSaves {
+        id: savesWalk
+        smoke: smoke
+    }
+    // Adding a game of one's own, before that.
     SmokeAddGame {
         id: addGameWalk
         smoke: smoke
@@ -621,6 +635,12 @@ Item {
                 smoke.page.focusCards()
                 Theme.keyboard = false
                 b.smokeKey(Qt.Key_Right, 0)
+                // The ticker: lit, a line that does not fit waits, then runs (checked in step 5).
+                smoke.check("marquee: a title that does not fit is elided at rest ("
+                            + Math.round(probeMarquee.textWidth) + " px in 80)",
+                            probeMarquee.overflows && !probeMarquee.running && probeMarquee.label.visible
+                            && probeMarquee.label.truncated)
+                probeMarquee.active = true
                 break
             }
             case 2:
@@ -637,11 +657,23 @@ Item {
                 Theme.keyboard = false
                 b.smokeKey(Qt.Key_Tab, 0)
                 break
-            case 5:
+            case 5: {
+                smoke.check("marquee: lit, it runs after its wait (moved " + probeMarquee.offset.toFixed(1) + " px)",
+                            probeMarquee.running && probeMarquee.offset > 1 && !probeMarquee.label.visible)
+                probeMarquee.active = false
+                smoke.check("marquee: dark again, the elided line is back at once",
+                            probeMarquee.offset === 0 && probeMarquee.label.visible)
+                const less = Theme.reducedMotion
+                Theme.reducedMotion = true
+                probeMarquee.active = true
+                smoke.check("marquee: with less motion it never runs", !probeMarquee.running && probeMarquee.label.visible)
+                probeMarquee.active = false
+                Theme.reducedMotion = less
                 smoke.check("Tab turns on keyboard mode (focus rings)", Theme.keyboard)
                 smoke.page.focusCards()
                 smoke.shell.applyFilters(["installed"])
                 break
+            }
             case 6:
                 smoke.check("installed filter hides games: " + b.count, b.count > 0 && b.count < b.total)
                 smoke.check("the Filters button counts the filters in force: badge " + smoke.page.filtersButton.badge,
@@ -725,6 +757,15 @@ Item {
                 const pane = smoke.page.mapToItem(null, 0, 0)
                 smoke.check("hit test: strip above the pane drags the window",
                             frame.hitAt(pane.x + smoke.page.width / 2, pane.y / 2) === "caption")
+                // A double-click maximises or restores along the top only; low on the rail
+                // (empty, a drag area too) it does nothing.
+                const railGap = smoke.shell.navRail.mapToItem(null, smoke.shell.navRail.width / 2,
+                                                              smoke.shell.navRail.height - 160)
+                smoke.check("double-click: the top strip maximises or restores, the rail does nothing ("
+                            + frame.hitAt(railGap.x, railGap.y) + ")",
+                            frame.doubleClickAt(pane.x + smoke.page.width / 2, pane.y / 2) === "toggle"
+                            && frame.hitAt(railGap.x, railGap.y) === "caption"
+                            && frame.doubleClickAt(railGap.x, railGap.y) === "nothing")
                 const searchEnd = smoke.page.search.mapToItem(null, smoke.page.search.width, 0).x
                 const gapX = (searchEnd + smoke.page.mapToItem(null, smoke.page.width / 2, 0).x) / 2
                 smoke.check("hit test: empty top bar drags the window",
@@ -834,8 +875,20 @@ Item {
             const now = Date.now()
             const grid = smoke.shell.grid
             const c = grid.itemAtIndex(0)
+            // The first card's width on screen, the width a grid that follows the window
+            // fluidly would give it (the layout's columns, unquantised), and how many of the
+            // cards' springs run this frame.
+            const page = smoke.page
+            const room = page.layoutWidth - 2 * page.side
+            const fluid = (room - (grid.columns - 1) * Theme.gridGap) / grid.columns
+            let springs = 0
+            for (const k of grid.contentItem.children)
+                if (k.cardWidth !== undefined && k.visible)
+                    springs += k.springsRunning()
             smoke.backend.log("bench frame " + frames + " dt " + (now - last) + " w " + Math.round(smoke.shell.width)
-                              + " card " + (c ? c.cardWidth.toFixed(1) : "-") + " cols " + grid.columns)
+                              + " card " + (c ? c.cardWidth.toFixed(1) : "-") + " cols " + grid.columns
+                              + " vis " + (c ? (c.cardWidth * c.shownScale).toFixed(2) : "0")
+                              + " ideal " + fluid.toFixed(2) + " springs " + springs + " glide " + (c && c.gliding ? 1 : 0))
             last = now
             frames += 1
             if (leg >= legs.length) {
@@ -1317,6 +1370,8 @@ Item {
         // Play through the fake daemon: the play time before a session, the labels seen.
         property real launchBefore: 0
         property bool sawStarting: false
+        property bool sawFinishing: false
+        property bool sawCopying: false
         // Measured play and stop cycles (ASOBIA_TRAILER_CYCLES, default 50), after `warmup`.
         readonly property int cycles: Math.max(20, parseInt(smoke.backend.env("ASOBIA_TRAILER_CYCLES")) || 50)
         readonly property int warmup: 80
@@ -1583,13 +1638,25 @@ Item {
                                 ok && sawStarting && !smoke.shell.launchSheet.open
                                 && smoke.backend.playStateOf("local-0193a5e2-0001") === "running"
                                 && (card === null || card.playState === "running"))
-                    return waitFor(() => smoke.shell.playStateOf("local-0193a5e2-0001") === "idle", 8000)
+                    sawFinishing = false
+                    sawCopying = false
+                    return waitFor(() => {
+                        const state = smoke.shell.playStateOf("local-0193a5e2-0001")
+                        sawFinishing = sawFinishing || state === "finishing"
+                        sawCopying = sawCopying || state === "exiting"
+                        return state === "idle"
+                    }, 8000)
                 },
                 () => {
                     if (!smoke.ordinary)
                         return undefined
                     const card = smoke.shell.cardOf("local-0193a5e2-0001")
                     const after = playtimeRow("local-0193a5e2-0001")
+                    smoke.check("launch: a launch without a copy never says it saves one (finishing "
+                                + sawFinishing + ", saving a copy " + sawCopying + ")",
+                                sawFinishing && !sawCopying
+                                && Format.playLabel("finishing", true) === qsTrId("game.play_finishing")
+                                && Format.playLabel("finishing", true) !== qsTrId("game.play_exiting"))
                     smoke.check("launch: after the session the card says Play again and its play time grew ("
                                 + launchBefore + " -> " + after + " s)",
                                 ok && after === launchBefore + 25 * 60 && smoke.shell.playtimeOf("local-0193a5e2-0001", -1) === after
@@ -1619,6 +1686,43 @@ Item {
                     Theme.keyboard = false
                     smoke.check("launch: Esc closes the question and launches nothing",
                                 ok && smoke.shell.playStateOf("steam-900005") === "idle")
+                    // A failure of an earlier launch never takes the place of the question about
+                    // the game just pressed (27.11.2026: after one game's launch failed, Play on
+                    // another showed the first one's failure). Saltwind Harbor's job fails half a
+                    // second after it starts; Quiet Orbit's question comes at once.
+                    smoke.shell.play({ gameId: "steam-900005", name: "Saltwind Harbor" })
+                    smoke.shell.play({ gameId: "local-0193a5e2-0001", name: "Quiet Orbit" })
+                    return waitFor(() => smoke.shell.launchSheet.waiting.length > 0, 6000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
+                    smoke.check("launch: another game's failure waits while the sheet asks about the game just pressed ("
+                                + sheet.title + ")",
+                                ok && sheet.open && sheet.mode === "no_saves" && sheet.game.gameId === "local-0193a5e2-0001"
+                                && sheet.title === qsTrId("launch.no_saves.title") && sheet.body().indexOf("Quiet Orbit") >= 0
+                                && sheet.body().indexOf("Saltwind") < 0 && sheet.waiting.length === 1)
+                    sheet.cancelButton.clicked()
+                    return waitFor(() => sheet.open && sheet.game && sheet.game.gameId === "steam-900005", 4000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
+                    smoke.check("launch: the failure that waited comes once the sheet closed, with its own game ("
+                                + sheet.body() + ")",
+                                ok && sheet.mode === "incomplete" && sheet.body().indexOf("Saltwind Harbor") >= 0
+                                && sheet.waiting.length === 0 && smoke.shell.playStateOf("local-0193a5e2-0001") === "idle")
+                    sheet.cancelButton.clicked()
+                    return waitFor(() => !sheet.open && sheet.settled, 4000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    smoke.check("launch: closing it launches nothing and leaves nothing waiting",
+                                ok && !smoke.shell.launchSheet.open && smoke.shell.launchSheet.waiting.length === 0
+                                && smoke.shell.playStateOf("steam-900005") === "idle")
                     // The page's Play: Hollow Bell Station, never played.
                     const row = smoke.backend.indexOf("steam-900004")
                     const bell = row >= 0 ? grid.itemAtIndex(row) : null
@@ -1955,6 +2059,19 @@ Item {
                 smoke.check("rail, " + label + ": the gap above the bottom buttons drags the window, the buttons stay the app's",
                             drags && buttonsOurs)
             smoke.shot("-rail-" + label.replace(/ /g, "-") + "-" + Math.round(rail.height))
+            if (!rail.expanded) {
+                // Every label under its icon fits its line, in its bold (selected) form too,
+                // and the line lies inside the rail.
+                const cut = []
+                for (let i = 0; i < rail.destinations.length; i++) {
+                    const t = rail.destinationItem(i).label
+                    const p = t.mapToItem(rail, 0, 0)
+                    if (t.implicitWidth > t.width + 0.5 || p.x < 0 || p.x + t.width > rail.width + 0.5)
+                        cut.push(t.text)
+                }
+                smoke.check("rail, " + label + ": no label is cut (rail " + Math.round(rail.width) + " px"
+                            + (cut.length ? "; cut: " + cut.join(", ") : "") + ")", cut.length === 0)
+            }
             if (!fits) {
                 const shows = index => measure().some(p => p.name === "destination " + (index + 1) && p.whole)
                 const lastIndex = rail.destinations.length - 1
@@ -2038,6 +2155,27 @@ Item {
                         + (focusNow === focusWas ? "" : " (was " + focusWas + ", now " + focusNow + ")"),
                         cur !== null && cur.gameId === sortCurrent
                         && (onCard ? cur.activeFocus : focusNow === focusWas && focusNow !== null))
+        }
+        // A sort changed by a click (the mouse: no keyboard mode, the focus stays on the card it
+        // was on, the sort buttons take none): the grid stays at the top and its first card is
+        // the current one, wherever the card that was current lands in the new order.
+        function sortByClick(s) {
+            const shell = smoke.shell
+            const grid = shell.grid
+            const page = smoke.page
+            // A press of the mouse ends keyboard mode (the shell's PointHandler).
+            Theme.keyboard = false
+            shell.setSort(s)
+            smoke.check("sort " + sortNames[s] + " by a click: the grid stays at the top (" + Math.round(grid.contentY)
+                        + ", top " + Math.round(page.scrollTop) + "), the first card is current (" + grid.currentIndex + "), the focus on it ("
+                        + (grid.currentItem !== null && grid.currentItem.activeFocus) + ", " + shell.activeFocusItem + ")",
+                        Math.abs(grid.contentY - page.scrollTop) < 0.5 && grid.currentIndex === 0
+                        && grid.currentItem !== null && grid.currentItem.activeFocus)
+        }
+        function sortByClickSettled(s) {
+            const grid = smoke.shell.grid
+            smoke.check("sort " + sortNames[s] + " by a click: still at the top once the cards have landed",
+                        Math.abs(grid.contentY - smoke.page.scrollTop) < 0.5 && grid.currentIndex === 0)
         }
         // A moment later: the cards have landed in their slots, and the grid is in the new order.
         function sortSettled(s) {
@@ -2489,6 +2627,17 @@ Item {
                 () => sortTo(2), 1400, () => sortSettled(2),
                 () => page.headerControls.children[0].forceActiveFocus(), 100,
                 () => sortTo(0), 1400, () => sortSettled(0),
+                // By a click, with the last card current (it moves away in the new order).
+                () => {
+                    Theme.keyboard = false
+                    page.scrollToTop()
+                    page.focusCards()
+                    grid.currentIndex = grid.count - 1
+                    page.scrollToTop()
+                },
+                100,
+                () => sortByClick(2), 1400, () => sortByClickSettled(2),
+                () => sortByClick(0), 1400, () => sortByClickSettled(0),
                 () => {
                     Theme.keyboard = false
                     grid.currentIndex = 0
@@ -2768,9 +2917,10 @@ Item {
                     Theme.feather = pageWas.feather
                 },
                 300,
-                // A live resize, one step per frame: the grid follows in layout steps, at most
-                // one per Theme.layoutStep, the cards glide and scale into each on springs, and
-                // at rest the layout fits the width.
+                // A live resize, one step per frame: the cards on screen follow the window every
+                // frame (their shown width is the width the row has room for), the grid is laid
+                // out again at most once per Theme.layoutStep, a new column count makes the
+                // cards glide and scale on springs, and at rest the layout fits the width.
                 () => { resize.begin(); return "wait" },
                 600,
                 () => {
@@ -2779,12 +2929,15 @@ Item {
                     const allowed = Math.ceil(resize.elapsed / Theme.layoutStep) + 1
                     smoke.backend.log("resize: " + resize.frames + " frames in " + resize.elapsed + " ms, frame time mean "
                                       + resize.mean().toFixed(1) + " ms, max " + resize.max() + " ms")
-                    smoke.check("live resize: the grid follows in steps (" + resize.steps + " in "
-                                + resize.elapsed + " ms, at most " + allowed + ")", resize.steps >= 2 && resize.steps <= allowed)
-                    smoke.check("live resize: card widths are whole steps of " + page.cardWidthStep + " px", !resize.offStep)
-                    smoke.check("live resize: cards glide and scale on springs (largest scale "
+                    smoke.check("live resize: the grid is laid out in steps (" + resize.steps + " in "
+                                + resize.elapsed + " ms, at most " + allowed + "; " + resize.jumps + " new column counts)",
+                                resize.steps >= 2 && resize.steps <= allowed)
+                    smoke.check("live resize: the cards follow the window every frame (" + resize.fluidFrames
+                                + " frames, shown width at most " + resize.maxFluidOff.toFixed(2) + " px off)",
+                                resize.fluidFrames > 40 && resize.maxFluidOff < 0.5)
+                    smoke.check("live resize: a new column count makes the cards glide and scale on springs (largest scale "
                                 + resize.maxScaleOff.toFixed(3) + " off, largest offset " + Math.round(resize.maxShift) + " px)",
-                                resize.maxScaleOff > 0.005 && resize.maxShift > 1)
+                                resize.jumps > 0 && resize.maxScaleOff > 0.005 && resize.maxShift > 1)
                     smoke.check("live resize: at rest the layout fits the width (" + grid.columns + " x " + grid.cardW + " px)",
                                 c !== null && grid.columns === want.columns && grid.cardW === want.cardW
                                 && c.cardWidth === grid.cardW && Math.abs(c.shownScale - 1) < 0.002 && Math.abs(c.body.x) < 0.5)
@@ -2801,6 +2954,8 @@ Item {
                 // Adding a game of one's own (SmokeAddGame.qml), then the settings page last
                 // (SmokeSettings.qml): it finishes the test.
                 () => { addGameWalk.begin(() => extra.next()); return "wait" },
+                // The Saves page (SmokeSaves.qml).
+                () => { savesWalk.begin(() => extra.next()); return "wait" },
                 () => { settingsWalk.begin(); return "wait" }
             ]
             next()
@@ -3115,9 +3270,10 @@ Item {
             }
         }
 
-        // The live resize: 80 frames, 8 px narrower each. Counts the grid's layout steps and
-        // notes, over the first 30 cards, whether a card width was off the step and how far the
-        // cards were scaled and moved by their springs.
+        // The live resize: 80 frames, 8 px narrower each. Counts the grid's layout steps (and,
+        // apart, the new column counts) and notes, over the first 30 cards, how far a card's
+        // shown width was from the width the row has room for while it followed the window
+        // (not gliding), and how far the cards were scaled and moved by their springs.
         FrameAnimation {
             id: resize
             property real w0: 0
@@ -3127,8 +3283,10 @@ Item {
             property real began: 0
             property real elapsed: 0
             property int steps: 0
+            property int jumps: 0
             property var lastLayout: null
-            property bool offStep: false
+            property real maxFluidOff: 0
+            property int fluidFrames: 0
             property real maxScaleOff: 0
             property real maxShift: 0
             running: false
@@ -3138,8 +3296,10 @@ Item {
                 frames = 0
                 times = []
                 steps = 0
+                jumps = 0
                 lastLayout = smoke.page.layout
-                offStep = false
+                maxFluidOff = 0
+                fluidFrames = 0
                 maxScaleOff = 0
                 maxShift = 0
                 last = Date.now()
@@ -3153,17 +3313,23 @@ Item {
                 if (frames > 0)
                     times.push(now - last)
                 last = now
-                if (smoke.page.layout !== lastLayout) {
-                    steps += 1
-                    lastLayout = smoke.page.layout
+                const page = smoke.page
+                if (page.layout !== lastLayout) {
+                    if (page.layout.columns !== lastLayout.columns)
+                        jumps += 1
+                    else
+                        steps += 1
+                    lastLayout = page.layout
                 }
+                if (page.fluid)
+                    fluidFrames += 1
                 const grid = smoke.shell.grid
                 for (let i = 0; i < Math.min(30, grid.count); i++) {
                     const c = grid.itemAtIndex(i)
                     if (!c)
                         continue
-                    if (c.cardWidth % smoke.page.cardWidthStep !== 0)
-                        offStep = true
+                    if (page.fluid && !c.gliding)
+                        maxFluidOff = Math.max(maxFluidOff, Math.abs(c.cardWidth * c.shownScale - page.fluidW))
                     maxScaleOff = Math.max(maxScaleOff, Math.abs(c.shownScale - 1))
                     maxShift = Math.max(maxShift, Math.hypot(c.body.x, c.body.y))
                 }

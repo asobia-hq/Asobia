@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+asobia-api.workspace = true
 blake3.workspace = true
 jiff.workspace = true
 serde.workspace = true

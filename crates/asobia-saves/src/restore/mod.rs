@@ -35,6 +35,8 @@ mod plan;
 mod work;
 
 #[cfg(test)]
+mod cloud_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,6 +86,8 @@ pub enum Refusal {
     #[error("root <{0}> is not a plain folder placeholder")]
     RootNotSupported(String),
     /// `<root>` (a store client's library) or `<winDir>` (invariant 12).
+    /// Also a restore journal whose steps in `<root>` leave the game's
+    /// Steam Cloud folder (D27): no restore writes one.
     #[error("root <{0}> is a store client's or the system's folder")]
     ProtectedRoot(String),
     /// A path inside a folder that belongs to a store client, such as
@@ -115,6 +119,31 @@ pub enum Refusal {
     OutsideRoot(String),
 }
 
+/// What the caller knows about the store client that owns `<root>`, the
+/// one exception to invariant 12 (decision D27): Steam Cloud's folder of
+/// the game, `<root>/userdata/<account>/<appid>/remote`, is restored only
+/// when the caller checked that Steam is closed. The save engine does not
+/// look at processes; the caller does (the daemon, read-only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StoreClient {
+    /// Nobody checked, or `<root>` is not Steam's: `<root>` stays as it is
+    /// (`client_owned`), as before D27.
+    #[default]
+    NotChecked,
+    /// `<root>` is Steam's and Steam runs now: the files of the cloud folder
+    /// that would change wait (`waiting_for_client`); the rest is restored.
+    SteamRunning,
+    /// `<root>` is Steam's and Steam is closed now: the cloud folder is
+    /// restored like any save folder.
+    SteamClosed,
+}
+
+/// How a restore treats what is not plain save folders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RestoreOptions {
+    pub store_client: StoreClient,
+}
+
 /// A file restore moved aside and could not give back or prove to be in
 /// the vault. It stays where it is for a human; nothing deletes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +167,10 @@ pub struct RestoreSummary {
     pub unchanged: usize,
     /// Snapshot files not put back: the current scan does not cover them.
     pub not_restored: usize,
+    /// Files of Steam Cloud's folder that would have changed, left as they
+    /// are because Steam runs ([`StoreClient::SteamRunning`]). The same
+    /// restore once Steam is closed puts them back.
+    pub waiting_for_client: usize,
     pub kept: Vec<KeptFile>,
     /// Moves that had to fall back to check-then-rename, where a file
     /// written at that moment would have been replaced (a file system
@@ -203,8 +236,19 @@ impl<F: Fs> Vault<F> {
         current: &ScanReport,
         places: &Placeholders,
     ) -> Result<RestorePlan, SavesError> {
+        self.plan_restore_with(target, current, places, RestoreOptions::default())
+    }
+
+    /// [`Vault::plan_restore`] with what the caller knows about Steam (D27).
+    pub fn plan_restore_with(
+        &self,
+        target: &ManifestRef,
+        current: &ScanReport,
+        places: &Placeholders,
+        options: RestoreOptions,
+    ) -> Result<RestorePlan, SavesError> {
         let target = self.read_manifest(target)?;
-        Ok(self.make_plan(&target, current, places)?.shown)
+        Ok(self.make_plan(&target, current, places, options)?.shown)
     }
 
     /// Puts the files of snapshot `target` back. See `docs/spec/restore.md`.
@@ -226,13 +270,35 @@ impl<F: Fs> Vault<F> {
         current: &ScanReport,
         places: &Placeholders,
     ) -> Result<RestoreSummary, SavesError> {
+        self.restore_with(
+            target,
+            pre_restore,
+            current,
+            places,
+            RestoreOptions::default(),
+        )
+    }
+
+    /// [`Vault::restore`] with what the caller knows about Steam (D27). With
+    /// [`StoreClient::SteamClosed`] the game's Steam Cloud folder is restored
+    /// too, under every rule above: in the `pre_restore` snapshot first,
+    /// undoable, checked. The caller checks that Steam is closed right
+    /// before; the save engine cannot see it start meanwhile.
+    pub fn restore_with(
+        &self,
+        target: &ManifestRef,
+        pre_restore: &ManifestRef,
+        current: &ScanReport,
+        places: &Placeholders,
+        options: RestoreOptions,
+    ) -> Result<RestoreSummary, SavesError> {
         if !self.restore_journals_of(&target.game)?.is_empty() {
             return Err(SavesError::RestorePending);
         }
         let target = self.read_manifest(target)?;
         let pre_restore = self.read_manifest(pre_restore)?;
         plan::check_pre_restore(&target, &pre_restore)?;
-        let plan = self.make_plan(&target, current, places)?;
+        let plan = self.make_plan(&target, current, places, options)?;
         self.check_covered(&plan, &pre_restore, places.case())?;
 
         let mut summary = RestoreSummary {
@@ -242,6 +308,7 @@ impl<F: Fs> Vault<F> {
             removed: plan.shown.remove.len(),
             unchanged: plan.shown.unchanged.len(),
             not_restored: plan.shown.not_restored.len(),
+            waiting_for_client: plan.shown.waiting_for_client.len(),
             kept: Vec::new(),
             unguarded_moves: 0,
             cleaned_up: true,
@@ -357,8 +424,33 @@ impl<F: Fs> Vault<F> {
     /// Each journal gets its own [`Recovered`]; one that cannot be settled
     /// stays, blocks only its own game, and does not stop the others.
     pub fn recover_restores(&self, places: &Placeholders) -> Result<Vec<Recovered>, SavesError> {
+        self.recover(self.restore_journals()?, places)
+    }
+
+    /// [`Vault::recover_restores`] for one game's journals only, with that
+    /// game's placeholders (its `<root>`, `<base>` and ids). The daemon
+    /// knows the placeholders game by game, so it settles each game this
+    /// way. Other games' journals are not looked at.
+    pub fn recover_restores_of(
+        &self,
+        game: &GameKey,
+        places: &Placeholders,
+    ) -> Result<Vec<Recovered>, SavesError> {
+        let journals = self
+            .restore_journals_of(game)?
+            .into_iter()
+            .map(|op| (game.clone(), op))
+            .collect();
+        self.recover(journals, places)
+    }
+
+    fn recover(
+        &self,
+        journals: Vec<(GameKey, Uuid)>,
+        places: &Placeholders,
+    ) -> Result<Vec<Recovered>, SavesError> {
         let mut recovered = Vec::new();
-        for (game, op) in self.restore_journals()? {
+        for (game, op) in journals {
             let (outcome, kept) = match self.recover_one(&game, op, places) {
                 Ok((settled, kept)) => (Ok(settled), kept),
                 Err(err) => (Err(err), Vec::new()),
@@ -391,7 +483,15 @@ impl<F: Fs> Vault<F> {
         }
         let mut dirs = BTreeMap::new();
         for (root, info) in &journal.roots {
-            dirs.insert(root.clone(), resolve_root(places, root, info)?);
+            let dir = if is_protected_root(root, info) {
+                // Only a restore into Steam Cloud's folder (D27) writes a
+                // journal with `<root>`; every one of its steps there must
+                // stay inside that folder.
+                plan::cloud_root_of(&journal, root, places)?
+            } else {
+                resolve_root(places, root, info)?
+            };
+            dirs.insert(root.clone(), dir);
         }
         let mut op = Op::new(self, journal, dirs);
         let settled = op.settle()?;
@@ -453,6 +553,14 @@ impl<F: Fs> Vault<F> {
 }
 
 // ----- helpers shared by the files of this module -----------------------
+
+/// Whether a snapshot root is `<root>` or `<winDir>` in the form the scan
+/// writes: restore leaves its files as they are (invariant 12).
+fn is_protected_root(root: &RootToken, info: &RootInfo) -> bool {
+    Anchor::from_name(root.as_str())
+        .filter(|anchor| info.resolved == format!("<{}>", anchor.name()))
+        .is_some_and(|anchor| matches!(anchor, Anchor::Root | Anchor::WinDir))
+}
 
 /// The folder a snapshot root stands for on this computer, or why restore
 /// does not write there. Only `<anchor>` alone is accepted (see

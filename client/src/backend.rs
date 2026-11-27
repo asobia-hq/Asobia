@@ -82,6 +82,8 @@ pub mod qobject {
         // The daemon adds games the user drops or picks (`library.inspect`, `library.add`,
         // protocol 1.5).
         #[qproperty(bool, can_add_games, cxx_name = "canAddGames")]
+        // The daemon answers the Saves page (protocol 1.6, feature `saves`).
+        #[qproperty(bool, can_saves, cxx_name = "canSaves")]
         type Backend = super::BackendRust;
     }
 
@@ -225,6 +227,19 @@ pub mod qobject {
             error_ext: QString,
         );
 
+        /// The answer to `identifyFile`: the daemon's guesses of what the program is, a JSON
+        /// array (best first, at most 3) of `{title, steam_app?, source, save_rules}` as the
+        /// protocol has them, each cleaned (plain titles, digits for the app id); "[]" for
+        /// none. `error_kind` is "" or the machine key of why there are none.
+        #[qsignal]
+        #[cxx_name = "fileIdentified"]
+        fn file_identified(
+            self: Pin<&mut Backend>,
+            path: QString,
+            guesses: QString,
+            error_kind: QString,
+        );
+
         /// The answer to `addGame`: the new game's id (its row is in the grid already) and
         /// "", or "" and the failure's key (`add.already_added`: `error_game` is the game).
         #[qsignal]
@@ -235,6 +250,34 @@ pub mod qobject {
             id: QString,
             error_kind: QString,
             error_game: QString,
+        );
+
+        /// The answer to `savesRequest`: the result as the protocol's JSON and "", or "" and
+        /// the failure's machine key.
+        #[qsignal]
+        #[cxx_name = "savesAnswer"]
+        fn saves_answer(
+            self: Pin<&mut Backend>,
+            tag: QString,
+            result_json: QString,
+            error_kind: QString,
+        );
+
+        /// A restore, an undo or a copy on request of a game ended: `operation`
+        /// `saves.restore`, `saves.undo` or `saves.snapshot`, `state` `done`, `failed` or
+        /// `cancelled`, the failure's machine key, and what came of it as a JSON object:
+        /// `waiting`, how many files of Steam Cloud's folder wait for Steam to close (a
+        /// restore while Steam runs), and `unchanged`, whether a copy on request found
+        /// nothing changed since the newest copy (none made).
+        #[qsignal]
+        #[cxx_name = "savesJobEnded"]
+        fn saves_job_ended(
+            self: Pin<&mut Backend>,
+            game: QString,
+            operation: QString,
+            state: QString,
+            error_kind: QString,
+            outcome: QString,
         );
 
         /// The answer to `pickGameFile`: the path picked, "" when the dialog was cancelled or
@@ -319,6 +362,22 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "gameName"]
         fn game_name(self: &Backend, id: &QString) -> QString;
+
+        /// The game's cover as the card shows it (a `file:` URL, "" for none or a game the
+        /// library does not have): the rail's Continue shows it small.
+        #[qinvokable]
+        #[cxx_name = "gameCover"]
+        fn game_cover(self: &Backend, id: &QString) -> QString;
+
+        /// The hue (0..1) of the game's generated cover, -1 for a game the library does not have.
+        #[qinvokable]
+        #[cxx_name = "gameHue"]
+        fn game_hue(self: &Backend, id: &QString) -> f64;
+
+        /// The game's play time in seconds as the listing has it, -1 for a game it does not have.
+        #[qinvokable]
+        #[cxx_name = "gamePlaytime"]
+        fn game_playtime(self: &Backend, id: &QString) -> f64;
 
         /// Asks the daemon what the game's page shows besides the listing (`game.get`, each
         /// time the page opens); answers with `detailsReady`, also when it cannot ask.
@@ -437,6 +496,17 @@ pub mod qobject {
             hidden: &QStringList,
         );
 
+        /// One call of the Saves page (`saves_link::METHODS` only; params a JSON object); ends
+        /// with `savesAnswer` carrying the same `tag`.
+        #[qinvokable]
+        #[cxx_name = "savesRequest"]
+        fn saves_request(
+            self: Pin<&mut Backend>,
+            tag: &QString,
+            method: &QString,
+            params_json: &QString,
+        );
+
         /// Asks the daemon how much its trailer cache holds; ends with `trailerCacheReady`.
         #[qinvokable]
         #[cxx_name = "requestTrailerCache"]
@@ -459,11 +529,18 @@ pub mod qobject {
         #[cxx_name = "inspectFile"]
         fn inspect_file(self: Pin<&mut Backend>, url: &QString);
 
-        /// Adds the file `inspectFile` looked at with the title the user kept; ends with
-        /// `gameAdded`, the new game's row already in the grid.
+        /// Asks the daemon what the program `inspectFile` looked at may be (protocol 1.6,
+        /// feature `identify`); ends with `fileIdentified`. Only a guess, applied by nothing.
+        #[qinvokable]
+        #[cxx_name = "identifyFile"]
+        fn identify_file(self: Pin<&mut Backend>, path: &QString);
+
+        /// Adds the file `inspectFile` looked at with the title the user kept, and the guess
+        /// the user said yes to ("Is it X?": one of `fileIdentified`'s, as JSON; "" for
+        /// none); ends with `gameAdded`, the new game's row already in the grid.
         #[qinvokable]
         #[cxx_name = "addGame"]
-        fn add_game(self: Pin<&mut Backend>, path: &QString, title: &QString);
+        fn add_game(self: Pin<&mut Backend>, path: &QString, title: &QString, guess: &QString);
 
         /// Opens the system's file dialog for a program or a shortcut (titles in the window's
         /// language); ends with `filePicked`. The smoke test never opens it: it answers
@@ -649,6 +726,7 @@ use crate::hero_shade;
 use crate::launch_link::{self, News};
 use crate::library_rows::{self, Filter, Row, SORT_BY_NAME};
 use crate::look_cache;
+use crate::saves_link;
 use crate::scheme;
 
 /// The most remove and insert batches a filter change is shown with; more make a reset.
@@ -732,6 +810,7 @@ pub struct BackendRust {
     settings_state: QString,
     can_trailer_cache: bool,
     can_add_games: bool,
+    can_saves: bool,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
     setting_queue: Option<std::sync::mpsc::Sender<SettingJob>>,
@@ -752,6 +831,10 @@ pub struct BackendRust {
     /// Games whose trailer is being followed now, each with its flag: set, that follower
     /// stops (the page opened again and asks anew).
     trailers_asked: HashMap<String, Arc<AtomicBool>>,
+    /// Games whose launch now takes no copy of the saves (the daemon said `copy: false`,
+    /// protocol 1.6): the window then never says a copy is being made, and words the
+    /// launch's failures without one.
+    launches_without_copy: std::collections::HashSet<String>,
     /// Colours taken from covers, by game id, with the cover each came from (a reload with a
     /// new cover asks again). `None`: the cover gave none, the game wears its own hue.
     cover_seeds: HashMap<String, (String, Option<Argb>)>,
@@ -801,6 +884,7 @@ impl Default for BackendRust {
             settings_state: QString::from("idle"),
             can_trailer_cache: false,
             can_add_games: false,
+            can_saves: false,
             setting_queue: None,
             hide_not_installed: false,
             hidden_accounts: Vec::new(),
@@ -811,6 +895,7 @@ impl Default for BackendRust {
             sort: SORT_BY_NAME,
             link: None,
             trailers_asked: HashMap::new(),
+            launches_without_copy: std::collections::HashSet::new(),
             cover_seeds: HashMap::new(),
             seed_worker: None,
             hero_sample: None,
@@ -1098,6 +1183,44 @@ impl qobject::Backend {
         filter
     }
 
+    pub fn saves_request(self: Pin<&mut Self>, tag: &QString, method: &QString, params: &QString) {
+        let tag = tag.clone();
+        let method = method.to_string();
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && saves_link::can_saves(link));
+        let Some(link) = link else {
+            self.saves_answer(tag, QString::default(), QString::from("link.unsupported"));
+            return;
+        };
+        let Ok(params) = serde_json::from_str::<serde_json::Value>(&params.to_string()) else {
+            self.saves_answer(tag, QString::default(), QString::from("rpc.invalid_params"));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("saves".into())
+            .spawn(move || {
+                let answer = saves_link::request(&link, &method, params);
+                let _ = qt.queue(move |this| match answer {
+                    Ok(value) => this.saves_answer(
+                        tag,
+                        QString::from(&value.to_string()),
+                        QString::default(),
+                    ),
+                    Err(kind) => {
+                        // The machine key only: no game, no path.
+                        crate::log(&format!("saves: {method} failed: {kind}"));
+                        this.saves_answer(tag, QString::default(), QString::from(&kind))
+                    }
+                });
+            });
+        if spawned.is_err() {
+            crate::log("saves: the thread could not start");
+        }
+    }
+
     pub fn request_trailer_cache(self: Pin<&mut Self>) {
         let Some(link) = self.cache_link() else {
             self.trailer_cache_ready(0.0, 0, 0.0, QString::from("link.no_cache"));
@@ -1236,11 +1359,22 @@ impl qobject::Backend {
         let can_trailer_cache = self.cache_link().is_some();
         let can_launch = self.link.as_ref().is_some_and(launch_link::can_launch);
         let can_add_games = self.add_link().is_some();
+        let can_saves = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && saves_link::can_saves(link));
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
             let mut r = self.as_mut().rust_mut();
             r.rows = rows;
+            // A launch the window knows takes no copy ends without one (see apply_news).
+            let without_copy = r.launches_without_copy.clone();
+            for row in r.rows.iter_mut() {
+                if row.play_state == "exiting" && without_copy.contains(&row.id) {
+                    row.play_state = "finishing";
+                }
+            }
             r.visible = view.visible;
             r.listing_seq = listing_seq;
         }
@@ -1258,6 +1392,7 @@ impl qobject::Backend {
             self.as_mut().follow_events(&link);
         }
         self.as_mut().set_can_add_games(can_add_games);
+        self.as_mut().set_can_saves(can_saves);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
         self.as_mut().set_error_kind(QString::default());
@@ -1818,6 +1953,31 @@ impl qobject::Backend {
             .unwrap_or_default()
     }
 
+    pub fn game_cover(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| QString::from(&r.cover))
+            .unwrap_or_default()
+    }
+
+    pub fn game_hue(&self, id: &QString) -> f64 {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map_or(-1.0, |r| r.hue)
+    }
+
+    pub fn game_playtime(&self, id: &QString) -> f64 {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map_or(-1.0, |r| r.playtime_s as f64)
+    }
+
     pub fn play_state_of(&self, id: &QString) -> QString {
         let id = id.to_string();
         let state = self
@@ -1842,7 +2002,9 @@ impl qobject::Backend {
                 loop {
                     match events.recv_timeout(std::time::Duration::from_secs(1)) {
                         Ok(event) => {
-                            if let Some(news) = launch_link::news(&event) {
+                            let news =
+                                launch_link::news(&event).or_else(|| saves_link::news(&event));
+                            if let Some(news) = news {
                                 // Err only when the Backend is gone: nobody listens then.
                                 if qt.queue(move |this| this.apply_news(news)).is_err() {
                                     return;
@@ -1871,7 +2033,26 @@ impl qobject::Backend {
                 state,
                 playtime_s,
                 last_played,
+                copy,
             } => {
+                match copy {
+                    Some(false) => {
+                        self.as_mut()
+                            .rust_mut()
+                            .launches_without_copy
+                            .insert(game.clone());
+                    }
+                    Some(true) => {
+                        self.as_mut().rust_mut().launches_without_copy.remove(&game);
+                    }
+                    None => {}
+                }
+                // Honest words: with no copy to make, the end of a launch is only that.
+                let state = if state == "exiting" && self.launches_without_copy.contains(&game) {
+                    "finishing"
+                } else {
+                    state
+                };
                 // Older than the listing on screen: it already shows this or a later state.
                 if seq <= self.listing_seq {
                     return;
@@ -1899,7 +2080,34 @@ impl qobject::Backend {
                 let last = last_played.map_or(-1.0, |t| t as f64);
                 self.play_state_changed(QString::from(&game), QString::from(state), playtime, last);
             }
-            News::Failed { game, refusal } => {
+            News::SavesJob {
+                game,
+                operation,
+                state,
+                error_kind,
+                waiting,
+                unchanged,
+            } => {
+                if !error_kind.is_empty() {
+                    crate::log(&format!("{operation} {state}: {error_kind}"));
+                }
+                self.saves_job_ended(
+                    QString::from(&game),
+                    QString::from(&operation),
+                    QString::from(state),
+                    QString::from(&error_kind),
+                    QString::from(
+                        &serde_json::json!({ "waiting": waiting, "unchanged": unchanged })
+                            .to_string(),
+                    ),
+                );
+            }
+            News::Failed { game, mut refusal } => {
+                let without_copy = self.as_mut().rust_mut().launches_without_copy.remove(&game);
+                if without_copy && refusal.kind == "launch.tracking_lost" {
+                    // "I'll make the copy next time" would not be true.
+                    refusal.kind = "launch.tracking_lost.no_copy".to_owned();
+                }
                 crate::log(&format!("launch failed: {}", refusal.kind));
                 let missing = refusal
                     .missing
@@ -2164,9 +2372,51 @@ impl qobject::Backend {
         }
     }
 
-    pub fn add_game(self: Pin<&mut Self>, path: &QString, title: &QString) {
+    pub fn identify_file(self: Pin<&mut Self>, path: &QString) {
+        let qpath = path.clone();
+        let path = path.to_string();
+        let Some(link) = self.add_link().filter(add_game::can_identify) else {
+            self.file_identified(
+                qpath,
+                QString::from("[]"),
+                QString::from("link.unsupported"),
+            );
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("identify file".into())
+            .spawn(move || {
+                let found = add_game::identify(&link, &path);
+                let _ = qt.queue(move |this| match found {
+                    Ok(guesses) => {
+                        let json = serde_json::to_string(&guesses).unwrap_or_else(|_| "[]".into());
+                        this.file_identified(qpath, QString::from(&json), QString::default());
+                    }
+                    Err(refusal) => {
+                        // The machine key only, never the path.
+                        crate::log(&format!("add game: no guesses ({})", refusal.kind));
+                        this.file_identified(
+                            qpath,
+                            QString::from("[]"),
+                            QString::from(&refusal.kind),
+                        );
+                    }
+                });
+            });
+        if spawned.is_err() {
+            crate::log("add game: the thread could not start");
+        }
+    }
+
+    pub fn add_game(self: Pin<&mut Self>, path: &QString, title: &QString, guess: &QString) {
         let qpath = path.clone();
         let (path, title) = (path.to_string(), title.to_string());
+        // The guess the user said yes to, as `fileIdentified` gave it; anything else is none.
+        let guess =
+            serde_json::from_str::<asobia_rpc::methods::add::IdentifyCandidate>(&guess.to_string())
+                .ok()
+                .and_then(add_game::clean_guess);
         let Some(link) = self.add_link() else {
             let empty = QString::default;
             self.game_added(qpath, empty(), QString::from("link.unsupported"), empty());
@@ -2176,7 +2426,7 @@ impl qobject::Backend {
         let spawned = std::thread::Builder::new()
             .name("add game".into())
             .spawn(move || {
-                let added = add_game::add(&link, &path, &title);
+                let added = add_game::add(&link, &path, &title, guess);
                 let _ = qt.queue(move |mut this| match added {
                     Ok(game) => {
                         let id = QString::from(&game.id.0);

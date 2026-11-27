@@ -170,7 +170,7 @@ the user) decides:
 
 | Warning | When |
 |---|---|
-| whole known folder | a rule is a folder placeholder with nothing after it, or with only `**` (`<winDocuments>`, `<home>/**`) |
+| whole known folder | a rule is a folder placeholder with nothing after it, or with only `**`, `*`, `?` and dots (`<winDocuments>`, `<home>/**`, `<home>/**/*.*`) |
 | many bytes | the files found add up to more than the byte limit |
 | many files | more files than the file limit; **the scan stops there** |
 
@@ -182,6 +182,108 @@ makes the snapshot incomplete: it applies, and nothing of it was looked
 at. A rule whose placeholder this computer or game does not have is
 normal and does not.
 
+## Where a game's rules come from
+
+A game's rules come in layers (decision D10). The daemon asks them in
+this order:
+
+| Source | Code | When it is used |
+|---|---|---|
+| `user` | the database's `save_config`, else the games file (`games.json`) | always, alone: rules a person wrote or picked are never mixed with guesses |
+| `steam_cloud` | `asobia_saves::steam_cloud`, from the copy's Steam Cloud setup in `appinfo` | for a Steam game without rules of the user's |
+| `ludusavi` | `asobia_saves::ludusavi`, the manifest downloaded on this computer | for a game without rules of the user's, found by its Steam app id |
+
+**How the two guessed layers merge.** Steam Cloud and ludusavi are joined,
+not ranked: the game gets every rule of both, each kept once (two rules
+are the same when their text is equal), Steam Cloud's first. A copy that
+holds a few files too many costs some disk; a copy that misses the save
+loses the player's progress (task 3). Neither layer can take a rule away
+from the other, and neither has exclusions. Each rule remembers every
+layer that gave it, so the window can say where the saves are and why
+("from Steam Cloud", "from the ludusavi list").
+
+A layer that has nothing for the game adds nothing. A game without rules
+from any layer has unknown saves: a launch asks first
+(`launch.unknown_save_paths`).
+
+Rules a guessed layer gives are never a whole known folder: a rule that is
+a folder placeholder alone, or a placeholder with only `**` and names of
+wildcards and dots after it (`<base>`, `<winDocuments>/**`,
+`<home>/**/*.*`: `*.*` is every file), is dropped and counted with the
+reason `whole_folder`. A Steam Cloud root that is itself a shared folder
+(`WinSavedGames`, `MacAppSupport`, `MacDocuments`) needs a name of the
+entry's own after it too. A whole game folder can be many gigabytes; only a person
+may ask for it.
+
+## Paths from Steam Cloud (layer 1)
+
+Module `steam_cloud` turns the Steam Cloud setup of one app into rules.
+Steam keeps that setup in `appinfo` (section `ufs`); the Steam provider
+reads it and hands it over as plain text in `CopyRecord.cloud`
+(`docs/spec/providers.md`), and this module alone decides what it means.
+
+**Steam Cloud API storage.** Every app whose `ufs` has a quota or a file
+count above 0 (`cloud.store_cloud` is true) gets the rule
+`<root>/userdata/<storeUserId>/<storeGameId>/remote`: games that save
+through Steam's own storage API keep their files there, and for the
+others the folder is simply missing (no files, no failure).
+
+**Auto-Cloud files** (`ufs.savefiles`). Each entry has a `root`, a `path`
+inside it, a file `pattern`, `recursive` and `platforms`:
+
+1. `platforms`: an entry that lists platforms and names neither this
+   computer's (`Windows`, `Linux`, `MacOS`) nor `all` is skipped
+   (`other_platform`, not a failure). No list means every platform.
+2. Root overrides (`ufs.rootoverrides`): the first override whose `root`
+   equals the entry's root (letter case ignored) and whose `os` matches
+   this computer (`oscompare` `=` or missing: the same OS; `<>`: any
+   other) applies: its `useinstead` becomes the root, its `addpath` goes
+   between the root and the path, and its `pathtransforms` replace text
+   in the path (`find` to `replace`, each once, in order; an empty `find`
+   is skipped).
+3. The root becomes a folder placeholder:
+
+   | Steam root | Rule start |
+   |---|---|
+   | `gameinstall` | `<base>` |
+   | `WinMyDocuments` | `<winDocuments>` |
+   | `WinAppDataLocal` | `<winLocalAppData>` |
+   | `WinAppDataLocalLow` | `<winLocalAppDataLow>` |
+   | `WinAppDataRoaming` | `<winAppData>` |
+   | `WinSavedGames` | `<home>/Saved Games` |
+   | `WindowsHome`, `LinuxHome`, `MacHome` | `<home>` |
+   | `LinuxXdgDataHome` | `<xdgData>` |
+   | `LinuxXdgConfigHome` | `<xdgConfig>` |
+   | `MacAppSupport` | `<home>/Library/Application Support` |
+   | `MacDocuments` | `<home>/Documents` |
+
+   Any other root (`SteamCloudDocuments`, whose folder Steam does not
+   document for Windows, or a name we do not know) refuses the entry
+   (`unknown_root`).
+4. The path: `\` becomes `/`, leading, trailing and doubled `/` go.
+   `{64BitSteamID}` and `{Steam3AccountID}` become `<storeUserId>` (it
+   holds both forms of every account's id, so each form finds only its own
+   folders). Any other `{...}` refuses the entry (`unknown_variable`).
+5. The pattern joins the path: `*` alone takes the whole folder
+   (`<root>/<path>`); otherwise `<root>/<path>/<pattern>`, with `**/`
+   before the pattern when `recursive` is 1. An empty pattern counts as
+   `*`.
+6. The text goes through `SaveRule::parse`; a refusal keeps the entry
+   with the reason (`bad_rule`). A whole known folder is dropped
+   (`whole_folder`, above).
+
+Nothing is dropped silently: each entry that gives no rule is reported
+with its reason, so the window can say the Steam layer was partial. The
+provider reads at most 64 entries and 64 overrides per app, each text at
+most 1024 bytes; an app over those limits is read without its Auto-Cloud
+entries, and says so (`too_many_entries`).
+
+Counted on a real Steam folder (November 2026): of about 1 200 games,
+about 570 use Steam Cloud, about 350 of them list Auto-Cloud files, and
+about 220 only Steam's storage API. The entries' roots are mostly
+`gameinstall`, `WinAppDataLocal`, `WinAppDataLocalLow` and
+`WinMyDocuments`; paths use `\` about one time in fifteen.
+
 ## Paths from the ludusavi manifest
 
 Module `ludusavi` reads the manifest from bytes or a reader the caller
@@ -189,6 +291,45 @@ hands over (the data is downloaded on the user's computer and is never
 part of the repository or a release). Reading the full file takes a few
 seconds, so it runs on a worker thread, never on the thread that answers
 the window, and the result is kept.
+
+### Getting the file (layer 2 in the daemon)
+
+The daemon (`crates/asobia-daemon/src/ludusavi.rs`) keeps one copy in the
+data folder, `cache/ludusavi/manifest.yaml`, with its ETag and the time
+it was last checked in `state.json` next to it:
+
+- At start, on a thread of its own: a copy checked less than 24 hours ago
+  is read as it is. Otherwise the network module asks
+  `https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/master/data/manifest.yaml`
+  (the project's own published file; the only host this asks) with
+  `If-None-Match` (and `If-Modified-Since` when the server gave a date).
+  A `304` keeps the copy. A `200` goes into a draft, at most
+  `MAX_MANIFEST_BYTES` (64 MiB; the download stops one byte later), within
+  10 minutes at no less than 16 KiB/s on average. The draft replaces the
+  copy only once it reads as a manifest; a file that does not read, a
+  failure or a timeout keeps the old copy, and the next start asks again
+  an hour later at the earliest.
+- No copy and no download: the manifest is "unavailable"; Steam Cloud
+  still works. Until it is read (a few seconds after start), launches use
+  Steam Cloud alone.
+- Network is on by default (decision D11); there is no switch of its own
+  yet (the trailer switch does not cover it).
+- A cache folder that is a link or a junction is not used. Nothing is
+  deleted but this module's own drafts.
+
+Measured in November 2026: about 17.8 MB, downloaded in some seconds,
+read in about 1.4 s (release build). Of 372 games of a real Steam
+library, the two layers together knew 289 (26 from Steam Cloud alone,
+65 from the manifest alone, 198 from both); 83 stay unknown.
+
+**Matching a Steam game:** every entry that lists the app id (main or
+extra id) gives its rules that apply on this system for a game from
+Steam (`when`), whatever their tags (saves, config, none: a copy of a
+config file costs little). An app id several entries share gives the
+rules of all of them. `<game>` gets the install folder names of every
+entry that gave a rule.
+
+### Reading the file
 
 - Each file path goes through `SaveRule::parse` unchanged. A path it
   refuses is kept with the reason, never dropped, so a game whose paths
@@ -213,6 +354,11 @@ the window, and the result is kept.
   name. Names are compared exactly: letter case counts and Unicode is not
   normalised (about 56 names in the manifest differ from another only in
   case). An alias is followed one step.
+- For guessing what a game added by hand is (never to apply rules on its
+  own): by a loose name or a loose install folder name (`loose_key`:
+  lower case, only letters and digits of any script, `&` as `and`, so
+  `DOOM™ Eternal` and `Doom: Eternal` are one key). Aliases are not in
+  these lookups; several games may share a key, and all are returned.
 
 ### Refused paths
 

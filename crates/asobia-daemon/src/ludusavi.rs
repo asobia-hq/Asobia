@@ -1,0 +1,468 @@
+//! The ludusavi manifest on this computer (layer 2 of decision D10): downloaded
+//! from its own project's repository, kept in the data folder, read once per run.
+//!
+//! ```text
+//! start -> thread "ludusavi":
+//!   cache/ludusavi/manifest.yaml checked less than a day ago? -> read it
+//!   else GET MANIFEST_URL (If-None-Match with the ETag of the copy, through asobia-net)
+//!     304              -> the copy is current: read it
+//!     200              -> into a draft; read the draft (a file that does not read is
+//!                         thrown away, the old copy stays); the draft replaces the copy
+//!     failure          -> the old copy, if any; asked again after an hour
+//!   a copy said current that does not read -> downloaded again, without validators
+//!   -> SaveSources::set_manifest, or manifest_unavailable when there is no copy
+//! ```
+//!
+//! The file is someone else's data from the internet: at most
+//! [`MAX_MANIFEST_BYTES`] (the download stops one byte later), read with the
+//! reader's own limits (`asobia_saves::ludusavi`), and only ever turned into save
+//! rules, which a guessed layer never lets take a whole known folder. It is
+//! never part of a release: the data comes from PCGamingWiki under CC BY-NC-SA,
+//! and the window names that source where it shows rules from it.
+//!
+//! Nothing here deletes anything but its own drafts, and a cache folder that is
+//! a link or a junction is not used.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use asobia_net::{Fetch, Freshness, HttpsUrl, Validators};
+use asobia_saves::LudusaviManifest;
+use asobia_saves::ludusavi::MAX_MANIFEST_BYTES;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::log::Log;
+use crate::save_sources::SaveSources;
+
+/// Where the manifest is published (the ludusavi project's own repository).
+pub const MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/master/data/manifest.yaml";
+
+/// The one host this module asks.
+const HOSTS: &[&str] = &["raw.githubusercontent.com"];
+
+/// The folder of the copy, under the data folder.
+pub const CACHE_FOLDER: [&str; 2] = ["cache", "ludusavi"];
+
+const MANIFEST_FILE: &str = "manifest.yaml";
+const STATE_FILE: &str = "state.json";
+
+/// A copy checked this recently is used without asking the network.
+const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(24);
+
+/// After a failed download, the next start asks again only this much later.
+const RETRY_AFTER: SignedDuration = SignedDuration::from_hours(1);
+
+/// What is known about the copy (`state.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct State {
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    last_modified: Option<String>,
+    /// When the network last said the copy is current (or gave a new one).
+    #[serde(default)]
+    checked_at: Option<Timestamp>,
+    /// When the last download failed.
+    #[serde(default)]
+    failed_at: Option<Timestamp>,
+}
+
+/// What one refresh did, for the log and the tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refreshed {
+    /// The copy was checked recently: the network was not asked.
+    Fresh,
+    /// The server said the copy is current.
+    NotModified,
+    /// A new copy was downloaded and read.
+    Downloaded,
+    /// The download failed or did not read; the old copy (if any) is used.
+    Failed(&'static str),
+    /// The cache folder cannot be used (a link, not writable).
+    NoFolder,
+}
+
+/// The manifest's folder in the data folder. `None` when it is a link or a
+/// junction, or cannot be made.
+fn cache_dir(data_dir: &Path) -> Option<PathBuf> {
+    let mut dir = data_dir.to_path_buf();
+    for part in CACHE_FOLDER {
+        dir.push(part);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if asobia_platform::links::is_link(&meta) || !meta.is_dir() => return None,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if fs::create_dir(&dir).is_err() && !dir.is_dir() {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(dir)
+}
+
+fn read_state(dir: &Path) -> State {
+    fs::read(dir.join(STATE_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<State>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_state(dir: &Path, state: &State) {
+    if let Ok(text) = serde_json::to_vec_pretty(state) {
+        let draft = dir.join(format!("{STATE_FILE}.{}.part", Uuid::now_v7()));
+        if fs::write(&draft, text).is_ok() && fs::rename(&draft, dir.join(STATE_FILE)).is_err() {
+            let _ = fs::remove_file(&draft);
+        }
+    }
+}
+
+/// Reads a manifest file, the size checked first (the reader stops past the
+/// limit anyway).
+fn read_manifest(path: &Path) -> Result<LudusaviManifest, &'static str> {
+    let file = File::open(path).map_err(|_| "ludusavi.unreadable")?;
+    let size = file.metadata().map_err(|_| "ludusavi.unreadable")?.len();
+    if size > MAX_MANIFEST_BYTES as u64 {
+        return Err("ludusavi.too_large");
+    }
+    LudusaviManifest::from_reader(file).map_err(|_| "ludusavi.not_a_manifest")
+}
+
+/// Brings the copy up to date (at most once a day) and hands it to `sources`.
+pub fn refresh_and_load(
+    data_dir: &Path,
+    fetch: &dyn Fetch,
+    sources: &SaveSources,
+    log: &Log,
+    now: Timestamp,
+) -> Refreshed {
+    let Some(dir) = cache_dir(data_dir) else {
+        log.line("ludusavi: the cache folder cannot be used");
+        sources.manifest_unavailable();
+        return Refreshed::NoFolder;
+    };
+    let copy = dir.join(MANIFEST_FILE);
+    let mut state = read_state(&dir);
+    let have_copy = copy.is_file();
+    let recent = |at: Option<Timestamp>, within: SignedDuration| {
+        at.is_some_and(|at| now.duration_since(at) < within && at <= now)
+    };
+    let mut outcome = if have_copy && recent(state.checked_at, CHECK_EVERY) {
+        Refreshed::Fresh
+    } else if recent(state.failed_at, RETRY_AFTER) {
+        Refreshed::Failed("ludusavi.retry_later")
+    } else {
+        download(&dir, fetch, &mut state, have_copy, now)
+    };
+    let started = Instant::now();
+    let mut read = read_manifest(&copy);
+    if read.is_err() && matches!(outcome, Refreshed::Fresh | Refreshed::NotModified) {
+        // The copy said current does not read (damaged, or a stricter reader
+        // since): its validators would only earn 304s for ever. Forget them
+        // and download it once more in full.
+        state = State::default();
+        outcome = download(&dir, fetch, &mut state, false, now);
+        read = read_manifest(&copy);
+    }
+    write_state(&dir, &state);
+    match read {
+        Ok(manifest) => {
+            log.line(&format!(
+                "ludusavi: {outcome:?}, {} entries read in {} ms",
+                manifest.len(),
+                started.elapsed().as_millis()
+            ));
+            sources.set_manifest(Arc::new(manifest));
+        }
+        Err(key) => {
+            log.line(&format!("ludusavi: {outcome:?}, no copy to read ({key})"));
+            sources.manifest_unavailable();
+        }
+    }
+    outcome
+}
+
+/// One conditional download into a draft that replaces the copy only once it
+/// reads as a manifest.
+fn download(
+    dir: &Path,
+    fetch: &dyn Fetch,
+    state: &mut State,
+    have_copy: bool,
+    now: Timestamp,
+) -> Refreshed {
+    let Some(url) = HttpsUrl::new(MANIFEST_URL, HOSTS) else {
+        return Refreshed::Failed("net.refused_url");
+    };
+    // Without a copy, validators would only earn a 304 for nothing to read.
+    let known = if have_copy {
+        Validators {
+            etag: state.etag.clone(),
+            last_modified: state.last_modified.clone(),
+        }
+    } else {
+        Validators::default()
+    };
+    let draft = dir.join(format!("{MANIFEST_FILE}.{}.part", Uuid::now_v7()));
+    let failed = |state: &mut State, key: &'static str, draft: &Path| {
+        let _ = fs::remove_file(draft);
+        state.failed_at = Some(now);
+        Refreshed::Failed(key)
+    };
+    let Ok(file) = OpenOptions::new().write(true).create_new(true).open(&draft) else {
+        return failed(state, "ludusavi.not_saved", &draft);
+    };
+    let mut sink = BufWriter::new(file);
+    let answer = fetch.get_into_if_changed(&url, MAX_MANIFEST_BYTES as u64, &known, &mut sink);
+    let flushed = sink
+        .into_inner()
+        .map_err(|_| ())
+        .and_then(|f| f.sync_all().map_err(|_| ()));
+    match answer {
+        Ok(Freshness::NotModified) => {
+            let _ = fs::remove_file(&draft);
+            state.checked_at = Some(now);
+            state.failed_at = None;
+            Refreshed::NotModified
+        }
+        Ok(Freshness::Changed { validators, .. }) => {
+            if flushed.is_err() {
+                return failed(state, "ludusavi.not_saved", &draft);
+            }
+            if let Err(key) = read_manifest(&draft) {
+                return failed(state, key, &draft);
+            }
+            if fs::rename(&draft, dir.join(MANIFEST_FILE)).is_err() {
+                return failed(state, "ludusavi.not_saved", &draft);
+            }
+            *state = State {
+                etag: validators.etag,
+                last_modified: validators.last_modified,
+                checked_at: Some(now),
+                failed_at: None,
+            };
+            Refreshed::Downloaded
+        }
+        Err(e) => failed(state, e.key(), &draft),
+    }
+}
+
+/// Drafts an earlier run left (a download cut off by a stop). Only names this
+/// module makes.
+pub fn remove_old_drafts(data_dir: &Path) {
+    let Some(dir) = cache_dir(data_dir) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let ours = (name.starts_with(MANIFEST_FILE) || name.starts_with(STATE_FILE))
+            && name.ends_with(".part");
+        if ours && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use asobia_api::HostOs;
+    use asobia_net::NetError;
+
+    use super::*;
+
+    const MANIFEST: &str = "\
+Some Game:
+  files:
+    <winDocuments>/My Games/Some Game: {}
+  steam:
+    id: 10
+";
+
+    /// A server with one body and an ETag; counts the requests.
+    struct FakeServer {
+        body: Mutex<Result<Vec<u8>, NetError>>,
+        etag: &'static str,
+        asked: AtomicUsize,
+        sent_etag: Mutex<Option<String>>,
+    }
+
+    impl FakeServer {
+        fn new(body: Result<&[u8], NetError>) -> Self {
+            Self {
+                body: Mutex::new(body.map(<[u8]>::to_vec)),
+                etag: "\"v1\"",
+                asked: AtomicUsize::new(0),
+                sent_etag: Mutex::new(None),
+            }
+        }
+    }
+
+    impl Fetch for FakeServer {
+        fn get(&self, _url: &HttpsUrl, _max: u64) -> Result<Vec<u8>, NetError> {
+            Err(NetError::Failed)
+        }
+
+        fn get_into_if_changed(
+            &self,
+            url: &HttpsUrl,
+            max_bytes: u64,
+            known: &Validators,
+            sink: &mut dyn Write,
+        ) -> Result<Freshness, NetError> {
+            assert_eq!(url.as_str(), MANIFEST_URL);
+            assert_eq!(max_bytes, MAX_MANIFEST_BYTES as u64);
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            *self.sent_etag.lock().unwrap() = known.etag.clone();
+            if known.etag.as_deref() == Some(self.etag) {
+                return Ok(Freshness::NotModified);
+            }
+            let body = self.body.lock().unwrap().clone()?;
+            sink.write_all(&body).map_err(|_| NetError::Failed)?;
+            Ok(Freshness::Changed {
+                bytes: body.len() as u64,
+                validators: Validators {
+                    etag: Some(self.etag.into()),
+                    last_modified: None,
+                },
+            })
+        }
+    }
+
+    fn quiet_log(dir: &Path) -> Log {
+        Log::open(dir, false)
+    }
+
+    fn day(n: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + n * 86_400).unwrap()
+    }
+
+    #[test]
+    fn a_manifest_is_downloaded_kept_and_checked_once_a_day() {
+        let data = tempfile::tempdir().unwrap();
+        let log = quiet_log(data.path());
+        let server = FakeServer::new(Ok(MANIFEST.as_bytes()));
+        let sources = SaveSources::new(HostOs::Windows);
+        let first = refresh_and_load(data.path(), &server, &sources, &log, day(0));
+        assert_eq!(first, Refreshed::Downloaded);
+        assert_eq!(sources.guessed(Some("10")).rules.len(), 1);
+        assert_eq!(*server.sent_etag.lock().unwrap(), None);
+        // The same day: no request.
+        let again = SaveSources::new(HostOs::Windows);
+        let fresh = refresh_and_load(data.path(), &server, &again, &log, day(0));
+        assert_eq!(fresh, Refreshed::Fresh);
+        assert_eq!(server.asked.load(Ordering::SeqCst), 1);
+        assert_eq!(again.guessed(Some("10")).rules.len(), 1);
+        // A day later: asked with the ETag, and the copy is current.
+        let later = refresh_and_load(data.path(), &server, &again, &log, day(1));
+        assert_eq!(later, Refreshed::NotModified);
+        assert_eq!(server.sent_etag.lock().unwrap().as_deref(), Some("\"v1\""));
+        // No draft is left behind.
+        let dir = data.path().join("cache").join("ludusavi");
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.iter().all(|n| !n.ends_with(".part")), "{names:?}");
+    }
+
+    #[test]
+    fn a_download_that_does_not_read_keeps_the_old_copy() {
+        let data = tempfile::tempdir().unwrap();
+        let log = quiet_log(data.path());
+        let good = FakeServer::new(Ok(MANIFEST.as_bytes()));
+        let sources = SaveSources::new(HostOs::Windows);
+        refresh_and_load(data.path(), &good, &sources, &log, day(0));
+        for (i, bad) in [Ok(&b"- not: [a map"[..]), Err(NetError::Timeout)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut server = FakeServer::new(bad);
+            server.etag = "\"v2\"";
+            let sources = SaveSources::new(HostOs::Windows);
+            let outcome = refresh_and_load(data.path(), &server, &sources, &log, day(2 + i as i64));
+            assert!(matches!(outcome, Refreshed::Failed(_)), "{outcome:?}");
+            assert_eq!(sources.guessed(Some("10")).rules.len(), 1, "case {i}");
+        }
+        // Right after a failure the network is not asked again.
+        let server = FakeServer::new(Ok(MANIFEST.as_bytes()));
+        let sources = SaveSources::new(HostOs::Windows);
+        let outcome = refresh_and_load(data.path(), &server, &sources, &log, day(3));
+        assert_eq!(outcome, Refreshed::Failed("ludusavi.retry_later"));
+        assert_eq!(server.asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// Red team: a copy that no longer reads (damaged on disk, or a stricter
+    /// reader in a newer Asobia) kept its ETag, so every check earned a 304
+    /// and the manifest stayed unavailable until the file changed upstream.
+    #[test]
+    fn a_copy_that_does_not_read_is_downloaded_again() {
+        let data = tempfile::tempdir().unwrap();
+        let log = quiet_log(data.path());
+        let server = FakeServer::new(Ok(MANIFEST.as_bytes()));
+        refresh_and_load(
+            data.path(),
+            &server,
+            &SaveSources::new(HostOs::Windows),
+            &log,
+            day(0),
+        );
+        let copy = data
+            .path()
+            .join("cache")
+            .join("ludusavi")
+            .join(MANIFEST_FILE);
+        for at in [day(0), day(1)] {
+            // The same day (checked recently) and a day later (a 304 would come).
+            fs::write(&copy, "- not: [a map").unwrap();
+            let sources = SaveSources::new(HostOs::Windows);
+            let outcome = refresh_and_load(data.path(), &server, &sources, &log, at);
+            assert_eq!(outcome, Refreshed::Downloaded, "{at}");
+            assert_eq!(sources.guessed(Some("10")).rules.len(), 1, "{at}");
+            assert_eq!(*server.sent_etag.lock().unwrap(), None, "{at}");
+        }
+    }
+
+    #[test]
+    fn without_any_copy_the_manifest_is_unavailable() {
+        let data = tempfile::tempdir().unwrap();
+        let log = quiet_log(data.path());
+        let server = FakeServer::new(Err(NetError::Unreachable));
+        let sources = SaveSources::new(HostOs::Windows);
+        let outcome = refresh_and_load(data.path(), &server, &sources, &log, day(0));
+        assert_eq!(outcome, Refreshed::Failed("net.unreachable"));
+        assert_eq!(
+            sources.manifest_state(),
+            crate::save_sources::ManifestState::Unavailable
+        );
+    }
+
+    #[test]
+    fn old_drafts_go_and_nothing_else() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = cache_dir(data.path()).unwrap();
+        fs::write(dir.join("manifest.yaml.0193.part"), "x").unwrap();
+        fs::write(dir.join("manifest.yaml"), "keep").unwrap();
+        fs::write(dir.join("notes.part"), "keep").unwrap();
+        remove_old_drafts(data.path());
+        assert!(!dir.join("manifest.yaml.0193.part").exists());
+        assert!(dir.join("manifest.yaml").exists());
+        assert!(dir.join("notes.part").exists());
+    }
+}

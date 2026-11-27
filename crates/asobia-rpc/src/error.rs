@@ -131,11 +131,18 @@ pub mod codes {
     pub const GAME_BUSY: Code = code(2005, "saves.game_busy", true);
     /// The save engine does not know where this game keeps its saves.
     pub const UNKNOWN_PATHS: Code = code(2006, "saves.unknown_paths", false);
+    /// 1.6: the scan of the current files missed some (a folder that could not be
+    /// read, a drive not there): a restore could change files its undo copy lacks.
+    pub const SCAN_INCOMPLETE: Code = code(2007, "saves.scan_incomplete", true);
+    /// 1.6: the restore failed; the files are as they were.
+    pub const RESTORE_FAILED: Code = code(2008, "saves.restore_failed", true);
+    /// 1.6: the vault could not be opened or read just now.
+    pub const VAULT_UNAVAILABLE: Code = code(2009, "saves.vault_unavailable", true);
 
     // ----- 3xxx: launch (protocol 1.4) ------------------------------------------
-    // 3001 to 3014 are the launch pipeline's own (`asobia_core::launch::LaunchError`,
-    // the same numbers and keys; the daemon's tests compare them); 3015 and up are
-    // the daemon's refusals before the pipeline runs.
+    // 3001 to 3014 and 3018 are the launch pipeline's own
+    // (`asobia_core::launch::LaunchError`, the same numbers and keys; the daemon's tests
+    // compare them); 3015 to 3017 are the daemon's refusals before the pipeline runs.
     /// The game runs already, or a launch of it is followed already.
     pub const LAUNCH_ALREADY_RUNNING: Code = code(3001, "launch.already_running", false);
     /// The provider gave no plan for another reason than the two below (`params.cause`).
@@ -153,7 +160,8 @@ pub mod codes {
     pub const LAUNCH_SESSION_STORE_FAILED: Code = code(3008, "launch.session_store_failed", true);
     pub const LAUNCH_SPAWN_FAILED: Code = code(3009, "launch.spawn_failed", false);
     pub const LAUNCH_NEEDS_ELEVATION: Code = code(3010, "launch.needs_elevation", false);
-    /// The store's client never brought the game up.
+    /// The store's client never brought the game up (protocol 1.6: `params.client_started`
+    /// true when the client said it started it).
     pub const LAUNCH_GAME_NOT_SEEN: Code = code(3011, "launch.game_not_seen", true);
     pub const LAUNCH_TRACKING_LOST: Code = code(3012, "launch.tracking_lost", false);
     pub const LAUNCH_POST_SNAPSHOT_FAILED: Code = code(3013, "launch.post_snapshot_failed", false);
@@ -165,6 +173,10 @@ pub mod codes {
     pub const LAUNCH_STORE_NOT_FOUND: Code = code(3016, "launch.store_not_found", false);
     /// Another Asobia program holds the game now (a restore, a launch from the command line).
     pub const LAUNCH_BUSY: Code = code(3017, "launch.busy", true);
+    /// The store's client said it will not start the game (protocol 1.6): `params.reason`
+    /// `not_owned` (the account signed in to it does not own the game), `not_installed`
+    /// or `other`. Retryable: signed in to another account, the same call may go.
+    pub const LAUNCH_STORE_REFUSED: Code = code(3018, "launch.store_refused", true);
 
     /// Every code above, in table order.
     pub const ALL: &[Code] = &[
@@ -207,6 +219,9 @@ pub mod codes {
         GAME_RUNNING,
         GAME_BUSY,
         UNKNOWN_PATHS,
+        SCAN_INCOMPLETE,
+        RESTORE_FAILED,
+        VAULT_UNAVAILABLE,
         LAUNCH_ALREADY_RUNNING,
         LAUNCH_NO_PLAN,
         LAUNCH_UNSUPPORTED_PLAN,
@@ -224,6 +239,7 @@ pub mod codes {
         LAUNCH_NOT_LAUNCHABLE,
         LAUNCH_STORE_NOT_FOUND,
         LAUNCH_BUSY,
+        LAUNCH_STORE_REFUSED,
     ];
 }
 

@@ -19,6 +19,7 @@
 //! | `assets` | pictures in `appcache/librarycache/<appid>/` |
 //! | `playtime` | play time from each account's `localconfig.vdf` |
 //! | `launch` | the launch plan: `steam -silent steam://rungameid/<id>`, followed by install folder |
+//! | `client_log` | what Steam says about a launch, from its console log |
 //! | `scan` | puts it all together into copy records |
 //! | `vdf_text` | the text KeyValues parser |
 //! | `kv` | the tree a text VDF file is read into |
@@ -42,6 +43,7 @@
 mod accounts;
 mod appinfo;
 mod assets;
+mod client_log;
 mod issues;
 mod kv;
 mod launch;
@@ -64,15 +66,15 @@ mod tests;
 #[cfg(feature = "test-support")]
 pub mod test_support {
     pub use crate::appinfo::writer::{
-        Node, Record, app, file, shard, shard_from_parts, shard_name, shard_of, shards, with_cloud,
-        with_parent, with_ufs,
+        Node, Record, app, file, shard, shard_from_parts, shard_name, shard_of, shards, tree,
+        with_cloud, with_parent, with_ufs, with_ufs_tree,
     };
 }
 
 use asobia_api::{
-    AccountsReport, Capability, CopyRecord, HealthState, HostApi, HostPath, Issue, IssueKind,
-    LaunchPlan, LibraryProvider, Permission, PlaytimeReport, ProviderDescriptor, ProviderError,
-    ProviderHealth, ProviderId, ScanReport, ScanRequest,
+    AccountsReport, Capability, ClientCursor, ClientNews, CopyRecord, HealthState, HostApi,
+    HostPath, Issue, IssueKind, LaunchPlan, LibraryProvider, Permission, PlaytimeReport,
+    ProviderDescriptor, ProviderError, ProviderHealth, ProviderId, ScanReport, ScanRequest,
 };
 
 use crate::issues::Issues;
@@ -166,6 +168,19 @@ impl LibraryProvider for SteamProvider {
     ) -> Result<LaunchPlan, ProviderError> {
         let steam = self.find_steam(host)?;
         launch::launch_plan(host, &steam, copy)
+    }
+
+    /// What Steam's console log says about the copy's app since `since`
+    /// (`client_log.rs`).
+    fn launch_news(
+        &self,
+        host: &dyn HostApi,
+        copy: &CopyRecord,
+        since: Option<ClientCursor>,
+    ) -> Result<ClientNews, ProviderError> {
+        let app = numbers::parse_id(&copy.external_id.0).ok_or(ProviderError::NotLaunchable)?;
+        let steam = self.find_steam(host)?;
+        client_log::launch_news(host, &steam, app, since)
     }
 }
 

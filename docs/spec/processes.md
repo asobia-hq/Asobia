@@ -166,6 +166,25 @@ pid list does not change, the poller answers from memory.
 - A process whose details could not be read is read again at each full
   list: it may have refused only while it was starting.
 
+### Waiting for an exit instead of the next poll
+
+`processes::wait_for_exit(&[(pid, start time)], most)` waits up to `most`
+for one of the listed processes to end and says whether one did. On
+Windows it opens each pid with `SYNCHRONIZE` (and
+`PROCESS_QUERY_LIMITED_INFORMATION`, to read its start time) and calls
+`WaitForMultipleObjects` (at most 64 handles); a pid whose start time is no
+longer the one the poll saw was reused and is not waited for, and a process
+that cannot be opened is not either (it is still seen by the next poll). On
+Linux it only sleeps for now (`pidfd_open` would do).
+
+It is a hint for when to poll again, never an answer: the launch's tracker
+(`asobia-launch-host`) waits on the processes its last look counted and
+then looks at once, so an exit is seen when it happens rather than up to a
+poll later; what runs is still decided by the poll. After an early wake the
+next look waits at least 0.5 s from the last one (`MIN_LOOK_GAP`), so a
+game whose helpers come and go does not make Asobia list processes all the
+time.
+
 ## Ownership: what Asobia may and may not do
 
 - Closing Asobia, dropping a `TrackedTree` or Asobia crashing never ends

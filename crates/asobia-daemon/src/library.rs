@@ -19,13 +19,13 @@
 //! games added by hand (`manual.rs`) come with their program's icon and
 //! its colour.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use asobia_api::{
-    AssetKind, EntryKind, HealthState, HostApi, InstallState, LibraryProvider, LocalAsset,
-    ProviderError, ProviderId, ScanRequest,
+    AssetKind, CloudInfo, EntryKind, HealthState, HostApi, InstallState, LibraryProvider,
+    LocalAsset, ProviderError, ProviderId, ScanRequest, StoreUserId,
 };
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamProvider};
 use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
@@ -324,6 +324,13 @@ pub struct SyncSummary {
     /// Issues the provider reported (files skipped, folders missing).
     pub issues: usize,
     pub health: Option<HealthState>,
+    /// The Steam Cloud setup of each playable app the scan saw, by app id
+    /// (layer 1 of the save rules, `save_sources.rs`). Kept in memory only: the
+    /// database does not hold it.
+    pub cloud: BTreeMap<String, CloudInfo>,
+    /// The values of `<storeUserId>` for Steam games (both forms of each account
+    /// with a `userdata` folder; `Debug` hides them).
+    pub store_user_ids: Vec<StoreUserId>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -361,6 +368,7 @@ pub fn sync_steam(
     let mut summary = SyncSummary {
         issues: report.health.issues.len(),
         health: Some(report.health.state),
+        store_user_ids: report.store_user_ids.clone(),
         ..SyncSummary::default()
     };
     store
@@ -374,6 +382,11 @@ pub fn sync_steam(
                 }
             }
             for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
+                if copy.cloud != CloudInfo::default() {
+                    summary
+                        .cloud
+                        .insert(copy.external_id.0.clone(), copy.cloud.clone());
+                }
                 let Ok(key) = GameKey::new(format!("steam-{}", copy.external_id.0)) else {
                     summary.skipped += 1;
                     continue;
@@ -463,6 +476,14 @@ fn build_games(
                 .cloned()
                 .unwrap_or_else(|| "manual".to_owned()),
         };
+        let installed = live
+            .iter()
+            .any(|c| matches!(c.record.install, InstallState::Installed(_)));
+        let game_accounts = accounts.of_game(r, &game.key)?;
+        // Not installed and only accounts the user signed out of have it: not theirs now.
+        if !installed && game_accounts.only_unnamed && !has_snapshots {
+            continue;
+        }
         let playtime = r.playtime(&game.key)?;
         out.push(GameSummary {
             id: GameId(game.key.as_str().to_owned()),
@@ -470,9 +491,7 @@ fn build_games(
             title: game.title.clone(),
             provider_name: (provider == STEAM_PROVIDER_ID).then(|| "Steam".to_owned()),
             provider,
-            installed: live
-                .iter()
-                .any(|c| matches!(c.record.install, InstallState::Installed(_))),
+            installed,
             playtime_s: playtime.shown_seconds(),
             last_played: playtime.last_played_at,
             cover: live
@@ -487,7 +506,7 @@ fn build_games(
                 Protection::UnknownPaths
             },
             trailer: None,
-            accounts: accounts.of_game(r, &game.key)?,
+            accounts: game_accounts.accounts,
             icon: live
                 .iter()
                 .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Icon, host)),

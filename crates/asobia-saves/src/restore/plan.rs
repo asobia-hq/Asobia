@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-use super::journal::Step;
-use super::{Refusal, hash_file, kind_of, resolve_root, shown, under_root};
+use super::journal::{Journal, Step};
+use super::{
+    Refusal, RestoreOptions, StoreClient, hash_file, is_protected_root, kind_of, resolve_root,
+    shown, under_root,
+};
 use crate::error::SavesError;
 use crate::fs::{EntryKind, Fs};
 use crate::glob::path_matches;
@@ -20,6 +23,7 @@ use crate::names::{NameCase, RelPath, RootToken};
 use crate::placeholders::{Placeholders, RootPattern};
 use crate::rules::{Anchor, Exclusion, SaveRule};
 use crate::scan::{FoundFile, ScanReport};
+use crate::steam_cloud::REMOTE_RULE;
 use crate::vault::Vault;
 
 /// Folders that belong to a store client, by the placeholder they are
@@ -66,6 +70,10 @@ pub enum LeftAlone {
     SkippedInSnapshot,
     /// It is a file of the vault itself.
     InsideVault,
+    /// It lies in `<root>` or `<winDir>`, the store's or the system's own
+    /// folder, which restore never changes (invariant 12), outside the
+    /// game's Steam Cloud folder (D27).
+    StoreClientRoot,
 }
 
 /// What a restore would do. Made by [`Vault::plan_restore`].
@@ -84,6 +92,15 @@ pub struct RestorePlan {
     /// current rule reaches them). They are not put back: undo could not
     /// take them away again.
     pub not_restored: Vec<PlannedFile>,
+    /// Snapshot files in `<root>` or `<winDir>` that are not put back:
+    /// restore never writes there (invariant 12); the store's own cloud
+    /// keeps them. With Steam closed ([`StoreClient::SteamClosed`]) the
+    /// game's Steam Cloud folder is restored instead and not listed here.
+    pub client_owned: Vec<PlannedFile>,
+    /// Files of the game's Steam Cloud folder the restore would replace,
+    /// add or remove, left as they are because Steam runs
+    /// ([`StoreClient::SteamRunning`]).
+    pub waiting_for_client: Vec<PlannedFile>,
 }
 
 /// A plan with what the restore itself needs. It holds absolute folders,
@@ -125,18 +142,39 @@ impl<F: Fs> Vault<F> {
         target: &SnapshotManifest,
         current: &ScanReport,
         places: &Placeholders,
+        options: RestoreOptions,
     ) -> Result<Plan, SavesError> {
         if !current.looks_complete() {
             return Err(Refusal::ScanIncomplete.into());
         }
-        let mut planner = Planner::new(self, target, current, places);
+        let mut planner = Planner::new(self, target, current, places, options);
         for (root, info) in &target.roots {
+            if is_protected_root(root, info) {
+                match planner.open_cloud_root(root, places)? {
+                    Some(dir) => planner.add_root(root, dir)?,
+                    None => {
+                        planner.protected.insert(root.clone());
+                    }
+                }
+                continue;
+            }
             let dir = resolve_root(places, root, info)?;
             planner.add_root(root, dir)?;
         }
         let mut live = planner.index_scan(current)?;
         let mut leftovers = Vec::new();
         for entry in &target.entries {
+            if planner.protected.contains(&entry.root)
+                || planner.outside_cloud(&entry.root, &entry.path)
+                || !planner.cloud_app_folder_there(&entry.root, &entry.path)?
+            {
+                planner.shown.client_owned.push(PlannedFile {
+                    root: entry.root.clone(),
+                    path: entry.path.clone(),
+                    size: entry.size,
+                });
+                continue;
+            }
             let found = live.remove(&planner.key(&entry.root, &entry.path));
             leftovers.extend(planner.plan_entry(entry, found)?);
         }
@@ -271,6 +309,84 @@ impl ClientFolders {
     }
 }
 
+/// Steam Cloud's folder of the game under `<root>` (D27): the patterns of
+/// [`REMOTE_RULE`] with this computer's account ids (`<storeUserId>`) and
+/// the game's app id (`<storeGameId>`). Without either value there is no
+/// cloud folder, and `<root>` stays the client's.
+pub(crate) struct CloudFolder(Vec<RootPattern>);
+
+impl CloudFolder {
+    pub(crate) fn new(places: &Placeholders) -> Self {
+        let patterns = SaveRule::parse(REMOTE_RULE)
+            .ok()
+            .and_then(|rule| places.expand(&rule).ok())
+            .unwrap_or_default();
+        Self(patterns)
+    }
+
+    fn is_known(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// How many path parts deeper than the cloud folder `rel` is: `None`
+    /// when it is not at or inside it, `Some(0)` for the folder itself.
+    fn depth_in(&self, rel: &RelPath, case: NameCase) -> Option<usize> {
+        let parts: Vec<&str> = rel.parts().collect();
+        self.0.iter().find_map(|pattern| {
+            let base = pattern.parts.len();
+            (parts.len() >= base && path_matches(&pattern.parts, &parts[..base], case))
+                .then(|| parts.len() - base)
+        })
+    }
+
+    /// Whether a file `rel` of `<root>` lies inside the cloud folder.
+    pub(crate) fn holds_file(&self, rel: &RelPath, case: NameCase) -> bool {
+        self.depth_in(rel, case).is_some_and(|depth| depth > 0)
+    }
+
+    /// Whether a folder `rel` of `<root>` is the cloud folder or inside it.
+    pub(crate) fn holds_folder(&self, rel: &RelPath, case: NameCase) -> bool {
+        self.depth_in(rel, case).is_some()
+    }
+}
+
+/// The folder of `<root>` for the recovery of a journal that has steps
+/// there: only a restore into Steam Cloud's folder writes such a journal
+/// (D27), so every step must stay inside that folder (folders it made: the
+/// folder itself or below). Anything else is refused, and the journal
+/// stays for a human.
+pub(crate) fn cloud_root_of(
+    journal: &Journal,
+    root: &RootToken,
+    places: &Placeholders,
+) -> Result<PathBuf, Refusal> {
+    let refused = || Refusal::ProtectedRoot(root.to_string());
+    if root.as_str() != Anchor::Root.name() {
+        return Err(refused());
+    }
+    let cloud = CloudFolder::new(places);
+    let case = places.case();
+    let inside = journal
+        .steps
+        .iter()
+        .filter(|step| step.root() == root)
+        .all(|step| match step {
+            Step::MakeDir { path, .. } => cloud.holds_folder(path, case),
+            Step::Remove { live, .. } => cloud.holds_file(live, case),
+            Step::Replace { live, path, .. } => {
+                cloud.holds_file(live, case) && cloud.holds_file(path, case)
+            }
+            Step::Add { path, .. } => cloud.holds_file(path, case),
+        });
+    if !inside {
+        return Err(refused());
+    }
+    places
+        .folder(Anchor::Root)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| Refusal::RootUnknown(root.to_string()))
+}
+
 /// A root folder and where it is.
 struct Root {
     dir: PathBuf,
@@ -300,8 +416,16 @@ struct Planner<'a, F: Fs> {
     /// back, so that undo can take them away again.
     current_covers: Coverage,
     clients: ClientFolders,
+    /// What the caller knows about Steam (D27).
+    client: StoreClient,
+    /// The game's Steam Cloud folder under `<root>`.
+    cloud: CloudFolder,
+    /// `<root>` is planned like a save folder, but only inside `cloud`.
+    cloud_open: bool,
     /// Where the vault really is, as path parts ignoring case.
     vault_place: Vec<String>,
+    /// The snapshot's roots restore never changes (`<root>`, `<winDir>`).
+    protected: BTreeSet<RootToken>,
     roots: BTreeMap<RootToken, Root>,
     /// Folders looked at so far, by root and case key.
     folders: BTreeMap<(RootToken, String), Folder>,
@@ -322,6 +446,7 @@ impl<'a, F: Fs> Planner<'a, F> {
         target: &'a SnapshotManifest,
         current: &ScanReport,
         places: &Placeholders,
+        options: RestoreOptions,
     ) -> Self {
         let mut planner = Self {
             vault,
@@ -330,7 +455,11 @@ impl<'a, F: Fs> Planner<'a, F> {
             target_covers: Coverage::of_snapshot(target, places),
             current_covers: Coverage::new(&current.rules, current.exclusions.clone(), places),
             clients: ClientFolders::new(places),
+            client: options.store_client,
+            cloud: CloudFolder::new(places),
+            cloud_open: false,
             vault_place: Vec::new(),
+            protected: BTreeSet::new(),
             roots: BTreeMap::new(),
             folders: BTreeMap::new(),
             make_dirs: BTreeSet::new(),
@@ -348,6 +477,8 @@ impl<'a, F: Fs> Planner<'a, F> {
                 unchanged: Vec::new(),
                 left_alone: Vec::new(),
                 not_restored: Vec::new(),
+                client_owned: Vec::new(),
+                waiting_for_client: Vec::new(),
             },
         };
         planner.vault_place = planner.place_of(vault.dir());
@@ -356,6 +487,59 @@ impl<'a, F: Fs> Planner<'a, F> {
 
     fn fs(&self) -> &F {
         self.vault.fs()
+    }
+
+    /// The folder of `<root>` when the game's Steam Cloud folder is to be
+    /// planned (D27): the caller checked Steam, the cloud folder is known
+    /// and `<root>` is a plain folder here. `None` leaves `<root>` alone, as
+    /// before D27 (also `<winDir>`, always).
+    fn open_cloud_root(
+        &mut self,
+        root: &RootToken,
+        places: &Placeholders,
+    ) -> Result<Option<PathBuf>, SavesError> {
+        if root.as_str() != Anchor::Root.name()
+            || self.client == StoreClient::NotChecked
+            || !self.cloud.is_known()
+        {
+            return Ok(None);
+        }
+        let Some(dir) = places.folder(Anchor::Root) else {
+            return Ok(None);
+        };
+        if kind_of(self.fs(), dir, "<root>")? != Some(EntryKind::Dir) {
+            return Ok(None);
+        }
+        self.cloud_open = true;
+        Ok(Some(dir.to_path_buf()))
+    }
+
+    fn is_cloud_root(&self, root: &RootToken) -> bool {
+        self.cloud_open && root.as_str() == Anchor::Root.name()
+    }
+
+    /// A path of `<root>` outside the game's Steam Cloud folder: the
+    /// client's, never touched.
+    fn outside_cloud(&self, root: &RootToken, rel: &RelPath) -> bool {
+        self.is_cloud_root(root) && !self.cloud.holds_file(rel, self.case)
+    }
+
+    /// For a file of the cloud folder: whether Steam has set up the game's
+    /// folder of that account (`userdata/<account>/<appid>`). Restore makes
+    /// the cloud folder and below if needed, never Steam's own folders
+    /// above it. `true` for every other path.
+    fn cloud_app_folder_there(&self, root: &RootToken, rel: &RelPath) -> Result<bool, SavesError> {
+        if !self.is_cloud_root(root) {
+            return Ok(true);
+        }
+        let parts: Vec<&str> = rel.parts().collect();
+        // `holds_file` made it at least `userdata/<account>/<appid>/remote/<name>`.
+        let Some(app) = parts.get(..3) else {
+            return Ok(false);
+        };
+        let app = RelPath::new(app.join("/"))?;
+        let path = under_root(&self.root(root)?.dir, root, &app)?;
+        Ok(kind_of(self.fs(), &path, &shown(root, &app))? == Some(EntryKind::Dir))
     }
 
     /// Where a path really is: links and short names resolved if it
@@ -391,7 +575,10 @@ impl<'a, F: Fs> Planner<'a, F> {
         if Self::with_names(&found.place, rel).starts_with(&self.vault_place) {
             return Err(Refusal::InsideVault(shown(root, rel)).into());
         }
-        if self.clients.contain(&Self::with_names(&found.given, rel)) {
+        // The game's Steam Cloud folder through `<root>` is the one way into
+        // a client folder (D27; on Linux Steam's `userdata` is one of them).
+        let cloud = self.is_cloud_root(root) && self.cloud.holds_file(rel, self.case);
+        if !cloud && self.clients.contain(&Self::with_names(&found.given, rel)) {
             return Err(Refusal::StoreClientFolder(shown(root, rel)).into());
         }
         Ok(())
@@ -420,6 +607,10 @@ impl<'a, F: Fs> Planner<'a, F> {
     ) -> Result<BTreeMap<(RootToken, String), &'a FoundFile>, SavesError> {
         let mut live = BTreeMap::new();
         for file in &current.files {
+            if self.protected.contains(&file.root) || self.outside_cloud(&file.root, &file.path) {
+                self.left_alone(file, LeftAlone::StoreClientRoot);
+                continue;
+            }
             if !self.roots.contains_key(&file.root) {
                 self.left_alone(file, LeftAlone::RootNotInSnapshot);
                 continue;
@@ -633,7 +824,34 @@ impl<'a, F: Fs> Planner<'a, F> {
         self.shown.left_alone.push((planned, why));
     }
 
-    fn finish(self) -> Plan {
+    /// While Steam runs, nothing in its folder changes: the cloud folder's
+    /// steps are taken out of the plan and its changes listed as waiting.
+    fn hold_cloud_while_steam_runs(&mut self) {
+        if !self.cloud_open || self.client != StoreClient::SteamRunning {
+            return;
+        }
+        let root = Anchor::Root.root_token();
+        let mut waiting = Vec::new();
+        for list in [
+            &mut self.shown.replace,
+            &mut self.shown.add,
+            &mut self.shown.remove,
+        ] {
+            let (held, kept): (Vec<_>, Vec<_>) = list.drain(..).partition(|f| f.root == root);
+            *list = kept;
+            waiting.extend(held);
+        }
+        self.shown.waiting_for_client = waiting;
+        for steps in [&mut self.removes, &mut self.replaces, &mut self.adds] {
+            steps.retain(|step| *step.root() != root);
+        }
+        self.make_dirs.retain(|(r, _)| *r != root);
+        // An unchanged file is not checked either: Steam may write it now.
+        self.checked.retain(|entry| entry.root != root);
+    }
+
+    fn finish(mut self) -> Plan {
+        self.hold_cloud_while_steam_runs();
         let mut steps: Vec<Step> = self
             .make_dirs
             .into_iter()

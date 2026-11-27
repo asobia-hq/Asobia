@@ -50,7 +50,7 @@ launch began and a typed note):
 | `saves_pre` | compare the save files with the last state Asobia knows; take the "before" snapshot | `preparing` |
 | `spawn` | open the session row; run the plan's step | `starting` |
 | `track` | wait for the game, follow it, count play time, heartbeat | `waiting_process`, `running`, `exiting` |
-| `saves_post` | wait until the save files stop changing; take the "after" snapshot | `finalizing` |
+| `saves_post` | wait until the save files stop changing; take the "after" snapshot (neither without save rules) | `finalizing` |
 | `notify` | read the play time totals; the final state | `finished`, `failed`, `cancelled` |
 
 The architecture's other stages (`LayersDeploy`, `EnvCompose`,
@@ -89,7 +89,7 @@ The provider describes, the core runs (`LibraryProvider::launch_plan`):
 
 | Provider | Step | Tracking |
 |---|---|---|
-| Steam | `ClientCommand`: `<Steam folder>/steam.exe -silent steam://rungameid/<id>` (`steam.sh` on Linux) | `InstallDir`: the copy's install folder |
+| Steam | `ClientCommand`: `<Steam folder>/steam.exe -silent steam://rungameid/<id>` (`steam.sh` on Linux) | `InstallDir`: the copy's install folder; what Steam says about the launch from its console log (see "Following the game") |
 | manual | `Spawn`: the user's program, arguments and working folder | `ProcessTree`, with the game's folder as the fallback |
 
 v0.1 runs exactly one step. A plan with no step, more than one, a step or
@@ -184,6 +184,45 @@ The pipeline looks at the game every 2 s.
   `launch.game_not_seen`; no "after" snapshot is taken (nothing was seen
   running; the next launch's comparison catches any change), and the
   report says the game may still run: the client may bring it up later.
+- **What the store client says** (`LibraryProvider::launch_news`, a
+  `ClientCommand` plan only). Before the step the pipeline asks the
+  provider where the client's words end (a cursor); at every look while
+  the game is not seen yet (and no stub handed over) it asks what the
+  client said since. The words are hints; the processes stay the proof
+  that the game runs. A provider that cannot tell (or fails once) is not
+  asked again, and the start timeout alone decides.
+  - **Refused** (the signed-in account does not own the game, not
+    installed, any other refusal): the launch ends at once with
+    `launch.store_refused` (`reason`). Nothing ran: no "after" snapshot,
+    and the game is not said to maybe still run. Before this, the case
+    the author met first (an installed game of another account: Steam
+    refused within the second) waited the whole 300 s and then said the
+    game never showed up.
+  - **Working** (an update, the cloud, a licence check, a cold client
+    logging in): every new word starts the start timeout again, so the
+    timeout counts from the client's last word, not from the step. A cold
+    Steam (about 10 s to logged in on the author's computer) is covered by
+    the 300 s either way; the words cover a client that keeps working
+    longer.
+  - **Asking** (a launch option, an agreement, a cloud conflict: the
+    client waits for the user in its own window): the start timeout does
+    not run while it waits, for at most 30 minutes in all
+    (`Timings::client_question_hold`); a notice says so. The next word (an
+    answer, or a cancel, which the client reports as a failure) ends the
+    hold.
+  - **Started** (the client created the game's process): the game then
+    has 60 s (`Timings::after_client_started`) to show up in its folders.
+    One that does not runs from somewhere else or closed at once:
+    `launch.game_not_seen` with `client_started`, after a minute instead
+    of five.
+  - Steam's words come from `<Steam folder>/logs/console_log.txt`, its
+    `GameAction [AppID <id>, ...] : LaunchApp ...` lines
+    (`crates/asobia-provider-steam/src/client_log.rs`): `failed with
+    AppError_5` is "not owned", `AppError_18` "not installed", `changed
+    task to Completed` "started", `waiting for user response to ...`
+    "asking". A log Steam started anew (a cold start) is read from its
+    start. Words of another Steam version that do not match are not
+    heard.
 - **Launcher stubs.** If the program we started exits within 10 s and
   leaves no counted process in its tree, it handed over to something else
   (a service, a store client, a child that broke away from the job).
@@ -207,6 +246,20 @@ The pipeline looks at the game every 2 s.
 - **Exit.** No game process for the whole grace period (3 to 5 s; a value
   outside is clamped). A game that comes back within it is the same
   session (`exiting -> running`). Exited is final.
+- **Telling the exit sooner.** While the game runs, the tracker may wait on
+  the game's processes instead of sleeping (`Tracker::wait`; on Windows a
+  wait on the handles of the processes the last look counted, opened only
+  when the pid still has the start time the look saw). A process that ends
+  wakes it, and the next look comes at once, at most every 0.5 s
+  (`MIN_LOOK_GAP`, so a game whose helpers come and go does not make it
+  list processes all the time). During the grace period the looks come
+  every 0.5 s (`Timings::exit_poll`). So the grace starts when the game
+  ends, not up to 2 s later, and ends on time; the grace itself and the
+  rules for stubs and restarts stay as they are (a wake is only a reason to
+  look). Without save rules the end does not wait for files either (see
+  "The stages"). Linux only sleeps for now (no `pidfd` wait yet). The
+  measure: an exit is told about 4 s after it happened (the grace), plus
+  the wait for the files (2 s quiet at least) when there is a copy to make.
 - **Exits that are not sure.** A game that restarts itself with a gap
   longer than the grace period, or a hand-over slower than the waits
   above, looks exited: the "after" snapshot is taken, the session ends,
@@ -264,8 +317,9 @@ daemon's `jobs.cancel` sets the flag of a `game.launch` job.
 ## Error codes
 
 A launch that ends in `failed` carries one of these. The codes are in the
-3xxx range of the protocol (`docs/spec/ipc.md`). A test checks this table
-against the code.
+3xxx range of the protocol (`docs/spec/ipc.md`; 3015 to 3017 are the
+daemon's own refusals, so the pipeline's newest is 3018). A test checks
+this table against the code.
 
 | Code | Key | When | Started? |
 |---|---|---|---|
@@ -279,10 +333,11 @@ against the code.
 | 3008 | `launch.session_store_failed` | the session row could not be opened, or stale ones closed | no |
 | 3009 | `launch.spawn_failed` | the step could not start | no |
 | 3010 | `launch.needs_elevation` | the program asks for administrator rights | no |
-| 3011 | `launch.game_not_seen` | the store client never brought the game up | maybe |
+| 3011 | `launch.game_not_seen` | the store client never brought the game up (`client_started`: it said it started it) | maybe |
 | 3012 | `launch.tracking_lost` | looking at processes kept failing; the game may still run | yes |
 | 3013 | `launch.post_snapshot_failed` | the "after" snapshot failed (also: the vault stayed busy for 2 minutes); the "before" one and the game's files are intact | yes |
 | 3014 | `launch.plan_invalid` | the plan names a path that cannot be used (see "Checking the paths of a plan") | no |
+| 3018 | `launch.store_refused` | the store client said it will not start the game (`reason`: not owned by the signed-in account, not installed, other) | no |
 
 Messages from ports never hold a path; adapters keep them out (the save
 engine, the store and the process layer already do).

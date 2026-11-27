@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::fs::{EntryKind, Fs, SaveDirItem};
-use crate::glob::{GlobPart, GlobPiece, Progress, path_matches};
+use crate::glob::{GlobPart, Progress, path_matches};
 use crate::manifest::{CoveredRule, RootInfo, SkipReason, Skipped};
 use crate::names::{NameCase, RelPath, RootToken, display_name, name_problem};
 use crate::placeholders::{Placeholders, RootPattern, Unresolved};
@@ -484,11 +484,11 @@ impl<F: Fs> Walk<'_, F> {
 }
 
 /// Whether a pattern takes a whole known folder: no part of it names
-/// anything (`<home>`, `<home>/**`, `<home>/*`, `<home>/**/*`).
+/// anything (`<home>`, `<home>/**`, `<home>/*`, `<home>/**/*`, `<home>/**/*.*`).
 fn takes_whole_folder(parts: &[GlobPart]) -> bool {
     parts.iter().all(|part| match part {
         GlobPart::AnyDepth => true,
-        GlobPart::Name(pieces) => pieces.iter().all(|p| !matches!(p, GlobPiece::Text(_))),
+        GlobPart::Name(pieces) => pieces.iter().all(crate::glob::names_nothing),
     })
 }
 
@@ -918,7 +918,14 @@ mod tests {
     #[test]
     fn rules_that_name_nothing_warn_about_the_whole_folder() {
         let fx = Fixture::new();
-        for rule in ["<home>", "<home>/**", "<home>/*", "<home>/**/*"] {
+        for rule in [
+            "<home>",
+            "<home>/**",
+            "<home>/*",
+            "<home>/**/*",
+            "<home>/**/*.*",
+            "<home>/*.*",
+        ] {
             let report = fx.scan(&[rule]);
             assert_eq!(
                 report.warnings,

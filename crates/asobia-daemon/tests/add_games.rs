@@ -194,6 +194,7 @@ fn add(client: &Client, path: &str, title: &str) -> Result<GameSummary, CallErro
             path: path.to_owned(),
             title: title.to_owned(),
             args: None,
+            guess: None,
         })
         .map(|r| r.game)
 }
@@ -268,6 +269,7 @@ fn a_program_is_inspected_added_and_listed_with_its_icon_and_colour() {
             path: exe.clone(),
             title: "Odd".to_owned(),
             args: Some(args),
+            guess: None,
         })
     };
     assert_eq!(
@@ -537,6 +539,7 @@ impl FakeProgram {
                 nanos: AtomicU64::new(0),
             }),
             processes: Arc::new(move || Box::new(program.clone())),
+            steam_running: Arc::new(|_| Ok(false)),
             timings: Timings::default(),
         }
     }
@@ -664,5 +667,81 @@ fn a_steam_game_the_command_line_starts_stays_steams() {
         (ten.title.as_str(), ten.provider.as_str()),
         ("Fake Ten", "steam")
     );
+    stop(daemon);
+}
+
+/// "Is it X?" said yes to: the game added by hand keeps what the user said it is (the Steam
+/// app, the manifest's name), takes the pictures Steam's library keeps for that app, and
+/// its save rules come from the manifest. A guess that is not plain is refused.
+#[test]
+fn a_guess_said_yes_to_brings_steams_pictures_and_the_manifests_rules() {
+    use asobia_rpc::methods::add::IdentifyCandidate;
+    use asobia_rpc::methods::saves::{ManifestState, SavesLocations};
+    let s = setup("guess");
+    let cover = write(
+        &s.steam.join("appcache/librarycache/10/library_600x900.jpg"),
+        b"not really a picture",
+    );
+    // The ludusavi manifest the daemon keeps (no network in tests: this copy is read).
+    write(
+        &s.data.join("cache/ludusavi/manifest.yaml"),
+        "Fake Ten:\n  files:\n    <base>/saves: {}\n  steam:\n    id: 10\n",
+    );
+    let exe = write(
+        &s.root.path().join("Games/Fake Ten DRM-free/fake.exe"),
+        red_game(Some("Fake Ten DRM-free"), None),
+    );
+    let daemon = start(&s.config);
+    let c = client(&s.config.channel);
+    let guess = |title: &str, app: Option<&str>, source: &str| IdentifyCandidate {
+        title: title.to_owned(),
+        steam_app: app.map(str::to_owned),
+        source: source.to_owned(),
+        save_rules: 1,
+    };
+    let add_with = |guess: IdentifyCandidate| {
+        c.call::<LibraryAdd>(&AddParams {
+            path: exe.clone(),
+            title: "Fake Ten".to_owned(),
+            args: None,
+            guess: Some(guess),
+        })
+        .map(|r| r.game)
+    };
+    for bad in [
+        guess("Fake Ten", Some("1O"), "ludusavi_folder"),
+        guess("  ", Some("10"), "ludusavi_folder"),
+        guess("Fake Ten", None, "steam_store"),
+        guess("Fake Ten", Some("10"), "a_rumour"),
+    ] {
+        assert_eq!(kind_of(add_with(bad)).0, "rpc.invalid_params");
+    }
+    let game = add_with(guess("Fake Ten", Some("10"), "ludusavi_folder")).unwrap();
+    assert_eq!(game.title, "Fake Ten");
+    assert_eq!(
+        game.cover.as_deref().map(Path::new),
+        Some(Path::new(&cover)),
+        "Steam's cover of app 10"
+    );
+    let entry = games_file(&s.data).games.remove(&game.id.0).unwrap();
+    assert_eq!(
+        (entry.steam_app.as_deref(), entry.known_as.as_deref()),
+        (Some("10"), Some("Fake Ten"))
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let places = loop {
+        let places = c
+            .call::<SavesLocations>(&asobia_rpc::methods::GameRef {
+                game: game.id.clone(),
+            })
+            .unwrap();
+        if places.manifest == ManifestState::Ready || Instant::now() > deadline {
+            break places;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let rules: Vec<&str> = places.rules.iter().map(|r| r.rule.as_str()).collect();
+    assert_eq!(rules, ["<base>/saves"], "{places:?}");
+    drop(c);
     stop(daemon);
 }

@@ -16,7 +16,8 @@
 //! | body | at most the caller's limit, refused beyond (`net.too_large`) |
 //! | certificates | the system's own verifier (`rustls-platform-verifier`), TLS 1.2 and 1.3 by rustls with *ring* |
 //! | proxy | none: always a direct connection, whatever `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` say (a proxy the module honours only in part would leak; a system-wide VPN is the way to hide the address) |
-//! | headers sent | a fixed `User-Agent` (`Asobia/<version>`), `Accept: */*`; no cookies, no keys |
+//! | headers sent | a fixed `User-Agent` (`Asobia/<version>`), `Accept: */*`; no cookies, no keys; a conditional request ([`Fetch::get_into_if_changed`]) also `If-None-Match` and `If-Modified-Since`, with the values the same server gave before (visible ASCII only, at most [`MAX_VALIDATOR_CHARS`]) |
+//! | large conditional body | at most [`LARGE_STREAM_TIMEOUT`], at [`MIN_BODY_RATE`] on average after [`BODY_RATE_GRACE`] |
 //!
 //! Errors carry machine keys only ([`NetError::key`]); none holds a URL, so
 //! an error that reaches a log names no game and no address.
@@ -204,7 +205,69 @@ pub trait Fetch: Send + Sync {
         }
         Ok(body.len() as u64)
     }
+
+    /// [`Fetch::get_into`] asking first whether the body changed since the copy
+    /// `known` describes: a `304` is [`Freshness::NotModified`] (nothing written),
+    /// a `200` streams the body and returns the server's new validators (cleaned).
+    /// A large body: up to [`LARGE_STREAM_TIMEOUT`] at [`MIN_BODY_RATE`].
+    ///
+    /// The default sends no validators and always downloads (fakes in tests).
+    fn get_into_if_changed(
+        &self,
+        url: &HttpsUrl,
+        max_bytes: u64,
+        known: &Validators,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<Freshness, NetError> {
+        let _ = known;
+        let bytes = self.get_into(url, max_bytes, sink)?;
+        Ok(Freshness::Changed {
+            bytes,
+            validators: Validators::default(),
+        })
+    }
 }
+
+/// What a cached copy of a body is known by, sent back to ask "changed since?"
+/// (`If-None-Match`, `If-Modified-Since`). Both come from a server's answer, so
+/// both are checked before they are kept or sent ([`Validators::clean`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Validators {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+/// The longest validator kept or sent.
+pub const MAX_VALIDATOR_CHARS: usize = 256;
+
+impl Validators {
+    /// Only values of visible ASCII and spaces, at most [`MAX_VALIDATOR_CHARS`]:
+    /// a header value from a server never brings a line break into a request.
+    pub fn clean(self) -> Validators {
+        let ok = |v: &String| {
+            !v.is_empty()
+                && v.len() <= MAX_VALIDATOR_CHARS
+                && v.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
+        };
+        Validators {
+            etag: self.etag.filter(ok),
+            last_modified: self.last_modified.filter(ok),
+        }
+    }
+}
+
+/// The answer to a conditional request ([`Fetch::get_into_if_changed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Freshness {
+    /// `304`: the cached copy is current; nothing was written to the sink.
+    NotModified,
+    /// `200`: the new body went to the sink.
+    Changed { bytes: u64, validators: Validators },
+}
+
+/// How long a large conditional download ([`Fetch::get_into_if_changed`]) may
+/// take at most, as long as it keeps [`MIN_BODY_RATE`].
+pub const LARGE_STREAM_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The most bytes [`Fetch::get_into`] holds at once.
 pub const CHUNK_BYTES: usize = 64 * 1024;
@@ -258,6 +321,8 @@ pub struct HttpsClient {
     /// The same rules, for streamed bodies: [`STREAM_TIMEOUT`] in all (an
     /// answer must still start within [`REQUEST_TIMEOUT`]).
     stream_agent: ureq::Agent,
+    /// The same, for large conditional downloads: [`LARGE_STREAM_TIMEOUT`].
+    large_agent: ureq::Agent,
 }
 
 impl Default for HttpsClient {
@@ -271,6 +336,7 @@ impl HttpsClient {
         Self {
             agent: Self::agent(REQUEST_TIMEOUT),
             stream_agent: Self::agent(STREAM_TIMEOUT),
+            large_agent: Self::agent(LARGE_STREAM_TIMEOUT),
         }
     }
 
@@ -338,6 +404,49 @@ impl Fetch for HttpsClient {
             .limit(max_bytes.saturating_add(1))
             .reader();
         copy_capped(&mut body, max_bytes, sink, &|| started.elapsed())
+    }
+
+    fn get_into_if_changed(
+        &self,
+        url: &HttpsUrl,
+        max_bytes: u64,
+        known: &Validators,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<Freshness, NetError> {
+        let started = Instant::now();
+        let known = known.clone().clean();
+        let mut request = self.large_agent.get(url.as_str());
+        if let Some(etag) = &known.etag {
+            request = request.header("If-None-Match", etag.as_str());
+        }
+        if let Some(date) = &known.last_modified {
+            request = request.header("If-Modified-Since", date.as_str());
+        }
+        let mut response = request.call().map_err(error_of)?;
+        match response.status().as_u16() {
+            304 => return Ok(Freshness::NotModified),
+            200 => {}
+            status => return Err(NetError::Status(status)),
+        }
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let validators = Validators {
+            etag: header("etag"),
+            last_modified: header("last-modified"),
+        }
+        .clean();
+        let mut body = response
+            .body_mut()
+            .with_config()
+            .limit(max_bytes.saturating_add(1))
+            .reader();
+        let bytes = copy_capped(&mut body, max_bytes, sink, &|| started.elapsed())?;
+        Ok(Freshness::Changed { bytes, validators })
     }
 }
 
@@ -588,6 +697,31 @@ mod tests {
         let later = t0 + Duration::from_secs(3600);
         assert!((0..3).all(|_| limit.try_take_at(later)));
         assert!(!limit.try_take_at(later));
+    }
+
+    #[test]
+    fn validators_from_a_server_never_carry_a_line_break() {
+        let clean = Validators {
+            etag: Some("\"abc\"\r\nX-Evil: 1".into()),
+            last_modified: Some("Wed, 26 Nov 2026 10:00:00 GMT".into()),
+        }
+        .clean();
+        assert_eq!(clean.etag, None);
+        assert_eq!(
+            clean.last_modified.as_deref(),
+            Some("Wed, 26 Nov 2026 10:00:00 GMT")
+        );
+        let long = Validators {
+            etag: Some("a".repeat(MAX_VALIDATOR_CHARS + 1)),
+            last_modified: Some(String::new()),
+        }
+        .clean();
+        assert_eq!(long, Validators::default());
+        let unicode = Validators {
+            etag: Some("\"é\"".into()),
+            last_modified: None,
+        };
+        assert_eq!(unicode.clean().etag, None);
     }
 
     #[test]

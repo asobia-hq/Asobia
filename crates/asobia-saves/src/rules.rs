@@ -185,6 +185,21 @@ impl SaveRule {
         &self.parts
     }
 
+    /// Whether the rule names no folder of its own: `<winAppData>`,
+    /// `<home>/**`, `<base>/*`, `<home>/**/*.*` (a name of wildcards and dots
+    /// names nothing either: `*.*` is every file). The scan warns about such a
+    /// rule (`ScanWarning::WholeKnownFolder`); this is the same test before any
+    /// scan, for rules a guessed layer gives (`save-paths.md`).
+    pub fn takes_whole_folder(&self) -> bool {
+        self.parts.iter().all(|part| match part {
+            RulePart::AnyDepth => true,
+            RulePart::Name(pieces) => pieces.iter().all(|p| match p {
+                RulePiece::Plain(piece) => crate::glob::names_nothing(piece),
+                RulePiece::Value(_) => false,
+            }),
+        })
+    }
+
     /// Whether a value placeholder (`<storeUserId>`) is left in the rule.
     pub(crate) fn has_values(&self) -> bool {
         self.parts.iter().any(|part| match part {

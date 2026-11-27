@@ -7,8 +7,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use asobia_api::{
-    AccountsReport, CopyRecord, HostApi, LaunchPlan, LaunchStep, LibraryProvider,
-    ProviderDescriptor, ProviderError, ProviderHealth, ProviderId, ScanReport, ScanRequest,
+    AccountsReport, ClientCursor, ClientNews, ClientSays, CopyRecord, HostApi, LaunchPlan,
+    LaunchStep, LibraryProvider, ProviderDescriptor, ProviderError, ProviderHealth, ProviderId,
+    ScanReport, ScanRequest,
 };
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
@@ -144,6 +145,10 @@ pub struct FakeGame {
     pub last_step: Option<LaunchStep>,
     pub last_watch: Option<Watch>,
     pub samples: u32,
+    /// When (after the step) a process of the game ends, for a tracker
+    /// that can wait on its handle: `wait` then comes back at that moment.
+    /// `None`: the tracker only sleeps.
+    pub ends_at: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -240,6 +245,7 @@ impl World {
                 last_step: None,
                 last_watch: None,
                 samples: 0,
+                ends_at: None,
             })),
             vault,
             db: Rc::new(RefCell::new(FakeDb::default())),
@@ -316,6 +322,15 @@ impl Tracker for FakeTracker {
         let script = self.world.game.borrow().script.clone();
         self.world.game.borrow_mut().samples += 1;
         script(since)
+    }
+
+    fn wait(&mut self, clock: &dyn Clock, most: Duration) {
+        let since = self.world.clock.elapsed().saturating_sub(self.started_at);
+        let ends_at = self.world.game.borrow().ends_at;
+        match ends_at {
+            Some(end) if end > since && end - since < most => clock.sleep(end - since),
+            _ => clock.sleep(most),
+        }
     }
 }
 
@@ -420,6 +435,10 @@ impl Saves for FakeSaves {
             vault.version += 1;
         }
         Ok(vault.version)
+    }
+
+    fn knows_paths(&mut self, _game: &GameId) -> bool {
+        self.0.vault.borrow().has_rules
     }
 }
 
@@ -533,8 +552,14 @@ impl Events for Recorder {
 }
 
 /// A provider that answers every launch with the same plan.
+///
+/// `words`: what its store client says, as (look, word): the cursor counts
+/// the calls of [`LibraryProvider::launch_news`], so the word of look `n`
+/// is heard at the `n`-th look after the step (look 1 right after it, then
+/// one every poll). No words: the provider cannot tell (`Unsupported`).
 pub struct FakeProvider {
     pub plan: Result<LaunchPlan, ProviderError>,
+    pub words: Vec<(u64, ClientSays)>,
 }
 
 impl LibraryProvider for FakeProvider {
@@ -560,5 +585,24 @@ impl LibraryProvider for FakeProvider {
         _copy: &CopyRecord,
     ) -> Result<LaunchPlan, ProviderError> {
         self.plan.clone()
+    }
+    fn launch_news(
+        &self,
+        _host: &dyn HostApi,
+        _copy: &CopyRecord,
+        since: Option<ClientCursor>,
+    ) -> Result<ClientNews, ProviderError> {
+        if self.words.is_empty() {
+            return Err(ProviderError::Unsupported);
+        }
+        let look = since.map_or(0, |c| c.0 + 1);
+        Ok(ClientNews {
+            cursor: ClientCursor(look),
+            said: self
+                .words
+                .iter()
+                .find(|(at, _)| *at == look)
+                .map(|(_, w)| *w),
+        })
     }
 }

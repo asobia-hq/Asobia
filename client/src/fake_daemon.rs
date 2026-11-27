@@ -152,6 +152,8 @@ pub fn start_with(
             "launch".into(),
             // Adding games (protocol 1.5): made-up answers, `fake_add.rs`.
             crate::add_game::FEATURE_ADD_GAMES.into(),
+            // "Is it X?" (protocol 1.6): made-up guesses, `fake_add.rs`.
+            crate::add_game::FEATURE_IDENTIFY.into(),
         ],
     };
     let server = Server::new(router(mode, stream), info);
@@ -180,7 +182,7 @@ static INSTALL_CALLS: AtomicUsize = AtomicUsize::new(0);
 pub const FAKE_CACHE_BYTES: u64 = 312 * 1024 * 1024 + 417 * 1024;
 pub const FAKE_CACHE_TRAILERS: u32 = 7;
 /// The real daemon's cap (`trailers::media::Caps`).
-const FAKE_CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
+const FAKE_CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 static CACHE_BYTES: AtomicU64 = AtomicU64::new(FAKE_CACHE_BYTES);
 
 /// The settings stored in this process: shared by every fake daemon and connection.
@@ -260,7 +262,8 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
     let plays = Arc::new(FakeLaunches::default());
     let (list_plays, get_plays, cancel_plays) =
         (Arc::clone(&plays), Arc::clone(&plays), Arc::clone(&plays));
-    crate::fake_add::methods(Router::new())
+    let saves_page = Arc::clone(&saves);
+    crate::fake_saves::methods(crate::fake_add::methods(Router::new()), saves_page)
         .method::<GameLaunch, _>(move |params: GameLaunchParams, ctx| {
             let game = find(&crate::fake_add::with_added(&launchable), &params.game)?;
             plays.launch(&game, &params, ctx.events())
@@ -368,7 +371,7 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             let state_seq = ctx.events().state_seq();
             let game = find(&saves, &params.game)?;
             Ok(SavesListResult {
-                snapshots: snapshots(&game),
+                snapshots: crate::fake_saves::copies_of(&game),
                 state_seq,
             })
         })
@@ -780,7 +783,7 @@ fn sort_title(title: &str) -> String {
 }
 
 /// Two snapshots for every played game, none for the others.
-fn snapshots(game: &GameSummary) -> Vec<SnapshotSummary> {
+pub fn snapshots(game: &GameSummary) -> Vec<SnapshotSummary> {
     let Some(last) = game.last_played else {
         return Vec::new();
     };

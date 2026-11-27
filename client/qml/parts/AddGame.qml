@@ -14,6 +14,9 @@ import Asobia.App
 //   Add ── pick ───────┴─ inspect (the daemon reads the file) ──> the sheet
 //        a program: the card it will be (its icon, its colour), the title to keep or type,
 //                   Add / Cancel; already in the library: Open
+//                   "Is it X?" (backend.identifyFile, protocol 1.6): the daemon's best guess
+//                   and up to two others, Yes / No. Nothing of a guess is taken without the
+//                   Yes; then Add takes its title, and the daemon its pictures and save rules
 //        a Steam game: it comes from Steam; Open when the library has it
 //        refused: the reason in words (the snackbar), nothing opens
 //   Add ── backend.addGame ──> the new card in the grid, current and in view
@@ -45,6 +48,15 @@ Item {
     readonly property alias titleField: titleInput
     readonly property alias confirmButton: confirm
     readonly property alias cancelButton: cancel
+    readonly property alias guessCard: guessCard
+    readonly property alias guessYes: guessYes
+    readonly property alias guessNo: guessNo
+    // "Is it X?": the daemon's guesses of the program (best first, at most three), the one
+    // asked about, and the answer: "" (not yet), "yes" or "no".
+    property var guesses: []
+    property int guessIndex: 0
+    property string guessAnswer: ""
+    readonly property var guess: guesses.length > guessIndex ? guesses[guessIndex] : null
     // The game of the library the file already is (or "").
     readonly property string inLibrary: found.inLibrary || ""
     readonly property string inLibraryName: inLibrary !== "" ? backend.gameName(inLibrary) : ""
@@ -98,7 +110,36 @@ Item {
         if (phase !== "program" || titleInput.text.trim() === "")
             return
         phase = "adding"
-        backend.addGame(path, titleInput.text.trim())
+        // Only a guess the user said yes to goes along.
+        backend.addGame(path, titleInput.text.trim(), guessAnswer === "yes" && guess ? JSON.stringify(guess) : "")
+    }
+    // "Is it X?" answered.
+    function acceptGuess() {
+        if (!guess)
+            return
+        guessAnswer = "yes"
+        titleInput.text = guess.title
+    }
+    function declineGuess() {
+        guessAnswer = "no"
+    }
+    // What a yes to `g` brings, in words.
+    function guessBrings(g) {
+        if (!g)
+            return ""
+        const pictures = (g.steam_app || "") !== ""
+        const saves = (g.save_rules || 0) > 0
+        if (pictures && saves)
+            //% "If so, I'll take its title, its pictures from Steam (if Steam has them) and where it keeps its saves."
+            return qsTrId("add.guess.brings_all")
+        if (pictures)
+            //% "If so, I'll take its title and its pictures from Steam (if Steam has them)."
+            return qsTrId("add.guess.brings_pictures")
+        if (saves)
+            //% "If so, I'll take its title and where it keeps its saves."
+            return qsTrId("add.guess.brings_saves")
+        //% "If so, I'll take its title."
+        return qsTrId("add.guess.brings_title")
     }
     function close() {
         sheet.open = false
@@ -178,10 +219,22 @@ Item {
             root.found = f
             root.phase = f.kind
             root.view = f.kind
+            root.guesses = []
+            root.guessIndex = 0
+            root.guessAnswer = ""
             titleInput.text = f.title
             sheet.open = true
-            // After the sheet's own first focus (ModalSheet): the title is what one edits.
+            // A program not in the library yet: ask the daemon what it may be.
+            if (f.kind === "program" && (f.inLibrary || "") === "")
+                root.backend.identifyFile(path)
+            // After the sheet's own first focus (ModalDialog): the title is what one edits.
             Qt.callLater(root.focusTitle)
+        }
+        function onFileIdentified(path, guesses, errorKind) {
+            if (path !== root.path || root.phase !== "program" || root.inLibrary !== "")
+                return
+            root.guesses = JSON.parse(guesses).slice(0, 3)
+            root.guessIndex = 0
         }
         function onGameAdded(path, id, errorKind, errorGame) {
             if (root.phase !== "adding" || path !== root.path)
@@ -289,7 +342,10 @@ Item {
             role: "surface"
             opacity: 0.95 * veil.value
         }
-        // Where it can go: the window's whole content, in a dashed frame.
+        // Where it can go: the window's whole content, in a dashed frame. The curve renderer
+        // smooths the dashes' edges itself; the geometry renderer drew them without any
+        // antialiasing (jagged corners and dash ends, 27.11.2026), and a multisampled layer
+        // the size of the window would cost far more.
         Shape {
             id: frame
             x: 16
@@ -297,7 +353,7 @@ Item {
             width: overlay.width - 32
             height: overlay.height - 32
             opacity: veil.value
-            preferredRendererType: Shape.GeometryRenderer
+            preferredRendererType: Shape.CurveRenderer
             ShapePath {
                 strokeWidth: 2
                 strokeColor: overlay.welcome ? Theme.primary : Theme.outline
@@ -387,7 +443,10 @@ Item {
     }
 
     // ================================================================ the sheet
-    ModalSheet {
+    // A question (what to call the game, add it?), so a dialog in the middle of the window
+    // (kit ModalDialog), not a bottom sheet. The name `sheet` stays: the smoke test and the
+    // shell know it by it.
+    ModalDialog {
         id: sheet
         anchors.fill: parent
         maxWidth: 600
@@ -515,6 +574,115 @@ Item {
                           ? qsTrId("add.sheet.starts_shortcut").arg(root.found.fileName || "")
                           //% "Starts %1"
                           : qsTrId("add.sheet.starts").arg(root.found.fileName || "")
+                }
+                // ---- "Is it X?": asked until answered; nothing of it is taken without Yes.
+                Surface {
+                    id: guessCard
+                    readonly property bool asking: root.view === "program" && root.inLibrary === ""
+                                                   && root.guess !== null && root.guessAnswer === ""
+                    visible: asking
+                    width: parent.width
+                    height: visible ? guessColumn.implicitHeight + 32 : 0
+                    role: "secondaryContainer"
+                    radius: Theme.cornerLarge
+                    Accessible.role: Accessible.Grouping
+                    Accessible.name: guessQuestion.text
+                    Column {
+                        id: guessColumn
+                        x: 16
+                        y: 16
+                        width: parent.width - 32
+                        spacing: 8
+                        M3Text {
+                            id: guessQuestion
+                            width: parent.width
+                            role: "titleMedium"
+                            color: Theme.contentSecondaryContainer
+                            wrapMode: Text.WordWrap
+                            //% "Is it “%1”?"
+                            text: root.guess ? qsTrId("add.guess.question").arg(root.guess.title) : ""
+                        }
+                        M3Text {
+                            width: parent.width
+                            role: "bodyMedium"
+                            color: Theme.contentSecondaryContainer
+                            wrapMode: Text.WordWrap
+                            text: root.guessBrings(root.guess)
+                        }
+                        // The other guesses: one tap asks about it instead.
+                        Flow {
+                            width: parent.width
+                            spacing: 8
+                            visible: root.guesses.length > 1
+                            Repeater {
+                                model: root.guesses.length
+                                delegate: Button {
+                                    required property int index
+                                    visible: index !== root.guessIndex
+                                    variant: "text"
+                                    //% "Or “%1”?"
+                                    label: qsTrId("add.guess.other").arg(root.guesses[index].title)
+                                    Accessible.name: label
+                                    onClicked: root.guessIndex = index
+                                }
+                            }
+                        }
+                        Row {
+                            spacing: 8
+                            Button {
+                                id: guessYes
+                                variant: "filled"
+                                icon: "check"
+                                //% "Yes, it is"
+                                label: qsTrId("add.guess.yes")
+                                Accessible.name: label
+                                onClicked: root.acceptGuess()
+                            }
+                            Button {
+                                id: guessNo
+                                variant: "text"
+                                //% "No"
+                                label: qsTrId("add.guess.no")
+                                Accessible.name: label
+                                onClicked: root.declineGuess()
+                            }
+                        }
+                    }
+                }
+                // Said yes: what it is now, and a way back.
+                Row {
+                    width: parent.width
+                    spacing: 12
+                    visible: root.view === "program" && root.inLibrary === "" && root.guessAnswer === "yes"
+                             && root.guess !== null
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "check"
+                        color: Theme.primary
+                        size: Theme.iconMedium
+                    }
+                    M3Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - Theme.iconMedium - 12 - again.width - 12
+                        role: "bodyMedium"
+                        wrapMode: Text.WordWrap
+                        //% "It's “%1”."
+                        text: root.guess ? qsTrId("add.guess.taken").arg(root.guess.title) : ""
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                    Button {
+                        id: again
+                        anchors.verticalCenter: parent.verticalCenter
+                        variant: "text"
+                        //% "Not it"
+                        label: qsTrId("add.guess.not_it")
+                        Accessible.name: label
+                        onClicked: {
+                            root.guessAnswer = ""
+                            titleInput.text = root.found.title || ""
+                        }
+                    }
                 }
                 // Already there (the same program, or a Steam game's own), or a Steam game.
                 Row {

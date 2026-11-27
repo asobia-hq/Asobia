@@ -208,6 +208,16 @@ pub struct Timings {
     /// over to, once nothing at all is left in our tree. A program that
     /// simply exited is then taken as exited (not a sure exit).
     pub handoff_wait: Duration,
+    /// How long the game may take to show up in its folders once the store
+    /// client said it started it (never more than the plan's start
+    /// timeout).
+    pub after_client_started: Duration,
+    /// The most a question of the store client in its own window (a launch
+    /// option, an agreement, a cloud conflict) holds the start timeout.
+    pub client_question_hold: Duration,
+    /// How often the processes are looked at while the game is gone for
+    /// less than the grace period: its end (or its return) is told sooner.
+    pub exit_poll: Duration,
     /// How long a busy vault (another `asobia` command holds it) is waited
     /// for before a snapshot fails.
     pub vault_busy_wait: Duration,
@@ -233,6 +243,9 @@ impl Default for Timings {
             exit_grace: Duration::from_secs(4),
             stub_window: Duration::from_secs(10),
             handoff_wait: Self::HANDOFF_WAIT,
+            after_client_started: Duration::from_secs(60),
+            client_question_hold: Duration::from_secs(30 * 60),
+            exit_poll: Duration::from_millis(500),
             vault_busy_wait: Self::VAULT_BUSY_WAIT,
             settle_step: Duration::from_secs(1),
             settle_quiet: Duration::from_secs(2),
@@ -270,6 +283,13 @@ impl Timings {
     /// The settle step, never zero.
     pub fn settle_step(&self) -> Duration {
         self.settle_step.max(Duration::from_millis(100))
+    }
+
+    /// The poll interval while the game is gone for less than the grace
+    /// period: at least 100 ms, never longer than the usual poll.
+    pub fn exit_poll(&self) -> Duration {
+        self.exit_poll
+            .clamp(Duration::from_millis(100), self.poll())
     }
 }
 

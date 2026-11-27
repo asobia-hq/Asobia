@@ -114,6 +114,7 @@ pub fn installed_copy(app_id: &str) -> CopyRecord {
         }],
         cloud: CloudInfo {
             store_cloud: Some(true),
+            ..CloudInfo::default()
         },
         flags: CopyFlags {
             anti_cheat: Some(false),

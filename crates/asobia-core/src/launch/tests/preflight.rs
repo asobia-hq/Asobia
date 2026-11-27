@@ -194,12 +194,17 @@ fn every_error_has_its_own_code_in_the_launch_range() {
             message: String::new(),
         },
         LaunchError::NeedsElevation,
-        LaunchError::GameNotSeen,
+        LaunchError::GameNotSeen {
+            client_started: false,
+        },
         LaunchError::TrackingLost,
         LaunchError::PostSnapshotFailed {
             message: String::new(),
         },
         LaunchError::PlanInvalid { what: "exe" },
+        LaunchError::StoreRefused {
+            reason: asobia_api::ClientRefusal::NotOwned,
+        },
     ];
     let mut codes: Vec<i32> = errors.iter().map(LaunchError::code).collect();
     let mut keys: Vec<&str> = errors.iter().map(LaunchError::key).collect();

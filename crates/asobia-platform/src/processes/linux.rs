@@ -102,6 +102,16 @@ pub(super) fn sessions() -> Option<HashMap<u32, u32>> {
     Some(HashMap::new())
 }
 
+/// Waits `most`: no process handle is waited on here yet (`pidfd_open`
+/// would do), so an exit is seen at the next look.
+pub(super) fn wait_for_exit(
+    _watched: &[(u32, Option<std::time::SystemTime>)],
+    most: std::time::Duration,
+) -> bool {
+    std::thread::sleep(most);
+    false
+}
+
 /// The user id of this process.
 pub(super) fn current_session() -> Option<u32> {
     owner_of("/proc/self")

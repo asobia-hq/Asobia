@@ -17,7 +17,7 @@ use crate::error::ProviderError;
 use crate::health::ProviderHealth;
 use crate::host::{HostApi, RegistryKey};
 use crate::ids::{AccountId, ExternalId, ProviderId};
-use crate::launch::LaunchPlan;
+use crate::launch::{ClientCursor, ClientNews, LaunchPlan};
 
 /// Who the provider is and what it may do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +146,23 @@ pub trait LibraryProvider: Send + Sync {
         copy: &CopyRecord,
     ) -> Result<LaunchPlan, ProviderError> {
         let _ = (host, copy);
+        Err(ProviderError::Unsupported)
+    }
+
+    /// What the store client said about the launch of `copy` since
+    /// `since`, while the core waits for the game to show up. `since:
+    /// None` starts reading: the answer gives where the client's words end
+    /// now (asked before the step runs) and says nothing. The core asks
+    /// only for a `ClientCommand` plan and takes the answer as a hint (a
+    /// refusal ends the wait at once, a question holds its clock); without
+    /// it (`Unsupported`, any error) the start timeout alone decides.
+    fn launch_news(
+        &self,
+        host: &dyn HostApi,
+        copy: &CopyRecord,
+        since: Option<ClientCursor>,
+    ) -> Result<ClientNews, ProviderError> {
+        let _ = (host, copy, since);
         Err(ProviderError::Unsupported)
     }
 }

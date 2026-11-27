@@ -183,6 +183,37 @@ fn the_poller_sees_new_processes_and_keeps_old_details() {
     let _ = child.wait();
 }
 
+/// A wait on a process comes back when it ends, not at the end of the wait;
+/// a pid whose start time does not match is not waited for.
+#[cfg(windows)]
+#[test]
+fn a_wait_for_exit_comes_back_when_the_process_ends() {
+    let mut child = helper(&this_exe(), &CHILD_SLEEP_MS.to_string())
+        .spawn()
+        .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
+    let started = find(child.id()).and_then(|p| p.started);
+    assert!(started.is_some());
+    let began = Instant::now();
+    assert!(wait_for_exit(
+        &[(child.id(), started)],
+        Duration::from_secs(60)
+    ));
+    assert!(
+        began.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        began.elapsed()
+    );
+    let _ = child.wait();
+
+    // This test's own process, named with another start time: not the same
+    // process, so the wait only sleeps.
+    let me = std::process::id();
+    let began = Instant::now();
+    let wrong = Some(SystemTime::UNIX_EPOCH);
+    assert!(!wait_for_exit(&[(me, wrong)], Duration::from_millis(200)));
+    assert!(began.elapsed() >= Duration::from_millis(150));
+}
+
 /// The logic is pinned with a fake OS in `poller.rs`; this checks that the
 /// real bare pid list agrees with the real full list often enough for the
 /// shortcut to work. Builds and other tests start processes all the time,

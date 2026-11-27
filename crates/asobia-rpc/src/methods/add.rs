@@ -106,6 +106,12 @@ pub struct AddParams {
     /// most [`MAX_ADD_ARGS`], none with a NUL (no program could get it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    /// 1.6: the guess of [`LibraryIdentify`] the user said yes to (the window's "Is it
+    /// X?"), as it came. The daemon keeps its Steam app and the manifest's name of it, and
+    /// takes the game's pictures and save rules from them; `title` stays the title.
+    /// Missing: added as it is. Only a person's yes sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guess: Option<IdentifyCandidate>,
 }
 
 /// The longest title [`LibraryAdd`] takes.
@@ -118,6 +124,36 @@ pub const MAX_ADD_ARGS: usize = 256;
 pub struct AddResult {
     /// The new game, as `library.list` lists it from now on.
     pub game: GameSummary,
+}
+
+/// `library.identify` (1.6, feature `identify`, a prototype): what game a program may be.
+/// Params: [`InspectParams`]. Only a guess; nothing is changed.
+pub struct LibraryIdentify;
+
+impl Method for LibraryIdentify {
+    const NAME: &'static str = "library.identify";
+    type Params = InspectParams;
+    type Result = IdentifyResult;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentifyResult {
+    /// Best first; empty when nothing matched (or for a Steam game).
+    #[serde(default)]
+    pub candidates: Vec<IdentifyCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentifyCandidate {
+    /// Plain text, as the source names the game.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_app: Option<String>,
+    /// `ludusavi_folder`, `ludusavi_name` or `steam_store`.
+    pub source: String,
+    /// How many save rules the ludusavi manifest has for it here (0: none known).
+    #[serde(default)]
+    pub save_rules: u32,
 }
 
 #[cfg(test)]

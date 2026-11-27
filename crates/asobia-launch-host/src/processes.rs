@@ -12,10 +12,16 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+/// The least time between two looks when a wait comes back early: a game
+/// whose helper processes come and go all the time must not make the
+/// tracker list the processes over and over while it plays.
+pub const MIN_LOOK_GAP: Duration = Duration::from_millis(500);
 
 use asobia_api::{HostPath, LaunchStep};
 use asobia_core::launch::{
-    PortError, PortErrorKind, Processes, Sample, Tracker, TreeSample, Watch,
+    Clock, PortError, PortErrorKind, Processes, Sample, Tracker, TreeSample, Watch,
 };
 use asobia_platform::processes::{
     InstallDirMatcher, LaunchArgs, LaunchEnv, LaunchSpec, ProcessError, ProcessPoller, TrackedTree,
@@ -62,6 +68,8 @@ impl Processes for OsProcesses {
             follow_tree,
             poller: ProcessPoller::new(),
             matcher: matcher(watch),
+            counted: Vec::new(),
+            looked: Instant::now(),
         }))
     }
 }
@@ -74,10 +82,16 @@ struct OsTracker {
     follow_tree: bool,
     poller: ProcessPoller,
     matcher: InstallDirMatcher,
+    /// The processes the last look counted as the game (pid, start time):
+    /// what [`Tracker::wait`] waits on.
+    counted: Vec<(u32, Option<SystemTime>)>,
+    /// When the last look was taken.
+    looked: Instant,
 }
 
 impl Tracker for OsTracker {
     fn sample(&mut self) -> Result<Sample, PortError> {
+        self.looked = Instant::now();
         let processes = self.poller.poll().map_err(port_error)?.to_vec();
         let tree_pids: BTreeSet<u32> = if self.follow_tree {
             self.tree
@@ -88,24 +102,32 @@ impl Tracker for OsTracker {
         } else {
             BTreeSet::new()
         };
-        let in_dirs = self
-            .matcher
-            .find(&processes)
+        let hits = self.matcher.find(&processes);
+        let outside: Vec<_> = hits
             .iter()
             .filter(|hit| !tree_pids.contains(&hit.process.pid))
-            .count();
+            .collect();
+        let in_dirs = outside.len();
+        self.counted = outside
+            .iter()
+            .map(|hit| (hit.process.pid, hit.process.started))
+            .collect();
         let tree = if self.follow_tree {
             // A tree process the poll has not listed yet counts: ending a
             // session late is harmless, ending it early is not.
-            let live = tree_pids
+            let live: Vec<(u32, Option<SystemTime>)> = tree_pids
                 .iter()
-                .filter(|pid| {
-                    let named = processes.iter().find(|p| p.pid == **pid);
-                    named.is_none_or(|p| !self.matcher.is_excluded(&p.exe_name))
+                .filter_map(|pid| {
+                    let named = processes.iter().find(|p| p.pid == *pid);
+                    named
+                        .is_none_or(|p| !self.matcher.is_excluded(&p.exe_name))
+                        .then(|| (*pid, named.and_then(|p| p.started)))
                 })
-                .count();
+                .collect();
+            let count = live.len();
+            self.counted.extend(live);
             Some(TreeSample {
-                live,
+                live: count,
                 all_live: tree_pids.len(),
                 root_exited: self.tree.root_exited(),
             })
@@ -113,6 +135,24 @@ impl Tracker for OsTracker {
             None
         };
         Ok(Sample { tree, in_dirs })
+    }
+
+    /// Waits on the processes the last look counted: an exit wakes it at
+    /// once, so the grace period starts when the game ends, not up to a
+    /// poll later. The look after it decides; a wrong wake only costs a
+    /// look. Real time, not `clock`: this is the system's tracker.
+    fn wait(&mut self, clock: &dyn Clock, most: Duration) {
+        if self.counted.is_empty() {
+            clock.sleep(most);
+            return;
+        }
+        if asobia_platform::processes::wait_for_exit(&self.counted, most) {
+            let gap = MIN_LOOK_GAP.min(most);
+            let since = self.looked.elapsed();
+            if since < gap {
+                std::thread::sleep(gap - since);
+            }
+        }
     }
 }
 
@@ -131,4 +171,32 @@ fn port_error(err: ProcessError) -> PortError {
     };
     // Process errors never hold paths or names (`docs/spec/processes.md`).
     PortError::new(kind, describe(&err))
+}
+
+/// Whether a store client runs now (read-only; nothing is ended): a process whose program
+/// lies in the client's folder `dir`, or, wherever it runs from, one in this session named
+/// like one of `names` (letter case aside on Windows). The second half also catches a client
+/// whose program path the OS hides (an elevated one) or that runs from another copy. Errs
+/// towards "runs": a process list that cannot be read is an error, which callers take as
+/// "runs". The error carries no path.
+pub fn client_running(dir: &HostPath, names: &[&str]) -> Result<bool, String> {
+    let processes = asobia_platform::processes::snapshot().map_err(|e| describe(&e))?;
+    let in_dir = InstallDirMatcher::new([path(dir)]).or_by_name_when_hidden(names);
+    if !in_dir.find(&processes).is_empty() {
+        return Ok(true);
+    }
+    let session = asobia_platform::processes::current_session();
+    let windows = asobia_platform::host_os() == asobia_api::HostOs::Windows;
+    Ok(processes.iter().any(|process| {
+        let name = process.exe_name.to_string_lossy();
+        session.is_some()
+            && process.session == session
+            && names.iter().any(|wanted| {
+                if windows {
+                    wanted.eq_ignore_ascii_case(&name)
+                } else {
+                    *wanted == name
+                }
+            })
+    }))
 }

@@ -34,6 +34,12 @@ class WindowFrame : public QObject, public QAbstractNativeEventFilter
     // with activeFocusOnTab, that accepts mouse buttons, or with a tap, drag, pinch or wheel
     // handler.
     Q_PROPERTY(QList<QObject *> dragAreas READ dragAreas WRITE setDragAreas NOTIFY dragAreasChanged)
+    // The drag areas where a double-click maximises or restores the window, as on a title
+    // bar: those along the window's top. In the others (the rail down the side) a double-click
+    // does nothing. Windows places a window it restores or unsnaps as if the point under the
+    // pointer were in a title bar at its top, so a double-click low on the rail threw the
+    // window down past the screen's edge (27.11.2026).
+    Q_PROPERTY(QList<QObject *> doubleClickAreas READ doubleClickAreas WRITE setDoubleClickAreas NOTIFY doubleClickAreasChanged)
     // The maximise button: Windows 11 shows Snap Layouts while the pointer rests on it, so over
     // it the pointer belongs to the system, and its hover and press arrive here instead.
     Q_PROPERTY(QQuickItem *maximizeButton READ maximizeButton WRITE setMaximizeButton NOTIFY maximizeButtonChanged)
@@ -56,6 +62,8 @@ public:
     void setWindow(QQuickWindow *window);
     QList<QObject *> dragAreas() const;
     void setDragAreas(const QList<QObject *> &areas);
+    QList<QObject *> doubleClickAreas() const;
+    void setDoubleClickAreas(const QList<QObject *> &areas);
     QQuickItem *maximizeButton() const { return m_maximizeButton; }
     void setMaximizeButton(QQuickItem *item);
     bool maximizeHovered() const { return m_maximizeHovered; }
@@ -67,6 +75,9 @@ public:
     // What the pointer at a scene position is over: "maximize", "caption" or "client".
     // The hit test of the system uses the same answer; the smoke test asks it directly.
     Q_INVOKABLE QString hitAt(qreal x, qreal y) const;
+    // What a double-click at a scene position does to the window: "toggle" (maximise or
+    // restore, the system's) or "nothing". The same answer the window gives; for the smoke test.
+    Q_INVOKABLE QString doubleClickAt(qreal x, qreal y) const;
 
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
@@ -74,6 +85,10 @@ signals:
     void nativeChanged();
     void windowChanged();
     void dragAreasChanged();
+    void doubleClickAreasChanged();
+    // The window came to rest at a new size or place (the end of a drag or resize, maximised,
+    // restored): the sizes the system, Qt and the compositor have for it, in words, for the log.
+    void settled(const QString &report);
     void maximizeButtonChanged();
     void maximizeHoveredChanged();
     void maximizePressedChanged();
@@ -84,6 +99,10 @@ signals:
 private:
     enum class Hit { Client, Caption, Maximize };
     Hit hitTest(QPointF scenePos) const;
+    bool togglesOnDoubleClick(QPointF scenePos) const;
+    // After the window came to rest: keeps its top band reachable on its screen (and, after a
+    // restore, the whole window), redraws it at its final size and reports the sizes.
+    void settle(bool restored);
     void setMaximizeHovered(bool hovered);
     void setMaximizePressed(bool pressed);
     void applyBackground();
@@ -92,6 +111,8 @@ private:
     bool m_reducedMotion = false;
     QPointer<QQuickWindow> m_window;
     QList<QPointer<QQuickItem>> m_dragAreas;
+    QList<QPointer<QQuickItem>> m_doubleClickAreas;
+    bool m_zoomed = false;   // maximised at the last WM_SIZE
     QPointer<QQuickItem> m_maximizeButton;
     bool m_maximizeHovered = false;
     bool m_maximizePressed = false;

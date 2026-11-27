@@ -7,6 +7,8 @@
 
 use std::time::Duration;
 
+use asobia_api::ClientSays;
+
 use super::error::LaunchError;
 use super::types::{SessionState, SnapshotRef, Stage};
 
@@ -43,6 +45,10 @@ pub enum Note {
     SessionOpened,
     /// The step ran.
     Started { tracking: Tracking },
+    /// The store client said something new about the launch (written when
+    /// its word changes; a question is also a notice: the user may have to
+    /// answer it in the client's window).
+    Client(ClientSays),
     /// A launcher stub exited within seconds and left nothing in its tree:
     /// the game is followed by its install folder from now on.
     SwitchedToInstallDir,

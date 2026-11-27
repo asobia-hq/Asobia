@@ -28,9 +28,10 @@
 //! |---|---|
 //! | `mod.rs` | [`Launcher`]: start, follow, cancel, the play state of each game |
 //! | `providers.rs` | [`Providers`]: which provider launches a copy |
-//! | `home.rs` | where the saves are, the restores, the device id |
+//! | `home.rs` | where the saves are (the user's rules, else `save_sources`), the restores, the device id |
 //! | `errors.rs` | the pipeline's errors as protocol errors |
 
+mod copies;
 mod errors;
 mod home;
 mod providers;
@@ -43,7 +44,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_api::{HostApi, InstallState, LibraryProvider};
+use asobia_api::{HostApi, HostPath, InstallState, LibraryProvider};
 use asobia_core::launch::{
     CancelFlag, Clock, EventKind, Events, GameId as CoreGameId, LaunchEvent, LaunchOptions,
     LaunchReport, LaunchRequest, Ports, PreSnapshot, Processes, SessionState, Timings, launch,
@@ -72,6 +73,13 @@ use crate::log::Log;
 
 pub use providers::Providers;
 
+use crate::save_sources::SaveSources;
+use home::PlaceholderValues;
+
+/// How long a launch waits for the first scan of the daemon (it brings the guessed save
+/// rules and the account ids).
+const FIRST_SCAN_WAIT: Duration = Duration::from_secs(5);
+
 /// The method name a launch's jobs carry in `job.progress`.
 pub const OPERATION: &str = "game.launch";
 
@@ -83,8 +91,18 @@ pub struct LaunchWorld {
     pub clock: Arc<dyn Clock + Send + Sync>,
     /// Makes the processes port of one launch.
     pub processes: Arc<dyn Fn() -> Box<dyn Processes + Send> + Send + Sync>,
+    /// Whether Steam runs now, given its folder: a restore into Steam Cloud's folder waits
+    /// while it does (decision D27, `docs/spec/restore.md`). Read-only, never ends Steam.
+    pub steam_running: SteamCheck,
     pub timings: Timings,
 }
+
+/// See [`LaunchWorld::steam_running`]. An error reads as "runs".
+pub type SteamCheck = Arc<dyn Fn(&HostPath) -> Result<bool, String> + Send + Sync>;
+
+/// The names of Steam's programs, for [`LaunchWorld::steam_running`]: also seen where the OS
+/// hides a process's path, or when Steam runs from another folder.
+pub const STEAM_PROGRAMS: &[&str] = &["steam.exe", "steamwebhelper.exe", "steam", "steamwebhelper"];
 
 impl LaunchWorld {
     /// The real ones: the system's clocks and processes, the pipeline's own timings.
@@ -92,6 +110,9 @@ impl LaunchWorld {
         Self {
             clock: Arc::new(SystemClock::new()),
             processes: Arc::new(|| Box::new(OsProcesses)),
+            steam_running: Arc::new(|dir| {
+                asobia_launch_host::processes::client_running(dir, STEAM_PROGRAMS)
+            }),
             timings: Timings::default(),
         }
     }
@@ -107,6 +128,8 @@ pub struct LaunchSetup {
     pub vault_dir: PathBuf,
     pub world: LaunchWorld,
     pub log: Arc<Log>,
+    /// Where the saves of games without rules of the user's are (Steam Cloud, ludusavi).
+    pub sources: Arc<SaveSources>,
 }
 
 /// The daemon's launches; see the module docs.
@@ -137,6 +160,9 @@ struct Prepared {
     copy: StoredCopy,
     provider: Arc<dyn LibraryProvider>,
     saves: Option<GameSaves>,
+    /// Whether the launch takes copies of the saves (it has save rules).
+    copies: bool,
+    values: PlaceholderValues,
     lock: File,
 }
 
@@ -178,16 +204,28 @@ impl Launcher {
             return Err(RpcError::new(codes::LAUNCH_ALREADY_RUNNING));
         }
         let (copy, provider) = self.copy_to_launch(&key)?;
-        let saves =
-            home::save_rules(&self.setup.store, &self.setup.data_dir, &key).map_err(|m| {
+        // The guessed rules and the account ids come with the first scan: a launch
+        // right after the daemon started waits for it a little.
+        self.setup.library.wait_ready(FIRST_SCAN_WAIT, || false);
+        let sources = &self.setup.sources;
+        let located = home::save_rules(&self.setup.store, &self.setup.data_dir, &key, sources)
+            .map_err(|m| {
                 self.setup
                     .log
                     .line(&format!("launch: save rules unreadable: {m}"));
                 RpcError::new(codes::LAUNCH_PREFLIGHT_FAILED)
             })?;
-        if saves.is_none() && pre_snapshot != PreSnapshot::Skip {
+        if located.is_none() && pre_snapshot != PreSnapshot::Skip {
             return Err(RpcError::new(codes::LAUNCH_UNKNOWN_SAVE_PATHS));
         }
+        let (saves, game_values) = match located {
+            Some((saves, values)) => (Some(saves), values),
+            None => (None, Vec::new()),
+        };
+        let values = PlaceholderValues {
+            store_user_ids: sources.store_user_ids(&copy.provider.0),
+            game: game_values,
+        };
         let job = JobId(Uuid::now_v7().to_string());
         let cancel = CancelFlag::new();
         // Checked again with the slots held: two calls at once get one launch.
@@ -215,11 +253,13 @@ impl Launcher {
             lock
         };
         let session = Uuid::now_v7();
+        // Without save rules no copy is taken, before or after: the window must not say so.
+        let copies = saves.is_some();
         emit_state(
             bus,
             &game,
             PlayState::Launching,
-            Some(session),
+            Some((session, copies)),
             Timestamp::now(),
         );
         emit_job(bus, &job, &game, JobState::Running, None, None);
@@ -235,6 +275,8 @@ impl Launcher {
             copy,
             provider,
             saves,
+            copies,
+            values,
             lock,
         };
         let launcher = Arc::clone(self);
@@ -385,7 +427,8 @@ impl Launcher {
             setup.store.clone(),
             &setup.data_dir,
             &setup.vault_dir,
-            &launch_of.copy.record,
+            Some(&launch_of.copy.record),
+            &launch_of.values,
         );
         let mut saves = VaultSaves::new(&home, launch_of.saves);
         let mut sessions =
@@ -397,6 +440,7 @@ impl Launcher {
             launcher: &self,
             bus,
             game: launch_of.game.clone(),
+            copies: launch_of.copies,
         };
         let ports = Ports {
             clock: setup.world.clock.as_ref(),
@@ -453,6 +497,7 @@ impl Launcher {
             since: Timestamp::now(),
             playtime_s: Some(playtime_s),
             last_played,
+            copy: None,
         });
         let played_s = report.played.as_secs();
         match (report.state, &report.error) {
@@ -518,6 +563,8 @@ struct BusEvents<'a> {
     launcher: &'a Launcher,
     bus: &'a EventBus,
     game: GameId,
+    /// Sent with each state (`copy`, protocol 1.6).
+    copies: bool,
 }
 
 impl Events for BusEvents<'_> {
@@ -529,7 +576,8 @@ impl Events for BusEvents<'_> {
                     return;
                 };
                 if self.launcher.set_state(&self.game, play) {
-                    emit_state(self.bus, &self.game, play, Some(event.session), event.at);
+                    let session = Some((event.session, self.copies));
+                    emit_state(self.bus, &self.game, play, session, event.at);
                 }
             }
             EventKind::Snapshot(taken) => self.launcher.setup.log.line(&format!(
@@ -565,20 +613,23 @@ fn play_state(state: SessionState) -> Option<PlayState> {
     }
 }
 
+/// A `game.state`; `session`: the play session and whether its launch takes copies of the
+/// saves, while there is one.
 fn emit_state(
     bus: &EventBus,
     game: &GameId,
     state: PlayState,
-    session: Option<Uuid>,
+    session: Option<(Uuid, bool)>,
     at: Timestamp,
 ) {
     let _ = bus.emit::<GameStateEvent>(GameStateChanged {
         game: game.clone(),
         state,
-        session: session.map(|s| s.to_string()),
+        session: session.map(|(s, _)| s.to_string()),
         since: at,
         playtime_s: None,
         last_played: None,
+        copy: session.map(|(_, copies)| copies),
     });
 }
 

@@ -46,11 +46,12 @@ Item {
     readonly property alias coverItem: coverSlot
     readonly property alias body: body
     readonly property alias containerItem: container
-    readonly property alias titleItem: titleText
+    readonly property Item titleItem: titleMarquee.label
+    readonly property alias titleMarquee: titleMarquee
     readonly property alias quickItem: quick
     // The size on screen over the laid-out size (1 at rest), and the cover art (an image or a
     // generated cover).
-    readonly property real shownScale: resize.value
+    readonly property real shownScale: resize.value * fluidScale
     readonly property Item coverArt: coverLoader.item
     readonly property alias previewItem: preview
 
@@ -120,7 +121,7 @@ Item {
     Spring { id: resize; motion: "spatialDefault"; epsilon: 0.001; target: 1 }
     property real _lw: NaN
     onCardWidthChanged: {
-        if (shell.animateReflow && _lastId === gameId && _lw > 0) {
+        if (shell.animateReflow && !_page.stepping && _lastId === gameId && _lw > 0) {
             resize.value = resize.value * _lw / cardWidth
             resize.kick()
         }
@@ -131,11 +132,36 @@ Item {
     property bool entered: !shell.entranceOpen
     Spring { id: enter; motion: "spatialDefault"; epsilon: 0.003; target: card.entered ? 1 : 0 }
 
+    // ---- fluid (a live resize, Library.qml): drawn at the width the row has room for now,
+    // scaled from the laid-out width, moved sideways by its column's share of the difference
+    // and down by its row's share (counted from the row the page holds in place). A step of
+    // the layout changes the laid-out width and place, not what is shown.
+    readonly property Item _page: shell.libraryView
+    readonly property GridView _view: GridView.view
+    readonly property bool _fluid: _page.fluid && _view !== null
+    readonly property int _column: _view ? Math.round(x / _view.cellWidth) : 0
+    readonly property int _row: _view ? Math.round(y / _view.cellHeight) : 0
+    readonly property real fluidScale: _fluid ? _page.fluidW / cardWidth : 1
+    readonly property real fluidDx: _fluid ? _column * (_page.fluidW - cardWidth) : 0
+    readonly property real fluidDy: _fluid ? (_row - _page.anchorRow) * (_page.fluidCellH - _view.cellHeight) : 0
+    // A jump ends the fluid drawing: the card's own springs take over what it added, so the
+    // card flies on from where it is shown.
+    function absorbFluid() {
+        if (!_fluid)
+            return
+        moveX.value += fluidDx
+        moveY.value += fluidDy
+        resize.value *= fluidScale
+        moveX.kick()
+        moveY.kick()
+        resize.kick()
+    }
+
     property real _lx: NaN
     property real _ly: NaN
     property string _lastId: ""
     function _moved() {
-        if (shell.animateReflow && _lastId === gameId && !isNaN(_lx)) {
+        if (shell.animateReflow && !_page.stepping && _lastId === gameId && !isNaN(_lx)) {
             moveX.value += _lx - x
             moveY.value += _ly - y
             moveX.kick()
@@ -205,6 +231,12 @@ Item {
         if (isNaN(_lx))
             _moved()
     }
+    // How many of the card's springs move this frame (the smoke test's resize bench).
+    function springsRunning() {
+        return [lift, corner, tone, moveX, moveY, sink, resize, enter].filter(s => s.running).length
+    }
+    // Flying or scaling to a new place or size on its springs (a reflow), for the smoke test.
+    readonly property bool gliding: moveX.running || moveY.running || resize.running
 
     // For screen readers: one list item per game, "Title, 61 h played, Saves protected".
     // The grid itself is the tab stop; arrows move between cards (see Library.qml).
@@ -243,7 +275,10 @@ Item {
         height: card.cardHeight
         opacity: Math.max(0, Math.min(1, enter.value))
         scale: 0.94 + 0.06 * enter.value
-        transform: Scale { xScale: resize.value; yScale: resize.value }
+        transform: [
+            Scale { xScale: resize.value * card.fluidScale; yScale: resize.value * card.fluidScale },
+            Translate { x: card.fluidDx; y: card.fluidDy }
+        ]
         visible: opacity > 0.001
 
         // A lit card's cover grows by 2 %; its edges move out by growX and growY.
@@ -425,14 +460,15 @@ Item {
             y: card.coverHeight + body.growY + Theme.cardCaptionGap
             width: card.cardWidth * body.coverScaleLit - 2 * Theme.cardCaptionInset
             spacing: 2
-            M3Text {
-                id: titleText
+            // A title too long for the line is elided, and runs like a ticker while the card is
+            // lit (not with less motion).
+            Marquee {
+                id: titleMarquee
                 width: parent.width
                 role: "titleSmall"
                 emphasized: card.active
+                active: card.active
                 text: card.name
-                elide: Text.ElideRight
-                maximumLineCount: 1
                 color: Theme.over(Theme.contentSurface, Theme.contentSecondaryContainer, Math.max(0, Math.min(1, tone.value)))
             }
             M3Text {

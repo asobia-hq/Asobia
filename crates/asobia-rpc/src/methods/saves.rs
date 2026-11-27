@@ -177,3 +177,114 @@ pub struct RestoreParams {
     pub snapshot: SnapshotId,
     pub plan: PlanToken,
 }
+
+// ----- 1.6: where the saves are, the copies of every game, pins -------------
+
+/// `saves.locations` (1.6): where a game's saves are and who said so.
+pub struct SavesLocations;
+
+impl Method for SavesLocations {
+    const NAME: &'static str = "saves.locations";
+    type Params = GameRef;
+    type Result = SaveLocations;
+}
+
+/// `saves.overview` (1.6): every game with copies in the vault.
+pub struct SavesOverview;
+
+impl Method for SavesOverview {
+    const NAME: &'static str = "saves.overview";
+    type Params = crate::method::NoParams;
+    type Result = SavesOverviewResult;
+}
+
+/// `saves.pin` (1.6): keep a copy whatever retention says, or let it go again.
+pub struct SavesPin;
+
+impl Method for SavesPin {
+    const NAME: &'static str = "saves.pin";
+    type Params = PinParams;
+    type Result = crate::method::NoResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SaveLocations {
+    pub game: GameId,
+    /// Whose rules these are: the user's own, or the guessed layers.
+    pub from: LocationsFrom,
+    /// The rules in placeholder form (`<winDocuments>/My Games/Game`), never an
+    /// absolute path.
+    pub rules: Vec<SaveLocation>,
+    /// Steam Cloud lists files that gave no rule: a copy may miss some.
+    #[serde(default)]
+    pub steam_partial: bool,
+    /// Where the ludusavi manifest is now.
+    pub manifest: ManifestState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationsFrom {
+    User,
+    Guessed,
+    /// Nobody knows.
+    None,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveLocation {
+    pub rule: String,
+    /// Every layer that gave the rule, in the order of `save-paths.md`.
+    pub sources: Vec<LocationSource>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationSource {
+    User,
+    SteamCloud,
+    Ludusavi,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManifestState {
+    Loading,
+    Ready,
+    Unavailable,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavesOverviewResult {
+    /// Games with at least one copy, the newest copy first.
+    pub games: Vec<GameCopies>,
+    /// The files of the newest copy of every game together (before
+    /// compression; the vault keeps each content once).
+    pub bytes: u64,
+}
+
+/// One game's copies, in short.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameCopies {
+    pub game: GameId,
+    /// As the library shows it; the game key when the library no longer has it.
+    pub title: String,
+    pub copies: u32,
+    pub pinned: u32,
+    pub last_at: Timestamp,
+    /// The files of the newest copy, before compression.
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PinParams {
+    pub game: GameId,
+    pub snapshot: SnapshotId,
+    pub pinned: bool,
+}

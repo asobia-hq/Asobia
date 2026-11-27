@@ -13,7 +13,8 @@
 //!   -> downloading, not yet:                          {pending: true, progress?}
 //!   -> else a download starts in the background:      {pending: true}
 //!      (media.rs: one variant of at most about 2.5 Mbit/s and its audio,
-//!       every URL https on Steam's video hosts, 80 MB per trailer, 1 GB in all)
+//!       every URL https on Steam's video hosts, 80 MB per trailer, 512 MiB in all;
+//!       it stops when nobody asks for 20 s: the page closed)
 //!   -> a download that failed in the last 10 minutes: net.unavailable
 //!      (30 s when this computer failed, not the network: media.io)
 //! ```
@@ -59,7 +60,7 @@ use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 
 use crate::log::Log;
-use media::{Answer, Caps, MediaCache};
+use media::{Answer, Caps, MediaCache, MediaError};
 use store::{StoreData, VIDEO_HOSTS};
 
 /// Downloads at once.
@@ -317,6 +318,11 @@ impl Trailers {
                             "trailer: downloaded in {} ms",
                             started.elapsed().as_millis()
                         ));
+                    }
+                    // Its page closed: nothing failed, the next opening starts afresh.
+                    Err(MediaError::Abandoned) => {
+                        jobs.remove(&appid);
+                        log.line("trailer: download stopped: nobody follows it (media.abandoned)");
                     }
                     Err(e) => {
                         let wait = if e.is_local() {

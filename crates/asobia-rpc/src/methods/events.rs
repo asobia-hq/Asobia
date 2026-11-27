@@ -113,4 +113,10 @@ pub struct GameStateChanged {
     /// With `idle` after a session (1.4): when it was last played.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_played: Option<Timestamp>,
+    /// With `launching`, `running` and `exiting` (protocol 1.6): whether this launch takes
+    /// copies of the saves. `false` when it runs without (nobody knows where the saves
+    /// are): then `exiting` is no copy being made, only the end of the launch. Missing
+    /// from a daemon before 1.6: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<bool>,
 }
