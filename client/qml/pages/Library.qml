@@ -19,53 +19,118 @@ Item {
     // Room kept free at the right end of the top bar (the window buttons sit there).
     property real trailingInset: 0
 
-    // ---- the grid's layout, in steps
+    // ---- the grid's layout: fluid on screen, laid out in steps
     //
-    // The column count and the card width come from the page width, quantised: the card width
-    // is a multiple of `cardWidthStep`, and what is left of a row stays on the right. The grid
-    // takes a new layout as one step: the cards fly to their new places and change size on
-    // springs (GameCard), the same motion as after a filter change. A step that comes alone
-    // (maximise, snap, the rail growing) is taken at once. While the width keeps changing (a
-    // live resize) the steps are taken at most once per Theme.layoutStep, each from the latest
-    // width, so the grid follows the window without ever relaying out its cards per pixel.
-    // Covers keep a constant size and only scale (GameCard): an image-filled Shape must never
-    // change size every frame (it leaks in Qt 6.11 and 6.12, spike S1).
+    // The column count and the card width come from the page width; at rest the cards fill
+    // the row exactly. While the width keeps changing (a live resize), the cards on screen
+    // follow it every frame, and the grid itself is laid out again only now and then:
+    //
+    // - On screen, every card is drawn at the width the row would give it now (`fluidW`):
+    //   scaled from its laid-out width, moved sideways by its column's share and down by its
+    //   row's share (GameCard's fluid transform), with the row at the top of the view (the
+    //   anchor) held in place. One shared number per frame, no relayout, no springs.
+    // - The grid is laid out again at most once per Theme.layoutStep, at a card width rounded
+    //   down to `cardWidthStep` (a step), and once more at rest at the exact width. The fluid
+    //   transform makes up the difference to the pixel, so a step does not show: the cards do
+    //   not move when it comes (GameCard skips its glide for it).
+    // - A new column count, or a jump of the width (maximise, snap, the rail growing), is a
+    //   real change of the picture: the cards fly to their new places and sizes on springs
+    //   (GameCard), the same motion as after a filter change.
+    //
+    // Until 27.11.2026 the steps were all there was: the cards glided on springs into each
+    // step, about eight a second, which on a 165 Hz screen looked like a grid moving at a far
+    // lower frame rate (the resize bench: the shown card width up to 28 px off the window's,
+    // 58 springs running per frame). Covers keep a constant size and only scale (GameCard):
+    // an image-filled Shape must never change size every frame (it leaks in Qt 6.11 and 6.12,
+    // spike S1).
     readonly property real cardWidthStep: 4
     // The width the layout is chosen for: the page's own, or (from the shell) the width it has
     // once the rail is still.
     property real layoutWidth: width
     property var layout: ({ columns: 2, cardW: 148 })
-    function layoutFor(w, side) {
+    // The layout for width `w`: the exact card width, or with `stepped` one rounded down to a
+    // multiple of cardWidthStep (what is left of a row stays on the right).
+    function layoutFor(w, side, stepped) {
         const gap = Theme.gridGap
         const target = Math.max(148, Math.min(220, w / 9.5))
         const room = w - 2 * side
         const columns = Math.max(2, Math.floor((room + gap) / (target + gap)))
         const exact = (room - (columns - 1) * gap) / columns
-        return { columns: columns, cardW: Math.max(cardWidthStep, Math.floor(exact / cardWidthStep) * cardWidthStep) }
+        return { columns: columns,
+                 cardW: stepped ? Math.max(cardWidthStep, Math.floor(exact / cardWidthStep) * cardWidthStep) : exact }
     }
-    // Takes the layout for the current width now. True when it changed.
-    function takeLayout() {
-        const next = layoutFor(layoutWidth, side)
+    // The card width the row has room for now, with the layout's columns, and the row height
+    // that goes with it. Set by widthMoved (not a binding: on a jump the cards must take the
+    // width they were drawn at, before it changes).
+    property real fluidW: 148
+    readonly property real fluidCellH: fluidW * 1.5 + Theme.cardTextHeight + Theme.gridGap + 8
+    // True while the cards are drawn at fluidW (a live resize); false at rest.
+    property bool fluid: false
+    // The row held in place while fluid: the one at the top of the view when it began.
+    property int anchorRow: 0
+    // True while a step lays the grid out (the cards keep their place on screen meanwhile).
+    property bool stepping: false
+
+    // Lays the grid out for `next` without a change on screen: the fluid transform makes up
+    // for it, and the view keeps the anchor row where it was.
+    function stepTo(next) {
         if (next.columns === layout.columns && next.cardW === layout.cardW)
-            return false
+            return
+        const before = cards.cellHeight
+        stepping = true
+        layout = next
+        cards.forceLayout()
+        const shift = anchorRow * (cards.cellHeight - before)
+        if (fluid && shift !== 0)
+            cards.contentY += shift
+        stepping = false
+    }
+    // A change the picture shows (new columns, a jump): the cards take what the fluid
+    // transform added into their own springs, and fly to the exact layout.
+    function jumpTo(next) {
+        if (fluid) {
+            for (const c of cards.contentItem.children)
+                if (c.absorbFluid !== undefined)
+                    c.absorbFluid()
+            fluid = false
+        }
         if (cards.count > 0)
             shell.allowReflow()
         layout = next
-        return true
+        fluidW = next.cardW
     }
     function widthMoved() {
         if (layoutWidth <= 0)
             return
+        const stepped = layoutFor(layoutWidth, side, true)
+        const exact = layoutFor(layoutWidth, side, false)
+        const jump = stepped.columns !== layout.columns || Math.abs(exact.cardW - fluidW) > Theme.layoutJump
+        layoutRest.restart()
+        if (jump) {
+            jumpTo(exact)
+            layoutStep.pending = false
+            layoutStep.restart()
+            return
+        }
+        if (!fluid) {
+            const top = cards.contentY + cards.topMargin
+            anchorRow = Math.max(0, Math.floor(top / cards.cellHeight))
+            fluid = true
+        }
+        fluidW = exact.cardW
         if (layoutStep.running) {
             layoutStep.pending = true
             return
         }
-        takeLayout()
+        stepTo(stepped)
         layoutStep.start()
     }
     onLayoutWidthChanged: widthMoved()
     onSideChanged: widthMoved()
-    Component.onCompleted: layout = layoutFor(layoutWidth, side)
+    Component.onCompleted: {
+        layout = layoutFor(layoutWidth, side, false)
+        fluidW = layout.cardW
+    }
     Timer {
         id: layoutStep
         property bool pending: false
@@ -74,8 +139,19 @@ Item {
             if (!pending)
                 return
             pending = false
-            page.takeLayout()
+            page.stepTo(page.layoutFor(page.layoutWidth, page.side, true))
             restart()
+        }
+    }
+    // At rest: the exact layout, drawn as laid out.
+    Timer {
+        id: layoutRest
+        interval: Theme.layoutStep
+        onTriggered: {
+            layoutStep.stop()
+            layoutStep.pending = false
+            page.stepTo(page.layoutFor(page.layoutWidth, page.side, false))
+            page.fluid = false
         }
     }
 

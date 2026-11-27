@@ -173,21 +173,17 @@
             <source>Saves</source>
             <translation>Saves</translation>
         </message>
-        <message id="nav.mods">
-            <source>Mods</source>
-            <translation>Mods</translation>
-        </message>
-        <message id="nav.stores">
-            <source>Stores</source>
-            <translation>Stores</translation>
-        </message>
         <message id="nav.continue">
             <source>Continue</source>
             <translation>Continue</translation>
         </message>
-        <message id="nav.continue_game">
-            <source>Continue: %1</source>
-            <translation>Continue: %1</translation>
+        <message id="nav.continue_played">
+            <source>Continue “%1”, %2 played</source>
+            <translation>Continue “%1”, %2 played</translation>
+        </message>
+        <message id="nav.continue_named">
+            <source>Continue “%1”</source>
+            <translation>Continue “%1”</translation>
         </message>
         <message id="nav.expand">
             <source>Expand the rail</source>
@@ -220,22 +216,6 @@
         <message id="soon.saves.body">
             <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
             <translation>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</translation>
-        </message>
-        <message id="soon.mods.title">
-            <source>Mods that never harm the game</source>
-            <translation>Mods that never harm the game</translation>
-        </message>
-        <message id="soon.mods.body">
-            <source>Mods go on at launch and come off after you quit. The game folder stays clean.</source>
-            <translation>Mods go on at launch and come off after you quit. The game folder stays clean.</translation>
-        </message>
-        <message id="soon.stores.title">
-            <source>Every store in one library</source>
-            <translation>Every store in one library</translation>
-        </message>
-        <message id="soon.stores.body">
-            <source>Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves.</source>
-            <translation>Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves.</translation>
         </message>
         <message id="game.back">
             <source>Back to the library</source>

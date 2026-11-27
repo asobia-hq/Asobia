@@ -320,6 +320,22 @@ pub mod qobject {
         #[cxx_name = "gameName"]
         fn game_name(self: &Backend, id: &QString) -> QString;
 
+        /// The game's cover as the card shows it (a `file:` URL, "" for none or a game the
+        /// library does not have): the rail's Continue shows it small.
+        #[qinvokable]
+        #[cxx_name = "gameCover"]
+        fn game_cover(self: &Backend, id: &QString) -> QString;
+
+        /// The hue (0..1) of the game's generated cover, -1 for a game the library does not have.
+        #[qinvokable]
+        #[cxx_name = "gameHue"]
+        fn game_hue(self: &Backend, id: &QString) -> f64;
+
+        /// The game's play time in seconds as the listing has it, -1 for a game it does not have.
+        #[qinvokable]
+        #[cxx_name = "gamePlaytime"]
+        fn game_playtime(self: &Backend, id: &QString) -> f64;
+
         /// Asks the daemon what the game's page shows besides the listing (`game.get`, each
         /// time the page opens); answers with `detailsReady`, also when it cannot ask.
         #[qinvokable]
@@ -1828,6 +1844,31 @@ impl qobject::Backend {
             .find(|r| r.id == id)
             .map(|r| QString::from(&r.name))
             .unwrap_or_default()
+    }
+
+    pub fn game_cover(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| QString::from(&r.cover))
+            .unwrap_or_default()
+    }
+
+    pub fn game_hue(&self, id: &QString) -> f64 {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map_or(-1.0, |r| r.hue)
+    }
+
+    pub fn game_playtime(&self, id: &QString) -> f64 {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map_or(-1.0, |r| r.playtime_s as f64)
     }
 
     pub fn play_state_of(&self, id: &QString) -> QString {

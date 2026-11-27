@@ -98,9 +98,13 @@ Window {
         // The strip above the pane with the library's top bar, and the navigation rail: their
         // empty parts move the window (as in the Zen browser), their buttons stay the app's.
         dragAreas: [titleBand, rail]
+        // A double-click maximises or restores only along the top, as on a title bar; on the
+        // rail it does nothing (cpp/window_frame.h).
+        doubleClickAreas: [titleBand]
         maximizeButton: windowControls.maximizeButton
         // What the system shows in strips a live resize uncovers, before Qt draws them.
         background: app.color
+        onSettled: report => appBackend.log("window: " + report)
     }
 
     Backend {
@@ -266,9 +270,13 @@ Window {
     }
     // A new sort moves the rows (Backend.setFilter): the cards in view fly to their new places
     // on their springs, as after a filter change, and the ones that come into view rise in.
-    // The current card stays on the same game, so the keyboard focus does too. With the focus
-    // on a card the grid scrolls to it; otherwise it goes to the top. A library too big to
-    // move row by row (Backend's MAX_SORT_MOVES) is reset instead and plays the entrance wave.
+    // The current card stays on the same game, so the keyboard focus does too. While the
+    // keyboard drives and the focus is on a card, the grid scrolls to that card; otherwise
+    // (a click on the sort buttons: they take no focus, so it stays on the card it was on)
+    // the grid goes to the top and its first card becomes the current one. Following the
+    // current card after a click threw the grid to wherever that game landed, often the very
+    // end (27.11.2026). A library too big to move row by row (Backend's MAX_SORT_MOVES) is
+    // reset instead and plays the entrance wave.
     property bool sortChanging: false
     property bool cardsArriving: false
     function setSort(s) {
@@ -277,7 +285,8 @@ Window {
         sort = s
         const was = grid.currentItem
         const current = was ? was.gameId : ""
-        const focused = was !== null && was.activeFocus
+        const focused = was !== null && was.activeFocus && Theme.keyboard
+        const onCards = was !== null && was.activeFocus
         // Elsewhere (the sort buttons) the focus stays: the grid gives it to its current card
         // whenever that card's row moves.
         const focusWas = activeFocusItem
@@ -285,7 +294,7 @@ Window {
         sortChanging = true
         appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), accountsOf(filters), sort)
         sortChanging = false
-        if (current !== "") {
+        if (!onCards || focused) {
             const row = appBackend.indexOf(current)
             if (row >= 0 && grid.currentIndex !== row)
                 grid.currentIndex = row
@@ -298,8 +307,15 @@ Window {
         else
             libraryPage.scrollToTop()
         grid.forceLayout()
+        // After the layout: the grid takes the rows' moves only then, and the current index
+        // moves with its row (read before, it still says where the row was).
+        if (onCards && !focused && grid.count > 0)
+            grid.currentIndex = 0
+        // The layout may have moved the view after the rows moved: the top stays the top.
+        if (!focused)
+            libraryPage.scrollToTop()
         cardsArriving = false
-        if (focused)
+        if (onCards)
             libraryPage.focusCards()
         else if (focusWas && activeFocusItem !== focusWas)
             focusWas.forceActiveFocus()
@@ -749,18 +765,23 @@ Window {
                 //% "Library"
                 { icon: "stadia_controller", label: qsTrId("nav.library") },
                 //% "Saves"
-                { icon: "cloud_sync", label: qsTrId("nav.saves") },
-                //% "Mods"
-                { icon: "layers", label: qsTrId("nav.mods") },
-                //% "Stores"
-                { icon: "storefront", label: qsTrId("nav.stores") }
+                { icon: "cloud_sync", label: qsTrId("nav.saves") }
+                // Mods and Stores come back once their pages have something in them.
             ]
+            // Continue: the last played game's cover (not there without a last game).
+            readonly property string lastId: appBackend.startId
+            readonly property real lastPlaytime: app.playtimeOf(lastId, appBackend.gamePlaytime(lastId))
+            continueShown: lastId !== "" && appBackend.gameName(lastId) !== ""
+            continueTitle: appBackend.startName
+            continueCover: lastId !== "" ? appBackend.gameCover(lastId) : ""
+            continueHue: Math.max(0, appBackend.gameHue(lastId))
             //% "Continue"
             continueLabel: qsTrId("nav.continue")
-            continueTip: appBackend.startName !== ""
-                         //% "Continue: %1"
-                         ? qsTrId("nav.continue_game").arg(appBackend.startName)
-                         : qsTrId("nav.continue")
+            continueTip: lastPlaytime > 0
+                         //% "Continue “%1”, %2 played"
+                         ? qsTrId("nav.continue_played").arg(appBackend.startName).arg(Format.playtime(lastPlaytime))
+                         //% "Continue “%1”"
+                         : qsTrId("nav.continue_named").arg(appBackend.startName)
             //% "Expand the rail"
             expandTip: qsTrId("nav.expand")
             //% "Collapse the rail"
@@ -865,20 +886,6 @@ Window {
                         //% "A snapshot before every launch, rollback in one click and moving between computers through your own drive."
                         body: qsTrId("soon.saves.body")
                     },
-                    {
-                        shape: "clover4", icon: "layers",
-                        //% "Mods that never harm the game"
-                        title: qsTrId("soon.mods.title"),
-                        //% "Mods go on at launch and come off after you quit. The game folder stays clean."
-                        body: qsTrId("soon.mods.body")
-                    },
-                    {
-                        shape: "sunny", icon: "storefront",
-                        //% "Every store in one library"
-                        title: qsTrId("soon.stores.title"),
-                        //% "Steam comes first. Epic, GOG, Game Pass and Prism will sit on the same shelves."
-                        body: qsTrId("soon.stores.body")
-                    },
                 ]
                 readonly property var page: pages[Math.max(1, rail.current)] || pages[1]
                 shape: page.shape
@@ -940,7 +947,7 @@ Window {
         }
 
         // Play's questions and failures (launch without a copy, an incomplete copy, what went
-        // wrong): a modal sheet like the filters'.
+        // wrong): a dialog in the middle of the window.
         LaunchSheet {
             id: launchSheet
             anchors.fill: parent

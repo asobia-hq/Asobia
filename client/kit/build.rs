@@ -36,6 +36,8 @@ const COMPONENTS: &[&str] = &[
     "qml/EmptyState.qml",
     "qml/Snackbar.qml",
     "qml/ModalSheet.qml",
+    "qml/ModalDialog.qml",
+    "qml/Marquee.qml",
     "qml/WindowButton.qml",
     "qml/VideoSurface.qml",
     "qml/VideoLayer.qml",

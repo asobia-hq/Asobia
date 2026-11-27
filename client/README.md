@@ -57,8 +57,8 @@ client/
     parts/GridScrollBar.qml the grid's scrollbar
     parts/FallbackCover.qml generated cover for games without art
     parts/FilterSheet.qml   the library's filters in a modal bottom sheet
-    parts/LaunchSheet.qml   Play's questions and failures (launch without a copy, ...)
-    parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the sheet
+    parts/LaunchSheet.qml   Play's questions and failures (launch without a copy, ...), a dialog
+    parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the dialog
     parts/WindowControls.qml minimise, maximise or restore, close
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
     qml/Theme.qml           every token: colour roles, corners, motion, type, timing
@@ -69,7 +69,10 @@ client/
     shaders/roundclip.frag  the clip, compiled with Qt's qsb by kit/build.rs
     qml/Switch.qml          the M3 Expressive switch (icon on the thumb)
     qml/SettingRow.qml      a row of a settings list; SectionHeader.qml, a section's head
-    qml/...                 buttons, chips, badge, rail, search bar, sheet, snackbar, shapes,
+    qml/ModalDialog.qml     questions and warnings: a dialog in the middle of the window
+    qml/ModalSheet.qml      the bottom sheet (the filters; kept for a phone-sized window)
+    qml/Marquee.qml         a line that runs like a ticker when it does not fit (card titles)
+    qml/...                 buttons, chips, badge, rail, search bar, snackbar, shapes,
                             the brand mark
     assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0), subset
   assets/trailers/          synthetic trailers for the fake daemon and the smoke test
@@ -165,7 +168,8 @@ daemon makes a copy of the saves first, has the game's store start it (Steam:
 follows the daemon's events on a thread of its own (`launch_link.rs`, once per connection):
 the button says Starting…, Playing, Saving a copy…, then Play again, and the card's and the
 page's play time move on with the session. What the daemon cannot do at once opens
-`parts/LaunchSheet.qml`: a game whose saves nobody knows asks "Launch without a copy?" (Launch
+`parts/LaunchSheet.qml`, a dialog in the middle of the window (kit `ModalDialog`; on a desktop
+questions never come up from the bottom): a game whose saves nobody knows asks "Launch without a copy?" (Launch
 calls again with `pre_snapshot: "skip"`), a copy that would miss files says how many and asks
 (`"allow_incomplete"`), anything else is said in words, with Try again when trying again can
 help. Nothing in the window ends a game. No Steam game has save rules yet, so every Steam game
@@ -186,7 +190,7 @@ library's Add game button (`parts/AddGame.qml`, `src/add_game.rs`). While a file
 over the window an overlay says what will happen, judged by the file's name alone: "Let go, and
 I'll add the game" for a program, a shortcut or a `.url`, a calm refusal for anything else or
 for several files. The drop (or the pick) goes to the daemon (`library.inspect`, protocol 1.5,
-`docs/spec/ipc.md`, "Adding games"), and a sheet shows the card it will be (the generated cover
+`docs/spec/ipc.md`, "Adding games"), and a dialog shows the card it will be (the generated cover
 with the program's icon, in the icon's colour), the suggested title in a field with the focus,
 the program's name, and Add / Cancel; a file that is already in the library (the same program,
 a Steam game's own) offers Open instead, a Steam link says Steam's games come by themselves.
@@ -275,10 +279,10 @@ and the snapshots, the art ends in exactly the page's colour; on Back the conten
 before the window has shrunk much and the window lands on the cover; a game with only a
 cover, one with nothing (the game's colours) and one that is not installed (Download, the
 title in words) get their stand-ins; with less motion the page only fades, at the pane's
-size, and the library neither recedes nor blurs; and in a live resize (80 frames) the grid follows
-in layout steps, at most one per
-`Theme.layoutStep`, with card widths on the step, the cards gliding and scaling into each, and
-the layout fitting the width at rest; then ten random drags (seeded by `ASOBIA_SMOKE_SEED`, or
+size, and the library neither recedes nor blurs; and in a live resize (80 frames) the cards
+follow the window every frame (a card's shown width is the width the row has room for), the grid
+is laid out again at most once per `Theme.layoutStep`, a new column count makes the cards glide
+and scale on springs, and at rest the layout fits the width exactly; then ten random drags (seeded by `ASOBIA_SMOKE_SEED`, or
 the clock; the seed is logged) stop at random widths and moments, and at rest the grid must
 show the layout computed fresh for the final width: the page's layout, the columns GridView
 really lays out and every card's slot (one `settle:` line per drag in the log). The settings
@@ -512,7 +516,14 @@ approach as Windows Terminal and Microsoft's "Support snap layouts" guide):
   above the content pane and its top bar (the library's, or the game page's header), and the
   navigation rail (its empty parts, as in the Zen browser; its buttons stay the app's). The
   library's top bar is an item over the grid, so the bar's empty parts drag the window also
-  where cards have scrolled in under it.
+  where cards have scrolled in under it. A double-click maximises or restores only along the
+  top (`WindowFrame.doubleClickAreas`); on the rail it does nothing (`WM_NCLBUTTONDBLCLK` is
+  dropped there): Windows places a window it restores or unsnaps as if the point under the
+  pointer were in a title bar at its top, and a double-click low on the rail threw the window
+  down past the screen's edge. After a drag, a resize or a restore (`WM_EXITSIZEMOVE`,
+  `WM_SIZE`) the window keeps its top band on a screen (a restored window all of it, where it
+  fits), asks Qt for a frame at its final size and logs the sizes the system, Qt and the
+  compositor have for it (`window:` lines; for the Alt+Tab picture, see the notes below).
 - `WM_ERASEBKGND` (also with the system frame): a live resize uncovers strips of the window
   before Qt draws them. Qt answers this message without painting, so Windows showed them white;
   they are painted in `WindowFrame.background`, bound to the window's colour (it follows the
@@ -532,6 +543,13 @@ Layouts, the shadow, the corners, Win+arrows, Alt+Space, DPI changes, several mo
 self-hiding taskbar, Windows 10 (its 1 px top border may be missing there). Snap Layouts
 zones narrower than the window's minimum width (960 px) cannot hold it; Microsoft suggests a
 minimum of at most 500.
+
+The Alt+Tab picture: on 27.11.2026 the author saw it squeezed into the window's size before a
+resize. Not reproduced here (nothing may take the screen or the focus during checks), so not
+known to be fixed: the window now asks for a fresh frame at its final size whenever it comes to
+rest, and logs what the system (`client`), Qt and the compositor (`shown`,
+`DWMWA_EXTENDED_FRAME_BOUNDS`) take its size to be. If the picture is still squeezed, the
+`window:` lines in the log tell which of the three lags behind.
 
 `Theme.reducedMotion` comes from the system ("Animation effects" off on Windows): the window
 buttons then keep their colour changes and drop the shape morph.

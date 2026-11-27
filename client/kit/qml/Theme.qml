@@ -339,6 +339,7 @@ QtObject {
     readonly property real iconDisplay: 64
     readonly property real iconPlay: 26                // quick play on a game card
     readonly property real iconSwitch: 16              // the check or cross on a switch's thumb
+    readonly property real iconBadge: 14               // a play badge in the corner of a small cover
 
     // ------------------------------------------------------------------ extra corners
     readonly property real cornerCardActive: 24        // a hovered or focused game card
@@ -365,6 +366,18 @@ QtObject {
     readonly property int videoRestartDelay: 300       // a stream that ended starts again after this, times the quick ends so far
     readonly property int videoQuickEnd: 2000          // a stream that ends this soon after it started ended "at once"
     readonly property int videoQuickEndsMost: 3        // that many ends at once in a row: the player gives up
+    // A title too long for its line runs like a ticker while its card is lit (kit Marquee):
+    // it waits this long first and at each lap's start, then moves at this speed (px/s),
+    // with this much room between the end and its next start.
+    readonly property int marqueeDelay: 900
+    readonly property real marqueeSpeed: 44
+    readonly property real marqueeGap: 40
+
+    // ------------------------------------------------------------------ dialogs
+    readonly property real dialogEnterScale: 0.92      // a dialog grows from this into place
+    // The rail's Continue: the last game's cover, small, and how much it grows under the pointer.
+    readonly property real railCoverWidth: 48
+    readonly property real railCoverGrow: 1.06
 
     // ------------------------------------------------------------------ opening a game
     // The game page grows out of the pressed cover ("Растущая 2.0"; Game.qml, Main.qml).
@@ -410,10 +423,13 @@ QtObject {
     readonly property real windowGlyph: 10            // box of a window button's glyph (px)
     readonly property real windowGlyphStroke: 1.5      // its line width
     readonly property real windowGlyphCorner: 2        // corners of the maximise square
-    // While the window is being resized, the library grid takes a new layout (column count,
-    // card size) at most this often; the cards then glide into it on springs (a wait between
-    // steps, not motion).
+    // While the window is being resized, the library grid is laid out again at most this
+    // often (the cards on screen follow every frame meanwhile), and this long after the last
+    // change it takes its exact layout at rest (a wait between steps, not motion).
     readonly property int layoutStep: 120
+    // A card width that changes by more than this (px) from one frame to the next is a jump
+    // (maximise, snap), not a drag: the cards glide into it on springs instead of following.
+    readonly property real layoutJump: 12
     // One line of a mouse wheel notch in the library grid (px); a notch scrolls the system's
     // lines per notch (3 by default) of these.
     readonly property real wheelLine: 40

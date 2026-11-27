@@ -27,6 +27,7 @@
 #include "window_frame.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 
 #include <algorithm>
@@ -90,6 +91,10 @@ constexpr DWORD kImmersiveDarkMode = 20;      // DWMWA_USE_IMMERSIVE_DARK_MODE (
 // A self-hiding taskbar shows itself when the pointer touches its screen edge; a maximised
 // window covering that edge would block it, so the window leaves this many pixels free.
 constexpr int kAutoHideTaskbarGap = 2;
+// After a move, resize or restore, this much of the window's top (logical px) stays on its
+// screen, and this much of its width.
+constexpr int kReachableBand = 64;
+constexpr int kReachableGrip = 96;
 
 // Thickness of the resize border at the window's DPI, in physical pixels.
 int resizeBorder(HWND hwnd)
@@ -197,6 +202,109 @@ void WindowFrame::setDragAreas(const QList<QObject *> &areas)
             m_dragAreas.append(item);
     }
     emit dragAreasChanged();
+}
+
+QList<QObject *> WindowFrame::doubleClickAreas() const
+{
+    QList<QObject *> areas;
+    for (const auto &area : m_doubleClickAreas) {
+        if (area)
+            areas.append(area);
+    }
+    return areas;
+}
+
+void WindowFrame::setDoubleClickAreas(const QList<QObject *> &areas)
+{
+    m_doubleClickAreas.clear();
+    for (QObject *area : areas) {
+        if (auto *item = qobject_cast<QQuickItem *>(area))
+            m_doubleClickAreas.append(item);
+    }
+    emit doubleClickAreasChanged();
+}
+
+bool WindowFrame::togglesOnDoubleClick(QPointF scenePos) const
+{
+    if (hitTest(scenePos) != Hit::Caption)
+        return false;
+    return std::any_of(m_doubleClickAreas.cbegin(), m_doubleClickAreas.cend(),
+                       [scenePos](const QPointer<QQuickItem> &area) { return showsAt(area, scenePos); });
+}
+
+QString WindowFrame::doubleClickAt(qreal x, qreal y) const
+{
+    return togglesOnDoubleClick(QPointF(x, y)) ? QStringLiteral("toggle") : QStringLiteral("nothing");
+}
+
+void WindowFrame::settle(bool restored)
+{
+#ifdef Q_OS_WIN
+    const HWND hwnd = static_cast<HWND>(m_hwnd);
+    if (!hwnd || !m_window || IsIconic(hwnd))
+        return;
+    RECT outer{};
+    GetWindowRect(hwnd, &outer);
+    // What shows of the window (without the invisible resize borders), where it may be.
+    RECT shown = outer;
+    DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &shown, sizeof(shown));
+    const UINT dpi = GetDpiForWindow(hwnd);
+    // The top band (the window's own title area) stays on a screen, and enough of the window
+    // beside it to take hold of. A window whose band is on some screen (also one above or
+    // beside this one) is left where the user put it, unless it was just restored.
+    const int band = MulDiv(kReachableBand, static_cast<int>(dpi), 96);
+    const int grip = MulDiv(kReachableGrip, static_cast<int>(dpi), 96);
+    const POINT bandMiddle{(shown.left + shown.right) / 2, shown.top + band / 2};
+    const bool bandOnScreen = MonitorFromPoint(bandMiddle, MONITOR_DEFAULTTONULL) != nullptr;
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!IsZoomed(hwnd) && (restored || !bandOnScreen)
+        && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        const RECT &work = monitor.rcWork;
+        int dx = 0;
+        int dy = 0;
+        if (restored) {
+            // Restored from maximised: the whole window on its screen, as far as it fits (its
+            // top left corner wins over its bottom right one).
+            if (shown.right > work.right)
+                dx = work.right - shown.right;
+            if (shown.left + dx < work.left)
+                dx = work.left - shown.left;
+            if (shown.bottom > work.bottom)
+                dy = work.bottom - shown.bottom;
+        } else if (shown.right < work.left + grip) {
+            dx = work.left + grip - shown.right;
+        } else if (shown.left > work.right - grip) {
+            dx = work.right - grip - shown.left;
+        }
+        if (shown.top + dy < work.top)
+            dy = work.top - shown.top;
+        else if (shown.top + dy > work.bottom - band)
+            dy = work.bottom - band - shown.top;
+        if (dx != 0 || dy != 0) {
+            SetWindowPos(hwnd, nullptr, outer.left + dx, outer.top + dy, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+            OffsetRect(&shown, dx, dy);
+        }
+    }
+    // A frame at the final size, so what the compositor keeps of the window (its picture in
+    // Alt+Tab) is of this size.
+    m_window->requestUpdate();
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    const qreal ratio = m_window->devicePixelRatio();
+    emit settled(QStringLiteral("%1, client %2x%3, Qt %4x%5 at %6, shown %7x%8")
+                     .arg(IsZoomed(hwnd) ? QStringLiteral("maximised") : QStringLiteral("normal"))
+                     .arg(client.right - client.left)
+                     .arg(client.bottom - client.top)
+                     .arg(qRound(m_window->width() * ratio))
+                     .arg(qRound(m_window->height() * ratio))
+                     .arg(ratio)
+                     .arg(shown.right - shown.left)
+                     .arg(shown.bottom - shown.top));
+#else
+    Q_UNUSED(restored);
+#endif
 }
 
 void WindowFrame::setMaximizeButton(QQuickItem *item)
@@ -383,13 +491,42 @@ bool WindowFrame::nativeEventFilter(const QByteArray &eventType, void *message, 
             setMaximizePressed(false);
         }
         return false;
-    case WM_NCLBUTTONDOWN:
     case WM_NCLBUTTONDBLCLK:
+        if (msg->wParam == HTCAPTION) {
+            // Only the drag areas along the top maximise and restore like a title bar; a
+            // double-click elsewhere (the rail) does nothing and is not passed on.
+            POINT point{GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam)};
+            ScreenToClient(hwnd, &point);
+            const qreal ratio = m_window->devicePixelRatio();
+            if (togglesOnDoubleClick(QPointF(point.x / ratio, point.y / ratio)))
+                return false;
+            return answer(0);
+        }
+        if (msg->wParam != HTMAXBUTTON)
+            return false;
+        setMaximizePressed(true);
+        return answer(0);
+    case WM_NCLBUTTONDOWN:
         if (msg->wParam != HTMAXBUTTON)
             return false;
         // Not to the system: it would draw an old-style caption button and track it itself.
         setMaximizePressed(true);
         return answer(0);
+    case WM_SIZE: {
+        // Maximised, or back from it: once Qt has taken the new size, settle (above).
+        const bool zoomed = msg->wParam == SIZE_MAXIMIZED;
+        const bool restored = m_zoomed && msg->wParam == SIZE_RESTORED;
+        if (msg->wParam == SIZE_MAXIMIZED || msg->wParam == SIZE_RESTORED) {
+            if (zoomed != m_zoomed)
+                QTimer::singleShot(0, this, [this, restored] { settle(restored); });
+            m_zoomed = zoomed;
+        }
+        return false;
+    }
+    case WM_EXITSIZEMOVE:
+        // The end of a drag or a live resize (snapping included).
+        QTimer::singleShot(0, this, [this] { settle(false); });
+        return false;
     case WM_NCLBUTTONUP:
         if (msg->wParam != HTMAXBUTTON)
             return false;

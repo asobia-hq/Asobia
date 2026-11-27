@@ -180,7 +180,7 @@ Item {
             root.view = f.kind
             titleInput.text = f.title
             sheet.open = true
-            // After the sheet's own first focus (ModalSheet): the title is what one edits.
+            // After the sheet's own first focus (ModalDialog): the title is what one edits.
             Qt.callLater(root.focusTitle)
         }
         function onGameAdded(path, id, errorKind, errorGame) {
@@ -289,7 +289,10 @@ Item {
             role: "surface"
             opacity: 0.95 * veil.value
         }
-        // Where it can go: the window's whole content, in a dashed frame.
+        // Where it can go: the window's whole content, in a dashed frame. The curve renderer
+        // smooths the dashes' edges itself; the geometry renderer drew them without any
+        // antialiasing (jagged corners and dash ends, 27.11.2026), and a multisampled layer
+        // the size of the window would cost far more.
         Shape {
             id: frame
             x: 16
@@ -297,7 +300,7 @@ Item {
             width: overlay.width - 32
             height: overlay.height - 32
             opacity: veil.value
-            preferredRendererType: Shape.GeometryRenderer
+            preferredRendererType: Shape.CurveRenderer
             ShapePath {
                 strokeWidth: 2
                 strokeColor: overlay.welcome ? Theme.primary : Theme.outline
@@ -387,7 +390,10 @@ Item {
     }
 
     // ================================================================ the sheet
-    ModalSheet {
+    // A question (what to call the game, add it?), so a dialog in the middle of the window
+    // (kit ModalDialog), not a bottom sheet. The name `sheet` stays: the smoke test and the
+    // shell know it by it.
+    ModalDialog {
         id: sheet
         anchors.fill: parent
         maxWidth: 600
