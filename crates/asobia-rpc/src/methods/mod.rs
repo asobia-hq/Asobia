@@ -31,6 +31,7 @@
 //! | `trailers.cache.clear` (1.2) | [`NoParams`](crate::method::NoParams) | [`media::TrailerCacheCleared`] |
 //! | `library.inspect` (1.5) | [`add::InspectParams`] | [`add::InspectResult`] |
 //! | `library.add` (1.5) | [`add::AddParams`] | [`add::AddResult`] |
+//! | `library.identify` (1.6) | [`add::InspectParams`] | [`add::IdentifyResult`] |
 //! | `saves.locations` (1.6) | [`GameRef`] | [`saves::SaveLocations`] |
 //! | `saves.overview` (1.6) | [`NoParams`](crate::method::NoParams) | [`saves::SavesOverviewResult`] |
 //! | `saves.pin` (1.6) | [`saves::PinParams`] | [`NoResult`](crate::method::NoResult) |

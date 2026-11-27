@@ -15,7 +15,9 @@ use asobia_platform::opener::Opener;
 use asobia_rpc::error::codes;
 use asobia_rpc::method::{NoParams, NoResult};
 use asobia_rpc::methods::GameRef;
-use asobia_rpc::methods::add::{AddParams, InspectParams, LibraryAdd, LibraryInspect};
+use asobia_rpc::methods::add::{
+    AddParams, InspectParams, LibraryAdd, LibraryIdentify, LibraryInspect,
+};
 use asobia_rpc::methods::jobs::{JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
@@ -64,6 +66,8 @@ pub const FEATURES: &[&str] = &[
     // 1.6: `saves.overview`, `saves.list`, `saves.locations`, `saves.pin`,
     // `saves.restore.plan`, `saves.restore`, `saves.undo` (launch/copies.rs).
     "saves",
+    // 1.6: `library.identify` (identify.rs, a prototype).
+    "identify",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -77,6 +81,8 @@ pub struct Services {
     pub log: Arc<Log>,
     /// The games added by hand: `library.inspect`, `library.add`.
     pub manual: Arc<ManualGames>,
+    /// `library.identify` (1.6, a prototype).
+    pub identifier: Arc<crate::identify::Identifier>,
 }
 
 pub fn router(library: Arc<Library>, services: Services) -> Router {
@@ -143,6 +149,7 @@ fn add_game_methods(library: Arc<Library>, services: &Services) -> Router {
     let (inspector, adder) = (Arc::clone(&library), library);
     let (inspect, add) = (Arc::clone(&services.manual), Arc::clone(&services.manual));
     let (inspect_log, add_log) = (Arc::clone(&services.log), Arc::clone(&services.log));
+    let identifier = Arc::clone(&services.identifier);
     Router::new()
         .method::<LibraryInspect, _>(move |params: InspectParams, ctx| {
             ready(&inspector, ctx)?;
@@ -151,6 +158,9 @@ fn add_game_methods(library: Arc<Library>, services: &Services) -> Router {
         .method::<LibraryAdd, _>(move |params: AddParams, ctx| {
             ready(&adder, ctx)?;
             add.add(&adder, &params, &add_log)
+        })
+        .method::<LibraryIdentify, _>(move |params: InspectParams, _| {
+            identifier.identify(&params.path)
         })
 }
 

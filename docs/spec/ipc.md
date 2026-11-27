@@ -467,6 +467,7 @@ client does not know read as `unknown`.
 | `trailers.cache.get` (1.2, feature `trailer_cache`) | `{}` | `{bytes: u64, trailers: u32, limit_bytes: u64}` | |
 | `trailers.cache.clear` (1.2, feature `trailer_cache`) | `{}` | `{freed_bytes: u64, left_bytes: u64}` | |
 | `library.inspect` (1.5, feature `add_games`) | `{path: string}` | `InspectResult` | `add.unsupported_file`, `add.not_found`, `add.broken_shortcut`, `add.not_a_program`, `add.other_link`, `add.not_local`, `add.unreadable`, `add.not_saved` |
+| `library.identify` (1.6, feature `identify`, a prototype) | `{path: string}` | `{candidates: {title: string, steam_app?: string, source: "ludusavi_folder" \| "ludusavi_name" \| "steam_store", save_rules: u32}[]}` (best first, at most 3; empty for a Steam game or no match) | those of `library.inspect` |
 | `saves.overview` (1.6, feature `saves`) | `{}` | `SavesOverview` | `saves.vault_unavailable` |
 | `saves.locations` (1.6, feature `saves`) | `{game: GameId}` | `SaveLocations` | `library.unknown_game` |
 | `saves.pin` (1.6, feature `saves`) | `{game: GameId, snapshot: SnapshotId, pinned: bool}` | `{}` | `library.unknown_game`, `saves.unknown_snapshot`, `saves.vault_unavailable` |
@@ -1028,7 +1029,7 @@ which is always correct, only less live.
   `saves.list`, `saves.locations`, `saves.pin`, `saves.restore.plan`,
   `saves.restore` and `saves.undo` so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games` and `saves`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves` and `identify`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6.
@@ -1036,6 +1037,18 @@ which is always correct, only less live.
   in-process fake daemon of the window answers `library.list`,
   `game.get`, `game.launch`, `jobs.cancel`, `library.inspect`,
   `library.add` and the 1.6 `saves.*` methods with made-up data.
+- Guessing a game added by hand (1.6, `library.identify`, a prototype,
+  `crates/asobia-daemon/src/identify.rs`): the ludusavi manifest by the
+  names of the program's folders (its install folder) and by the title,
+  loosely (letter case, marks and punctuation do not count); only when it
+  knows nothing, the Steam store's public search
+  (`https://store.steampowered.com/api/storesearch/?term=<title>&l=english&cc=US`,
+  no key, at most 256 KiB, 3 at once then one every 2 s), and only an
+  answer whose name matches loosely. The store is asked with the title
+  alone, never with a folder name or a title equal to the user's profile
+  folder name. Nothing is applied: the window has no "Is it X?" yet, and
+  taking a guess (its title, art, description, save rules) is not built.
+  PCGamingWiki's own API is not asked.
 - Restores (1.6): the daemon does not call `Vault::recover_restores` at
   start yet, so a restore cut off by a crash leaves its game refused
   (`saves.game_busy`) until `asobia vault recover` runs. `saves.list`

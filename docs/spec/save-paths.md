@@ -351,6 +351,11 @@ entry that gave a rule.
   name. Names are compared exactly: letter case counts and Unicode is not
   normalised (about 56 names in the manifest differ from another only in
   case). An alias is followed one step.
+- For guessing what a game added by hand is (never to apply rules on its
+  own): by a loose name or a loose install folder name (`loose_key`:
+  lower case, only letters and digits of any script, `&` as `and`, so
+  `DOOM™ Eternal` and `Doom: Eternal` are one key). Aliases are not in
+  these lookups; several games may share a key, and all are returned.
 
 ### Refused paths
 

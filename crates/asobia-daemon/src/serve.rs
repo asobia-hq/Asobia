@@ -177,6 +177,7 @@ pub fn run_with_launch(
         Arc::clone(&log),
     );
 
+    let identify_fetch = Arc::clone(&outside.fetch);
     spawn_ludusavi(
         config.data_dir.clone(),
         Arc::clone(&outside.fetch),
@@ -202,6 +203,10 @@ pub fn run_with_launch(
         launcher: Arc::clone(&launcher),
         log: Arc::clone(&log),
         manual,
+        identifier: Arc::new(crate::identify::Identifier::new(
+            Arc::clone(&sources),
+            Arc::clone(&identify_fetch),
+        )),
     };
     let server = Arc::new(
         Server::new(
