@@ -11,6 +11,11 @@ import Asobia.App
 //   incomplete copy    -> "Launch with an incomplete copy?"   Launch: play(id, "allow_incomplete")
 //   any other failure  -> what went wrong in words, with Try again when trying again can help
 //
+// One sheet for every game: while it asks about or tells of one game, a failure of another
+// launch (one that ran in the background and ended now) waits in `waiting` and comes when
+// the sheet closes. It never takes the place of what the user is looking at (it once
+// turned the question about the game just pressed into the failure of an earlier one).
+//
 // The button on the card and on the page shows the rest (Format.playLabel): starting, playing,
 // saving a copy, then Play again with the new play time. Nothing here ever ends a game.
 ModalSheet {
@@ -27,6 +32,9 @@ ModalSheet {
     property int missing: -1
     // The demand the failed launch was made with, for Try again.
     property string policy: "required"
+    // Failures of other games that came while the sheet was open: [{ id, kind, missing }],
+    // one per game, oldest first.
+    property var waiting: []
 
     readonly property string gameName: game ? game.name : ""
     readonly property bool canRetry: mode !== "error" || sheet.retryable(kind)
@@ -40,7 +48,8 @@ ModalSheet {
         if (mode === "incomplete")
             //% "Launch with an incomplete copy?"
             return qsTrId("launch.incomplete.title")
-        if (kind === "launch.tracking_lost" || kind === "launch.post_snapshot_failed")
+        if (kind === "launch.tracking_lost" || kind === "launch.tracking_lost.no_copy"
+                || kind === "launch.post_snapshot_failed")
             //% "Something's off with “%1”"
             return qsTrId("launch.trouble.title").arg(gameName)
         //% "“%1” didn't start"
@@ -70,7 +79,8 @@ ModalSheet {
         backend.play(g.gameId, demand)
     }
 
-    // A launch of `id` did not go: ask, or say what went wrong.
+    // A launch of `id` did not go: ask, or say what went wrong; later, when the sheet is busy
+    // with another game.
     function failed(id, errorKind, missingItems) {
         const name = backend.gameName(id)
         if (errorKind === "launch.already_running") {
@@ -81,6 +91,14 @@ ModalSheet {
             shell.notify(qsTrId("shell.no_launch").arg(name), "info")
             return
         }
+        if (open && game && game.gameId !== id) {
+            waiting = waiting.filter(w => w.id !== id)
+                             .concat([{ id: id, kind: errorKind, missing: missingItems }])
+            return
+        }
+        show(id, name, errorKind, missingItems)
+    }
+    function show(id, name, errorKind, missingItems) {
         game = { gameId: id, name: name }
         kind = errorKind
         missing = missingItems
@@ -89,10 +107,22 @@ ModalSheet {
         open = true
     }
 
+    // The next failure that waited, once the sheet is closed.
+    function next() {
+        if (open || waiting.length === 0)
+            return
+        const w = waiting[0]
+        waiting = waiting.slice(1)
+        show(w.id, backend.gameName(w.id), w.kind, w.missing)
+    }
+    onOpenChanged: if (!open) Qt.callLater(next)
+
     function retryable(k) {
-        return ["launch.busy", "launch.game_not_seen", "launch.pre_snapshot_failed",
-                "launch.session_store_failed", "launch.preflight_failed", "link.timeout",
-                "link.disconnected", "protocol.busy"].indexOf(k) >= 0
+        return ["launch.busy", "launch.game_not_seen", "launch.game_not_seen.client_started",
+                "launch.store_refused.not_owned", "launch.store_refused.other",
+                "launch.pre_snapshot_failed", "launch.session_store_failed",
+                "launch.preflight_failed", "link.timeout", "link.disconnected",
+                "protocol.busy"].indexOf(k) >= 0
     }
 
     // What the sheet says, for its mode and kind.
@@ -116,12 +146,22 @@ ModalSheet {
         case "launch.busy": return qsTrId("launch.error.busy").arg(n)
         //% "The game didn't show up. If its store shows a window, finish there and press Play again."
         case "launch.game_not_seen": return qsTrId("launch.error.game_not_seen")
+        //% "The store says it started the game, but I don't see it running from the game's folder. Maybe it closed at once, or it runs from somewhere else, and then I can't follow it."
+        case "launch.game_not_seen.client_started": return qsTrId("launch.error.game_not_seen_started")
+        //% "The store won't start “%1”: the account you're signed in to there doesn't have it. Sign in to the account that has the game, then press Play again."
+        case "launch.store_refused.not_owned": return qsTrId("launch.error.store_refused_not_owned").arg(n)
+        //% "The store says “%1” isn't installed. Have a look at the game there."
+        case "launch.store_refused.not_installed": return qsTrId("launch.error.store_refused_not_installed").arg(n)
+        //% "The store wouldn't start “%1”. Its window may say why."
+        case "launch.store_refused.other": return qsTrId("launch.error.store_refused_other").arg(n)
         //% "The game asks for administrator rights, and then I can't follow it. Start it from its store for now."
         case "launch.needs_elevation": return qsTrId("launch.error.needs_elevation")
         //% "The copy of the saves didn't work, so the game didn't start. Your saves are as they were."
         case "launch.pre_snapshot_failed": return qsTrId("launch.error.pre_snapshot_failed")
         //% "I can't follow the game any more. It may still be running; I'll make the copy of its saves next time."
         case "launch.tracking_lost": return qsTrId("launch.error.tracking_lost")
+        //% "I can't follow the game any more. It may still be running."
+        case "launch.tracking_lost.no_copy": return qsTrId("launch.error.tracking_lost_no_copy")
         //% "The game closed, but the copy of its saves after it didn't work. Your saves are as the game left them."
         case "launch.post_snapshot_failed": return qsTrId("launch.error.post_snapshot_failed")
         //% "The game's store gave me no way to start it."

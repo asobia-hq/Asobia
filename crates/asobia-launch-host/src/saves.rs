@@ -255,6 +255,10 @@ impl Saves for VaultSaves<'_> {
         print.hash(&mut hasher);
         Ok(hasher.finish())
     }
+
+    fn knows_paths(&mut self, _game: &GameId) -> bool {
+        self.game.is_some()
+    }
 }
 
 /// The snapshot id in a manifest file name

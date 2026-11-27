@@ -141,6 +141,16 @@ pub fn outer_job_kills_games() -> bool {
     os::outer_job_kills_games()
 }
 
+/// Waits up to `most` for one of `watched` (pid and start time, as a poll
+/// listed them) to end, and says whether one did. Only a hint for when to
+/// look again: the next poll tells what runs. A pid reused since the poll
+/// (another start time) is not waited for; processes that cannot be opened
+/// are not either. On Windows a wait on process handles; on Linux it only
+/// sleeps for now.
+pub fn wait_for_exit(watched: &[(u32, Option<SystemTime>)], most: std::time::Duration) -> bool {
+    os::wait_for_exit(watched, most)
+}
+
 /// The session of this process, in the sense of [`ProcessInfo::session`].
 pub fn current_session() -> Option<u32> {
     os::current_session()

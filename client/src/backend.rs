@@ -752,6 +752,10 @@ pub struct BackendRust {
     /// Games whose trailer is being followed now, each with its flag: set, that follower
     /// stops (the page opened again and asks anew).
     trailers_asked: HashMap<String, Arc<AtomicBool>>,
+    /// Games whose launch now takes no copy of the saves (the daemon said `copy: false`,
+    /// protocol 1.6): the window then never says a copy is being made, and words the
+    /// launch's failures without one.
+    launches_without_copy: std::collections::HashSet<String>,
     /// Colours taken from covers, by game id, with the cover each came from (a reload with a
     /// new cover asks again). `None`: the cover gave none, the game wears its own hue.
     cover_seeds: HashMap<String, (String, Option<Argb>)>,
@@ -811,6 +815,7 @@ impl Default for BackendRust {
             sort: SORT_BY_NAME,
             link: None,
             trailers_asked: HashMap::new(),
+            launches_without_copy: std::collections::HashSet::new(),
             cover_seeds: HashMap::new(),
             seed_worker: None,
             hero_sample: None,
@@ -1241,6 +1246,13 @@ impl qobject::Backend {
         {
             let mut r = self.as_mut().rust_mut();
             r.rows = rows;
+            // A launch the window knows takes no copy ends without one (see apply_news).
+            let without_copy = r.launches_without_copy.clone();
+            for row in r.rows.iter_mut() {
+                if row.play_state == "exiting" && without_copy.contains(&row.id) {
+                    row.play_state = "finishing";
+                }
+            }
             r.visible = view.visible;
             r.listing_seq = listing_seq;
         }
@@ -1871,7 +1883,26 @@ impl qobject::Backend {
                 state,
                 playtime_s,
                 last_played,
+                copy,
             } => {
+                match copy {
+                    Some(false) => {
+                        self.as_mut()
+                            .rust_mut()
+                            .launches_without_copy
+                            .insert(game.clone());
+                    }
+                    Some(true) => {
+                        self.as_mut().rust_mut().launches_without_copy.remove(&game);
+                    }
+                    None => {}
+                }
+                // Honest words: with no copy to make, the end of a launch is only that.
+                let state = if state == "exiting" && self.launches_without_copy.contains(&game) {
+                    "finishing"
+                } else {
+                    state
+                };
                 // Older than the listing on screen: it already shows this or a later state.
                 if seq <= self.listing_seq {
                     return;
@@ -1899,7 +1930,12 @@ impl qobject::Backend {
                 let last = last_played.map_or(-1.0, |t| t as f64);
                 self.play_state_changed(QString::from(&game), QString::from(state), playtime, last);
             }
-            News::Failed { game, refusal } => {
+            News::Failed { game, mut refusal } => {
+                let without_copy = self.as_mut().rust_mut().launches_without_copy.remove(&game);
+                if without_copy && refusal.kind == "launch.tracking_lost" {
+                    // "I'll make the copy next time" would not be true.
+                    refusal.kind = "launch.tracking_lost.no_copy".to_owned();
+                }
                 crate::log(&format!("launch failed: {}", refusal.kind));
                 let missing = refusal
                     .missing

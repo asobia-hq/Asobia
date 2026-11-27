@@ -19,8 +19,16 @@
 //! - **Exit:** nothing present for the whole grace period. Final. A game
 //!   that restarts itself with a gap longer than the grace period looks
 //!   exited too (see `docs/spec/launch.md`).
+//! - **The store client's words** ([`Presence::heard`]), while the game is
+//!   not seen yet: any word starts the start timeout again (the client is
+//!   at work: a cold start, an update, the cloud); a question in its own
+//!   window holds the clock while it waits for the user, for at most
+//!   `ask_hold` in all; once it says it started the game, the game has
+//!   `after_started` to show up in the folders.
 
 use std::time::Duration;
+
+use asobia_api::ClientSays;
 
 use super::journal::Tracking;
 use super::ports::Sample;
@@ -41,7 +49,8 @@ pub enum Seen {
     Exited { sure: bool },
     /// Nothing ever showed up within the start timeout, and nothing we
     /// started ran: there is nothing to take an "after" snapshot of.
-    NeverShowedUp,
+    /// `client_started`: the store client said it started the game.
+    NeverShowedUp { client_started: bool },
 }
 
 /// The rules, with what the caller decided at the start.
@@ -51,6 +60,23 @@ pub struct Rules {
     pub start_timeout: Duration,
     pub stub_window: Duration,
     pub handoff_wait: Duration,
+    /// How long the game may take to show up once the store client said it
+    /// started it (never more than `start_timeout`).
+    pub after_started: Duration,
+    /// The most a question of the store client holds the start timeout, in
+    /// all.
+    pub ask_hold: Duration,
+}
+
+/// What the store client says now, as the waiting sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Client {
+    Quiet,
+    /// Waiting for the user since this look (monotonic).
+    Asking {
+        since: Duration,
+    },
+    Started,
 }
 
 /// The game's presence over the session.
@@ -69,6 +95,9 @@ pub struct Presence {
     gone_since: Option<Duration>,
     switched: bool,
     exited: bool,
+    client: Client,
+    /// How long questions of the client held the clock so far.
+    asked_for: Duration,
 }
 
 impl Presence {
@@ -86,6 +115,44 @@ impl Presence {
             gone_since: None,
             switched: false,
             exited: false,
+            client: Client::Quiet,
+            asked_for: Duration::ZERO,
+        }
+    }
+
+    /// Whether the game is still awaited for the first time (not seen yet,
+    /// no hand-over): only then do the store client's words matter.
+    pub fn awaiting_start(&self) -> bool {
+        !self.exited && !self.switched && self.waiting_since.is_some()
+    }
+
+    /// Whether the store client waits for the user now.
+    #[cfg(test)]
+    pub fn client_asking(&self) -> bool {
+        matches!(self.client, Client::Asking { .. })
+    }
+
+    /// A word of the store client at `now` (see the module docs). A
+    /// refusal is the caller's: it ends the launch.
+    pub fn heard(&mut self, said: ClientSays, now: Duration) {
+        if !self.awaiting_start() {
+            return;
+        }
+        self.hold_question(now);
+        self.client = match said {
+            ClientSays::Asking => Client::Asking { since: now },
+            ClientSays::Started => Client::Started,
+            _ => Client::Quiet,
+        };
+        // The client is at work: the wait starts again from its word.
+        self.waiting_since = Some(now);
+    }
+
+    /// Ends a question's hold at `now`, adding it to the total.
+    fn hold_question(&mut self, now: Duration) {
+        if let Client::Asking { since } = self.client {
+            self.asked_for += now.saturating_sub(since);
+            self.client = Client::Quiet;
         }
     }
 
@@ -117,6 +184,7 @@ impl Presence {
         if tree_live > 0 || sample.in_dirs > 0 {
             self.waiting_since = None;
             self.gone_since = None;
+            self.hold_question(now);
             return (Seen::Running, switched_now);
         }
         if let Some(since) = self.waiting_since {
@@ -126,8 +194,17 @@ impl Presence {
                 self.waiting_since = Some(now);
                 return (Seen::NotSeenYet, switched_now);
             }
+            if let Client::Asking { since: asked } = self.client
+                && self.asked_for + now.saturating_sub(asked) < self.rules.ask_hold
+            {
+                // The client waits for the user: its clock does not run.
+                self.waiting_since = Some(now);
+                return (Seen::NotSeenYet, switched_now);
+            }
             let limit = if self.switched {
                 self.rules.handoff_wait
+            } else if self.client == Client::Started {
+                self.rules.after_started.min(self.rules.start_timeout)
             } else {
                 self.rules.start_timeout
             };
@@ -138,7 +215,9 @@ impl Presence {
             let seen = if self.something_ran {
                 Seen::Exited { sure: false }
             } else {
-                Seen::NeverShowedUp
+                Seen::NeverShowedUp {
+                    client_started: self.client == Client::Started,
+                }
             };
             return (seen, switched_now);
         }
@@ -173,6 +252,8 @@ mod tests {
             start_timeout: s(60),
             stub_window: s(10),
             handoff_wait: s(60),
+            after_started: s(20),
+            ask_hold: s(600),
         }
     }
 
@@ -335,7 +416,72 @@ mod tests {
     fn a_store_game_that_never_shows_up_is_never_seen() {
         let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
         assert_eq!(p.observe(&dirs(0), s(30)).0, Seen::NotSeenYet);
-        assert_eq!(p.observe(&dirs(0), s(60)).0, Seen::NeverShowedUp);
+        assert_eq!(p.observe(&dirs(0), s(60)).0, NEVER);
+    }
+
+    const NEVER: Seen = Seen::NeverShowedUp {
+        client_started: false,
+    };
+
+    /// A cold store client: its words come late, and each starts the
+    /// wait again.
+    #[test]
+    fn the_client_at_work_starts_the_wait_again() {
+        let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
+        assert_eq!(p.observe(&dirs(0), s(50)).0, Seen::NotSeenYet);
+        p.heard(ClientSays::Working, s(55));
+        assert_eq!(p.observe(&dirs(0), s(100)).0, Seen::NotSeenYet);
+        assert_eq!(p.observe(&dirs(0), s(114)).0, Seen::NotSeenYet);
+        assert_eq!(p.observe(&dirs(0), s(115)).0, NEVER);
+    }
+
+    /// A question in the client's window holds the clock, for at most
+    /// `ask_hold` in all; an answer lets it run again.
+    #[test]
+    fn a_question_of_the_client_holds_the_wait() {
+        let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
+        p.heard(ClientSays::Asking, s(2));
+        assert!(p.client_asking());
+        for t in (4..500).step_by(2) {
+            assert_eq!(p.observe(&dirs(0), s(t)).0, Seen::NotSeenYet, "{t}");
+        }
+        p.heard(ClientSays::Working, s(500));
+        assert!(!p.client_asking());
+        assert_eq!(p.observe(&dirs(0), s(559)).0, Seen::NotSeenYet);
+        assert_eq!(p.observe(&dirs(0), s(560)).0, NEVER);
+
+        // A question nobody answers holds the clock 600 s, then the timeout runs.
+        let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
+        p.heard(ClientSays::Asking, s(0));
+        for t in (2..=600).step_by(2) {
+            assert_eq!(p.observe(&dirs(0), s(t)).0, Seen::NotSeenYet, "{t}");
+        }
+        assert_eq!(p.observe(&dirs(0), s(657)).0, Seen::NotSeenYet);
+        assert_eq!(p.observe(&dirs(0), s(660)).0, NEVER);
+    }
+
+    /// Once the client says it started the game, the game has
+    /// `after_started` to show up in its folder.
+    #[test]
+    fn a_game_the_client_started_must_show_up_soon() {
+        let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
+        p.heard(ClientSays::Started, s(10));
+        assert_eq!(p.observe(&dirs(0), s(29)).0, Seen::NotSeenYet);
+        assert_eq!(
+            p.observe(&dirs(0), s(30)).0,
+            Seen::NeverShowedUp {
+                client_started: true
+            }
+        );
+        // Seen in time: a game like any other, and later words change nothing.
+        let mut p = Presence::new(rules(), Tracking::InstallDir, false, s(0));
+        p.heard(ClientSays::Started, s(10));
+        assert_eq!(p.observe(&dirs(1), s(12)).0, Seen::Running);
+        assert!(!p.awaiting_start());
+        p.heard(ClientSays::Asking, s(13));
+        assert!(!p.client_asking());
+        assert_eq!(p.observe(&dirs(0), s(14)).0, Seen::Exiting);
+        assert_eq!(p.observe(&dirs(0), s(18)).0, SURE);
     }
 
     #[test]

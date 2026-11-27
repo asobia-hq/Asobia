@@ -60,7 +60,10 @@ pub use host::{
     RegistryValue,
 };
 pub use ids::{AccountId, ExternalId, ProviderId};
-pub use launch::{LaunchExpectations, LaunchPlan, LaunchStep, TrackingHint};
+pub use launch::{
+    ClientCursor, ClientNews, ClientRefusal, ClientSays, LaunchExpectations, LaunchPlan,
+    LaunchStep, TrackingHint,
+};
 pub use path::HostPath;
 pub use provider::{
     AccountsReport, Capability, LibraryProvider, Permission, PlaytimeRecord, PlaytimeReport,

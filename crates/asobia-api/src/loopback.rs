@@ -24,7 +24,7 @@ use crate::host::{
     DirEntry, FsStat, HostApi, HostError, HostOs, KnownDir, RegistryKey, RegistryValue,
 };
 use crate::ids::ProviderId;
-use crate::launch::LaunchPlan;
+use crate::launch::{ClientCursor, ClientNews, LaunchPlan};
 use crate::path::HostPath;
 use crate::provider::{
     AccountsReport, LibraryProvider, PlaytimeReport, ProviderDescriptor, ScanReport, ScanRequest,
@@ -191,6 +191,22 @@ impl<P: LibraryProvider> LibraryProvider for LoopbackProvider<P> {
     ) -> Result<LaunchPlan, ProviderError> {
         match self.call(host, ProviderCall::LaunchPlan(Box::new(copy.clone())))? {
             ProviderReply::LaunchPlan(plan) => Ok(plan),
+            _ => Err(ProviderError::Protocol),
+        }
+    }
+
+    fn launch_news(
+        &self,
+        host: &dyn HostApi,
+        copy: &CopyRecord,
+        since: Option<ClientCursor>,
+    ) -> Result<ClientNews, ProviderError> {
+        let call = ProviderCall::LaunchNews {
+            copy: Box::new(copy.clone()),
+            since,
+        };
+        match self.call(host, call)? {
+            ProviderReply::LaunchNews(news) => Ok(news),
             _ => Err(ProviderError::Protocol),
         }
     }

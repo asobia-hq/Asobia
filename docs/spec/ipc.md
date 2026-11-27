@@ -396,13 +396,14 @@ Every failed call answers with this error object:
 | 3008 | `launch.session_store_failed` | yes | the play session could not be recorded; nothing started |
 | 3009 | `launch.spawn_failed` | no | the game, or its store's client, could not be started |
 | 3010 | `launch.needs_elevation` | no | the game asks for administrator rights |
-| 3011 | `launch.game_not_seen` | yes | the store's client never brought the game up (it may still) |
+| 3011 | `launch.game_not_seen` | yes | the store's client never brought the game up (it may still); 1.6: `params.client_started` true when the client said it started it (the game runs from elsewhere, or closed at once) |
 | 3012 | `launch.tracking_lost` | no | looking at the processes kept failing; the game may still run |
 | 3013 | `launch.post_snapshot_failed` | no | the copy after the game failed; the one before and the game's files are intact |
 | 3014 | `launch.plan_invalid` | no | the store's plan names a path that cannot be used (`params.what`) |
 | 3015 | `launch.not_launchable` | no | no installed copy of the game from a store this daemon launches |
 | 3016 | `launch.store_not_found` | no | the game's store client (Steam) is not on this computer |
 | 3017 | `launch.busy` | yes | another Asobia program holds the game now (a restore, a launch from the command line) |
+| 3018 | `launch.store_refused` | yes | 1.6: the store's client said it will not start the game; `params.reason`: `not_owned` (the account signed in to the client does not own it), `not_installed` or `other`. Nothing started |
 
 Ranges: 1xxx protocol and core (14xx settings, 15xx adding games), 2xxx saves, 3xxx launch, 4xxx providers,
 5xxx plugins. A code never changes meaning once released.
@@ -575,7 +576,12 @@ and bidirectional formatting characters dropped, letters that draw nothing
 (Hangul fillers U+3164, U+115F, U+1160, U+FFA0, the blank Braille pattern
 U+2800, variation selectors) dropped, at most two combining marks on one
 letter, spaces joined, at most 64 characters; a name with nothing visible
-left is no name (the window shows "Unnamed account"). It is personal
+left is no name (the window shows "Unnamed account"). An account that has
+no name at all in `loginusers.vdf` (Steam drops the accounts the user
+signed out of, but keeps their `userdata` folder) is not listed, and a game
+that is not installed and that no named account played is not in the
+library (27.11.2026; the database keeps such accounts, and their saves
+still count for `<storeUserId>`). The name is personal
 data: it goes over the channel because the window shows it, and into no
 log, error or file of the daemon (the database keeps it, see `store.md`).
 `GameAccount`'s `Debug` hides it.
@@ -647,10 +653,19 @@ and hands the window a local file:
    that plays an entry never has it moved away. A folder without
    `entry.json` is a download: only the run that is downloading it hands it
    out (never a later run), and it is removed once nothing wrote to it for
-   5 minutes. The cache keeps at most 1 GiB counted on disk, at start and
-   after each download; the least recently played go first (a `played`
-   mark, set by each answer that hands the entry or a view of it to a
-   window). Protected from that: the 3 entries last handed out within 10
+   5 minutes. The cache keeps at most 512 MiB counted on disk (about 10 to
+   20 trailers; 1 GiB before 27.11.2026), at start and after each download;
+   the least recently played go first (a `played` mark, set by each answer
+   that hands the entry or a view of it to a window). An entry not played
+   for 14 days goes at the next trim whatever room is left: a game whose
+   page is not opened again keeps no trailer. A download that no `game.trailer`
+   asked about for 20 s stops and its folder goes (`media.abandoned` in
+   the log, not a failure: the next ask downloads anew): the window asks
+   every second while it follows one and stops when its page closes, so a
+   page opened for a moment no longer fills the cache with a whole
+   trailer. Asks that went on for 2 minutes before they stopped are the
+   window's own limit (it follows a download for 150 s), not a closed page:
+   that download goes on. Protected from that: the 3 entries last handed out within 10
    minutes, and only while the cache is under twice its cap; an entry
    never handed out is never protected. An entry another one of the game
    replaced goes as soon as it is not protected. An evicted entry loses
@@ -857,15 +872,22 @@ a copy?" and calls again with `"skip"`.
 
 The job reports through `job.progress` (`operation: "game.launch"`): `running` when it
 starts, then one final event. `done` carries `LaunchResult`; `failed` the pipeline's
-error (3001 to 3014, the numbers and keys of `asobia_core::launch::LaunchError`; a
-provider's "not launchable" and "store not found" as 3015 and 3016; an incomplete copy
-with `params.missing` and `params.too_many`); `cancelled` after `jobs.cancel`. The game's
+error (3001 to 3014 and 3018, the numbers and keys of `asobia_core::launch::LaunchError`;
+a provider's "not launchable" and "store not found" as 3015 and 3016; an incomplete copy
+with `params.missing` and `params.too_many`; 1.6: a refusal of the store's client as 3018
+with `params.reason`, and `params.client_started` with 3011); `cancelled` after
+`jobs.cancel`. The game's
 state goes with `game.state`: `launching` (checks, the copy before, the store starting
 the game, a launcher stub handing over), `running` (also while the game is briefly gone
 within the grace period), `exiting` (the game exited; waiting for the files, the copy
 after) and `idle` at the end, with the game's play time and last play
-(`playtime_s`, `last_played`) and without a session. `game.get` and `library.list` say
-the same `state`. `jobs.cancel` stops following the game and never ends it: the session
+(`playtime_s`, `last_played`) and without a session. From 1.6 every state of a launch
+(`launching`, `running`, `exiting`) carries `copy`: `false` when the launch takes no
+copy of the saves at all (nobody knows where they are, and the user said to launch
+without one). The window then never says it is copying or has copied: `exiting` is only
+the end of the launch (with no save rules the daemon does not wait for files either). A
+daemon before 1.6 sends no `copy`; the window then words `exiting` as before.
+`game.get` and `library.list` say the same `state`. `jobs.cancel` stops following the game and never ends it: the session
 is closed with the time so far, and no copy is taken after it (the game may still run).
 
 ```ts
@@ -943,7 +965,7 @@ confirmation first.
 | Event | Payload |
 |---|---|
 | `job.progress` | `JobProgress` |
-| `game.state` | `{game: GameId, state: PlayState, session?: string, since: Time, playtime_s?: u64, last_played?: Time}` (1.4: the last two with `idle` after a session) |
+| `game.state` | `{game: GameId, state: PlayState, session?: string, since: Time, playtime_s?: u64, last_played?: Time, copy?: bool}` (1.4: `playtime_s` and `last_played` with `idle` after a session; 1.6: `copy` with the states of a launch, see "Launching") |
 
 ```ts
 type JobProgress = {

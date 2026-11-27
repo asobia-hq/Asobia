@@ -74,6 +74,9 @@ pub(super) struct LiveState {
     pub(super) ended: bool,
     /// How long a new view holds back.
     hold: Duration,
+    /// The window's asks for this download: when the current run of them began and when
+    /// the last came (`Live::asked`, `Live::abandoned`). `None`: none yet.
+    asks: Option<(Instant, Instant)>,
 }
 
 /// A download of this run, shared by its thread and the answers.
@@ -93,15 +96,43 @@ struct Write {
 }
 
 impl Live {
+    /// A new download, started because a window asked for it now.
     pub(super) fn new(dir: PathBuf, source: String, hold: Duration) -> Live {
+        let now = Instant::now();
         Live {
             dir,
             source,
             state: Mutex::new(LiveState {
                 hold,
+                asks: Some((now, now)),
                 ..LiveState::default()
             }),
             writing: Mutex::new(()),
+        }
+    }
+
+    /// A window asked how this download stands at `now`. Asks closer together than
+    /// `gap` are one run of them (one page following it); a later one starts a new run.
+    pub(super) fn asked(&self, now: Instant, gap: Duration) {
+        let mut state = self.lock();
+        state.asks = Some(match state.asks {
+            Some((first, last)) if now.saturating_duration_since(last) < gap => (first, now),
+            _ => (now, now),
+        });
+    }
+
+    /// Nobody wants this download any more: no ask for `gap`, and the asks stopped
+    /// before `follow_limit` into their run, so the page that asked was closed. (A window
+    /// stops asking on its own after it followed a download for a while, `TRAILER_WAIT`
+    /// in the window's code; a run that long may still be playing, so it is never taken as
+    /// gone.)
+    pub(super) fn abandoned(&self, now: Instant, gap: Duration, follow_limit: Duration) -> bool {
+        match self.lock().asks {
+            Some((first, last)) => {
+                now.saturating_duration_since(last) >= gap
+                    && last.saturating_duration_since(first) < follow_limit
+            }
+            None => false,
         }
     }
 

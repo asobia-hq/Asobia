@@ -783,6 +783,10 @@
             <source>Saving a copy…</source>
             <translation>Сохраняю копию…</translation>
         </message>
+        <message id="game.play_finishing">
+            <source>Finishing…</source>
+            <translation>Заканчиваю…</translation>
+        </message>
         <message id="launch.close">
             <source>Close</source>
             <translation>Закрыть</translation>
@@ -831,6 +835,22 @@
             <source>The game didn't show up. If its store shows a window, finish there and press Play again.</source>
             <translation>Игра так и не появилась. Если магазин что-то показывает, закончи там и снова нажми «Играть».</translation>
         </message>
+        <message id="launch.error.game_not_seen_started">
+            <source>The store says it started the game, but I don't see it running from the game's folder. Maybe it closed at once, or it runs from somewhere else, and then I can't follow it.</source>
+            <translation>Магазин говорит, что запустил игру, но я не вижу её в папке игры. Может, она сразу закрылась или запускается из другого места, и тогда я не могу за ней следить.</translation>
+        </message>
+        <message id="launch.error.store_refused_not_owned">
+            <source>The store won't start “%1”: the account you're signed in to there doesn't have it. Sign in to the account that has the game, then press Play again.</source>
+            <translation>Магазин не запускает «%1»: на аккаунте, в который ты там вошёл, этой игры нет. Войди в аккаунт, где она есть, и снова нажми «Играть».</translation>
+        </message>
+        <message id="launch.error.store_refused_not_installed">
+            <source>The store says “%1” isn't installed. Have a look at the game there.</source>
+            <translation>Магазин говорит, что «%1» не установлена. Загляни к игре там.</translation>
+        </message>
+        <message id="launch.error.store_refused_other">
+            <source>The store wouldn't start “%1”. Its window may say why.</source>
+            <translation>Магазин не стал запускать «%1». Возможно, в его окне написано почему.</translation>
+        </message>
         <message id="launch.error.needs_elevation">
             <source>The game asks for administrator rights, and then I can't follow it. Start it from its store for now.</source>
             <translation>Игра просит права администратора, а тогда я не могу за ней следить. Пока запускай её из магазина.</translation>
@@ -842,6 +862,10 @@
         <message id="launch.error.tracking_lost">
             <source>I can't follow the game any more. It may still be running; I'll make the copy of its saves next time.</source>
             <translation>Больше не могу следить за игрой. Возможно, она ещё идёт; копию сохранений сделаю в следующий раз.</translation>
+        </message>
+        <message id="launch.error.tracking_lost_no_copy">
+            <source>I can't follow the game any more. It may still be running.</source>
+            <translation>Больше не могу следить за игрой. Возможно, она ещё идёт.</translation>
         </message>
         <message id="launch.error.post_snapshot_failed">
             <source>The game closed, but the copy of its saves after it didn't work. Your saves are as the game left them.</source>

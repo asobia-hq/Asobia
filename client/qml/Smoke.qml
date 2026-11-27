@@ -1317,6 +1317,8 @@ Item {
         // Play through the fake daemon: the play time before a session, the labels seen.
         property real launchBefore: 0
         property bool sawStarting: false
+        property bool sawFinishing: false
+        property bool sawCopying: false
         // Measured play and stop cycles (ASOBIA_TRAILER_CYCLES, default 50), after `warmup`.
         readonly property int cycles: Math.max(20, parseInt(smoke.backend.env("ASOBIA_TRAILER_CYCLES")) || 50)
         readonly property int warmup: 80
@@ -1583,13 +1585,25 @@ Item {
                                 ok && sawStarting && !smoke.shell.launchSheet.open
                                 && smoke.backend.playStateOf("local-0193a5e2-0001") === "running"
                                 && (card === null || card.playState === "running"))
-                    return waitFor(() => smoke.shell.playStateOf("local-0193a5e2-0001") === "idle", 8000)
+                    sawFinishing = false
+                    sawCopying = false
+                    return waitFor(() => {
+                        const state = smoke.shell.playStateOf("local-0193a5e2-0001")
+                        sawFinishing = sawFinishing || state === "finishing"
+                        sawCopying = sawCopying || state === "exiting"
+                        return state === "idle"
+                    }, 8000)
                 },
                 () => {
                     if (!smoke.ordinary)
                         return undefined
                     const card = smoke.shell.cardOf("local-0193a5e2-0001")
                     const after = playtimeRow("local-0193a5e2-0001")
+                    smoke.check("launch: a launch without a copy never says it saves one (finishing "
+                                + sawFinishing + ", saving a copy " + sawCopying + ")",
+                                sawFinishing && !sawCopying
+                                && Format.playLabel("finishing", true) === qsTrId("game.play_finishing")
+                                && Format.playLabel("finishing", true) !== qsTrId("game.play_exiting"))
                     smoke.check("launch: after the session the card says Play again and its play time grew ("
                                 + launchBefore + " -> " + after + " s)",
                                 ok && after === launchBefore + 25 * 60 && smoke.shell.playtimeOf("local-0193a5e2-0001", -1) === after
@@ -1619,6 +1633,43 @@ Item {
                     Theme.keyboard = false
                     smoke.check("launch: Esc closes the question and launches nothing",
                                 ok && smoke.shell.playStateOf("steam-900005") === "idle")
+                    // A failure of an earlier launch never takes the place of the question about
+                    // the game just pressed (27.11.2026: after one game's launch failed, Play on
+                    // another showed the first one's failure). Saltwind Harbor's job fails half a
+                    // second after it starts; Quiet Orbit's question comes at once.
+                    smoke.shell.play({ gameId: "steam-900005", name: "Saltwind Harbor" })
+                    smoke.shell.play({ gameId: "local-0193a5e2-0001", name: "Quiet Orbit" })
+                    return waitFor(() => smoke.shell.launchSheet.waiting.length > 0, 6000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
+                    smoke.check("launch: another game's failure waits while the sheet asks about the game just pressed ("
+                                + sheet.title + ")",
+                                ok && sheet.open && sheet.mode === "no_saves" && sheet.game.gameId === "local-0193a5e2-0001"
+                                && sheet.title === qsTrId("launch.no_saves.title") && sheet.body().indexOf("Quiet Orbit") >= 0
+                                && sheet.body().indexOf("Saltwind") < 0 && sheet.waiting.length === 1)
+                    sheet.cancelButton.clicked()
+                    return waitFor(() => sheet.open && sheet.game && sheet.game.gameId === "steam-900005", 4000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
+                    smoke.check("launch: the failure that waited comes once the sheet closed, with its own game ("
+                                + sheet.body() + ")",
+                                ok && sheet.mode === "incomplete" && sheet.body().indexOf("Saltwind Harbor") >= 0
+                                && sheet.waiting.length === 0 && smoke.shell.playStateOf("local-0193a5e2-0001") === "idle")
+                    sheet.cancelButton.clicked()
+                    return waitFor(() => !sheet.open && sheet.settled, 4000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    smoke.check("launch: closing it launches nothing and leaves nothing waiting",
+                                ok && !smoke.shell.launchSheet.open && smoke.shell.launchSheet.waiting.length === 0
+                                && smoke.shell.playStateOf("steam-900005") === "idle")
                     // The page's Play: Hollow Bell Station, never played.
                     const row = smoke.backend.indexOf("steam-900004")
                     const bell = row >= 0 ? grid.itemAtIndex(row) : null

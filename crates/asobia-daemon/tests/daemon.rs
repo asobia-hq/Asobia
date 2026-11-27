@@ -686,6 +686,40 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
     store.close().unwrap();
 }
 
+/// An account the user signed out of keeps its data folder but loses its name
+/// (`loginusers.vdf` drops it): it is not shown, nor a game only it has that is not
+/// installed. An installed game stays, with its named accounts.
+#[test]
+fn accounts_without_a_name_and_their_games_are_not_shown() {
+    let s = setup("unnamed");
+    write(
+        &s.steam.join("userdata/1003/config/localconfig.vdf"),
+        "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"Apps\"\n{\n\
+         \"10\"\n{\n\"LastPlayed\"\t\"1700000100\"\n\"Playtime\"\t\"500\"\n}\n\
+         \"75\"\n{\n\"LastPlayed\"\t\"1700000100\"\n\"Playtime\"\t\"3\"\n}\n}\n}\n}\n}\n}\n",
+    );
+    std::fs::create_dir_all(&s.data).unwrap();
+    let store = Store::open(&s.data.join("asobia.db")).unwrap();
+    let library = Library::new(store.clone(), Arc::new(LocalHost::new()));
+    let summary = sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
+    assert_eq!(summary.accounts, 3, "the store keeps it (its saves count)");
+    library.refresh().unwrap();
+    let view = library.view();
+    let ids: Vec<&str> = view.games.iter().map(|g| g.id.0.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["steam-10", "steam-20", "steam-70"],
+        "75 is only the unnamed one's"
+    );
+    let names: Vec<Option<&str>> = view.games[0]
+        .accounts
+        .iter()
+        .map(|a| a.name.as_deref())
+        .collect();
+    assert_eq!(names, [Some("Player"), Some("Second One")]);
+    store.close().unwrap();
+}
+
 #[test]
 fn the_daemon_serves_the_library_over_the_channel_and_stops_cleanly() {
     let s = setup("serve");

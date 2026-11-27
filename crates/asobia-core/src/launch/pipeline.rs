@@ -4,7 +4,10 @@
 
 use std::time::Duration;
 
-use asobia_api::{CopyRecord, HostApi, LaunchExpectations, LaunchStep, LibraryProvider};
+use asobia_api::{
+    ClientCursor, ClientRefusal, ClientSays, CopyRecord, HostApi, LaunchExpectations, LaunchStep,
+    LibraryProvider,
+};
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -77,8 +80,11 @@ enum TrackEnd {
     /// The game exited: take the "after" snapshot. `sure` is false when
     /// the pipeline only stopped waiting for it (see `presence.rs`).
     Exited { sure: bool },
-    /// The store client never brought the game up.
-    NeverShowedUp,
+    /// The store client never brought the game up; `client_started`: it
+    /// said it started it.
+    NeverShowedUp { client_started: bool },
+    /// The store client said it will not start the game.
+    Refused(ClientRefusal),
     /// The user asked to stop while the game might run.
     Cancelled,
     /// Looking at processes kept failing.
@@ -142,6 +148,12 @@ impl<'a> Run<'a> {
         self.stage = Stage::Spawn;
         self.set_state(SessionState::Starting);
         self.open_session()?;
+        // Where the store client's words end before it is asked (only a
+        // client's command has a client to hear).
+        let heard_from = match checked.step {
+            LaunchStep::ClientCommand { .. } => self.client_news(None).map(|(cursor, _)| cursor),
+            _ => None,
+        };
         let tracker = match self.ports.processes.start(&checked.step, &checked.watch) {
             Ok(tracker) => tracker,
             Err(e) if e.kind == PortErrorKind::NeedsElevation => {
@@ -156,7 +168,13 @@ impl<'a> Run<'a> {
 
         self.stage = Stage::Track;
         let spawned = matches!(checked.step, LaunchStep::Spawn { .. });
-        let end = self.track(tracker, checked.tracking, spawned, &checked.expect);
+        let end = self.track(
+            tracker,
+            checked.tracking,
+            spawned,
+            &checked.expect,
+            heard_from,
+        );
         self.end_session();
         match end {
             TrackEnd::Exited { sure } => {
@@ -167,11 +185,13 @@ impl<'a> Run<'a> {
                 self.set_state(SessionState::Finalizing);
                 self.saves_post()
             }
-            TrackEnd::NeverShowedUp => {
+            TrackEnd::NeverShowedUp { client_started } => {
                 // The client may still bring the game up after we stopped waiting.
                 self.game_may_still_run = true;
-                Err(LaunchError::GameNotSeen)
+                Err(LaunchError::GameNotSeen { client_started })
             }
+            // The client said no: nothing started, nothing will.
+            TrackEnd::Refused(reason) => Err(LaunchError::StoreRefused { reason }),
             TrackEnd::Cancelled => {
                 self.game_may_still_run = true;
                 Ok(SessionState::Cancelled)
@@ -293,15 +313,31 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    /// What the store client said since `since` (`None`: where its words
+    /// end now). `None` when the provider cannot say: then only the
+    /// processes and the start timeout decide.
+    fn client_news(
+        &mut self,
+        since: Option<ClientCursor>,
+    ) -> Option<(ClientCursor, Option<ClientSays>)> {
+        self.ports
+            .provider
+            .launch_news(self.ports.host, &self.request.copy, since)
+            .ok()
+            .map(|news| (news.cursor, news.said))
+    }
+
     /// Follows the game until it exits (or never shows up, or the user
     /// stops, or tracking is lost), counting play time and writing the
-    /// heartbeat.
+    /// heartbeat. `heard_from`: where to read the store client's words
+    /// from while the game has not shown up.
     fn track(
         &mut self,
         mut tracker: Box<dyn Tracker>,
         tracking: Tracking,
         spawned: bool,
         expect: &LaunchExpectations,
+        mut heard_from: Option<ClientCursor>,
     ) -> TrackEnd {
         let timings = self.request.options.timings;
         let rules = Rules {
@@ -309,16 +345,41 @@ impl<'a> Run<'a> {
             start_timeout: Duration::from_secs(u64::from(expect.start_timeout_secs.max(1))),
             stub_window: timings.stub_window,
             handoff_wait: timings.handoff_wait,
+            after_started: timings.after_client_started,
+            ask_hold: timings.client_question_hold,
         };
         let mut presence = Presence::new(rules, tracking, spawned, self.monotonic());
         let mut last_beat = self.monotonic();
         let mut failing_since: Option<Duration> = None;
+        let mut last_word: Option<ClientSays> = None;
         loop {
             if self.cancelled() {
                 return TrackEnd::Cancelled;
             }
             let (now, wall) = (self.monotonic(), self.wall());
             let mut beat_now = false;
+            if let Some(since) = heard_from.filter(|_| presence.awaiting_start()) {
+                // A provider that stops answering is not asked again.
+                heard_from = None;
+                if let Some((cursor, said)) = self.client_news(Some(since)) {
+                    heard_from = Some(cursor);
+                    if let Some(said) = said {
+                        if let ClientSays::Refused { reason } = said {
+                            self.note(Note::Client(said));
+                            return TrackEnd::Refused(reason);
+                        }
+                        if last_word != Some(said) {
+                            last_word = Some(said);
+                            if said == ClientSays::Asking {
+                                self.notice(Note::Client(said));
+                            } else {
+                                self.note(Note::Client(said));
+                            }
+                        }
+                        presence.heard(said, now);
+                    }
+                }
+            }
             match tracker.sample() {
                 Err(e) => {
                     self.counter.missed(now, wall);
@@ -369,7 +430,9 @@ impl<'a> Run<'a> {
                             });
                             return TrackEnd::Exited { sure };
                         }
-                        Seen::NeverShowedUp => return TrackEnd::NeverShowedUp,
+                        Seen::NeverShowedUp { client_started } => {
+                            return TrackEnd::NeverShowedUp { client_started };
+                        }
                         _ => {}
                     }
                 }
@@ -378,7 +441,15 @@ impl<'a> Run<'a> {
                 self.heartbeat(wall);
                 last_beat = now;
             }
-            self.ports.clock.sleep(timings.poll());
+            match self.state {
+                // Gone for less than the grace: look more often, so its end
+                // (or its return) is told sooner.
+                SessionState::Exiting => self.ports.clock.sleep(timings.exit_poll()),
+                // Running: the tracker may wake up early when a process of
+                // the game ends; the next look tells what that means.
+                SessionState::Running => tracker.wait(self.ports.clock, timings.poll()),
+                _ => self.ports.clock.sleep(timings.poll()),
+            }
         }
     }
 
@@ -386,6 +457,11 @@ impl<'a> Run<'a> {
     /// "after" snapshot. A snapshot that says it is incomplete is kept:
     /// half a backup beats none.
     fn saves_post(&mut self) -> Result<SessionState, LaunchError> {
+        if !self.ports.saves.knows_paths(&self.request.game) {
+            // Nothing to wait for and nothing to copy.
+            self.note(Note::NoSavePaths);
+            return Ok(SessionState::Finished);
+        }
         self.settle();
         let request = SnapshotRequest {
             game: self.request.game.clone(),

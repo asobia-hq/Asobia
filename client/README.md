@@ -170,6 +170,15 @@ calls again with `pre_snapshot: "skip"`), a copy that would miss files says how 
 (`"allow_incomplete"`), anything else is said in words, with Try again when trying again can
 help. Nothing in the window ends a game. No Steam game has save rules yet, so every Steam game
 asks the first question for now. A daemon before 1.4 gets the old "can't launch from here yet".
+
+A launch without a copy never says it makes one: the daemon's states carry `copy: false`
+(protocol 1.6), and the window then words the end "Finishing…" instead of "Saving a copy…"
+(the backend turns that `exiting` into the window's own `finishing`) and leaves "I'll make the
+copy next time" out of a lost game. The store's refusals have words of their own
+(`launch.store_refused.<reason>`: the account signed in to the store does not have the game,
+not installed, other), as has a game the store said it started but that never showed up in its
+folder. The sheet is one for every game: a failure of another launch that ends while it asks
+about the game just pressed waits and comes when it closes, never in its place.
 ### Adding a game of your own
 
 A program (`.exe`) or its shortcut (`.lnk`) dropped anywhere on the window, or picked with the
@@ -203,8 +212,10 @@ and forth, and a click on Play must play without opening the page. Play through 
 daemon (`src/fake_launch.rs`, which starts nothing; the ordinary library only): a game whose
 saves are unknown asks "Launch without a copy?" with Launch and Cancel and starts nothing
 before the answer, Launch goes on (starting, then the game runs), and after the session the
-card says Play again with 25 minutes more; a copy that would miss files says how many and
-asks, and Esc closes the question; on the game page the button says Starting…, then Playing,
+card says Play again with 25 minutes more, and that launch without a copy ends with
+Finishing…, never Saving a copy…; a copy that would miss files says how many and asks, and Esc
+closes the question; a failure of one game's launch that ends while the sheet asks about
+another waits until the sheet closes and then comes with its own game; on the game page the button says Starting…, then Playing,
 then Play again, with the time played (`-launch-*` screenshots). The window's colour next
 (see "Colour" below): a cover's colour is not worked out before it is wanted; the pointer
 resting on a card whose cover is still being read changes the colours once, straight to the

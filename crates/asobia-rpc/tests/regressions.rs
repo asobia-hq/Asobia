@@ -327,6 +327,7 @@ fn f5_a_client_that_never_reads_is_closed_and_blocks_nobody() {
             since: jiff::Timestamp::UNIX_EPOCH,
             playtime_s: None,
             last_played: None,
+            copy: None,
         })
         .unwrap();
     }
@@ -359,6 +360,7 @@ fn f5_a_client_that_ignores_events_still_gets_answers() {
             since: jiff::Timestamp::UNIX_EPOCH,
             playtime_s: None,
             last_played: None,
+            copy: None,
         })
         .unwrap();
     }
@@ -612,6 +614,7 @@ fn events_go_out_in_seq_order_even_from_many_threads() {
                         since: jiff::Timestamp::UNIX_EPOCH,
                         playtime_s: None,
                         last_played: None,
+                        copy: None,
                     })
                     .unwrap();
                 }
@@ -645,6 +648,7 @@ fn state(game: &str) -> GameStateChanged {
         since: jiff::Timestamp::UNIX_EPOCH,
         playtime_s: None,
         last_played: None,
+        copy: None,
     }
 }
 

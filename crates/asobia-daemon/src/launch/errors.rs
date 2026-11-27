@@ -1,9 +1,9 @@
 //! A launch's error as the protocol carries it: the pipeline's `LaunchError` (3001 to
-//! 3014, the same numbers and keys) and the two provider causes the window words on
-//! their own (3015 not launchable, 3016 store not found). Params carry machine values
+//! 3014 and 3018, the same numbers and keys) and the two provider causes the window
+//! words on their own (3015 not launchable, 3016 store not found). Params carry machine values
 //! only, never a port's message (it is text for people, and the daemon sends none).
 
-use asobia_api::ProviderError;
+use asobia_api::{ClientRefusal, ProviderError};
 use asobia_core::launch::LaunchError;
 use asobia_launch_host::Gap;
 use asobia_rpc::RpcError;
@@ -43,9 +43,23 @@ pub fn rpc_error(error: &LaunchError, gap: Option<Gap>) -> RpcError {
         LaunchError::SessionStore { .. } => RpcError::new(codes::LAUNCH_SESSION_STORE_FAILED),
         LaunchError::SpawnFailed { .. } => RpcError::new(codes::LAUNCH_SPAWN_FAILED),
         LaunchError::NeedsElevation => RpcError::new(codes::LAUNCH_NEEDS_ELEVATION),
-        LaunchError::GameNotSeen => RpcError::new(codes::LAUNCH_GAME_NOT_SEEN),
+        LaunchError::GameNotSeen { client_started } => {
+            RpcError::new(codes::LAUNCH_GAME_NOT_SEEN).with("client_started", *client_started)
+        }
+        LaunchError::StoreRefused { reason } => {
+            RpcError::new(codes::LAUNCH_STORE_REFUSED).with("reason", refusal_word(*reason))
+        }
         LaunchError::TrackingLost => RpcError::new(codes::LAUNCH_TRACKING_LOST),
         LaunchError::PostSnapshotFailed { .. } => RpcError::new(codes::LAUNCH_POST_SNAPSHOT_FAILED),
+    }
+}
+
+/// The protocol's word for why the store's client refused (`launch.store_refused`).
+fn refusal_word(reason: ClientRefusal) -> &'static str {
+    match reason {
+        ClientRefusal::NotOwned => "not_owned",
+        ClientRefusal::NotInstalled => "not_installed",
+        _ => "other",
     }
 }
 
@@ -70,9 +84,14 @@ mod tests {
             LaunchError::SessionStore { message: message() },
             LaunchError::SpawnFailed { message: message() },
             LaunchError::NeedsElevation,
-            LaunchError::GameNotSeen,
+            LaunchError::GameNotSeen {
+                client_started: true,
+            },
             LaunchError::TrackingLost,
             LaunchError::PostSnapshotFailed { message: message() },
+            LaunchError::StoreRefused {
+                reason: ClientRefusal::NotOwned,
+            },
         ]
     }
 
@@ -126,5 +145,19 @@ mod tests {
         );
         assert_eq!(incomplete.params["missing"], 3);
         assert_eq!(incomplete.params["too_many"], false);
+        let refused = rpc_error(
+            &LaunchError::StoreRefused {
+                reason: ClientRefusal::NotOwned,
+            },
+            None,
+        );
+        assert_eq!(refused.params["reason"], "not_owned");
+        let unseen = rpc_error(
+            &LaunchError::GameNotSeen {
+                client_started: true,
+            },
+            None,
+        );
+        assert_eq!(unseen.params["client_started"], true);
     }
 }

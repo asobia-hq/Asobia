@@ -18,7 +18,7 @@ use crate::health::ProviderHealth;
 use crate::host::{
     DirEntry, FsStat, HostApi, HostError, HostOs, KnownDir, RegistryKey, RegistryValue,
 };
-use crate::launch::LaunchPlan;
+use crate::launch::{ClientCursor, ClientNews, LaunchPlan};
 use crate::path::HostPath;
 use crate::provider::{
     AccountsReport, LibraryProvider, PlaytimeReport, ProviderDescriptor, ScanReport, ScanRequest,
@@ -74,6 +74,10 @@ pub enum ProviderCall {
     Scan(ScanRequest),
     Playtime,
     LaunchPlan(Box<CopyRecord>),
+    LaunchNews {
+        copy: Box<CopyRecord>,
+        since: Option<ClientCursor>,
+    },
 }
 
 /// The provider's answer to a [`ProviderCall`], one variant per call.
@@ -86,6 +90,7 @@ pub enum ProviderReply {
     Scan(ScanReport),
     Playtime(PlaytimeReport),
     LaunchPlan(LaunchPlan),
+    LaunchNews(ClientNews),
 }
 
 /// Answers one provider call with a real provider and host.
@@ -102,6 +107,9 @@ pub fn serve_provider_call(
         ProviderCall::Playtime => ProviderReply::Playtime(provider.playtime(host)?),
         ProviderCall::LaunchPlan(copy) => {
             ProviderReply::LaunchPlan(provider.launch_plan(host, copy)?)
+        }
+        ProviderCall::LaunchNews { copy, since } => {
+            ProviderReply::LaunchNews(provider.launch_news(host, copy, *since)?)
         }
     })
 }

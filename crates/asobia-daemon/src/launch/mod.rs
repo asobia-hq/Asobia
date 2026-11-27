@@ -137,6 +137,8 @@ struct Prepared {
     copy: StoredCopy,
     provider: Arc<dyn LibraryProvider>,
     saves: Option<GameSaves>,
+    /// Whether the launch takes copies of the saves (it has save rules).
+    copies: bool,
     lock: File,
 }
 
@@ -215,11 +217,13 @@ impl Launcher {
             lock
         };
         let session = Uuid::now_v7();
+        // Without save rules no copy is taken, before or after: the window must not say so.
+        let copies = saves.is_some();
         emit_state(
             bus,
             &game,
             PlayState::Launching,
-            Some(session),
+            Some((session, copies)),
             Timestamp::now(),
         );
         emit_job(bus, &job, &game, JobState::Running, None, None);
@@ -235,6 +239,7 @@ impl Launcher {
             copy,
             provider,
             saves,
+            copies,
             lock,
         };
         let launcher = Arc::clone(self);
@@ -397,6 +402,7 @@ impl Launcher {
             launcher: &self,
             bus,
             game: launch_of.game.clone(),
+            copies: launch_of.copies,
         };
         let ports = Ports {
             clock: setup.world.clock.as_ref(),
@@ -453,6 +459,7 @@ impl Launcher {
             since: Timestamp::now(),
             playtime_s: Some(playtime_s),
             last_played,
+            copy: None,
         });
         let played_s = report.played.as_secs();
         match (report.state, &report.error) {
@@ -518,6 +525,8 @@ struct BusEvents<'a> {
     launcher: &'a Launcher,
     bus: &'a EventBus,
     game: GameId,
+    /// Sent with each state (`copy`, protocol 1.6).
+    copies: bool,
 }
 
 impl Events for BusEvents<'_> {
@@ -529,7 +538,8 @@ impl Events for BusEvents<'_> {
                     return;
                 };
                 if self.launcher.set_state(&self.game, play) {
-                    emit_state(self.bus, &self.game, play, Some(event.session), event.at);
+                    let session = Some((event.session, self.copies));
+                    emit_state(self.bus, &self.game, play, session, event.at);
                 }
             }
             EventKind::Snapshot(taken) => self.launcher.setup.log.line(&format!(
@@ -565,20 +575,23 @@ fn play_state(state: SessionState) -> Option<PlayState> {
     }
 }
 
+/// A `game.state`; `session`: the play session and whether its launch takes copies of the
+/// saves, while there is one.
 fn emit_state(
     bus: &EventBus,
     game: &GameId,
     state: PlayState,
-    session: Option<Uuid>,
+    session: Option<(Uuid, bool)>,
     at: Timestamp,
 ) {
     let _ = bus.emit::<GameStateEvent>(GameStateChanged {
         game: game.clone(),
         state,
-        session: session.map(|s| s.to_string()),
+        session: session.map(|(s, _)| s.to_string()),
         since: at,
         playtime_s: None,
         last_played: None,
+        copy: session.map(|(_, copies)| copies),
     });
 }
 
