@@ -98,9 +98,13 @@ Window {
         // The strip above the pane with the library's top bar, and the navigation rail: their
         // empty parts move the window (as in the Zen browser), their buttons stay the app's.
         dragAreas: [titleBand, rail]
+        // A double-click maximises or restores only along the top, as on a title bar; on the
+        // rail it does nothing (cpp/window_frame.h).
+        doubleClickAreas: [titleBand]
         maximizeButton: windowControls.maximizeButton
         // What the system shows in strips a live resize uncovers, before Qt draws them.
         background: app.color
+        onSettled: report => appBackend.log("window: " + report)
     }
 
     Backend {

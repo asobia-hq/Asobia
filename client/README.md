@@ -501,7 +501,14 @@ approach as Windows Terminal and Microsoft's "Support snap layouts" guide):
   above the content pane and its top bar (the library's, or the game page's header), and the
   navigation rail (its empty parts, as in the Zen browser; its buttons stay the app's). The
   library's top bar is an item over the grid, so the bar's empty parts drag the window also
-  where cards have scrolled in under it.
+  where cards have scrolled in under it. A double-click maximises or restores only along the
+  top (`WindowFrame.doubleClickAreas`); on the rail it does nothing (`WM_NCLBUTTONDBLCLK` is
+  dropped there): Windows places a window it restores or unsnaps as if the point under the
+  pointer were in a title bar at its top, and a double-click low on the rail threw the window
+  down past the screen's edge. After a drag, a resize or a restore (`WM_EXITSIZEMOVE`,
+  `WM_SIZE`) the window keeps its top band on a screen (a restored window all of it, where it
+  fits), asks Qt for a frame at its final size and logs the sizes the system, Qt and the
+  compositor have for it (`window:` lines; for the Alt+Tab picture, see the notes below).
 - `WM_ERASEBKGND` (also with the system frame): a live resize uncovers strips of the window
   before Qt draws them. Qt answers this message without painting, so Windows showed them white;
   they are painted in `WindowFrame.background`, bound to the window's colour (it follows the
@@ -521,6 +528,13 @@ Layouts, the shadow, the corners, Win+arrows, Alt+Space, DPI changes, several mo
 self-hiding taskbar, Windows 10 (its 1 px top border may be missing there). Snap Layouts
 zones narrower than the window's minimum width (960 px) cannot hold it; Microsoft suggests a
 minimum of at most 500.
+
+The Alt+Tab picture: on 27.11.2026 the author saw it squeezed into the window's size before a
+resize. Not reproduced here (nothing may take the screen or the focus during checks), so not
+known to be fixed: the window now asks for a fresh frame at its final size whenever it comes to
+rest, and logs what the system (`client`), Qt and the compositor (`shown`,
+`DWMWA_EXTENDED_FRAME_BOUNDS`) take its size to be. If the picture is still squeezed, the
+`window:` lines in the log tell which of the three lags behind.
 
 `Theme.reducedMotion` comes from the system ("Animation effects" off on Windows): the window
 buttons then keep their colour changes and drop the shape morph.

@@ -725,6 +725,15 @@ Item {
                 const pane = smoke.page.mapToItem(null, 0, 0)
                 smoke.check("hit test: strip above the pane drags the window",
                             frame.hitAt(pane.x + smoke.page.width / 2, pane.y / 2) === "caption")
+                // A double-click maximises or restores along the top only; low on the rail
+                // (empty, a drag area too) it does nothing.
+                const railGap = smoke.shell.navRail.mapToItem(null, smoke.shell.navRail.width / 2,
+                                                              smoke.shell.navRail.height - 160)
+                smoke.check("double-click: the top strip maximises or restores, the rail does nothing ("
+                            + frame.hitAt(railGap.x, railGap.y) + ")",
+                            frame.doubleClickAt(pane.x + smoke.page.width / 2, pane.y / 2) === "toggle"
+                            && frame.hitAt(railGap.x, railGap.y) === "caption"
+                            && frame.doubleClickAt(railGap.x, railGap.y) === "nothing")
                 const searchEnd = smoke.page.search.mapToItem(null, smoke.page.search.width, 0).x
                 const gapX = (searchEnd + smoke.page.mapToItem(null, smoke.page.width / 2, 0).x) / 2
                 smoke.check("hit test: empty top bar drags the window",
