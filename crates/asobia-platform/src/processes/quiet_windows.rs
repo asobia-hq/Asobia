@@ -124,28 +124,51 @@ pub(super) fn quiet(target: &QuietTarget) -> Result<QuietBackup, QuietError> {
     }
 }
 
+/// Puts back what `quiet` changed, field by field, and only a field that still holds
+/// what `quiet` set: a process that chose a new value meanwhile (Chromium moves its own
+/// priority class and efficiency mode) keeps its choice.
 pub(super) fn restore(target: &QuietTarget, backup: &QuietBackup) -> Result<(), QuietError> {
     let process = open_same(target)?;
     let raw = process.as_raw_handle();
     let mut failure: Option<io::Error> = None;
     let mut note = |e: io::Error| failure = failure.take().or(Some(e));
     if let Some(class) = backup.priority_class {
-        // SAFETY: an open process handle with set access.
-        if unsafe { SetPriorityClass(raw, class) } == 0 {
+        // SAFETY: an open process handle with query and set access.
+        let now = unsafe { GetPriorityClass(raw) };
+        // SAFETY: as above.
+        if now == BELOW_NORMAL_PRIORITY_CLASS && unsafe { SetPriorityClass(raw, class) } == 0 {
             note(io::Error::last_os_error());
         }
     }
     if let Some(old) = backup.memory_priority
+        && memory_priority(raw).is_ok_and(|now| now == MEMORY_PRIORITY_LOW)
         && let Err(e) = set_memory_priority(raw, old)
     {
         note(e);
     }
     if let Some((control, state)) = backup.throttling
+        && throttling(raw).is_ok_and(|(c, s)| speed_throttled(c, s))
         && let Err(e) = set_throttling(raw, control, state)
     {
         note(e);
     }
     failure.map_or(Ok(()), |e| Err(QuietError::Change(e)))
+}
+
+/// Is the execution speed throttling on, as `quiet` sets it?
+fn speed_throttled(control: u32, state: u32) -> bool {
+    control & state & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0
+}
+
+/// Is the process still there? Only "no such process" or another start time says no;
+/// a process that cannot be opened right now is still counted as alive.
+pub(super) fn is_same(target: &QuietTarget) -> bool {
+    /// `ERROR_INVALID_PARAMETER`: what `OpenProcess` says for a pid that is free.
+    const NO_SUCH_PROCESS: i32 = 87;
+    match open(target.pid) {
+        Ok(handle) => start_of(&handle).is_none_or(|started| started == target.started),
+        Err(e) => e.raw_os_error() != Some(NO_SUCH_PROCESS),
+    }
 }
 
 // ----- reading and setting ---------------------------------------------------
@@ -365,6 +388,8 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
+    use windows_sys::Win32::System::Threading::IDLE_PRIORITY_CLASS;
+
     use super::*;
 
     /// A child of this test that sleeps (about 30 s) unless killed first.
@@ -427,6 +452,36 @@ mod tests {
         assert!(matches!(quiet(&other), Err(QuietError::Gone)));
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn a_value_the_process_changed_itself_meanwhile_is_not_put_back() {
+        let mut child = sleeper();
+        let target = target_of(&child);
+        let before = read(&child);
+        let backup = quiet(&target).unwrap();
+        // The child (only ours is touched) picks its own class and efficiency mode.
+        {
+            let process = open(child.id()).unwrap();
+            let raw = process.as_raw_handle();
+            // SAFETY: an open handle of the test's own child, with set access.
+            assert_ne!(unsafe { SetPriorityClass(raw, IDLE_PRIORITY_CLASS) }, 0);
+            set_throttling(raw, 0, 0).unwrap();
+        }
+        restore(&target, &backup).unwrap();
+        let after = read(&child);
+        assert_eq!(after.0, IDLE_PRIORITY_CLASS, "its own newer class stays");
+        assert_eq!(after.2, (0, 0), "its own newer throttling stays");
+        assert_eq!(after.1, before.1, "the untouched memory priority is back");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn the_speed_bit_decides_whether_throttling_is_ours() {
+        assert!(speed_throttled(1, 1));
+        assert!(!speed_throttled(1, 0));
+        assert!(!speed_throttled(0, 0));
     }
 
     #[test]

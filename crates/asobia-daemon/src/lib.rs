@@ -66,6 +66,7 @@ pub mod trailers;
 
 pub use config::Config;
 pub use launch::LaunchWorld;
+pub use quiet::NoQuiet;
 pub use serve::{Outcome, Outside, run, run_until, run_with, run_with_launch};
 
 /// Exit codes of the program.

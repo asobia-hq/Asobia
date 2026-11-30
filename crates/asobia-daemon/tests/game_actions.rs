@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use asobia_api::LaunchStep;
 use asobia_core::launch::{Clock, PortError, Processes, Sample, Timings, Tracker, Watch};
-use asobia_daemon::{Config, LaunchWorld, Outcome, Outside, run_with, run_with_launch};
+use asobia_daemon::{Config, LaunchWorld, NoQuiet, Outcome, Outside, run_with, run_with_launch};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::game_file::test_support::red_game;
@@ -171,6 +171,7 @@ fn outside() -> Outside {
     Outside {
         opener: Arc::new(Nothing),
         fetch: Arc::new(Nothing),
+        quiet: Arc::new(NoQuiet),
     }
 }
 
@@ -627,4 +628,51 @@ fn a_game_added_by_hand_is_removed_and_a_stores_game_is_refused() {
         .unwrap();
     assert!(row.hidden, "the row is marked hidden");
     store.close().unwrap();
+}
+
+#[test]
+fn a_new_game_never_takes_a_removed_games_key() {
+    // Titles without Latin letters all make the key `local-game`: a game
+    // added after another was removed must not inherit its row (hidden, "no
+    // saves") or its copies.
+    let s = setup("readd");
+    let games = s.data.parent().unwrap().join("Games");
+    let first = write(&games.join("Ёлка/elka.exe"), red_game(Some("Ёлка"), None));
+    let second = write(
+        &games.join("Зайка/zaika.exe"),
+        red_game(Some("Зайка"), None),
+    );
+    let daemon = start(&s);
+    let (client, _events) = connect(&s);
+    let add = |path: &str, title: &str| {
+        client
+            .call::<LibraryAdd>(&AddParams {
+                path: path.to_owned(),
+                title: title.into(),
+                args: None,
+                guess: None,
+            })
+            .unwrap()
+            .game
+    };
+
+    let removed = add(&first, "Ёлка");
+    no_saves(&client, &removed.id.0, true).unwrap();
+    remove(&client, &removed.id.0).unwrap();
+
+    let next = add(&second, "Зайка");
+    assert_ne!(next.id, removed.id, "a key of its own");
+    let listed = list(&client);
+    let shown = listed.iter().find(|g| g.id == next.id);
+    assert!(shown.is_some(), "in the library, not hidden: {listed:?}");
+    assert!(
+        shown.is_some_and(|g| !g.hidden && g.protection != Protection::Off),
+        "nothing of the removed game: {shown:?}"
+    );
+
+    // The same game added again is a new game too.
+    let again = add(&first, "Ёлка");
+    assert_ne!(again.id, removed.id);
+    assert!(list(&client).iter().any(|g| g.id == again.id));
+    stop(daemon);
 }

@@ -74,7 +74,7 @@ pub(crate) fn read_accounts(
         issues.add(IssueKind::TooLarge, "accounts");
         found = keep_with_folders_first(found);
     }
-    let avatars = avatars(host, steam, issues);
+    let avatars = avatars(host, steam);
     let most_recent = pick_most_recent(&found);
     found
         .into_iter()
@@ -178,15 +178,11 @@ fn userdata_ids(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Ve
 /// [`MAX_AVATAR_BYTES`] (`stat` says the size). Missing files, links and
 /// big ones are skipped without a word: an avatar is a nicety, not a fact
 /// about the library.
-fn avatars(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> BTreeMap<u32, HostPath> {
+/// A folder that cannot be listed (too full, refused) is skipped the same way.
+fn avatars(host: &dyn HostApi, steam: &HostPath) -> BTreeMap<u32, HostPath> {
     let mut out = BTreeMap::new();
-    let entries = match host.list_dir(&steam.join(AVATAR_CACHE_DIR), MAX_DIR_ENTRIES) {
-        Ok(entries) => entries,
-        Err(HostError::NotFound) => return out,
-        Err(error) => {
-            issues.host(error, AVATAR_CACHE_DIR);
-            return out;
-        }
+    let Ok(entries) = host.list_dir(&steam.join(AVATAR_CACHE_DIR), MAX_DIR_ENTRIES) else {
+        return out;
     };
     for entry in entries.iter().filter(|e| e.kind == EntryKind::File) {
         let Some(id) = entry

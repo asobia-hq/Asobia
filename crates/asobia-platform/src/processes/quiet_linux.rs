@@ -108,7 +108,7 @@ pub(super) fn restore(target: &QuietTarget, backup: &QuietBackup) -> Result<(), 
     same_process(target)?;
     let mut failure: Option<io::Error> = None;
     for thread in &backup.threads {
-        put_back(thread.tid, thread, &mut failure);
+        put_back(target.pid, thread, &mut failure);
     }
     // Threads born from a quiet one while it was quiet: they are idle too,
     // and were born from a thread of the process, so the main thread's old
@@ -132,20 +132,29 @@ pub(super) fn restore(target: &QuietTarget, backup: &QuietBackup) -> Result<(), 
                     .sched_policy
                     .filter(|_| sched_policy(tid) == Some(libc::SCHED_IDLE)),
             };
-            put_back(tid, &heir, &mut failure);
+            put_back(target.pid, &heir, &mut failure);
         }
     }
     failure.map_or(Ok(()), |e| Err(QuietError::Change(e)))
 }
 
-/// Puts one thread back. A thread that ended is not a failure.
-fn put_back(tid: u32, thread: &ThreadBackup, failure: &mut Option<io::Error>) {
+/// Puts one thread back, but only when it is still ours to touch: thread ids are
+/// global and reused, so the thread must still be listed under the helper's pid, and
+/// each value is only put back when it is still the one `quiet` set (a newer choice
+/// of the process itself stays). A thread that ended is not a failure.
+fn put_back(pid: u32, thread: &ThreadBackup, failure: &mut Option<io::Error>) {
+    let tid = thread.tid;
+    if fs::metadata(format!("/proc/{pid}/task/{tid}")).is_err() {
+        return;
+    }
     if let Some(old) = thread.io_priority
+        && io_priority(tid) == Some(IOPRIO_IDLE)
         && let Err(e) = set_io_priority(tid, old)
     {
         note(failure, e);
     }
     if let Some(policy) = thread.sched_policy
+        && sched_policy(tid) == Some(libc::SCHED_IDLE)
         && let Err(e) = set_sched_policy(tid, policy as libc::c_int)
     {
         note(failure, e);
@@ -157,6 +166,10 @@ fn note(failure: &mut Option<io::Error>, error: io::Error) {
     if error.raw_os_error() != Some(libc::ESRCH) && failure.is_none() {
         *failure = Some(error);
     }
+}
+
+pub(super) fn is_same(target: &QuietTarget) -> bool {
+    same_process(target).is_ok()
 }
 
 /// Is `target` still the process that was found? Its pid may be reused.

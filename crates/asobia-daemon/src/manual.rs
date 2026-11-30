@@ -28,7 +28,7 @@
 //! No path goes into the log or an error; the paths in the games file are
 //! local data.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -334,13 +334,24 @@ impl ManualGames {
             GameFile::SteamGame { .. } => return Err(RpcError::new(codes::ADD_STEAM_GAME)),
         };
         let args = params.args.clone().unwrap_or_else(|| program.args.clone());
+        // Every key the library knows, removed games' too: a new game never
+        // takes over a key that still has a row, save rules or copies.
+        let known: HashSet<String> = self
+            .store
+            .read(|r| {
+                Ok(r.games()?
+                    .into_iter()
+                    .map(|g| g.key.as_str().to_owned())
+                    .collect())
+            })
+            .map_err(|_| RpcError::new(codes::LIBRARY_NOT_SAVED))?;
         let key = {
             let _one = self.writing.lock().unwrap_or_else(|p| p.into_inner());
             let mut file = self.load().map_err(|e| file_failed(&e, log))?;
             if let Some(key) = file.game_with_program(&program.exe, &args, self.host.os()) {
                 return Err(RpcError::new(codes::ADD_ALREADY_ADDED).with("game", key.to_owned()));
             }
-            let key = file.new_key(title);
+            let key = file.new_key(title, |key| known.contains(key));
             let icon = self.keep_icon(&program, log).map(|(name, _)| name);
             let folder = Path::new(&program.exe).parent().and_then(Path::to_str);
             let cwd = program

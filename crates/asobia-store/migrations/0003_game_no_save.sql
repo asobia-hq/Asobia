@@ -1,4 +1,4 @@
--- Schema version 2 of the Asobia index. See docs/spec/store.md.
+-- Schema version 3 of the Asobia index. See docs/spec/store.md.
 --
 -- One change: `game` grows the flag `no_save`, the user's word that a game
 -- keeps no saves (game.set_no_saves, protocol 1.6). It lives with the game's

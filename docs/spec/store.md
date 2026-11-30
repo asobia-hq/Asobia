@@ -272,6 +272,7 @@ It cannot bring back:
 | games without snapshots | the next provider scan (manual games: added again by hand) |
 | when a game was added (`added_at` becomes the rebuild time) | not at all |
 | titles the user changed, favourites, hidden games | not at all |
+| the "no saves" choice (`no_save`) | not at all: copies are made again, the safe side |
 | copies, their numbers and when they were first seen; accounts | the next provider scan (with new copy numbers) |
 | which copy a session was played on | not at all |
 | save rules the user wrote, the ludusavi match and its confirmation | not at all (manual rules are re-entered, the match is made again) |

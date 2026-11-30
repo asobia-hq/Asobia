@@ -23,15 +23,18 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use asobia_platform::processes::{QuietBackup, QuietError, QuietOs, QuietTarget, SystemQuiet};
+use asobia_platform::processes::{QuietBackup, QuietError, QuietOs, QuietTarget};
 
 use crate::log::Log;
 
-/// Steam's helper program (the browser parts of its window).
-#[cfg(windows)]
-const HELPER: &str = "steamwebhelper.exe";
-#[cfg(not(windows))]
+/// Steam's helper program (the browser parts of its window), without the system's
+/// program suffix (`.exe` on Windows, none elsewhere).
 const HELPER: &str = "steamwebhelper";
+
+/// The helper's process name as the system shows it.
+fn helper_name() -> String {
+    format!("{HELPER}{}", std::env::consts::EXE_SUFFIX)
+}
 
 /// How often helpers that appeared since are made quiet too.
 const RESCAN_EVERY: Duration = Duration::from_secs(60);
@@ -41,6 +44,29 @@ const RESTORE_AFTER: Duration = Duration::from_secs(15);
 
 /// How often the thread looks.
 const TICK_EVERY: Duration = Duration::from_secs(1);
+
+/// A system that changes nothing: what tests hand in, so that a test never lowers the
+/// priority of a process it did not start (a developer's own Steam, say).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoQuiet;
+
+impl QuietOs for NoQuiet {
+    fn find(&self, _exe_name: &str) -> Result<Vec<QuietTarget>, QuietError> {
+        Ok(Vec::new())
+    }
+
+    fn quiet(&self, _target: &QuietTarget) -> Result<QuietBackup, QuietError> {
+        Err(QuietError::NotSupported)
+    }
+
+    fn restore(&self, _target: &QuietTarget, _backup: &QuietBackup) -> Result<(), QuietError> {
+        Ok(())
+    }
+
+    fn is_same(&self, _target: &QuietTarget) -> bool {
+        false
+    }
+}
 
 pub struct QuietSteam {
     os: Arc<dyn QuietOs>,
@@ -78,11 +104,6 @@ impl QuietSteam {
             stop: (Mutex::new(false), Condvar::new()),
             thread: Mutex::new(None),
         }
-    }
-
-    /// The real system.
-    pub fn system(log: Arc<Log>) -> Self {
-        Self::new(Arc::new(SystemQuiet), log, true)
     }
 
     /// The setting `play.quiet_steam`; off puts the helpers back at the next tick.
@@ -151,6 +172,13 @@ impl QuietSteam {
             if now.duration_since(since) >= RESTORE_AFTER {
                 self.restore_all(&mut state);
             }
+        } else if !state.held.is_empty()
+            && state
+                .last_scan
+                .is_none_or(|last| now.duration_since(last) >= RESCAN_EVERY)
+        {
+            // Helpers that could not be put back at the end of a game: try again.
+            self.restore_all(&mut state);
         }
     }
 
@@ -170,7 +198,7 @@ impl QuietSteam {
         if state.unsupported {
             return;
         }
-        let found = match self.os.find(HELPER) {
+        let found = match self.os.find(&helper_name()) {
             Ok(found) => found,
             Err(e) => {
                 self.fail(state, "cannot look for the helpers", &e);
@@ -178,7 +206,11 @@ impl QuietSteam {
             }
         };
         // A helper that is gone (or whose pid is another process now) needs nothing back.
-        state.held.retain(|target, _| found.contains(target));
+        // One that is alive but was not found (it could not be opened this time) is kept,
+        // so that it is still put back later.
+        state
+            .held
+            .retain(|target, _| found.contains(target) || self.os.is_same(target));
         for target in found {
             if state.held.contains_key(&target) {
                 continue;
@@ -192,19 +224,26 @@ impl QuietSteam {
         }
     }
 
-    /// Puts every helper back and forgets them.
+    /// Puts every helper back and forgets them. A helper that could not be put back
+    /// but is still the same process stays held, and is tried again later.
     fn restore_all(&self, state: &mut State) {
         let held = std::mem::take(&mut state.held);
         for (target, backup) in held {
             match self.os.restore(&target, &backup) {
                 // Gone: nothing to put back.
                 Ok(()) | Err(QuietError::Gone) => {}
-                Err(e) => self.fail(state, "cannot put a helper back", &e),
+                Err(e) => {
+                    self.fail(state, "cannot put a helper back", &e);
+                    if self.os.is_same(&target) {
+                        state.held.insert(target, backup);
+                    }
+                }
             }
         }
         state.playing = false;
         state.idle_since = None;
-        state.last_scan = None;
+        // With helpers left, this is when the next try is due.
+        state.last_scan = (!state.held.is_empty()).then(Instant::now);
     }
 
     /// Logs the first failure only; a system that cannot do it is not asked again.
@@ -237,6 +276,10 @@ mod tests {
         /// What `find` fails with, once.
         find_error: Mutex<Option<QuietError>>,
         calls: Mutex<Vec<String>>,
+        /// Pids that run but cannot be opened: `find` leaves them out.
+        hidden: Mutex<Vec<u32>>,
+        /// Pids whose restore fails.
+        restore_fails: Mutex<Vec<u32>>,
     }
 
     impl Fake {
@@ -252,6 +295,19 @@ mod tests {
             let all = self.processes.lock().unwrap();
             all.iter().find(|(t, _)| t.pid == pid).unwrap().1
         }
+        /// Hides a helper from `find` (it "cannot be opened") while it still runs.
+        fn hide(&self, pid: u32, hidden: bool) {
+            let mut all = self.hidden.lock().unwrap();
+            all.retain(|p| *p != pid);
+            if hidden {
+                all.push(pid);
+            }
+        }
+        /// The process changes its own values, as Chromium does.
+        fn set_values(&self, pid: u32, values: Values) {
+            let mut all = self.processes.lock().unwrap();
+            all.iter_mut().find(|(t, _)| t.pid == pid).unwrap().1 = values;
+        }
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
@@ -259,12 +315,20 @@ mod tests {
 
     impl QuietOs for Fake {
         fn find(&self, exe_name: &str) -> Result<Vec<QuietTarget>, QuietError> {
-            assert_eq!(exe_name, HELPER);
+            assert_eq!(exe_name, helper_name());
             self.calls.lock().unwrap().push("find".into());
             if let Some(e) = self.find_error.lock().unwrap().take() {
                 return Err(e);
             }
-            Ok(self.processes.lock().unwrap().iter().map(|p| p.0).collect())
+            let hidden = self.hidden.lock().unwrap().clone();
+            Ok(self
+                .processes
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|p| p.0)
+                .filter(|t| !hidden.contains(&t.pid))
+                .collect())
         }
 
         fn quiet(&self, t: &QuietTarget) -> Result<QuietBackup, QuietError> {
@@ -294,12 +358,24 @@ mod tests {
                 .iter_mut()
                 .find(|(o, _)| o == t)
                 .ok_or(QuietError::Gone)?;
-            *values = (
-                b.priority_class.unwrap(),
-                b.memory_priority.unwrap(),
-                b.throttling.unwrap(),
-            );
+            if self.restore_fails.lock().unwrap().contains(&t.pid) {
+                return Err(QuietError::Open(std::io::Error::other("x")));
+            }
+            // Like the system: only what is still the quiet value goes back.
+            if values.0 == QUIET.0 {
+                values.0 = b.priority_class.unwrap();
+            }
+            if values.1 == QUIET.1 {
+                values.1 = b.memory_priority.unwrap();
+            }
+            if values.2 == QUIET.2 {
+                values.2 = b.throttling.unwrap();
+            }
             Ok(())
+        }
+
+        fn is_same(&self, t: &QuietTarget) -> bool {
+            self.processes.lock().unwrap().iter().any(|(o, _)| o == t)
         }
     }
 
@@ -417,6 +493,72 @@ mod tests {
         quiet.tick(t0 + secs(1), 0);
         quiet.tick(t0 + secs(20), 0);
         assert_eq!(quiet.held(), 0);
+    }
+
+    #[test]
+    fn a_helper_that_cannot_be_opened_at_a_rescan_stays_held_and_is_put_back() {
+        let fake = Arc::new(Fake::default());
+        fake.add(1, 100, NORMAL);
+        let (quiet, _dir) = keeper(&fake);
+        let t0 = Instant::now();
+        quiet.tick(t0, 1);
+        fake.hide(1, true);
+        quiet.tick(t0 + secs(60), 1);
+        assert_eq!(quiet.held(), 1, "alive, only not found: not forgotten");
+        quiet.tick(t0 + secs(61), 0);
+        quiet.tick(t0 + secs(80), 0);
+        assert_eq!(fake.values(1), NORMAL);
+        assert_eq!(quiet.held(), 0);
+    }
+
+    #[test]
+    fn a_hidden_helper_that_is_gone_or_replaced_is_dropped() {
+        let fake = Arc::new(Fake::default());
+        fake.add(1, 100, NORMAL);
+        fake.add(2, 100, NORMAL);
+        let (quiet, _dir) = keeper(&fake);
+        let t0 = Instant::now();
+        quiet.tick(t0, 1);
+        fake.hide(1, true);
+        fake.hide(2, true);
+        fake.remove(1);
+        fake.remove(2);
+        fake.add(2, 900, NORMAL); // the pid came back as another process
+        fake.hide(2, true);
+        quiet.tick(t0 + secs(60), 1);
+        assert_eq!(quiet.held(), 0, "neither old helper is the same process");
+    }
+
+    #[test]
+    fn a_helper_that_could_not_be_put_back_is_tried_again() {
+        let fake = Arc::new(Fake::default());
+        fake.add(1, 100, NORMAL);
+        let (quiet, _dir) = keeper(&fake);
+        let t0 = Instant::now();
+        quiet.tick(t0, 1);
+        fake.restore_fails.lock().unwrap().push(1);
+        quiet.tick(t0 + secs(1), 0);
+        quiet.tick(t0 + secs(20), 0);
+        assert_eq!(fake.values(1), QUIET);
+        assert_eq!(quiet.held(), 1, "kept for another try");
+        fake.restore_fails.lock().unwrap().clear();
+        quiet.shutdown();
+        assert_eq!(fake.values(1), NORMAL);
+        assert_eq!(quiet.held(), 0);
+    }
+
+    #[test]
+    fn what_the_process_changed_itself_is_not_put_back() {
+        let fake = Arc::new(Fake::default());
+        fake.add(1, 100, NORMAL);
+        let (quiet, _dir) = keeper(&fake);
+        let t0 = Instant::now();
+        quiet.tick(t0, 1);
+        // Chromium picks its own priority class meanwhile.
+        fake.set_values(1, (64, QUIET.1, QUIET.2));
+        quiet.tick(t0 + secs(1), 0);
+        quiet.tick(t0 + secs(20), 0);
+        assert_eq!(fake.values(1), (64, NORMAL.1, NORMAL.2));
     }
 
     #[test]

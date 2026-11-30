@@ -28,6 +28,7 @@ use asobia_net::{Fetch, HttpsClient};
 use asobia_platform::LocalHost;
 use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_redirect};
 use asobia_platform::opener::{Opener, SystemOpener};
+use asobia_platform::processes::{QuietOs, SystemQuiet};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
 use asobia_rpc::methods::library::Protection;
 use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
@@ -66,12 +67,15 @@ pub enum Outcome {
 }
 
 /// What the daemon reaches outside itself besides files: the system's
-/// handler of store links and the network. Tests hand in fakes, so they
-/// never start a store or send a request.
+/// handler of store links, the network, and the system's way to lower the
+/// priority of Steam's helpers. Tests hand in fakes, so they never start a
+/// store, send a request, or change a process they did not start.
 #[derive(Clone)]
 pub struct Outside {
     pub opener: Arc<dyn Opener>,
     pub fetch: Arc<dyn Fetch>,
+    /// Steam's helpers made quiet while a game runs; tests: [`NoQuiet`](crate::NoQuiet).
+    pub quiet: Arc<dyn QuietOs>,
 }
 
 impl Outside {
@@ -80,6 +84,7 @@ impl Outside {
         Self {
             opener: Arc::new(SystemOpener),
             fetch: Arc::new(HttpsClient::new()),
+            quiet: Arc::new(SystemQuiet),
         }
     }
 }
@@ -198,7 +203,7 @@ pub fn run_with_launch(
         Arc::clone(&log),
     ));
     // Steam's helpers, quiet while a game runs; read from the setting just below.
-    let quiet = Arc::new(QuietSteam::system(Arc::clone(&log)));
+    let quiet = Arc::new(QuietSteam::new(outside.quiet, Arc::clone(&log), true));
     let settings = Arc::new(Settings::new(
         store.clone(),
         Arc::clone(&trailers),
@@ -244,6 +249,7 @@ pub fn run_with_launch(
     };
     let Ok(accepting) = accepting else {
         log.line("cannot start the accept thread");
+        quiet.shutdown();
         let _ = store.close();
         return Outcome::Failed("daemon.thread");
     };

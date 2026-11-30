@@ -208,7 +208,14 @@ impl GamesFile {
     /// A key for a new game titled `title`: `local-` and the title in
     /// `a-z`, `0-9` and `-` (at most 40 of them), or `local-game` for a
     /// title without such letters; `-2`, `-3`, ... when the key is taken.
-    pub fn new_key(&self, title: &str) -> String {
+    ///
+    /// Taken means named in this file or `elsewhere` says so. The caller
+    /// passes every key the library still knows: a game removed from this
+    /// file keeps its row, its save rules and its copies under its key, and
+    /// a new game under that key would inherit them all (hidden, "no saves",
+    /// the copies of another game's saves).
+    pub fn new_key(&self, title: &str, elsewhere: impl Fn(&str) -> bool) -> String {
+        let taken = |key: &str| self.games.contains_key(key) || elsewhere(key);
         let mut slug = String::new();
         for c in title.chars().flat_map(char::to_lowercase) {
             if c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -226,12 +233,12 @@ impl GamesFile {
         } else {
             format!("local-{slug}")
         };
-        if !self.games.contains_key(&base) {
+        if !taken(&base) {
             return base;
         }
         (2u32..)
             .map(|n| format!("{base}-{n}"))
-            .find(|key| !self.games.contains_key(key))
+            .find(|key| !taken(key))
             .unwrap_or(base)
     }
 }
@@ -350,17 +357,26 @@ mod tests {
     fn new_keys_come_from_the_title_and_never_repeat() {
         let mut file = GamesFile::default();
         assert_eq!(
-            file.new_key("Hollow Knight: Silksong"),
+            file.new_key("Hollow Knight: Silksong", |_| false),
             "local-hollow-knight-silksong"
         );
-        assert_eq!(file.new_key("  ~Ёлка~  "), "local-game");
-        assert_eq!(file.new_key("東方"), "local-game");
-        let long = file.new_key(&"a".repeat(300));
+        assert_eq!(file.new_key("  ~Ёлка~  ", |_| false), "local-game");
+        assert_eq!(file.new_key("東方", |_| false), "local-game");
+        let long = file.new_key(&"a".repeat(300), |_| false);
         assert!(long.len() <= "local-".len() + 40, "{long}");
         file.games
             .insert("local-celeste".into(), GameEntry::titled("Celeste"));
         file.games
             .insert("local-celeste-2".into(), GameEntry::titled("Celeste"));
-        assert_eq!(file.new_key("Celeste"), "local-celeste-3");
+        assert_eq!(file.new_key("Celeste", |_| false), "local-celeste-3");
+        // A key the library still knows (a removed game's) is taken too.
+        assert_eq!(
+            file.new_key("Ёлка", |key| key == "local-game"),
+            "local-game-2"
+        );
+        assert_eq!(
+            file.new_key("Celeste", |key| key == "local-celeste-3"),
+            "local-celeste-4"
+        );
     }
 }

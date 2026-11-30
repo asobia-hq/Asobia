@@ -13,3 +13,7 @@ pub(super) fn quiet(_target: &QuietTarget) -> Result<QuietBackup, QuietError> {
 pub(super) fn restore(_target: &QuietTarget, _backup: &QuietBackup) -> Result<(), QuietError> {
     Err(QuietError::NotSupported)
 }
+
+pub(super) fn is_same(_target: &QuietTarget) -> bool {
+    false
+}

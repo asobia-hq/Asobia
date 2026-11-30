@@ -89,6 +89,11 @@ pub trait QuietOs: Send + Sync {
     /// Puts back what `quiet` changed; [`QuietError::Gone`] when the
     /// process is not the one that was found.
     fn restore(&self, target: &QuietTarget, backup: &QuietBackup) -> Result<(), QuietError>;
+
+    /// Is the process still running with this start time? `find` leaves out a
+    /// process it cannot open, so this tells "cannot open now" from "gone": it is
+    /// `false` only when the pid is free or belongs to another process.
+    fn is_same(&self, target: &QuietTarget) -> bool;
 }
 
 /// The real system.
@@ -106,5 +111,9 @@ impl QuietOs for SystemQuiet {
 
     fn restore(&self, target: &QuietTarget, backup: &QuietBackup) -> Result<(), QuietError> {
         sys::restore(target, backup)
+    }
+
+    fn is_same(&self, target: &QuietTarget) -> bool {
+        sys::is_same(target)
     }
 }

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use asobia_api::LaunchStep;
 use asobia_core::launch::{Clock, PortError, Processes, Sample, Timings, Tracker, Watch};
-use asobia_daemon::{Config, LaunchWorld, Outcome, Outside, run_with_launch};
+use asobia_daemon::{Config, LaunchWorld, NoQuiet, Outcome, Outside, run_with_launch};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::opener::{Opener, StoreLink};
@@ -282,6 +282,7 @@ fn start(s: &Setup, world: LaunchWorld) -> (Arc<AtomicBool>, thread::JoinHandle<
     let outside = Outside {
         opener: Arc::new(Nothing),
         fetch: Arc::new(Nothing),
+        quiet: Arc::new(NoQuiet),
     };
     let handle = thread::spawn(move || run_with_launch(&config, false, &flag, outside, world));
     (stop, handle)

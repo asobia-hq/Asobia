@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use asobia_api::HostPath;
 use asobia_daemon::library::{Library, sync_steam};
-use asobia_daemon::{Config, Outcome, Outside, run_with};
+use asobia_daemon::{Config, NoQuiet, Outcome, Outside, run_with};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::LocalHost;
 use asobia_platform::background::{Background, spawn_background};
@@ -129,6 +129,7 @@ fn fakes() -> (Arc<FakeOpener>, Arc<FakeStore>, Outside) {
     let outside = Outside {
         opener: opener.clone(),
         fetch: store.clone(),
+        quiet: Arc::new(NoQuiet),
     };
     (opener, store, outside)
 }

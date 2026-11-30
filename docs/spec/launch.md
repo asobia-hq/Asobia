@@ -330,7 +330,15 @@ Windows that is the efficiency mode; Linux is described at the end of this secti
   with normal values anyway.
 - **Whom:** processes with that exe name (case does not matter) of the same login
   session and user as the daemon, not elevated. A helper that cannot be opened is
-  skipped. A helper is named by pid and start time, so a reused pid is never touched.
+  skipped for now, but one that is still alive stays held (and is put back later); an entry is
+  dropped only when the pid is gone or has another start time. A helper is named by pid and
+  start time, so a reused pid is never touched.
+- **Put back only what is still ours:** each value goes back only if it still holds what we
+  set. A process that chose a new priority class, memory priority or efficiency mode during
+  the game (Chromium does) keeps its own choice. A helper that fails to be put back and is
+  still the same process is tried again about every 60 s and at shutdown.
+- **Tests never touch a real Steam:** the daemon gets the system part through `Outside`
+  (`quiet`); tests hand in `NoQuiet`.
 - **What it never does:** trim working sets, suspend, end or change any other process,
   start Steam, or touch Steam's files. On systems other than Windows and Linux it does
   nothing.
@@ -363,6 +371,8 @@ per thread.
   `RLIMIT_NICE` satisfy `20 - nice <= limit` (read from `/proc/<pid>/limits`) goes to
   `SCHED_IDLE` and back to `SCHED_OTHER`. With the usual limit of 0 no thread qualifies, so
   only the I/O class changes. `nice` is never used: it cannot be undone.
+- **Put back:** a thread is touched only if `/proc/<pid>/task/<tid>` still exists (thread ids
+  are reused by other processes) and its value is still the one we set (idle class, `SCHED_IDLE`).
 - **New threads:** a thread born from a quiet one is born quiet. When putting back, a
   thread that was not seen before and is idle gets the main thread's old values.
 - **Whom:** `comm` equals `steamwebhelper` (the kernel cuts names to 15 bytes) and the

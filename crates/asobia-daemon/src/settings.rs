@@ -190,7 +190,11 @@ mod tests {
         let log = Arc::new(Log::open(dir, false));
         let store = Store::open(&dir.join("asobia.db")).unwrap();
         let trailers = Arc::new(Trailers::new(Arc::new(NoNet), Some(dir), Arc::clone(&log)));
-        let quiet = Arc::new(QuietSteam::system(Arc::clone(&log)));
+        let quiet = Arc::new(QuietSteam::new(
+            Arc::new(crate::quiet::NoQuiet),
+            Arc::clone(&log),
+            true,
+        ));
         let keeper = Arc::clone(&quiet);
         (
             (

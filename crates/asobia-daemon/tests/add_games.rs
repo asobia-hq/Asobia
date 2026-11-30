@@ -19,7 +19,7 @@ use asobia_api::LaunchStep;
 use asobia_core::launch::{
     Clock, PortError, Processes, Sample, Timings, Tracker, TreeSample, Watch,
 };
-use asobia_daemon::{Config, LaunchWorld, Outcome, Outside, run_with, run_with_launch};
+use asobia_daemon::{Config, LaunchWorld, NoQuiet, Outcome, Outside, run_with, run_with_launch};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::game_file::test_support::{LinkSpec, NO_LINK, link_bytes, red_game};
@@ -127,6 +127,7 @@ fn start(config: &Config) -> (Arc<AtomicBool>, thread::JoinHandle<Outcome>) {
     let outside = Outside {
         opener: Arc::new(NoOpener),
         fetch: Arc::new(NoNetwork),
+        quiet: Arc::new(NoQuiet),
     };
     let handle = thread::spawn(move || run_with(&config, false, &flag, outside));
     (stop, handle)
@@ -143,6 +144,7 @@ fn start_launching(
     let outside = Outside {
         opener: Arc::new(NoOpener),
         fetch: Arc::new(NoNetwork),
+        quiet: Arc::new(NoQuiet),
     };
     let handle = thread::spawn(move || run_with_launch(&config, false, &flag, outside, world));
     (stop, handle)
