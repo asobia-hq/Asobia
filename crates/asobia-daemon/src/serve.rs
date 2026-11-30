@@ -39,6 +39,7 @@ use crate::library::{Library, sync_steam};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
+use crate::quiet::QuietSteam;
 use crate::save_sources::SaveSources;
 use crate::settings::Settings;
 use crate::trailers::Trailers;
@@ -196,13 +197,18 @@ pub fn run_with_launch(
         Some(&config.data_dir),
         Arc::clone(&log),
     ));
+    // Steam's helpers, quiet while a game runs; read from the setting just below.
+    let quiet = Arc::new(QuietSteam::system(Arc::clone(&log)));
     let settings = Arc::new(Settings::new(
         store.clone(),
         Arc::clone(&trailers),
+        Arc::clone(&quiet),
         Arc::clone(&log),
     ));
     // Before the first client: a network switched off stays off from the start.
     settings.apply_stored();
+    let playing = Arc::clone(&launcher);
+    quiet.start(move || playing.running_games());
     let services = Services {
         opener: outside.opener,
         trailers,
@@ -248,6 +254,8 @@ pub fn run_with_launch(
     if !launcher.stop_all(CLOSE_WAIT) {
         log.line("stopping while a launch did not let go of its game in time");
     }
+    // Steam's helpers are put back whatever the games did.
+    quiet.shutdown();
     let _ = accepting.join();
     connections.close_all();
     if !connections.wait_empty(CLOSE_WAIT) {

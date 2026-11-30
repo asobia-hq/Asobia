@@ -1,0 +1,436 @@
+//! Windows: EcoQoS (`ProcessPowerThrottling`), the priority class and the
+//! memory priority of processes of this user, read first and put back as
+//! they were.
+
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::time::SystemTime;
+
+use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+use windows_sys::Win32::Security::{
+    EqualSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
+    TokenUser,
+};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::Threading::{
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass,
+    GetProcessInformation, GetProcessTimes, HIGH_PRIORITY_CLASS, MEMORY_PRIORITY_INFORMATION,
+    MEMORY_PRIORITY_LOW, NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION, PROCESS_SET_INFORMATION,
+    ProcessMemoryPriority, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
+};
+
+use super::quiet::{QuietBackup, QuietError, QuietTarget};
+use super::windows::{current_session, filetime_to_system_time, list};
+
+/// Who we are: the user's `TOKEN_USER` (in a buffer that keeps the SID
+/// pointer inside it valid) and the login session.
+struct Identity {
+    user: Vec<u64>,
+    session: Option<u32>,
+}
+
+pub(super) fn find(exe_name: &str) -> Result<Vec<QuietTarget>, QuietError> {
+    let listed = list().map_err(QuietError::List)?;
+    // Without knowing who we are, nobody is "ours".
+    let Some(me) = identity() else {
+        return Ok(Vec::new());
+    };
+    let Some(my_session) = me.session else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    for process in listed {
+        if !process
+            .name
+            .to_string_lossy()
+            .eq_ignore_ascii_case(exe_name)
+        {
+            continue;
+        }
+        if session_of(process.pid) != Some(my_session) {
+            continue;
+        }
+        // One that cannot be opened with this access (another user's, an
+        // elevated one) is left alone.
+        let Ok(handle) = open(process.pid) else {
+            continue;
+        };
+        let Some(started) = start_of(&handle) else {
+            continue;
+        };
+        if !is_ours(&handle, &me) {
+            continue;
+        }
+        found.push(QuietTarget {
+            pid: process.pid,
+            started,
+        });
+    }
+    Ok(found)
+}
+
+pub(super) fn quiet(target: &QuietTarget) -> Result<QuietBackup, QuietError> {
+    let process = open_same(target)?;
+    let raw = process.as_raw_handle();
+    let mut backup = QuietBackup::default();
+    let mut failure: Option<io::Error> = None;
+    let mut note = |e: io::Error| failure = failure.take().or(Some(e));
+
+    // Only ever lower a priority: a process already below stays as it is.
+    // SAFETY: `raw` is an open process handle with query and set access.
+    let class = unsafe { GetPriorityClass(raw) };
+    if matches!(
+        class,
+        NORMAL_PRIORITY_CLASS | ABOVE_NORMAL_PRIORITY_CLASS | HIGH_PRIORITY_CLASS
+    ) {
+        // SAFETY: as above.
+        if unsafe { SetPriorityClass(raw, BELOW_NORMAL_PRIORITY_CLASS) } != 0 {
+            backup.priority_class = Some(class);
+        } else {
+            note(io::Error::last_os_error());
+        }
+    }
+
+    match memory_priority(raw) {
+        Ok(old) if old > MEMORY_PRIORITY_LOW => {
+            match set_memory_priority(raw, MEMORY_PRIORITY_LOW) {
+                Ok(()) => backup.memory_priority = Some(old),
+                Err(e) => note(e),
+            }
+        }
+        Ok(_) => {}
+        Err(e) => note(e),
+    }
+
+    match throttling(raw) {
+        Ok((control, state)) => {
+            let speed = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+            if control & state & speed == 0 {
+                match set_throttling(raw, speed, speed) {
+                    // Only the speed bit is ours; other bits stay out of it.
+                    Ok(()) => backup.throttling = Some((control & speed, state & speed)),
+                    Err(e) => note(e),
+                }
+            }
+        }
+        Err(e) => note(e),
+    }
+
+    match failure {
+        Some(e) if backup == QuietBackup::default() => Err(QuietError::Change(e)),
+        _ => Ok(backup),
+    }
+}
+
+pub(super) fn restore(target: &QuietTarget, backup: &QuietBackup) -> Result<(), QuietError> {
+    let process = open_same(target)?;
+    let raw = process.as_raw_handle();
+    let mut failure: Option<io::Error> = None;
+    let mut note = |e: io::Error| failure = failure.take().or(Some(e));
+    if let Some(class) = backup.priority_class {
+        // SAFETY: an open process handle with set access.
+        if unsafe { SetPriorityClass(raw, class) } == 0 {
+            note(io::Error::last_os_error());
+        }
+    }
+    if let Some(old) = backup.memory_priority
+        && let Err(e) = set_memory_priority(raw, old)
+    {
+        note(e);
+    }
+    if let Some((control, state)) = backup.throttling
+        && let Err(e) = set_throttling(raw, control, state)
+    {
+        note(e);
+    }
+    failure.map_or(Ok(()), |e| Err(QuietError::Change(e)))
+}
+
+// ----- reading and setting ---------------------------------------------------
+
+fn memory_priority(process: HANDLE) -> io::Result<u32> {
+    let mut info = MEMORY_PRIORITY_INFORMATION::default();
+    // SAFETY: `info` is writable and its size is passed.
+    let ok = unsafe {
+        GetProcessInformation(
+            process,
+            ProcessMemoryPriority,
+            (&raw mut info).cast(),
+            size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+        )
+    } != 0;
+    if ok {
+        Ok(info.MemoryPriority)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn set_memory_priority(process: HANDLE, value: u32) -> io::Result<()> {
+    let info = MEMORY_PRIORITY_INFORMATION {
+        MemoryPriority: value,
+    };
+    // SAFETY: `info` is readable and its size is passed.
+    let ok = unsafe {
+        SetProcessInformation(
+            process,
+            ProcessMemoryPriority,
+            (&raw const info).cast(),
+            size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+        )
+    } != 0;
+    ok.then_some(()).ok_or_else(io::Error::last_os_error)
+}
+
+/// `(control mask, state mask)` now.
+fn throttling(process: HANDLE) -> io::Result<(u32, u32)> {
+    let mut state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: 0,
+        StateMask: 0,
+    };
+    // SAFETY: `state` is writable and its size is passed.
+    let ok = unsafe {
+        GetProcessInformation(
+            process,
+            ProcessPowerThrottling,
+            (&raw mut state).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    } != 0;
+    if ok {
+        Ok((state.ControlMask, state.StateMask))
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// A control mask of 0 gives the choice back to the system, which is what
+/// a process that was never touched has.
+fn set_throttling(process: HANDLE, control: u32, state: u32) -> io::Result<()> {
+    let wanted = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: control,
+        StateMask: state,
+    };
+    // SAFETY: `wanted` is readable and its size is passed.
+    let ok = unsafe {
+        SetProcessInformation(
+            process,
+            ProcessPowerThrottling,
+            (&raw const wanted).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    } != 0;
+    ok.then_some(()).ok_or_else(io::Error::last_os_error)
+}
+
+// ----- who a process is ------------------------------------------------------
+
+fn open(pid: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: a plain call; no handle inheritance.
+    let handle =
+        unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a non-null result is a fresh process handle that we own.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// Opens the process of `target` only while it is still that process.
+fn open_same(target: &QuietTarget) -> Result<OwnedHandle, QuietError> {
+    let handle = open(target.pid).map_err(QuietError::Open)?;
+    match start_of(&handle) {
+        Some(started) if started == target.started => Ok(handle),
+        _ => Err(QuietError::Gone),
+    }
+}
+
+fn start_of(process: &OwnedHandle) -> Option<SystemTime> {
+    let (mut created, mut exited, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: an open process handle and four writable FILETIMEs.
+    let ok = unsafe {
+        GetProcessTimes(
+            process.as_raw_handle(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } != 0;
+    ok.then(|| filetime_to_system_time(created)).flatten()
+}
+
+fn session_of(pid: u32) -> Option<u32> {
+    let mut session = 0_u32;
+    // SAFETY: `session` is a valid place for the answer.
+    (unsafe { ProcessIdToSessionId(pid, &mut session) } != 0).then_some(session)
+}
+
+fn identity() -> Option<Identity> {
+    // SAFETY: the pseudo handle of this process is always valid.
+    let me = unsafe { GetCurrentProcess() };
+    Some(Identity {
+        user: token_user(me)?,
+        session: current_session(),
+    })
+}
+
+/// The `TOKEN_USER` of a process, in a buffer of `u64` (aligned for the
+/// pointer inside it).
+fn token_user(process: HANDLE) -> Option<Vec<u64>> {
+    let token = open_token(process)?;
+    let mut needed = 0_u32;
+    // SAFETY: a size query: no buffer, `needed` receives the size.
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    if needed == 0 || needed > 4096 {
+        return None;
+    }
+    let mut buffer = vec![0_u64; (needed as usize).div_ceil(8)];
+    // SAFETY: `buffer` has room for `needed` bytes.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    } != 0;
+    ok.then_some(buffer)
+}
+
+fn open_token(process: HANDLE) -> Option<OwnedHandle> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `token` is a valid place for the handle.
+    let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } != 0;
+    // SAFETY: a successful call gives a token handle that we own.
+    (ok && !token.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
+/// The same user as us, and not elevated.
+fn is_ours(process: &OwnedHandle, me: &Identity) -> bool {
+    let raw = process.as_raw_handle();
+    let Some(user) = token_user(raw) else {
+        return false;
+    };
+    // SAFETY: both buffers hold a `TOKEN_USER` whose SID pointer points into
+    // the same buffer, which lives through the call.
+    let same = unsafe {
+        let a = &*user.as_ptr().cast::<TOKEN_USER>();
+        let b = &*me.user.as_ptr().cast::<TOKEN_USER>();
+        EqualSid(a.User.Sid, b.User.Sid) != 0
+    };
+    same && !is_elevated(raw)
+}
+
+fn is_elevated(process: HANDLE) -> bool {
+    let Some(token) = open_token(process) else {
+        // Unknown counts as elevated.
+        return true;
+    };
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut size = 0_u32;
+    // SAFETY: `elevation` is writable and its size is passed.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )
+    } != 0;
+    !ok || elevation.TokenIsElevated != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A child of this test that sleeps (about 30 s) unless killed first.
+    fn sleeper() -> Child {
+        Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1 > nul"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// The child's own entry: nothing else in the list is ever touched.
+    fn target_of(child: &Child) -> QuietTarget {
+        for _ in 0..50 {
+            if let Some(t) = find("CMD.EXE")
+                .unwrap()
+                .into_iter()
+                .find(|t| t.pid == child.id())
+            {
+                return t;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the child was not found");
+    }
+
+    fn read(child: &Child) -> (u32, u32, (u32, u32)) {
+        let process = open(child.id()).unwrap();
+        let raw = process.as_raw_handle();
+        // SAFETY: an open handle with query access.
+        let class = unsafe { GetPriorityClass(raw) };
+        (
+            class,
+            memory_priority(raw).unwrap(),
+            throttling(raw).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_child_is_made_quiet_and_put_back_exactly() {
+        let mut child = sleeper();
+        let target = target_of(&child);
+        let before = read(&child);
+
+        let backup = quiet(&target).unwrap();
+        let during = read(&child);
+        assert_eq!(during.0, BELOW_NORMAL_PRIORITY_CLASS);
+        assert_eq!(during.1, MEMORY_PRIORITY_LOW);
+        assert_ne!(during.2.1 & PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0);
+
+        restore(&target, &backup).unwrap();
+        assert_eq!(read(&child), before);
+
+        // A pid with another start time is not the process.
+        let other = QuietTarget {
+            pid: target.pid,
+            started: target.started + Duration::from_secs(5),
+        };
+        assert!(matches!(quiet(&other), Err(QuietError::Gone)));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn only_processes_of_the_asked_name_are_found() {
+        assert!(find("no-such-program.exe").unwrap().is_empty());
+    }
+}

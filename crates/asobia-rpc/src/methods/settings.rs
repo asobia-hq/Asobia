@@ -19,6 +19,7 @@
 //! | `trailers.play` | bool | `true` | the window |
 //! | `trailers.sound` | bool | `false` | the window (trailers are silent for now) |
 //! | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` asks the network for nothing |
+//! | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode |
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -83,6 +84,7 @@ pub mod keys {
     pub const TRAILERS_PLAY: &str = "trailers.play";
     pub const TRAILERS_SOUND: &str = "trailers.sound";
     pub const TRAILERS_DOWNLOAD: &str = "trailers.download";
+    pub const PLAY_QUIET_STEAM: &str = "play.quiet_steam";
 }
 
 /// The type of a key, with its default.
@@ -158,6 +160,10 @@ pub const SETTINGS: &[Spec] = &[
     },
     Spec {
         key: keys::TRAILERS_DOWNLOAD,
+        kind: Kind::Bool { default: true },
+    },
+    Spec {
+        key: keys::PLAY_QUIET_STEAM,
         kind: Kind::Bool { default: true },
     },
 ];
@@ -276,6 +282,11 @@ mod tests {
             check("trailers.download", &json!(false)).unwrap(),
             json!(false)
         );
+        assert_eq!(
+            check("play.quiet_steam", &json!(false)).unwrap(),
+            json!(false)
+        );
+        assert!(check("play.quiet_steam", &json!("yes")).is_err());
         for (key, bad) in [
             ("ui.theme", json!("purple")),
             ("ui.theme", json!(true)),

@@ -773,6 +773,7 @@ table in code with each key's type, default and allowed values):
 | `trailers.play` | bool | `true` | the window |
 | `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
 | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded before still plays, anything else is `{}`) without asking the network, and a download under way stops at its next request (its views get their end); the window stops following downloads, as when a page closes |
+| `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode and are put back afterwards (`docs/spec/launch.md`, "Keeping Steam quiet"); off puts them back at once |
 
 `settings.get` without `keys` answers every key. A value is always
 there: the stored one, or the default when nothing (or nothing that

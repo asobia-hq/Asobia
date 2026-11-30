@@ -274,7 +274,7 @@ pub(super) fn wait_for_exit(watched: &[(u32, Option<SystemTime>)], most: Duratio
 }
 
 /// A FILETIME counts 100 ns steps since 1601-01-01 UTC.
-fn filetime_to_system_time(time: FILETIME) -> Option<SystemTime> {
+pub(super) fn filetime_to_system_time(time: FILETIME) -> Option<SystemTime> {
     const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
     let ticks = (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
     let since_1601 = Duration::from_nanos(ticks.checked_mul(100)?);

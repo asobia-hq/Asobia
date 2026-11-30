@@ -58,6 +58,7 @@ pub mod log;
 pub mod ludusavi;
 pub mod manual;
 pub mod methods;
+pub mod quiet;
 pub mod save_sources;
 pub mod serve;
 pub mod settings;

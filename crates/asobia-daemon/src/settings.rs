@@ -2,9 +2,10 @@
 //! (`setting` table), checked against the allowlist of the protocol
 //! (`asobia_rpc::methods::settings::SETTINGS`).
 //!
-//! The daemon acts on one of them itself: `trailers.download`, the network
-//! switch of the trailer lookup ([`Settings::apply`]). The others belong to
-//! the window; the daemon only keeps them.
+//! The daemon acts on two of them itself ([`Settings::apply`]): `trailers.download`,
+//! the network switch of the trailer lookup, and `play.quiet_steam`, whether Steam's
+//! helpers are kept quiet while a game runs. The others belong to the window; the
+//! daemon only keeps them.
 //!
 //! **The switch fails closed.** Storing a value and acting on it happen
 //! under one lock, so two changes at once can never leave the database
@@ -22,21 +23,29 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::log::Log;
+use crate::quiet::QuietSteam;
 use crate::trailers::Trailers;
 
 pub struct Settings {
     store: Store,
     trailers: Arc<Trailers>,
+    quiet: Arc<QuietSteam>,
     log: Arc<Log>,
     /// Held while a value is stored and acted on.
     writing: Mutex<()>,
 }
 
 impl Settings {
-    pub fn new(store: Store, trailers: Arc<Trailers>, log: Arc<Log>) -> Self {
+    pub fn new(
+        store: Store,
+        trailers: Arc<Trailers>,
+        quiet: Arc<QuietSteam>,
+        log: Arc<Log>,
+    ) -> Self {
         Self {
             store,
             trailers,
+            quiet,
             log,
             writing: Mutex::new(()),
         }
@@ -105,6 +114,8 @@ impl Settings {
             } else {
                 "settings: trailer downloads off"
             });
+        } else if key == keys::PLAY_QUIET_STEAM {
+            self.quiet.set_enabled(value.as_bool().unwrap_or(true));
         }
     }
 
@@ -134,6 +145,15 @@ impl Settings {
         if !on {
             self.log.line("settings: trailer downloads off");
         }
+        // Anything but a stored `false` (nothing, or a value that does not fit) is the
+        // default: on.
+        let quiet = self
+            .store
+            .read(|r| r.setting::<Value>(keys::PLAY_QUIET_STEAM))
+            .ok()
+            .flatten();
+        self.quiet
+            .set_enabled(quiet.is_none_or(|v| v.as_bool().unwrap_or(true)));
     }
 
     fn stored(&self, key: &str) -> Result<Option<Value>, RpcError> {
@@ -163,10 +183,22 @@ mod tests {
     }
 
     fn settings(dir: &std::path::Path) -> (Settings, Arc<Trailers>) {
+        settings_with_quiet(dir).0
+    }
+
+    fn settings_with_quiet(dir: &std::path::Path) -> ((Settings, Arc<Trailers>), Arc<QuietSteam>) {
         let log = Arc::new(Log::open(dir, false));
         let store = Store::open(&dir.join("asobia.db")).unwrap();
         let trailers = Arc::new(Trailers::new(Arc::new(NoNet), Some(dir), Arc::clone(&log)));
-        (Settings::new(store, Arc::clone(&trailers), log), trailers)
+        let quiet = Arc::new(QuietSteam::system(Arc::clone(&log)));
+        let keeper = Arc::clone(&quiet);
+        (
+            (
+                Settings::new(store, Arc::clone(&trailers), quiet, log),
+                trailers,
+            ),
+            keeper,
+        )
     }
 
     #[test]
@@ -242,6 +274,31 @@ mod tests {
         s.apply_stored();
         assert!(!trailers.downloads_on());
         assert_eq!(s.get(&[]).unwrap()["trailers.download"], json!(false));
+    }
+
+    #[test]
+    fn the_quiet_steam_switch_is_checked_stored_and_reaches_the_keeper() {
+        let dir = tempfile::tempdir().unwrap();
+        let ((s, _), keeper) = settings_with_quiet(dir.path());
+        assert!(keeper.is_enabled());
+        assert_eq!(s.get(&[]).unwrap()["play.quiet_steam"], json!(true));
+        assert_eq!(
+            s.set("play.quiet_steam", &json!("no")).unwrap_err().kind,
+            "settings.invalid_value"
+        );
+        s.set("play.quiet_steam", &json!(false)).unwrap();
+        assert!(!keeper.is_enabled());
+        assert_eq!(s.get(&[]).unwrap()["play.quiet_steam"], json!(false));
+        // A stored value that does not fit reads as the default.
+        s.store
+            .write(|w| w.set_setting("play.quiet_steam", &json!(3), Timestamp::now()))
+            .unwrap();
+        assert_eq!(s.get(&[]).unwrap()["play.quiet_steam"], json!(true));
+        s.apply_stored();
+        assert!(
+            keeper.is_enabled(),
+            "a value that does not fit starts as the default"
+        );
     }
 
     #[test]
