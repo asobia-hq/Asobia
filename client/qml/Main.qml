@@ -722,6 +722,8 @@ Window {
                 launchSheet.open = false
             else if (app.filtersOpen)
                 app.closeFilters()
+            else if (languageSheet.open)
+                languageSheet.open = false
             else if (app.settingsOpen) {
                 if (!app.settingsPage.dismiss())
                     app.closeSettings()
@@ -1003,12 +1005,14 @@ Window {
         }
 
         // The language choice of the settings page, over the whole window like the other
-        // dialogs. Its one list of languages comes from the page, which owns the row's data.
+        // dialogs. Its one list of languages comes from the page, which owns the row's data
+        // and gives the focus back onto its language row after a choice.
         LanguageSheet {
             id: languageSheet
             anchors.fill: parent
             z: 68
             prefs: prefs
+            page: settingsPage
             languages: settingsPage.languages
         }
 

@@ -93,7 +93,15 @@ Item {
         Accessible.role: Accessible.EditableText
         Accessible.name: bar.placeholder
         Accessible.searchEdit: true
-        Keys.onEscapePressed: bar.clearSearch()
+        // Esc clears what is typed; an empty search passes the key on, so a dialog the search
+        // is in can close on it. On a page the window's own Esc shortcut takes the key before
+        // this handler could ever run.
+        Keys.onEscapePressed: event => {
+            if (input.text !== "")
+                bar.clearSearch()
+            else
+                event.accepted = false
+        }
         Keys.onDownPressed: { Theme.keyboard = true; bar.leaveDown() }
         Keys.onTabPressed: event => { Theme.keyboard = true; event.accepted = false }
     }
