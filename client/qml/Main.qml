@@ -706,11 +706,9 @@ Window {
     function tabFocus(forward) {
         Theme.keyboard = true
         const from = activeFocusItem || contentItem
-        // An open sheet keeps the focus inside.
-        const next = filterSheet.open ? filterSheet.nextFocus(from, forward)
-                   : launchSheet.open ? launchSheet.nextFocus(from, forward)
-                   : adder.sheetOpen ? adder.sheet.nextFocus(from, forward)
-                   : languageSheet.open ? languageSheet.nextFocus(from, forward)
+        // An open dialog or sheet keeps the focus inside: the topmost one, when one opened
+        // over another (kit Modals).
+        const next = Modals.top ? Modals.top.nextFocus(from, forward)
                    : from.nextItemInFocusChain(forward)
         if (next)
             next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)

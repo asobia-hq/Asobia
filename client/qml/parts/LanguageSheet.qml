@@ -85,8 +85,8 @@ ModalDialog {
             Theme.keyboard = true
             cursor = Math.max(0, Math.min(shownLanguages.length - 1, index))
         }
-        Keys.onUpPressed: { go(cursor - 1); event.accepted = true }
-        Keys.onDownPressed: { go(cursor + 1); event.accepted = true }
+        Keys.onUpPressed: event => { go(cursor - 1); event.accepted = true }
+        Keys.onDownPressed: event => { go(cursor + 1); event.accepted = true }
         Keys.onPressed: event => {
             if (event.key === Qt.Key_Home) {
                 go(0)

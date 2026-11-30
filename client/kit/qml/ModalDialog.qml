@@ -43,11 +43,14 @@ FocusScope {
     property Item _focusBefore: null
     onOpenChanged: {
         if (open) {
+            Modals.opened(dialog)
             _focusBefore = Window.activeFocusItem
             flick.contentY = 0
             // A tick later: the dialog has turned visible and enabled by then.
             Qt.callLater(focusFirst)
         } else {
+            Modals.closed(dialog)
+            _lastInside = null
             const back = returnFocus ? returnFocus : _focusBefore
             _focusBefore = null
             if (back && !holds(back))
@@ -55,7 +58,7 @@ FocusScope {
         }
     }
     function focusFirst() {
-        if (!open)
+        if (!open || Modals.top !== dialog)
             return
         const first = nextFocus(box, true)
         if (first)
@@ -96,10 +99,38 @@ FocusScope {
 
     // A control that takes the focus scrolls into view.
     readonly property Item focusedItem: Window.activeFocusItem
+    // The last control inside that had the focus: the trap below starts from it.
+    property Item _lastInside: null
+    property bool _trapping: false
+    Component.onDestruction: Modals.closed(dialog)
     onFocusedItemChanged: {
         const item = focusedItem
         if (!open || !item)
             return
+        // The trap: a control with activeFocusOnTab moves the focus along the window's own
+        // chain when a Tab or Shift+Tab reaches it without the window's Tab shortcut (a key
+        // the shortcut map never saw). Whatever takes the focus outside while open, the
+        // focus comes back: to the next control after the last one inside, in the way the
+        // window's chain went (forward when it took the next item, backward otherwise).
+        if (!holds(item)) {
+            // Only the topmost modal traps (another one opened over this holds the focus
+            // now), and never from inside its own correction.
+            if (Modals.top !== dialog || _trapping)
+                return
+            _trapping = true
+            const last = _lastInside
+            if (last && last.visible && holds(last)) {
+                const forward = last.nextItemInFocusChain(true) === item
+                const back = nextFocus(last, forward)
+                if (back)
+                    back.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+            } else {
+                Qt.callLater(focusFirst)
+            }
+            _trapping = false
+            return
+        }
+        _lastInside = item
         let inBody = false
         for (let p = item; p && !inBody; p = p.parent)
             inBody = p === column

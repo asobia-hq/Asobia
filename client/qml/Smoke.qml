@@ -98,10 +98,12 @@ Item {
         id: hangGuard
         // A guard against a hang, not a speed limit: a run takes 130 to 155 s when other builds
         // and smoke windows share the machine (22.11.2026), so 160 s cut healthy runs short.
+        // The card menu, hiding and removal walks (30.11.2026) brought a healthy run to 240 s
+        // on a busy machine, hence 360.
         // The settings page's walk (SmokeSettings.qml) restarts it with a guard of its own.
         // More when ASOBIA_TRAILER_CYCLES asks for more than 50 trailer cycles, or
         // ASOBIA_FAKE_ONLINE_TRAILER for a trailer of its own.
-        interval: 240000 + Math.max(0, trailers.cycles - 50) * 400
+        interval: 360000 + Math.max(0, trailers.cycles - 50) * 400
                   + (backend.env("ASOBIA_FAKE_ONLINE_TRAILER") !== "" ? 60000 : 0)
         running: true
         onTriggered: {
@@ -2372,6 +2374,33 @@ Item {
                     b.smokeKey(Qt.Key_Backtab, 0)
                     inside = inside && sheet.holds(shell.activeFocusItem)
                     smoke.check("filters: Tab and Shift+Tab keep the focus in the sheet", inside)
+                    // Two at once: the language choice comes over the open filters (as a launch
+                    // failure or a dropped file can). Only the topmost keeps the focus.
+                    shell.chooseLanguage(sheet.showButton)
+                },
+                500,
+                () => {
+                    const sheet = shell.filterSheet
+                    const lang = shell.languageSheet
+                    const b = smoke.backend
+                    let onTop = lang.holds(shell.activeFocusItem)
+                    for (let i = 0; i < 4; i++) {
+                        shell.tabFocus(i % 2 === 0)
+                        onTop = onTop && lang.holds(shell.activeFocusItem)
+                    }
+                    b.smokeKey(Qt.Key_Backtab, 0)
+                    onTop = onTop && lang.holds(shell.activeFocusItem)
+                    smoke.check("modals: two open at once, the topmost keeps the focus ("
+                                + shell.activeFocusItem + ")", onTop && sheet.open && lang.open)
+                    lang.open = false
+                },
+                400,
+                () => {
+                    const sheet = shell.filterSheet
+                    const b = smoke.backend
+                    smoke.check("modals: the topmost closed, the focus is back in the one under it ("
+                                + shell.activeFocusItem + ")",
+                                sheet.open && sheet.holds(shell.activeFocusItem))
                     sheet.showButton.forceActiveFocus()
                     b.smokeKey(Qt.Key_Return, 0)
                 },

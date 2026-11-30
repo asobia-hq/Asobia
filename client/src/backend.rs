@@ -43,7 +43,9 @@ pub mod qobject {
         #[qproperty(QString, error_kind, cxx_name = "errorKind")]
         // Name of the daemon that answered core.hello.
         #[qproperty(QString, server_name, cxx_name = "serverName")]
-        // Rows shown / rows in the library.
+        // Rows shown / rows in the library. The games the user hid or removed are out of
+        // the library (the "show hidden" filter brings a hidden one back), so `count` meets
+        // `total` with nothing chosen, as the filter sheet's "Show N games" does.
         #[qproperty(i32, count)]
         #[qproperty(i32, total)]
         // The most recently played game: the window opens in its colours.
@@ -1384,7 +1386,7 @@ impl qobject::Backend {
             .map(|link| crate::plain_text(&link.hello.server.name, 64))
             .unwrap_or_default();
         let server = QString::from(&server);
-        let n = rows.len();
+        let n = rows.iter().filter(|r| !r.hidden).count();
         let start = rows
             .iter()
             .filter(|r| r.last_played > 0.0)
@@ -2576,7 +2578,7 @@ impl qobject::Backend {
             .into_iter()
             .map(|(id, _)| QString::from(&id))
             .collect();
-        let total = to_i32(self.rows.len());
+        let total = self.rows_in_library();
         self.as_mut().set_total(total);
         self.as_mut().set_stores(stores);
         // One insert for the new game, when the search and the filters show it.
@@ -2637,6 +2639,28 @@ impl qobject::Backend {
             .filter(|link| !link.client.is_closed() && daemon_link::can_game_actions(link))
     }
 
+    /// Rows in the library: everything the daemon lists without the games the user hid or
+    /// removed (a hidden one leaves it, the "show hidden" filter brings it back; a removed
+    /// one stays for its saves, marked hidden). `count` meets it with nothing chosen.
+    fn rows_in_library(&self) -> i32 {
+        to_i32(self.rows.iter().filter(|r| !r.hidden).count())
+    }
+
+    /// Tells the model the row of `id` changed, when the grid shows it. A flag that does
+    /// not move the row (a game hidden while the "show hidden" filter shows it) changes no
+    /// diff of `show_view`, so the card would never hear of it.
+    fn row_changed(mut self: Pin<&mut Self>, id: &str) {
+        let Some(at) = self.rows.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let Some(shown) = self.visible.iter().position(|&i| i == at) else {
+            return;
+        };
+        let index = self.index(to_i32(shown), 0, &QModelIndex::default());
+        self.as_mut()
+            .data_changed(&index, &index, &QList::default());
+    }
+
     pub fn set_hidden(self: Pin<&mut Self>, id: &QString, hidden: bool) {
         let qid = id.clone();
         let id = id.to_string();
@@ -2675,6 +2699,9 @@ impl qobject::Backend {
             }
             let (query, filter, sort) = (self.query.clone(), self.filter.clone(), self.sort);
             self.as_mut().show_view(query, filter, sort);
+            self.as_mut().row_changed(&id);
+            let total = self.rows_in_library();
+            self.as_mut().set_total(total);
         } else {
             crate::log(&format!("hiding a game failed: {kind}"));
         }
@@ -2719,6 +2746,9 @@ impl qobject::Backend {
             }
             let (query, filter, sort) = (self.query.clone(), self.filter.clone(), self.sort);
             self.as_mut().show_view(query, filter, sort);
+            self.as_mut().row_changed(&id);
+            let total = self.rows_in_library();
+            self.as_mut().set_total(total);
         } else {
             crate::log(&format!("removing a game failed: {kind}"));
         }

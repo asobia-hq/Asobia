@@ -212,8 +212,10 @@ Item {
         width: row.width - 2 * row.pad - row.lead
         height: childrenRect.height
         opacity: Math.max(0, Math.min(1, belowHeight.value / Math.max(1, belowSlot.childrenRect.height)))
-        // Shown at once when asked for, so its controls can take the focus while it opens.
-        visible: row.belowShown || opacity > 0.01
+        // Shown at once when asked for, so its controls can take the focus while it opens;
+        // while it closes it stays until the row clips it away. (Not `opacity > 0.01`:
+        // visible feeds childrenRect, which this item's own opacity is measured against.)
+        visible: row.belowShown || belowHeight.value > 0.5
     }
 
     FocusRing {

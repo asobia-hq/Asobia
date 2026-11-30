@@ -110,11 +110,11 @@ Flow {
                 gesturePolicy: TapHandler.ReleaseWithinBounds
                 onTapped: swatch.pick()
             }
-            Keys.onLeftPressed: { Theme.keyboard = true; strip.focusSibling(swatch.index, -1); event.accepted = true }
-            Keys.onRightPressed: { Theme.keyboard = true; strip.focusSibling(swatch.index, 1); event.accepted = true }
+            Keys.onLeftPressed: event => { Theme.keyboard = true; strip.focusSibling(swatch.index, -1); event.accepted = true }
+            Keys.onRightPressed: event => { Theme.keyboard = true; strip.focusSibling(swatch.index, 1); event.accepted = true }
             // A wrapped row walks the same way: the neighbour above or below.
-            Keys.onUpPressed: { Theme.keyboard = true; strip.focusSibling(swatch.index, -1); event.accepted = true }
-            Keys.onDownPressed: { Theme.keyboard = true; strip.focusSibling(swatch.index, 1); event.accepted = true }
+            Keys.onUpPressed: event => { Theme.keyboard = true; strip.focusSibling(swatch.index, -1); event.accepted = true }
+            Keys.onDownPressed: event => { Theme.keyboard = true; strip.focusSibling(swatch.index, 1); event.accepted = true }
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Home) {
                     Theme.keyboard = true

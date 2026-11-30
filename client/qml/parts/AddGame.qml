@@ -621,7 +621,8 @@ Item {
                                     visible: index !== root.guessIndex
                                     variant: "text"
                                     //% "Or “%1”?"
-                                    label: qsTrId("add.guess.other").arg(root.guesses[index].title)
+                                    label: root.guesses[index]
+                                           ? qsTrId("add.guess.other").arg(root.guesses[index].title) : ""
                                     Accessible.name: label
                                     onClicked: root.guessIndex = index
                                 }
