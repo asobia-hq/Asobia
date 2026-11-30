@@ -216,11 +216,24 @@ impl Launcher {
                     .line(&format!("launch: save rules unreadable: {m}"));
                 RpcError::new(codes::LAUNCH_PREFLIGHT_FAILED)
             })?;
+        // The user's word that this game keeps no saves (`game.set_no_saves`): as
+        // far as this launch is concerned, nobody knows where they are, whatever
+        // the rules say. A read that fails counts as "has saves": copying is the
+        // side that may not be skipped by a mistake.
+        let no_saves = self
+            .setup
+            .store
+            .read(|r| r.game(&key))
+            .ok()
+            .flatten()
+            .is_some_and(|game| game.no_save);
+        let located = if no_saves { None } else { located };
         // A game played only with others keeps no saves as far as anyone knows: it starts
-        // without a copy and without the question (the author, 27.11.2026).
+        // without a copy and without the question (the author, 27.11.2026). So does a game
+        // the user said has none.
         let online_only = copy.provider.0 == asobia_provider_steam::STEAM_PROVIDER_ID
             && sources.online_only(&copy.record.external_id.0);
-        let pre_snapshot = if located.is_none() && online_only {
+        let pre_snapshot = if located.is_none() && (online_only || no_saves) {
             PreSnapshot::Skip
         } else {
             pre_snapshot

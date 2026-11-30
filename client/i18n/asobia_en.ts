@@ -253,6 +253,10 @@
             <source>Installed</source>
             <translation>Installed</translation>
         </message>
+        <message id="card.hidden">
+            <source>Hidden</source>
+            <translation>Hidden</translation>
+        </message>
         <message id="game.play">
             <source>Play</source>
             <translation>Play</translation>
@@ -318,6 +322,46 @@
         <message id="game.folder_soon">
             <source>Opening folders comes later</source>
             <translation>Opening folders comes later</translation>
+        </message>
+        <message id="game.menu">
+            <source>Game menu</source>
+            <translation>Game menu</translation>
+        </message>
+        <message id="game.hide">
+            <source>Hide from library</source>
+            <translation>Hide from library</translation>
+        </message>
+        <message id="game.unhide">
+            <source>Return to library</source>
+            <translation>Return to library</translation>
+        </message>
+        <message id="game.no_saves">
+            <source>This game has no saves</source>
+            <translation>This game has no saves</translation>
+        </message>
+        <message id="game.has_saves">
+            <source>This game has saves</source>
+            <translation>This game has saves</translation>
+        </message>
+        <message id="game.remove">
+            <source>Remove from library</source>
+            <translation>Remove from library</translation>
+        </message>
+        <message id="game.remove_confirm.title">
+            <source>Remove “%1” from the library?</source>
+            <translation>Remove “%1” from the library?</translation>
+        </message>
+        <message id="game.remove_confirm.body">
+            <source>I'll take the game out of the library. Its save copies stay, and you can add the game again.</source>
+            <translation>I'll take the game out of the library. Its save copies stay, and you can add the game again.</translation>
+        </message>
+        <message id="game.remove_confirm.cancel">
+            <source>Cancel</source>
+            <translation>Cancel</translation>
+        </message>
+        <message id="game.remove_confirm.remove">
+            <source>Remove</source>
+            <translation>Remove</translation>
         </message>
         <message id="library.grid">
             <source>Games</source>
@@ -457,6 +501,10 @@
         <message id="filters.installed">
             <source>Installed</source>
             <translation>Installed</translation>
+        </message>
+        <message id="filters.show_hidden">
+            <source>Show hidden</source>
+            <translation>Show hidden</translation>
         </message>
         <message id="filters.playtime">
             <source>Playtime</source>

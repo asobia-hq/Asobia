@@ -58,9 +58,10 @@ extern "C" void asobia_send_key(int key, int modifiers)
 // Sends one mouse event to the first top-level window at `x`, `y` (window coordinates), as a
 // real mouse would: `kind` 0 moves with no button held, 1 presses the left button, 2 releases
 // it, 3 moves with the left button held (a drag), 4 is the second press of a double click (Qt
-// sends it instead of a press). Used only by the smoke test (Backend.smokePointer) to check
-// hover, clicks and drags: Qt Quick keeps the last position and checks hover again every
-// frame while things under it move, the same as for a real pointer that stands still.
+// sends it instead of a press), 5 presses the right button, 6 releases it (a context menu).
+// Used only by the smoke test (Backend.smokePointer) to check hover, clicks, drags and the
+// card menu: Qt Quick keeps the last position and checks hover again every frame while
+// things under it move, the same as for a real pointer that stands still.
 extern "C" void asobia_send_pointer(int kind, double x, double y)
 {
     const auto windows = QGuiApplication::topLevelWindows();
@@ -71,10 +72,17 @@ extern "C" void asobia_send_pointer(int kind, double x, double y)
     const QEvent::Type type = kind == 1   ? QEvent::MouseButtonPress
                               : kind == 2 ? QEvent::MouseButtonRelease
                               : kind == 4 ? QEvent::MouseButtonDblClick
-                                          : QEvent::MouseMove;
+                              : kind == 5 ? QEvent::MouseButtonPress
+                              : kind == 6 ? QEvent::MouseButtonRelease
+                                           : QEvent::MouseMove;
+    const bool right = kind == 5 || kind == 6;
     // A move reports no button of its own, only the buttons held.
-    const Qt::MouseButton button = kind == 1 || kind == 2 || kind == 4 ? Qt::LeftButton : Qt::NoButton;
-    const Qt::MouseButtons held = kind == 1 || kind == 3 || kind == 4 ? Qt::MouseButtons(Qt::LeftButton) : Qt::MouseButtons();
+    const Qt::MouseButton button = kind == 1 || kind == 2 || kind == 4 ? Qt::LeftButton
+                              : right                                  ? Qt::RightButton
+                                                                       : Qt::NoButton;
+    const Qt::MouseButtons held = kind == 1 || kind == 3 || kind == 4 ? Qt::MouseButtons(Qt::LeftButton)
+                              : kind == 5                            ? Qt::MouseButtons(Qt::RightButton)
+                                                                     : Qt::MouseButtons();
     QMouseEvent event(type, local, local, window->mapToGlobal(local), button, held, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &event);
 }

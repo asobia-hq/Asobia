@@ -364,6 +364,8 @@ Every failed call answers with this error object:
 | 1102 | `library.cursor_expired` | no | the library changed since the first page; list again from the start |
 | 1103 | `library.not_installable` | no | `game.install`: no store copy Asobia can install from, or installed already |
 | 1104 | `library.store_unavailable` | yes | `game.install`: the store's client could not be opened |
+| 1105 | `library.not_saved` | yes | (1.6) `game.set_hidden`, `game.set_no_saves`: the database could not be written just now |
+| 1106 | `library.not_manual` | no | (1.6) `game.remove`: the game was not added by hand (a store's game comes from the store) |
 | 1201 | `jobs.unknown_job` | no | no running job with this id |
 | 1301 | `net.unavailable` | yes | a network request failed now or a moment ago (offline, a timeout, an odd answer) |
 | 1302 | `net.rate_limited` | yes | Asobia holds back to stay under the service's limit |
@@ -379,7 +381,7 @@ Every failed call answers with this error object:
 | 1507 | `add.unreadable` | yes | the file could not be read just now (no permission, a disk error) |
 | 1508 | `add.already_added` | no | `library.add`: the program is in the library already (`params.game`) |
 | 1509 | `add.steam_game` | no | `library.add`: a Steam game; Steam's games come from Steam |
-| 1510 | `add.not_saved` | yes | `library.add`: the games file could not be read or written just now |
+| 1510 | `add.not_saved` | yes | `library.add`, (1.6) `game.remove`: the games file could not be read or written just now |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -452,8 +454,11 @@ client does not know read as `unknown`.
 | Method | Params | Result | Errors besides the protocol's |
 |---|---|---|---|
 | `core.hello` | `HelloParams` | `HelloResult` | `protocol.version_mismatch` |
-| `library.list` | `{cursor?: string, limit?: u32}` | `{games: GameSummary[], state_seq: u64, next_cursor?: string}` (one page) | `library.cursor_expired` |
+| `library.list` | `{cursor?: string, limit?: u32, include_hidden?: bool}` (1.6: `include_hidden`, feature `game_actions`) | `{games: GameSummary[], state_seq: u64, next_cursor?: string}` (one page) | `library.cursor_expired` |
 | `game.get` (the daemon answers it from 1.3, feature `details`) | `{game: GameId}` | `GameDetails` | `library.unknown_game` |
+| `game.set_hidden` (1.6, feature `game_actions`) | `{game: GameId, hidden: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
+| `game.remove` (1.6, feature `game_actions`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_manual`, `add.not_saved`, `library.not_saved` |
+| `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool}` | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
@@ -497,6 +502,8 @@ type GameSummary = {
   accounts?: GameAccount[],    // 1.1: the store accounts of this computer that have it, see below
   state?: PlayState,           // 1.4: what Asobia does with it now; missing: "idle"
   icon?: string,               // 1.5: a game added by hand: its program's icon, see "Adding games"
+  hidden?: bool,               // 1.6: the user hid it from the library (see "Hiding and removing games");
+                               // sent only when true, and only to a listing that asked for hidden games
 }
 type GameAccount = {
   key: string,                 // opaque and stable: `steam-` and 10 hex digits, see below
@@ -910,7 +917,10 @@ and the game's). The vault is `vault` in the data folder, or `ASOBIA_VAULT` as f
 command line. No Steam game has save rules yet (they come from Steam's cloud data and
 the ludusavi manifest, a later step), so a Steam launch with the default
 `pre_snapshot` answers `launch.unknown_save_paths`; the window then asks "launch without
-a copy?" and calls again with `"skip"`.
+a copy?" and calls again with `"skip"`. A game the user said has no saves
+(`game.set_no_saves`) launches the same way without being asked: the daemon treats it
+as if nobody knew where its saves were, whatever its rules say, and its launch takes no
+copy (see "Hiding and removing games").
 
 The job reports through `job.progress` (`operation: "game.launch"`): `running` when it
 starts, then one final event. `done` carries `LaunchResult`; `failed` the pipeline's
@@ -925,8 +935,8 @@ within the grace period), `exiting` (the game exited; waiting for the files, the
 after) and `idle` at the end, with the game's play time and last play
 (`playtime_s`, `last_played`) and without a session. From 1.6 every state of a launch
 (`launching`, `running`, `exiting`) carries `copy`: `false` when the launch takes no
-copy of the saves at all (nobody knows where they are, and the user said to launch
-without one). The window then never says it is copying or has copied: `exiting` is only
+copy of the saves at all (nobody knows where they are and the user said to launch
+without one, the user said the game has no saves, or it is played only with others). The window then never says it is copying or has copied: `exiting` is only
 the end of the launch (with no save rules the daemon does not wait for files either). A
 daemon before 1.6 sends no `copy`; the window then words `exiting` as before.
 `game.get` and `library.list` say the same `state`. `jobs.cancel` stops following the game and never ends it: the session
@@ -975,6 +985,37 @@ added by hand into the store and answers the game as `library.list` lists
 it from then on: provider `manual`, `icon` and `seed_color` from the
 program's icon. Like `cover`, `icon` carries a path on purpose and never
 goes into a log or an error.
+
+**Hiding and removing games** (1.6, feature `game_actions`). The window's
+card menu asks for three things:
+
+- `game.set_hidden` hides a game (`hidden: true`) or brings it back
+  (`false`). A hidden game is out of every listing that does not ask for
+  it; the library keeps it, with all its data, so bringing it back is only
+  the same call again. A listing that passes `include_hidden: true` gets
+  the hidden games too, each `GameSummary` with `hidden: true`: the
+  window's "show hidden" filter shows them, so the user can find and bring
+  back a game they hid. Hiding or bringing back changes the library, so a
+  cursor of a listing that spans it expires.
+- `game.remove` removes a game added by hand (provider `manual`): its entry
+  goes from the data folder's games file, and the library stops listing
+  it. The game row is marked hidden as well, so a game whose copies of the
+  saves are still in the vault (which keep it in the library) leaves the
+  list too. The copies themselves stay: the vault and the Saves page keep
+  them, and the game can be added again (a new entry, so a new key). The
+  daemon refuses a game of a store with `library.not_manual`: Steam's games
+  come from Steam. A game that is not in the games file any more (the file
+  changed under the daemon) is still removed as far as the library shows.
+- `game.set_no_saves` is the user's word that a game keeps no saves
+  (`no_saves: true`), or takes that word back (`false`). The daemon keeps
+  the choice in its database, with the game's row: it is a fact about the
+  game's saves, not about how it starts, and it must hold for games the
+  games file never names (Steam's). While it stands, the game's
+  `protection` is `off` in the library, and a launch takes no copy of the
+  saves at all and asks nothing (as for a game played only with others,
+  see "Launching"): the state events of its launches say `copy: false`.
+  Taken back, the game returns to the daemon's own judgement, and the next
+  listing says so.
 
 **Paging.** `library.list` answers one page of at most 2000 games.
 `limit` asks for fewer: 1 to 2000; more is cut to 2000, and 0 is
@@ -1087,17 +1128,18 @@ which is always correct, only less live.
   (1.3) `game.get`, (1.4) `game.launch` and `jobs.cancel`, (1.5)
   `library.inspect` and `library.add`, and (1.6) `saves.overview`,
   `saves.list`, `saves.locations`, `saves.pin`, `saves.restore.plan`,
-  `saves.restore`, `saves.undo` and `saves.snapshot`, and
-  `library.identify` so far; its hello names the features
+  `saves.restore`, `saves.undo` and `saves.snapshot`,
+  `library.identify`, and the `game_actions` methods `game.set_hidden`,
+  `game.remove` and `game.set_no_saves` so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games`, `saves` and `identify`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves`, `identify` and `game_actions`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6.
   `saves.snapshot` too (1.6). The in-process fake daemon of the window
   answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
-  `library.inspect`, `library.add`, `library.identify` and the 1.6
-  `saves.*` methods with made-up data.
+  `library.inspect`, `library.add`, `library.identify`, the 1.6
+  `saves.*` methods and the `game_actions` methods with made-up data.
 - Guessing a game added by hand (1.6, `library.identify`, a prototype,
   `crates/asobia-daemon/src/identify.rs`): the ludusavi manifest by the
   names of the program's folders (its install folder) and by the title,

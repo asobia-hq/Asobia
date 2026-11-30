@@ -255,6 +255,10 @@
             <source>Installed</source>
             <translation>Установлена</translation>
         </message>
+        <message id="card.hidden">
+            <source>Hidden</source>
+            <translation>Скрыта</translation>
+        </message>
         <message id="game.play">
             <source>Play</source>
             <translation>Играть</translation>
@@ -322,6 +326,46 @@
         <message id="game.folder_soon">
             <source>Opening folders comes later</source>
             <translation>Открывать папки я пока не умею</translation>
+        </message>
+        <message id="game.menu">
+            <source>Game menu</source>
+            <translation>Меню игры</translation>
+        </message>
+        <message id="game.hide">
+            <source>Hide from library</source>
+            <translation>Скрыть из библиотеки</translation>
+        </message>
+        <message id="game.unhide">
+            <source>Return to library</source>
+            <translation>Вернуть в библиотеку</translation>
+        </message>
+        <message id="game.no_saves">
+            <source>This game has no saves</source>
+            <translation>В этой игре нет сохранений</translation>
+        </message>
+        <message id="game.has_saves">
+            <source>This game has saves</source>
+            <translation>В этой игре есть сохранения</translation>
+        </message>
+        <message id="game.remove">
+            <source>Remove from library</source>
+            <translation>Удалить из библиотеки</translation>
+        </message>
+        <message id="game.remove_confirm.title">
+            <source>Remove “%1” from the library?</source>
+            <translation>Удалить «%1» из библиотеки?</translation>
+        </message>
+        <message id="game.remove_confirm.body">
+            <source>I'll take the game out of the library. Its save copies stay, and you can add the game again.</source>
+            <translation>Я уберу игру из библиотеки. Копии сохранений останутся, и игру можно будет добавить снова.</translation>
+        </message>
+        <message id="game.remove_confirm.cancel">
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message id="game.remove_confirm.remove">
+            <source>Remove</source>
+            <translation>Удалить</translation>
         </message>
         <message id="library.grid">
             <source>Games</source>
@@ -462,6 +506,10 @@
         <message id="filters.installed">
             <source>Installed</source>
             <translation>Установленные</translation>
+        </message>
+        <message id="filters.show_hidden">
+            <source>Show hidden</source>
+            <translation>Показать скрытые</translation>
         </message>
         <message id="filters.playtime">
             <source>Playtime</source>

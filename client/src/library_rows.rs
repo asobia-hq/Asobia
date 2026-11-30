@@ -15,6 +15,9 @@ use crate::scheme;
 pub const FILTER_INSTALLED: i32 = 1;
 /// Filter flag: played in the last [`RECENT_DAYS`] days.
 pub const FILTER_RECENT: i32 = 2;
+/// Filter flag: also the games the user hid from the library (the daemon sends them
+/// marked, protocol 1.6); without it they are out of the grid.
+pub const FILTER_HIDDEN: i32 = 4;
 
 /// Sort buttons: 0 by name, 1 last played first, 2 most played first.
 pub const SORT_BY_NAME: i32 = 0;
@@ -63,6 +66,9 @@ pub struct Row {
     /// What the daemon does with the game now, as its wire name (`idle`, `launching`,
     /// `running`, `exiting`; protocol 1.4), kept up to date by `game.state` events.
     pub play_state: &'static str,
+    /// The user hid the game from the library (protocol 1.6): the row is out of the grid
+    /// unless the "show hidden" filter is on, and its card's menu offers to bring it back.
+    pub hidden: bool,
 }
 
 /// One account of a game, as the window shows it.
@@ -236,6 +242,7 @@ impl Row {
             icon,
             accounts: account_rows(game),
             play_state: play_state_name(game.state),
+            hidden: game.hidden,
         }
     }
 
@@ -262,6 +269,9 @@ impl Row {
             return false;
         }
         if flags & FILTER_RECENT != 0 && self.last_played < recent_after {
+            return false;
+        }
+        if flags & FILTER_HIDDEN == 0 && self.hidden {
             return false;
         }
         tokens.iter().all(|t| self.search_key.contains(t.as_str()))
@@ -357,11 +367,13 @@ pub fn rows(games: &[GameSummary]) -> (Vec<Row>, usize) {
     (rows, duplicates)
 }
 
-/// The filters of the library: flags ([`FILTER_INSTALLED`], [`FILTER_RECENT`]), the stores
-/// (provider ids) whose games are shown, and the accounts (keys) whose games are shown (a game
-/// any of them has). No stores means every store, no accounts every account, as no flags means
-/// every game. `hidden` are the accounts the settings hide (`library.hidden_accounts`): a
-/// game that only they have is not shown; a game no account is known for always is.
+/// The filters of the library: flags ([`FILTER_INSTALLED`], [`FILTER_RECENT`],
+/// [`FILTER_HIDDEN`]), the stores (provider ids) whose games are shown, and the accounts
+/// (keys) whose games are shown (a game any of them has). No stores means every store, no
+/// accounts every account, as no flags means every game. `hidden` are the accounts the
+/// settings hide (`library.hidden_accounts`): a game that only they have is not shown; a
+/// game no account is known for always is. A game the user hid from the library is shown
+/// only with [`FILTER_HIDDEN`] (a different thing: a game, not an account).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
     pub flags: i32,
@@ -692,6 +704,7 @@ mod tests {
             accounts: Vec::new(),
             icon: None,
             state: PlayState::Idle,
+            hidden: false,
         }
     }
 
@@ -743,6 +756,35 @@ mod tests {
         assert_eq!(duplicates, 1);
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].name, "First");
+    }
+
+    #[test]
+    fn hidden_games_show_only_to_the_filter_that_asks_for_them() {
+        let mut hidden = game("h", "Hidden", "steam", true, 0, None);
+        hidden.hidden = true;
+        let (r, _) = rows(&[
+            game("a", "Bravo", "steam", true, 5, Some(NOW - 3600)),
+            hidden,
+        ]);
+        assert!(r.iter().any(|row| row.id == "h" && row.hidden));
+        // Out of the grid by default, in with the "show hidden" filter.
+        assert_eq!(
+            names(&r, &view(&r, "", &Filter::default(), SORT_BY_NAME, NOW)),
+            ["Bravo"]
+        );
+        assert_eq!(
+            names(&r, &view(&r, "", &flags(FILTER_HIDDEN), SORT_BY_NAME, NOW)),
+            ["Bravo", "Hidden"]
+        );
+        // A hidden game no search finds stays out, also with the filter on.
+        assert_eq!(
+            names(&r, &view(&r, "hid", &flags(FILTER_HIDDEN), SORT_BY_NAME, NOW)),
+            ["Hidden"]
+        );
+        assert_eq!(
+            names(&r, &view(&r, "brav", &flags(FILTER_HIDDEN), SORT_BY_NAME, NOW)),
+            ["Bravo"]
+        );
     }
 
     #[test]

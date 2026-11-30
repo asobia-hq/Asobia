@@ -212,6 +212,21 @@ of the contract types in `asobia-api` cannot make old rows unreadable.
 Only the list of local pictures and the store user ids are JSON (their
 order and shape are the contract's own).
 
+## Schema version 2
+
+One change: `account` grows `avatar`, the path of the account's picture in
+the store's own local cache (Steam's `config/avatarcache`), checked like a
+cover before the window gets it. Everything else is as in version 1.
+
+## Schema version 3
+
+One change: `game` grows the flag `no_save` (0 or 1, default 0), the
+user's word that a game keeps no saves (`game.set_no_saves`, protocol
+1.6): the daemon keeps it with the game's row, because it is a fact about
+the game's saves that must also hold for games the games file never names
+(Steam's), and scans rewrite the games file, not the database. It is the
+same place the `hidden` flag lives. Everything else is as in version 2.
+
 ## Sessions and playtime
 
 - A session is opened once per id (`store.duplicate` for an id that was

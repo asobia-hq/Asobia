@@ -8,12 +8,13 @@
 //!   -> library.list pages over the View
 //! ```
 //!
-//! Which games are shown: every game of the database that is not hidden
-//! and has a playable copy that the last scan still saw; a game without
-//! any copy (added through the command line, or brought back from the
-//! vault); and a game whose copies are gone but that has snapshots (its
-//! saves are still there). Tools, DLC and redistributables never become
-//! games.
+//! Which games are shown: every game of the database that has a playable
+//! copy the last scan still saw; a game without any copy (added through
+//! the command line, or brought back from the vault); and a game whose
+//! copies are gone but that has snapshots (its saves are still there).
+//! Hidden games stay in the view with `hidden: true`; the pages of
+//! `library.list` leave them out unless asked (protocol 1.6). Tools, DLC
+//! and redistributables never become games.
 //!
 //! Each game lists the store accounts that have it (`accounts.rs`). The
 //! games added by hand (`manual.rs`) come with their program's icon and
@@ -28,6 +29,8 @@ use asobia_api::{
     LocalAsset, ProviderError, ProviderId, ScanRequest, StoreUserId,
 };
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamProvider};
+use asobia_rpc::RpcError;
+use asobia_rpc::error::codes;
 use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
 use asobia_rpc::methods::saves::{SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::{GameId, SnapshotId};
@@ -208,6 +211,49 @@ impl Library {
                 .iter()
                 .any(|c| matches!(c.record.install, InstallState::Installed(_))),
         }))
+    }
+
+    /// A game the library's view lists, as a vault key: hidden ones count
+    /// too (they can be brought back). `library.unknown_game` for anything
+    /// else.
+    pub fn listed_key(&self, id: &GameId) -> Result<GameKey, RpcError> {
+        let key = GameKey::new(id.0.clone()).map_err(|_| RpcError::new(codes::UNKNOWN_GAME))?;
+        if self.view().games.iter().any(|g| &g.id == id) {
+            Ok(key)
+        } else {
+            Err(RpcError::new(codes::UNKNOWN_GAME))
+        }
+    }
+
+    /// `game.set_hidden` (protocol 1.6, feature `game_actions`): hides a
+    /// game from the library or brings it back. The flag lives in the
+    /// database with the game's row, so scans keep it.
+    pub fn set_hidden(&self, id: &GameId, hidden: bool) -> Result<(), RpcError> {
+        let key = self.listed_key(id)?;
+        self.store
+            .write(move |w| w.set_hidden(&key, hidden))
+            .map_err(|_| RpcError::new(codes::LIBRARY_NOT_SAVED))?;
+        self.refreshed()
+    }
+
+    /// `game.set_no_saves` (protocol 1.6, feature `game_actions`): the
+    /// user's word that a game keeps no saves, or its taking back. While it
+    /// stands the game's `protection` is `off` and its launches take no
+    /// copy (`launch/mod.rs`).
+    pub fn set_no_saves(&self, id: &GameId, no_saves: bool) -> Result<(), RpcError> {
+        let key = self.listed_key(id)?;
+        self.store
+            .write(move |w| w.set_no_save(&key, no_saves))
+            .map_err(|_| RpcError::new(codes::LIBRARY_NOT_SAVED))?;
+        self.refreshed()
+    }
+
+    /// The library read again after one of its games changed. A read that
+    /// fails keeps the old view (the next refresh or the next start catches
+    /// up); the call still answers, because the change itself was written.
+    fn refreshed(&self) -> Result<(), RpcError> {
+        let _ = self.refresh();
+        Ok(())
     }
 }
 
@@ -471,9 +517,6 @@ fn build_games(
     let mut out = Vec::new();
     let mut accounts = AccountBook::new(secret, host);
     for game in r.games()? {
-        if game.hidden {
-            continue;
-        }
         let copies = r.copies_of_game(&game.key)?;
         let mut live: Vec<&StoredCopy> = copies
             .iter()
@@ -518,8 +561,11 @@ fn build_games(
             seed_color: seeds.get(game.key.as_str()).cloned(),
             // Not checked against the files yet: a snapshot is the best
             // sign there is; without one, the save layers say whether the
-            // next launch can make one.
-            protection: if has_snapshots {
+            // next launch can make one. The user's word that the game
+            // keeps no saves wins over both (protocol 1.6).
+            protection: if game.no_save {
+                Protection::Off
+            } else if has_snapshots {
                 Protection::Protected
             } else {
                 save_states
@@ -534,6 +580,8 @@ fn build_games(
                 .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Icon, host)),
             // The launcher sets it for the games it follows (`launch::Launcher::mark`).
             state: PlayState::Idle,
+            // Out of every listing that does not ask for hidden games (`page`).
+            hidden: game.hidden,
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));

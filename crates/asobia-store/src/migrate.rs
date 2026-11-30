@@ -43,10 +43,15 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0002_account_avatar.sql"),
         rebuilds_tables: false,
     },
+    Migration {
+        version: 3,
+        sql: include_str!("../migrations/0003_game_no_save.sql"),
+        rebuilds_tables: false,
+    },
 ];
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// `PRAGMA application_id` of an Asobia database: "ASOB".
 pub(crate) const APPLICATION_ID: i64 = 0x4153_4F42;

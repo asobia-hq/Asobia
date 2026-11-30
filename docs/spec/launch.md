@@ -38,6 +38,13 @@ when the pipeline sleeps; the daemon's tests (`asobia-daemon/tests/launch.rs`)
 run it with the real store and vault, fake processes and a clock that runs
 as fast as the pipeline sleeps.
 
+The daemon brings one more rule to its own calls (protocol 1.6): a game
+the user said has no saves (`game.set_no_saves`, kept in the daemon's
+database) launches as if nobody knew where its saves were - no "before"
+snapshot, no question, `copy: false` in the state events - whatever its
+rules say, like a game played only with others (the store's categories).
+Taking the choice back returns the game to the rules.
+
 ## The stages
 
 A launch is these stages, in order, with one journal they all write to

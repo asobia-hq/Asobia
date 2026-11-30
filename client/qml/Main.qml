@@ -59,10 +59,14 @@ Window {
     // "account:<account key>" (games these store accounts have; none: every account), or a key
     // of `filterBits`. Empty: every game.
     property var filters: []
-    // Option keys that are flags of library_rows.rs (FILTER_INSTALLED, FILTER_RECENT).
-    readonly property var filterBits: ({ installed: 1, recent: 2 })
+    // Option keys that are flags of library_rows.rs (FILTER_INSTALLED, FILTER_RECENT,
+    // FILTER_HIDDEN).
+    readonly property var filterBits: ({ installed: 1, recent: 2, hidden: 4 })
     readonly property bool filtersOpen: filterSheet.open
     readonly property alias filterSheet: filterSheet
+    // The library cards' menu (parts/GameMenu.qml), opened by a right click or the keyboard
+    // (GameCard.qml); the smoke test reads its state too.
+    readonly property alias gameMenu: gameMenu
     // Adding a game of your own: drop anywhere, the library's Add button (parts/AddGame.qml).
     readonly property alias addGame: adder
     // The language choice of the settings page (parts/LanguageSheet.qml), opened by its row.
@@ -272,6 +276,11 @@ Window {
         filters = keys.slice()
         filterSheet.open = false
         applyFilter()
+    }
+    // The menu of a library card, at the pointer or at the card's corner by the keyboard.
+    // The menu itself (parts/GameMenu.qml) says no to a daemon without the actions.
+    function openGameMenu(card, x, y) {
+        gameMenu.showFor(card, x, y)
     }
     function searchChanged() {
         if (rail.current !== 0)
@@ -1020,6 +1029,16 @@ Window {
             z: 68
             prefs: prefs
             languages: settingsPage.languages
+        }
+
+        // The menu of a library card: hide the game, say it has no saves, remove one added by
+        // hand (parts/GameMenu.qml). Over the sheets, under the window buttons.
+        GameMenu {
+            id: gameMenu
+            anchors.fill: parent
+            z: 68
+            shell: app
+            backend: appBackend
         }
 
         // Minimise, maximise, close: top right of the pane, in line with the library's top

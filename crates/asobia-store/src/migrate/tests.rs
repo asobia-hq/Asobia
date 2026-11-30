@@ -15,6 +15,7 @@ use crate::store::Store;
 const FIXTURES: &[(i64, &str)] = &[
     (1, include_str!("../../migrations/fixtures/v1.sql")),
     (2, include_str!("../../migrations/fixtures/v2.sql")),
+    (3, include_str!("../../migrations/fixtures/v3.sql")),
 ];
 
 /// BLAKE3 of each migration that shipped. A migration is never edited
@@ -27,6 +28,10 @@ const PINNED: &[(i64, &str)] = &[
     (
         2,
         "fced4c59f130713774d176e282a07ed0601efc0e743706c6baaedbd444facc05",
+    ),
+    (
+        3,
+        "0043eadadc98248385a6132b62a4e410a506cd48578c1e8a564fa47061126961",
     ),
 ];
 
@@ -57,7 +62,7 @@ fn files_in(dir: &Path) -> Vec<String> {
 
 /// Migration 3 for tests: adds a table. Not part of the product.
 const FAKE_V3: Migration = Migration {
-    version: 3,
+    version: 4,
     sql: "CREATE TABLE extra (x INTEGER) STRICT;",
     rebuilds_tables: false,
 };
@@ -65,14 +70,17 @@ const FAKE_V3: Migration = Migration {
 /// Migration 3 for tests: rebuilds `game` the way SQLite changes a
 /// column (new table, copy, drop, rename), adding a column.
 const REBUILD_GAME_V3: Migration = Migration {
-    version: 3,
+    version: 4,
     sql: "CREATE TABLE game_new (
               key TEXT PRIMARY KEY CHECK (key <> ''), title TEXT NOT NULL CHECK (title <> ''),
               sort_title TEXT NOT NULL,
               title_by_user INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0,
-              hidden INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, note TEXT) STRICT;
-          INSERT INTO game_new (key, title, sort_title, title_by_user, favorite, hidden, added_at)
-              SELECT key, title, sort_title, title_by_user, favorite, hidden, added_at FROM game;
+              hidden INTEGER NOT NULL DEFAULT 0, no_save INTEGER NOT NULL DEFAULT 0,
+              added_at INTEGER NOT NULL, note TEXT) STRICT;
+          INSERT INTO game_new (key, title, sort_title, title_by_user, favorite, hidden,
+                                no_save, added_at)
+              SELECT key, title, sort_title, title_by_user, favorite, hidden, no_save,
+                     added_at FROM game;
           DROP TABLE game;
           ALTER TABLE game_new RENAME TO game;",
     rebuilds_tables: true,
@@ -276,16 +284,16 @@ fn a_file_is_copied_before_it_is_migrated() {
     let mut with_v3 = MIGRATIONS.to_vec();
     with_v3.push(FAKE_V3);
     let migrated = migrate_with(&mut conn, &path, &with_v3).unwrap().unwrap();
-    assert_eq!((migrated.from, migrated.to), (2, 3));
+    assert_eq!((migrated.from, migrated.to), (3, 4));
     let backup = migrated.backup_file.unwrap();
     assert!(
-        backup.starts_with("asobia.db.v2-") && backup.ends_with(".bak"),
+        backup.starts_with("asobia.db.v3-") && backup.ends_with(".bak"),
         "{backup}"
     );
 
-    // The copy is the file as it was: version 2, with its data.
+    // The copy is the file as it was: the current version, with its data.
     let copy = Connection::open(dir.path().join(&backup)).unwrap();
-    assert_eq!(user_version(&copy).unwrap(), 2);
+    assert_eq!(user_version(&copy).unwrap(), SCHEMA_VERSION);
     let games: i64 = copy
         .query_row("SELECT count(*) FROM game", [], |r| r.get(0))
         .unwrap();
@@ -302,15 +310,15 @@ fn a_failing_migration_leaves_the_previous_version() {
 
     // The first statement works, the second fails: neither may stay.
     let broken = Migration {
-        version: 3,
+        version: 4,
         sql: "CREATE TABLE half (x INTEGER) STRICT; INSERT INTO no_such_table VALUES (1);",
         rebuilds_tables: false,
     };
     let mut with_v3 = MIGRATIONS.to_vec();
     with_v3.push(broken);
     let err = migrate_with(&mut conn, &path, &with_v3).err().unwrap();
-    assert!(matches!(err, StoreError::Migration { to: 3, .. }), "{err}");
-    assert_eq!(user_version(&conn).unwrap(), 2);
+    assert!(matches!(err, StoreError::Migration { to: 4, .. }), "{err}");
+    assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
     assert!(!table_names(&conn).contains(&"half".to_owned()));
 }
 
@@ -320,7 +328,7 @@ fn a_migration_another_process_already_ran_is_skipped() {
     let mut conn = open_writer(&path).unwrap();
     migrate(&mut conn, &path).unwrap();
     // The version moved on under our feet (another process migrated).
-    conn.pragma_update(None, "user_version", 3).unwrap();
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
     assert!(!apply(&mut conn, &FAKE_V3).unwrap());
     assert!(!table_names(&conn).contains(&"extra".to_owned()));
 }
@@ -339,7 +347,7 @@ fn a_table_rebuild_keeps_every_child_row() {
     migrate_with(&mut conn, &path, &with_v3).unwrap();
 
     assert_eq!(children(&conn), before);
-    assert_eq!(user_version(&conn).unwrap(), 3);
+    assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION + 1);
     let fk: bool = conn
         .pragma_query_value(None, "foreign_keys", |r| r.get(0))
         .unwrap();
@@ -366,9 +374,9 @@ fn a_table_rebuild_that_breaks_foreign_keys_is_rolled_back() {
         sql: "CREATE TABLE game_new (key TEXT PRIMARY KEY, title TEXT NOT NULL,
                   sort_title TEXT NOT NULL, title_by_user INTEGER NOT NULL DEFAULT 0,
                   favorite INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0,
-                  added_at INTEGER NOT NULL) STRICT;
+                  no_save INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL) STRICT;
               INSERT INTO game_new SELECT key, title, sort_title, title_by_user, favorite,
-                  hidden, added_at FROM game WHERE key <> 'steam-1245620';
+                  hidden, no_save, added_at FROM game WHERE key <> 'steam-1245620';
               DROP TABLE game;
               ALTER TABLE game_new RENAME TO game;",
         ..REBUILD_GAME_V3
@@ -377,11 +385,11 @@ fn a_table_rebuild_that_breaks_foreign_keys_is_rolled_back() {
     with_v3.push(lossy);
     let err = migrate_with(&mut conn, &path, &with_v3).err().unwrap();
     assert!(
-        matches!(err, StoreError::MigrationBrokeKeys { to: 3 }),
+        matches!(err, StoreError::MigrationBrokeKeys { to: 4 }),
         "{err}"
     );
     assert_eq!(err.code(), 1120);
-    assert_eq!(user_version(&conn).unwrap(), 2);
+    assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
     assert_eq!(children(&conn), before);
     let fk: bool = conn
         .pragma_query_value(None, "foreign_keys", |r| r.get(0))
@@ -400,7 +408,7 @@ fn only_the_newest_copies_of_a_version_are_kept() {
     // A copy of another version and a stranger's file are left alone.
     std::fs::write(
         dir.path()
-            .join("asobia.db.v2-20260101T000000000000000Z.bak"),
+            .join("asobia.db.v3-20260101T000000000000000Z.bak"),
         b"x",
     )
     .unwrap();
@@ -411,7 +419,7 @@ fn only_the_newest_copies_of_a_version_are_kept() {
         .collect();
     let mut expected = made[2..].to_vec();
     expected.push("asobia.db.v1-notes.bak".into());
-    expected.push("asobia.db.v2-20260101T000000000000000Z.bak".into());
+    expected.push("asobia.db.v3-20260101T000000000000000Z.bak".into());
     expected.sort();
     assert_eq!(left, expected);
     assert!(
@@ -568,7 +576,7 @@ fn a_table_rebuild_is_not_blamed_for_orphans_that_were_already_there() {
     let mut with_v3 = MIGRATIONS.to_vec();
     with_v3.push(REBUILD_GAME_V3);
     migrate_with(&mut conn, &path, &with_v3).unwrap();
-    assert_eq!(user_version(&conn).unwrap(), 3);
+    assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION + 1);
     assert_eq!(children(&conn), before);
 
     // A rebuild that adds an orphan of its own is still refused.
@@ -584,9 +592,9 @@ fn a_table_rebuild_is_not_blamed_for_orphans_that_were_already_there() {
         sql: "CREATE TABLE game_new (key TEXT PRIMARY KEY, title TEXT NOT NULL,
                   sort_title TEXT NOT NULL, title_by_user INTEGER NOT NULL DEFAULT 0,
                   favorite INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0,
-                  added_at INTEGER NOT NULL) STRICT;
+                  no_save INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL) STRICT;
               INSERT INTO game_new SELECT key, title, sort_title, title_by_user, favorite,
-                  hidden, added_at FROM game WHERE key <> 'steam-1245620';
+                  hidden, no_save, added_at FROM game WHERE key <> 'steam-1245620';
               DROP TABLE game;
               ALTER TABLE game_new RENAME TO game;",
         ..REBUILD_GAME_V3
@@ -595,7 +603,7 @@ fn a_table_rebuild_is_not_blamed_for_orphans_that_were_already_there() {
     with_v3.push(lossy);
     let err = migrate_with(&mut conn, &path, &with_v3).err().unwrap();
     assert!(
-        matches!(err, StoreError::MigrationBrokeKeys { to: 3 }),
+        matches!(err, StoreError::MigrationBrokeKeys { to: 4 }),
         "{err}"
     );
 }

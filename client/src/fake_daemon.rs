@@ -30,6 +30,11 @@
 //! Launches (protocol 1.4): `game.launch` and `jobs.cancel` play made-up sessions that
 //! start nothing (`fake_launch.rs`): Quiet Orbit asks to launch without a copy, Saltwind
 //! Harbor's copy would be incomplete, the rest play a short session that adds 25 minutes.
+//! The card menu's methods (protocol 1.6, `game.set_hidden`, `game.remove`,
+//! `game.set_no_saves`) answer like the daemon, kept for the life of the daemon started
+//! (`with_actions`): hidden games are out of a listing that does not ask for them, a
+//! removed game is gone, and a game said to have no saves answers `protection: "off"` -
+//! its launches take no copy and ask nothing.
 //!
 //! Settings (protocol 1.2): `settings.get` and `settings.set` against the real allowlist
 //! (`asobia_rpc::methods::settings`), kept in memory for the life of the process (so a
@@ -64,9 +69,10 @@ use asobia_rpc::method::{NoParams, NoResult};
 use asobia_rpc::methods::jobs::{JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
-    GameAccount, GameDetails, GameGet, GameInstall, GameSummary, GameTrailer, GameTrailerParams,
-    GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult,
-    PlayState, Protection,
+    GameAccount, GameDetails, GameGet, GameInstall, GameRemove, GameSetHidden, GameSetNoSaves,
+    GameSummary, GameTrailer, GameTrailerParams, GameTrailerResult, LIBRARY_PAGE_MAX,
+    LibraryList, LibraryListParams, LibraryListResult, PlayState, Protection, SetHiddenParams,
+    SetNoSavesParams,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -154,6 +160,8 @@ pub fn start_with(
             crate::add_game::FEATURE_ADD_GAMES.into(),
             // "Is it X?" (protocol 1.6): made-up guesses, `fake_add.rs`.
             crate::add_game::FEATURE_IDENTIFY.into(),
+            // The card menu (protocol 1.6): hiding, removing, "no saves", below.
+            "game_actions".into(),
         ],
     };
     let server = Server::new(router(mode, stream), info);
@@ -184,6 +192,105 @@ pub const FAKE_CACHE_TRAILERS: u32 = 7;
 /// The real daemon's cap (`trailers::media::Caps`).
 const FAKE_CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 static CACHE_BYTES: AtomicU64 = AtomicU64::new(FAKE_CACHE_BYTES);
+
+/// The game actions of one fake daemon (protocol 1.6): the games hidden, removed, and
+/// said to have no saves, by id. Each started fake daemon has its own (a fresh daemon,
+/// fresh choices); the smoke test's daemon lives as long as the process.
+#[derive(Default)]
+struct Actions {
+    hidden: std::collections::HashSet<String>,
+    removed: std::collections::HashSet<String>,
+    no_saves: std::collections::HashSet<String>,
+    /// How many actions were taken (the library's version moves with them, so cursors
+    /// expire).
+    taken: u64,
+}
+
+fn locked(actions: &Mutex<Actions>) -> std::sync::MutexGuard<'_, Actions> {
+    actions.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// `games` with the actions applied: removed games are gone, hidden ones are marked,
+/// and a game said to have no saves answers `protection: "off"` (as the real daemon
+/// does), so its launch takes no copy.
+fn with_actions(games: &[GameSummary], actions: &Mutex<Actions>) -> Vec<GameSummary> {
+    let a = locked(actions);
+    games
+        .iter()
+        .filter(|g| !a.removed.contains(&g.id.0))
+        .map(|g| {
+            let mut game = g.clone();
+            game.hidden = a.hidden.contains(&game.id.0);
+            if a.no_saves.contains(&game.id.0) {
+                game.protection = Protection::Off;
+            }
+            game
+        })
+        .collect()
+}
+
+/// `game.set_hidden`: hides a game or brings it back.
+fn set_hidden(
+    library: &Arc<Vec<GameSummary>>,
+    actions: &Mutex<Actions>,
+    params: &SetHiddenParams,
+) -> Result<NoResult, RpcError> {
+    if !with_actions(&crate::fake_add::with_added(library), actions)
+        .iter()
+        .any(|g| g.id == params.game)
+    {
+        return Err(RpcError::new(codes::UNKNOWN_GAME));
+    }
+    let mut a = locked(actions);
+    if params.hidden {
+        a.hidden.insert(params.game.0.clone());
+    } else {
+        a.hidden.remove(&params.game.0);
+    }
+    a.taken += 1;
+    Ok(NoResult {})
+}
+
+/// `game.remove`: removes a game added by hand (a store's game is the store's).
+fn remove(
+    library: &Arc<Vec<GameSummary>>,
+    actions: &Mutex<Actions>,
+    params: &GameRef,
+) -> Result<NoResult, RpcError> {
+    let game = find(
+        &with_actions(&crate::fake_add::with_added(library), actions),
+        &params.game,
+    )?;
+    if game.provider != "manual" {
+        return Err(RpcError::new(codes::NOT_MANUAL));
+    }
+    let mut a = locked(actions);
+    a.removed.insert(params.game.0.clone());
+    a.taken += 1;
+    Ok(NoResult {})
+}
+
+/// `game.set_no_saves`: the user's word that a game keeps no saves, or its taking back.
+fn set_no_saves(
+    library: &Arc<Vec<GameSummary>>,
+    actions: &Mutex<Actions>,
+    params: &SetNoSavesParams,
+) -> Result<NoResult, RpcError> {
+    if !with_actions(&crate::fake_add::with_added(library), actions)
+        .iter()
+        .any(|g| g.id == params.game)
+    {
+        return Err(RpcError::new(codes::UNKNOWN_GAME));
+    }
+    let mut a = locked(actions);
+    if params.no_saves {
+        a.no_saves.insert(params.game.0.clone());
+    } else {
+        a.no_saves.remove(&params.game.0);
+    }
+    a.taken += 1;
+    Ok(NoResult {})
+}
 
 /// The settings stored in this process: shared by every fake daemon and connection.
 fn stored_settings() -> &'static Mutex<Map<String, Value>> {
@@ -253,12 +360,31 @@ fn downloading() -> bool {
 
 fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
     let library = Arc::new(games(mode, Timestamp::now()));
+    // The card menu's answers of this daemon (protocol 1.6), one set per start.
+    let actions = Arc::new(Mutex::new(Actions::default()));
     let failed_once = Arc::new(AtomicBool::new(false));
     let list = Arc::clone(&library);
     let get = Arc::clone(&library);
     let install = Arc::clone(&library);
     let trailer = Arc::clone(&library);
     let launchable = Arc::clone(&library);
+    let (hider, remover, un_saver) = (
+        Arc::clone(&library),
+        Arc::clone(&library),
+        Arc::clone(&library),
+    );
+    let (list_actions, get_actions, install_actions, trailer_actions, launch_actions) = (
+        Arc::clone(&actions),
+        Arc::clone(&actions),
+        Arc::clone(&actions),
+        Arc::clone(&actions),
+        Arc::clone(&actions),
+    );
+    let (hide_actions, remove_actions, no_saves_actions) = (
+        Arc::clone(&actions),
+        Arc::clone(&actions),
+        Arc::clone(&actions),
+    );
     let saves = library;
     let plays = Arc::new(FakeLaunches::default());
     let (list_plays, get_plays, cancel_plays) =
@@ -266,7 +392,13 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
     let saves_page = Arc::clone(&saves);
     crate::fake_saves::methods(crate::fake_add::methods(Router::new()), saves_page)
         .method::<GameLaunch, _>(move |params: GameLaunchParams, ctx| {
-            let game = find(&crate::fake_add::with_added(&launchable), &params.game)?;
+            let game = find(
+                &with_actions(
+                    &crate::fake_add::with_added(&launchable),
+                    &launch_actions,
+                ),
+                &params.game,
+            )?;
             plays.launch(&game, &params, ctx.events())
         })
         .method::<JobsCancel, _>(move |params: JobRef, _| {
@@ -275,6 +407,15 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             } else {
                 Err(RpcError::new(codes::UNKNOWN_JOB))
             }
+        })
+        .method::<GameSetHidden, _>(move |params: SetHiddenParams, _| {
+            set_hidden(&hider, &hide_actions, &params)
+        })
+        .method::<GameRemove, _>(move |params: GameRef, _| {
+            remove(&remover, &remove_actions, &params)
+        })
+        .method::<GameSetNoSaves, _>(move |params: SetNoSavesParams, _| {
+            set_no_saves(&un_saver, &no_saves_actions, &params)
         })
         .method::<SettingsGet, _>(move |params: SettingsGetParams, _| settings_get(mode, &params))
         .method::<SettingsSet, _>(move |params: SettingsSetParams, _| settings_set(mode, &params))
@@ -299,9 +440,17 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             if mode == Mode::Slow && params.cursor.is_none() {
                 wait(Duration::from_secs(3), ctx)?;
             }
-            // With the games added in this process (`fake_add.rs`): each one is a new version.
-            let version = LIBRARY_VERSION + crate::fake_add::added_count();
-            let all = crate::fake_add::with_added(&list);
+            // With the games added in this process (`fake_add.rs`) and the actions
+            // taken: each of both is a new version. Hidden games leave a listing
+            // that does not ask for them, as the real daemon does.
+            let version = LIBRARY_VERSION
+                + crate::fake_add::added_count()
+                + locked(&list_actions).taken;
+            let all = with_actions(&crate::fake_add::with_added(&list), &list_actions);
+            let all: Vec<GameSummary> = match params.include_hidden {
+                Some(true) => all,
+                _ => all.into_iter().filter(|g| !g.hidden).collect(),
+            };
             let mut result = page(&all, &params, version, ctx.events().state_seq())?;
             for game in &mut result.games {
                 list_plays.apply(game);
@@ -310,7 +459,10 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
         })
         .method::<GameGet, _>(move |params: GameRef, ctx| {
             let state_seq = ctx.events().state_seq();
-            let mut game = find(&crate::fake_add::with_added(&get), &params.game)?;
+            let mut game = find(
+                &with_actions(&crate::fake_add::with_added(&get), &get_actions),
+                &params.game,
+            )?;
             // The made-up snapshots follow the listing, not this process's sessions.
             let snapshots = snapshots(&game);
             get_plays.apply(&mut game);
@@ -326,7 +478,10 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             })
         })
         .method::<GameInstall, _>(move |params: GameRef, _| {
-            let game = find(&install, &params.game)?;
+            let game = find(
+                &with_actions(&crate::fake_add::with_added(&install), &install_actions),
+                &params.game,
+            )?;
             if game.installed || game.provider != "steam" {
                 return Err(RpcError::new(codes::NOT_INSTALLABLE));
             }
@@ -334,7 +489,13 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             Ok(NoResult {})
         })
         .method::<GameTrailer, _>(move |params: GameTrailerParams, _| {
-            let game = find(&trailer, &params.game)?;
+            let game = find(
+                &with_actions(
+                    &crate::fake_add::with_added(&trailer),
+                    &trailer_actions,
+                ),
+                &params.game,
+            )?;
             let own = std::env::var("ASOBIA_FAKE_ONLINE_TRAILER")
                 .ok()
                 .filter(|u| !u.is_empty());
@@ -1038,6 +1199,107 @@ mod tests {
             let err = client.call::<GameInstall>(&game(id)).unwrap_err();
             assert!(matches!(err, CallError::Rpc(e) if e.kind == kind), "{id}");
         }
+    }
+
+    #[test]
+    fn the_game_actions_answer_like_the_daemon() {
+        use asobia_rpc::methods::launch::{GameLaunchParams, PreSnapshotPolicy};
+        use asobia_rpc::methods::library::{
+            GameLaunch, GameRemove, GameSetHidden, GameSetNoSaves, SetHiddenParams,
+            SetNoSavesParams,
+        };
+        let client = client(Mode::Normal);
+        let ids = |include_hidden: bool| -> Vec<String> {
+            client
+                .call::<LibraryList>(&LibraryListParams {
+                    include_hidden: Some(include_hidden),
+                    ..LibraryListParams::default()
+                })
+                .unwrap()
+                .games
+                .into_iter()
+                .map(|g| g.id.0)
+                .collect()
+        };
+        let hide = |id: &str, hidden: bool| {
+            client.call::<GameSetHidden>(&SetHiddenParams {
+                game: GameId(id.into()),
+                hidden,
+            })
+        };
+        let un_save = |id: &str, no_saves: bool| {
+            client.call::<GameSetNoSaves>(&SetNoSavesParams {
+                game: GameId(id.into()),
+                no_saves,
+            })
+        };
+        let listed = |id: &str| {
+            client
+                .call::<LibraryList>(&LibraryListParams::default())
+                .unwrap()
+                .games
+                .into_iter()
+                .find(|g| g.id.0 == id)
+                .unwrap()
+        };
+        let orbit = "local-0193a5e2-0001";
+        let before = ids(false);
+        // Hidden games are out of a listing that does not ask, marked in one that does.
+        hide(orbit, true).unwrap();
+        assert!(!ids(false).contains(&orbit.to_owned()));
+        assert!(ids(true).contains(&orbit.to_owned()));
+        assert!(listed(orbit).hidden);
+        hide(orbit, false).unwrap();
+        assert_eq!(ids(false), before, "brought back, the listing is as it was");
+        assert!(!listed(orbit).hidden);
+        // The choice turns the protection off, and a launch takes no copy and asks
+        // nothing (the demand would have been refused before it).
+        assert_eq!(listed(orbit).protection, Protection::UnknownPaths);
+        let err = client
+            .call::<GameLaunch>(&GameLaunchParams {
+                game: GameId(orbit.into()),
+                pre_snapshot: PreSnapshotPolicy::Required,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, CallError::Rpc(e) if e.kind == "launch.unknown_save_paths"),
+            "before the choice the demand is refused"
+        );
+        un_save(orbit, true).unwrap();
+        assert_eq!(listed(orbit).protection, Protection::Off);
+        client
+            .call::<GameLaunch>(&GameLaunchParams {
+                game: GameId(orbit.into()),
+                pre_snapshot: PreSnapshotPolicy::Required,
+            })
+            .unwrap();
+        un_save(orbit, false).unwrap();
+        assert_ne!(listed(orbit).protection, Protection::Off);
+        // Removal: only a game added by hand, and a removed game is gone for good.
+        let err = client
+            .call::<GameRemove>(&game("steam-900001"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CallError::Rpc(e) if e.kind == "library.not_manual"),
+            "a store's game is the store's"
+        );
+        client
+            .call::<GameRemove>(&game("local-0193a5e2-0002"))
+            .unwrap();
+        assert!(!ids(true).contains(&"local-0193a5e2-0002".to_owned()));
+        for call in [
+            hide("local-0193a5e2-0002", true),
+            un_save("local-0193a5e2-0002", true),
+            client.call::<GameRemove>(&game("local-0193a5e2-0002")),
+        ] {
+            let err = call.unwrap_err();
+            assert!(
+                matches!(err, CallError::Rpc(e) if e.kind == "library.unknown_game"),
+                "a removed game is unknown"
+            );
+        }
+        let err = hide("steam-nope", true).unwrap_err();
+        assert!(matches!(err, CallError::Rpc(e) if e.kind == "library.unknown_game"));
     }
 
     #[test]

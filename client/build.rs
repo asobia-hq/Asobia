@@ -31,6 +31,7 @@ const QML_FILES: &[&str] = &[
     "qml/parts/FallbackCover.qml",
     "qml/parts/FilterSheet.qml",
     "qml/parts/LaunchSheet.qml",
+    "qml/parts/GameMenu.qml",
     "qml/parts/WindowControls.qml",
     "qml/parts/AddGame.qml",
     "qml/SmokeAddGame.qml",
