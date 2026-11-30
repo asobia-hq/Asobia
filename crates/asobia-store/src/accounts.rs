@@ -4,7 +4,7 @@
 //! id)`. A rescan finds the same row again. Personal data: the account's
 //! name is kept only because the window shows it, and `Debug` hides it.
 
-use asobia_api::{Account, AccountId, ProviderId, StoreUserId};
+use asobia_api::{Account, AccountId, HostPath, ProviderId, StoreUserId};
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -46,11 +46,11 @@ impl Writer<'_> {
         let seen = time_to_db(seen_at)?;
         self.conn().execute(
             "INSERT INTO account (provider, external_id, display_name, most_recent,
-                 has_local_data, store_user_ids_json, first_seen_at, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                 has_local_data, avatar, store_user_ids_json, first_seen_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
              ON CONFLICT (provider, external_id) DO UPDATE SET
                  display_name = excluded.display_name, most_recent = excluded.most_recent,
-                 has_local_data = excluded.has_local_data,
+                 has_local_data = excluded.has_local_data, avatar = excluded.avatar,
                  store_user_ids_json = excluded.store_user_ids_json,
                  last_seen_at = excluded.last_seen_at",
             params![
@@ -59,6 +59,7 @@ impl Writer<'_> {
                 account.display_name,
                 account.most_recent,
                 account.has_local_data,
+                account.avatar.as_ref().map(HostPath::as_str),
                 json_to_db("store user ids", &account.store_user_ids)?,
                 seen,
             ],
@@ -94,13 +95,14 @@ struct RawAccount {
     display_name: Option<String>,
     most_recent: bool,
     has_local_data: bool,
+    avatar: Option<String>,
     store_user_ids_json: String,
     first_seen_at: i64,
     last_seen_at: i64,
 }
 
 const COLUMNS: &str = "provider, external_id, display_name, most_recent, has_local_data,
-                       store_user_ids_json, first_seen_at, last_seen_at";
+                       avatar, store_user_ids_json, first_seen_at, last_seen_at";
 
 impl RawAccount {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<RawAccount> {
@@ -110,9 +112,10 @@ impl RawAccount {
             display_name: row.get(2)?,
             most_recent: row.get(3)?,
             has_local_data: row.get(4)?,
-            store_user_ids_json: row.get(5)?,
-            first_seen_at: row.get(6)?,
-            last_seen_at: row.get(7)?,
+            avatar: row.get(5)?,
+            store_user_ids_json: row.get(6)?,
+            first_seen_at: row.get(7)?,
+            last_seen_at: row.get(8)?,
         })
     }
 
@@ -125,6 +128,7 @@ impl RawAccount {
                 display_name: self.display_name,
                 most_recent: self.most_recent,
                 has_local_data: self.has_local_data,
+                avatar: self.avatar.map(HostPath::new),
                 store_user_ids,
             },
             first_seen_at: time_from_db(TABLE, self.first_seen_at)?,

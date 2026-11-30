@@ -2,12 +2,14 @@ import QtQuick
 import QtQuick.Shapes
 
 // M3 filter chip: 32 px, small corners, outline when off; when on it fills with secondary
-// container and a check mark springs in from the leading edge (the chip widens to make room).
+// container and a check mark springs in from the leading edge (the chip widens to make
+// room). A leading round picture (an account's avatar) takes the icon's place.
 Item {
     id: chip
 
     property string label: ""
     property string icon: ""        // leading icon while unselected (optional)
+    property string avatar: ""     // leading round picture while unselected (optional, a file: URL)
     property bool selected: false
     signal toggled()
 
@@ -58,14 +60,15 @@ Item {
         pressY: tap.point.pressPosition.y
     }
 
-    // Leading slot: the check grows in when selected, the optional icon otherwise.
+    // Leading slot: the check grows in when selected, the optional icon or
+    // avatar otherwise.
     Item {
         id: lead
         x: 8
         anchors.verticalCenter: parent.verticalCenter
         height: 18
-        width: chip.icon !== "" ? 18 : 18 * Math.max(0, sel.value)
-        clip: chip.icon === ""
+        width: chip.icon !== "" || chip.avatar !== "" ? 18 : 18 * Math.max(0, sel.value)
+        clip: chip.icon === "" && chip.avatar === ""
         Icon {
             anchors.centerIn: parent
             name: "check"
@@ -82,6 +85,18 @@ Item {
             size: Theme.iconExtraSmall
             scale: 1 - Math.max(0, Math.min(1, sel.value))
             color: Theme.contentSurfaceVariant
+        }
+        // An account's face, fading out the way the icon does.
+        RoundedImage {
+            anchors.centerIn: parent
+            visible: chip.avatar !== "" && sel.value < 0.99
+            source: chip.avatar
+            width: Theme.iconExtraSmall
+            height: Theme.iconExtraSmall
+            radius: Theme.iconExtraSmall / 2
+            decodeWidth: Math.ceil(Theme.iconExtraSmall)
+            scale: 1 - Math.max(0, Math.min(1, sel.value))
+            Accessible.ignored: true
         }
     }
     M3Text {

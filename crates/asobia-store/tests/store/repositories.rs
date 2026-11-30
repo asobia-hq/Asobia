@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use asobia_api::{AccountId, CopyRecord, ExternalId, InstallState, PlaytimeRecord, ProviderId};
+use asobia_api::{AccountId, CopyRecord, ExternalId, HostPath, InstallState, PlaytimeRecord, ProviderId};
 use asobia_saves::{Exclusion, SaveRule, SnapshotKind};
 use asobia_store::{
     CopyId, EndReason, Game, MAX_SESSION_SECONDS, Playtime, RestoreRecord, RestoreState,
@@ -105,6 +105,7 @@ fn an_account_round_trips_and_keeps_its_first_sighting() {
     let mut renamed = account("111");
     renamed.display_name = Some("Somebody Else".into());
     renamed.most_recent = false;
+    renamed.avatar = Some(HostPath::new(r"C:\Steam\config\avatarcache\76561198083722517.png"));
     let stored = renamed.clone();
     s.write(move |w| w.put_account(&steam(), &stored, at("2026-02-01T00:00:00Z")));
 
@@ -115,6 +116,16 @@ fn an_account_round_trips_and_keeps_its_first_sighting() {
     assert_eq!(back.first_seen_at, at("2026-01-01T00:00:00Z"));
     assert_eq!(back.last_seen_at, at("2026-02-01T00:00:00Z"));
     assert_eq!(s.read(|r| r.accounts(&steam())).len(), 1);
+
+    // An account whose avatar went away keeps no old path.
+    let mut gone = account("111");
+    gone.avatar = None;
+    let gone = gone;
+    s.write(move |w| w.put_account(&steam(), &gone, at("2026-03-01T00:00:00Z")));
+    let back = s
+        .read(|r| r.account(&steam(), &AccountId("111".into())))
+        .unwrap();
+    assert_eq!(back.account.avatar, None);
 }
 
 #[test]

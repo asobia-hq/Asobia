@@ -7,21 +7,28 @@
 //! - `config/loginusers.vdf`: accounts that logged in, keyed by SteamID64,
 //!   with the persona name and which one was used last.
 //!
+//! Each account also names its avatar when Steam keeps one:
+//! `config/avatarcache/<SteamID64>.png` (see [`avatars`]).
+//!
 //! The login name (`AccountName`) is not read: Asobia does not need it,
 //! and it is half of a login.
 
 use std::collections::BTreeMap;
 
 use asobia_api::{
-    Account, AccountId, EntryKind, HostApi, HostError, HostPath, IssueKind, StoreUserId, UserIdForm,
+    Account, AccountId, EntryKind, HostApi, HostError, HostPath, IssueKind, StoreUserId,
+    UserIdForm,
 };
 
 use crate::issues::{Issues, with_vdf_or_report};
 use crate::kv::Kv;
-use crate::limits::{MAX_ACCOUNTS, MAX_DIR_ENTRIES, MAX_STORE_USER_IDS, SMALL_VDF_MAX_BYTES};
+use crate::limits::{
+    MAX_ACCOUNTS, MAX_AVATAR_BYTES, MAX_DIR_ENTRIES, MAX_STORE_USER_IDS, SMALL_VDF_MAX_BYTES,
+};
 use crate::numbers::{parse_id, parse_u64};
 
 pub(crate) const LOGIN_USERS_FILE: &str = "config/loginusers.vdf";
+pub(crate) const AVATAR_CACHE_DIR: &str = "config/avatarcache";
 
 /// The upper 32 bits of a SteamID64 of an ordinary account: universe 1
 /// (public), type 1 (individual), instance 1.
@@ -68,6 +75,7 @@ pub(crate) fn read_accounts(
         issues.add(IssueKind::TooLarge, "accounts");
         found = keep_with_folders_first(found);
     }
+    let avatars = avatars(host, steam, issues);
     let most_recent = pick_most_recent(&found);
     found
         .into_iter()
@@ -76,6 +84,7 @@ pub(crate) fn read_accounts(
             display_name: f.persona,
             most_recent: Some(id) == most_recent,
             has_local_data: f.has_folder,
+            avatar: avatars.get(&id).cloned(),
             store_user_ids: store_user_ids(id),
         })
         .collect()
@@ -163,6 +172,43 @@ fn userdata_ids(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Ve
     }
 }
 
+/// The accounts' avatar pictures, by account id: `<SteamID64>.png` in the
+/// avatar cache, one listing for the whole scan instead of one failed
+/// lookup per account. Only a plain file counts (a link could lead
+/// anywhere, and Steam makes none), and only one within
+/// [`MAX_AVATAR_BYTES`] (`stat` says the size). Missing files, links and
+/// big ones are skipped without a word: an avatar is a nicety, not a fact
+/// about the library.
+fn avatars(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> BTreeMap<u32, HostPath> {
+    let mut out = BTreeMap::new();
+    let entries = match host.list_dir(&steam.join(AVATAR_CACHE_DIR), MAX_DIR_ENTRIES) {
+        Ok(entries) => entries,
+        Err(HostError::NotFound) => return out,
+        Err(error) => {
+            issues.host(error, AVATAR_CACHE_DIR);
+            return out;
+        }
+    };
+    for entry in entries.iter().filter(|e| e.kind == EntryKind::File) {
+        let Some(id) = entry
+            .name
+            .strip_suffix(".png")
+            .and_then(parse_u64)
+            .and_then(account_id_of)
+        else {
+            continue;
+        };
+        let path = steam.join(&format!("{AVATAR_CACHE_DIR}/{}", entry.name));
+        if host
+            .stat(&path)
+            .is_ok_and(|s| s.kind == EntryKind::File && s.size <= MAX_AVATAR_BYTES)
+        {
+            out.insert(id, path);
+        }
+    }
+    out
+}
+
 /// One login entry, taken out of the file's tree.
 struct Login {
     account: Option<u32>,
@@ -238,6 +284,7 @@ mod tests {
             display_name: None,
             most_recent: recent,
             has_local_data: local,
+            avatar: None,
             store_user_ids: store_user_ids(id),
         }
     }

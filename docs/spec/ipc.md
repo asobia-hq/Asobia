@@ -502,8 +502,9 @@ type GameAccount = {
   key: string,                 // opaque and stable: `steam-` and 10 hex digits, see below
   name?: string,               // as the store shows it (personal data, see below)
   played: bool,                // a play time or a last play time on this account
-  playtime_s: u64,             // what the store counted for this account
+  playtime_s: u64,              // what the store counted for this account
   last_played?: Time,
+  avatar?: string,              // 1.6: the account's picture (Steam's `avatarcache`), see below
 }
 type Protection = "protected" | "stale" | "partial" | "unknown_paths" | "no_saves"
                 | "needs_confirm" | "error" | "off"
@@ -608,6 +609,18 @@ still count for `<storeUserId>`). The name is personal
 data: it goes over the channel because the window shows it, and into no
 log, error or file of the daemon (the database keeps it, see `store.md`).
 `GameAccount`'s `Debug` hides it.
+
+`avatar` (1.6) is the account's picture, which the window shows round and
+small beside the name: Steam keeps the avatar of every account that signed
+in on this computer in `config/avatarcache/<SteamID64>.png`, and the scan
+names it when it is there (`docs/spec/providers.md`, "Avatars"). It
+follows the rules of covers to the letter: the absolute local path of a
+picture the store keeps on disk, sent only after the daemon's host passed
+it as a plain file just then, and the window turns it into a `file:` URL
+with the checks it makes for covers, or shows nothing. Missing (also from
+daemons before 1.6, which never send it): no avatar, the name alone. Like
+the name, the avatar is personal data: it goes to the window, and into no
+log, error or file of the daemon.
 
 **Online trailers** (1.1). `game.trailer` gives a game's trailer from the
 store's public data when the window opens the game's page; it is never

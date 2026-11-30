@@ -72,6 +72,10 @@ pub(crate) const MAX_UNAVAILABLE_COPIES: usize = 20_000;
 /// Accounts from `userdata/` and `loginusers.vdf` together.
 pub(crate) const MAX_ACCOUNTS: usize = 256;
 
+/// One account avatar, `config/avatarcache/<SteamID64>.png` (real: a
+/// 184 x 184 PNG of a few KiB).
+pub(crate) const MAX_AVATAR_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Values of `<storeUserId>` in one scan. The save engine expands a rule
 /// into at most 64 combinations (`MAX_COMBINATIONS` in `asobia-saves`);
 /// Steam rules have one `<storeUserId>` and one `<storeGameId>`, so up to

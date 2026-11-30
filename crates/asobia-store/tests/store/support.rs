@@ -74,6 +74,7 @@ pub fn account(id: &str) -> Account {
         display_name: Some("Somebody".into()),
         most_recent: true,
         has_local_data: true,
+        avatar: None,
         store_user_ids: vec![
             StoreUserId {
                 value: id.into(),

@@ -5,6 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::AccountId;
+use crate::path::HostPath;
 
 /// One store account that has used this computer.
 ///
@@ -20,6 +21,13 @@ pub struct Account {
     /// Whether the account has its own data folder here (Steam:
     /// `userdata/<id>`). Saves under `<storeUserId>` exist only then.
     pub has_local_data: bool,
+    /// The account's avatar picture the store keeps on disk (Steam:
+    /// `config/avatarcache/<SteamID64>.png`), or `None`: the store has
+    /// none, the file is missing, or it is too big. A path the window
+    /// loads; the daemon sends it only after the host passed it as a
+    /// plain file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<HostPath>,
     /// The forms of this account's id (see [`StoreUserId`]).
     pub store_user_ids: Vec<StoreUserId>,
 }
@@ -58,6 +66,7 @@ impl fmt::Debug for Account {
             )
             .field("most_recent", &self.most_recent)
             .field("has_local_data", &self.has_local_data)
+            .field("avatar", &self.avatar)
             .field("store_user_ids", &self.store_user_ids)
             .finish()
     }
@@ -83,6 +92,7 @@ mod tests {
             display_name: Some("Somebody".into()),
             most_recent: true,
             has_local_data: true,
+            avatar: Some(HostPath::new(r"C:\Steam\config\avatarcache\76561198083722517.png")),
             store_user_ids: vec![StoreUserId {
                 value: "76561198083722517".into(),
                 form: UserIdForm::StoreGlobal,

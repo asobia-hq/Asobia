@@ -627,15 +627,18 @@ Window {
         const news = playNews[id]
         return news && news.lastPlayed > 0 ? news.lastPlayed : fallback
     }
-    // The store accounts that have a game, played ones first: [{ name, played, playtime }].
-    // Names are one plain line (the backend cleaned them), so tab and line break split safely.
+    // The store accounts that have a game, played ones first:
+    // [{ name, avatar, played, playtime }]. Names are one plain line (the backend
+    // cleaned them), so tab and line break split safely; the avatar is a `file:` URL
+    // ("" for none).
     function gameAccounts(id) {
         const packed = appBackend.gameAccounts(id)
         if (packed === "")
             return []
         return packed.split("\n").map(line => {
             const cells = line.split("\t")
-            return { played: cells[0] === "1", playtime: Number(cells[1]) || 0, name: cells.slice(2).join(" ") }
+            return { played: cells[0] === "1", playtime: Number(cells[1]) || 0,
+                     avatar: cells[2] || "", name: cells.slice(3).join(" ") }
         })
     }
     // The store's own download (Steam: its install dialog), opened by the daemon. Only ever on

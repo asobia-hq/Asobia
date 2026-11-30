@@ -32,14 +32,21 @@ pub(crate) struct Migration {
 
 /// Every migration, in order. Append only: a migration that shipped is
 /// never edited (a test pins their hashes).
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: include_str!("../migrations/0001_initial.sql"),
-    rebuilds_tables: false,
-}];
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("../migrations/0001_initial.sql"),
+        rebuilds_tables: false,
+    },
+    Migration {
+        version: 2,
+        sql: include_str!("../migrations/0002_account_avatar.sql"),
+        rebuilds_tables: false,
+    },
+];
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// `PRAGMA application_id` of an Asobia database: "ASOB".
 pub(crate) const APPLICATION_ID: i64 = 0x4153_4F42;
