@@ -117,6 +117,18 @@ pub(super) fn current_session() -> Option<u32> {
     owner_of("/proc/self")
 }
 
+/// When the process started, in the same terms [`list`] reports; `None`
+/// when it is gone. Used to tell a process from a later one with its pid.
+pub(super) fn start_of(pid: u32) -> Option<SystemTime> {
+    let stat = read_stat(pid)?;
+    if stat.has_exited() {
+        return None;
+    }
+    boot_time()?.checked_add(Duration::from_millis(
+        stat.start_ticks * 1000 / TICKS_PER_SECOND,
+    ))
+}
+
 /// The user who owns a `/proc` entry: the process's effective user.
 fn owner_of(proc_dir: &str) -> Option<u32> {
     fs::metadata(proc_dir).ok().map(|meta| meta.uid())

@@ -380,6 +380,15 @@ impl Launcher {
         !self.slots().is_empty()
     }
 
+    /// How many games run now (`running`, not just starting or ending): what keeps
+    /// Steam's helpers quiet.
+    pub fn running_games(&self) -> usize {
+        self.slots()
+            .values()
+            .filter(|r| r.state == PlayState::Running)
+            .count()
+    }
+
     /// Asks every launch to stop following its game and waits up to `wait` for them to
     /// end (they close their sessions on the way out). True when none is left.
     pub fn stop_all(&self, wait: Duration) -> bool {

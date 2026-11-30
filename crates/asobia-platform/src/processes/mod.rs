@@ -30,10 +30,17 @@ mod exit;
 mod install_dir;
 mod launch;
 mod poller;
+mod quiet;
 mod tree;
 
 #[cfg(not(windows))]
 mod linux;
+#[cfg(target_os = "linux")]
+mod quiet_linux;
+#[cfg(not(any(windows, target_os = "linux")))]
+mod quiet_other;
+#[cfg(windows)]
+mod quiet_windows;
 #[cfg(windows)]
 mod windows;
 
@@ -54,6 +61,7 @@ pub use exit::{ExitDetector, Presence};
 pub use install_dir::{InstallDirMatcher, MatchedBy, MatchedProcess};
 pub use launch::{LaunchArgs, LaunchEnv, LaunchSpec};
 pub use poller::{FULL_LIST_AT_LEAST_EVERY, ProcessPoller, SESSIONS_RETRY_AFTER};
+pub use quiet::{QuietBackup, QuietError, QuietOs, QuietTarget, SystemQuiet, ThreadBackup};
 pub use tree::TrackedTree;
 
 /// One running process.

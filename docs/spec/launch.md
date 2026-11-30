@@ -310,6 +310,70 @@ The pipeline looks at the game every 2 s.
   counted the same launches (`Playtime::shown_seconds`, in the core and in
   the store alike). The report carries both numbers.
 
+## Keeping Steam quiet
+
+The launcher never gets in the way of the game. While a game started by Asobia is in
+the `running` play state, the daemon (`crates/asobia-daemon/src/quiet.rs`, system calls
+in `asobia-platform`, `processes/quiet*.rs`) puts Steam's helper processes
+(`steamwebhelper.exe` on Windows, `steamwebhelper` on Linux) into a quiet state. On
+Windows that is the efficiency mode; Linux is described at the end of this section.
+
+- **What changes, per helper (Windows):** EcoQoS (`ProcessPowerThrottling`, execution speed), the
+  priority class to below normal and the memory priority to low. Each is read first and
+  put back to exactly the old value; a priority that is already lower is left alone.
+- **When:** at the first `running` game of a stretch; again every 60 s for helpers that
+  appeared since (Steam restarts them); when no game is `running` any more, after 15 s
+  (a quick relaunch keeps it quiet), everything is put back. Also put back at once when
+  the setting is turned off and when the daemon stops. A launch thread that ends
+  abnormally frees its slot like any launch, so the count drops and the same delay applies.
+  If the daemon itself is killed it cannot put anything back; Steam starts new helpers
+  with normal values anyway.
+- **Whom:** processes with that exe name (case does not matter) of the same login
+  session and user as the daemon, not elevated. A helper that cannot be opened is
+  skipped. A helper is named by pid and start time, so a reused pid is never touched.
+- **What it never does:** trim working sets, suspend, end or change any other process,
+  start Steam, or touch Steam's files. On systems other than Windows and Linux it does
+  nothing.
+- **Failures** are logged once and ignored; a launch is never delayed or failed by this
+  (it runs on its own thread and reads only a counter of running games).
+- **The setting** `play.quiet_steam` (bool, default `true`; `docs/spec/ipc.md`).
+
+### Linux
+
+Measured in WSL2 (Debian 13, kernel 6.6, an unprivileged user, `RLIMIT_NICE` = 0), not on
+a desktop or a Steam Deck. The aim is the same as on Windows: put back exactly what was
+there, without root.
+
+| Mechanism | Applied | Undone without root | Effect measured (two busy threads on one CPU) |
+|---|---|---|---|
+| `nice` +10 on a thread | yes | **no** (`EACCES`, even back to 3) | share 50% -> 8% |
+| `SCHED_IDLE` on a thread | yes | **no** (`EPERM`; the kernel asks `can_nice(nice)` against the thread's own `RLIMIT_NICE`) | 50% -> 0.2% |
+| `SCHED_BATCH` and back | yes | yes | none (about 46%, as without it) |
+| `ioprio_set` idle class and back to best-effort or none | yes | **yes**, to the exact old value, per thread (other threads stay as they were) | not measurable here: it matters only with an I/O scheduler that reads classes (BFQ, mq-deadline) |
+| cgroup v2 `cpu.weight` / `cpu.idle` | a user-owned subtree exists (`user@<uid>.service`, `cpu` delegated), and it takes the writes | needs a process to be moved into it: **denied** here (the writer needs write access to the common ancestor of both cgroups, and our shell lives outside) | not tried |
+| `/proc/<pid>/autogroup` nice | the file does not exist in this kernel | n/a | n/a (and it would change a whole session, not one process) |
+
+What is done (`processes/quiet_linux.rs`): both settings belong to a thread, so every
+thread in `/proc/<pid>/task` is read and changed on its own, and the old values are kept
+per thread.
+
+- **I/O:** a thread in the "none" or best-effort class goes to the idle class and back to
+  its exact old value. Real-time and already-idle threads are left alone.
+- **CPU:** only where the way back is open. A thread whose nice value and own
+  `RLIMIT_NICE` satisfy `20 - nice <= limit` (read from `/proc/<pid>/limits`) goes to
+  `SCHED_IDLE` and back to `SCHED_OTHER`. With the usual limit of 0 no thread qualifies, so
+  only the I/O class changes. `nice` is never used: it cannot be undone.
+- **New threads:** a thread born from a quiet one is born quiet. When putting back, a
+  thread that was not seen before and is idle gets the main thread's old values.
+- **Whom:** `comm` equals `steamwebhelper` (the kernel cuts names to 15 bytes) and the
+  same user. A helper is named by pid and start time like on Windows.
+
+Not verified: a real Steam or Steam Deck (their `RLIMIT_NICE`, I/O scheduler and the
+cgroup Steam lives in), the CPU branch with a limit of 20 (the test machine has 0, so only
+the rule itself is tested), and any effect of the idle I/O class under load. Not done:
+cgroups (moving Steam's processes between cgroups also changes how systemd counts them,
+and the move is allowed only inside a delegated subtree).
+
 ## Cancelling
 
 A `CancelFlag` the caller sets from anywhere. What it does depends on
