@@ -11,7 +11,8 @@
 //! | Key | Type | Default | Used by |
 //! |---|---|---|---|
 //! | `ui.theme` | `"system"`, `"light"`, `"dark"` | `"system"` | the window |
-//! | `ui.color_source` | `"cover"`, `"brand"` | `"cover"` | the window: the colours of the game you look at, or Asobia's own |
+//! | `ui.color_source` | `"cover"`, `"custom"` | `"cover"` | the window: the colours of the game you look at, or its own seed |
+//! | `ui.color_seed` | `#rrggbb` | `#1e50a2` | the window: the seed of `"custom"` |
 //! | `ui.reduce_motion` | bool | `false` | the window (on top of the system's setting) |
 //! | `ui.language` | `"system"`, `"en"`, `"ru"` | `"system"` | the window |
 //! | `library.show_not_installed` | bool | `true` | the window's library |
@@ -19,6 +20,11 @@
 //! | `trailers.play` | bool | `true` | the window |
 //! | `trailers.sound` | bool | `false` | the window (trailers are silent for now) |
 //! | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` asks the network for nothing |
+//!
+//! A value an older version stored under a name a key no longer has is read
+//! as the name it became: `ui.color_source` `"brand"` (the launcher has no
+//! brand colour of its own) reads as `"custom"`, and the seed's default is
+//! that old brand colour, so nobody's window changes colour on the update.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -76,6 +82,7 @@ pub struct SettingsSetResult {
 pub mod keys {
     pub const THEME: &str = "ui.theme";
     pub const COLOR_SOURCE: &str = "ui.color_source";
+    pub const COLOR_SEED: &str = "ui.color_seed";
     pub const REDUCE_MOTION: &str = "ui.reduce_motion";
     pub const LANGUAGE: &str = "ui.language";
     pub const SHOW_NOT_INSTALLED: &str = "library.show_not_installed";
@@ -94,6 +101,13 @@ pub enum Kind {
     /// One of `values`.
     Choice {
         values: &'static [&'static str],
+        default: &'static str,
+        /// Values an older version stored, read as the ones this one has:
+        /// (the old name, the name it became). Still refused by `set`.
+        legacy: &'static [(&'static str, &'static str)],
+    },
+    /// A colour seed, `#rrggbb`, the window builds its scheme from.
+    Seed {
         default: &'static str,
     },
     /// A list of store account keys (`GameAccount::key`), at most
@@ -120,13 +134,23 @@ pub const SETTINGS: &[Spec] = &[
         kind: Kind::Choice {
             values: &["system", "light", "dark"],
             default: "system",
+            legacy: &[],
         },
     },
     Spec {
         key: keys::COLOR_SOURCE,
         kind: Kind::Choice {
-            values: &["cover", "brand"],
+            values: &["cover", "custom"],
             default: "cover",
+            legacy: &[("brand", "custom")],
+        },
+    },
+    Spec {
+        // The old brand colour, so a colour source stored as "brand" reads
+        // the same through "custom".
+        key: keys::COLOR_SEED,
+        kind: Kind::Seed {
+            default: "#1e50a2",
         },
     },
     Spec {
@@ -138,6 +162,7 @@ pub const SETTINGS: &[Spec] = &[
         kind: Kind::Choice {
             values: &["system", "en", "ru"],
             default: "system",
+            legacy: &[],
         },
     },
     Spec {
@@ -194,6 +219,7 @@ impl Spec {
         match self.kind {
             Kind::Bool { default } => Value::Bool(default),
             Kind::Choice { default, .. } => Value::String(default.to_owned()),
+            Kind::Seed { default } => Value::String(default.to_owned()),
             Kind::AccountKeys => Value::Array(Vec::new()),
         }
     }
@@ -204,6 +230,15 @@ impl Spec {
             (Kind::Bool { .. }, Value::Bool(b)) => Some(Value::Bool(*b)),
             (Kind::Choice { values, .. }, Value::String(s)) if values.contains(&s.as_str()) => {
                 Some(Value::String(s.clone()))
+            }
+            (Kind::Seed { .. }, Value::String(s)) => {
+                // `#` and six hex digits, nothing else; lowercase, so one
+                // colour has one form.
+                let hex = s.strip_prefix('#')?;
+                if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                Some(Value::String(format!("#{}", hex.to_ascii_lowercase())))
             }
             (Kind::AccountKeys, Value::Array(items)) if items.len() <= MAX_ACCOUNT_KEYS => {
                 let mut keys = items
@@ -219,10 +254,21 @@ impl Spec {
     }
 
     /// What a stored value reads as: itself when it still fits, else the
-    /// default (also for nothing stored).
+    /// default (also for nothing stored). A value an older version stored
+    /// under a name the key no longer has is read as the name it became.
     pub fn read(&self, stored: Option<&Value>) -> Value {
         stored
-            .and_then(|v| self.canonical(v))
+            .map(|v| match self.kind {
+                Kind::Choice { legacy, .. } => match v
+                    .as_str()
+                    .and_then(|s| legacy.iter().find(|(from, _)| *from == s))
+                {
+                    Some((_, to)) => Value::String((*to).to_owned()),
+                    None => v.clone(),
+                },
+                _ => v.clone(),
+            })
+            .and_then(|v| self.canonical(&v))
             .unwrap_or_else(|| self.default_value())
     }
 }
@@ -263,7 +309,7 @@ mod tests {
                 "{}",
                 s.key
             );
-            if let Kind::Choice { values, default } = s.kind {
+            if let Kind::Choice { values, default, .. } = s.kind {
                 assert!(values.contains(&default), "{}", s.key);
             }
         }
@@ -282,6 +328,14 @@ mod tests {
             ("ui.reduce_motion", json!("yes")),
             ("ui.reduce_motion", json!(1)),
             ("ui.language", json!("RU")),
+            // The colour source's own old name: kept in the database by an
+            // older version, but no longer one to store.
+            ("ui.color_source", json!("brand")),
+            ("ui.color_seed", json!("blue")),
+            ("ui.color_seed", json!("1e50a2")),
+            ("ui.color_seed", json!("#1e50a")),
+            ("ui.color_seed", json!("#1e50a2f")),
+            ("ui.color_seed", json!("#801e50a2")),
             ("library.hidden_accounts", json!("steam-0123456789")),
             ("library.hidden_accounts", json!(["steam-012345678"])),
             ("library.hidden_accounts", json!(["Steam-0123456789"])),
@@ -324,6 +378,44 @@ mod tests {
         assert_eq!(theme.read(Some(&json!("light"))), json!("light"));
         assert_eq!(theme.read(Some(&json!("sepia"))), json!("system"));
         assert_eq!(theme.read(Some(&json!(null))), json!("system"));
+    }
+
+    /// The migration: a colour source stored as "brand" (before the launcher
+    /// stopped having a brand colour of its own) reads as "custom" with the
+    /// old brand seed, so nobody's window changes colour.
+    #[test]
+    fn a_stored_brand_reads_as_custom_with_the_brand_seed() {
+        let source = spec(keys::COLOR_SOURCE).unwrap();
+        assert_eq!(source.read(Some(&json!("brand"))), json!("custom"));
+        assert_eq!(source.read(Some(&json!("cover"))), json!("cover"));
+        assert_eq!(source.read(Some(&json!("custom"))), json!("custom"));
+        // A name nothing ever stored is still just broken.
+        assert_eq!(source.read(Some(&json!("plaid"))), json!("cover"));
+        // The seed's default is the old brand colour, so the read "custom"
+        // wears the colours the window had.
+        let seed = spec(keys::COLOR_SEED).unwrap();
+        assert_eq!(seed.read(None), json!("#1e50a2"));
+        // Writing the old name is refused: only reads migrate.
+        assert!(check(keys::COLOR_SOURCE, &json!("brand")).is_err());
+        assert_eq!(
+            check(keys::COLOR_SOURCE, &json!("custom")).unwrap(),
+            json!("custom")
+        );
+    }
+
+    #[test]
+    fn seeds_are_stored_in_one_form() {
+        assert_eq!(
+            check(keys::COLOR_SEED, &json!("#1e50a2")).unwrap(),
+            json!("#1e50a2")
+        );
+        assert_eq!(
+            check(keys::COLOR_SEED, &json!("#7A2FA0")).unwrap(),
+            json!("#7a2fa0")
+        );
+        let seed = spec(keys::COLOR_SEED).unwrap();
+        assert_eq!(seed.read(Some(&json!("#7A2FA0"))), json!("#7a2fa0"));
+        assert_eq!(seed.read(Some(&json!("#nope"))), json!("#1e50a2"));
     }
 
     #[test]

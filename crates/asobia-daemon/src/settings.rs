@@ -203,6 +203,33 @@ mod tests {
         assert_eq!(s.get(&[]).unwrap()["ui.theme"], json!("system"));
     }
 
+    /// A colour source stored as "brand" (an older version of the window) reads
+    /// as "custom" with the old brand seed, so the window keeps its colours.
+    #[test]
+    fn a_stored_brand_reads_as_custom_with_the_brand_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = settings(dir.path());
+        s.store
+            .write(|w| w.set_setting("ui.color_source", &json!("brand"), Timestamp::now()))
+            .unwrap();
+        let all = s.get(&[]).unwrap();
+        assert_eq!(all["ui.color_source"], json!("custom"));
+        assert_eq!(all["ui.color_seed"], json!("#1e50a2"));
+        // The seed one picks is checked, kept and read back in one form.
+        assert_eq!(
+            s.set("ui.color_seed", &json!("#7A2FA0")).unwrap(),
+            json!("#7a2fa0")
+        );
+        assert_eq!(
+            s.set("ui.color_seed", &json!("plaid")).unwrap_err().kind,
+            "settings.invalid_value"
+        );
+        assert_eq!(
+            s.get(&["ui.color_seed".into()]).unwrap()["ui.color_seed"],
+            json!("#7a2fa0")
+        );
+    }
+
     /// Red team 4: four changes of the switch at once, many times. The database and the
     /// network must agree after every round.
     #[test]

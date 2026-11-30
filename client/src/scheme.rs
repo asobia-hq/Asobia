@@ -54,8 +54,11 @@ pub const ROLES: [&str; 37] = [
     "surfaceTint",
 ];
 
-/// Brand colour when there is nothing to take colour from: 瑠璃色 (ruri-iro), lapis blue.
-pub const BRAND_SEED: u32 = 0xFF1E_50A2;
+/// The colour the window wears when nothing is tinted (the idle scheme), and
+/// the default of `ui.color_seed`: the old brand colour, kept so a colour
+/// source stored as "brand" reads the same through "custom" - 瑠璃色
+/// (ruri-iro), lapis blue.
+pub const DEFAULT_SEED: u32 = 0xFF1E_50A2;
 
 /// The scheme variants the window knows; it wears the first. (A palette button cycled through
 /// them in the demo days; the author took it out, 25.11.2026.)
@@ -106,8 +109,8 @@ pub fn hue_of(colour: Argb) -> f64 {
     sector / 6.0
 }
 
-pub fn brand_seed() -> Argb {
-    Argb::from_u32(BRAND_SEED)
+pub fn default_seed() -> Argb {
+    Argb::from_u32(DEFAULT_SEED)
 }
 
 fn hex(c: Argb) -> String {
@@ -199,7 +202,7 @@ mod tests {
 
     #[test]
     fn pack_has_the_source_and_all_roles_twice() {
-        let s = pack(brand_seed(), &Variant::Content);
+        let s = pack(default_seed(), &Variant::Content);
         let parts: Vec<&str> = s.split(',').collect();
         assert_eq!(parts.len(), 1 + 2 * ROLES.len());
         assert_eq!(parts[0], "#1e50a2");
@@ -230,14 +233,14 @@ mod tests {
 
     #[test]
     fn hex_parsing_is_strict() {
-        assert_eq!(parse_hex("#1e50a2"), Some(brand_seed()));
+        assert_eq!(parse_hex("#1e50a2"), Some(default_seed()));
         assert_eq!(parse_hex("1e50a2"), None);
         assert_eq!(parse_hex("#1e50a"), None);
         assert_eq!(parse_hex("#zzzzzz"), None);
         assert_eq!(parse_hex("#+12345"), None);
         assert_eq!(parse_hex("#-12345"), None);
         assert_eq!(parse_hex("# 12345"), None);
-        assert_eq!(parse_hex("#801e50a2"), Some(brand_seed()));
+        assert_eq!(parse_hex("#801e50a2"), Some(default_seed()));
         assert_eq!(parse_hex("#1e50a2ff0"), None);
     }
 }

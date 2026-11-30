@@ -23,6 +23,8 @@ const QML_FILES: &[&str] = &[
     "qml/parts/SettingsState.qml",
     "qml/parts/SettingsNav.qml",
     "qml/parts/SettingsEntry.qml",
+    "qml/parts/SeedSwatches.qml",
+    "qml/parts/LanguageSheet.qml",
     "qml/SmokeSettings.qml",
     "qml/parts/GameCard.qml",
     "qml/parts/GridScrollBar.qml",

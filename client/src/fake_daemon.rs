@@ -214,6 +214,7 @@ fn settings_get(mode: Mode, params: &SettingsGetParams) -> Result<SettingsGetRes
             (Mode::Hostile, settings::keys::THEME) => Value::from(42),
             (Mode::Hostile, settings::keys::HIDDEN_ACCOUNTS) => Value::from("steam-1"),
             (Mode::Hostile, settings::keys::LANGUAGE) => Value::from("<b>ru</b>"),
+            (Mode::Hostile, settings::keys::COLOR_SEED) => Value::from("#nope"),
             _ => spec.read(stored.get(spec.key)),
         };
         values.insert(spec.key.to_owned(), value);
@@ -990,9 +991,15 @@ mod tests {
                 value,
             })
         };
-        set("ui.color_source", Value::from("brand")).unwrap();
+        set("ui.color_source", Value::from("custom")).unwrap();
         let err = set("ui.color_source", Value::from("plaid")).unwrap_err();
         assert!(matches!(err, CallError::Rpc(e) if e.kind == "settings.invalid_value"));
+        // The colour source's own old name is no longer one to store.
+        let err = set("ui.color_source", Value::from("brand")).unwrap_err();
+        assert!(matches!(err, CallError::Rpc(e) if e.kind == "settings.invalid_value"));
+        let err = set("ui.color_seed", Value::from("#12345")).unwrap_err();
+        assert!(matches!(err, CallError::Rpc(e) if e.kind == "settings.invalid_value"));
+        set("ui.color_seed", Value::from("#7A2FA0")).unwrap();
         let err = set("ui.nope", Value::from(true)).unwrap_err();
         assert!(matches!(err, CallError::Rpc(e) if e.kind == "settings.unknown_key"));
         // Another connection (a reload) sees it.
@@ -1001,13 +1008,16 @@ mod tests {
             .unwrap()
             .values;
         assert_eq!(values.len(), SETTINGS.len());
-        assert_eq!(values["ui.color_source"], Value::from("brand"));
+        assert_eq!(values["ui.color_source"], Value::from("custom"));
+        assert_eq!(values["ui.color_seed"], Value::from("#7a2fa0"));
         set("ui.color_source", Value::from("cover")).unwrap();
+        set("ui.color_seed", Value::from("#1e50a2")).unwrap();
         let hostile = client(Mode::Hostile)
             .call::<SettingsGet>(&SettingsGetParams::default())
             .unwrap()
             .values;
         assert_eq!(hostile["ui.theme"], Value::from(42));
+        assert_eq!(hostile[settings::keys::COLOR_SEED], Value::from("#nope"));
         let err = client(Mode::Fail)
             .call::<SettingsGet>(&SettingsGetParams::default())
             .unwrap_err();

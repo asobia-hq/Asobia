@@ -536,16 +536,64 @@
             <translation>Цвет окна</translation>
         </message>
         <message id="settings.color.body">
-            <source>From the game you look at, or Asobia's own</source>
-            <translation>Из игры, на которую смотришь, или фирменный цвет Asobia</translation>
+            <source>From the game you look at, or a colour of your own</source>
+            <translation>Из игры, на которую смотришь, или свой цвет</translation>
         </message>
         <message id="settings.color.cover">
-            <source>Game cover</source>
-            <translation>Обложка игры</translation>
+            <source>From the game</source>
+            <translation>Из игры</translation>
         </message>
-        <message id="settings.color.brand">
-            <source>Asobia</source>
-            <translation>Asobia</translation>
+        <message id="settings.color.custom">
+            <source>My colour</source>
+            <translation>Мой цвет</translation>
+        </message>
+        <message id="settings.color.red">
+            <source>Red</source>
+            <translation>Красный</translation>
+        </message>
+        <message id="settings.color.orange">
+            <source>Orange</source>
+            <translation>Оранжевый</translation>
+        </message>
+        <message id="settings.color.amber">
+            <source>Amber</source>
+            <translation>Янтарный</translation>
+        </message>
+        <message id="settings.color.yellow">
+            <source>Yellow</source>
+            <translation>Жёлтый</translation>
+        </message>
+        <message id="settings.color.green">
+            <source>Green</source>
+            <translation>Зелёный</translation>
+        </message>
+        <message id="settings.color.teal">
+            <source>Teal</source>
+            <translation>Бирюзовый</translation>
+        </message>
+        <message id="settings.color.sky">
+            <source>Sky blue</source>
+            <translation>Голубой</translation>
+        </message>
+        <message id="settings.color.blue">
+            <source>Blue</source>
+            <translation>Синий</translation>
+        </message>
+        <message id="settings.color.indigo">
+            <source>Indigo</source>
+            <translation>Индиго</translation>
+        </message>
+        <message id="settings.color.violet">
+            <source>Violet</source>
+            <translation>Фиолетовый</translation>
+        </message>
+        <message id="settings.color.purple">
+            <source>Purple</source>
+            <translation>Пурпурный</translation>
+        </message>
+        <message id="settings.color.pink">
+            <source>Pink</source>
+            <translation>Розовый</translation>
         </message>
         <message id="settings.motion">
             <source>Less motion</source>
@@ -562,6 +610,14 @@
         <message id="settings.language.body">
             <source>Changes at once, no restart</source>
             <translation>Меняется сразу, без перезапуска</translation>
+        </message>
+        <message id="settings.language.search">
+            <source>Search</source>
+            <translation>Поиск</translation>
+        </message>
+        <message id="settings.language.none">
+            <source>No language matches</source>
+            <translation>Нет подходящего языка</translation>
         </message>
         <message id="settings.library">
             <source>Library</source>

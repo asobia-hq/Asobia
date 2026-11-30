@@ -530,16 +530,64 @@
             <translation>Window colour</translation>
         </message>
         <message id="settings.color.body">
-            <source>From the game you look at, or Asobia's own</source>
-            <translation>From the game you look at, or Asobia's own</translation>
+            <source>From the game you look at, or a colour of your own</source>
+            <translation>From the game you look at, or a colour of your own</translation>
         </message>
         <message id="settings.color.cover">
-            <source>Game cover</source>
-            <translation>Game cover</translation>
+            <source>From the game</source>
+            <translation>From the game</translation>
         </message>
-        <message id="settings.color.brand">
-            <source>Asobia</source>
-            <translation>Asobia</translation>
+        <message id="settings.color.custom">
+            <source>My colour</source>
+            <translation>My colour</translation>
+        </message>
+        <message id="settings.color.red">
+            <source>Red</source>
+            <translation>Red</translation>
+        </message>
+        <message id="settings.color.orange">
+            <source>Orange</source>
+            <translation>Orange</translation>
+        </message>
+        <message id="settings.color.amber">
+            <source>Amber</source>
+            <translation>Amber</translation>
+        </message>
+        <message id="settings.color.yellow">
+            <source>Yellow</source>
+            <translation>Yellow</translation>
+        </message>
+        <message id="settings.color.green">
+            <source>Green</source>
+            <translation>Green</translation>
+        </message>
+        <message id="settings.color.teal">
+            <source>Teal</source>
+            <translation>Teal</translation>
+        </message>
+        <message id="settings.color.sky">
+            <source>Sky blue</source>
+            <translation>Sky blue</translation>
+        </message>
+        <message id="settings.color.blue">
+            <source>Blue</source>
+            <translation>Blue</translation>
+        </message>
+        <message id="settings.color.indigo">
+            <source>Indigo</source>
+            <translation>Indigo</translation>
+        </message>
+        <message id="settings.color.violet">
+            <source>Violet</source>
+            <translation>Violet</translation>
+        </message>
+        <message id="settings.color.purple">
+            <source>Purple</source>
+            <translation>Purple</translation>
+        </message>
+        <message id="settings.color.pink">
+            <source>Pink</source>
+            <translation>Pink</translation>
         </message>
         <message id="settings.motion">
             <source>Less motion</source>
@@ -556,6 +604,14 @@
         <message id="settings.language.body">
             <source>Changes at once, no restart</source>
             <translation>Changes at once, no restart</translation>
+        </message>
+        <message id="settings.language.search">
+            <source>Search</source>
+            <translation>Search</translation>
+        </message>
+        <message id="settings.language.none">
+            <source>No language matches</source>
+            <translation>No language matches</translation>
         </message>
         <message id="settings.library">
             <source>Library</source>

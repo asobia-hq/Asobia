@@ -10,11 +10,14 @@ import Asobia.App
 // search filters the rows (data-driven), marks the match in the title and says when nothing
 // matches; a switch toggles with a click, reaches the daemon and is still set after a reload
 // (the backend loads again and reads the daemon's values); the theme applies (light, then back
-// to the system's); the window's colour follows the colour source; the language switches live
-// and back; the keyboard: the list of sections moves with the arrows and scrolls the page, Tab
-// reaches a switch and Space toggles it; the trailer cache: its size, Clear asks first, Esc
-// keeps it, Delete clears it; the narrow layout (one column); Esc and the rail leave the page;
-// twenty openings leave memory flat and the open page renders nothing while it rests.
+// to the system's); the window's colour follows the colour source, and the seed swatch one
+// clicks or picks with the keyboard (arrows, Enter); the language row opens its dialog (the
+// search filters, Down reaches the list, Enter picks, Esc closes, the focus returns to the
+// row) and switches the words live and back; the keyboard: the list of sections moves with
+// the arrows and scrolls the page, Tab reaches a switch and Space toggles it; the trailer
+// cache: its size, Clear asks first, Esc keeps it, Delete clears it; the narrow layout (one
+// column); Esc and the rail leave the page; twenty openings leave memory flat and the open
+// page renders nothing while it rests.
 //
 // Scenarios: `fail` has no settings in the daemon (the defaults, the calm note, a change that
 // still applies but is not kept); `hostile` sends values of the wrong types (read as the
@@ -131,7 +134,8 @@ Item {
                 if (smoke.fake === "hostile")
                     smoke.check("settings: values of the wrong type read as the defaults",
                                 prefs.values["ui.theme"] === "system" && Array.isArray(prefs.values["library.hidden_accounts"])
-                                && prefs.values["ui.language"] === "system")
+                                && prefs.values["ui.language"] === "system"
+                                && prefs.values["ui.color_seed"] === backend.seedScheme("").split(",")[0])
                 smoke.check("settings: the trailer cache's size is known (" + page.cacheBytes + ")",
                             page.cacheBytes > 0)
                 smoke.shot("-settings")
@@ -231,22 +235,72 @@ Item {
             700,
             () => {
                 smoke.check("theme: back to the system's (dark)", Theme.dark)
-                // ---- the colour source
-                prefs.set("ui.color_source", "brand")
+                // ---- the colour source: the game's, or a colour of one's own
+                const row = entryOf("ui.color_source")
+                smoke.check("colour: the picker offers the game or one's own, cover at first",
+                            row !== null && row.kind === "color" && prefs.values["ui.color_source"] === "cover"
+                            && !row.belowShown
+                            && prefs.values["ui.color_seed"] === backend.seedScheme("").split(",")[0])
+                click(row.choiceItem.segmentAt(1))
             },
             500,
             () => {
-                const brand = backend.brandScheme().split(",")[0]
+                const row = entryOf("ui.color_source")
+                const idle = backend.seedScheme("").split(",")[0]
                 if (smoke.fake === "hostile") {
                     // This daemon refuses the change: it is taken back on screen.
                     smoke.check("colour: a change the daemon refuses is taken back ("
                                 + prefs.values["ui.color_source"] + ", " + prefs.lastError + ")",
                                 prefs.values["ui.color_source"] === "cover" && prefs.lastError === "settings.not_saved"
-                                && Theme.sourceColor !== brand)
+                                && !row.belowShown)
                 } else {
-                    smoke.check("colour: Asobia's own colours (" + Theme.sourceColor + ")", Theme.sourceColor === brand)
+                    smoke.check("colour: My colour shows the swatches over the idle colour ("
+                                + Theme.sourceColor + ")",
+                                prefs.values["ui.color_source"] === "custom" && row.belowShown && Theme.sourceColor === idle)
+                    const strip = row.swatchStrip
+                    smoke.check("colour: twelve seed swatches, each named for its colour",
+                                strip.count === 12 && strip.itemAt(0) !== null
+                                && strip.itemAt(0).modelData.name !== "" && strip.itemAt(2).chosen === false)
+                    // A click on a swatch: the seed goes to the daemon and the window wears it.
+                    s.pickedSeed = strip.seeds[2].value
+                    click(strip.itemAt(2))
                 }
+            },
+            500,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const strip = entryOf("ui.color_source").swatchStrip
+                smoke.check("colour: a swatch click sets the seed (" + prefs.values["ui.color_seed"] + ")",
+                            prefs.values["ui.color_seed"] === s.pickedSeed && Theme.sourceColor === s.pickedSeed
+                            && strip.itemAt(2).chosen)
+                // The keyboard: the arrows walk the swatches, Enter picks.
+                strip.itemAt(0).forceActiveFocus()
+                backend.smokeKey(Qt.Key_Right, 0)
+            },
+            300,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const strip = entryOf("ui.color_source").swatchStrip
+                smoke.check("colour: the arrows walk the swatches", strip.itemAt(1).activeFocus)
+                backend.smokeKey(Qt.Key_Enter, 0)
+            },
+            400,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const next = page.seedColours[1].value
+                smoke.check("colour: Enter picks the swatch it is on (" + prefs.values["ui.color_seed"] + ")",
+                            prefs.values["ui.color_seed"] === next && Theme.sourceColor === next)
                 prefs.set("ui.color_source", "cover")
+            },
+            500,
+            () => {
+                const idle = backend.seedScheme("").split(",")[0]
+                smoke.check("colour: the game's colours again (" + Theme.sourceColor + ")",
+                            shell.tintId === "" ? Theme.sourceColor === idle : Theme.sourceColor !== s.pickedSeed)
+                prefs.set("ui.color_seed", idle)
                 // Monograms of names that start with more than one code unit.
                 const flag = "\ud83c\uddef\ud83c\uddf5", family = "\ud83d\udc69\u200d\ud83d\udc67"
                 const letters = [page.firstLetter("kitsune"), page.firstLetter(flag + " jp"),
@@ -255,25 +309,71 @@ Item {
                 smoke.check("monogram: whole letters, flags and emoji (" + letters.map(l => l.length).join(" ") + ")",
                             letters[0] === "K" && letters[1] === flag && letters[2] === family
                             && letters[3] === "E\u0301" && letters[4] === "\ud83d\ude00")
+                // ---- the language: the row opens a dialog with every language
+                s.titleBefore = qsTrId("nav.settings")
+                const lang = entryOf("ui.language")
+                smoke.check("language: the row shows the current one (" + lang.languageButton.label + ")",
+                            lang !== null && lang.kind === "language"
+                            && lang.languageButton.label === page.languages[0].label)
+                click(lang.languageButton)
             },
             500,
             () => {
-                const brand = backend.brandScheme().split(",")[0]
-                smoke.check("colour: the game's colours again", shell.tintId === "" || Theme.sourceColor !== brand)
-                // ---- the language, live
-                s.titleBefore = qsTrId("nav.settings")
-                prefs.set("ui.language", startLanguage === "ru" ? "en" : "ru")
+                const sheet = shell.languageSheet
+                smoke.check("language: the dialog opens with the search and System first",
+                            sheet.open && sheet.search.searching && page.languages[0].value === "system")
+                sheet.search.typeIntoSearch("zzz")
+            },
+            300,
+            () => {
+                const sheet = shell.languageSheet
+                smoke.check("language: a search nothing fits leaves none (" + sheet.shownLanguages.length + ")",
+                            sheet.shownLanguages.length === 0)
+                sheet.search.clearSearch()
+                sheet.search.typeIntoSearch(startLanguage === "ru" ? "eng" : "рус")
+            },
+            300,
+            () => {
+                const sheet = shell.languageSheet
+                smoke.check("language: the search finds the one language (" + sheet.shownLanguages.length + ")",
+                            sheet.shownLanguages.length === 1)
+                sheet.search.clearSearch()
+                sheet.search.focusSearch()
+                backend.smokeKey(Qt.Key_Down, 0)
+            },
+            300,
+            () => {
+                const sheet = shell.languageSheet
+                smoke.check("language: Down leaves the search for the list",
+                            sheet.list.activeFocus && sheet.list.cursor === 0)
+                for (let i = 0; i < (startLanguage === "ru" ? 1 : 2); i++)
+                    backend.smokeKey(Qt.Key_Down, 0)
+                backend.smokeKey(Qt.Key_Enter, 0)
             },
             400,
             () => {
-                const now = qsTrId("nav.settings")
-                smoke.check("language: switched live (" + s.titleBefore + " to " + now + ")",
-                            now !== s.titleBefore && page.nav.sections.length > 0 && now !== "nav.settings")
+                const sheet = shell.languageSheet
+                const picked = startLanguage === "ru" ? "en" : "ru"
+                const lang = entryOf("ui.language")
+                smoke.check("language: Enter picks it, the dialog closes and the words change live",
+                            !sheet.open && prefs.values["ui.language"] === picked
+                            && qsTrId("nav.settings") !== s.titleBefore)
+                smoke.check("language: the focus is back on the row, showing the choice",
+                            lang !== null && lang.languageButton.activeFocus
+                            && lang.languageButton.label === (picked === "ru" ? "Русский" : "English"))
                 prefs.set("ui.language", "system")
             },
             400,
             () => {
                 smoke.check("language: back to the start language", qsTrId("nav.settings") === s.titleBefore)
+                click(entryOf("ui.language").languageButton)
+            },
+            400,
+            () => { backend.smokeKey(Qt.Key_Escape, 0) },
+            300,
+            () => {
+                smoke.check("language: Esc closes the dialog without a choice, the page stays",
+                            !shell.languageSheet.open && shell.settingsOpen && prefs.values["ui.language"] === "system")
                 // ---- the keyboard
                 page.view.contentY = 0
                 if (page.wide) {
@@ -345,10 +445,10 @@ Item {
             () => {
                 smoke.check("narrow: one column, no list of sections (pane " + Math.round(page.width) + " px)",
                             !page.wide && page.contentX === page.side && page.contentWidth <= page.width - 2 * page.side + 0.5)
-                const choice = entryOf("ui.language")
+                const lang = entryOf("ui.language")
                 smoke.check("narrow: every row fits the column",
                             entries().every(e => e.width <= page.contentWidth + 0.5)
-                            && choice !== null && choice.choiceItem.x + choice.choiceItem.width <= choice.width + 0.5)
+                            && lang !== null && lang.languageButton.x + lang.languageButton.width <= lang.width + 0.5)
                 smoke.shot("-settings-narrow")
             },
             400,
@@ -404,6 +504,9 @@ Item {
     property string titleBefore: ""
     property var keyRow: null
     property bool keyBefore: false
+    // The seed colour a swatch click picked ("" in the hostile scenario, which refuses the
+    // colour source and so never shows the swatches).
+    property string pickedSeed: ""
     property int cycles: 0
 
     // Twenty openings and closings, one every few frames.
