@@ -765,7 +765,8 @@ table in code with each key's type, default and allowed values):
 | Key | Values | Default | Who acts on it |
 |---|---|---|---|
 | `ui.theme` | `"system"`, `"light"`, `"dark"` | `"system"` | the window |
-| `ui.color_source` | `"cover"` (the game you look at), `"brand"` (Asobia's own) | `"cover"` | the window |
+| `ui.color_source` | `"cover"` (the game you look at), `"custom"` (a colour of the user's own) | `"cover"` | the window |
+| `ui.color_seed` | `#rrggbb` (the seed of `"custom"`, which the window builds its scheme from) | `#1e50a2` | the window |
 | `ui.reduce_motion` | bool | `false` | the window, on top of the system's own setting |
 | `ui.language` | `"system"`, `"en"`, `"ru"` | `"system"` | the window (live, no restart) |
 | `library.show_not_installed` | bool | `true` | the window's library |
@@ -776,9 +777,14 @@ table in code with each key's type, default and allowed values):
 
 `settings.get` without `keys` answers every key. A value is always
 there: the stored one, or the default when nothing (or nothing that
-still fits the key) is stored. `settings.set` checks the value against
-its key (`settings.invalid_value` otherwise), stores its canonical form
-(account keys sorted, no repeats) and answers it. The daemon stores a
+still fits the key) is stored; a value an older version stored under a
+name the key no longer has is read as the name it became (`ui.color_source`
+`"brand"`, from before the launcher stopped having a brand colour of its
+own, reads as `"custom"`, and the seed's default is that old brand colour,
+so nobody's window changes colour on the update). `settings.set` checks
+the value against its key (`settings.invalid_value` otherwise), stores its
+canonical form (account keys sorted, no repeats; a seed lowercase) and
+answers it. The daemon stores a
 value and acts on it under one lock. Its own switch fails closed: off
 takes effect even when it cannot be stored, on only once it is stored,
 and at start a stored switch that cannot be read or is not a bool is off

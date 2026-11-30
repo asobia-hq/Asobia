@@ -570,10 +570,12 @@ pub mod qobject {
         #[cxx_name = "serverVersion"]
         fn server_version(self: &Backend) -> QString;
 
-        /// Packed scheme of the brand colour.
+        /// Packed scheme of a seed colour (`#rrggbb`, the `ui.color_seed`
+        /// setting); "" (or anything the scheme builder cannot read) gives the
+        /// default seed, the window's idle colour.
         #[qinvokable]
-        #[cxx_name = "brandScheme"]
-        fn brand_scheme(self: &Backend) -> QString;
+        #[cxx_name = "seedScheme"]
+        fn seed_scheme(self: &Backend, color: &QString) -> QString;
 
         /// Row of the game among the shown rows, -1 when hidden or unknown.
         #[qinvokable]
@@ -1748,9 +1750,12 @@ impl qobject::Backend {
         self.as_mut().scheme_ready(id);
     }
 
-    pub fn brand_scheme(&self) -> QString {
+    pub fn seed_scheme(&self, color: &QString) -> QString {
         let variant = scheme::variant_by_name(&self.variant.to_string());
-        QString::from(&scheme::pack(scheme::brand_seed(), &variant))
+        // A seed that cannot be read ("" for "no colour of my own") falls back
+        // to the default one, so the window always has a scheme to wear.
+        let seed = scheme::parse_hex(&color.to_string()).unwrap_or_else(scheme::default_seed);
+        QString::from(&scheme::pack(seed, &variant))
     }
 
     pub fn index_of(&self, id: &QString) -> i32 {

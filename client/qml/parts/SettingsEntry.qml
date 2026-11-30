@@ -3,7 +3,8 @@ import QtQuick
 import Asobia.Kit
 import Asobia.App
 
-// One row of the settings page (pages/Settings.qml), made from its data: a switch, a choice, a
+// One row of the settings page (pages/Settings.qml), made from its data: a switch, a choice,
+// a colour picker (a choice plus seed swatches), a language (a dialog the page opens), a
 // store account, the trailer cache with its in-row confirmation, a licence or words only.
 // The values come from the settings (parts/SettingsState.qml) and changes go back there.
 SettingRow {
@@ -36,8 +37,10 @@ SettingRow {
     checked: kind === "account" ? prefs.hiddenAccounts.indexOf(row.key) < 0 : value === true
     // Trailer sound: there is no sound yet (an honest "later", not a switch that does nothing).
     enabled: !(row.soon === true) && whyOff === ""
-    stacked: kind === "choice" && width - 2 * pad - lead - choice.implicitWidth < 240
-    belowShown: kind === "cache" && page.confirmClear
+    // "choice" and "color" both carry a kit ButtonGroup in the trailing slot.
+    stacked: (kind === "choice" || kind === "color") && width - 2 * pad - lead - choice.implicitWidth < 240
+    // Under the row: the cache's question, or the seed swatches of "My colour".
+    belowShown: kind === "cache" ? page.confirmClear : (kind === "color" && value === "custom")
     onToggled: {
         if (kind === "account") {
             const hidden = prefs.hiddenAccounts.slice()
@@ -71,7 +74,7 @@ SettingRow {
     // ---- trailing controls
     ButtonGroup {
         id: choice
-        visible: e.kind === "choice"
+        visible: e.kind === "choice" || e.kind === "color"
         // Only the row's own control takes room in the trailing slot.
         width: visible ? implicitWidth : 0
         height: visible ? implicitHeight : 0
@@ -115,59 +118,92 @@ SettingRow {
             color: Theme.contentSurfaceVariant
         }
     }
+    // The language (kind "language"): the current one on a button; the choice is a centred
+    // dialog over the whole window (parts/LanguageSheet.qml), which the page opens.
+    Button {
+        id: languageButton
+        visible: e.kind === "language"
+        width: visible ? implicitWidth : 0
+        height: visible ? implicitHeight : 0
+        variant: "tonal"
+        label: {
+            const langs = e.row.languages || []
+            const found = langs.find(l => l.value === e.value)
+            return found ? found.label : (langs.length > 0 ? langs[0].label : "")
+        }
+        Accessible.name: e.row.title + ": " + label
+        onClicked: e.page.chooseLanguage()
+    }
 
-    // ---- under the cache row: are you sure?
+    // ---- under the row: the cache's question, or the seed swatches of "My colour"
     below: Item {
         width: parent ? parent.width : 0
-        height: confirm.height + 8
-        Surface {
-            id: confirm
+        height: childrenRect.height
+        Item {
             width: parent.width
-            height: buttons.y + buttons.height + 12
-            role: "surfaceContainerHigh"
-            radius: Theme.cornerLarge
-            Accessible.role: Accessible.AlertMessage
-            Accessible.name: confirmText.text
-            M3Text {
-                id: confirmText
-                x: 16
-                y: 16
-                width: parent.width - 32
-                role: "bodyMedium"
-                wrapMode: Text.WordWrap
-                //% "Delete %1 of trailers? They download again the next time a game page wants one."
-                text: qsTrId("settings.cache.confirm").arg(Format.bytes(e.page.cacheBytes))
+            visible: e.kind === "cache"
+            height: visible ? confirm.height + 8 : 0
+            Surface {
+                id: confirm
+                width: parent.width
+                height: buttons.y + buttons.height + 12
+                role: "surfaceContainerHigh"
+                radius: Theme.cornerLarge
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: confirmText.text
+                M3Text {
+                    id: confirmText
+                    x: 16
+                    y: 16
+                    width: parent.width - 32
+                    role: "bodyMedium"
+                    wrapMode: Text.WordWrap
+                    //% "Delete %1 of trailers? They download again the next time a game page wants one."
+                    text: qsTrId("settings.cache.confirm").arg(Format.bytes(e.page.cacheBytes))
+                }
+                Row {
+                    id: buttons
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
+                    y: confirmText.y + confirmText.height + 12
+                    spacing: 8
+                    Button {
+                        id: keepButton
+                        variant: "text"
+                        //% "Keep"
+                        label: qsTrId("settings.cache.keep")
+                        activeFocusOnTab: e.page.confirmClear
+                        onClicked: {
+                            e.page.confirmClear = false
+                            clearButton.forceActiveFocus()
+                        }
+                    }
+                    Button {
+                        id: deleteButton
+                        variant: "filled"
+                        icon: "clear"
+                        //% "Delete"
+                        label: qsTrId("settings.cache.delete")
+                        activeFocusOnTab: e.page.confirmClear
+                        enabled: !e.page.clearing
+                        onClicked: {
+                            e.page.clearing = true
+                            e.page.backend.clearTrailerCache()
+                        }
+                    }
+                }
             }
-            Row {
-                id: buttons
-                anchors.right: parent.right
-                anchors.rightMargin: 12
-                y: confirmText.y + confirmText.height + 12
-                spacing: 8
-                Button {
-                    id: keepButton
-                    variant: "text"
-                    //% "Keep"
-                    label: qsTrId("settings.cache.keep")
-                    activeFocusOnTab: e.page.confirmClear
-                    onClicked: {
-                        e.page.confirmClear = false
-                        clearButton.forceActiveFocus()
-                    }
-                }
-                Button {
-                    id: deleteButton
-                    variant: "filled"
-                    icon: "clear"
-                    //% "Delete"
-                    label: qsTrId("settings.cache.delete")
-                    activeFocusOnTab: e.page.confirmClear
-                    enabled: !e.page.clearing
-                    onClicked: {
-                        e.page.clearing = true
-                        e.page.backend.clearTrailerCache()
-                    }
-                }
+        }
+        Item {
+            width: parent.width
+            visible: e.kind === "color"
+            height: visible ? seedStrip.height + 12 : 0
+            SeedSwatches {
+                id: seedStrip
+                width: parent.width
+                seeds: e.row.seeds || []
+                selected: e.prefs.values["ui.color_seed"] || ""
+                onPicked: value => e.prefs.set("ui.color_seed", value)
             }
         }
     }
@@ -188,4 +224,6 @@ SettingRow {
     readonly property alias deleteButtonItem: deleteButton
     readonly property alias keepButtonItem: keepButton
     readonly property alias choiceItem: choice
+    readonly property alias swatchStrip: seedStrip
+    readonly property alias languageButton: languageButton
 }

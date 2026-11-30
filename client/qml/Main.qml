@@ -65,6 +65,8 @@ Window {
     readonly property alias filterSheet: filterSheet
     // Adding a game of your own: drop anywhere, the library's Add button (parts/AddGame.qml).
     readonly property alias addGame: adder
+    // The language choice of the settings page (parts/LanguageSheet.qml), opened by its row.
+    readonly property alias languageSheet: languageSheet
     property Item activeCard: null
     // The game whose colours the window wears, or is about to (its cover's colour on its way).
     property string tintId: ""
@@ -196,7 +198,7 @@ Window {
         y = y
         // The Feather mode: no trailers (later: light effects). Not a setting before release.
         Theme.feather = appBackend.env("ASOBIA_FEATHER") === "1"
-        Theme.setScheme(appBackend.brandScheme(), false)
+        Theme.setScheme(appBackend.seedScheme(prefs.colourSeed), false)
         // The defaults (theme "system" reads ASOBIA_THEME, then the system's), until the
         // daemon's values arrive.
         prefs.applyAll(false)
@@ -388,10 +390,10 @@ Window {
         tintId = id
         applyTint()
     }
-    // The scheme of `tintId`, once it is known (see schemeReady above). With Asobia's own
-    // colours chosen in the settings (`ui.color_source`), always the brand's.
+    // The scheme of `tintId`, once it is known (see schemeReady above). With a colour of one's
+    // own chosen in the settings (`ui.color_source`), the window wears it, never the game's.
     function applyTint() {
-        const s = prefs.brandColours ? appBackend.brandScheme() : appBackend.requestScheme(tintId)
+        const s = prefs.customColours ? appBackend.seedScheme(prefs.colourSeed) : appBackend.requestScheme(tintId)
         if (s !== "")
             Theme.setScheme(s, true)
     }
@@ -410,10 +412,10 @@ Window {
         }
     }
 
-    // The colour source setting changed: the brand's colours, or back to the game's.
+    // The colour source setting changed: the colour of one's own, or back to the game's.
     function colourSourceChanged(animate) {
-        if (prefs.brandColours || tintId === "")
-            Theme.setScheme(appBackend.brandScheme(), animate)
+        if (prefs.customColours || tintId === "")
+            Theme.setScheme(appBackend.seedScheme(prefs.colourSeed), animate)
         else
             applyTint()
     }
@@ -447,6 +449,14 @@ Window {
             if (item)
                 item.forceActiveFocus()
         }
+    }
+    // The settings page's language row opens its choice (parts/LanguageSheet.qml): a dialog
+    // over the whole window, like the other sheets. The row's button is handed over, so the
+    // focus comes back to it.
+    function chooseLanguage(from) {
+        languageSheet.returnFocus = from
+        languageSheet.begin()
+        languageSheet.open = true
     }
 
     // ---- game page ("Растущая 2.0", pages/Game.qml): the pressed cover sinks for a moment,
@@ -682,6 +692,7 @@ Window {
         const next = filterSheet.open ? filterSheet.nextFocus(from, forward)
                    : launchSheet.open ? launchSheet.nextFocus(from, forward)
                    : adder.sheetOpen ? adder.sheet.nextFocus(from, forward)
+                   : languageSheet.open ? languageSheet.nextFocus(from, forward)
                    : from.nextItemInFocusChain(forward)
         if (next)
             next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
@@ -989,6 +1000,16 @@ Window {
             z: 67
             shell: app
             backend: appBackend
+        }
+
+        // The language choice of the settings page, over the whole window like the other
+        // dialogs. Its one list of languages comes from the page, which owns the row's data.
+        LanguageSheet {
+            id: languageSheet
+            anchors.fill: parent
+            z: 68
+            prefs: prefs
+            languages: settingsPage.languages
         }
 
         // Minimise, maximise, close: top right of the pane, in line with the library's top

@@ -34,7 +34,7 @@ Item {
     property var confirmed: ({})
     // key -> how many changes of it are on their way to the daemon.
     property var pending: ({})
-    readonly property var lookKeys: ["ui.theme", "ui.color_source", "ui.reduce_motion", "ui.language"]
+    readonly property var lookKeys: ["ui.theme", "ui.color_source", "ui.color_seed", "ui.reduce_motion", "ui.language"]
     readonly property bool available: backend.settingsState === "ready"
     readonly property bool loaded: backend.settingsState !== "idle"
     // The system's own "less motion" (Windows: "Animation effects" off), from the window frame.
@@ -109,7 +109,11 @@ Item {
         const lang = values["ui.language"]
         return lang === "en" || lang === "ru" ? lang : envLanguage
     }
-    readonly property bool brandColours: values["ui.color_source"] === "brand"
+    // "My colour" is chosen: the window wears `ui.color_seed` (also when a game is tinted).
+    readonly property bool customColours: values["ui.color_source"] === "custom"
+    // The seed whose scheme the window wears when nothing is tinted ("" for the default one,
+    // the window's idle colour).
+    readonly property string colourSeed: customColours ? (values["ui.color_seed"] || "") : ""
     readonly property bool showNotInstalled: values["library.show_not_installed"] !== false
     readonly property var hiddenAccounts: values["library.hidden_accounts"] || []
 
@@ -119,6 +123,7 @@ Item {
             Theme.setDark(wantsDark(), animate)
             break
         case "ui.color_source":
+        case "ui.color_seed":
             shell.colourSourceChanged(animate)
             break
         case "ui.reduce_motion":

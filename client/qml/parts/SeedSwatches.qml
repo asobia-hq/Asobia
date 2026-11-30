@@ -1,0 +1,134 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import Asobia.Kit
+
+// The seed colours of "My colour" (parts/SettingsEntry.qml, kind "color"): one circle per
+// hand-picked colour, well apart on the hue wheel and mid in tone, so the Material 3 scheme
+// each seeds stays calm and readable (the window wears it at once). One tab stop per circle;
+// the arrows walk them, Enter or Space picks. The chosen one wears a ring and a check, so it
+// never shows by colour alone.
+Flow {
+    id: strip
+
+    // [{ value: "#rrggbb", name: "Red" }] - the names come from the page's data.
+    property var seeds: []
+    property string selected: ""
+    readonly property int count: seeds.length
+    signal picked(string value)
+
+    function itemAt(index) {
+        return repeater.itemAt(index)
+    }
+    // The arrows walk the strip; at its ends they stay.
+    function focusSibling(index, step) {
+        const next = Math.max(0, Math.min(seeds.length - 1, index + step))
+        const item = repeater.itemAt(next)
+        if (item)
+            item.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    spacing: 12
+    Repeater {
+        id: repeater
+        model: strip.seeds
+        delegate: Item {
+            id: swatch
+            required property var modelData
+            required property int index
+            readonly property bool chosen: strip.selected === modelData.value
+
+            width: 48
+            height: 48
+            activeFocusOnTab: true
+            Accessible.role: Accessible.RadioButton
+            Accessible.name: modelData.name
+            Accessible.checkable: true
+            Accessible.checked: chosen
+            Accessible.onPressAction: swatch.pick()
+            Accessible.onToggleAction: swatch.pick()
+
+            function pick() {
+                strip.picked(modelData.value)
+            }
+
+            // Lit by the pointer: the circle breathes a little (motion is a spring).
+            Spring {
+                id: lift
+                motion: "spatialFast"
+                epsilon: 0.001
+                target: tap.pressed ? 0.92 : (hover.hovered ? 1.08 : 1)
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: 40
+                height: 40
+                radius: width / 2
+                color: swatch.modelData.value
+                scale: lift.value
+                antialiasing: true
+            }
+            // The chosen one: a ring outside the circle, not colour alone.
+            Rectangle {
+                anchors.centerIn: parent
+                width: 46
+                height: 46
+                radius: width / 2
+                visible: swatch.chosen
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.contentSurface
+                antialiasing: true
+            }
+            // ... and a check in the theme's own pair, so it reads on any seed colour.
+            Rectangle {
+                anchors.centerIn: parent
+                visible: swatch.chosen
+                width: 20
+                height: 20
+                radius: width / 2
+                color: Theme.surface
+                antialiasing: true
+                Icon {
+                    anchors.centerIn: parent
+                    name: "check"
+                    size: Theme.iconExtraSmall
+                    weight: 600
+                    color: Theme.contentSurface
+                }
+            }
+            FocusRing {
+                targetRadius: swatch.height / 2
+                shown: swatch.activeFocus && Theme.keyboard
+            }
+            HoverHandler {
+                id: hover
+                cursorShape: Qt.PointingHandCursor
+            }
+            TapHandler {
+                id: tap
+                // Takes the press for itself, like every kit control.
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: swatch.pick()
+            }
+            Keys.onLeftPressed: { Theme.keyboard = true; strip.focusSibling(swatch.index, -1); event.accepted = true }
+            Keys.onRightPressed: { Theme.keyboard = true; strip.focusSibling(swatch.index, 1); event.accepted = true }
+            // A wrapped row walks the same way: the neighbour above or below.
+            Keys.onUpPressed: { Theme.keyboard = true; strip.focusSibling(swatch.index, -1); event.accepted = true }
+            Keys.onDownPressed: { Theme.keyboard = true; strip.focusSibling(swatch.index, 1); event.accepted = true }
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Home) {
+                    Theme.keyboard = true
+                    strip.focusSibling(0, 0)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_End) {
+                    Theme.keyboard = true
+                    strip.focusSibling(swatch.index, strip.count - 1 - swatch.index)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    swatch.pick()
+                    event.accepted = true
+                }
+            }
+        }
+    }
+}

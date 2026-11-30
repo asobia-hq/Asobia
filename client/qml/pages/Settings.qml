@@ -14,6 +14,9 @@ import Asobia.App
 //   the title; sections without a match go.
 // - A change applies at once (parts/SettingsState.qml); nothing to save. Clearing the trailer
 //   cache, which cannot be taken back, asks inside its row first.
+// - The colour picker ("color") offers the game's colours or a colour of one's own, chosen
+//   from hand-picked seeds under the row (`seedColours`); the language ("language") opens a
+//   centred dialog with every language (`languages`, one list: adding one is one entry).
 // - Without a daemon the page shows the defaults and says calmly that changes last only until
 //   the window closes.
 //
@@ -134,11 +137,59 @@ Item {
         return false
     }
 
+    // The languages the window speaks, in one list the language row and its dialog are built
+    // from (parts/LanguageSheet.qml): "System" first, each language then in its own words.
+    // Adding a language is one entry here, and one value in the daemon's allowlist.
+    readonly property var languages: [
+        { value: "system", label: qsTrId("settings.theme.system") },
+        { value: "en", label: "English" },
+        { value: "ru", label: "Русский" }
+    ]
+    // The seed colours of "My colour" (the row of kind "color"): hand-picked, well apart on
+    // the hue wheel and mid in tone, so the Material 3 scheme each seeds stays calm and
+    // readable (the window wears the seed at once). The blue one is the seed the daemon
+    // defaults to, the old brand colour.
+    readonly property var seedColours: [
+        //% "Red"
+        { value: "#c03a2b", name: qsTrId("settings.color.red") },
+        //% "Orange"
+        { value: "#d96a1e", name: qsTrId("settings.color.orange") },
+        //% "Amber"
+        { value: "#c99117", name: qsTrId("settings.color.amber") },
+        //% "Yellow"
+        { value: "#b8a51c", name: qsTrId("settings.color.yellow") },
+        //% "Green"
+        { value: "#4c8c2b", name: qsTrId("settings.color.green") },
+        //% "Teal"
+        { value: "#00876c", name: qsTrId("settings.color.teal") },
+        //% "Sky blue"
+        { value: "#1c87b5", name: qsTrId("settings.color.sky") },
+        //% "Blue"
+        { value: "#1e50a2", name: qsTrId("settings.color.blue") },
+        //% "Indigo"
+        { value: "#4a3fa8", name: qsTrId("settings.color.indigo") },
+        //% "Violet"
+        { value: "#7a2fa0", name: qsTrId("settings.color.violet") },
+        //% "Purple"
+        { value: "#a02a8c", name: qsTrId("settings.color.purple") },
+        //% "Pink"
+        { value: "#cc3d76", name: qsTrId("settings.color.pink") }
+    ]
+    // The language row (kind "language"): its choice is a centred dialog over the whole
+    // window, hosted by the shell (parts/LanguageSheet.qml). The row's button is handed over,
+    // so the focus comes back to it.
+    function chooseLanguage() {
+        const entry = entryFor("ui.language")
+        shell.chooseLanguage(entry ? entry.languageButton : null)
+    }
+
     // ================================================================ the settings, as data
     //
-    // kind: "switch" (a setting that is on or off), "choice" (one of `options`), "account" (a
-    // store account shown or hidden), "cache", "note" (words only), "licence", "caption" (a
-    // label that starts a new group), "soon", "about".
+    // kind: "switch" (a setting that is on or off), "choice" (one of `options`), "color" (the
+    // window's colour: one of `options` and, for "My colour", the `seeds` under the row),
+    // "language" (a row that opens the dialog of `languages`), "account" (a store account
+    // shown or hidden), "cache", "note" (words only), "licence", "caption" (a label that
+    // starts a new group), "soon", "about".
     readonly property var sections: {
         const accounts = page.backend.accounts
         const accountRows = []
@@ -187,17 +238,18 @@ Item {
                         ]
                     },
                     {
-                        kind: "choice", key: "ui.color_source", icon: "color_lens",
+                        kind: "color", key: "ui.color_source", icon: "color_lens",
                         //% "Window colour"
                         title: qsTrId("settings.color"),
-                        //% "From the game you look at, or Asobia's own"
+                        //% "From the game you look at, or a colour of your own"
                         supporting: qsTrId("settings.color.body"),
-                        keywords: "color colour cover tint palette цвет обложка",
+                        keywords: "color colour cover tint palette seed swatch цвет обложка палитра свой",
+                        seeds: page.seedColours,
                         options: [
-                            //% "Game cover"
+                            //% "From the game"
                             { value: "cover", icon: "photo_library", label: qsTrId("settings.color.cover") },
-                            //% "Asobia"
-                            { value: "brand", icon: "palette", label: qsTrId("settings.color.brand") }
+                            //% "My colour"
+                            { value: "custom", icon: "palette", label: qsTrId("settings.color.custom") }
                         ]
                     },
                     {
@@ -209,17 +261,13 @@ Item {
                         keywords: "motion animation reduce accessibility анимация движение"
                     },
                     {
-                        kind: "choice", key: "ui.language", monogram: "Aя",
+                        kind: "language", key: "ui.language", monogram: "Aя",
                         //% "Language"
                         title: qsTrId("settings.language"),
                         //% "Changes at once, no restart"
                         supporting: qsTrId("settings.language.body"),
                         keywords: "language english russian язык английский русский",
-                        options: [
-                            { value: "system", icon: "", label: qsTrId("settings.theme.system") },
-                            { value: "en", icon: "", label: "English" },
-                            { value: "ru", icon: "", label: "Русский" }
-                        ]
+                        languages: page.languages
                     }
                 ]
             },
