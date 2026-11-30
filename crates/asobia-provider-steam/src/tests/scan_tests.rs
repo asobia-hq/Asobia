@@ -489,7 +489,10 @@ fn avatars_come_from_the_cache_and_odd_files_are_skipped_quietly() {
         &format!(r"{STEAM}\config\avatarcache\76561197960266731.png"),
         vec![0; MAX_AVATAR_BYTES as usize + 1],
     );
-    host.add_file(&format!(r"{STEAM}\config\avatarcache\76561197960265728.png"), b"x");
+    host.add_file(
+        &format!(r"{STEAM}\config\avatarcache\76561197960265728.png"),
+        b"x",
+    );
     let report = SteamProvider::default().accounts(&host).unwrap();
     let avatar = |id: &str| {
         report
@@ -521,9 +524,11 @@ fn avatars_come_from_the_cache_and_odd_files_are_skipped_quietly() {
 fn without_an_avatar_cache_no_account_has_an_avatar() {
     let report = SteamProvider::default().accounts(&windows_host()).unwrap();
     assert!(report.accounts.iter().all(|a| a.avatar.is_none()));
-    assert!(report.health.issues.iter().all(|i| i.subject
-        .as_deref()
-        .is_some_and(|s| !s.contains("avatarcache"))));
+    assert!(report.health.issues.iter().all(|i| {
+        i.subject
+            .as_deref()
+            .is_some_and(|s| !s.contains("avatarcache"))
+    }));
 }
 
 #[test]

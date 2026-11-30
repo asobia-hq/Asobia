@@ -435,9 +435,6 @@ mod tests {
             last_played: None,
             avatar: None,
         };
-        assert!(serde_json::to_value(&none)
-            .unwrap()
-            .get("avatar")
-            .is_none());
+        assert!(serde_json::to_value(&none).unwrap().get("avatar").is_none());
     }
 }

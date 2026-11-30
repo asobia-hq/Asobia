@@ -211,7 +211,11 @@ impl<'a> AccountBook<'a> {
                         key,
                         name: raw.and_then(account_name),
                         unnamed: raw.is_none_or(|n| n.trim().is_empty()),
-                        avatar: stored.account.avatar.as_ref().and_then(|p| avatar_of(p, host)),
+                        avatar: stored
+                            .account
+                            .avatar
+                            .as_ref()
+                            .and_then(|p| avatar_of(p, host)),
                     };
                     (stored.account.id.0, entry)
                 })
@@ -325,8 +329,8 @@ fn is_invisible(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asobia_api::fake_host::FakeHost;
     use asobia_api::HostOs;
+    use asobia_api::fake_host::FakeHost;
 
     /// The avatar follows the cover's rules: a plain local file or nothing.
     #[test]

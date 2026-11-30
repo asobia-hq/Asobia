@@ -16,8 +16,7 @@
 use std::collections::BTreeMap;
 
 use asobia_api::{
-    Account, AccountId, EntryKind, HostApi, HostError, HostPath, IssueKind, StoreUserId,
-    UserIdForm,
+    Account, AccountId, EntryKind, HostApi, HostError, HostPath, IssueKind, StoreUserId, UserIdForm,
 };
 
 use crate::issues::{Issues, with_vdf_or_report};

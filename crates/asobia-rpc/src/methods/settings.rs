@@ -149,9 +149,7 @@ pub const SETTINGS: &[Spec] = &[
         // The old brand colour, so a colour source stored as "brand" reads
         // the same through "custom".
         key: keys::COLOR_SEED,
-        kind: Kind::Seed {
-            default: "#1e50a2",
-        },
+        kind: Kind::Seed { default: "#1e50a2" },
     },
     Spec {
         key: keys::REDUCE_MOTION,
@@ -309,7 +307,10 @@ mod tests {
                 "{}",
                 s.key
             );
-            if let Kind::Choice { values, default, .. } = s.kind {
+            if let Kind::Choice {
+                values, default, ..
+            } = s.kind
+            {
                 assert!(values.contains(&default), "{}", s.key);
             }
         }

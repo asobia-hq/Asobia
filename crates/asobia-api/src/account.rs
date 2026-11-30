@@ -92,7 +92,9 @@ mod tests {
             display_name: Some("Somebody".into()),
             most_recent: true,
             has_local_data: true,
-            avatar: Some(HostPath::new(r"C:\Steam\config\avatarcache\76561198083722517.png")),
+            avatar: Some(HostPath::new(
+                r"C:\Steam\config\avatarcache\76561198083722517.png",
+            )),
             store_user_ids: vec![StoreUserId {
                 value: "76561198083722517".into(),
                 form: UserIdForm::StoreGlobal,
