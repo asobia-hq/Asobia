@@ -16,6 +16,9 @@
 //! | `core.hello` | [`handshake::HelloParams`] | [`handshake::HelloResult`] |
 //! | `library.list` | [`library::LibraryListParams`] | [`library::LibraryListResult`] (paged) |
 //! | `game.get` | [`GameRef`] | [`library::GameDetails`] (1.3: `hero`, `logo`) |
+//! | `game.set_hidden` (1.6) | [`library::SetHiddenParams`] | [`NoResult`](crate::method::NoResult) |
+//! | `game.remove` (1.6) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
+//! | `game.set_no_saves` (1.6) | [`library::SetNoSavesParams`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.install` (1.1) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.trailer` (1.1) | [`library::GameTrailerParams`] | [`library::GameTrailerResult`] |
 //! | `game.launch` (1.4) | [`launch::GameLaunchParams`] | [`jobs::JobTicket`] |

@@ -385,6 +385,51 @@ impl ManualGames {
             .ok_or_else(RpcError::internal)
     }
 
+    /// `game.remove` (protocol 1.6): removes a game added by hand. Its entry
+    /// goes from the games file, and the game's row is marked hidden, so a
+    /// game whose copies of the saves keep it in the library leaves the list
+    /// too. The copies themselves stay. A game of a store is refused
+    /// (`library.not_manual`): it comes from the store.
+    pub fn remove(&self, library: &Library, id: &GameId, log: &Log) -> Result<(), RpcError> {
+        let listed = library
+            .view()
+            .games
+            .iter()
+            .find(|g| &g.id == id)
+            .cloned()
+            .ok_or_else(|| RpcError::new(codes::UNKNOWN_GAME))?;
+        if listed.provider != MANUAL_PROVIDER_ID {
+            return Err(RpcError::new(codes::NOT_MANUAL));
+        }
+        let key = GameKey::new(id.0.clone()).map_err(|_| RpcError::new(codes::UNKNOWN_GAME))?;
+        {
+            // One removal at a time, like `library.add`.
+            let _one = self.writing.lock().unwrap_or_else(|p| p.into_inner());
+            let mut file = self.load().map_err(|e| file_failed(&e, log))?;
+            // No entry (the file changed under the daemon): nothing to take
+            // out, the hidden flag below still removes it from the library.
+            file.games.remove(key.as_str());
+            self.save(&file).map_err(|e| file_failed(&e, log))?;
+        }
+        self.store
+            .write(move |w| w.set_hidden(&key, true))
+            .map_err(|_| RpcError::new(codes::LIBRARY_NOT_SAVED))?;
+        log.line("a game added by hand was removed");
+        // The sync marks the copy removed (the file no longer names it).
+        match self.sync(library) {
+            Ok(s) => log.line(&format!(
+                "games added by hand: {} games, {} skipped",
+                s.games, s.skipped
+            )),
+            Err(e) => log.line(&format!(
+                "games added by hand: the sync failed: {}",
+                e.key()
+            )),
+        }
+        let _ = library.refresh();
+        Ok(())
+    }
+
     /// Writes the program's icon into the icons folder (once: the name is
     /// its content's hash); its file name and absolute path. An icon that is
     /// there already gets its time set to now: it is in use again, and an

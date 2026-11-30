@@ -1008,6 +1008,7 @@ fn copies_of_a_game_no_longer_in_the_library_can_be_put_back() {
         .call::<LibraryList>(&LibraryListParams {
             cursor: None,
             limit: None,
+            include_hidden: None,
         })
         .unwrap();
     assert!(

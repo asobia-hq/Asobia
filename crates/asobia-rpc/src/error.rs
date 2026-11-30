@@ -82,6 +82,12 @@ pub mod codes {
     pub const NOT_INSTALLABLE: Code = code(1103, "library.not_installable", false);
     /// `game.install`: the store's client could not be opened.
     pub const STORE_UNAVAILABLE: Code = code(1104, "library.store_unavailable", true);
+    /// 1.6: `game.set_hidden`, `game.set_no_saves`: the database could not be
+    /// written just now.
+    pub const LIBRARY_NOT_SAVED: Code = code(1105, "library.not_saved", true);
+    /// 1.6: `game.remove`: the game was not added by hand (a store's game comes
+    /// from the store).
+    pub const NOT_MANUAL: Code = code(1106, "library.not_manual", false);
     /// No running job with this id (finished jobs are forgotten).
     pub const UNKNOWN_JOB: Code = code(1201, "jobs.unknown_job", false);
     /// A network request failed (offline, a timeout, an odd answer), now or
@@ -116,9 +122,9 @@ pub mod codes {
     pub const ADD_ALREADY_ADDED: Code = code(1508, "add.already_added", false);
     /// `library.add`: a Steam game; Steam's games come from Steam.
     pub const ADD_STEAM_GAME: Code = code(1509, "add.steam_game", false);
-    /// `library.add`: the games file could not be read or written just now.
+    /// `library.add`, 1.6 `game.remove`: the games file could not be read or
+    /// written just now.
     pub const ADD_NOT_SAVED: Code = code(1510, "add.not_saved", true);
-
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
     /// The files changed since `saves.restore.plan`; plan again.
@@ -197,6 +203,8 @@ pub mod codes {
         CURSOR_EXPIRED,
         NOT_INSTALLABLE,
         STORE_UNAVAILABLE,
+        LIBRARY_NOT_SAVED,
+        NOT_MANUAL,
         UNKNOWN_JOB,
         NET_UNAVAILABLE,
         NET_RATE_LIMITED,

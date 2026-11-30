@@ -2952,6 +2952,10 @@ Item {
                 () => { settle.begin(); return "wait" },
                 () => { shell.width = resize.w0; Theme.feather = false },
                 600,
+                // The card's menu (parts/GameMenu.qml): hide, "no saves", remove, and the
+                // launch question's new button. The ordinary library only; it gives one of
+                // its games away for the removal (nothing after this needs the game).
+                () => { return menuWalk.begin() },
                 // Adding a game of one's own (SmokeAddGame.qml), then the settings page last
                 // (SmokeSettings.qml): it finishes the test.
                 () => { addGameWalk.begin(() => extra.next()); return "wait" },
@@ -3514,6 +3518,445 @@ Item {
                     legs = legs.slice(1)
                 if (random() < 0.15)
                     hold = between(1, 12)
+            }
+        }
+
+        // The card's menu (parts/GameMenu.qml, protocol 1.6). A right click and the keyboard
+        // (Menu, Shift+F10) open it; Esc and the scrim close it and the focus comes back;
+        // hiding a game and the "show hidden" filter bring each other's change back; "no
+        // saves" turns the protection off and back; a removal asks first, and Cancel keeps
+        // the game; the launch question's button sets the choice and starts the game. The
+        // ordinary fake library only: the games and their ways are its own (src/fake_daemon.rs).
+        // The removal gives Clockwork Garden away for the rest of the process (the fake
+        // daemon keeps it removed; no walk after this needs the game).
+        Item {
+            id: menuWalk
+
+            property var steps: []
+            property bool ready: false
+            property int total: 0
+            property var focusBefore: null
+            property int launchBefore: 0
+            property bool sawStarting: false
+            // waitFor(): a condition checked every frame until it holds, or the time is up.
+            property var until: null
+            property bool ok: false
+            property real deadline: 0
+
+            function begin() {
+                if (!smoke.ordinary) {
+                    smoke.backend.log("menu: not the ordinary fake library, skipped")
+                    return
+                }
+                const shell = smoke.shell
+                const b = smoke.backend
+                const page = smoke.page
+                steps = [
+                    () => {
+                        // The games this walk works on, all near the top of the library.
+                        page.scrollToTop()
+                        const lantern = shell.cardOf("steam-900001")
+                        const orbit = shell.cardOf("local-0193a5e2-0001")
+                        const garden = shell.cardOf("local-0193a5e2-0002")
+                        ready = lantern !== null && orbit !== null && garden !== null
+                        total = b.count
+                        smoke.check("menu: the three games of the walk are on screen",
+                                    ready && total === b.total)
+                        if (!ready)
+                            return
+                        // A right click on a store's game: the menu opens where the pointer is.
+                        focusBefore = shell.activeFocusItem
+                        const p = lantern.coverItem.mapToItem(null, lantern.coverItem.width / 2,
+                                                               lantern.coverItem.height / 3)
+                        b.smokePointer(0, p.x, p.y)
+                        b.smokePointer(5, p.x, p.y)
+                        b.smokePointer(6, p.x, p.y)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        const row = menu.rowAt(0)
+                        const corner = row !== null ? row.mapToItem(null, 0, 0) : null
+                        smoke.check("menu: a right click opens the card's menu (" + menu.items.length
+                                    + " items: " + menu.items.map(i => i.label).join(" | ") + ")",
+                                    menu.open && menu.game !== null && menu.game.gameId === "steam-900001"
+                                    && menu.items.length === 2 && !menu.items.some(i => i.danger)
+                                    && menu.menuPanel.Accessible.name === qsTrId("game.menu"))
+                        smoke.check("menu: the panel is inside the window and the focus inside it",
+                                    corner !== null && corner.x >= 0 && corner.y >= 0
+                                    && corner.x + row.width <= shell.width && corner.y + row.height <= shell.height
+                                    && menu.holds(shell.activeFocusItem))
+                        smoke.shot("-menu")
+                        b.smokeKey(Qt.Key_Escape, 0)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        smoke.check("menu: Esc closes it and the focus goes back to where it was",
+                                    !shell.gameMenu.open && shell.activeFocusItem === focusBefore)
+                        // The keyboard: the Menu key on the focused card (Clockwork Garden,
+                        // a game added by hand: three items).
+                        Theme.keyboard = true
+                        page.scrollToTop()
+                        shell.grid.currentIndex = b.indexOf("local-0193a5e2-0002")
+                        page.focusCards()
+                        b.smokeKey(Qt.Key_Menu, 0)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        const card = shell.cardOf("local-0193a5e2-0002")
+                        const at = card !== null ? card.mapToItem(menu, 0, 0) : null
+                        smoke.check("menu: the Menu key opens the menu of the focused card ("
+                                    + menu.items.length + " items)",
+                                    menu.open && menu.game !== null
+                                    && menu.game.gameId === "local-0193a5e2-0002" && menu.items.length === 3
+                                    && menu.items[2].danger === true)
+                        smoke.check("menu: it opens at the card's corner (" + Math.round(menu.atX) + ", "
+                                    + Math.round(menu.atY) + ")",
+                                    at !== null && Math.abs(menu.atX - at.x) < 1
+                                    && Math.abs(menu.atY - at.y) < 1)
+                        smoke.check("menu: the first item has the focus",
+                                    menu.rowAt(0) !== null && menu.rowAt(0).activeFocus)
+                        b.smokeKey(Qt.Key_Down, 0)
+                    },
+                    200,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        smoke.check("menu: Down moves to the next item",
+                                    menu.rowAt(1) !== null && menu.rowAt(1).activeFocus)
+                        b.smokeKey(Qt.Key_Escape, 0)
+                    },
+                    300,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        const card = shell.cardOf("local-0193a5e2-0002")
+                        smoke.check("menu: Esc closes and the focus is back on the card",
+                                    !menu.open && card !== null && card.activeFocus)
+                        b.smokeKey(Qt.Key_F10, Qt.ShiftModifier)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        smoke.check("menu: Shift+F10 opens the menu too", menu.open)
+                        // A click on the scrim closes it.
+                        const p = menu.mapToItem(null, 12, 12)
+                        b.smokePointer(1, p.x, p.y)
+                        b.smokePointer(2, p.x, p.y)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        smoke.check("menu: a click on the scrim closes it", !shell.gameMenu.open)
+                        // Hiding a game: a right click, a click on the first item.
+                        const orbit = shell.cardOf("local-0193a5e2-0001")
+                        const p = orbit.coverItem.mapToItem(null, orbit.coverItem.width / 2,
+                                                            orbit.coverItem.height / 3)
+                        b.smokePointer(0, p.x, p.y)
+                        b.smokePointer(5, p.x, p.y)
+                        b.smokePointer(6, p.x, p.y)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        smoke.check("menu: the first item hides the game (\"" + menu.items[0].label + "\")",
+                                    menu.open && menu.items[0].label === qsTrId("game.hide"))
+                        const row = menu.rowAt(0)
+                        const p = row.mapToItem(null, row.width / 2, row.height / 2)
+                        b.smokePointer(1, p.x, p.y)
+                        b.smokePointer(2, p.x, p.y)
+                        return waitFor(() => !shell.gameMenu.open
+                                       && b.indexOf("local-0193a5e2-0001") < 0, 4000)
+                    },
+                    () => {
+                        if (!ready)
+                            return
+                        smoke.check("menu: a hidden game leaves the library (" + b.count + " of " + total + ")",
+                                    ok && b.count === total - 1 && shell.filters.length === 0)
+                        shell.openFilters()
+                    },
+                    600,
+                    () => {
+                        if (!ready)
+                            return
+                        const sheet = shell.filterSheet
+                        const chip = sheet.chip("hidden")
+                        smoke.check("filters: the sheet offers to show hidden games",
+                                    chip !== null && chip.label === qsTrId("filters.show_hidden"))
+                        if (chip !== null)
+                            chip.toggled()
+                        sheet.showButton.clicked()
+                    },
+                    600,
+                    () => {
+                        if (!ready)
+                            return
+                        const orbit = shell.cardOf("local-0193a5e2-0001")
+                        smoke.check("filters: \"show hidden\" brings the hidden game back (" + b.count
+                                    + " of " + total + ")",
+                                    shell.filters.length === 1 && shell.filters[0] === "hidden"
+                                    && b.count === total && orbit !== null && orbit.hidden === true)
+                        smoke.check("menu: its card says it is hidden (\"" + (orbit ? orbit.fact : "") + "\")",
+                                    orbit !== null && orbit.fact === qsTrId("card.hidden"))
+                        // The menu of a hidden game brings it back.
+                        const p = orbit.coverItem.mapToItem(null, orbit.coverItem.width / 2,
+                                                            orbit.coverItem.height / 3)
+                        b.smokePointer(0, p.x, p.y)
+                        b.smokePointer(5, p.x, p.y)
+                        b.smokePointer(6, p.x, p.y)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        smoke.check("menu: the hidden game's menu brings it back (\"" + menu.items[0].label + "\")",
+                                    menu.open && menu.game !== null && menu.game.hidden
+                                    && menu.items[0].label === qsTrId("game.unhide"))
+                        menu.trigger(0)
+                        return waitFor(() => {
+                            const c = shell.cardOf("local-0193a5e2-0001")
+                            return c !== null && !c.hidden
+                        }, 4000)
+                    },
+                    () => {
+                        if (!ready)
+                            return
+                        const orbit = shell.cardOf("local-0193a5e2-0001")
+                        smoke.check("menu: brought back, the card stops saying it is hidden",
+                                    ok && orbit !== null && !orbit.hidden
+                                    && orbit.fact !== qsTrId("card.hidden"))
+                        shell.resetFilters()
+                    },
+                    600,
+                    () => {
+                        if (!ready)
+                            return
+                        smoke.check("menu: hide and unhide leave the library as it was (" + b.count + ")",
+                                    shell.filters.length === 0 && b.count === total)
+                        // "No saves" by the keyboard: Menu, Down, Enter (Lantern Tide).
+                        Theme.keyboard = true
+                        page.scrollToTop()
+                        shell.grid.currentIndex = b.indexOf("steam-900001")
+                        page.focusCards()
+                        b.smokeKey(Qt.Key_Menu, 0)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        smoke.check("menu: the second item says the game has no saves (\""
+                                    + menu.items[1].label + "\")",
+                                    menu.open && menu.items[1].label === qsTrId("game.no_saves"))
+                        b.smokeKey(Qt.Key_Down, 0)
+                    },
+                    200,
+                    () => {
+                        if (!ready)
+                            return
+                        b.smokeKey(Qt.Key_Return, 0)
+                        return waitFor(() => {
+                            const c = shell.cardOf("steam-900001")
+                            return c !== null && c.protection === "off"
+                        }, 4000)
+                    },
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        const lantern = shell.cardOf("steam-900001")
+                        smoke.check("menu: \"no saves\" turns the protection off (" + (lantern ? lantern.protection : "?") + ")",
+                                    ok && !menu.open && lantern !== null && lantern.protection === "off"
+                                    && lantern.Accessible.name.indexOf(Format.protection("off")) >= 0)
+                        b.smokeKey(Qt.Key_Menu, 0)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        smoke.check("menu: taken, the item offers to give the saves back (\""
+                                    + menu.items[1].label + "\")",
+                                    menu.open && menu.items[1].label === qsTrId("game.has_saves"))
+                        menu.trigger(1)
+                        return waitFor(() => {
+                            const c = shell.cardOf("steam-900001")
+                            return c !== null && c.protection === "protected"
+                        }, 4000)
+                    },
+                    () => {
+                        if (!ready)
+                            return
+                        const lantern = shell.cardOf("steam-900001")
+                        smoke.check("menu: given back, the daemon's own judgement rules again ("
+                                    + (lantern ? lantern.protection : "?") + ")",
+                                    ok && lantern !== null && lantern.protection === "protected")
+                        // The launch question's button: play Quiet Orbit (nobody knows
+                        // where its saves are, so the window asks first).
+                        launchBefore = b.gamePlaytime("local-0193a5e2-0001")
+                        shell.play({ gameId: "local-0193a5e2-0001", name: "Quiet Orbit" })
+                        return waitFor(() => shell.launchSheet.open && shell.launchSheet.settled, 5000)
+                    },
+                    () => {
+                        if (!ready)
+                            return
+                        const sheet = shell.launchSheet
+                        smoke.check("launch: the question offers the no-saves way too (\""
+                                    + sheet.noSavesButton.label + "\", \"" + sheet.goButton.label + "\")",
+                                    ok && sheet.mode === "no_saves" && sheet.noSavesButton.visible
+                                    && sheet.noSavesButton.label === qsTrId("game.no_saves"))
+                        smoke.shot("-launch-no-saves-choice")
+                        sawStarting = false
+                        sheet.noSavesButton.clicked()
+                        return waitFor(() => {
+                            sawStarting = sawStarting
+                                           || b.playStateOf("local-0193a5e2-0001") === "launching"
+                            return !shell.launchSheet.open
+                                   && b.playStateOf("local-0193a5e2-0001") === "running"
+                        }, 6000)
+                    },
+                    () => {
+                        if (!ready)
+                            return
+                        const orbit = shell.cardOf("local-0193a5e2-0001")
+                        smoke.check("launch: the button sets the choice and the game starts without a copy ("
+                                    + (orbit ? orbit.protection : "?") + ")",
+                                    ok && sawStarting && orbit !== null && orbit.protection === "off"
+                                    && b.playStateOf("local-0193a5e2-0001") === "running")
+                        return waitFor(() => shell.playStateOf("local-0193a5e2-0001") === "idle", 8000)
+                    },
+                    () => {
+                        if (!ready)
+                            return
+                        const after = b.gamePlaytime("local-0193a5e2-0001")
+                        smoke.check("launch: the session ran and its play time grew (" + launchBefore
+                                    + " -> " + after + " s)",
+                                    ok && after === launchBefore + 25 * 60)
+                        // The choice stands; take it back from the menu.
+                        shell.openGameMenu(shell.cardOf("local-0193a5e2-0001"))
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        shell.gameMenu.trigger(1)
+                        return waitFor(() => {
+                            const c = shell.cardOf("local-0193a5e2-0001")
+                            return c !== null && c.protection === "unknown_paths"
+                        }, 4000)
+                    },
+                    () => {
+                        if (!ready)
+                            return
+                        const orbit = shell.cardOf("local-0193a5e2-0001")
+                        smoke.check("menu: the choice taken back, the game asks about its saves again ("
+                                    + (orbit ? orbit.protection : "?") + ")",
+                                    ok && orbit !== null && orbit.protection === "unknown_paths")
+                        // Removing a game added by hand: the question first, Cancel keeps it.
+                        page.scrollToTop()
+                        shell.openGameMenu(shell.cardOf("local-0193a5e2-0002"))
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        shell.gameMenu.trigger(2)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        const dialog = menu.confirmDialog
+                        smoke.check("remove: the removal asks first (\"" + dialog.title + "\")",
+                                    dialog.open && !menu.open
+                                    && dialog.title === qsTrId("game.remove_confirm.title").arg("Clockwork Garden"))
+                        menu.confirmCancel.clicked()
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        smoke.check("remove: Cancel keeps the game (" + b.count + " of " + total + ")",
+                                    !shell.gameMenu.confirmDialog.open && b.count === total
+                                    && b.indexOf("local-0193a5e2-0002") >= 0)
+                        shell.openGameMenu(shell.cardOf("local-0193a5e2-0002"))
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        shell.gameMenu.trigger(2)
+                    },
+                    400,
+                    () => {
+                        if (!ready)
+                            return
+                        shell.gameMenu.confirmRemove.clicked()
+                        return waitFor(() => b.indexOf("local-0193a5e2-0002") < 0, 4000)
+                    },
+                    () => {
+                        if (!ready)
+                            return
+                        smoke.check("remove: the game leaves the library (" + b.count + " of " + total + ")",
+                                    ok && b.count === total - 1 && !shell.gameMenu.open
+                                    && !shell.gameMenu.confirmDialog.open && !shell.launchSheet.open)
+                        // Leave the walk as it was found.
+                        Theme.keyboard = false
+                        b.smokePointer(0, 40, shell.height - 140)
+                    },
+                    // The end: back to the extra walk.
+                    () => extra.next()
+                ]
+                run()
+                return "wait"
+            }
+            function waitFor(condition, ms) {
+                until = condition
+                ok = false
+                deadline = Date.now() + ms
+                return "wait"
+            }
+            function run() {
+                while (steps.length > 0) {
+                    const s = steps.shift()
+                    if (typeof s === "number") {
+                        menuPause.interval = s
+                        menuPause.restart()
+                        return
+                    }
+                    if (s() === "wait")
+                        return
+                }
+            }
+            Timer {
+                id: menuPause
+                onTriggered: menuWalk.run()
+            }
+            FrameAnimation {
+                running: menuWalk.until !== null
+                onTriggered: {
+                    menuWalk.ok = menuWalk.until()
+                    if (menuWalk.ok || Date.now() > menuWalk.deadline) {
+                        menuWalk.until = null
+                        menuWalk.run()
+                    }
+                }
             }
         }
     }

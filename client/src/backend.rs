@@ -84,6 +84,10 @@ pub mod qobject {
         #[qproperty(bool, can_add_games, cxx_name = "canAddGames")]
         // The daemon answers the Saves page (protocol 1.6, feature `saves`).
         #[qproperty(bool, can_saves, cxx_name = "canSaves")]
+        // The daemon hides, removes and un-saves games on the window's word
+        // (`game.set_hidden`, `game.remove`, `game.set_no_saves`; protocol 1.6, feature
+        // `game_actions`), and lists hidden games when asked: the card menu offers it.
+        #[qproperty(bool, can_game_actions, cxx_name = "canGameActions")]
         type Backend = super::BackendRust;
     }
 
@@ -285,6 +289,19 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "filePicked"]
         fn file_picked(self: Pin<&mut Backend>, path: QString, error_kind: QString);
+
+        /// The answer to `setHidden`, `removeGame` and `setNoSaves` (protocol 1.6): the game
+        /// the action was for, which of them it was (`hidden`, `removed`, `no_saves`) and
+        /// the machine key of its failure, "" when it went through. The window's rows
+        /// already show the change.
+        #[qsignal]
+        #[cxx_name = "gameActionFinished"]
+        fn game_action_finished(
+            self: Pin<&mut Backend>,
+            id: QString,
+            action: QString,
+            error_kind: QString,
+        );
     }
 
     extern "RustQt" {
@@ -554,6 +571,28 @@ pub mod qobject {
         #[cxx_name = "gameProvider"]
         fn game_provider(self: &Backend, id: &QString) -> QString;
 
+        /// Hides a game from the library, or brings it back (`game.set_hidden`, protocol
+        /// 1.6): the card leaves the grid (or joins it, with the "show hidden" filter on).
+        /// Ends with `gameActionFinished`.
+        #[qinvokable]
+        #[cxx_name = "setHidden"]
+        fn set_hidden(self: Pin<&mut Backend>, id: &QString, hidden: bool);
+
+        /// Removes a game added by hand from the library (`game.remove`, protocol 1.6):
+        /// its entry goes from the daemon's games file; its copies of the saves stay.
+        /// Ends with `gameActionFinished`.
+        #[qinvokable]
+        #[cxx_name = "removeGame"]
+        fn remove_game(self: Pin<&mut Backend>, id: &QString);
+
+        /// The user's word that a game keeps no saves, or its taking back
+        /// (`game.set_no_saves`, protocol 1.6): its launches copy nothing and ask
+        /// nothing, and its card says the protection is off. Ends with
+        /// `gameActionFinished`.
+        #[qinvokable]
+        #[cxx_name = "setNoSaves"]
+        fn set_no_saves(self: Pin<&mut Backend>, id: &QString, no_saves: bool);
+
         /// Switches the window's language now ("en", "ru", "" for the system's): the new
         /// translation replaces the old and every translated text is evaluated again.
         #[qinvokable]
@@ -594,9 +633,9 @@ pub mod qobject {
         fn smoke_key(self: &Backend, key: i32, modifiers: i32);
 
         /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): one mouse event at
-        /// `x`, `y` in window coordinates; `kind` 0 moves (no button held), 1 presses the
-        /// left button, 2 releases it, 3 moves with the left button held, 4 is the second press
-        /// of a double click.
+        /// `x`, `y` in window coordinates; `kind` 0 moves (no button held), 1 presses the left
+        /// button, 2 releases it, 3 moves with the left button held, 4 is the second press of
+        /// a double click, 5 presses the right button, 6 releases it.
         #[qinvokable]
         #[cxx_name = "smokePointer"]
         fn smoke_pointer(self: &Backend, kind: i32, x: f64, y: f64);
@@ -756,6 +795,7 @@ const ROLE_PROVIDER_NAME: i32 = 0x010A;
 const ROLE_TRAILER: i32 = 0x010B;
 const ROLE_PLAY_STATE: i32 = 0x010C;
 const ROLE_ICON: i32 = 0x010D;
+const ROLE_HIDDEN: i32 = 0x010E;
 
 unsafe extern "C" {
     /// `cpp/app_support.cpp`.
@@ -811,6 +851,7 @@ pub struct BackendRust {
     can_trailer_cache: bool,
     can_add_games: bool,
     can_saves: bool,
+    can_game_actions: bool,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
     setting_queue: Option<std::sync::mpsc::Sender<SettingJob>>,
@@ -885,6 +926,7 @@ impl Default for BackendRust {
             can_trailer_cache: false,
             can_add_games: false,
             can_saves: false,
+            can_game_actions: false,
             setting_queue: None,
             hide_not_installed: false,
             hidden_accounts: Vec::new(),
@@ -1363,6 +1405,10 @@ impl qobject::Backend {
             .link
             .as_ref()
             .is_some_and(|link| !link.client.is_closed() && saves_link::can_saves(link));
+        let can_game_actions = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && daemon_link::can_game_actions(link));
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -1393,6 +1439,7 @@ impl qobject::Backend {
         }
         self.as_mut().set_can_add_games(can_add_games);
         self.as_mut().set_can_saves(can_saves);
+        self.as_mut().set_can_game_actions(can_game_actions);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
         self.as_mut().set_error_kind(QString::default());
@@ -2535,6 +2582,179 @@ impl qobject::Backend {
             .unwrap_or_default()
     }
 
+    // ---- the card menu's actions (`game_actions`, protocol 1.6)
+
+    /// The open connection, when the daemon hides, removes and un-saves games.
+    fn game_action_link(&self) -> Option<Link> {
+        self.link
+            .clone()
+            .filter(|link| !link.client.is_closed() && daemon_link::can_game_actions(link))
+    }
+
+    pub fn set_hidden(self: Pin<&mut Self>, id: &QString, hidden: bool) {
+        let qid = id.clone();
+        let id = id.to_string();
+        let Some(link) = self.game_action_link() else {
+            self.game_action_finished(
+                qid,
+                QString::from("hidden"),
+                QString::from("link.unsupported"),
+            );
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game action".into())
+            .spawn(move || {
+                let kind = daemon_link::set_hidden(&link, &id, hidden)
+                    .map_err(|e| e.kind())
+                    .unwrap_or_default();
+                let _ = qt.queue(move |mut this| this.game_hidden(qid, id, hidden, kind));
+            });
+        if spawned.is_err() {
+            crate::log("game action: the thread could not start");
+        }
+    }
+
+    /// The answer of `setHidden`: the row wears the flag, and the grid shows the change
+    /// at once (the daemon sends no event of it; a second window learns at its start).
+    fn game_hidden(mut self: Pin<&mut Self>, qid: QString, id: String, hidden: bool, kind: String) {
+        if kind.is_empty() {
+            {
+                let mut r = self.as_mut().rust_mut();
+                if let Some(row) = r.rows.iter_mut().find(|row| row.id == id) {
+                    row.hidden = hidden;
+                }
+            }
+            let (query, filter, sort) = (self.query.clone(), self.filter.clone(), self.sort);
+            self.as_mut().show_view(query, filter, sort);
+        } else {
+            crate::log(&format!("hiding a game failed: {kind}"));
+        }
+        self.game_action_finished(qid, QString::from("hidden"), QString::from(&kind));
+    }
+
+    pub fn remove_game(self: Pin<&mut Self>, id: &QString) {
+        let qid = id.clone();
+        let id = id.to_string();
+        let Some(link) = self.game_action_link() else {
+            self.game_action_finished(
+                qid,
+                QString::from("removed"),
+                QString::from("link.unsupported"),
+            );
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game action".into())
+            .spawn(move || {
+                let kind = daemon_link::remove_game(&link, &id)
+                    .map_err(|e| e.kind())
+                    .unwrap_or_default();
+                let _ = qt.queue(move |mut this| this.game_removed(qid, id, kind));
+            });
+        if spawned.is_err() {
+            crate::log("game action: the thread could not start");
+        }
+    }
+
+    /// The answer of `removeGame`: the daemon keeps the game's row for its saves, marked
+    /// hidden; the grid shows the same, and the card leaves with the change's motion.
+    fn game_removed(mut self: Pin<&mut Self>, qid: QString, id: String, kind: String) {
+        if kind.is_empty() {
+            {
+                let mut r = self.as_mut().rust_mut();
+                if let Some(row) = r.rows.iter_mut().find(|row| row.id == id) {
+                    row.hidden = true;
+                }
+            }
+            let (query, filter, sort) = (self.query.clone(), self.filter.clone(), self.sort);
+            self.as_mut().show_view(query, filter, sort);
+        } else {
+            crate::log(&format!("removing a game failed: {kind}"));
+        }
+        self.game_action_finished(qid, QString::from("removed"), QString::from(&kind));
+    }
+
+    pub fn set_no_saves(self: Pin<&mut Self>, id: &QString, no_saves: bool) {
+        let qid = id.clone();
+        let id = id.to_string();
+        let Some(link) = self.game_action_link() else {
+            self.game_action_finished(
+                qid,
+                QString::from("no_saves"),
+                QString::from("link.unsupported"),
+            );
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game action".into())
+            .spawn(move || {
+                let (kind, protection) = match daemon_link::set_no_saves(&link, &id, no_saves) {
+                    Ok(()) => {
+                        // Taken back, the daemon's own judgement rules again; ask it,
+                        // the listing on screen is not re-read for one card.
+                        let protection = if no_saves {
+                            None
+                        } else {
+                            daemon_link::details(&link, &id)
+                                .ok()
+                                .map(|d| library_rows::protection_name(d.game.protection))
+                        };
+                        (String::new(), protection)
+                    }
+                    Err(e) => (e.kind(), None),
+                };
+                let _ = qt.queue(move |mut this| {
+                    this.game_no_saves(qid, id, no_saves, kind, protection);
+                });
+            });
+        if spawned.is_err() {
+            crate::log("game action: the thread could not start");
+        }
+    }
+
+    /// The answer of `setNoSaves`: the user's word wins while it stands; taken back, what
+    /// the daemon says now. The card's protection text changes, nothing else moves.
+    fn game_no_saves(
+        mut self: Pin<&mut Self>,
+        qid: QString,
+        id: String,
+        no_saves: bool,
+        kind: String,
+        protection: Option<&'static str>,
+    ) {
+        if kind.is_empty() {
+            let mut found = None;
+            {
+                let mut r = self.as_mut().rust_mut();
+                if let Some(at) = r.rows.iter().position(|row| row.id == id) {
+                    let row = &mut r.rows[at];
+                    let before = row.protection;
+                    row.protection = match (no_saves, protection) {
+                        (true, _) => "off",
+                        (false, Some(seen)) => seen,
+                        // The daemon could not be asked again: keep what the card
+                        // says; the next listing tells the truth.
+                        (false, None) => before,
+                    };
+                    found = Some(at);
+                }
+            }
+            if let Some(at) = found {
+                if let Some(shown) = self.visible.iter().position(|&i| i == at) {
+                    let index = self.index(to_i32(shown), 0, &QModelIndex::default());
+                    self.as_mut().data_changed(&index, &index, &QList::default());
+                }
+            }
+        } else {
+            crate::log(&format!("the no-saves choice failed: {kind}"));
+        }
+        self.game_action_finished(qid, QString::from("no_saves"), QString::from(&kind));
+    }
+
     pub fn log(&self, message: &QString) {
         crate::log(&message.to_string());
     }
@@ -2562,6 +2782,7 @@ impl qobject::Backend {
             ROLE_TRAILER => QVariant::from(&QString::from(&row.trailer)),
             ROLE_PLAY_STATE => QVariant::from(&QString::from(row.play_state)),
             ROLE_ICON => QVariant::from(&QString::from(&row.icon)),
+            ROLE_HIDDEN => QVariant::from(&row.hidden),
             _ => QVariant::default(),
         }
     }
@@ -2582,6 +2803,7 @@ impl qobject::Backend {
             (ROLE_TRAILER, "trailer"),
             (ROLE_PLAY_STATE, "playState"),
             (ROLE_ICON, "icon"),
+            (ROLE_HIDDEN, "hidden"),
         ] {
             roles.insert(role, QByteArray::from(name));
         }

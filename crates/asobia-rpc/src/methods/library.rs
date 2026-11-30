@@ -30,6 +30,11 @@ pub struct LibraryListParams {
     /// is cut to the maximum, 0 is `rpc.invalid_params`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// (1.6, feature `game_actions`) also the games the user hid: each
+    /// comes with `hidden: true`. Without it (the default, and what
+    /// daemons before it send) hidden games stay out of the listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_hidden: Option<bool>,
 }
 
 pub struct GameGet;
@@ -38,6 +43,59 @@ impl Method for GameGet {
     const NAME: &'static str = "game.get";
     type Params = GameRef;
     type Result = GameDetails;
+}
+
+/// Hides a game from the library, or brings it back (protocol 1.6, feature
+/// `game_actions`). A hidden game leaves every listing that does not ask
+/// for hidden games; a listing that does (and the game's page) still shows
+/// it, so the window can offer "bring it back". Nothing else changes: its
+/// saves, its copies and its play time stay.
+pub struct GameSetHidden;
+
+impl Method for GameSetHidden {
+    const NAME: &'static str = "game.set_hidden";
+    type Params = SetHiddenParams;
+    type Result = crate::method::NoResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetHiddenParams {
+    pub game: GameId,
+    /// True: hide it; false: bring it back.
+    pub hidden: bool,
+}
+
+/// Removes a game the user added by hand (protocol 1.6, feature
+/// `game_actions`): its entry goes from the games file of the data folder,
+/// so the library stops listing it and it no longer starts. Its copies of
+/// the saves stay (the vault and the Saves page keep them), and the game
+/// can be added again. Only a game of the `manual` provider; a game of a
+/// store comes from the store.
+pub struct GameRemove;
+
+impl Method for GameRemove {
+    const NAME: &'static str = "game.remove";
+    type Params = GameRef;
+    type Result = crate::method::NoResult;
+}
+
+/// The user's word that a game has no saves (protocol 1.6, feature
+/// `game_actions`): its launches take no copy and ask nothing, and the
+/// library says its protection is `off`. Taken back with `no_saves:
+/// false`, which returns the game to the daemon's own judgement.
+pub struct GameSetNoSaves;
+
+impl Method for GameSetNoSaves {
+    const NAME: &'static str = "game.set_no_saves";
+    type Params = SetNoSavesParams;
+    type Result = crate::method::NoResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetNoSavesParams {
+    pub game: GameId,
+    /// True: this game has no saves; false: it may have (the daemon looks).
+    pub no_saves: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -118,6 +176,13 @@ pub struct GameSummary {
     /// (from older daemons, and for every game nothing runs of): `idle`.
     #[serde(default, skip_serializing_if = "PlayState::is_idle")]
     pub state: PlayState,
+    /// The user hid the game from the library (protocol 1.6, feature
+    /// `game_actions`). Sent only when true, and only to a listing that
+    /// asked for hidden games (`library.list`'s `include_hidden`): the
+    /// menu offers to bring it back. The daemon hides and unhides a game
+    /// with `game.set_hidden`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// The most accounts one game lists (a library page must stay small).
@@ -406,5 +471,55 @@ mod tests {
         let back: GameSummary = serde_json::from_value(sent).unwrap();
         assert_eq!(back, game);
         assert!(!format!("{game:?}").contains("Secret"));
+    }
+
+    #[test]
+    fn hidden_is_optional_both_ways_and_only_true_travels() {
+        // A daemon before the field: not hidden.
+        let old = r#"{"id":"steam-1","title":"T","sort_title":"t","provider":"steam",
+                      "installed":true,"protection":"protected"}"#;
+        let game: GameSummary = serde_json::from_str(old).unwrap();
+        assert!(!game.hidden);
+        // A game that is not hidden says nothing: older windows read the same listing.
+        assert!(
+            serde_json::to_value(&game)
+                .unwrap()
+                .get("hidden")
+                .is_none()
+        );
+        let hidden = GameSummary { hidden: true, ..game };
+        let sent = serde_json::to_value(&hidden).unwrap();
+        assert_eq!(sent["hidden"], true);
+        // The new parameter of `library.list` is left out when not asked for.
+        assert_eq!(
+            serde_json::to_string(&LibraryListParams::default()).unwrap(),
+            "{}"
+        );
+        let asked: LibraryListParams =
+            serde_json::from_str(r#"{"include_hidden":true,"limit":10}"#).unwrap();
+        assert_eq!(asked.include_hidden, Some(true));
+        assert_eq!(asked.limit, Some(10));
+        let params = LibraryListParams {
+            include_hidden: Some(true),
+            ..LibraryListParams::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&params).unwrap(),
+            r#"{"include_hidden":true}"#
+        );
+    }
+
+    #[test]
+    fn the_game_action_params_are_checked() {
+        let read = |text: &str| serde_json::from_str::<SetHiddenParams>(text).is_ok();
+        assert!(read(r#"{"game":"steam-1","hidden":true}"#));
+        assert!(!read(r#"{"game":"steam-1"}"#), "a missing bool is refused");
+        assert!(!read(r#"{"hidden":true}"#), "a missing game is refused");
+        let no_saves = |text: &str| serde_json::from_str::<SetNoSavesParams>(text).is_ok();
+        assert!(no_saves(r#"{"game":"local-1","no_saves":false}"#));
+        assert!(!no_saves(r#"{"game":"local-1"}"#));
+        assert_eq!(GameSetHidden::NAME, "game.set_hidden");
+        assert_eq!(GameRemove::NAME, "game.remove");
+        assert_eq!(GameSetNoSaves::NAME, "game.set_no_saves");
     }
 }

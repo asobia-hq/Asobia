@@ -28,6 +28,7 @@ fn a_game_round_trips_with_its_external_ids() {
         title_by_user: true,
         favorite: true,
         hidden: true,
+        no_save: true,
         ext: BTreeMap::from([
             ("steam".into(), "1245620".into()),
             ("pcgw".into(), "Elden_Ring".into()),
@@ -55,6 +56,44 @@ fn a_game_round_trips_with_its_external_ids() {
     let stored = changed.clone();
     s.write(move |w| w.put_game(&stored));
     assert_eq!(s.read(|r| r.game(&key("steam-1245620"))), Some(changed));
+}
+
+#[test]
+fn hidden_and_no_save_move_on_their_own_and_only_together_with_the_row() {
+    let s = TempStore::new();
+    add_game(&s, "steam-10");
+    // The two flags of the user's word: each call moves only its own.
+    let hidden = key("steam-10");
+    s.write(move |w| w.set_hidden(&hidden, true));
+    let no_save = key("steam-10");
+    s.write(move |w| w.set_no_save(&no_save, true));
+    let game = s.read(|r| r.game(&key("steam-10"))).unwrap();
+    assert!(game.hidden && game.no_save);
+    // A row read and written back whole (what a scan does) keeps both.
+    let read_back = game.clone();
+    s.write(move |w| w.put_game(&read_back));
+    let unhidden = key("steam-10");
+    s.write(move |w| w.set_hidden(&unhidden, false));
+    let back = key("steam-10");
+    s.write(move |w| w.set_no_save(&back, false));
+    assert!(!s.read(|r| r.game(&key("steam-10"))).unwrap().hidden);
+    assert!(!s.read(|r| r.game(&key("steam-10"))).unwrap().no_save);
+
+    // A game that is not there is not found, not made.
+    let missing = key("steam-nope");
+    let err = s
+        .store
+        .write(move |w| w.set_hidden(&missing, true))
+        .err()
+        .unwrap();
+    assert!(matches!(err, StoreError::NotFound { .. }), "{err}");
+    let missing = key("steam-nope");
+    let err = s
+        .store
+        .write(move |w| w.set_no_save(&missing, true))
+        .err()
+        .unwrap();
+    assert!(matches!(err, StoreError::NotFound { .. }), "{err}");
 }
 
 #[test]

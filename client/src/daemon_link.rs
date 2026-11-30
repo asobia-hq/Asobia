@@ -57,6 +57,11 @@ pub const FEATURE_TRAILER_CACHE: &str = "trailer_cache";
 pub const FEATURE_DETAILS: &str = "details";
 /// The hello feature of a daemon that answers `game.launch` and `jobs.cancel` (1.4).
 pub const FEATURE_LAUNCH: &str = "launch";
+/// The hello feature of a daemon that answers `game.set_hidden`, `game.remove` and
+/// `game.set_no_saves`, and lists hidden games when asked (1.6).
+pub const FEATURE_GAME_ACTIONS: &str = "game_actions";
+/// The minor version of the `game_actions` methods (1.6).
+pub const GAME_ACTIONS_MINOR: u32 = 6;
 
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
@@ -125,6 +130,47 @@ pub fn details(link: &Link, id: &str) -> Result<GameDetails, LinkError> {
     };
     link.client
         .call::<GameGet>(&params)
+        .map_err(LinkError::Call)
+}
+
+/// Whether the daemon hides, removes and un-saves games on the window's word (protocol
+/// 1.6, feature `game_actions`).
+pub fn can_game_actions(link: &Link) -> bool {
+    supports_since(link, GAME_ACTIONS_MINOR, FEATURE_GAME_ACTIONS)
+}
+
+/// `game.set_hidden`: hides a game from the library, or brings it back.
+pub fn set_hidden(link: &Link, id: &str, hidden: bool) -> Result<(), LinkError> {
+    let params = asobia_rpc::methods::library::SetHiddenParams {
+        game: GameId(id.to_owned()),
+        hidden,
+    };
+    link.client
+        .call::<asobia_rpc::methods::library::GameSetHidden>(&params)
+        .map(drop)
+        .map_err(LinkError::Call)
+}
+
+/// `game.remove`: removes a game the user added by hand.
+pub fn remove_game(link: &Link, id: &str) -> Result<(), LinkError> {
+    let params = GameRef {
+        game: GameId(id.to_owned()),
+    };
+    link.client
+        .call::<asobia_rpc::methods::library::GameRemove>(&params)
+        .map(drop)
+        .map_err(LinkError::Call)
+}
+
+/// `game.set_no_saves`: the user's word that a game keeps no saves, or its taking back.
+pub fn set_no_saves(link: &Link, id: &str, no_saves: bool) -> Result<(), LinkError> {
+    let params = asobia_rpc::methods::library::SetNoSavesParams {
+        game: GameId(id.to_owned()),
+        no_saves,
+    };
+    link.client
+        .call::<asobia_rpc::methods::library::GameSetNoSaves>(&params)
+        .map(drop)
         .map_err(LinkError::Call)
 }
 
@@ -508,11 +554,14 @@ pub(crate) fn connect_over(transport: impl Transport) -> Result<Link, LinkError>
 const LISTING_ATTEMPTS: usize = 3;
 
 /// The whole library, as the daemon has it: every page of `library.list`. When the library
-/// changes between pages (`library.cursor_expired`), the listing starts over.
+/// changes between pages (`library.cursor_expired`), the listing starts over. With
+/// `include_hidden` (a daemon of protocol 1.6 with `game_actions`), the games the user hid
+/// come too, each marked: the window filters them, and its "show hidden" filter shows them.
 pub fn library(link: &Link) -> Result<Library, LinkError> {
+    let include_hidden = can_game_actions(link);
     let mut attempt = 1;
     loop {
-        match list_all_pages(link) {
+        match list_all_pages(link, include_hidden) {
             Err(LinkError::Call(CallError::Rpc(e)))
                 if e.kind == codes::CURSOR_EXPIRED.kind && attempt < LISTING_ATTEMPTS =>
             {
@@ -538,12 +587,20 @@ pub const MAX_LIBRARY_PAGES: usize = 1000;
 /// The most games the window takes in one listing.
 pub const MAX_LIBRARY_GAMES: usize = 1_000_000;
 
-fn list_all_pages(link: &Link) -> Result<Library, LinkError> {
-    list_capped(link, MAX_LIBRARY_PAGES, MAX_LIBRARY_GAMES)
+fn list_all_pages(link: &Link, include_hidden: bool) -> Result<Library, LinkError> {
+    list_capped(link, include_hidden, MAX_LIBRARY_PAGES, MAX_LIBRARY_GAMES)
 }
 
-fn list_capped(link: &Link, max_pages: usize, max_games: usize) -> Result<Library, LinkError> {
-    let mut params = LibraryListParams::default();
+fn list_capped(
+    link: &Link,
+    include_hidden: bool,
+    max_pages: usize,
+    max_games: usize,
+) -> Result<Library, LinkError> {
+    let mut params = LibraryListParams {
+        include_hidden: Some(include_hidden),
+        ..LibraryListParams::default()
+    };
     let mut games = Vec::new();
     let mut first_seq = None;
     for _ in 0..max_pages {
@@ -874,11 +931,11 @@ mod tests {
         let stopper = serve(&channel, router);
         let link = connect_or_start(&here(channel), || Ok(())).unwrap();
         assert!(matches!(
-            list_capped(&link, 50, 1000),
+            list_capped(&link, false, 50, 1000),
             Err(LinkError::TooLarge)
         ));
         assert!(matches!(
-            list_capped(&link, 1000, 20),
+            list_capped(&link, false, 1000, 20),
             Err(LinkError::TooLarge)
         ));
         assert_eq!(LinkError::TooLarge.kind(), "link.library_too_large");

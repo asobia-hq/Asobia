@@ -168,6 +168,7 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
             accounts: Vec::new(),
             icon: None,
             state: Default::default(),
+            hidden: false,
         };
         Ok(LibraryListResult {
             games: vec![game],

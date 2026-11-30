@@ -24,6 +24,11 @@ pub struct Game {
     pub title_by_user: bool,
     pub favorite: bool,
     pub hidden: bool,
+    /// The user's word that the game keeps no saves (`game.set_no_saves`,
+    /// protocol 1.6): while it stands, nothing copies its saves. Kept here,
+    /// not in the games file, because it must also hold for games that file
+    /// never names (Steam's), and scans rewrite the file.
+    pub no_save: bool,
     pub added_at: Timestamp,
     /// External ids by namespace (`"steam"` = `"1245620"`).
     pub ext: BTreeMap<String, String>,
@@ -38,6 +43,7 @@ impl Game {
             title_by_user: false,
             favorite: false,
             hidden: false,
+            no_save: false,
             added_at,
             ext: BTreeMap::new(),
         }
@@ -89,12 +95,14 @@ impl Writer<'_> {
     pub fn put_game(&self, game: &Game) -> Result<()> {
         check_game(game)?;
         self.conn().execute(
-            "INSERT INTO game (key, title, sort_title, title_by_user, favorite, hidden, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO game (key, title, sort_title, title_by_user, favorite, hidden,
+                              no_save, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (key) DO UPDATE SET
                  title = excluded.title, sort_title = excluded.sort_title,
                  title_by_user = excluded.title_by_user, favorite = excluded.favorite,
-                 hidden = excluded.hidden, added_at = excluded.added_at",
+                 hidden = excluded.hidden, no_save = excluded.no_save,
+                 added_at = excluded.added_at",
             params![
                 game.key.as_str(),
                 game.title,
@@ -102,6 +110,7 @@ impl Writer<'_> {
                 game.title_by_user,
                 game.favorite,
                 game.hidden,
+                game.no_save,
                 time_to_db(game.added_at)?,
             ],
         )?;
@@ -137,6 +146,29 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Hides a game from the library, or brings it back (`game.set_hidden`,
+    /// protocol 1.6). Nothing else of the row moves: a scan that rewrites
+    /// the game keeps the flag. `NotFound` when there is no such game.
+    pub fn set_hidden(&self, key: &GameKey, hidden: bool) -> Result<()> {
+        self.require_game(key)?;
+        self.conn().execute(
+            "UPDATE game SET hidden = ?2 WHERE key = ?1",
+            params![key.as_str(), hidden],
+        )?;
+        Ok(())
+    }
+
+    /// The user's word that a game keeps no saves, or its taking back
+    /// (`game.set_no_saves`, protocol 1.6). `NotFound` for no such game.
+    pub fn set_no_save(&self, key: &GameKey, no_save: bool) -> Result<()> {
+        self.require_game(key)?;
+        self.conn().execute(
+            "UPDATE game SET no_save = ?2 WHERE key = ?1",
+            params![key.as_str(), no_save],
+        )?;
+        Ok(())
+    }
+
     fn add_ext_ids(&self, key: &GameKey, ext: &BTreeMap<String, String>) -> Result<()> {
         let mut stmt = self.conn().prepare(
             "INSERT OR IGNORE INTO game_ext_id (game_key, namespace, value) VALUES (?1, ?2, ?3)",
@@ -158,10 +190,11 @@ struct RawGame {
     title_by_user: bool,
     favorite: bool,
     hidden: bool,
+    no_save: bool,
     added_at: i64,
 }
 
-const COLUMNS: &str = "key, title, title_by_user, favorite, hidden, added_at";
+const COLUMNS: &str = "key, title, title_by_user, favorite, hidden, no_save, added_at";
 
 impl RawGame {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<RawGame> {
@@ -171,7 +204,8 @@ impl RawGame {
             title_by_user: row.get(2)?,
             favorite: row.get(3)?,
             hidden: row.get(4)?,
-            added_at: row.get(5)?,
+            no_save: row.get(5)?,
+            added_at: row.get(6)?,
         })
     }
 
@@ -182,6 +216,7 @@ impl RawGame {
             title_by_user: self.title_by_user,
             favorite: self.favorite,
             hidden: self.hidden,
+            no_save: self.no_save,
             added_at: time_from_db(TABLE, self.added_at)?,
             ext,
         })

@@ -7,10 +7,11 @@
 //! | not installed | `launch.not_launchable` at once |
 //! | protection `unknown_paths` (Quiet Orbit) | `launch.unknown_save_paths` at once, unless `skip` |
 //! | protection `partial` (Saltwind Harbor) | a job that fails `launch.pre_snapshot_incomplete` (`missing` = [`INCOMPLETE_MISSING`]), unless `allow_incomplete` or `skip` |
+//! | protection `off` (the user said it has no saves, `fake_daemon.rs`) | a session without a copy, whatever the demand: the choice skips the question too |
 //! | any other | a session: `launching` for [`LAUNCHING`], `running` for [`RUNNING`], `exiting` for [`EXITING`], then `idle` with [`SESSION_S`] more play time |
 //!
 //! Every state of a session says whether the launch takes copies (`copy`, protocol 1.6):
-//! not for a game whose saves nobody knows.
+//! not for a game whose saves nobody knows and for one the user said has none.
 //!
 //! A game launched already is `launch.already_running`. `jobs.cancel` ends a session at
 //! once (`cancelled`, the time so far counted: none). Sessions live as long as the
@@ -77,6 +78,10 @@ impl FakeLaunches {
         if game.protection == Protection::UnknownPaths && policy != PreSnapshotPolicy::Skip {
             return Err(RpcError::new(codes::LAUNCH_UNKNOWN_SAVE_PATHS));
         }
+        // The user's word that the game has no saves: no copy and no question, as
+        // the real daemon does (`game.set_no_saves`, protocol 1.6).
+        let takes_no_copy = game.protection == Protection::UnknownPaths
+            || game.protection == Protection::Off;
         let incomplete =
             game.protection == Protection::Partial && policy == PreSnapshotPolicy::Required;
         let job = JobId(format!("fake-job-{}", uuid_like()));
@@ -89,7 +94,7 @@ impl FakeLaunches {
             }
             play.state = PlayState::Launching;
             play.job = Some((job.clone(), Arc::clone(&cancel)));
-            play.copies = game.protection != Protection::UnknownPaths;
+            play.copies = !takes_no_copy;
             play.base_s = game.playtime_s;
         }
         let session = format!("fake-session-{}", uuid_like());

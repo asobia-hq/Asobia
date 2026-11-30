@@ -21,6 +21,9 @@ Item {
     required property string name
     required property string cover
     required property bool installed
+    // True while the user keeps the game out of the library (the card's menu hid it; the
+    // "Show hidden" filter brings it back).
+    required property bool hidden
     // What the daemon does with the game: "idle", "launching", "running", "exiting".
     required property string playState
     required property real playtime
@@ -73,7 +76,10 @@ Item {
     readonly property bool active: !shell.detailOpen
                                    && ((hit.hovered && !shell.scrolling && shell.hoverLive)
                                        || keyboardCurrent)
-    readonly property string fact: playtime > 0
+    readonly property string fact: hidden
+                                   //% "Hidden"
+                                   ? qsTrId("card.hidden")
+                                   : playtime > 0
                                    //% "%1 played"
                                    ? qsTrId("card.played").arg(Format.playtime(playtime))
                                    //% "Installed"
@@ -247,6 +253,15 @@ Item {
     Accessible.focused: GridView.isCurrentItem && activeFocus
     Accessible.onPressAction: shell.openDetail(card)
 
+    // The card's menu, by keyboard: the Menu key or Shift+F10 (a right click opens it too).
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Menu
+                || (event.key === Qt.Key_F10 && event.modifiers & Qt.ShiftModifier)) {
+            card.shell.openGameMenu(card)
+            event.accepted = true
+        }
+    }
+
     // ---- hit area (static)
     // The hover handler sits on the card itself, the parent of everything in it: Qt Quick gives
     // hover only to the topmost item under the pointer and that item's parents, so a handler on
@@ -263,6 +278,13 @@ Item {
         TapHandler {
             id: tap
             onTapped: card.shell.openDetail(card)
+        }
+        // A right click opens the card's menu (parts/GameMenu.qml), where the pointer is.
+        TapHandler {
+            id: menuTap
+            acceptedButtons: Qt.RightButton
+            onTapped: card.shell.openGameMenu(card, menuTap.point.position.x,
+                                              menuTap.point.position.y)
         }
     }
 

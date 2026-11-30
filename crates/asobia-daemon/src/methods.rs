@@ -2,9 +2,10 @@
 //! `library.list`, (protocol 1.1) `game.install` and `game.trailer`,
 //! (protocol 1.2) `settings.get`, `settings.set`, `trailers.cache.get` and
 //! `trailers.cache.clear`, (protocol 1.3) `game.get`, (protocol 1.4)
-//! `game.launch` and `jobs.cancel` (`launch/`), and (protocol 1.5)
-//! `library.inspect` and `library.add` (`manual.rs`; the handshake is the
-//! server's own). Every other method is
+//! `game.launch` and `jobs.cancel` (`launch/`), (protocol 1.5)
+//! `library.inspect` and `library.add` (`manual.rs`), and (protocol 1.6)
+//! `game.set_hidden`, `game.remove` and `game.set_no_saves` (`library.rs`,
+//! `manual.rs`; the handshake is the server's own). Every other method is
 //! `rpc.method_not_found`; the hello names the optional features
 //! [`FEATURES`], so the window offers only what is there.
 
@@ -21,8 +22,9 @@ use asobia_rpc::methods::add::{
 use asobia_rpc::methods::jobs::{JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
-    GameDetails, GameGet, GameInstall, GameTrailer, GameTrailerParams, GameTrailerResult,
-    LIBRARY_PAGE_MAX, LibraryList, LibraryListParams, LibraryListResult,
+    GameDetails, GameGet, GameInstall, GameRemove, GameSetHidden, GameSetNoSaves, GameTrailer,
+    GameTrailerParams, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList, LibraryListParams,
+    LibraryListResult, SetHiddenParams, SetNoSavesParams,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -69,6 +71,9 @@ pub const FEATURES: &[&str] = &[
     "saves",
     // 1.6: `library.identify` (identify.rs, a prototype).
     "identify",
+    // 1.6: `game.set_hidden`, `game.remove` and `game.set_no_saves`, and
+    // `library.list`'s `include_hidden` (library.rs, manual.rs).
+    "game_actions",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -88,8 +93,36 @@ pub struct Services {
 
 pub fn router(library: Arc<Library>, services: Services) -> Router {
     let router = add_game_methods(Arc::clone(&library), &services);
+    let router = game_action_methods(router, Arc::clone(&library), &services);
     let router = saves_methods(router, Arc::clone(&library), &services);
     base_router(router, library, services)
+}
+
+/// The `game_actions` methods (protocol 1.6): the card menu's hide, remove
+/// and "no saves" (`library.rs`, `manual.rs`).
+fn game_action_methods(router: Router, library: Arc<Library>, services: &Services) -> Router {
+    let (hider, saver) = (Arc::clone(&library), Arc::clone(&library));
+    let (remover, remove_log) = (Arc::clone(&library), Arc::clone(&services.log));
+    let manual = Arc::clone(&services.manual);
+    router
+        .method::<GameSetHidden, _>(move |params: SetHiddenParams, ctx| {
+            ready(&hider, ctx)?;
+            hider
+                .set_hidden(&params.game, params.hidden)
+                .map(|()| NoResult {})
+        })
+        .method::<GameRemove, _>(move |params: GameRef, ctx| {
+            ready(&remover, ctx)?;
+            manual
+                .remove(&remover, &params.game, &remove_log)
+                .map(|()| NoResult {})
+        })
+        .method::<GameSetNoSaves, _>(move |params: SetNoSavesParams, ctx| {
+            ready(&saver, ctx)?;
+            saver
+                .set_no_saves(&params.game, params.no_saves)
+                .map(|()| NoResult {})
+        })
 }
 
 /// `saves.*` (protocol 1.6, `launch/copies.rs`): the copies, where the saves are,
@@ -311,7 +344,9 @@ fn ready(library: &Library, ctx: &CallContext) -> Result<(), RpcError> {
 /// One page. The cursor is `v<view version>:<offset>`: one of another
 /// version is expired (the library changed since the first page);
 /// anything else unreadable, an offset past the end, or `limit: 0` is
-/// invalid params.
+/// invalid params. Hidden games are out of the page unless the caller asks
+/// for them (`include_hidden`, protocol 1.6); the cursor's offset counts
+/// them too, so a page that skips some starts where it stopped either way.
 pub fn page(
     view: &View,
     params: &LibraryListParams,
@@ -341,11 +376,24 @@ pub fn page(
         Some(limit) => limit.min(LIBRARY_PAGE_MAX),
         None => LIBRARY_PAGE_MAX,
     } as usize;
-    let end = offset.saturating_add(limit).min(view.games.len());
+    let include_hidden = params.include_hidden.unwrap_or(false);
+    let mut games: Vec<asobia_rpc::methods::library::GameSummary> = Vec::new();
+    let mut next = None;
+    for (at, game) in view.games.iter().enumerate().skip(offset) {
+        if game.hidden && !include_hidden {
+            continue;
+        }
+        if games.len() == limit {
+            // The raw index of the game that did not fit: the next page.
+            next = Some(at);
+            break;
+        }
+        games.push(game.clone());
+    }
     Ok(LibraryListResult {
-        games: view.games.get(offset..end).unwrap_or(&[]).to_vec(),
+        games,
         state_seq,
-        next_cursor: (end < view.games.len()).then(|| format!("v{}:{end}", view.version)),
+        next_cursor: next.map(|at| format!("v{}:{at}", view.version)),
     })
 }
 
@@ -380,6 +428,7 @@ mod tests {
                     accounts: Vec::new(),
                     icon: None,
                     state: Default::default(),
+                    hidden: false,
                 })
                 .collect(),
         }
@@ -389,6 +438,7 @@ mod tests {
         LibraryListParams {
             cursor: cursor.map(str::to_owned),
             limit,
+            include_hidden: None,
         }
     }
 
@@ -409,6 +459,39 @@ mod tests {
         assert_eq!(last.games.len(), 500);
         assert_eq!(last.next_cursor, None);
         assert_eq!(last.games[499].id.0, view.games[4499].id.0);
+    }
+
+    #[test]
+    fn hidden_games_leave_a_page_that_does_not_ask_for_them() {
+        let mut view = view(5, 2);
+        view.games[1].hidden = true;
+        view.games[3].hidden = true;
+        // A listing that does not ask: the hidden games are out, and the
+        // cursor counts them (each page starts where the one before ended).
+        let mut asking = params(None, Some(2));
+        asking.include_hidden = Some(false);
+        let first = page(&view, &asking, 0).unwrap();
+        assert_eq!(
+            first
+                .games
+                .iter()
+                .map(|g| g.id.0.as_str())
+                .collect::<Vec<_>>(),
+            ["steam-0", "steam-2"]
+        );
+        assert_eq!(first.next_cursor.as_deref(), Some("v2:4"));
+        let mut rest = params(first.next_cursor.as_deref(), None);
+        rest.include_hidden = Some(false);
+        let last = page(&view, &rest, 0).unwrap();
+        assert_eq!(last.games.len(), 1);
+        assert_eq!(last.games[0].id.0, "steam-4");
+        assert_eq!(last.next_cursor, None);
+        // A listing that asks: they are there, marked.
+        let mut show = params(None, None);
+        show.include_hidden = Some(true);
+        let all = page(&view, &show, 0).unwrap();
+        assert_eq!(all.games.len(), 5);
+        assert!(!all.games[0].hidden && all.games[1].hidden && all.games[3].hidden);
     }
 
     #[test]

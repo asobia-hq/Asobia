@@ -198,6 +198,24 @@ ModalDialog {
     footer: Item {
         width: parent ? parent.width : 0
         height: 40
+        // The way to say the game has no saves: the flag goes to the daemon, and this and
+        // every later launch starts without the question and without the copy (the card's
+        // menu can take the words back). Only where the daemon hears it (protocol 1.6).
+        Button {
+            id: noSavesButton
+            visible: sheet.mode === "no_saves" && sheet.backend.canGameActions
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            variant: "text"
+            //% "This game has no saves"
+            label: qsTrId("game.no_saves")
+            onClicked: {
+                sheet.open = false
+                if (sheet.game)
+                    sheet.backend.setNoSaves(sheet.game.gameId, true)
+                sheet.launch(sheet.game, "skip")
+            }
+        }
         Row {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
@@ -233,4 +251,5 @@ ModalDialog {
 
     readonly property alias goButton: goButton
     readonly property alias cancelButton: cancelButton
+    readonly property alias noSavesButton: noSavesButton
 }
