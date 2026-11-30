@@ -469,7 +469,7 @@ fn build_games(
     save_states: &HashMap<String, Protection>,
 ) -> Result<Vec<GameSummary>, StoreError> {
     let mut out = Vec::new();
-    let mut accounts = AccountBook::new(secret);
+    let mut accounts = AccountBook::new(secret, host);
     for game in r.games()? {
         if game.hidden {
             continue;

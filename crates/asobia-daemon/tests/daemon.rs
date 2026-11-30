@@ -15,8 +15,9 @@
 //! | 75 "Fake Seventy-Five" | not installed, never played, with a cover: not in the library |
 //! | 80 "Fake SDK" | an installed tool: never a game |
 //!
-//! Accounts: 1001 "Player" (most recent) and 1002, whose name carries a
-//! bidi override, a tab and spaces around it; both with a `localconfig.vdf`.
+//! Accounts: 1001 "Player" (most recent, with an avatar in the cache) and
+//! 1002, whose name carries a bidi override, a tab and spaces around it;
+//! both with a `localconfig.vdf`.
 
 // `allow-unwrap-in-tests` covers `#[test]` functions only, not the helpers
 // of an integration test.
@@ -202,6 +203,12 @@ fn fake_steam(root: &Path) -> PathBuf {
          \t\t\"MostRecent\"\t\t\"1\"\n\t\t\"Timestamp\"\t\t\"1700000500\"\n\t}\n\
          \t\"76561197960266730\"\n\t{\n\t\t\"PersonaName\"\t\t\" Second\u{202E}\tOne \"\n\
          \t\t\"Timestamp\"\t\t\"1700000400\"\n\t}\n}\n",
+    );
+    // Player's avatar, as Steam keeps the avatars of accounts that signed
+    // in here (the second account has none).
+    write(
+        &steam.join("config/avatarcache/76561197960266729.png"),
+        b"not really a png",
     );
     write(
         &steam.join("userdata/1002/config/localconfig.vdf"),
@@ -618,6 +625,16 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
             (Some("Second One"), true, 5 * 60),
         ]
     );
+    // The first account's avatar is Steam's own picture of it, by its
+    // local path (the cover's rules); the second account has none.
+    let avatar = ten.accounts[0].avatar.as_deref().unwrap();
+    assert!(
+        Path::new(avatar).starts_with(&s.steam)
+            && avatar.contains("avatarcache")
+            && avatar.ends_with("76561197960266729.png"),
+        "the avatar is Steam's cached picture, by its local path: {avatar}"
+    );
+    assert_eq!(ten.accounts[1].avatar, None);
     // Keys: `steam-` and 10 hex digits, not the Steam ids, the same account
     // the same key on every card.
     let keys: Vec<&str> = ten.accounts.iter().map(|a| a.key.as_str()).collect();

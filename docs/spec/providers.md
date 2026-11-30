@@ -259,6 +259,7 @@ way: `unavailable` and error 4002.
 | `appcache/appinfo/appinfo_XX.vdf` (binary v42 shards), else `appcache/appinfo.vdf` (binary v40 or v41) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count, `ufs.savefiles`, `ufs.rootoverrides` | 512 MiB (shards: 64 MiB each, 512 MiB together) |
 | `userdata/` (folder names) | accounts with local data | 200 000 entries |
 | `config/loginusers.vdf` | SteamID64, `PersonaName`, `MostRecent`, `Timestamp` | 4 MiB |
+| `config/avatarcache/<SteamID64>.png` | the account's avatar picture, one listing of the folder per scan | 4 MiB each |
 | `appcache/librarycache/<id>/` and one level of subfolders | cover, hero, logo, header, icon, with language variants | 1 000 entries |
 | `userdata/<id>/config/localconfig.vdf` | `Playtime` (minutes), `LastPlayed` per app: the play time counts, and which games not installed are in the library | 16 MiB |
 
@@ -376,6 +377,17 @@ Rules for the data:
 - The most recent account: the one with `MostRecent` set, or, since newer
   clients dropped the flag, the newest `Timestamp`. At most 256 accounts
   are kept (those with a `userdata` folder first).
+- **Avatars.** Steam keeps the avatar of every account that signed in on
+  this computer in `config/avatarcache/<SteamID64>.png`. Each account the
+  scan reports carries that path as its `avatar` when the file is there,
+  and `None` otherwise. The folder is listed once per scan (like the
+  library cache), and only a plain file counts: a link is never followed
+  (it could lead anywhere, and Steam makes none), and the file must be
+  within the table's limit. A missing, linked or too big avatar is
+  skipped without an issue: it is a nicety, not a fact about the
+  library. The daemon sends the path on only after the host passed it as
+  a plain file, under the cover's rules (`docs/spec/ipc.md`,
+  "Accounts").
 - `Playtime` is minutes by community knowledge; no official source says
   so (spike S9). Asobia shows `max(own count, Steam's)` and never adds
   them up; it never writes Steam's number back.

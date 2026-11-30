@@ -8,7 +8,7 @@ use asobia_api::{
 };
 
 use super::{LIBRARY_D, STEAM, windows_host};
-use crate::limits::{MAX_ACCOUNTS, MAX_UNAVAILABLE_COPIES};
+use crate::limits::{MAX_ACCOUNTS, MAX_AVATAR_BYTES, MAX_UNAVAILABLE_COPIES};
 use crate::locate::steam_path_key;
 use crate::{SteamConfig, SteamProvider};
 
@@ -470,6 +470,60 @@ fn without_a_most_recent_flag_the_newest_login_wins() {
         .map(|a| a.id.0.as_str())
         .collect();
     assert_eq!(recent, ["1002"]);
+}
+
+#[test]
+fn avatars_come_from_the_cache_and_odd_files_are_skipped_quietly() {
+    let mut host = windows_host();
+    host.add_file(
+        &format!(r"{STEAM}\config\avatarcache\76561197960266729.png"),
+        b"a small picture",
+    );
+    // A link is never followed, a big file is never named, and the file of
+    // an account nobody lists is not an account.
+    host.add_link(
+        &format!(r"{STEAM}\config\avatarcache\76561197960266730.png"),
+        r"\\192.0.2.1\share\face.png",
+    );
+    host.add_file(
+        &format!(r"{STEAM}\config\avatarcache\76561197960266731.png"),
+        vec![0; MAX_AVATAR_BYTES as usize + 1],
+    );
+    host.add_file(&format!(r"{STEAM}\config\avatarcache\76561197960265728.png"), b"x");
+    let report = SteamProvider::default().accounts(&host).unwrap();
+    let avatar = |id: &str| {
+        report
+            .accounts
+            .iter()
+            .find(|a| a.id.0 == id)
+            .and_then(|a| a.avatar.as_ref())
+            .map(|p| p.as_str())
+    };
+    assert_eq!(
+        avatar("1001"),
+        // The registry spells the Steam folder in lower case; the avatar
+        // path is joined onto that spelling, like every other account path.
+        Some(r"c:\program files (x86)\steam\config\avatarcache\76561197960266729.png")
+    );
+    assert_eq!(avatar("1002"), None, "a link is never followed");
+    assert_eq!(avatar("1003"), None, "too big");
+    assert!(
+        report
+            .health
+            .issues
+            .iter()
+            .all(|i| i.subject.as_deref() != Some("config/avatarcache")),
+        "a missing, linked or big avatar is not an issue: {report:?}"
+    );
+}
+
+#[test]
+fn without_an_avatar_cache_no_account_has_an_avatar() {
+    let report = SteamProvider::default().accounts(&windows_host()).unwrap();
+    assert!(report.accounts.iter().all(|a| a.avatar.is_none()));
+    assert!(report.health.issues.iter().all(|i| i.subject
+        .as_deref()
+        .is_some_and(|s| !s.contains("avatarcache"))));
 }
 
 #[test]

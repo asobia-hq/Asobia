@@ -44,7 +44,8 @@ ModalDialog {
             options: sheet.backend.accounts.map(key => ({
                 key: "account:" + key,
                 label: sheet.backend.accountName(key) || qsTrId("game.account_unnamed"),
-                icon: ""
+                icon: "",
+                avatar: sheet.backend.accountAvatar(key)
             }))
         },
         {
@@ -135,6 +136,7 @@ ModalDialog {
                         readonly property string key: modelData.key
                         label: modelData.label
                         icon: modelData.icon
+                        avatar: modelData.avatar || ""
                         selected: sheet.draft.indexOf(key) >= 0
                         onToggled: sheet.toggle(key)
                     }

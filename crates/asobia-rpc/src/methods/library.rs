@@ -145,6 +145,13 @@ pub struct GameAccount {
     pub playtime_s: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_played: Option<Timestamp>,
+    /// The account's avatar (1.6): the absolute local path of a small
+    /// picture the store keeps on disk (Steam's
+    /// `avatarcache/<SteamID64>.png`), under the rules of
+    /// [`GameSummary::cover`]. `None` (or missing, from older daemons):
+    /// none, and the window shows the name alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 /// Never prints the name (it may reach a log through `{:?}`).
@@ -156,6 +163,7 @@ impl std::fmt::Debug for GameAccount {
             .field("played", &self.played)
             .field("playtime_s", &self.playtime_s)
             .field("last_played", &self.last_played)
+            .field("avatar", &self.avatar.as_ref().map(|_| "<hidden>"))
             .finish()
     }
 }
@@ -394,17 +402,42 @@ mod tests {
                 .get("accounts")
                 .is_none()
         );
+        // A daemon before 1.6: the account has no avatar.
+        let old_account: GameAccount =
+            serde_json::from_str(r#"{"key":"steam-1","name":"Secret Persona","played":true}"#)
+                .unwrap();
+        assert_eq!(old_account.avatar, None);
         game.accounts.push(GameAccount {
             key: "steam-1".into(),
             name: Some("Secret Persona".into()),
             played: true,
             playtime_s: 60,
             last_played: None,
+            avatar: Some(r"C:\Steam\config\avatarcache\76561198000000001.png".into()),
         });
         let sent = serde_json::to_value(&game).unwrap();
         assert_eq!(sent["accounts"][0]["name"], "Secret Persona");
+        assert_eq!(
+            sent["accounts"][0]["avatar"],
+            r"C:\Steam\config\avatarcache\76561198000000001.png"
+        );
         let back: GameSummary = serde_json::from_value(sent).unwrap();
         assert_eq!(back, game);
-        assert!(!format!("{game:?}").contains("Secret"));
+        let debug = format!("{game:?}");
+        assert!(!debug.contains("Secret"));
+        assert!(!debug.contains("avatarcache"), "{debug}");
+        // Without one nothing new goes over the wire: older windows read the same.
+        let none = GameAccount {
+            key: "steam-1".into(),
+            name: None,
+            played: false,
+            playtime_s: 0,
+            last_played: None,
+            avatar: None,
+        };
+        assert!(serde_json::to_value(&none)
+            .unwrap()
+            .get("avatar")
+            .is_none());
     }
 }

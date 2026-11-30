@@ -9,7 +9,8 @@
 //! ([`account_secret`], kept in the database). So a key is the same from
 //! listing to listing and run to run, adding an account changes no other
 //! key, and nobody can work the Steam id out of it. Its name is cleaned by
-//! [`account_name`].
+//! [`account_name`], and its avatar (`avatarcache` picture the provider
+//! found) reaches the window under the cover's rules ([`avatar_of`]).
 //!
 //! **Accounts without a name are not shown** (27.11.2026): Steam keeps the data folder of
 //! an account the user signed out of (`userdata/<id>`), but drops it from
@@ -21,11 +22,12 @@
 //!
 //! Account names are personal data. They go to the window, which shows
 //! them, and nowhere else: no log line, error or file of the daemon holds
-//! one (the database keeps them, see `docs/spec/store.md`).
+//! one (the database keeps them, see `docs/spec/store.md`). Avatar paths
+//! follow the cover's rule: sent to the window, into no log or error.
 
 use std::collections::HashMap;
 
-use asobia_api::ProviderId;
+use asobia_api::{EntryKind, HostApi, HostPath, ProviderId};
 use asobia_rpc::methods::library::{GameAccount, MAX_GAME_ACCOUNTS};
 use asobia_saves::GameKey;
 use asobia_store::{Reader, Store, StoreError};
@@ -110,6 +112,9 @@ struct Entry {
     name: Option<String>,
     /// The store gives no name at all (an account the user signed out of).
     unnamed: bool,
+    /// The avatar the window may load: only a path the host passes now
+    /// as a plain file ([`avatar_of`]); `None` for none.
+    avatar: Option<String>,
 }
 
 /// Every account of one provider, by account id.
@@ -124,16 +129,19 @@ pub struct GameAccounts {
     pub only_unnamed: bool,
 }
 
-/// The accounts of each provider, read once per listing.
-pub struct AccountBook {
+/// The accounts of each provider, read once per listing. The host looks at
+/// each avatar before it is sent (the cover's rules).
+pub struct AccountBook<'a> {
     secret: [u8; 32],
+    host: &'a dyn HostApi,
     providers: HashMap<String, Book>,
 }
 
-impl AccountBook {
-    pub fn new(secret: [u8; 32]) -> Self {
+impl<'a> AccountBook<'a> {
+    pub fn new(secret: [u8; 32], host: &'a dyn HostApi) -> Self {
         Self {
             secret,
+            host,
             providers: HashMap::new(),
         }
     }
@@ -154,6 +162,7 @@ impl AccountBook {
                 continue;
             }
             let (key, name) = (&entry.key, &entry.name);
+            let avatar = &entry.avatar;
             let played = count.seconds > 0 || count.last_played_at.is_some();
             match out.iter_mut().find(|a| &a.key == key) {
                 Some(same) => {
@@ -163,6 +172,9 @@ impl AccountBook {
                     if same.name.is_none() {
                         same.name.clone_from(name);
                     }
+                    if same.avatar.is_none() {
+                        same.avatar.clone_from(avatar);
+                    }
                 }
                 None => out.push(GameAccount {
                     key: key.clone(),
@@ -170,6 +182,7 @@ impl AccountBook {
                     played,
                     playtime_s: count.seconds,
                     last_played: count.last_played_at,
+                    avatar: avatar.clone(),
                 }),
             }
         }
@@ -187,6 +200,7 @@ impl AccountBook {
 
     fn book(&mut self, r: &Reader<'_>, provider: &ProviderId) -> Result<&Book, StoreError> {
         if !self.providers.contains_key(&provider.0) {
+            let host = self.host;
             let book = r
                 .accounts(provider)?
                 .into_iter()
@@ -197,6 +211,7 @@ impl AccountBook {
                         key,
                         name: raw.and_then(account_name),
                         unnamed: raw.is_none_or(|n| n.trim().is_empty()),
+                        avatar: stored.account.avatar.as_ref().and_then(|p| avatar_of(p, host)),
                     };
                     (stored.account.id.0, entry)
                 })
@@ -205,6 +220,19 @@ impl AccountBook {
         }
         Ok(self.providers.entry(provider.0.clone()).or_default())
     }
+}
+
+/// The avatar the window shows, as a path: only a path the host passes now
+/// as a plain file (local, no link or junction on the way, a disk file),
+/// the cover's rule ([`crate::library::cover_of`]). The window opens it
+/// as a `file:` URL, and a link there could lead it to a network share.
+fn avatar_of(path: &HostPath, host: &dyn HostApi) -> Option<String> {
+    if !path.is_local_absolute(host.os()) {
+        return None;
+    }
+    host.stat(path)
+        .is_ok_and(|s| s.kind == EntryKind::File)
+        .then(|| path.as_str().to_owned())
 }
 
 /// An account name as the window may show it:
@@ -297,6 +325,35 @@ fn is_invisible(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use asobia_api::fake_host::FakeHost;
+    use asobia_api::HostOs;
+
+    /// The avatar follows the cover's rules: a plain local file or nothing.
+    #[test]
+    fn an_avatar_is_a_plain_local_file_or_none() {
+        let mut host = FakeHost::new(HostOs::Windows);
+        host.add_file(
+            r"C:\Steam\config\avatarcache\76561198083722517.png",
+            b"a picture",
+        );
+        host.add_dir(r"C:\Steam\config\avatarcache\folder");
+        for (path, want) in [
+            (
+                r"C:\Steam\config\avatarcache\76561198083722517.png",
+                Some(r"C:\Steam\config\avatarcache\76561198083722517.png"),
+            ),
+            (r"C:\Steam\config\avatarcache\gone.png", None),
+            (r"C:\Steam\config\avatarcache\folder", None),
+            (r"\\192.0.2.1\share\face.png", None),
+            (r"avatarcache\face.png", None),
+        ] {
+            assert_eq!(
+                avatar_of(&HostPath::new(path), &host).as_deref(),
+                want,
+                "{path}"
+            );
+        }
+    }
 
     /// Red team (22.11.2026): two first calls at once each made a key and
     /// the second overwrote the first, so keys changed under a listing.

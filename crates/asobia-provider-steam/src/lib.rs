@@ -15,7 +15,7 @@
 //! | `libraries` | library folders from `steamapps/libraryfolders.vdf` |
 //! | `manifests` | installed apps from `appmanifest_*.acf` |
 //! | `appinfo` | names and kinds from Steam's binary appinfo: `appcache/appinfo.vdf` (v40, v41) or the shards `appcache/appinfo/appinfo_XX.vdf` (v42) |
-//! | `accounts` | accounts from `userdata/` and `config/loginusers.vdf` |
+//! | `accounts` | accounts from `userdata/` and `config/loginusers.vdf`, and their avatars from `config/avatarcache/` |
 //! | `assets` | pictures in `appcache/librarycache/<appid>/` |
 //! | `playtime` | play time from each account's `localconfig.vdf` |
 //! | `launch` | the launch plan: `steam -silent steam://rungameid/<id>`, followed by install folder |

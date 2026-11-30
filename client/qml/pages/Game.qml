@@ -88,7 +88,8 @@ FocusScope {
             }
         }
     }
-    // The store accounts that have the game: [{ name, played, playtime }] (shell.gameAccounts).
+    // The store accounts that have the game: [{ name, avatar, played, playtime }]
+    // (shell.gameAccounts).
     readonly property var accounts: game && shell ? shell.gameAccounts(game.gameId) : []
     readonly property bool installed: game ? game.installed !== false : true
     // What the daemon does with the game now ("idle", "launching", "running", "exiting"),
@@ -997,6 +998,7 @@ FocusScope {
                         model: detail.accounts.slice(0, detail.accounts.length > ledger.accountRoom ? ledger.accountRoom - 1 : ledger.accountRoom)
                         delegate: LedgerRow {
                             required property var modelData
+                            avatar: modelData.avatar || ""
                             label: modelData.name !== "" ? modelData.name : qsTrId("game.account_unnamed")
                             value: modelData.played
                                    ? Format.playtime(modelData.playtime)
@@ -1115,12 +1117,28 @@ FocusScope {
         id: row
         property string label: ""
         property string value: ""
+        // An account's avatar (a `file:` URL), shown round before the label.
+        property string avatar: ""
         width: parent ? parent.width : 0
         height: 30
         Accessible.role: Accessible.StaticText
         Accessible.name: value !== "" ? label + ": " + value : label
+        // The account's face, when the daemon has it; the name says it too.
+        RoundedImage {
+            id: face
+            visible: row.avatar !== ""
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: Theme.iconSmall
+            height: Theme.iconSmall
+            radius: Theme.iconSmall / 2
+            source: row.avatar
+            decodeWidth: Math.ceil(Theme.iconSmall)
+            Accessible.ignored: true
+        }
         M3Text {
             anchors.left: parent.left
+            anchors.leftMargin: row.avatar !== "" ? face.width + 8 : 0
             anchors.right: valueText.left
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter

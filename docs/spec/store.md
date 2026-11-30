@@ -143,8 +143,10 @@ game_ext_id(game_key -> game, namespace, value)
      PRIMARY KEY (game_key, namespace)  -- "steam" = "1245620"
 
 account(provider, external_id, display_name, most_recent, has_local_data,
-        store_user_ids_json, first_seen_at, last_seen_at)
+        avatar, store_user_ids_json, first_seen_at, last_seen_at)
      PRIMARY KEY (provider, external_id)
+     avatar: the account's picture the store keeps (a path the window loads),
+     NULL for none; personal data like display_name
 
 game_copy(id INTEGER PRIMARY KEY, game_key -> game,
           provider, account, external_id,           -- (provider, account) -> account

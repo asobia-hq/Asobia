@@ -72,6 +72,9 @@ pub struct AccountRow {
     pub key: String,
     /// Plain one-line text ([`account_name`]); empty when the daemon sent none.
     pub name: String,
+    /// The account's avatar as a `file:` URL of a local picture, under the
+    /// cover's rules ([`cover_url`]); empty when there is none.
+    pub avatar: String,
     pub played: bool,
     pub playtime_s: u64,
 }
@@ -177,6 +180,11 @@ fn account_rows(game: &GameSummary) -> Vec<AccountRow> {
                 .name
                 .as_deref()
                 .map(account_name)
+                .unwrap_or_default(),
+            avatar: account
+                .avatar
+                .as_deref()
+                .and_then(cover_url)
                 .unwrap_or_default(),
             played: account.played,
             playtime_s: account.playtime_s,
@@ -844,7 +852,37 @@ mod tests {
             played,
             playtime_s: 0,
             last_played: None,
+            avatar: None,
         }
+    }
+
+    #[test]
+    fn an_avatar_is_taken_under_the_covers_rules() {
+        #[cfg(windows)]
+        let (path, url) = (
+            r"C:\Steam\config\avatarcache\76561198083722517.png",
+            "file:///C:/Steam/config/avatarcache/76561198083722517.png",
+        );
+        #[cfg(not(windows))]
+        let (path, url) = (
+            "/srv/steam/config/avatarcache/76561198083722517.png",
+            "file:///srv/steam/config/avatarcache/76561198083722517.png",
+        );
+        let mut g = game("a", "A", "steam", true, 0, None);
+        let mut with = account("steam-1", Some("Kitsune"), true);
+        with.avatar = Some(path.into());
+        g.accounts = vec![with, account("steam-2", Some("Mori"), false)];
+        let row = Row::new(&g);
+        assert_eq!(row.accounts[0].avatar, url);
+        assert_eq!(row.accounts[1].avatar, "", "none sent");
+        // The window loads nothing from the network and no share.
+        g.accounts[0].avatar = Some("https://example.org/face.png".into());
+        assert_eq!(Row::new(&g).accounts[0].avatar, "");
+        g.accounts[0].avatar = Some(r"\\192.0.2.1\share\face.png".into());
+        assert_eq!(Row::new(&g).accounts[0].avatar, "");
+        // The avatar never prints: it is a path of the user's own folder.
+        g.accounts[0].avatar = Some(path.into());
+        assert!(!format!("{:?}", Row::new(&g).accounts).contains("avatarcache"));
     }
 
     #[test]

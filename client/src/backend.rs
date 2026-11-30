@@ -329,9 +329,16 @@ pub mod qobject {
         #[cxx_name = "accountName"]
         fn account_name(self: &Backend, key: &QString) -> QString;
 
+        /// The avatar of an account in `accounts` as a `file:` URL, "" when the daemon
+        /// sent none (or something the window does not load).
+        #[qinvokable]
+        #[cxx_name = "accountAvatar"]
+        fn account_avatar(self: &Backend, key: &QString) -> QString;
+
         /// The accounts of a game, one line each, played ones first:
-        /// `<1 played | 0>\t<seconds>\t<name>` (names are one plain line, see
-        /// `library_rows::account_name`). "" for none or an unknown id.
+        /// `<1 played | 0>\t<seconds>\t<avatar URL>\t<name>` (names are one plain
+        /// line, see `library_rows::account_name`; the avatar is a `file:` URL,
+        /// "" for none). "" for none or an unknown id.
         #[qinvokable]
         #[cxx_name = "gameAccounts"]
         fn game_accounts(self: &Backend, id: &QString) -> QString;
@@ -1862,6 +1869,16 @@ impl qobject::Backend {
             .unwrap_or_default()
     }
 
+    pub fn account_avatar(&self, key: &QString) -> QString {
+        let key = key.to_string();
+        self.rows
+            .iter()
+            .flat_map(|r| &r.accounts)
+            .find(|a| a.key == key && !a.avatar.is_empty())
+            .map(|a| QString::from(&a.avatar))
+            .unwrap_or_default()
+    }
+
     pub fn game_accounts(&self, id: &QString) -> QString {
         let id = id.to_string();
         let Some(row) = self.rows.iter().find(|r| r.id == id) else {
@@ -1870,7 +1887,15 @@ impl qobject::Backend {
         let lines: Vec<String> = row
             .accounts
             .iter()
-            .map(|a| format!("{}\t{}\t{}", u8::from(a.played), a.playtime_s, a.name))
+            .map(|a| {
+                format!(
+                    "{}\t{}\t{}\t{}",
+                    u8::from(a.played),
+                    a.playtime_s,
+                    a.avatar,
+                    a.name
+                )
+            })
             .collect();
         QString::from(&lines.join("\n"))
     }

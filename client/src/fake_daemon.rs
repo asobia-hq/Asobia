@@ -576,6 +576,7 @@ fn accounts_for(game: &GameSummary) -> Vec<GameAccount> {
         played: true,
         playtime_s,
         last_played: game.last_played,
+        avatar: None,
     };
     let mut accounts = Vec::new();
     // A game that is not installed was played on the second account only.
@@ -726,6 +727,7 @@ fn hostile(base: &[GameSummary]) -> Vec<GameSummary> {
         played: true,
         playtime_s: 3600,
         last_played: None,
+        avatar: None,
     };
     markup.accounts = vec![
         hostile_account(
