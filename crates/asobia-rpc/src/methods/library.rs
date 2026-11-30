@@ -511,13 +511,11 @@ mod tests {
         let game: GameSummary = serde_json::from_str(old).unwrap();
         assert!(!game.hidden);
         // A game that is not hidden says nothing: older windows read the same listing.
-        assert!(
-            serde_json::to_value(&game)
-                .unwrap()
-                .get("hidden")
-                .is_none()
-        );
-        let hidden = GameSummary { hidden: true, ..game };
+        assert!(serde_json::to_value(&game).unwrap().get("hidden").is_none());
+        let hidden = GameSummary {
+            hidden: true,
+            ..game
+        };
         let sent = serde_json::to_value(&hidden).unwrap();
         assert_eq!(sent["hidden"], true);
         // The new parameter of `library.list` is left out when not asked for.

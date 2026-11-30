@@ -33,8 +33,8 @@ use asobia_rpc::methods::events::{GameStateChanged, JobProgress, JobState};
 use asobia_rpc::methods::jobs::JobId;
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams, LaunchResult, PreSnapshotPolicy};
 use asobia_rpc::methods::library::{
-    GameGet, GameRemove, GameSetHidden, GameSetNoSaves, GameSummary, LibraryList, LibraryListParams,
-    LibraryListResult, PlayState, Protection, SetHiddenParams, SetNoSavesParams,
+    GameGet, GameRemove, GameSetHidden, GameSetNoSaves, GameSummary, LibraryList,
+    LibraryListParams, LibraryListResult, PlayState, Protection, SetHiddenParams, SetNoSavesParams,
 };
 use asobia_rpc::methods::saves::{SavesList, SavesListResult};
 use asobia_rpc::methods::{GameId, GameRef};
@@ -419,9 +419,8 @@ fn games_are_hidden_listed_on_request_and_brought_back() {
     let (client, _events) = connect(&s);
 
     // The library holds both games of the fake Steam.
-    let ids = |games: &[GameSummary]| -> Vec<String> {
-        games.iter().map(|g| g.id.0.clone()).collect()
-    };
+    let ids =
+        |games: &[GameSummary]| -> Vec<String> { games.iter().map(|g| g.id.0.clone()).collect() };
     assert_eq!(ids(&list(&client)), ["steam-10", "steam-70"]);
 
     // A cursor of the listing as it is, for the hide that follows.
@@ -437,7 +436,11 @@ fn games_are_hidden_listed_on_request_and_brought_back() {
     assert_eq!(ids(&asked), ["steam-10", "steam-70"]);
     assert!(asked[0].hidden && !asked[1].hidden);
     assert!(
-        client.call::<GameGet>(&game("steam-10")).unwrap().game.hidden,
+        client
+            .call::<GameGet>(&game("steam-10"))
+            .unwrap()
+            .game
+            .hidden,
         "the page of a hidden game still answers"
     );
 
@@ -523,10 +526,12 @@ fn the_no_saves_choice_stops_the_copies_and_the_question_and_comes_back() {
         result.after_complete, None,
         "no copy was taken after the game"
     );
-    assert!(heard
-        .copies_of_launch()
-        .iter()
-        .all(|copy| *copy == Some(false)));
+    assert!(
+        heard
+            .copies_of_launch()
+            .iter()
+            .all(|copy| *copy == Some(false))
+    );
     let saves = client
         .call::<SavesList>(&game("steam-10"))
         .unwrap()
@@ -553,11 +558,13 @@ fn the_no_saves_choice_stops_the_copies_and_the_question_and_comes_back() {
     assert_eq!(end.state, JobState::Done, "{:?}", end.error);
     let result: LaunchResult = serde_json::from_value(end.result.clone().unwrap()).unwrap();
     assert_eq!(result.after_complete, Some(true), "{result:?}");
-    assert!(heard
-        .copies_of_launch()
-        .iter()
-        .filter(|copy| copy.is_some())
-        .all(|copy| *copy == Some(true)));
+    assert!(
+        heard
+            .copies_of_launch()
+            .iter()
+            .filter(|copy| copy.is_some())
+            .all(|copy| *copy == Some(true))
+    );
     let saves: SavesListResult = client.call::<SavesList>(&game("steam-10")).unwrap();
     assert!(!saves.snapshots.is_empty(), "the copies are back");
     stop(daemon);

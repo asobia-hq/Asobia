@@ -328,7 +328,8 @@ fn a_migration_another_process_already_ran_is_skipped() {
     let mut conn = open_writer(&path).unwrap();
     migrate(&mut conn, &path).unwrap();
     // The version moved on under our feet (another process migrated).
-    conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
     assert!(!apply(&mut conn, &FAKE_V3).unwrap());
     assert!(!table_names(&conn).contains(&"extra".to_owned()));
 }
