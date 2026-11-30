@@ -13,6 +13,9 @@ ModalDialog {
     id: sheet
 
     required property var prefs
+    // The settings page, which owns the row's data: after a choice switches the words live its
+    // rows are re-made, so the language row the focus returns to is asked for again.
+    required property var page
     // [{ value, label }], the page's one data list: adding a language is one entry there.
     property var languages: []
 
@@ -33,9 +36,19 @@ ModalDialog {
         search.clearSearch()
         list.cursor = Math.max(0, shownLanguages.findIndex(l => l.value === prefs.values["ui.language"]))
     }
+    // A choice closes the dialog first, so the focus returns to the row while it still stands;
+    // then the words switch, which re-makes the page's rows (that row included), so the focus
+    // goes to the language row that stands there now. Nothing else changes the words while
+    // the dialog is open, so no other close needs this.
     function pick(value) {
-        prefs.set("ui.language", value)
         open = false
+        const before = prefs.values["ui.language"]
+        prefs.set("ui.language", value)
+        if (prefs.values["ui.language"] === before)
+            return
+        const entry = page.entryFor("ui.language")
+        if (entry)
+            entry.languageButton.forceActiveFocus(Qt.OtherFocusReason)
     }
 
     Item {

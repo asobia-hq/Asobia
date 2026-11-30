@@ -134,13 +134,21 @@ mod tests {
         );
         // A look kept by an older window: the colour source's old name reads
         // as the one it became, with the seed's default (the old brand one).
-        std::fs::write(&file, br#"{"ui.theme": "light", "ui.color_source": "brand"}"#).unwrap();
+        std::fs::write(
+            &file,
+            br#"{"ui.theme": "light", "ui.color_source": "brand"}"#,
+        )
+        .unwrap();
         assert_eq!(
             Value::Object(read_from(&file)),
             json!({"ui.theme": "light", "ui.color_source": "custom"})
         );
         // A file changed by hand: what does not fit a key reads as its default.
-        std::fs::write(&file, br#"{"ui.theme": "<b>x</b>", "ui.language": "en", "ui.color_seed": "blue"}"#).unwrap();
+        std::fs::write(
+            &file,
+            br#"{"ui.theme": "<b>x</b>", "ui.language": "en", "ui.color_seed": "blue"}"#,
+        )
+        .unwrap();
         assert_eq!(
             Value::Object(read_from(&file)),
             json!({"ui.theme": "system", "ui.language": "en", "ui.color_seed": "#1e50a2"})
