@@ -778,11 +778,17 @@ mod tests {
         );
         // A hidden game no search finds stays out, also with the filter on.
         assert_eq!(
-            names(&r, &view(&r, "hid", &flags(FILTER_HIDDEN), SORT_BY_NAME, NOW)),
+            names(
+                &r,
+                &view(&r, "hid", &flags(FILTER_HIDDEN), SORT_BY_NAME, NOW)
+            ),
             ["Hidden"]
         );
         assert_eq!(
-            names(&r, &view(&r, "brav", &flags(FILTER_HIDDEN), SORT_BY_NAME, NOW)),
+            names(
+                &r,
+                &view(&r, "brav", &flags(FILTER_HIDDEN), SORT_BY_NAME, NOW)
+            ),
             ["Bravo"]
         );
     }

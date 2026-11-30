@@ -70,9 +70,8 @@ use asobia_rpc::methods::jobs::{JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
     GameAccount, GameDetails, GameGet, GameInstall, GameRemove, GameSetHidden, GameSetNoSaves,
-    GameSummary, GameTrailer, GameTrailerParams, GameTrailerResult, LIBRARY_PAGE_MAX,
-    LibraryList, LibraryListParams, LibraryListResult, PlayState, Protection, SetHiddenParams,
-    SetNoSavesParams,
+    GameSummary, GameTrailer, GameTrailerParams, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList,
+    LibraryListParams, LibraryListResult, PlayState, Protection, SetHiddenParams, SetNoSavesParams,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -393,10 +392,7 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
     crate::fake_saves::methods(crate::fake_add::methods(Router::new()), saves_page)
         .method::<GameLaunch, _>(move |params: GameLaunchParams, ctx| {
             let game = find(
-                &with_actions(
-                    &crate::fake_add::with_added(&launchable),
-                    &launch_actions,
-                ),
+                &with_actions(&crate::fake_add::with_added(&launchable), &launch_actions),
                 &params.game,
             )?;
             plays.launch(&game, &params, ctx.events())
@@ -443,9 +439,8 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
             // With the games added in this process (`fake_add.rs`) and the actions
             // taken: each of both is a new version. Hidden games leave a listing
             // that does not ask for them, as the real daemon does.
-            let version = LIBRARY_VERSION
-                + crate::fake_add::added_count()
-                + locked(&list_actions).taken;
+            let version =
+                LIBRARY_VERSION + crate::fake_add::added_count() + locked(&list_actions).taken;
             let all = with_actions(&crate::fake_add::with_added(&list), &list_actions);
             let all: Vec<GameSummary> = match params.include_hidden {
                 Some(true) => all,
@@ -490,10 +485,7 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
         })
         .method::<GameTrailer, _>(move |params: GameTrailerParams, _| {
             let game = find(
-                &with_actions(
-                    &crate::fake_add::with_added(&trailer),
-                    &trailer_actions,
-                ),
+                &with_actions(&crate::fake_add::with_added(&trailer), &trailer_actions),
                 &params.game,
             )?;
             let own = std::env::var("ASOBIA_FAKE_ONLINE_TRAILER")
@@ -833,6 +825,7 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 accounts: Vec::new(),
                 icon: None,
                 state: PlayState::Idle,
+                hidden: false,
             },
         )
         .collect();
@@ -1008,6 +1001,7 @@ mod tests {
             .call::<LibraryList>(&LibraryListParams {
                 cursor: first.next_cursor.clone(),
                 limit: Some(u32::MAX),
+                include_hidden: None,
             })
             .unwrap();
         assert_eq!(huge.games.len(), LIBRARY_PAGE_MAX as usize);
@@ -1015,6 +1009,7 @@ mod tests {
             .call::<LibraryList>(&LibraryListParams {
                 cursor: huge.next_cursor,
                 limit: None,
+                include_hidden: None,
             })
             .unwrap();
         assert_eq!(last.games.len(), 500);
@@ -1027,6 +1022,7 @@ mod tests {
         let params = |cursor: &str| LibraryListParams {
             cursor: Some(cursor.into()),
             limit: None,
+            include_hidden: None,
         };
         let kind = |cursor: &str| page(&games, &params(cursor), 2, 0).unwrap_err().kind;
         assert_eq!(kind("v1:5"), "library.cursor_expired");
@@ -1037,6 +1033,7 @@ mod tests {
         let zero = LibraryListParams {
             cursor: None,
             limit: Some(0),
+            include_hidden: None,
         };
         assert_eq!(
             page(&games, &zero, 2, 0).unwrap_err().kind,
@@ -1203,10 +1200,9 @@ mod tests {
 
     #[test]
     fn the_game_actions_answer_like_the_daemon() {
-        use asobia_rpc::methods::launch::{GameLaunchParams, PreSnapshotPolicy};
+        use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams, PreSnapshotPolicy};
         use asobia_rpc::methods::library::{
-            GameLaunch, GameRemove, GameSetHidden, GameSetNoSaves, SetHiddenParams,
-            SetNoSavesParams,
+            GameRemove, GameSetHidden, GameSetNoSaves, SetHiddenParams, SetNoSavesParams,
         };
         let client = client(Mode::Normal);
         let ids = |include_hidden: bool| -> Vec<String> {
@@ -1233,9 +1229,13 @@ mod tests {
                 no_saves,
             })
         };
+        // Asks for hidden games too: the one looked at may be hidden.
         let listed = |id: &str| {
             client
-                .call::<LibraryList>(&LibraryListParams::default())
+                .call::<LibraryList>(&LibraryListParams {
+                    include_hidden: Some(true),
+                    ..LibraryListParams::default()
+                })
                 .unwrap()
                 .games
                 .into_iter()

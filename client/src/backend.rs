@@ -2653,9 +2653,10 @@ impl qobject::Backend {
             .name("game action".into())
             .spawn(move || {
                 let kind = daemon_link::set_hidden(&link, &id, hidden)
-                    .map_err(|e| e.kind())
+                    .err()
+                    .map(|e| e.kind())
                     .unwrap_or_default();
-                let _ = qt.queue(move |mut this| this.game_hidden(qid, id, hidden, kind));
+                let _ = qt.queue(move |this| this.game_hidden(qid, id, hidden, kind));
             });
         if spawned.is_err() {
             crate::log("game action: the thread could not start");
@@ -2696,9 +2697,10 @@ impl qobject::Backend {
             .name("game action".into())
             .spawn(move || {
                 let kind = daemon_link::remove_game(&link, &id)
-                    .map_err(|e| e.kind())
+                    .err()
+                    .map(|e| e.kind())
                     .unwrap_or_default();
-                let _ = qt.queue(move |mut this| this.game_removed(qid, id, kind));
+                let _ = qt.queue(move |this| this.game_removed(qid, id, kind));
             });
         if spawned.is_err() {
             crate::log("game action: the thread could not start");
@@ -2753,7 +2755,7 @@ impl qobject::Backend {
                     }
                     Err(e) => (e.kind(), None),
                 };
-                let _ = qt.queue(move |mut this| {
+                let _ = qt.queue(move |this| {
                     this.game_no_saves(qid, id, no_saves, kind, protection);
                 });
             });
@@ -2789,11 +2791,12 @@ impl qobject::Backend {
                     found = Some(at);
                 }
             }
-            if let Some(at) = found {
-                if let Some(shown) = self.visible.iter().position(|&i| i == at) {
-                    let index = self.index(to_i32(shown), 0, &QModelIndex::default());
-                    self.as_mut().data_changed(&index, &index, &QList::default());
-                }
+            if let Some(at) = found
+                && let Some(shown) = self.visible.iter().position(|&i| i == at)
+            {
+                let index = self.index(to_i32(shown), 0, &QModelIndex::default());
+                self.as_mut()
+                    .data_changed(&index, &index, &QList::default());
             }
         } else {
             crate::log(&format!("the no-saves choice failed: {kind}"));

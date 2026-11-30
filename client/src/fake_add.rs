@@ -202,6 +202,7 @@ fn add(params: &AddParams) -> Result<AddResult, RpcError> {
         accounts: Vec::new(),
         icon: found.icon,
         state: PlayState::Idle,
+        hidden: false,
     };
     added.push((params.path.clone(), game.clone()));
     Ok(AddResult { game })

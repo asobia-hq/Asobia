@@ -80,8 +80,8 @@ impl FakeLaunches {
         }
         // The user's word that the game has no saves: no copy and no question, as
         // the real daemon does (`game.set_no_saves`, protocol 1.6).
-        let takes_no_copy = game.protection == Protection::UnknownPaths
-            || game.protection == Protection::Off;
+        let takes_no_copy =
+            game.protection == Protection::UnknownPaths || game.protection == Protection::Off;
         let incomplete =
             game.protection == Protection::Partial && policy == PreSnapshotPolicy::Required;
         let job = JobId(format!("fake-job-{}", uuid_like()));

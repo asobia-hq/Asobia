@@ -921,6 +921,7 @@ mod tests {
                         accounts: Vec::new(),
                         icon: None,
                         state: Default::default(),
+                        hidden: false,
                     }],
                     state_seq: 0,
                     next_cursor: Some("again".into()),
