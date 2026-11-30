@@ -787,6 +787,7 @@ Window {
             continueShown: lastId !== "" && appBackend.gameName(lastId) !== ""
             continueTitle: appBackend.startName
             continueCover: lastId !== "" ? appBackend.gameCover(lastId) : ""
+            continueIcon: lastId !== "" ? appBackend.gameIcon(lastId) : ""
             continueHue: Math.max(0, appBackend.gameHue(lastId))
             //% "Continue"
             continueLabel: qsTrId("nav.continue")

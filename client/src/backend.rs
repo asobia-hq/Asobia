@@ -369,6 +369,13 @@ pub mod qobject {
         #[cxx_name = "gameCover"]
         fn game_cover(self: &Backend, id: &QString) -> QString;
 
+        /// The program's icon of a game added by hand as the card shows it (a `file:` URL, ""
+        /// for none or a game the library does not have): the rail's Continue shows it when
+        /// the game has no cover.
+        #[qinvokable]
+        #[cxx_name = "gameIcon"]
+        fn game_icon(self: &Backend, id: &QString) -> QString;
+
         /// The hue (0..1) of the game's generated cover, -1 for a game the library does not have.
         #[qinvokable]
         #[cxx_name = "gameHue"]
@@ -1959,6 +1966,15 @@ impl qobject::Backend {
             .iter()
             .find(|r| r.id == id)
             .map(|r| QString::from(&r.cover))
+            .unwrap_or_default()
+    }
+
+    pub fn game_icon(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| QString::from(&r.icon))
             .unwrap_or_default()
     }
 

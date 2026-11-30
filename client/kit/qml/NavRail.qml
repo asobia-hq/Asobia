@@ -17,8 +17,10 @@ Item {
     // Continue: the last played game. Not shown without one.
     property bool continueShown: false
     property string continueTitle: ""
-    // Its cover (a URL, "" for none: the two tones of its generated cover in `continueHue`).
+    // Its cover (a URL, "" for none: the two tones of its generated cover in `continueHue`,
+    // with the game's icon `continueIcon` or else its monogram on them).
     property string continueCover: ""
+    property string continueIcon: ""
     property real continueHue: 0.6
     property string continueLabel: ""
     // What the tooltip and screen readers say: the game and its time played.
@@ -213,6 +215,30 @@ Item {
                     GradientStop { position: 0; color: Theme.fallbackTop(rail.continueHue) }
                     GradientStop { position: 1; color: Theme.fallbackBottom(rail.continueHue) }
                 }
+            }
+            // On those two tones the game still says which one it is: its icon (a game added by
+            // hand has one), or else its monogram in the generated cover's own title style. The
+            // expanded rail's row shows the same small cover, so both forms get it.
+            Image {
+                anchors.centerIn: parent
+                width: Math.round(fab.coverW / 2)
+                height: width
+                visible: rail.continueCover === "" && rail.continueIcon !== ""
+                source: rail.continueIcon
+                sourceSize: Qt.size(96, 96)
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+                smooth: true
+                mipmap: true
+            }
+            M3Text {
+                anchors.centerIn: parent
+                visible: rail.continueCover === "" && rail.continueIcon === ""
+                role: "headlineSmall"
+                weight: Theme.weightFallbackTitle
+                widthAxis: 110
+                text: rail.monogram(rail.continueTitle)
+                color: Theme.fallbackText
             }
             RoundedImage {
                 anchors.fill: parent
@@ -480,6 +506,17 @@ Item {
             tip: rail.settingsTip
             onClicked: rail.navigate(rail.settingsIndex)
         }
+    }
+
+    // The letters that stand for a game without cover art and without an icon: the first
+    // letters of the first two words of its name ("HR" for "Half Rift"), one for a one-word
+    // name.
+    function monogram(title) {
+        const words = title.trim().split(/\s+/)
+        if (words[0] === "")
+            return ""
+        const first = words[0].charAt(0)
+        return (words.length > 1 ? first + words[1].charAt(0) : first).toUpperCase()
     }
 
     // A destination's item (for the smoke test), or null.
