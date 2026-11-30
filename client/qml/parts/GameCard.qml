@@ -123,7 +123,11 @@ Item {
     onCardWidthChanged: {
         if (shell.animateReflow && !_page.stepping && _lastId === gameId && _lw > 0) {
             resize.value = resize.value * _lw / cardWidth
-            resize.kick()
+            // Same as _moved: no scaling in flight while the window is being dragged.
+            if (shell.liveResize)
+                resize.snap()
+            else
+                resize.kick()
         }
         _lw = cardWidth
     }
@@ -145,16 +149,24 @@ Item {
     readonly property real fluidDx: _fluid ? _column * (_page.fluidW - cardWidth) : 0
     readonly property real fluidDy: _fluid ? (_row - _page.anchorRow) * (_page.fluidCellH - _view.cellHeight) : 0
     // A jump ends the fluid drawing: the card's own springs take over what it added, so the
-    // card flies on from where it is shown.
+    // card flies on from where it is shown. While the window is being dragged
+    // (shell.liveResize) the springs fly nowhere: the card takes its new place at once, so
+    // nothing is mid-flight while the window follows the mouse (Library.qml).
     function absorbFluid() {
         if (!_fluid)
             return
         moveX.value += fluidDx
         moveY.value += fluidDy
         resize.value *= fluidScale
-        moveX.kick()
-        moveY.kick()
-        resize.kick()
+        if (shell.liveResize) {
+            moveX.snap()
+            moveY.snap()
+            resize.snap()
+        } else {
+            moveX.kick()
+            moveY.kick()
+            resize.kick()
+        }
     }
 
     property real _lx: NaN
@@ -164,8 +176,15 @@ Item {
         if (shell.animateReflow && !_page.stepping && _lastId === gameId && !isNaN(_lx)) {
             moveX.value += _lx - x
             moveY.value += _ly - y
-            moveX.kick()
-            moveY.kick()
+            // While the window is being dragged, a glide would still be mid-flight when the
+            // next step comes: the card takes its new place at once (see absorbFluid).
+            if (shell.liveResize) {
+                moveX.snap()
+                moveY.snap()
+            } else {
+                moveX.kick()
+                moveY.kick()
+            }
         }
         _lx = x
         _ly = y
@@ -187,7 +206,9 @@ Item {
     Component.onCompleted: {
         _lw = cardWidth
         // A card placed at 0, 0 gets no x or y change to note its place from (see onReused).
-        Qt.callLater(() => card._note())
+        // The card may be gone before this runs (a fast resize destroys it): then there is
+        // nothing to note.
+        Qt.callLater(() => { if (card) card._note() })
         if (!entered)
             playEnter(shell.entranceDelay(card))
         else if (shell.cardsArriving)

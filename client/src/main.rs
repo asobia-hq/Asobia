@@ -13,6 +13,10 @@
 //! - `ASOBIA_WINDOW=WxH`: start size. `ASOBIA_THEME=light|dark`: what the theme setting's
 //!   "System" means (default: the system's light or dark).
 //! - `ASOBIA_FRAME=system`: keep the system title bar (Windows; elsewhere it always stays).
+//! - `ASOBIA_SYNC_RESIZE=1`: during a live resize every size step is rendered and presented
+//!   before the window procedure returns (one mouse step, one frame; `cpp/window_frame.cpp`).
+//! - `ASOBIA_RESIZE_TRACE=1`: one log line per presented frame while a live resize runs (the
+//!   milliseconds since the last line, the window's size).
 //! - `ASOBIA_LOOK_CACHE=<file>`: where the window keeps its last appearance (`look_cache.rs`).
 //! - `ASOBIA_FEATHER=1`: the Feather mode (no trailers); not a setting before release.
 //! - `ASOBIA_DAEMON=fake|real`, `ASOBIA_CHANNEL=<name>`: which daemon, on which channel (see
@@ -103,6 +107,29 @@ fn limit_ffmpeg_protocols() -> bool {
 /// The variable that picks Qt Multimedia's backend, and the one the window uses.
 const MEDIA_BACKEND_ENV: &str = "QT_MEDIA_BACKEND";
 const MEDIA_BACKEND: &str = "ffmpeg";
+
+/// The variable Qt's D3D11 renderer reads to drop the flip-model swapchain (`src/gui/rhi/`
+/// in Qt, `QT_D3D_NO_FLIP`).
+const D3D_NO_FLIP_ENV: &str = "QT_D3D_NO_FLIP";
+
+/// Asks Qt's D3D11 renderer for the legacy swapchain instead of the flip-model one, unless the
+/// environment already carries `QT_D3D_NO_FLIP` (the user's value, also "0", then wins). The
+/// flip model presents a new window size 1-3 frames after Windows has moved the frame: during a
+/// live resize the strips the move uncovers keep the old picture until then, painted by the
+/// `WM_ERASEBKGND` brush (`cpp/window_frame.cpp`). The legacy swapchain resizes at once;
+/// measured on the test machine (165 Hz): the resize steps that lagged fell from 77 % to 12 %,
+/// and the main-thread block per step from 5.4 to 2.6 ms. Before the application starts,
+/// through the C runtime (see [`limit_ffmpeg_protocols`]), which is where Qt reads it.
+fn prefer_no_flip_swapchain() {
+    if qt_env(D3D_NO_FLIP_ENV).is_some() {
+        return; // the user set the variable: their value wins
+    }
+    if !set_qt_env(D3D_NO_FLIP_ENV, "1") {
+        // Not expected (only out of memory fails): a live resize then lags a frame or two
+        // behind the window frame, as before this workaround.
+        log("QT_D3D_NO_FLIP could not be set; live resizes will lag");
+    }
+}
 
 /// The exit code when `Main.qml` could not be loaded.
 const EXIT_QML_FAILED: i32 = 3;
@@ -206,6 +233,7 @@ fn main() {
         // (file, crypto, data) still opens no network.
         log("the FFmpeg protocol list could not be set");
     }
+    prefer_no_flip_swapchain();
     let mut app = QGuiApplication::new();
     install_translator();
     // SAFETY: a plain Qt call on the GUI thread, after the application exists.
@@ -255,5 +283,14 @@ mod tests {
         unsafe { std::env::set_var(FFMPEG_ENV, "file,https") };
         assert_eq!(qt_env(FFMPEG_ENV).as_deref(), Some("file"));
         assert_eq!(qt_env("ASOBIA_NO_SUCH_VARIABLE_HERE"), None);
+    }
+
+    /// The user's `QT_D3D_NO_FLIP` wins: whatever it says, the window does not change it (the
+    /// legacy swapchain is asked for only while the variable is unset).
+    #[test]
+    fn qt_keeps_the_users_d3d_no_flip() {
+        assert!(set_qt_env(D3D_NO_FLIP_ENV, "0"));
+        prefer_no_flip_swapchain();
+        assert_eq!(qt_env(D3D_NO_FLIP_ENV).as_deref(), Some("0"));
     }
 }

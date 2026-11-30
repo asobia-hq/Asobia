@@ -8,6 +8,7 @@
 #pragma once
 
 #include <QtCore/QAbstractNativeEventFilter>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QList>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
@@ -47,6 +48,11 @@ class WindowFrame : public QObject, public QAbstractNativeEventFilter
     Q_PROPERTY(bool maximizePressed READ maximizePressed NOTIFY maximizePressedChanged)
     // The system asks for less motion (Windows: "Animation effects" off).
     Q_PROPERTY(bool reducedMotion READ reducedMotion CONSTANT)
+    // True while the system runs its modal move/size loop: between WM_ENTERSIZEMOVE and
+    // WM_EXITSIZEMOVE, a real drag of the window or one of its edges. QML then keeps the cards
+    // from gliding through every step (Library.qml, GameCard.qml): they jump instead, so
+    // nothing is mid-flight while the window follows the mouse.
+    Q_PROPERTY(bool liveResize READ liveResize NOTIFY liveResizeChanged)
     // The colour the system paints parts of the window with before Qt has drawn them: the
     // strips a live resize uncovers, and the window before its first frame (Windows, both
     // frames). Bind it to the window's own colour, so those strips never flash white.
@@ -68,6 +74,7 @@ public:
     void setMaximizeButton(QQuickItem *item);
     bool maximizeHovered() const { return m_maximizeHovered; }
     bool maximizePressed() const { return m_maximizePressed; }
+    bool liveResize() const { return m_liveResize; }
     bool reducedMotion() const { return m_reducedMotion; }
     QColor background() const { return m_background; }
     void setBackground(const QColor &color);
@@ -95,6 +102,11 @@ signals:
     void backgroundChanged();
     // A click on the maximise button that the system delivered (see maximizeButton).
     void maximizeClicked();
+    void liveResizeChanged();
+    // ASOBIA_RESIZE_TRACE=1: one line per presented frame while the modal move/size loop runs
+    // (the milliseconds since the previous line, the window's size), for the log: Main.qml
+    // hands it to Backend.log.
+    void resizeTrace(const QString &line);
 
 private:
     enum class Hit { Client, Caption, Maximize };
@@ -106,6 +118,14 @@ private:
     void setMaximizeHovered(bool hovered);
     void setMaximizePressed(bool pressed);
     void applyBackground();
+    // Between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE (the property above).
+    void setLiveResize(bool live);
+    // ASOBIA_SYNC_RESIZE=1, a live resize: asks Qt to render and present the size the modal
+    // loop just set before the window procedure returns (see window_frame.cpp).
+    void syncFrame();
+    // ASOBIA_RESIZE_TRACE=1: connected to QQuickWindow::frameSwapped, runs queued on this
+    // (GUI) thread; one line per presented frame while a live resize runs.
+    void traceFrame();
 
     bool m_custom = false;
     bool m_reducedMotion = false;
@@ -120,4 +140,10 @@ private:
     void *m_brush = nullptr; // HBRUSH in m_background, made on the first WM_ERASEBKGND after a change
     int m_darkFrame = -1;    // the dark mode last asked of the system frame (-1: not yet)
     void *m_hwnd = nullptr;  // HWND of the managed window (Windows platform, either frame)
+    bool m_liveResize = false;   // the modal move/size loop runs (WM_ENTERSIZEMOVE/EXITSIZEMOVE)
+    bool m_syncResize = false;   // ASOBIA_SYNC_RESIZE=1: one mouse step, one frame (syncFrame)
+    bool m_resizeTrace = false;  // ASOBIA_RESIZE_TRACE=1: a line per frame (traceFrame)
+    bool m_waitingFrame = false; // inside syncFrame's bounded wait (a re-entered step is left alone)
+    QElapsedTimer m_traceClock;  // traceFrame's clock (a drag's start resets it)
+    qint64 m_traceLastMs = 0;    // when the last trace line went out (ms on m_traceClock)
 };

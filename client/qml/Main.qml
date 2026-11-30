@@ -76,6 +76,10 @@ Window {
     readonly property Item libraryView: libraryPage
     readonly property int destination: rail.current
     readonly property alias windowFrame: frame
+    // True while the system's modal move/size loop runs (WindowFrame.liveResize): during a
+    // real drag of the window the cards jump to their places instead of gliding (Library.qml,
+    // GameCard.qml).
+    readonly property bool liveResize: frame.liveResize
     readonly property alias windowControls: windowControls
     readonly property alias titleBand: titleBand
     readonly property Item navRail: rail
@@ -107,6 +111,8 @@ Window {
         // What the system shows in strips a live resize uncovers, before Qt draws them.
         background: app.color
         onSettled: report => appBackend.log("window: " + report)
+        // ASOBIA_RESIZE_TRACE=1: one line per frame of a live resize (cpp/window_frame.cpp).
+        onResizeTrace: line => appBackend.log(line)
     }
 
     Backend {

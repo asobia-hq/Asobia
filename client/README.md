@@ -555,7 +555,11 @@ approach as Windows Terminal and Microsoft's "Support snap layouts" guide):
 - `WM_ERASEBKGND` (also with the system frame): a live resize uncovers strips of the window
   before Qt draws them. Qt answers this message without painting, so Windows showed them white;
   they are painted in `WindowFrame.background`, bound to the window's colour (it follows the
-  theme and the game tints). The system's own frame parts are asked to be dark
+  theme and the game tints). A fallback now, not the fix: before Qt starts, the app asks for
+  the swapchain without the flip model (`QT_D3D_NO_FLIP=1`, set in `src/main.rs` unless the
+  user set the variable), which takes a new window size at once instead of 1-3 frames later -
+  that cut the resize steps that lagged from 77 % to 12 % (measured, 165 Hz), so the brush is
+  rarely needed. The system's own frame parts are asked to be dark
   (`DWMWA_USE_IMMERSIVE_DARK_MODE`) while that colour is dark. `WM_NCCALCSIZE` keeps the
   system's answer for what stays valid of the old client area; the strips it uncovers get this
   background too.
@@ -578,6 +582,14 @@ known to be fixed: the window now asks for a fresh frame at its final size whene
 rest, and logs what the system (`client`), Qt and the compositor (`shown`,
 `DWMWA_EXTENDED_FRAME_BOUNDS`) take its size to be. If the picture is still squeezed, the
 `window:` lines in the log tell which of the three lags behind.
+
+Two opt-in environment flags watch and tune a real drag (`cpp/window_frame.cpp`):
+`ASOBIA_RESIZE_TRACE=1` writes one line per presented frame to the log while the system's
+modal move/size loop runs (the milliseconds since the previous line, the window's size in
+device pixels), and `ASOBIA_SYNC_RESIZE=1` makes every size step render and present its frame
+before the window procedure returns - one mouse step, one presented frame. The second pumps
+events inside the window procedure, which Qt does not expect everywhere: it stays off until a
+real machine has measured what it buys, with the trace.
 
 `Theme.reducedMotion` comes from the system ("Animation effects" off on Windows): the window
 buttons then keep their colour changes and drop the shape morph.
