@@ -35,7 +35,9 @@ Item {
     //   not move when it comes (GameCard skips its glide for it).
     // - A new column count, or a jump of the width (maximise, snap, the rail growing), is a
     //   real change of the picture: the cards fly to their new places and sizes on springs
-    //   (GameCard), the same motion as after a filter change.
+    //   (GameCard), the same motion as after a filter change. Except while a real drag of the
+    //   window runs (shell.liveResize): the cards then jump, not fly, so a drag with several
+    //   column changes never leaves them mid-flight (see the live-resize part below).
     //
     // Until 27.11.2026 the steps were all there was: the cards glided on springs into each
     // step, about eight a second, which on a 165 Hz screen looked like a grid moving at a far
@@ -162,6 +164,32 @@ Item {
             layoutStep.pending = false
             page.stepTo(page.layoutFor(page.layoutWidth, page.side, false))
             page.fluid = false
+        }
+    }
+
+    // ---- a real drag of the window (the system's modal move/size loop)
+    //
+    // While it runs (WindowFrame.liveResize) the cards jump instead of gliding (GameCard):
+    // a glide takes ~340 ms, so through a drag with several column changes the cards were
+    // always in flight, at places between the layouts. Only the end brings motion back: a
+    // drag that changed the column count since it began lets the cards glide once to the
+    // final layout; one that did not leaves them alone, and the usual rest above applies.
+    readonly property bool liveResizing: shell.liveResize
+    property int liveResizeColumns: -1
+    onLiveResizingChanged: {
+        if (liveResizing) {
+            liveResizeColumns = layout.columns
+        } else {
+            const changed = liveResizeColumns >= 0 && layout.columns !== liveResizeColumns
+            liveResizeColumns = -1
+            if (changed) {
+                // The glide to the final layout is the rest itself: no step may follow it
+                // (a step would move the cards again, now without the fluid transform to
+                // hide it), so the pending one is dropped.
+                layoutStep.stop()
+                layoutStep.pending = false
+                jumpTo(layoutFor(layoutWidth, side, false))
+            }
         }
     }
 

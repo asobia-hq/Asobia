@@ -21,12 +21,20 @@
 // - WM_ERASEBKGND (either frame): a live resize uncovers strips of the window before Qt has
 //   drawn them, and Windows shows them in whatever the window's background holds, white by
 //   default (Qt answers the message without painting). They are painted in `background`, the
-//   window's own colour, instead. The swapchain Qt renders with (D3D11, flip model, no
-//   scaling) covers only the size of its last frame, so during a resize the strips beyond
-//   it show this background until the next frame.
+//   window's own colour, instead. A fallback now, not the fix: the app asks Qt for the
+//   swapchain without the flip model before it starts (QT_D3D_NO_FLIP=1, main.rs), which
+//   takes a new window size at once, so the strips that wait for a frame are rare - but a
+//   frame Qt has not drawn yet still shows this background.
+// - WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE (either frame): the system's modal move/size loop
+//   begins and ends (a real drag of the caption or an edge). Between the two `liveResize` is
+//   true: QML keeps the cards from gliding through every step (Library.qml, GameCard.qml).
+//   The loop can also run one step of it as one presented frame (ASOBIA_SYNC_RESIZE=1,
+//   syncFrame) and log every frame of it (ASOBIA_RESIZE_TRACE=1, traceFrame); both are
+//   opt-in, both measured on a real machine first.
 #include "window_frame.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QEventLoop>
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 
@@ -95,6 +103,9 @@ constexpr int kAutoHideTaskbarGap = 2;
 // screen, and this much of its width.
 constexpr int kReachableBand = 64;
 constexpr int kReachableGrip = 96;
+// syncFrame never waits longer than this for a frame: about one frame at 60 Hz, so a step of
+// the drag never blocks the window procedure for more than one.
+constexpr int kSyncFrameWaitMs = 16;
 
 // Thickness of the resize border at the window's DPI, in physical pixels.
 int resizeBorder(HWND hwnd)
@@ -141,6 +152,10 @@ WindowFrame::WindowFrame(QObject *parent)
     BOOL animations = TRUE;
     if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0))
         m_reducedMotion = !animations;
+    // The opt-in live-resize flags (syncFrame, traceFrame below), decided once at start.
+    m_syncResize = qEnvironmentVariable("ASOBIA_SYNC_RESIZE") == QLatin1String("1");
+    m_resizeTrace = qEnvironmentVariable("ASOBIA_RESIZE_TRACE") == QLatin1String("1");
+    m_traceClock.start();
 #endif
 }
 
@@ -169,6 +184,11 @@ void WindowFrame::setWindow(QQuickWindow *window)
     const HWND hwnd = reinterpret_cast<HWND>(window->winId()); // creates the native window
     m_hwnd = hwnd;
     QCoreApplication::instance()->installNativeEventFilter(this);
+    // The resize trace: frameSwapped is emitted on Qt's render thread, so traceFrame runs
+    // queued, on this (GUI) thread. Connected only while the trace is on, so a frame without
+    // the flag costs nothing.
+    if (m_resizeTrace)
+        connect(window, &QQuickWindow::frameSwapped, this, &WindowFrame::traceFrame);
     applyBackground();
     if (!m_custom)
         return; // the system frame: only the background (WM_ERASEBKGND) is ours
@@ -393,6 +413,68 @@ void WindowFrame::setMaximizePressed(bool pressed)
     emit maximizePressedChanged();
 }
 
+// Between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE (the property above). QML reads it the moment
+// the drag begins: the cards stop gliding at once (GameCard.qml), and the end of a resize
+// that changed the column count lets them glide once to the final layout (Library.qml).
+void WindowFrame::setLiveResize(bool live)
+{
+    if (m_liveResize == live)
+        return;
+    m_liveResize = live;
+    emit liveResizeChanged();
+}
+
+// ASOBIA_SYNC_RESIZE=1: one mouse step, one presented frame. During the modal move/size loop
+// the sizes arrive with the mouse, but Qt presents on its own schedule, so the frame the
+// compositor keeps shows the size of one to three steps ago and the drag moves in big uneven
+// steps (measured: 77 % of the steps lagged with the flip-model swapchain, 12 % after
+// QT_D3D_NO_FLIP, which main.rs asks for; this closes what is left). The size the modal loop
+// just set is rendered and presented here, before the window procedure returns.
+//
+// How: Qt's threaded render loop renders on its own thread, but polish and sync run on this
+// one, so the wait below pumps events (a nested QEventLoop) - without that, the render thread
+// would wait forever for a sync that cannot happen. The pump also brings the size change
+// itself to the scene: Windows sent WM_WINDOWPOSCHANGED before this WM_SIZE, so the wake-up
+// the resize posts arrives in the loop before the render thread's request for the scene.
+// Whatever presents first ends the wait: a frame that was already in flight may be it, and
+// it then shows the size of the step before, once. Bounded: never longer than
+// kSyncFrameWaitMs, never forever.
+//
+// Opt-in because pumping events inside the window procedure re-enters it (a further mouse
+// step, paint, posted events), which Qt's own code does not expect everywhere; off by
+// default, on together with ASOBIA_RESIZE_TRACE to see what it does.
+void WindowFrame::syncFrame()
+{
+    if (m_waitingFrame || !m_window)
+        return;
+    m_waitingFrame = true;
+    m_window->update();
+    QEventLoop wait;
+    QTimer::singleShot(kSyncFrameWaitMs, &wait, &QEventLoop::quit);
+    const QMetaObject::Connection swapped =
+        connect(m_window, &QQuickWindow::frameSwapped, &wait, &QEventLoop::quit);
+    wait.exec();
+    disconnect(swapped);
+    m_waitingFrame = false;
+}
+
+// ASOBIA_RESIZE_TRACE=1: one line per presented frame while the modal move/size loop runs -
+// the milliseconds since the previous line (the drag's start for the first) and the window's
+// size in device pixels, what the swapchain shows. Connected to QQuickWindow::frameSwapped
+// (see setWindow), so the spacing of the lines measures a real mouse drag, frame by frame.
+void WindowFrame::traceFrame()
+{
+    if (!m_liveResize || !m_window)
+        return;
+    const qint64 now = m_traceClock.elapsed();
+    const qreal ratio = m_window->devicePixelRatio();
+    emit resizeTrace(QStringLiteral("resize frame: %1 ms since the last, window %2x%3")
+                         .arg(now - m_traceLastMs)
+                         .arg(qRound(m_window->width() * ratio))
+                         .arg(qRound(m_window->height() * ratio)));
+    m_traceLastMs = now;
+}
+
 // Sent messages (WM_NCCALCSIZE, WM_NCHITTEST) come through Qt's window procedure; posted ones
 // (the mouse messages) through Qt's event loop, where `result` may be null and returning true
 // means the message is not dispatched at all.
@@ -420,6 +502,34 @@ bool WindowFrame::nativeEventFilter(const QByteArray &eventType, void *message, 
         GetClientRect(hwnd, &client);
         FillRect(reinterpret_cast<HDC>(msg->wParam), &client, static_cast<HBRUSH>(m_brush));
         return answer(1); // erased
+    }
+    if (msg->message == WM_ENTERSIZEMOVE || msg->message == WM_EXITSIZEMOVE) {
+        // The system's modal move/size loop begins or ends (a real drag of the caption or an
+        // edge, snapping included). Both frames: a live resize with the system frame shows
+        // the same lag and the same strips.
+        const bool live = msg->message == WM_ENTERSIZEMOVE;
+        setLiveResize(live);
+        if (m_resizeTrace)
+            m_traceLastMs = m_traceClock.elapsed(); // the first line counts from the drag's start
+        if (!live && m_custom)
+            QTimer::singleShot(0, this, [this] { settle(false); });
+        return false;
+    }
+    if (msg->message == WM_SIZE) {
+        // One mouse step, one presented frame (ASOBIA_SYNC_RESIZE=1): a window going to the
+        // taskbar shows no frame to wait for, and a step re-entered while the wait below
+        // pumps is already on its way to the screen.
+        if (m_liveResize && m_syncResize && !m_waitingFrame && msg->wParam != SIZE_MINIMIZED)
+            syncFrame();
+        if (m_custom && (msg->wParam == SIZE_MAXIMIZED || msg->wParam == SIZE_RESTORED)) {
+            // Maximised, or back from it: once Qt has taken the new size, settle (above).
+            const bool zoomed = msg->wParam == SIZE_MAXIMIZED;
+            const bool restored = m_zoomed && msg->wParam == SIZE_RESTORED;
+            if (zoomed != m_zoomed)
+                QTimer::singleShot(0, this, [this, restored] { settle(restored); });
+            m_zoomed = zoomed;
+        }
+        return false;
     }
     if (!m_custom)
         return false;
@@ -512,21 +622,6 @@ bool WindowFrame::nativeEventFilter(const QByteArray &eventType, void *message, 
         // Not to the system: it would draw an old-style caption button and track it itself.
         setMaximizePressed(true);
         return answer(0);
-    case WM_SIZE: {
-        // Maximised, or back from it: once Qt has taken the new size, settle (above).
-        const bool zoomed = msg->wParam == SIZE_MAXIMIZED;
-        const bool restored = m_zoomed && msg->wParam == SIZE_RESTORED;
-        if (msg->wParam == SIZE_MAXIMIZED || msg->wParam == SIZE_RESTORED) {
-            if (zoomed != m_zoomed)
-                QTimer::singleShot(0, this, [this, restored] { settle(restored); });
-            m_zoomed = zoomed;
-        }
-        return false;
-    }
-    case WM_EXITSIZEMOVE:
-        // The end of a drag or a live resize (snapping included).
-        QTimer::singleShot(0, this, [this] { settle(false); });
-        return false;
     case WM_NCLBUTTONUP:
         if (msg->wParam != HTMAXBUTTON)
             return false;
