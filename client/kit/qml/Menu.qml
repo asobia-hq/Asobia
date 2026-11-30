@@ -114,12 +114,17 @@ FocusScope {
     Keys.onBacktabPressed: event => { moveFocus(Window.activeFocusItem, false); event.accepted = true }
     Keys.onUpPressed: event => { moveFocus(Window.activeFocusItem, false); event.accepted = true }
     Keys.onDownPressed: event => { moveFocus(Window.activeFocusItem, true); event.accepted = true }
-    Keys.onHomePressed: event => { focusFirst(); event.accepted = true }
-    Keys.onEndPressed: event => {
-        const last = step(rows.count, false)
-        if (last)
-            last.forceActiveFocus(Qt.TabFocusReason)
-        event.accepted = true
+    // Home and End have no signals of their own in Keys: they come through onPressed.
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Home) {
+            focusFirst()
+            event.accepted = true
+        } else if (event.key === Qt.Key_End) {
+            const last = step(rows.count, false)
+            if (last)
+                last.forceActiveFocus(Qt.TabFocusReason)
+            event.accepted = true
+        }
     }
 
     Spring {
