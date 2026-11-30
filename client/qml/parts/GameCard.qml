@@ -187,7 +187,9 @@ Item {
     Component.onCompleted: {
         _lw = cardWidth
         // A card placed at 0, 0 gets no x or y change to note its place from (see onReused).
-        Qt.callLater(() => card._note())
+        // The card may be gone before this runs (a fast resize destroys it): then there is
+        // nothing to note.
+        Qt.callLater(() => { if (card) card._note() })
         if (!entered)
             playEnter(shell.entranceDelay(card))
         else if (shell.cardsArriving)

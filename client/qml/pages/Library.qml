@@ -44,6 +44,8 @@ Item {
     // an image-filled Shape must never change size every frame (it leaks in Qt 6.11 and 6.12,
     // spike S1).
     readonly property real cardWidthStep: 4
+    // Pixels of room a column count keeps past its threshold before the grid changes.
+    readonly property real columnHysteresis: 12
     // The width the layout is chosen for: the page's own, or (from the shell) the width it has
     // once the rail is still.
     property real layoutWidth: width
@@ -54,7 +56,15 @@ Item {
         const gap = Theme.gridGap
         const target = Math.max(148, Math.min(220, w / 9.5))
         const room = w - 2 * side
-        const columns = Math.max(2, Math.floor((room + gap) / (target + gap)))
+        let columns = Math.max(2, Math.floor((room + gap) / (target + gap)))
+        // Hysteresis: the count the grid has keeps a few pixels of room past its threshold, so
+        // a window edge that jitters by a pixel does not flip every card back and forth.
+        const current = layout.columns
+        if (columns === current + 1 && room < (current + 1) * (target + gap) - gap + columnHysteresis)
+            columns = current
+        else if (columns === current - 1 && room > current * (target + gap) - gap - columnHysteresis)
+            columns = current
+        columns = Math.max(2, columns)
         const exact = (room - (columns - 1) * gap) / columns
         return { columns: columns,
                  cardW: stepped ? Math.max(cardWidthStep, Math.floor(exact / cardWidthStep) * cardWidthStep) : exact }
