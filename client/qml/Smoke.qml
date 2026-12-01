@@ -3747,6 +3747,15 @@ Item {
                                     corner !== null && corner.x >= 0 && corner.y >= 0
                                     && corner.x + row.width <= shell.width && corner.y + row.height <= shell.height
                                     && menu.holds(shell.activeFocusItem))
+                        const lantern = shell.cardOf("steam-900001")
+                        const head = menu.headerItem
+                        smoke.check("menu: its header names the game (\""
+                                    + (head ? head.Accessible.name : "") + "\")",
+                                    head !== null && head.Accessible.name === "Lantern Tide, Steam")
+                        smoke.check("menu: its card is lit and marked while it is open",
+                                    lantern !== null && lantern.menuOpen && lantern.lit)
+                        smoke.check("menu: the items carry icons",
+                                    menu.items.every(i => i.icon !== undefined && i.icon !== ""))
                         smoke.shot("-menu")
                         b.smokeKey(Qt.Key_Escape, 0)
                     },
@@ -3754,8 +3763,11 @@ Item {
                     () => {
                         if (!ready)
                             return
+                        const lantern = shell.cardOf("steam-900001")
                         smoke.check("menu: Esc closes it and the focus goes back to where it was",
                                     !shell.gameMenu.open && shell.activeFocusItem === focusBefore)
+                        smoke.check("menu: closed, its card loses the mark",
+                                    lantern !== null && !lantern.menuOpen)
                         // The keyboard: the Menu key on the focused card (Clockwork Garden,
                         // a game added by hand: three items).
                         Theme.keyboard = true
@@ -3782,6 +3794,33 @@ Item {
                                     && Math.abs(menu.atY - at.y) < 1)
                         smoke.check("menu: the first item has the focus",
                                     menu.rowAt(0) !== null && menu.rowAt(0).activeFocus)
+                        smoke.shot("-menu-keys")
+                    },
+                    300,
+                    // The same menu in the other scheme (a picture to look at).
+                    () => { if (ready) Theme.setDark(!Theme.dark, false) },
+                    300,
+                    () => { if (ready) smoke.shot("-menu-keys-other") },
+                    300,
+                    () => {
+                        if (!ready)
+                            return
+                        Theme.setDark(!Theme.dark, false)
+                        b.smokeKey(Qt.Key_End, 0)
+                    },
+                    200,
+                    () => {
+                        if (!ready)
+                            return
+                        const menu = shell.gameMenu
+                        smoke.check("menu: End goes to the last item",
+                                    menu.rowAt(2) !== null && menu.rowAt(2).activeFocus)
+                        b.smokeKey(Qt.Key_Home, 0)
+                    },
+                    200,
+                    () => {
+                        if (!ready)
+                            return
                         b.smokeKey(Qt.Key_Down, 0)
                     },
                     200,
@@ -3789,7 +3828,7 @@ Item {
                         if (!ready)
                             return
                         const menu = shell.gameMenu
-                        smoke.check("menu: Down moves to the next item",
+                        smoke.check("menu: Home goes back to the first item, Down moves to the next",
                                     menu.rowAt(1) !== null && menu.rowAt(1).activeFocus)
                         b.smokeKey(Qt.Key_Escape, 0)
                     },
@@ -3834,6 +3873,14 @@ Item {
                         const menu = shell.gameMenu
                         smoke.check("menu: the first item hides the game (\"" + menu.items[0].label + "\")",
                                     menu.open && menu.items[0].label === qsTrId("game.hide"))
+                        // Quiet Orbit stands at the end of the row: with no room on the right
+                        // the panel opens to the left of the pointer.
+                        const panel = menu.menuPanel
+                        const flipped = menu.atX + panel.width + menu.edge > menu.width
+                        smoke.check("menu: near the right edge it stays in the window ("
+                                    + (flipped ? "left of the pointer" : "room enough") + ")",
+                                    panel.x >= 0 && panel.x + panel.width <= menu.width
+                                    && (!flipped || panel.x + panel.width <= menu.atX + 0.5))
                         const row = menu.rowAt(0)
                         const p = row.mapToItem(null, row.width / 2, row.height / 2)
                         b.smokePointer(1, p.x, p.y)

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 
 // A Material Symbols Rounded glyph by ligature name ("play_arrow").
 //
@@ -13,13 +14,16 @@ Text {
     property real size: Theme.iconMedium
     property bool filled: false
     property int weight: 400    // kept for call sites; the static instances are weight 400
-    // "add" (the plus) is drawn here: the bundled subset of the font has no glyph for it yet
-    // (kit/assets/fonts/NOTICE.txt). Two bars of the glyph's own measures (14 by 2 of 24).
-    readonly property bool drawn: name === "add"
+    // Icons the bundled subset of the font has no glyphs for yet (kit/assets/fonts/NOTICE.txt)
+    // are drawn here instead. "add" (the plus): two bars of the glyph's own measures (14 by 2
+    // of 24). The others are round strokes on the glyph's 24 by 24 grid (DrawnGlyphs, made by
+    // kit/tools/drawn_icons.py), always in the outline style: `filled` does not change them.
+    readonly property string drawnPath: DrawnGlyphs.paths[name] ?? ""
+    readonly property bool drawn: name === "add" || drawnPath !== ""
 
     text: drawn ? "" : name
     Repeater {
-        model: icon.drawn ? 2 : 0
+        model: icon.name === "add" ? 2 : 0
         delegate: Rectangle {
             required property int index
             readonly property real long: Math.round(icon.size * 14 / 24)
@@ -30,6 +34,27 @@ Text {
             radius: thick / 2
             color: icon.color
             antialiasing: true
+        }
+    }
+    Repeater {
+        model: icon.drawnPath !== "" ? 1 : 0
+        delegate: Shape {
+            // Laid out on the grid and scaled to the icon: the stroke scales with it.
+            width: 24
+            height: 24
+            scale: icon.size / 24
+            transformOrigin: Item.TopLeft
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: icon.color
+                strokeWidth: DrawnGlyphs.stroke
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                PathSvg {
+                    path: icon.drawnPath
+                }
+            }
         }
     }
     textFormat: Text.PlainText

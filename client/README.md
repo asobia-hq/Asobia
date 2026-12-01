@@ -206,7 +206,9 @@ card and scrolls to it. Refusals come in words, with what to do instead. The fil
 the system's (`asobia-platform`'s `file_picker`: `GetOpenFileNameW`, the system's modern
 dialog, on a thread of its own, owned by the window; no Qt module for dialogs). A daemon
 without the feature `add_games` hides the button and takes no drops. The kit's `Icon` draws
-"add" itself: the font's subset has no such glyph yet.
+"add" itself: the font's subset has no such glyph yet. It draws the card menu's icons too (an
+eye, a floppy disk, a bin; `kit/qml/DrawnGlyphs.qml`, made by `kit/tools/drawn_icons.py`) until
+the subset is made again with them.
 
 ### Saves
 
@@ -446,6 +448,10 @@ a change goes in, run `scripts/smoke.ps1` as usual.
 | library grid | Enter | opens the game page |
 | library grid | Ctrl+Enter | plays the current game (the card's quick-play button) |
 | library grid | typing | starts a search |
+| library grid | Menu, Shift+F10 | opens the card's menu at its corner (a right click opens it at the pointer) |
+| card's menu | Up, Down, Home, End | moves between its items |
+| card's menu | Enter, Space | does the item |
+| card's menu | Esc | closes it (the focus goes back to the card) |
 | sort buttons | Left, Right | another sort |
 | Filters button | Enter, Space | opens the filter sheet |
 | filter sheet | Tab, Shift+Tab | moves between its controls only |

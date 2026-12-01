@@ -76,6 +76,10 @@ Item {
     readonly property bool active: !shell.detailOpen
                                    && ((hit.hovered && !shell.scrolling && shell.hoverLive)
                                        || keyboardCurrent)
+    // The card whose menu is open (parts/GameMenu.qml) stays lit and wears a mark, so the
+    // menu plainly belongs to it; it plays no trailer and shows no play button meanwhile.
+    readonly property bool menuOpen: shell.gameMenu.openId === gameId
+    readonly property bool lit: active || menuOpen
     readonly property string fact: hidden
                                    //% "Hidden"
                                    ? qsTrId("card.hidden")
@@ -96,18 +100,23 @@ Item {
         id: lift
         motion: "spatialDefault"
         epsilon: 0.002
-        target: card.active ? 1 : 0
+        target: card.lit ? 1 : 0
     }
     Spring {
         id: corner
         motion: "spatialFast"
         epsilon: 0.05
-        target: card.active ? Theme.cornerCardActive : Theme.cornerLarge
+        target: card.lit ? Theme.cornerCardActive : Theme.cornerLarge
     }
     Spring {
         id: tone
         motion: "effectsDefault"
-        target: card.active ? 1 : 0
+        target: card.lit ? 1 : 0
+    }
+    Spring {
+        id: mark
+        motion: "effectsFast"
+        target: card.menuOpen ? 1 : 0
     }
     // Reflow (FLIP): the slot moves at once, the body springs over from where it was.
     Spring { id: moveX; motion: "spatialDefault"; epsilon: 0.5 }
@@ -233,7 +242,7 @@ Item {
         enterDelay.stop()
         entered = true
         previewing = false
-        lift.snap(); corner.snap(); tone.snap(); moveX.snap(); moveY.snap(); enter.snap(); resize.snap(); sink.snap()
+        lift.snap(); corner.snap(); tone.snap(); mark.snap(); moveX.snap(); moveY.snap(); enter.snap(); resize.snap(); sink.snap()
         _lx = NaN
         _lw = NaN
         _lastId = ""
@@ -368,6 +377,21 @@ Item {
             y: container.y - gap - thickness
             targetRadius: container.radius
             shown: card.keyboardCurrent
+        }
+        // The mark of the card whose menu is open: the lit container outlined in the
+        // primary colour.
+        Rectangle {
+            x: container.x
+            y: container.y
+            width: container.width
+            height: container.height
+            radius: container.radius
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.primary
+            antialiasing: true
+            opacity: Math.max(0, Math.min(1, mark.value))
+            visible: opacity > 0.01
         }
 
         // The cover keeps its size and only scales. While its game's page is open (and while
@@ -509,7 +533,7 @@ Item {
                 id: titleMarquee
                 width: parent.width
                 role: "titleSmall"
-                emphasized: card.active
+                emphasized: card.lit
                 active: card.active
                 text: card.name
                 color: Theme.over(Theme.contentSurface, Theme.contentSecondaryContainer, Math.max(0, Math.min(1, tone.value)))
