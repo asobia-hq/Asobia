@@ -60,6 +60,18 @@ pub struct Session {
     pub end_reason: Option<EndReason>,
 }
 
+/// What all of a game's own sessions add up to, for the game's history
+/// page (the sessions themselves come as a page, see
+/// [`Reader::recent_sessions_of_game`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionTotals {
+    pub count: u64,
+    /// Seconds played over all sessions (saturating).
+    pub total_s: u64,
+    /// The longest single session, in seconds.
+    pub longest_s: u64,
+}
+
 /// One store count of a game, as [`Reader::imported_playtimes_of_game`]
 /// gives it: which account, how long, when last.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,6 +360,40 @@ impl Reader<'_> {
     /// The sessions of a game, oldest first.
     pub fn sessions_of_game(&self, game: &GameKey) -> Result<Vec<Session>> {
         self.sessions("WHERE game_key = ?1", [game.as_str()])
+    }
+
+    /// The newest `limit` sessions of a game, newest first.
+    pub fn recent_sessions_of_game(&self, game: &GameKey, limit: u32) -> Result<Vec<Session>> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT {COLUMNS} FROM play_session WHERE game_key = ?1
+             ORDER BY started_at DESC, id DESC LIMIT ?2"
+        ))?;
+        let raws = stmt
+            .query_map(
+                params![game.as_str(), i64::from(limit)],
+                RawSession::from_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        raws.into_iter().map(RawSession::into_session).collect()
+    }
+
+    /// The count, total and longest of all of a game's own sessions.
+    pub fn session_totals(&self, game: &GameKey) -> Result<SessionTotals> {
+        // Summed here with saturation, as in `playtime` (SQLite's sum() can overflow).
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT played_s FROM play_session WHERE game_key = ?1")?;
+        let rows = stmt
+            .query_map([game.as_str()], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut totals = SessionTotals::default();
+        for seconds in rows {
+            let seconds = count_from_db(TABLE, seconds)?;
+            totals.count += 1;
+            totals.total_s = totals.total_s.saturating_add(seconds);
+            totals.longest_s = totals.longest_s.max(seconds);
+        }
+        Ok(totals)
     }
 
     /// Every session that has not ended.

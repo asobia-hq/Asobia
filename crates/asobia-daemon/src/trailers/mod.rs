@@ -58,6 +58,7 @@ use std::time::{Duration, Instant};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
+use asobia_rpc::methods::tabs::AboutText;
 
 use crate::log::Log;
 use media::{Answer, Caps, MediaCache, MediaError};
@@ -210,6 +211,22 @@ impl Trailers {
             cleared.freed_bytes, cleared.left_bytes
         ));
         cleared
+    }
+
+    /// The store's text of a Steam app (`game.about`): from the cache, else
+    /// asked of the store under the same rate limit and network switch as
+    /// the movie list (switched off, only a text already in the cache is
+    /// given).
+    pub fn about_of_steam_app(
+        &self,
+        appid: &str,
+        lang: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<AboutText>, RpcError> {
+        if !self.downloads_on() {
+            return Ok(self.store.about_cached_only(appid, lang));
+        }
+        self.store.about_of_steam_app(appid, lang, cancelled)
     }
 
     /// The trailer of a Steam app; see the module docs. `playing`: the window

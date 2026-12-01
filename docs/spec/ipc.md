@@ -237,6 +237,11 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   a method or rely on a field newer than `min(client minor, daemon minor)`.
   Unknown fields are ignored both ways; `features` lists optional parts of
   this daemon.
+- Minor versions so far: 1.1 `game.install` and `game.trailer`; 1.2
+  `settings.*` and the trailer cache; 1.3 `game.get`; 1.4 `game.launch`
+  and `jobs.cancel`; 1.5 adding games (`library.inspect`, `library.add`);
+  1.6 saves, `library.identify` and the card menu's `game_actions`; 1.7
+  `game.sessions` (feature `history`) and `game.about` (feature `about`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -461,6 +466,8 @@ client does not know read as `unknown`.
 | `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool}` | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
+| `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
+| `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params` |
@@ -524,6 +531,21 @@ type GameDetails = {
   logo?: string,               // 1.3: the game's logo, a picture with transparency, see below
 }
 type PlayState = "idle" | "launching" | "running" | "exiting"
+
+type PlaySession = {            // 1.7: game.sessions
+  started_at: Time,
+  ended_at?: Time,             // missing while the session still runs
+  played_s: u64,               // seconds the game really ran (sleep left out)
+}
+type GameAbout = {              // 1.7: game.about, all of it plain text
+  description?: string,        // at most 2000 characters, a line break between lines
+  developers: string[],        // at most 10 of at most 100 characters
+  publishers: string[],
+  release?: string,            // as the store writes it ("12 Nov, 2026"), not a date to parse
+  genres: string[],
+  requirements_min?: string,   // "Label: value" lines, at most 2000 characters
+  requirements_rec?: string,
+}
 
 type SaveLocations = {         // 1.6: saves.locations
   game: GameId,
@@ -775,6 +797,71 @@ first ask (0.4 to 0.8 s of it Qt opening the view), the download ended
 after 22, 35 and 87 s, and before this step the window showed the first
 frame only then (22.5, 36.6 and 87.1 s); a trailer from the cache shows
 at once.
+
+**Game history** (1.7, feature `history`). `game.sessions` answers the
+game page's History tab from the daemon's own database (`play_session`,
+see `store.md`); it asks no network and no store client.
+
+- `sessions` are the game's own sessions (the ones Asobia saw, not a
+  store's play-time count), newest first by start, at most `limit` of them
+  (200 when missing, 1000 at most: a larger `limit` is clamped, `0` gives
+  none).
+- `count`, `total_s` and `longest_s` are over **all** the game's sessions,
+  not only the page. `total_s` adds up with saturation.
+- A session that still runs has no `ended_at`; its `played_s` is as of the
+  last heartbeat. A session that was cut off by a crash was closed at its
+  last heartbeat when the daemon started again, so it has an end.
+- A game with no sessions gives an empty list and zeros. A game the
+  library does not show is `library.unknown_game`; a hidden one is shown.
+
+**About a game** (1.7, feature `about`). `game.about` gives a Steam game's
+store text for the game page's About tab. Only for a game with a Steam copy
+(the app id is the copy's); any other game answers `{}` (no `about`).
+
+1. **The request.** `https://store.steampowered.com/api/appdetails?appids=<id>&l=<language>`
+   (no key, no cookies), through the same network module, pinned host,
+   size limit (2 MiB) and rate limit as the movie list of `game.trailer`
+   (they draw on one allowance: a burst of 4, then one every 1.5 s;
+   `net.rate_limited` beyond). One request per app and language at a time.
+   `lang` is a BCP 47 tag; its primary part picks the store's language:
+   `en` english, `ru` russian, `zh` schinese (`zh-TW`, `zh-HK`, `zh-Hant`
+   tchinese), `es` spanish (`es-419` and the Latin American regions latam),
+   `pt` brazilian (`pt-PT` portuguese), `de` german, `fr` french, `ja`
+   japanese, `ko` koreana. Missing or anything else: english. The tag
+   itself never goes into the URL.
+2. **The text.** `short_description` (else `about_the_game`) is the
+   `description`; `developers`, `publishers`, `release_date.date`,
+   `genres[].description`, and `pc_requirements.minimum` / `.recommended`
+   (Steam sends `[]` for an app that lists none) fill the other fields. The
+   store sends HTML; the daemon makes it **plain text**
+   (`crates/asobia-daemon/src/plain_text.rs`): tags and comments are
+   removed (with the text of `script` and `style`; a tag that never closes
+   drops the rest), `<br>`, `<li>`, `<p>` and the like become line breaks,
+   entities are decoded once (`&amp;lt;` is the text `&lt;`), control
+   characters but the line break and bidi controls are removed, runs of spaces and
+   of blank lines collapse. A requirements block loses its leading
+   "Minimum:" or "Recommended:" heading (any first line that is only a
+   short label ending in a colon) and keeps the "Label: value" lines. Bounds,
+   cut on a character boundary: 2000 characters for the description and for
+   each requirements text, at most 10 items of at most 100 characters in
+   each list and for `release`. No HTML and no URL of a tag's attribute
+   reaches the window; a link written in the text itself is only text.
+3. **The cache.** `cache/steam-about/<appid>-<language>.json` in the data
+   folder: the parsed, plain result, 14 days; an app the store does not
+   know (or with no text) 1 day (`{}`); a failure 10 minutes
+   (`net.unavailable` without asking again). A fresh file is served with no
+   network. The file is the user's to change: it is cut to the bounds again
+   when read.
+4. **No `pending`.** The request is made inside the call, with the
+   network module's 5 s to connect and 10 s to answer (an answer is some
+   kilobytes; a trailer, which downloads for minutes in the background, is
+   the case for `pending`). The field is reserved: a daemon of this
+   version never sends it, a window treats `pending: true` as "ask again
+   in a moment".
+5. **Network off.** With `trailers.download` off the daemon asks nothing:
+   a fresh cached text is given, anything else is `{}`.
+
+The log gets no app id, no URL and no text.
 
 **Settings** (1.2). The daemon owns the user's settings and keeps them in
 its database (`setting` table, one row per key, see `store.md`); the
@@ -1131,16 +1218,19 @@ which is always correct, only less live.
   `saves.list`, `saves.locations`, `saves.pin`, `saves.restore.plan`,
   `saves.restore`, `saves.undo` and `saves.snapshot`,
   `library.identify`, and the `game_actions` methods `game.set_hidden`,
-  `game.remove` and `game.set_no_saves` so far; its hello names the features
+  `game.remove` and `game.set_no_saves`, and (1.7) `game.sessions` and
+  `game.about` so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games`, `saves`, `identify` and `game_actions`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves`, `identify`, `game_actions`, `history` and `about`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
-  the 1.5 ones only from minor 5, the 1.6 ones only from minor 6.
+  the 1.5 ones only from minor 5, the 1.6 ones only from minor 6, the 1.7
+  ones only from minor 7.
   `saves.snapshot` too (1.6). The in-process fake daemon of the window
   answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
   `library.inspect`, `library.add`, `library.identify`, the 1.6
-  `saves.*` methods and the `game_actions` methods with made-up data.
+  `saves.*` methods, the `game_actions` methods and the 1.7 `game.sessions`
+  and `game.about` with made-up data.
 - Guessing a game added by hand (1.6, `library.identify`, a prototype,
   `crates/asobia-daemon/src/identify.rs`): the ludusavi manifest by the
   names of the program's folders (its install folder) and by the title,

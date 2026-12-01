@@ -5,7 +5,8 @@
 //! `game.launch` and `jobs.cancel` (`launch/`), (protocol 1.5)
 //! `library.inspect` and `library.add` (`manual.rs`), and (protocol 1.6)
 //! `game.set_hidden`, `game.remove` and `game.set_no_saves` (`library.rs`,
-//! `manual.rs`; the handshake is the server's own). Every other method is
+//! `manual.rs`; the handshake is the server's own), and (protocol 1.7)
+//! `game.sessions` and `game.about`. Every other method is
 //! `rpc.method_not_found`; the hello names the optional features
 //! [`FEATURES`], so the window offers only what is there.
 
@@ -36,6 +37,10 @@ use asobia_rpc::methods::saves::{
 use asobia_rpc::methods::settings::{
     SettingsGet, SettingsGetParams, SettingsGetResult, SettingsSet, SettingsSetParams,
     SettingsSetResult,
+};
+use asobia_rpc::methods::tabs::{
+    GameAbout, GameAboutParams, GameAboutResult, GameSessions, GameSessionsParams,
+    GameSessionsResult,
 };
 use asobia_rpc::{CallContext, Router, RpcError};
 
@@ -74,6 +79,10 @@ pub const FEATURES: &[&str] = &[
     // 1.6: `game.set_hidden`, `game.remove` and `game.set_no_saves`, and
     // `library.list`'s `include_hidden` (library.rs, manual.rs).
     "game_actions",
+    // 1.7: `game.sessions` (library.rs).
+    "history",
+    // 1.7: `game.about` (trailers/store/about.rs).
+    "about",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -95,6 +104,7 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
     let router = add_game_methods(Arc::clone(&library), &services);
     let router = game_action_methods(router, Arc::clone(&library), &services);
     let router = saves_methods(router, Arc::clone(&library), &services);
+    let router = tab_methods(router, Arc::clone(&library), &services);
     base_router(router, library, services)
 }
 
@@ -122,6 +132,48 @@ fn game_action_methods(router: Router, library: Arc<Library>, services: &Service
             saver
                 .set_no_saves(&params.game, params.no_saves)
                 .map(|()| NoResult {})
+        })
+}
+
+/// `game.sessions` and `game.about` (protocol 1.7): what the game page's
+/// history and about tabs show.
+fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Router {
+    let history = Arc::clone(&library);
+    let history_log = Arc::clone(&services.log);
+    let (about_library, about_services) = (library, services.clone());
+    router
+        .method::<GameSessions, _>(move |params: GameSessionsParams, ctx| {
+            ready(&history, ctx)?;
+            match history.sessions(&params.game, params.page_size()) {
+                Ok(result) => Ok::<GameSessionsResult, RpcError>(result),
+                Err(None) => Err(RpcError::new(codes::UNKNOWN_GAME)),
+                Err(Some(e)) => {
+                    history_log.line(&format!("history: cannot read the store: {}", e.key()));
+                    Err(RpcError::internal())
+                }
+            }
+        })
+        .method::<GameAbout, _>(move |params: GameAboutParams, ctx| {
+            ready(&about_library, ctx)?;
+            let about = match about_library.steam_app(&params.game) {
+                Ok(Some(app)) => about_services.trailers.about_of_steam_app(
+                    &app.appid,
+                    params.lang.as_deref(),
+                    &|| ctx.is_cancelled(),
+                )?,
+                Ok(None) => None,
+                Err(None) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
+                Err(Some(e)) => {
+                    about_services
+                        .log
+                        .line(&format!("about: cannot read the library: {}", e.key()));
+                    return Err(RpcError::internal());
+                }
+            };
+            Ok(GameAboutResult {
+                about,
+                pending: false,
+            })
         })
 }
 

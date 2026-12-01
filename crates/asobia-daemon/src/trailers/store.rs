@@ -29,6 +29,8 @@ use serde_json::Value;
 
 use crate::log::Log;
 
+mod about;
+
 /// The store's API host.
 pub const STORE_HOST: &str = "store.steampowered.com";
 
@@ -109,6 +111,10 @@ impl Entry {
     }
 }
 
+/// What is being asked: an app and a kind (`""` for its movies, a Steam
+/// language for its text).
+type AskKey = (u32, &'static str);
+
 /// The store's movie data, for one daemon run.
 pub struct StoreData {
     fetch: Arc<dyn Fetch>,
@@ -117,7 +123,7 @@ pub struct StoreData {
     dir: Option<PathBuf>,
     /// One lock per app being asked: two lookups of one game make one
     /// request, and a slow answer for one game holds up no other.
-    asking: Mutex<HashMap<u32, Arc<Mutex<()>>>>,
+    asking: Mutex<HashMap<AskKey, Arc<Mutex<()>>>>,
     log: Arc<Log>,
 }
 
@@ -153,20 +159,60 @@ impl StoreData {
         if let Some(entry) = self.cached(appid, unix_now()) {
             return answer(&entry);
         }
+        self.exclusive((appid, ""), cancelled, || {
+            // Another lookup of this app may have asked meanwhile.
+            if let Some(entry) = self.cached(appid, unix_now()) {
+                return answer(&entry);
+            }
+            if !self.limit.try_take() {
+                self.log.line("store data: held back by the rate limit");
+                return Err(RpcError::new(codes::NET_RATE_LIMITED));
+            }
+            let entry = self.ask_store(appid);
+            self.keep(appid, &entry);
+            answer(&entry)
+        })
+    }
+
+    /// Runs `run` while no other call holds `key` (an app and what is asked
+    /// of it: movies or one language's text), so two lookups of one thing
+    /// make one request and a slow answer holds up nothing else.
+    /// `rpc.cancelled` when `cancelled` says so while it waits.
+    fn exclusive<T>(
+        &self,
+        key: AskKey,
+        cancelled: &dyn Fn() -> bool,
+        run: impl FnOnce() -> Result<T, RpcError>,
+    ) -> Result<T, RpcError> {
         let lock = {
             let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
-            Arc::clone(asking.entry(appid).or_default())
+            Arc::clone(asking.entry(key).or_default())
         };
-        let result = self.lookup_holding(appid, &lock, cancelled);
+        let result = Self::hold(&lock, cancelled).and_then(|_this_one| run());
         // The last one out takes the lock away (the map stays small).
         let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
-        if asking
-            .get(&appid)
-            .is_some_and(|l| Arc::strong_count(l) == 2)
-        {
-            asking.remove(&appid);
+        if asking.get(&key).is_some_and(|l| Arc::strong_count(l) == 2) {
+            asking.remove(&key);
         }
         result
+    }
+
+    fn hold<'a>(
+        lock: &'a Mutex<()>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<std::sync::MutexGuard<'a, ()>, RpcError> {
+        loop {
+            match lock.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if cancelled() {
+                        return Err(RpcError::cancelled());
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
     }
 
     /// The answer of the cache alone, `None` when it has none that is
@@ -176,37 +222,6 @@ impl StoreData {
         let appid = strict_appid(appid)?;
         let entry = self.cached(appid, unix_now())?;
         Some(answer(&entry).ok().flatten())
-    }
-
-    fn lookup_holding(
-        &self,
-        appid: u32,
-        lock: &Mutex<()>,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Option<String>, RpcError> {
-        let _this_app = loop {
-            match lock.try_lock() {
-                Ok(guard) => break guard,
-                Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    if cancelled() {
-                        return Err(RpcError::cancelled());
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-            }
-        };
-        // Another lookup of this app may have asked meanwhile.
-        if let Some(entry) = self.cached(appid, unix_now()) {
-            return answer(&entry);
-        }
-        if !self.limit.try_take() {
-            self.log.line("store data: held back by the rate limit");
-            return Err(RpcError::new(codes::NET_RATE_LIMITED));
-        }
-        let entry = self.ask_store(appid);
-        self.keep(appid, &entry);
-        answer(&entry)
     }
 
     fn ask_store(&self, appid: u32) -> Entry {

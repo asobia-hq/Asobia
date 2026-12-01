@@ -39,10 +39,11 @@
 //! | `identify` | `library.identify` (a prototype): what a game added by hand may be, from the ludusavi manifest or the Steam store |
 //! | `ludusavi` | the ludusavi manifest: downloaded at most once a day into the data folder, read on a thread |
 //! | `save_sources` | where saves are when nobody gave rules: Steam Cloud of the last scan, the ludusavi manifest |
-//! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*` |
+//! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*`, `game.sessions`, `game.about` |
 //! | `install` | `game.install`: `steam://install/<appid>` through the system's link handler |
 //! | `launch` | `game.launch`, `jobs.cancel`: the launch pipeline on a thread per game, the providers that launch, where the saves are |
-//! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing |
+//! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing; `game.about`: the store's text (`trailers/store/about.rs`) |
+//! | `plain_text` | the store's HTML as plain text, bounded (`game.about`) |
 //! | `settings` | `settings.get` / `settings.set`: the allowlist's keys in the database; the network switch of trailers |
 //! | `log` | `logs/daemon.log`, lines without paths, titles or account names |
 
@@ -58,6 +59,7 @@ pub mod log;
 pub mod ludusavi;
 pub mod manual;
 pub mod methods;
+pub mod plain_text;
 pub mod quiet;
 pub mod save_sources;
 pub mod serve;

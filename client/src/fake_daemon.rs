@@ -161,6 +161,9 @@ pub fn start_with(
             crate::add_game::FEATURE_IDENTIFY.into(),
             // The card menu (protocol 1.6): hiding, removing, "no saves", below.
             "game_actions".into(),
+            // The History and About tabs (protocol 1.7): made-up answers, `fake_tabs.rs`.
+            crate::daemon_link::FEATURE_HISTORY.into(),
+            crate::daemon_link::FEATURE_ABOUT.into(),
         ],
     };
     let server = Server::new(router(mode, stream), info);
@@ -389,7 +392,9 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
     let (list_plays, get_plays, cancel_plays) =
         (Arc::clone(&plays), Arc::clone(&plays), Arc::clone(&plays));
     let saves_page = Arc::clone(&saves);
-    crate::fake_saves::methods(crate::fake_add::methods(Router::new()), saves_page)
+    let tabs_library = Arc::clone(&saves_page);
+    let router = crate::fake_saves::methods(crate::fake_add::methods(Router::new()), saves_page);
+    crate::fake_tabs::methods(router, tabs_library, mode)
         .method::<GameLaunch, _>(move |params: GameLaunchParams, ctx| {
             let game = find(
                 &with_actions(&crate::fake_add::with_added(&launchable), &launch_actions),

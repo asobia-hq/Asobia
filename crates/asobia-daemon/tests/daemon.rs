@@ -47,6 +47,7 @@ use asobia_rpc::methods::media::{TrailerCacheClear, TrailerCacheGet};
 use asobia_rpc::methods::settings::{
     SettingsGet, SettingsGetParams, SettingsSet, SettingsSetParams,
 };
+use asobia_rpc::methods::tabs::{GameAbout, GameAboutParams, GameSessions, GameSessionsParams};
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, Limits, StreamTransport};
 use asobia_store::Store;
@@ -95,6 +96,15 @@ impl Fetch for FakeStore {
             };
         }
         self.asked.fetch_add(1, Ordering::AcqRel);
+        // The store's text of app 70 (made up), in the language asked.
+        if let Some(language) =
+            url.strip_prefix("https://store.steampowered.com/api/appdetails?appids=70&l=")
+        {
+            return Ok(format!(
+                r#"{{"70":{{"success":true,"data":{{"short_description":"Made up <b>text</b> ({language})","developers":["Dev"],"genres":[{{"description":"Indie"}}]}}}}}}"#
+            )
+            .into_bytes());
+        }
         if url.contains("appids=70&") {
             return Ok(format!(
                 r#"{{"70":{{"success":true,"data":{{"movies":[{{"hls_h264":"{VIDEO}/hls_264_master.m3u8?t=1","highlight":true}}]}}}}}}"#
@@ -481,6 +491,109 @@ fn the_trailer_comes_from_the_store_once_and_then_from_the_cache() {
     for secret in ["steamstatic", "steampowered", "m3u8", "appids"] {
         assert!(!log.contains(secret), "{log}");
     }
+}
+
+#[test]
+fn the_about_text_comes_from_the_store_once_per_language_then_from_the_cache() {
+    let s = setup("about");
+    let (_opener, store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    assert!(asobia_daemon::methods::FEATURES.contains(&"about"));
+    let about = |id: &str, lang: Option<&str>| {
+        client.call::<GameAbout>(&GameAboutParams {
+            game: GameId(id.into()),
+            lang: lang.map(str::to_owned),
+        })
+    };
+    let ru = about("steam-70", Some("ru")).unwrap();
+    let text = ru.about.unwrap();
+    assert_eq!(text.description.as_deref(), Some("Made up text (russian)"));
+    assert_eq!(
+        (text.developers, text.genres),
+        (vec!["Dev".into()], vec!["Indie".into()])
+    );
+    assert!(!ru.pending);
+    about("steam-70", Some("ru")).unwrap();
+    assert_eq!(store.asked.load(Ordering::Acquire), 1, "cached");
+    let en = about("steam-70", None).unwrap().about.unwrap();
+    assert_eq!(en.description.as_deref(), Some("Made up text (english)"));
+    assert_eq!(store.asked.load(Ordering::Acquire), 2);
+    // The store does not answer for app 10: unavailable. A game that is not in the library: unknown.
+    assert_eq!(error_kind(about("steam-10", None)), "net.unavailable");
+    assert_eq!(error_kind(about("steam-404", None)), "library.unknown_game");
+    // With the network off, a text in the cache is still given; any other is none, nothing asked.
+    client
+        .call::<SettingsSet>(&SettingsSetParams {
+            key: "trailers.download".into(),
+            value: serde_json::json!(false),
+        })
+        .unwrap();
+    let asked = store.asked.load(Ordering::Acquire);
+    assert!(about("steam-70", Some("ru")).unwrap().about.is_some());
+    assert!(about("steam-70", Some("de")).unwrap().about.is_none());
+    assert_eq!(store.asked.load(Ordering::Acquire), asked);
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+    assert!(s.data.join("cache/steam-about/70-russian.json").is_file());
+    let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
+    for secret in ["steampowered", "appids", "Made up"] {
+        assert!(!log.contains(secret), "{log}");
+    }
+}
+
+#[test]
+fn the_history_is_read_from_the_database_newest_first_with_totals_over_all() {
+    let s = setup("history");
+    std::fs::create_dir_all(&s.data).unwrap();
+    let store = Store::open(&s.data.join("asobia.db")).unwrap();
+    sync_steam(&store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
+    let key = asobia_saves::GameKey::new("steam-10").unwrap();
+    let first: jiff::Timestamp = "2026-10-01T10:00:00Z".parse().unwrap();
+    for (i, played) in [600u64, 7200, 60].into_iter().enumerate() {
+        let id = uuid::Uuid::now_v7();
+        let start = first + jiff::SignedDuration::from_hours(24 * i as i64);
+        let end = start + jiff::SignedDuration::from_secs(played as i64);
+        let key = key.clone();
+        store
+            .write(move |w| {
+                w.start_session(id, &key, None, asobia_store::SessionOrigin::Asobia, start)?;
+                w.end_session(id, end, played, asobia_store::EndReason::Exited)
+            })
+            .unwrap();
+    }
+    store.close().unwrap();
+    let (_opener, store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    assert!(asobia_daemon::methods::FEATURES.contains(&"history"));
+    let sessions = |id: &str, limit: Option<u32>| {
+        client.call::<GameSessions>(&GameSessionsParams {
+            game: GameId(id.into()),
+            limit,
+        })
+    };
+    let all = sessions("steam-10", None).unwrap();
+    let played: Vec<u64> = all.sessions.iter().map(|x| x.played_s).collect();
+    assert_eq!(played, [60, 7200, 600], "newest first");
+    assert!(all.sessions.iter().all(|x| x.ended_at.is_some()));
+    assert_eq!((all.count, all.total_s, all.longest_s), (3, 7860, 7200));
+    // A short page still counts everything.
+    let page = sessions("steam-10", Some(1)).unwrap();
+    assert_eq!(page.sessions.len(), 1);
+    assert_eq!((page.count, page.total_s), (3, 7860));
+    // A game never played through Asobia: nothing, and no store was asked.
+    let none = sessions("steam-70", None).unwrap();
+    assert!(none.sessions.is_empty() && none.count == 0 && none.total_s == 0);
+    assert_eq!(
+        error_kind(sessions("steam-404", None)),
+        "library.unknown_game"
+    );
+    assert_eq!(store.asked.load(Ordering::Acquire), 0);
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
 }
 
 /// Settings over the channel: checked, stored, still there after a restart; the network

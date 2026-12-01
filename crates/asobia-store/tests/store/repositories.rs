@@ -997,6 +997,37 @@ fn sessions_of_a_game_are_its_own_in_order() {
 }
 
 #[test]
+fn the_history_page_is_newest_first_and_the_totals_cover_every_session() {
+    let s = TempStore::new();
+    add_game(&s, "local-a");
+    add_game(&s, "local-b");
+    let base = at("2026-11-01T10:00:00Z");
+    for (i, game) in ["local-a", "local-a", "local-b", "local-a"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = Uuid::now_v7();
+        let t = base + jiff::SignedDuration::from_hours(i as i64 * 24);
+        let played = [100u64, 900, 5, 40][i];
+        let end = t + jiff::SignedDuration::from_secs(played as i64);
+        s.write(move |w| {
+            w.start_session(id, &key(game), None, SessionOrigin::Asobia, t)?;
+            w.end_session(id, end, played, EndReason::Exited)
+        });
+    }
+    let page = s.read(|r| r.recent_sessions_of_game(&key("local-a"), 2));
+    let played: Vec<u64> = page.iter().map(|x| x.played_s).collect();
+    assert_eq!(played, [40, 900]);
+    let totals = s.read(|r| r.session_totals(&key("local-a")));
+    assert_eq!(
+        (totals.count, totals.total_s, totals.longest_s),
+        (3, 1040, 900)
+    );
+    let other = s.read(|r| r.session_totals(&key("local-b")));
+    assert_eq!((other.count, other.total_s), (1, 5));
+}
+
+#[test]
 fn a_store_count_belongs_to_one_card_even_if_the_app_is_on_two() {
     // The same Steam app attached to two cards: the account's own copy on
     // one, the shared install on the other.

@@ -33,6 +33,7 @@ use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
 use asobia_rpc::methods::saves::{SnapshotKind, SnapshotSummary};
+use asobia_rpc::methods::tabs::{GameSessionsResult, PlaySession};
 use asobia_rpc::methods::{GameId, SnapshotId};
 use asobia_saves::{GameKey, SnapshotKind as ManifestKind};
 use asobia_store::{Game, Reader, SnapshotRow, Store, StoreError, StoredCopy};
@@ -211,6 +212,40 @@ impl Library {
                 .iter()
                 .any(|c| matches!(c.record.install, InstallState::Installed(_))),
         }))
+    }
+
+    /// A game's play sessions for its history tab (`game.sessions`): the
+    /// newest `limit`, and the count, total and longest over all of them.
+    /// `Err(None)` for a game the library does not show, `Err(Some(e))`
+    /// when the store could not be read.
+    pub fn sessions(
+        &self,
+        id: &GameId,
+        limit: u32,
+    ) -> Result<GameSessionsResult, Option<StoreError>> {
+        let key = self.listed_key(id).map_err(|_| None)?;
+        let (rows, totals) = self
+            .store
+            .read(|r| {
+                Ok((
+                    r.recent_sessions_of_game(&key, limit)?,
+                    r.session_totals(&key)?,
+                ))
+            })
+            .map_err(Some)?;
+        Ok(GameSessionsResult {
+            sessions: rows
+                .iter()
+                .map(|s| PlaySession {
+                    started_at: s.started_at,
+                    ended_at: s.ended_at,
+                    played_s: s.played_s,
+                })
+                .collect(),
+            count: u32::try_from(totals.count).unwrap_or(u32::MAX),
+            total_s: totals.total_s,
+            longest_s: totals.longest_s,
+        })
     }
 
     /// A game the library's view lists, as a vault key: hidden ones count

@@ -576,6 +576,8 @@ Item {
                 smoke.shell.resetFilters()
             }
             smoke.check("all games shown", b.count === b.total)
+            if (smoke.ordinary)
+                tabsProbe.start()
             if (smoke.fake === "hostile")
                 smoke.check("duplicate id dropped: " + b.total, b.total === 12)
             if (smoke.fake === "big") {
@@ -592,6 +594,33 @@ Item {
                 tintBench.start()
             else
                 walk.start()
+        }
+    }
+
+    // The game page's History and About tabs ask the daemon (protocol 1.7); the fake daemon
+    // answers both as JSON. Only the data is checked here, the tabs have their own walk.
+    QtObject {
+        id: tabsProbe
+        function start() {
+            smoke.check("tabs: the daemon offers history and about",
+                        smoke.backend.canHistory && smoke.backend.canAbout)
+            smoke.backend.requestHistory("steam-900001")
+            smoke.backend.requestAbout("steam-900001", "en")
+        }
+        property Connections answers: Connections {
+            target: smoke.backend
+            function onHistoryReady(id, json) {
+                const h = JSON.parse(json)
+                smoke.check("tabs: history answers with sessions, newest first (" + h.count + ")",
+                            id === "steam-900001" && Array.isArray(h.sessions) && h.count > 1
+                            && h.sessions[0].started_at > h.sessions[1].started_at)
+            }
+            function onAboutReady(id, json) {
+                const a = JSON.parse(json)
+                smoke.check("tabs: about answers with plain text",
+                            id === "steam-900001" && typeof a.about.description === "string"
+                            && a.about.genres.length > 0)
+            }
         }
     }
 

@@ -77,6 +77,7 @@ pub use restores::{RestoreRecord, RestoreState};
 pub use save_rules::SaveConfig;
 pub use sessions::{
     EndReason, ImportedPlaytime, MAX_SESSION_SECONDS, Playtime, Session, SessionOrigin,
+    SessionTotals,
 };
 pub use snapshots::{IndexGeneration, SnapshotRow};
 pub use store::{Health, Store};

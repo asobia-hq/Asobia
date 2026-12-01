@@ -38,6 +38,10 @@ use asobia_rpc::methods::media::{
 use asobia_rpc::methods::settings::{
     SettingsGet, SettingsGetParams, SettingsSet, SettingsSetParams,
 };
+use asobia_rpc::methods::tabs::{
+    GameAbout, GameAboutParams, GameAboutResult, GameSessions, GameSessionsParams,
+    GameSessionsResult,
+};
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, StreamTransport, Transport};
 use serde_json::{Map, Value};
@@ -62,6 +66,13 @@ pub const FEATURE_LAUNCH: &str = "launch";
 pub const FEATURE_GAME_ACTIONS: &str = "game_actions";
 /// The minor version of the `game_actions` methods (1.6).
 pub const GAME_ACTIONS_MINOR: u32 = 6;
+
+/// The hello feature of a daemon that answers `game.sessions` (protocol 1.7).
+pub const FEATURE_HISTORY: &str = "history";
+/// The hello feature of a daemon that answers `game.about` (protocol 1.7).
+pub const FEATURE_ABOUT: &str = "about";
+/// The minor version of `game.sessions` and `game.about` (1.7).
+pub const TABS_MINOR: u32 = 7;
 
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
@@ -131,6 +142,61 @@ pub fn details(link: &Link, id: &str) -> Result<GameDetails, LinkError> {
     link.client
         .call::<GameGet>(&params)
         .map_err(LinkError::Call)
+}
+
+/// Whether the daemon answers the game page's History tab (protocol 1.7, feature `history`).
+pub fn can_history(link: &Link) -> bool {
+    supports_since(link, TABS_MINOR, FEATURE_HISTORY)
+}
+
+/// Whether the daemon answers the game page's About tab (protocol 1.7, feature `about`).
+pub fn can_about(link: &Link) -> bool {
+    supports_since(link, TABS_MINOR, FEATURE_ABOUT)
+}
+
+/// `game.sessions`: the game's newest play sessions and the totals over all of them (the
+/// daemon's default page, 200 sessions).
+pub fn sessions(link: &Link, id: &str) -> Result<GameSessionsResult, LinkError> {
+    let params = GameSessionsParams {
+        game: GameId(id.to_owned()),
+        limit: None,
+    };
+    link.client
+        .call::<GameSessions>(&params)
+        .map_err(LinkError::Call)
+}
+
+/// `game.about`: a Steam game's store text as plain text, in `lang` (a language tag, the
+/// store's English when empty or unknown).
+pub fn about(link: &Link, id: &str, lang: &str) -> Result<GameAboutResult, LinkError> {
+    let params = GameAboutParams {
+        game: GameId(id.to_owned()),
+        lang: Some(lang.to_owned()).filter(|l| !l.is_empty()),
+    };
+    link.client
+        .call::<GameAbout>(&params)
+        .map_err(LinkError::Call)
+}
+
+/// What `game.sessions` answered as the compact JSON the QML parses: the daemon's own
+/// result, or `{"error":"<kind>"}`.
+pub fn history_json(answer: Result<GameSessionsResult, LinkError>) -> String {
+    tab_json(answer.map(|v| serde_json::to_string(&v)))
+}
+
+/// What `game.about` answered, as [`history_json`].
+pub fn about_json(answer: Result<GameAboutResult, LinkError>) -> String {
+    tab_json(answer.map(|v| serde_json::to_string(&v)))
+}
+
+/// The error is the machine key only (no game id, no path).
+fn tab_json(answer: Result<serde_json::Result<String>, LinkError>) -> String {
+    let error = |kind: &str| serde_json::json!({ "error": kind }).to_string();
+    match answer {
+        Ok(Ok(json)) => json,
+        Ok(Err(_)) => error("rpc.internal"),
+        Err(e) => error(&e.kind()),
+    }
 }
 
 /// Whether the daemon hides, removes and un-saves games on the window's word (protocol
@@ -726,6 +792,32 @@ mod tests {
         );
         link.hello.protocol.minor = 2;
         assert!(!supports_since(&link, 3, FEATURE_DETAILS));
+    }
+
+    #[test]
+    fn the_tabs_ask_only_from_protocol_1_7_and_answer_as_json() {
+        let mut link = fake();
+        assert!(can_history(&link) && can_about(&link));
+        let h = sessions(&link, "steam-900001").unwrap();
+        assert_eq!(h.count, 40);
+        let json: Value = serde_json::from_str(&history_json(Ok(h))).unwrap();
+        assert_eq!(json["count"], 40);
+        assert!(json["sessions"][0]["started_at"].is_string());
+        // A text in the game's language, plain; an unknown game is an error as JSON.
+        let a = about(&link, "steam-900001", "ru_RU").unwrap();
+        assert!(a.about.is_some());
+        let none = about_json(about(&link, "steam-900003", "en"));
+        assert_eq!(none, "{}");
+        let err: Value = serde_json::from_str(&history_json(sessions(&link, "nope"))).unwrap();
+        assert_eq!(err, serde_json::json!({"error": "library.unknown_game"}));
+        let err: Value =
+            serde_json::from_str(&about_json(about(&link, "steam-900005", ""))).unwrap();
+        assert_eq!(err, serde_json::json!({"error": "net.unavailable"}));
+        link.hello.protocol.minor = 6;
+        assert!(!can_history(&link) && !can_about(&link));
+        link.hello.protocol.minor = 7;
+        link.hello.features.clear();
+        assert!(!can_history(&link) && !can_about(&link));
     }
 
     /// Red team: an error kind from the daemon that is no key is not passed on.

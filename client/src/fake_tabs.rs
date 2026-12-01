@@ -1,0 +1,344 @@
+//! The fake daemon's answers for the game page's History and About tabs (protocol 1.7):
+//! made-up play sessions and made-up store text. Nothing is read from disk or the network.
+//!
+//! | Game | `game.sessions` | `game.about` |
+//! |---|---|---|
+//! | Lantern Tide (`steam-900001`) | about 40 sessions over many months | text |
+//! | Paper Comet (`steam-900002`) | one long session | text |
+//! | Moss and Iron (`steam-900003`) | none | none (`{}`, the store does not know it) |
+//! | `steam-900004` | one session that still runs (no `ended_at`) | text |
+//! | Saltwind Harbor (`steam-900005`) | three short sessions | `net.unavailable` |
+//! | the other games | three short sessions | Steam games: text; others: none |
+//!
+//! The text is Russian when `lang` starts with `ru`, English otherwise. The hostile mode's
+//! game with markup in its title gets sessions with odd but valid values (the epoch, a
+//! zero-length one, 31 days played, one that runs since a year, one far in the future) and
+//! text the window must show as plain text: markup-looking strings, a very long word, bidi
+//! controls, a control character, full lists. A real daemon cleans all of that
+//! (`crates/asobia-daemon/src/plain_text.rs`); the fake does not, on purpose.
+
+use std::sync::Arc;
+
+use asobia_rpc::error::codes;
+use asobia_rpc::methods::library::GameSummary;
+use asobia_rpc::methods::tabs::{
+    AboutText, GameAbout, GameAboutParams, GameAboutResult, GameSessions, GameSessionsParams,
+    GameSessionsResult, PlaySession,
+};
+use asobia_rpc::{Router, RpcError};
+use jiff::{SignedDuration, Timestamp};
+
+use crate::fake_daemon::{HOSTILE_MARKUP_ID, Mode};
+
+/// The game that has no sessions at all.
+const NO_SESSIONS: &str = "steam-900003";
+/// The game with one long session.
+const ONE_LONG: &str = "steam-900002";
+/// The game with a session that still runs.
+const RUNNING: &str = "steam-900004";
+/// The game the store (made up) does not know.
+const NO_ABOUT: &str = "steam-900003";
+/// The game whose text cannot be fetched.
+const ABOUT_FAILS: &str = "steam-900005";
+
+/// Adds `game.sessions` and `game.about` to `router`.
+pub fn methods(router: Router, library: Arc<Vec<GameSummary>>, mode: Mode) -> Router {
+    let sessions_library = Arc::clone(&library);
+    router
+        .method::<GameSessions, _>(move |params: GameSessionsParams, _| {
+            let game = find(&sessions_library, &params.game.0)?;
+            Ok(sessions(
+                &game.id.0,
+                mode,
+                Timestamp::now(),
+                params.page_size(),
+            ))
+        })
+        .method::<GameAbout, _>(move |params: GameAboutParams, _| {
+            let game = find(&library, &params.game.0)?;
+            about(&game, mode, params.lang.as_deref())
+        })
+}
+
+fn find(library: &[GameSummary], id: &str) -> Result<GameSummary, RpcError> {
+    crate::fake_add::with_added(library)
+        .into_iter()
+        .find(|g| g.id.0 == id)
+        .ok_or_else(|| RpcError::new(codes::UNKNOWN_GAME))
+}
+
+/// One session that started `ago` before `now` and was played for `played`.
+fn session(now: Timestamp, ago: SignedDuration, played: SignedDuration) -> PlaySession {
+    let started_at = now.checked_sub(ago).unwrap_or(Timestamp::UNIX_EPOCH);
+    PlaySession {
+        started_at,
+        ended_at: started_at.checked_add(played).ok(),
+        played_s: u64::try_from(played.as_secs()).unwrap_or(0),
+    }
+}
+
+/// Every made-up session of a game, newest first.
+fn all_sessions(id: &str, mode: Mode, now: Timestamp) -> Vec<PlaySession> {
+    let minutes = SignedDuration::from_mins;
+    let days = |d: i64| SignedDuration::from_hours(24 * d);
+    if mode == Mode::Hostile && id == HOSTILE_MARKUP_ID {
+        let far_future: Timestamp = "9999-01-01T00:00:00Z".parse().unwrap_or(now);
+        return vec![
+            PlaySession {
+                started_at: far_future,
+                ended_at: None,
+                played_s: 1,
+            },
+            // Runs since a year, no end.
+            PlaySession {
+                started_at: now.checked_sub(days(365)).unwrap_or(now),
+                ended_at: None,
+                played_s: 31 * 24 * 3600,
+            },
+            // Zero-length: started and ended in one second, nothing played.
+            session(now, days(2), SignedDuration::ZERO),
+            // The most a session counts (31 days).
+            session(now, days(40), days(31)),
+            // Played more than the clock between start and end shows (sleep is left out,
+            // the other way round, but a clock set back looks like this).
+            PlaySession {
+                started_at: now.checked_sub(days(90)).unwrap_or(now),
+                ended_at: now.checked_sub(days(91)).ok(),
+                played_s: 3600,
+            },
+            PlaySession {
+                started_at: Timestamp::UNIX_EPOCH,
+                ended_at: Some(Timestamp::UNIX_EPOCH),
+                played_s: 0,
+            },
+        ];
+    }
+    match id {
+        NO_SESSIONS => Vec::new(),
+        ONE_LONG => vec![session(now, days(21), SignedDuration::from_hours(9))],
+        RUNNING => vec![
+            PlaySession {
+                started_at: now.checked_sub(minutes(25)).unwrap_or(now),
+                ended_at: None,
+                played_s: 25 * 60,
+            },
+            session(now, days(3), minutes(95)),
+            session(now, days(9), minutes(40)),
+        ],
+        "steam-900001" => (0..40i64)
+            .map(|i| {
+                // Every 3 or 4 days, back for about four months; 20 minutes to 3 hours.
+                let ago = days(i * 3 + i % 2) + SignedDuration::from_hours(i % 5);
+                let played = minutes(20 + (i * 37) % 160);
+                session(now, ago, played)
+            })
+            .collect(),
+        _ => vec![
+            session(now, days(2), minutes(35)),
+            session(now, days(11), minutes(120)),
+            session(now, days(30), minutes(10)),
+        ],
+    }
+}
+
+/// `game.sessions`: the newest `limit` sessions, and the totals over all of them.
+fn sessions(id: &str, mode: Mode, now: Timestamp, limit: u32) -> GameSessionsResult {
+    let all = all_sessions(id, mode, now);
+    let total_s = all.iter().fold(0u64, |t, s| t.saturating_add(s.played_s));
+    GameSessionsResult {
+        count: u32::try_from(all.len()).unwrap_or(u32::MAX),
+        total_s,
+        longest_s: all.iter().map(|s| s.played_s).max().unwrap_or(0),
+        sessions: all
+            .into_iter()
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect(),
+    }
+}
+
+/// `game.about`: made-up store text for a Steam game.
+fn about(game: &GameSummary, mode: Mode, lang: Option<&str>) -> Result<GameAboutResult, RpcError> {
+    let none = Ok(GameAboutResult::default());
+    if game.provider != "steam" && game.id.0 != HOSTILE_MARKUP_ID {
+        return none;
+    }
+    if game.id.0 == NO_ABOUT {
+        return none;
+    }
+    if game.id.0 == ABOUT_FAILS {
+        return Err(RpcError::new(codes::NET_UNAVAILABLE));
+    }
+    let text = if mode == Mode::Hostile && game.id.0 == HOSTILE_MARKUP_ID {
+        hostile_text()
+    } else if lang.is_some_and(|l| l.to_ascii_lowercase().starts_with("ru")) {
+        russian_text(&game.title)
+    } else {
+        english_text(&game.title)
+    };
+    Ok(GameAboutResult {
+        about: Some(text),
+        pending: false,
+    })
+}
+
+fn english_text(title: &str) -> AboutText {
+    AboutText {
+        description: Some(format!(
+            "{title} is a made-up game the window shows while it is tested. Nothing here is \
+             from a store.\nA second line of the text, to see how lines break."
+        )),
+        developers: vec!["Paper Lantern Works".into()],
+        publishers: vec!["Paper Lantern Works".into(), "Quiet Orbit Games".into()],
+        release: Some("12 Nov, 2024".into()),
+        genres: vec!["Adventure".into(), "Indie".into(), "Cozy".into()],
+        requirements_min: Some(
+            "OS: Windows 10 64-bit\nProcessor: Made-up Quad Core 2.4 GHz\nMemory: 4 GB RAM\n\
+             Graphics: Made-up GPU with 2 GB\nStorage: 3 GB available space"
+                .into(),
+        ),
+        requirements_rec: Some(
+            "OS: Windows 11 64-bit\nProcessor: Made-up Octa Core 3.2 GHz\nMemory: 8 GB RAM\n\
+             Graphics: Made-up GPU with 6 GB\nStorage: 3 GB available space (SSD)"
+                .into(),
+        ),
+    }
+}
+
+fn russian_text(title: &str) -> AboutText {
+    AboutText {
+        description: Some(format!(
+            "{title} - выдуманная игра, которую окно показывает при проверке. Здесь нет ничего \
+             из магазина.\nВторая строка текста, чтобы увидеть переносы."
+        )),
+        developers: vec!["Бумажный Фонарь".into()],
+        publishers: vec!["Бумажный Фонарь".into(), "Тихая Орбита".into()],
+        release: Some("12 нояб. 2024 г.".into()),
+        genres: vec!["Приключения".into(), "Инди".into(), "Уютная".into()],
+        requirements_min: Some(
+            "ОС: Windows 10 64-bit\nПроцессор: Выдуманный четырёхъядерный 2,4 ГГц\n\
+             Оперативная память: 4 ГБ\nВидеокарта: Выдуманная, 2 ГБ\nМесто на диске: 3 ГБ"
+                .into(),
+        ),
+        requirements_rec: Some(
+            "ОС: Windows 11 64-bit\nПроцессор: Выдуманный восьмиядерный 3,2 ГГц\n\
+             Оперативная память: 8 ГБ\nВидеокарта: Выдуманная, 6 ГБ\nМесто на диске: 3 ГБ (SSD)"
+                .into(),
+        ),
+    }
+}
+
+/// Text no real daemon sends (it cleans it): the window must still show it as plain text.
+fn hostile_text() -> AboutText {
+    let long_word = "W".repeat(1900);
+    AboutText {
+        description: Some(format!(
+            "<b>Bold?</b> <script>alert(1)</script> <img src='http://127.0.0.1:9/beacon.png'> \
+             [url=http://127.0.0.1:9/]link[/url] http://127.0.0.1:9/plain-link\n\
+             &lt;i&gt;escaped&lt;/i&gt; {{{{template}}}} ${{expression}}\n\
+             bidi: \u{202e}drowkcab\u{202c} and \u{2066}isolate\u{2069}; bell\u{7}; nul\u{0}; \
+             tab\there\n{long_word}"
+        )),
+        developers: (1..=10)
+            .map(|i| format!("<u>Developer {i}</u> {}", "x".repeat(90)))
+            .collect(),
+        publishers: vec!["\u{202e}Reversed Publisher".into(), "Pub\nlisher".into()],
+        release: Some("<i>Soon</i>".into()),
+        genres: (1..=10).map(|i| format!("Genre <{i}>")).collect(),
+        requirements_min: Some(format!(
+            "OS: <b>Windows</b>\nMemory: {long_word}\n- [ ] not a checkbox"
+        )),
+        requirements_rec: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> Timestamp {
+        "2026-12-01T12:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn the_busy_game_has_many_sessions_newest_first_and_totals_cover_them_all() {
+        let all = sessions("steam-900001", Mode::Normal, now(), 1000);
+        assert_eq!(all.count, 40);
+        assert_eq!(all.sessions.len(), 40);
+        assert!(
+            all.sessions
+                .windows(2)
+                .all(|w| w[0].started_at > w[1].started_at)
+        );
+        assert_eq!(
+            all.total_s,
+            all.sessions.iter().map(|s| s.played_s).sum::<u64>()
+        );
+        let page = sessions("steam-900001", Mode::Normal, now(), 5);
+        assert_eq!(page.sessions.len(), 5);
+        assert_eq!(
+            (page.count, page.total_s, page.longest_s),
+            (40, all.total_s, all.longest_s)
+        );
+    }
+
+    #[test]
+    fn one_long_none_and_one_that_runs() {
+        assert_eq!(sessions(ONE_LONG, Mode::Normal, now(), 200).count, 1);
+        let none = sessions(NO_SESSIONS, Mode::Normal, now(), 200);
+        assert!(none.sessions.is_empty() && none.count == 0 && none.longest_s == 0);
+        let running = sessions(RUNNING, Mode::Normal, now(), 200);
+        assert!(running.sessions[0].ended_at.is_none());
+        assert!(running.sessions[1..].iter().all(|s| s.ended_at.is_some()));
+    }
+
+    #[test]
+    fn hostile_sessions_are_odd_but_valid() {
+        let s = sessions(HOSTILE_MARKUP_ID, Mode::Hostile, now(), 200);
+        assert_eq!(s.count, 6);
+        assert!(s.sessions.iter().any(|x| x.played_s == 31 * 24 * 3600));
+        // The same game in the ordinary mode is an ordinary game.
+        assert_eq!(
+            sessions(HOSTILE_MARKUP_ID, Mode::Normal, now(), 200).count,
+            3
+        );
+    }
+
+    #[test]
+    fn the_text_follows_the_language_and_only_steam_games_have_one() {
+        let game = |id: &str, provider: &str| -> GameSummary {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "title": "Test", "sort_title": "test", "provider": provider,
+                "installed": false, "protection": "protected"
+            }))
+            .unwrap()
+        };
+        let ru = about(&game("steam-900001", "steam"), Mode::Normal, Some("ru_RU")).unwrap();
+        assert!(
+            ru.about
+                .unwrap()
+                .description
+                .unwrap()
+                .contains("выдуманная")
+        );
+        let en = about(&game("steam-900001", "steam"), Mode::Normal, Some("de")).unwrap();
+        assert!(en.about.unwrap().description.unwrap().contains("made-up"));
+        assert!(
+            about(&game("local-1", "manual"), Mode::Normal, None)
+                .unwrap()
+                .about
+                .is_none()
+        );
+        assert!(
+            about(&game(NO_ABOUT, "steam"), Mode::Normal, None)
+                .unwrap()
+                .about
+                .is_none()
+        );
+        assert_eq!(
+            about(&game(ABOUT_FAILS, "steam"), Mode::Normal, None)
+                .unwrap_err()
+                .kind,
+            "net.unavailable"
+        );
+    }
+}

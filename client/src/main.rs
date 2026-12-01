@@ -33,6 +33,7 @@ mod fake_daemon;
 mod fake_launch;
 mod fake_saves;
 mod fake_stream;
+mod fake_tabs;
 mod hero_shade;
 mod launch_link;
 mod library_rows;

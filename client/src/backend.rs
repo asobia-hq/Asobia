@@ -90,6 +90,12 @@ pub mod qobject {
         // (`game.set_hidden`, `game.remove`, `game.set_no_saves`; protocol 1.6, feature
         // `game_actions`), and lists hidden games when asked: the card menu offers it.
         #[qproperty(bool, can_game_actions, cxx_name = "canGameActions")]
+        // The daemon answers the game page's History tab (`game.sessions`; protocol 1.7,
+        // feature `history`).
+        #[qproperty(bool, can_history, cxx_name = "canHistory")]
+        // The daemon answers the game page's About tab (`game.about`; protocol 1.7, feature
+        // `about`).
+        #[qproperty(bool, can_about, cxx_name = "canAbout")]
         type Backend = super::BackendRust;
     }
 
@@ -131,6 +137,22 @@ pub mod qobject {
             snapshots: i32,
             last_snapshot: f64,
         );
+
+        /// The answer to `requestHistory`: the daemon's `game.sessions` result as compact JSON,
+        /// `{"sessions":[{"started_at","ended_at"?,"played_s"}],"count","total_s","longest_s"}`
+        /// (times are RFC 3339 text, the newest session first; a session without `ended_at`
+        /// still runs), or `{"error":"<kind>"}` when it could not be had.
+        #[qsignal]
+        #[cxx_name = "historyReady"]
+        fn history_ready(self: Pin<&mut Backend>, id: QString, json: QString);
+
+        /// The answer to `requestAbout`: the daemon's `game.about` result as compact JSON,
+        /// `{}` (no text for this game) or `{"about":{"description"?,"developers","publishers",
+        /// "release"?,"genres","requirements_min"?,"requirements_rec"?}}`, all plain text, or
+        /// `{"error":"<kind>"}` when it could not be had.
+        #[qsignal]
+        #[cxx_name = "aboutReady"]
+        fn about_ready(self: Pin<&mut Backend>, id: QString, json: QString);
 
         /// The answer to `install`: `error_kind` is "" when the store's download was opened,
         /// else the machine key the window translates.
@@ -417,6 +439,19 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "requestDetails"]
         fn request_details(self: Pin<&mut Backend>, id: &QString);
+
+        /// Asks the daemon for the game's play sessions (`game.sessions`, when the History tab
+        /// opens); answers with `historyReady`, also when it cannot ask.
+        #[qinvokable]
+        #[cxx_name = "requestHistory"]
+        fn request_history(self: Pin<&mut Backend>, id: &QString);
+
+        /// Asks the daemon for the game's store text (`game.about`, when the About tab opens)
+        /// in `lang` (a language tag such as "ru" or "pt-BR"; "" for English); answers with
+        /// `aboutReady`, also when it cannot ask.
+        #[qinvokable]
+        #[cxx_name = "requestAbout"]
+        fn request_about(self: Pin<&mut Backend>, id: &QString, lang: &QString);
 
         /// Asks the daemon for the game's trailer (`game.trailer`, each time the game page
         /// opens); follows it with `trailerState` until it is complete or none, or ends with
@@ -786,6 +821,10 @@ use crate::look_cache;
 use crate::saves_link;
 use crate::scheme;
 
+/// What `historyReady` and `aboutReady` carry when the window cannot ask (no daemon, or one
+/// without the method): the QML shows its "not available" text.
+const NOT_ASKED: &str = r#"{"error":"link.unsupported"}"#;
+
 /// The most remove and insert batches a filter change is shown with; more make a reset.
 const MAX_DIFF_BATCHES: usize = 200;
 
@@ -870,6 +909,8 @@ pub struct BackendRust {
     can_add_games: bool,
     can_saves: bool,
     can_game_actions: bool,
+    can_history: bool,
+    can_about: bool,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
     setting_queue: Option<std::sync::mpsc::Sender<SettingJob>>,
@@ -945,6 +986,8 @@ impl Default for BackendRust {
             can_add_games: false,
             can_saves: false,
             can_game_actions: false,
+            can_history: false,
+            can_about: false,
             setting_queue: None,
             hide_not_installed: false,
             hidden_accounts: Vec::new(),
@@ -1427,6 +1470,13 @@ impl qobject::Backend {
             .link
             .as_ref()
             .is_some_and(|link| !link.client.is_closed() && daemon_link::can_game_actions(link));
+        let (can_history, can_about) = self.link.as_ref().map_or((false, false), |link| {
+            let open = !link.client.is_closed();
+            (
+                open && daemon_link::can_history(link),
+                open && daemon_link::can_about(link),
+            )
+        });
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -1458,6 +1508,8 @@ impl qobject::Backend {
         self.as_mut().set_can_add_games(can_add_games);
         self.as_mut().set_can_saves(can_saves);
         self.as_mut().set_can_game_actions(can_game_actions);
+        self.as_mut().set_can_history(can_history);
+        self.as_mut().set_can_about(can_about);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
         self.as_mut().set_error_kind(QString::default());
@@ -2282,6 +2334,61 @@ impl qobject::Backend {
             });
         if spawned.is_err() {
             crate::log("game page details: the thread could not start");
+        }
+    }
+
+    pub fn request_history(self: Pin<&mut Self>, id: &QString) {
+        let qid = id.clone();
+        let id = id.to_string();
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_history);
+        let Some(link) = link else {
+            self.history_ready(qid, QString::from(NOT_ASKED));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game history".into())
+            .spawn(move || {
+                let answer = daemon_link::sessions(&link, &id);
+                if let Err(e) = &answer {
+                    // The machine key only: no game id.
+                    crate::log(&format!("game history failed: {}", e.kind()));
+                }
+                let json = QString::from(&daemon_link::history_json(answer));
+                let _ = qt.queue(move |this| this.history_ready(qid, json));
+            });
+        if spawned.is_err() {
+            crate::log("game history: the thread could not start");
+        }
+    }
+
+    pub fn request_about(self: Pin<&mut Self>, id: &QString, lang: &QString) {
+        let qid = id.clone();
+        let (id, lang) = (id.to_string(), lang.to_string());
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_about);
+        let Some(link) = link else {
+            self.about_ready(qid, QString::from(NOT_ASKED));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game about".into())
+            .spawn(move || {
+                let answer = daemon_link::about(&link, &id, &lang);
+                if let Err(e) = &answer {
+                    crate::log(&format!("game about failed: {}", e.kind()));
+                }
+                let json = QString::from(&daemon_link::about_json(answer));
+                let _ = qt.queue(move |this| this.about_ready(qid, json));
+            });
+        if spawned.is_err() {
+            crate::log("game about: the thread could not start");
         }
     }
 
