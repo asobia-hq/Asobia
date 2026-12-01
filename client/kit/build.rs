@@ -56,6 +56,7 @@ fn main() {
         .qml_file(QmlFile::from("qml/Theme.qml").singleton(true))
         .qml_file(QmlFile::from("qml/Shapes.qml").singleton(true))
         .qml_file(QmlFile::from("qml/Modals.qml").singleton(true))
+        .qml_file(QmlFile::from("qml/DrawnGlyphs.qml").singleton(true))
         .depend("QtQuick");
     let builder = CxxQtBuilder::new_qml_module(module)
         // Fonts are compiled in: qrc:/qt/qml/Asobia/Kit/assets/fonts/...
