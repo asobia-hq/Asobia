@@ -39,6 +39,32 @@ come from `asobia-platform` (`known_folders.rs`).
   (`\ : < > " |` and control characters) are refused when the rule is read.
 - `[` and `]` are plain characters, not character classes.
 
+### Why our own matcher
+
+The wildcards are matched by a small matcher of our own
+(`crates/asobia-saves/src/glob.rs`), not by a crate such as `globset`:
+
+- **It matches during the walk, one folder at a time.** `globset` checks
+  a whole path that is already known, so the scan would have to list
+  everything below a root first and filter afterwards. Ours knows after
+  each folder whether the rule can still match below it, and never enters
+  a folder that cannot. A rule like `<winDocuments>/**/*.sav` in a shared
+  folder must not read thousands of other programs' files. Every `**`
+  keeps a set of positions in the rule instead of trying each choice in
+  turn, so a folder costs one step however many `**` a rule has.
+- **Brackets are plain characters.** Glob crates read `[...]` as a
+  character class; real save folders have brackets in their names, and
+  a class would never match them (see "Where our rules and ludusavi's
+  paths differ").
+- **Letter case follows the computer** (see "Letter case"): no case on
+  Windows, exact on Linux, decided per scan rather than per compiled
+  pattern.
+- **It says when a rule takes a whole known folder** (`*`, `?` and dots
+  name nothing of their own, so `*.*` is every file, as on Windows),
+  which the scan turns into the "whole known folder" warning.
+- It is small (three special tokens, no regular expressions) and needs no
+  new dependency.
+
 ### Folder placeholders
 
 The files a rule finds are stored under a root named like its folder
