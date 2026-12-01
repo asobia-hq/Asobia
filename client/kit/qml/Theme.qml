@@ -381,6 +381,17 @@ QtObject {
     readonly property real railCoverWidth: 48
     readonly property real railCoverGrow: 1.06
 
+    // ------------------------------------------------------------------ colour picker
+    // A handle on the picker's square and hue bar (the app's parts/ColourPicker.qml) wears the
+    // colour it points at inside a light ring with a thin dark edge, so it reads on white, on
+    // black and on any hue in between, in either theme.
+    readonly property color pickerRing: "#ffffff"
+    readonly property color pickerEdge: Qt.rgba(0, 0, 0, 0.32)
+    readonly property real pickerRingWidth: 3
+    // The arrows step the colour live; it is kept this long after the last step (ms), so a
+    // held key does not send every step to be saved.
+    readonly property int pickerKeepDelay: 450
+
     // ------------------------------------------------------------------ opening a game
     // The game page grows out of the pressed cover ("Растущая 2.0"; Game.qml, Main.qml).
     readonly property int openPressDelay: 110          // ms the cover sinks under the press first

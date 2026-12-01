@@ -2,11 +2,12 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Asobia.Kit
 
-// The seed colours of "My colour" (parts/SettingsEntry.qml, kind "color"): one circle per
-// hand-picked colour, well apart on the hue wheel and mid in tone, so the Material 3 scheme
-// each seeds stays calm and readable (the window wears it at once). One tab stop per circle;
-// the arrows walk them, Enter or Space picks. The chosen one wears a ring and a check, so it
-// never shows by colour alone.
+// The hand-picked seed colours of "My colour", the quick picks of the colour picker
+// (parts/ColourPicker.qml): one circle per colour, well apart on the hue wheel and mid in tone,
+// so the Material 3 scheme each seeds stays calm and readable (the window wears it at once).
+// One tab stop for the strip (the chosen circle, else the first); the arrows walk them, Enter
+// or Space picks. The chosen one wears a ring (and a check where there is room), so it never
+// shows by colour alone.
 Flow {
     id: strip
 
@@ -14,6 +15,9 @@ Flow {
     property var seeds: []
     property string selected: ""
     readonly property int count: seeds.length
+    // One circle's cell (px): the circle fills most of it, the chosen ring the rest.
+    property real size: 48
+    readonly property bool anyChosen: seeds.some(seed => seed.value === selected)
     signal picked(string value)
 
     function itemAt(index) {
@@ -27,7 +31,7 @@ Flow {
             item.forceActiveFocus(Qt.TabFocusReason)
     }
 
-    spacing: 12
+    spacing: size / 4
     Repeater {
         id: repeater
         model: strip.seeds
@@ -37,9 +41,10 @@ Flow {
             required property int index
             readonly property bool chosen: strip.selected === modelData.value
 
-            width: 48
-            height: 48
-            activeFocusOnTab: true
+            width: strip.size
+            height: strip.size
+            // The strip is one stop of the Tab order: the arrows walk inside it.
+            activeFocusOnTab: chosen || (!strip.anyChosen && index === 0)
             Accessible.role: Accessible.RadioButton
             Accessible.name: modelData.name
             Accessible.checkable: true
@@ -60,8 +65,8 @@ Flow {
             }
             Rectangle {
                 anchors.centerIn: parent
-                width: 40
-                height: 40
+                width: strip.size * 5 / 6
+                height: width
                 radius: width / 2
                 color: swatch.modelData.value
                 scale: lift.value
@@ -70,8 +75,8 @@ Flow {
             // The chosen one: a ring outside the circle, not colour alone.
             Rectangle {
                 anchors.centerIn: parent
-                width: 46
-                height: 46
+                width: strip.size - 2
+                height: width
                 radius: width / 2
                 visible: swatch.chosen
                 color: "transparent"
@@ -79,10 +84,11 @@ Flow {
                 border.color: Theme.contentSurface
                 antialiasing: true
             }
-            // ... and a check in the theme's own pair, so it reads on any seed colour.
+            // ... and, where there is room, a check in the theme's own pair, so it reads on any
+            // seed colour.
             Rectangle {
                 anchors.centerIn: parent
-                visible: swatch.chosen
+                visible: swatch.chosen && strip.size >= 40
                 width: 20
                 height: 20
                 radius: width / 2

@@ -14,9 +14,10 @@ import Asobia.App
 //   the title; sections without a match go.
 // - A change applies at once (parts/SettingsState.qml); nothing to save. Clearing the trailer
 //   cache, which cannot be taken back, asks inside its row first.
-// - The colour picker ("color") offers the game's colours or a colour of one's own, chosen
-//   from hand-picked seeds under the row (`seedColours`); the language ("language") opens a
-//   centred dialog with every language (`languages`, one list: adding one is one entry).
+// - The window's colour ("color") is the game's or a colour of one's own, chosen in a colour
+//   picker under the row (parts/ColourPicker.qml; the hand-picked `seedColours` are its quick
+//   picks); the language ("language") opens a centred dialog with every language
+//   (`languages`, one list: adding one is one entry).
 // - Without a daemon the page shows the defaults and says calmly that changes last only until
 //   the window closes.
 //
@@ -145,7 +146,7 @@ Item {
         { value: "en", label: "English" },
         { value: "ru", label: "Русский" }
     ]
-    // The seed colours of "My colour" (the row of kind "color"): hand-picked, well apart on
+    // The quick picks of "My colour" (the row of kind "color"): hand-picked, well apart on
     // the hue wheel and mid in tone, so the Material 3 scheme each seeds stays calm and
     // readable (the window wears the seed at once). The blue one is the seed the daemon
     // defaults to, the old brand colour.
@@ -186,7 +187,8 @@ Item {
     // ================================================================ the settings, as data
     //
     // kind: "switch" (a setting that is on or off), "choice" (one of `options`), "color" (the
-    // window's colour: one of `options` and, for "My colour", the `seeds` under the row),
+    // window's colour: one of `options` and, for "My colour", the colour picker under the row
+    // with the `seeds` as its quick picks),
     // "language" (a row that opens the dialog of `languages`), "account" (a store account
     // shown or hidden), "cache", "note" (words only), "licence", "caption" (a label that
     // starts a new group), "soon", "about".
@@ -244,7 +246,7 @@ Item {
                         title: qsTrId("settings.color"),
                         //% "From the game you look at, or a colour of your own"
                         supporting: qsTrId("settings.color.body"),
-                        keywords: "color colour cover tint palette seed swatch цвет обложка палитра свой",
+                        keywords: "color colour cover tint palette seed swatch picker hex code цвет обложка палитра свой оттенок код",
                         seeds: page.seedColours,
                         options: [
                             //% "From the game"

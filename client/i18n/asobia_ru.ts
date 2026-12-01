@@ -643,6 +643,38 @@
             <source>Pink</source>
             <translation>Розовый</translation>
         </message>
+        <message id="settings.color.shade">
+            <source>Richness and brightness</source>
+            <translation>Насыщенность и яркость</translation>
+        </message>
+        <message id="settings.color.hue">
+            <source>Hue</source>
+            <translation>Оттенок</translation>
+        </message>
+        <message id="settings.color.back">
+            <source>Back to the colour before</source>
+            <translation>Вернуть прежний цвет</translation>
+        </message>
+        <message id="settings.color.before">
+            <source>Before</source>
+            <translation>Было</translation>
+        </message>
+        <message id="settings.color.now">
+            <source>Now</source>
+            <translation>Стало</translation>
+        </message>
+        <message id="settings.color.code">
+            <source>Colour code</source>
+            <translation>Код цвета</translation>
+        </message>
+        <message id="settings.color.code.invalid">
+            <source>I can't read this colour. Try one like #ff8800</source>
+            <translation>Не понимаю такой цвет. Попробуй, например, #ff8800</translation>
+        </message>
+        <message id="settings.color.code.hint">
+            <source>A code like #ff8800 or #f80</source>
+            <translation>Код вида #ff8800 или #f80</translation>
+        </message>
         <message id="settings.motion">
             <source>Less motion</source>
             <translation>Меньше движения</translation>
