@@ -391,6 +391,7 @@ QtObject {
     // The arrows step the colour live; it is kept this long after the last step (ms), so a
     // held key does not send every step to be saved.
     readonly property int pickerKeepDelay: 450
+    readonly property int pickerRestDelay: 120         // a drag in the colour picker this still: the window wears the colour
 
     // ------------------------------------------------------------------ opening a game
     // The game page grows out of the pressed cover ("Растущая 2.0"; Game.qml, Main.qml).

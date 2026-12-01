@@ -12,15 +12,15 @@ import Asobia.App
 // Why under the row and not in a dialog: the whole window wears the colour as it changes, and
 // a dialog's scrim would dim exactly what the user is looking at.
 //
-// Live, and what is kept: the window wears the colour while the square or the bar is dragged
-// (`previewed`, at most once a rendered frame, however many pointer moves arrive in it). A new
-// scheme is one `seedScheme` call and the start of a blend towards it, about 3 ms together
-// (the smoke test measures it), and the re-tint is the one the window already does whenever a
-// game is pointed at: following the drag frame by frame costs about what hovering the library
-// does, and the colour never lags the hand. Only letting go keeps the colour
-// (`committed`, which goes to the daemon): a drag is not hundreds of saves. The arrows keep it
-// a moment after the last step (Theme.pickerKeepDelay), a typed code on Enter or when it is a
-// whole six-digit code, a quick pick at once.
+// Live, and what is kept: while the square or the bar is dragged, the handle and "now" follow
+// the hand every frame, and the window wears the colour as soon as the hand rests
+// (Theme.pickerRestDelay) or lets go (`previewed`). Not every frame: re-colouring the whole
+// window costs about 13 ms on the author's machine (measured on the GPU with
+// ASOBIA_BENCH=picker, 01.12.2026: a drag that re-coloured every frame took 21 ms a frame, p95
+// 49, and the handle fell behind the pointer). Only letting go keeps the colour (`committed`,
+// which goes to the daemon): a drag is not hundreds of saves. The arrows wear each step at
+// once and keep it a moment after the last step (Theme.pickerKeepDelay), a typed code on
+// Enter or when it is a whole six-digit code, a quick pick at once.
 //
 // The keyboard: the square, the bar, "before", the code and the quick picks are tab stops; the
 // arrows move a handle (Shift: ten times further), Home and End go to the ends.
@@ -88,9 +88,13 @@ Item {
             keep()
             return
         }
-        previewTick.start()
-        if (how === "step")
-            keepLater.restart()
+        if (how === "drag") {
+            restLater.restart()
+        } else {
+            previewTick.start()
+            if (how === "step")
+                keepLater.restart()
+        }
     }
     // A whole colour at once (a quick pick, a typed code, "before").
     function pick(hexValue, how) {
@@ -103,6 +107,7 @@ Item {
     }
     function keep() {
         keepLater.stop()
+        restLater.stop()
         previewTick.stop()
         previewed(hex)
         committed(hex)
@@ -164,6 +169,12 @@ Item {
             stop()
             picker.previewed(picker.hex)
         }
+    }
+    // A drag's hand at rest: the window wears the colour under it.
+    Timer {
+        id: restLater
+        interval: Theme.pickerRestDelay
+        onTriggered: picker.previewed(picker.hex)
     }
     Timer {
         id: keepLater
@@ -243,29 +254,33 @@ Item {
         Accessible.name: qsTrId("settings.color.shade") + ": " + picker.hex
         Accessible.description: picker.hex
 
-        Rectangle {
+        // The three layers are square and clipped once, together: three rounded layers drew
+        // three antialiased corners over each other, and the white one showed as a pale fringe
+        // round the dark corners (the author, 01.12.2026).
+        RoundClip {
             anchors.fill: parent
             radius: Theme.cornerLarge
-            color: Qt.hsva(picker.hue, 1, 1, 1)
-            antialiasing: true
-        }
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.cornerLarge
-            antialiasing: true
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: picker.white }
-                GradientStop { position: 1; color: picker.clearWhite }
+            Rectangle {
+                width: square.width
+                height: square.height
+                color: Qt.hsva(picker.hue, 1, 1, 1)
             }
-        }
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.cornerLarge
-            antialiasing: true
-            gradient: Gradient {
-                GradientStop { position: 0; color: picker.clearBlack }
-                GradientStop { position: 1; color: picker.black }
+            Rectangle {
+                width: square.width
+                height: square.height
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: picker.white }
+                    GradientStop { position: 1; color: picker.clearWhite }
+                }
+            }
+            Rectangle {
+                width: square.width
+                height: square.height
+                gradient: Gradient {
+                    GradientStop { position: 0; color: picker.clearBlack }
+                    GradientStop { position: 1; color: picker.black }
+                }
             }
         }
         // A hairline edge, so a pale corner does not melt into a light page.

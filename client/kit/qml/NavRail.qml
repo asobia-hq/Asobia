@@ -480,31 +480,113 @@ Item {
         }
     }
 
-    Column {
+    // The bottom buttons. Collapsed: the theme above the settings, two round buttons. Expanded:
+    // one row, the settings as a pill with its name (like the destinations) and the theme as a
+    // small round button beside it, with no name of its own (the author, 01.12.2026). Both move
+    // between the two forms with the rail (`e`).
+    Item {
         id: foot
+        readonly property real collapsedX: (rail.collapsedWidth - 48) / 2
+        readonly property real pillWidth: rail.expandedWidth - 24 - 48 - 8
         anchors.bottom: parent.bottom
         anchors.bottomMargin: rail.minGap + (rail.fullBottomMargin - rail.minGap) * rail.fit
-        x: (rail.collapsedWidth - 48) / 2 + (16 - (rail.collapsedWidth - 48) / 2) * rail.e
-        spacing: 8
+        width: rail.width
+        height: 48 + 8 + 48 + (56 - 104) * rail.e
+
         IconButton {
             id: themeButton
             tipBeside: true
             size: 48
+            x: foot.collapsedX + (rail.width - 12 - 48 - foot.collapsedX) * rail.e
+            y: 4 * rail.e
             icon: Theme.dark ? "light_mode" : "dark_mode"
             tip: Theme.dark ? rail.lightThemeTip : rail.darkThemeTip
             onClicked: rail.themeToggled()
         }
-        IconButton {
+        // The settings: a round button that grows into a named pill. Lit while the settings
+        // page is open (it is no destination of the list above).
+        Item {
             id: settingsButton
-            tipBeside: true
-            size: 48
-            icon: "settings"
-            // Lit while the settings page is open (it is no destination of the list above).
-            variant: selected ? "tonal" : "standard"
-            toggle: true
-            selected: rail.current === rail.settingsIndex
-            tip: rail.settingsTip
-            onClicked: rail.navigate(rail.settingsIndex)
+            readonly property bool selected: rail.current === rail.settingsIndex
+            x: foot.collapsedX + (12 - foot.collapsedX) * rail.e
+            y: 56 * (1 - rail.e)
+            width: 48 + (foot.pillWidth - 48) * rail.e
+            height: 48 + 8 * rail.e
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: rail.settingsTip
+            Accessible.checkable: true
+            Accessible.checked: selected
+            Accessible.onPressAction: rail.navigate(rail.settingsIndex)
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    rail.navigate(rail.settingsIndex)
+                    event.accepted = true
+                }
+            }
+            Spring {
+                id: settingsSel
+                motion: "spatialFast"
+                epsilon: 0.003
+                target: settingsButton.selected ? 1 : 0
+            }
+            readonly property color content: selected ? Theme.contentSecondaryContainer : Theme.contentSurfaceVariant
+            // The lit indicator grows out of its centre, as the destinations' does.
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width * Math.max(0, settingsSel.value)
+                height: parent.height
+                radius: height / 2
+                color: Theme.secondaryContainer
+                visible: settingsSel.value > 0.01
+            }
+            StateLayer {
+                radius: height / 2
+                color: settingsButton.content
+                hovered: settingsHover.hovered
+                pressed: settingsTap.pressed
+                pressX: settingsTap.point.pressPosition.x
+                pressY: settingsTap.point.pressPosition.y
+            }
+            Icon {
+                x: 12 + 4 * rail.e
+                anchors.verticalCenter: parent.verticalCenter
+                name: "settings"
+                filled: settingsButton.selected
+                color: settingsButton.content
+            }
+            M3Text {
+                x: 56
+                width: Math.max(0, parent.width - x - 12)
+                anchors.verticalCenter: parent.verticalCenter
+                role: "labelLarge"
+                emphasized: settingsButton.selected
+                text: rail.settingsTip
+                color: settingsButton.content
+                elide: Text.ElideRight
+                opacity: Math.max(0, Math.min(1, rail.e * 2 - 1))
+                visible: opacity > 0.01
+            }
+            FocusRing {
+                targetRadius: settingsButton.height / 2
+                shown: settingsButton.activeFocus && Theme.keyboard
+            }
+            // The name beside it only while the rail is collapsed: expanded, the pill says it.
+            Tooltip {
+                text: rail.settingsTip
+                shown: settingsHover.hovered && rail.e < 0.5
+                beside: true
+            }
+            HoverHandler {
+                id: settingsHover
+                cursorShape: Qt.PointingHandCursor
+            }
+            TapHandler {
+                id: settingsTap
+                // Takes the press for itself (the rail's empty parts move the window).
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: rail.navigate(rail.settingsIndex)
+            }
         }
     }
 

@@ -339,9 +339,13 @@
             <source>This game has no saves</source>
             <translation>This game has no saves</translation>
         </message>
-        <message id="game.has_saves">
-            <source>This game has saves</source>
-            <translation>This game has saves</translation>
+        <message id="game.menu.skip_saves">
+            <source>Don&apos;t copy saves</source>
+            <translation>Don&apos;t copy saves</translation>
+        </message>
+        <message id="game.menu.copy_saves">
+            <source>Copy saves again</source>
+            <translation>Copy saves again</translation>
         </message>
         <message id="game.remove">
             <source>Remove from library</source>

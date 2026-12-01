@@ -43,11 +43,14 @@ Menu {
                     ? { label: qsTrId("game.unhide"), icon: "visibility" }
                     //% "Hide from library"
                     : { label: qsTrId("game.hide"), icon: "visibility_off" })
+        // Said as what the item does, not as a fact about the game: "This game has no saves"
+        // left the author wondering what pressing it would do (01.12.2026). The launch
+        // question keeps the fact (parts/LaunchSheet.qml), where it answers "where are they?".
         items.push(menu.game.protection === "off"
-                    //% "This game has saves"
-                    ? { label: qsTrId("game.has_saves"), icon: "save" }
-                    //% "This game has no saves"
-                    : { label: qsTrId("game.no_saves"), icon: "save_off" })
+                    //% "Copy saves again"
+                    ? { label: qsTrId("game.menu.copy_saves"), icon: "save" }
+                    //% "Don't copy saves"
+                    : { label: qsTrId("game.menu.skip_saves"), icon: "save_off" })
         // Only a game added by hand can be removed: a store's game comes from the store.
         // It stands apart, below a divider.
         if (menu.game.provider === "manual")

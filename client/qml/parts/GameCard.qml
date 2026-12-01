@@ -118,9 +118,13 @@ Item {
         motion: "effectsFast"
         target: card.menuOpen ? 1 : 0
     }
-    // Reflow (FLIP): the slot moves at once, the body springs over from where it was.
-    Spring { id: moveX; motion: "spatialDefault"; epsilon: 0.5 }
-    Spring { id: moveY; motion: "spatialDefault"; epsilon: 0.5 }
+    // Reflow (FLIP): the slot moves at once, the body springs over from where it was. While
+    // the window is being dragged (shell.liveResize) on the fast spring: the cards still glide
+    // to a new column count, but land before the next one comes (jumping looked jerky, the
+    // author, 01.12.2026; the slow glide left them always in flight, 27.11.2026).
+    readonly property string reflowMotion: shell.liveResize ? "spatialFast" : "spatialDefault"
+    Spring { id: moveX; motion: card.reflowMotion; epsilon: 0.5 }
+    Spring { id: moveY; motion: card.reflowMotion; epsilon: 0.5 }
     // Pressed to open its page: the cover sinks a little first (Main.qml waits
     // Theme.openPressDelay for it), then the page grows out of it ("Растущая 2.0").
     readonly property bool pressedDown: shell.pressingId === gameId
@@ -133,16 +137,12 @@ Item {
     // Resize (FLIP too): a new card width is laid out at once, and the body springs over from
     // the size it had by scaling (the width on screen over the laid-out width). Nothing is
     // laid out again per frame, and the cover never changes size.
-    Spring { id: resize; motion: "spatialDefault"; epsilon: 0.001; target: 1 }
+    Spring { id: resize; motion: card.reflowMotion; epsilon: 0.001; target: 1 }
     property real _lw: NaN
     onCardWidthChanged: {
         if (shell.animateReflow && !_page.stepping && _lastId === gameId && _lw > 0) {
             resize.value = resize.value * _lw / cardWidth
-            // Same as _moved: no scaling in flight while the window is being dragged.
-            if (shell.liveResize)
-                resize.snap()
-            else
-                resize.kick()
+            resize.kick()
         }
         _lw = cardWidth
     }
@@ -164,24 +164,17 @@ Item {
     readonly property real fluidDx: _fluid ? _column * (_page.fluidW - cardWidth) : 0
     readonly property real fluidDy: _fluid ? (_row - _page.anchorRow) * (_page.fluidCellH - _view.cellHeight) : 0
     // A jump ends the fluid drawing: the card's own springs take over what it added, so the
-    // card flies on from where it is shown. While the window is being dragged
-    // (shell.liveResize) the springs fly nowhere: the card takes its new place at once, so
-    // nothing is mid-flight while the window follows the mouse (Library.qml).
+    // card flies on from where it is shown (fast while the window is being dragged, see
+    // reflowMotion).
     function absorbFluid() {
         if (!_fluid)
             return
         moveX.value += fluidDx
         moveY.value += fluidDy
         resize.value *= fluidScale
-        if (shell.liveResize) {
-            moveX.snap()
-            moveY.snap()
-            resize.snap()
-        } else {
-            moveX.kick()
-            moveY.kick()
-            resize.kick()
-        }
+        moveX.kick()
+        moveY.kick()
+        resize.kick()
     }
 
     property real _lx: NaN
@@ -191,15 +184,8 @@ Item {
         if (shell.animateReflow && !_page.stepping && _lastId === gameId && !isNaN(_lx)) {
             moveX.value += _lx - x
             moveY.value += _ly - y
-            // While the window is being dragged, a glide would still be mid-flight when the
-            // next step comes: the card takes its new place at once (see absorbFluid).
-            if (shell.liveResize) {
-                moveX.snap()
-                moveY.snap()
-            } else {
-                moveX.kick()
-                moveY.kick()
-            }
+            moveX.kick()
+            moveY.kick()
         }
         _lx = x
         _ly = y
@@ -347,13 +333,16 @@ Item {
         // Tonal container that grows from behind the cover, in the secondary container colour of
         // the scheme the window is re-tinting to (the hovered game's own colours). Concentric
         // with the cover: its corner is the cover's corner plus the padding.
+        // On whole pixels: a rounded rectangle at a fractional place draws its straight edge a
+        // pixel off the end of its corner's curve, a step at each corner (the author,
+        // 01.12.2026).
         Surface {
             id: container
             role: "secondaryContainer"
-            x: -body.pad - body.growX
-            y: -body.pad - body.growY
-            width: card.cardWidth + 2 * (body.pad + body.growX)
-            height: caption.y + caption.height + body.captionPad - y
+            x: Math.round(-body.pad - body.growX)
+            y: Math.round(-body.pad - body.growY)
+            width: Math.round(card.cardWidth + 2 * (body.pad + body.growX))
+            height: Math.round(caption.y + caption.height + body.captionPad - y)
             radius: corner.value * body.coverScale + body.pad
             opacity: Math.max(0, Math.min(1, tone.value))
             visible: opacity > 0.005

@@ -549,6 +549,10 @@ Item {
                 pageProbe.begin()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
+            if (smoke.probe === "picker")
+                pickerBench.begin()
+            if (smoke.probe === "card")
+                cardProbe.start()
             if (smoke.probe !== "")
                 return
             if (smoke.fake === "fail" && !smoke.retried) {
@@ -582,6 +586,8 @@ Item {
                 resizeBench.begin()
             else if (b.env("ASOBIA_BENCH") === "resize-after-page")
                 resizeBench.afterPage()
+            else if (b.env("ASOBIA_BENCH") === "picker")
+                pickerBench.begin()
             else
                 walk.start()
         }
@@ -1003,6 +1009,101 @@ Item {
                 Qt.exit(0)
             }
             n += 1
+        }
+    }
+
+    // ---- ASOBIA_PROBE=card: a lit card (the synthetic pointer on it) as the GPU draws it: the
+    // window three times as large, to look at the card's corners (ASOBIA_PROBE_CARD: which).
+    Timer {
+        id: cardProbe
+        interval: 1200
+        repeat: true
+        property int n: 0
+        property var card: null
+        onTriggered: {
+            if (n === 0) {
+                card = smoke.shell.grid.itemAtIndex(parseInt(smoke.backend.env("ASOBIA_PROBE_CARD") || "1"))
+                smoke.shell.pointerTest = true
+                const p = card.mapToItem(null, card.width / 2, card.width * 0.7)
+                smoke.backend.smokePointer(0, p.x, p.y)
+            } else if (n === 2) {
+                const base = smoke.backend.env("ASOBIA_SMOKE_SHOT").replace(/[.]png$/, "")
+                smoke.backend.smokeGrab(base + "-card.png", 0, 0, smoke.shell.width, smoke.shell.height, 3)
+            } else if (n > 3) {
+                Qt.exit(0)
+            }
+            n += 1
+        }
+    }
+
+    // ---- ASOBIA_BENCH=picker: the colour picker's frames (pages/Settings.qml, "My colour")
+    //
+    // The settings open; "My colour" is chosen (the picker unfolds: phase "open"), then a
+    // drag over the square is played one step per frame (phase "drag"). Every frame logs
+    // "bench picker <phase> dt <ms>"; run it on the GPU (without QT_QPA_PLATFORM=offscreen).
+    FrameAnimation {
+        id: pickerBench
+        property string phase: "wait"
+        property int frames: 0
+        property real last: 0
+        property var picker: null
+        running: false
+        function begin() {
+            smoke.shell.openSettings()
+            last = Date.now()
+            start()
+        }
+        function colourEntry() {
+            let found = null
+            const walk = item => {
+                for (let i = 0; i < item.children.length && !found; i++) {
+                    const c = item.children[i]
+                    if (c.colourPicker !== undefined && c.row && c.row.key === "ui.color_source")
+                        found = c
+                    else
+                        walk(c)
+                }
+            }
+            walk(smoke.shell.settingsPage.view.contentItem)
+            return found
+        }
+        onTriggered: {
+            const now = Date.now()
+            if (phase !== "wait")
+                smoke.backend.log("bench picker " + phase + " dt " + (now - last))
+            last = now
+            frames += 1
+            if (phase === "wait" && frames === 150) {
+                smoke.shell.prefs.set("ui.color_source", "cover")
+            } else if (phase === "wait" && frames === 250) {
+                phase = "open"
+                frames = 0
+                smoke.shell.prefs.set("ui.color_source", "custom")
+            } else if (phase === "open" && frames === 200) {
+                // ASOBIA_PROBE=picker: one picture of the unfolded picker as the GPU draws it.
+                if (smoke.probe === "picker") {
+                    const row = colourEntry()
+                    const at = row ? row.colourPicker.square.mapToItem(null, -24, -24) : Qt.point(0, 0)
+                    const base = smoke.backend.env("ASOBIA_SMOKE_SHOT").replace(/[.]png$/, "")
+                    smoke.backend.smokeGrab(base + "-picker.png", at.x, at.y, 460, 300, 2)
+                }
+                const e = colourEntry()
+                picker = e ? e.colourPicker : null
+                smoke.backend.log("bench picker: entry " + e + ", picker " + picker)
+                phase = picker ? "drag" : "done"
+                frames = 0
+            } else if (phase === "drag") {
+                // Round and round the square, as a hand would.
+                const t = frames / 60
+                picker.change(picker.hue, 0.5 + 0.4 * Math.cos(t), 0.5 + 0.4 * Math.sin(t), "drag")
+                if (frames === 400) {
+                    picker.keep()
+                    phase = "done"
+                }
+            } else if (phase === "done") {
+                stop()
+                Qt.exit(0)
+            }
         }
     }
 
@@ -2151,13 +2252,16 @@ Item {
             const frame = smoke.shell.windowFrame
             const measure = () => rail.shownParts().map(p => (
                 { name: p.name, top: p.rect.y, bottom: p.rect.y + p.rect.height, mid: p.rect.x + p.rect.width / 2,
+                  left: p.rect.x, right: p.rect.x + p.rect.width,
                   whole: Math.abs(p.rect.height - p.item.height) < 0.5 }))
             const parts = measure()
             const clashes = []
             for (let i = 1; i < parts.length; i++) {
-                if (parts[i].top < parts[i - 1].bottom + 3.5)
-                    clashes.push(parts[i - 1].name + " / " + parts[i].name + " ("
-                                 + Math.round(parts[i].top - parts[i - 1].bottom) + " px)")
+                const a = parts[i - 1], b = parts[i]
+                // Side by side (the expanded rail's settings and theme) is no clash either.
+                const beside = b.left >= a.right + 3.5 || a.left >= b.right + 3.5
+                if (b.top < a.bottom + 3.5 && !beside)
+                    clashes.push(a.name + " / " + b.name + " (" + Math.round(b.top - a.bottom) + " px)")
             }
             const last = parts[parts.length - 1]
             if (parts[0].top < 0 || last.bottom > rail.height - 8)
@@ -3968,7 +4072,7 @@ Item {
                         const menu = shell.gameMenu
                         smoke.check("menu: the second item says the game has no saves (\""
                                     + menu.items[1].label + "\")",
-                                    menu.open && menu.items[1].label === qsTrId("game.no_saves"))
+                                    menu.open && menu.items[1].label === qsTrId("game.menu.skip_saves"))
                         b.smokeKey(Qt.Key_Down, 0)
                     },
                     200,
@@ -3998,7 +4102,7 @@ Item {
                         const menu = shell.gameMenu
                         smoke.check("menu: taken, the item offers to give the saves back (\""
                                     + menu.items[1].label + "\")",
-                                    menu.open && menu.items[1].label === qsTrId("game.has_saves"))
+                                    menu.open && menu.items[1].label === qsTrId("game.menu.copy_saves"))
                         menu.trigger(1)
                         return waitFor(() => {
                             const c = shell.cardOf("steam-900001")

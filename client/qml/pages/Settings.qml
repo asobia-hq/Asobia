@@ -38,8 +38,14 @@ Item {
     readonly property alias nav: nav
     readonly property bool wide: width >= 1080
     readonly property real navWidth: 248
-    readonly property real contentX: wide ? side + navWidth + 48 : side
-    readonly property real contentWidth: Math.min(820, width - contentX - side)
+    // The rows grow with the window up to a reading width, and the whole block (the list of
+    // sections and the rows) stands in the middle of what is left, so a wide window has no
+    // empty field on the right (the author, 01.12.2026). The search lines up with the block.
+    readonly property real rowsMaxWidth: 1000
+    readonly property real navRoom: wide ? navWidth + 48 : 0
+    readonly property real contentWidth: Math.max(0, Math.min(rowsMaxWidth, width - 2 * side - navRoom))
+    readonly property real blockX: side + Math.max(0, Math.round((width - 2 * side - navRoom - contentWidth) / 2))
+    readonly property real contentX: blockX + navRoom
     // The section in view (or chosen in the list).
     property int current: 0
     readonly property string query: search.query.trim()
@@ -594,9 +600,16 @@ Item {
     // ================================================================ layout
     // The page takes every press and hover from what lies under it (the library fading out, a
     // card under the pointer): presses on its empty parts go to a handler that grabs them.
-    TapHandler {
-        acceptedButtons: Qt.AllButtons
-        gesturePolicy: TapHandler.WithinBounds
+    // Below the top bar only: the bar's empty parts move the window, as the library's do
+    // (WindowFrame counts an item with a tap handler as a control; the author, 01.12.2026).
+    Item {
+        y: Theme.topBarHeight
+        width: page.width
+        height: Math.max(0, page.height - y)
+        TapHandler {
+            acceptedButtons: Qt.AllButtons
+            gesturePolicy: TapHandler.WithinBounds
+        }
     }
     HoverHandler {
         blocking: true
@@ -631,7 +644,7 @@ Item {
         }
         SearchBar {
             id: search
-            x: page.side - 8
+            x: page.blockX - 8
             y: 16
             restWidth: Math.min(520, page.width * 0.42)
             focusWidth: Math.min(720, page.width * 0.6)
@@ -648,7 +661,7 @@ Item {
         id: navColumn
         visible: page.wide && !page.nothingFound
         z: 1
-        x: page.side
+        x: page.blockX
         y: Theme.topBarHeight + 8
         width: page.navWidth
         height: page.height - y

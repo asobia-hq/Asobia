@@ -121,6 +121,19 @@ Item {
             600,
             () => {
                 smoke.check("settings: the library is gone under it", !shell.libraryView.visible)
+                // The top bar's empty part moves the window, as the library's does; the search
+                // and the rows stay the page's.
+                const frame = shell.windowFrame
+                if (frame.custom) {
+                    const searchEnd = page.search.mapToItem(null, page.search.width, 0).x
+                    const bar = page.mapToItem(null, 0, 0)
+                    const gapX = (searchEnd + page.mapToItem(null, page.width / 2, 0).x) / 2
+                    smoke.check("settings: the empty top bar drags the window ("
+                                + frame.hitAt(gapX, bar.y + Theme.topBarHeight / 2) + ")",
+                                frame.hitAt(gapX, bar.y + Theme.topBarHeight / 2) === "caption"
+                                && smoke.hitOver(page.search) === "client"
+                                && frame.hitAt(gapX, bar.y + Theme.topBarHeight + 200) === "client")
+                }
                 const sections = page.shown.length
                 smoke.check("settings: five sections, " + page.rowCount + " rows, and the list of sections ("
                             + page.nav.sections.length + ")",
@@ -416,7 +429,8 @@ Item {
                     return
                 const picker = entryOf("ui.color_source").colourPicker
                 s.dragHex = picker.hex
-                smoke.check("colour: a drag in the square moves the colour and the window wears it at once, "
+                // The hand has rested longer than Theme.pickerRestDelay: the window wears it.
+                smoke.check("colour: a drag in the square moves the colour and the window wears it once the hand rests, "
                             + "kept only on letting go (" + picker.hex + ", " + Theme.sourceColor + ", "
                             + s.savedCount + " kept)",
                             Math.abs(picker.sat - 0.75) < 0.02 && Math.abs(picker.val - 0.5) < 0.02 && picker.dragging
@@ -740,8 +754,8 @@ Item {
                     + read.join(",") + ")",
                     read.join(",") === "#aabbcc,#abc123,#ff8800,,,,,,")
     }
-    // What a new scheme costs, the picker's live re-tint each frame of a drag: the scheme from
-    // Rust, and with the start of the blend the window makes towards it.
+    // What a new scheme costs: the scheme from Rust, and with the start of the blend the
+    // window makes towards it (the whole re-tint of the window costs more: ASOBIA_BENCH=picker).
     function measureSchemes() {
         const n = 40
         let t = Date.now()

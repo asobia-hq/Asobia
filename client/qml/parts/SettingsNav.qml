@@ -14,6 +14,9 @@ FocusScope {
     property var sections: []
     property int current: 0
     readonly property real itemHeight: 56
+    // Air between the pills, so a lit one never touches the chosen one (the author, 01.12.2026).
+    readonly property real itemGap: 6
+    readonly property real itemPitch: itemHeight + itemGap
     readonly property alias indicator: indicator
     signal activated(int index)
 
@@ -42,7 +45,7 @@ FocusScope {
     }
 
     // The indicator's edges: the edge in the direction of travel moves first.
-    readonly property real targetTop: current * itemHeight
+    readonly property real targetTop: current * itemPitch
     property real lastTop: 0
     onTargetTopChanged: {
         const down = targetTop > lastTop
@@ -75,6 +78,7 @@ FocusScope {
     Column {
         id: list
         width: nav.width
+        spacing: nav.itemGap
         Repeater {
             model: nav.sections
             delegate: Item {

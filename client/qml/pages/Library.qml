@@ -169,9 +169,9 @@ Item {
 
     // ---- a real drag of the window (the system's modal move/size loop)
     //
-    // While it runs (WindowFrame.liveResize) the cards jump instead of gliding (GameCard):
-    // a glide takes ~340 ms, so through a drag with several column changes the cards were
-    // always in flight, at places between the layouts. Only the end brings motion back: a
+    // While it runs (WindowFrame.liveResize) the cards glide on the fast spring (GameCard
+    // reflowMotion): the default glide takes ~340 ms, so through a drag with several column
+    // changes the cards were always in flight, and jumping instead looked jerky. The end: a
     // drag that changed the column count since it began lets the cards glide once to the
     // final layout; one that did not leaves them alone, and the usual rest above applies.
     readonly property bool liveResizing: shell.liveResize

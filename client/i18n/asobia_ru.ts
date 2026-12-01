@@ -343,9 +343,13 @@
             <source>This game has no saves</source>
             <translation>В этой игре нет сохранений</translation>
         </message>
-        <message id="game.has_saves">
-            <source>This game has saves</source>
-            <translation>В этой игре есть сохранения</translation>
+        <message id="game.menu.skip_saves">
+            <source>Don&apos;t copy saves</source>
+            <translation>Не копировать сохранения</translation>
+        </message>
+        <message id="game.menu.copy_saves">
+            <source>Copy saves again</source>
+            <translation>Снова копировать сохранения</translation>
         </message>
         <message id="game.remove">
             <source>Remove from library</source>
