@@ -242,8 +242,9 @@ Item {
         _ly = NaN
         _lw = cardWidth
         _lastId = ""
-        // A closure of its own: callLater runs one function once, however many cards ask.
-        Qt.callLater(() => card._note())
+        // A closure of its own: callLater runs one function once, however many cards ask. The
+        // card may be gone by then, as in onCompleted.
+        Qt.callLater(() => { if (card) card._note() })
         if (shell.entranceOpen)
             playEnter(shell.entranceDelay(card))
         else if (shell.cardsArriving)

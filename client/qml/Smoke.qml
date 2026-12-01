@@ -588,6 +588,8 @@ Item {
                 resizeBench.afterPage()
             else if (b.env("ASOBIA_BENCH") === "picker")
                 pickerBench.begin()
+            else if (b.env("ASOBIA_BENCH") === "tint")
+                tintBench.start()
             else
                 walk.start()
         }
@@ -1028,11 +1030,45 @@ Item {
                 smoke.backend.smokePointer(0, p.x, p.y)
             } else if (n === 2) {
                 const base = smoke.backend.env("ASOBIA_SMOKE_SHOT").replace(/[.]png$/, "")
-                smoke.backend.smokeGrab(base + "-card.png", 0, 0, smoke.shell.width, smoke.shell.height, 3)
+                smoke.backend.smokeGrab(base + "-card.png", 0, 0, smoke.shell.width, smoke.shell.height, parseInt(smoke.backend.env("ASOBIA_PROBE_ZOOM") || "3"))
             } else if (n > 3) {
                 Qt.exit(0)
             }
             n += 1
+        }
+    }
+
+    // ---- ASOBIA_BENCH=tint: what a re-tint of the window costs, frame by frame
+    //
+    // The window blends to another game's colours (as when a card is pointed at), every 600
+    // ms, ten times over the library, then ten times over the settings page. Every frame logs
+    // "bench tint <where> <blending 1|0> dt <ms>"; run it on the GPU.
+    FrameAnimation {
+        id: tintBench
+        property int frames: 0
+        property real last: 0
+        property string where: "library"
+        running: false
+        onTriggered: {
+            const now = Date.now()
+            if (last > 0)
+                smoke.backend.log("bench tint " + where + " " + (Theme.tint.running ? 1 : 0) + " dt " + (now - last))
+            last = now
+            frames += 1
+            // ASOBIA_BLEND_STEPS: the blend's steps for this run (Theme.blendSteps; 0: every frame).
+            if (frames === 1 && smoke.backend.env("ASOBIA_BLEND_STEPS") !== "")
+                Theme.blendSteps = parseInt(smoke.backend.env("ASOBIA_BLEND_STEPS"))
+            if (frames % 100 === 50) {
+                const seeds = ["#c0392b", "#2e7d32", "#1e50a2", "#8e24aa", "#ef6c00"]
+                Theme.setScheme(smoke.backend.seedScheme(seeds[(frames / 100 | 0) % seeds.length]), true)
+            }
+            if (frames === 1000) {
+                smoke.shell.openSettings()
+                where = "settings"
+            } else if (frames === 2100) {
+                stop()
+                Qt.exit(0)
+            }
         }
     }
 

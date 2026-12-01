@@ -49,7 +49,14 @@ QtObject {
         epsilon: 0.002
         target: 1
     }
-    readonly property real _t: tint.value
+    // The blend moves the colours in `blendSteps` even steps, not on every frame: each step
+    // re-colours every item of the window, and doing it on every frame of the blend took a
+    // frame of 8.5 ms on average (p95 17) at 165 Hz; in 16 steps 6.6 (p95 11), and the steps
+    // are too small to see (measured on the GPU with ASOBIA_BENCH=tint, 01.12.2026). 0: every
+    // frame (the bench's ASOBIA_BLEND_STEPS sets it, to compare).
+    property int blendSteps: 16
+    readonly property real _t: blendSteps > 0 && tint.value < 0.9995
+                               ? Math.round(tint.value * blendSteps) / blendSteps : tint.value
 
     function _role(i) {
         if (!_ready)
