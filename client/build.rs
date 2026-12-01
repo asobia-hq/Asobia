@@ -24,6 +24,7 @@ const QML_FILES: &[&str] = &[
     "qml/parts/SettingsNav.qml",
     "qml/parts/SettingsEntry.qml",
     "qml/parts/SeedSwatches.qml",
+    "qml/parts/ColourPicker.qml",
     "qml/parts/LanguageSheet.qml",
     "qml/SmokeSettings.qml",
     "qml/parts/GameCard.qml",
@@ -52,6 +53,7 @@ fn main() {
     let module = QmlModule::new("Asobia.App")
         .qml_files(QML_FILES.iter().copied())
         .qml_file(QmlFile::from("qml/Format.qml").singleton(true))
+        .qml_file(QmlFile::from("qml/Colours.qml").singleton(true))
         .depend("QtQuick")
         .depend("Asobia.Kit");
     let builder = CxxQtBuilder::new_qml_module(module)

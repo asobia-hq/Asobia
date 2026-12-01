@@ -434,6 +434,12 @@ Window {
         else
             applyTint()
     }
+    // The colour picker's colour while it is being chosen (parts/ColourPicker.qml): worn at
+    // once; the settings keep it when the picker lets go of it.
+    function previewColour(hex) {
+        if (prefs.customColours)
+            Theme.setScheme(appBackend.seedScheme(hex), true)
+    }
     // The rail's theme button, Ctrl+T: the other look, kept as a setting.
     function toggleTheme() {
         prefs.set("ui.theme", Theme.dark ? "light" : "dark")

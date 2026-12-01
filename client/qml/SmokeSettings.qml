@@ -10,8 +10,10 @@ import Asobia.App
 // search filters the rows (data-driven), marks the match in the title and says when nothing
 // matches; a switch toggles with a click, reaches the daemon and is still set after a reload
 // (the backend loads again and reads the daemon's values); the theme applies (light, then back
-// to the system's); the window's colour follows the colour source, and the seed swatch one
-// clicks or picks with the keyboard (arrows, Enter); the language row opens its dialog (the
+// to the system's); the window's colour follows the colour source, and the colour picker of
+// "My colour" (a quick pick by click and by the keyboard, a typed code of six or three digits,
+// a code that is no colour refused, the square and the hue bar by the arrows, a drag worn live
+// and kept on letting go, "before", the light theme, narrow); the language row opens its dialog (the
 // search filters, Down reaches the list, Enter picks, Esc closes, the focus returns to the
 // row) and switches the words live and back; the keyboard: the list of sections moves with
 // the arrows and scrolls the page, Tab reaches a switch and Space toggles it; the trailer
@@ -22,7 +24,8 @@ import Asobia.App
 // Scenarios: `fail` has no settings in the daemon (the defaults, the calm note, a change that
 // still applies but is not kept); `hostile` sends values of the wrong types (read as the
 // defaults). Screenshots (ASOBIA_SMOKE_SHOT): "-settings", "-settings-search",
-// "-settings-light", "-settings-confirm", "-settings-narrow".
+// "-settings-light", "-colour-invalid", "-colour-picker", "-colour-picker-light",
+// "-colour-picker-narrow", "-settings-confirm", "-settings-narrow".
 Item {
     id: s
 
@@ -247,6 +250,7 @@ Item {
             () => {
                 const row = entryOf("ui.color_source")
                 const idle = backend.seedScheme("").split(",")[0]
+                s.checkColourMath()
                 if (smoke.fake === "hostile") {
                     // This daemon refuses the change: it is taken back on screen.
                     smoke.check("colour: a change the daemon refuses is taken back ("
@@ -254,14 +258,22 @@ Item {
                                 prefs.values["ui.color_source"] === "cover" && prefs.lastError === "settings.not_saved"
                                 && !row.belowShown)
                 } else {
-                    smoke.check("colour: My colour shows the swatches over the idle colour ("
-                                + Theme.sourceColor + ")",
-                                prefs.values["ui.color_source"] === "custom" && row.belowShown && Theme.sourceColor === idle)
-                    const strip = row.swatchStrip
-                    smoke.check("colour: twelve seed swatches, each named for its colour",
+                    const picker = row.colourPicker
+                    smoke.check("colour: My colour opens the picker on the idle colour (" + Theme.sourceColor
+                                + ", " + picker.hex + ")",
+                                prefs.values["ui.color_source"] === "custom" && row.belowShown
+                                && Theme.sourceColor === idle && picker.hex === idle && picker.code.text === idle)
+                    smoke.check("colour: the square, the hue bar and the code are tab stops with names",
+                                picker.square.activeFocusOnTab && picker.hueBar.activeFocusOnTab
+                                && picker.code.activeFocusOnTab
+                                && picker.square.Accessible.name.indexOf(idle) >= 0
+                                && picker.hueBar.Accessible.name.indexOf(idle) >= 0)
+                    s.measureSchemes()
+                    const strip = picker.swatches
+                    smoke.check("colour: twelve quick picks, each named for its colour",
                                 strip.count === 12 && strip.itemAt(0) !== null
                                 && strip.itemAt(0).modelData.name !== "" && strip.itemAt(2).chosen === false)
-                    // A click on a swatch: the seed goes to the daemon and the window wears it.
+                    // A click on a quick pick: the seed goes to the daemon and the window wears it.
                     s.pickedSeed = strip.seeds[2].value
                     click(strip.itemAt(2))
                 }
@@ -270,11 +282,14 @@ Item {
             () => {
                 if (s.pickedSeed === "")
                     return
-                const strip = entryOf("ui.color_source").swatchStrip
-                smoke.check("colour: a swatch click sets the seed (" + prefs.values["ui.color_seed"] + ")",
+                const picker = entryOf("ui.color_source").colourPicker
+                const strip = picker.swatches
+                smoke.check("colour: a quick pick sets the seed (" + prefs.values["ui.color_seed"] + ")",
                             prefs.values["ui.color_seed"] === s.pickedSeed && Theme.sourceColor === s.pickedSeed
-                            && strip.itemAt(2).chosen)
-                // The keyboard: the arrows walk the swatches, Enter picks.
+                            && strip.itemAt(2).chosen && picker.hex === s.pickedSeed && picker.code.text === s.pickedSeed)
+                smoke.check("colour: the quick picks are one tab stop, the chosen one",
+                            strip.itemAt(2).activeFocusOnTab && !strip.itemAt(0).activeFocusOnTab)
+                // The keyboard: the arrows walk the quick picks, Enter picks.
                 strip.itemAt(0).forceActiveFocus()
                 backend.smokeKey(Qt.Key_Right, 0)
             },
@@ -282,8 +297,8 @@ Item {
             () => {
                 if (s.pickedSeed === "")
                     return
-                const strip = entryOf("ui.color_source").swatchStrip
-                smoke.check("colour: the arrows walk the swatches", strip.itemAt(1).activeFocus)
+                const strip = entryOf("ui.color_source").colourPicker.swatches
+                smoke.check("colour: the arrows walk the quick picks", strip.itemAt(1).activeFocus)
                 backend.smokeKey(Qt.Key_Enter, 0)
             },
             400,
@@ -291,10 +306,199 @@ Item {
                 if (s.pickedSeed === "")
                     return
                 const next = page.seedColours[1].value
-                smoke.check("colour: Enter picks the swatch it is on (" + prefs.values["ui.color_seed"] + ")",
+                smoke.check("colour: Enter picks the quick pick it is on (" + prefs.values["ui.color_seed"] + ")",
                             prefs.values["ui.color_seed"] === next && Theme.sourceColor === next)
-                prefs.set("ui.color_source", "cover")
+                // ---- the code: typed (any case, with or without "#"), then Enter
+                const code = entryOf("ui.color_source").colourPicker.code
+                code.forceActiveFocus()
+                code.text = "7A2FA0"
+                backend.smokeKey(Qt.Key_Return, 0)
             },
+            400,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                smoke.check("colour: a typed code sets the seed (" + prefs.values["ui.color_seed"] + ", "
+                            + picker.code.text + ")",
+                            prefs.values["ui.color_seed"] === "#7a2fa0" && Theme.sourceColor === "#7a2fa0"
+                            && picker.hex === "#7a2fa0" && picker.code.text === "#7a2fa0" && !picker.invalid)
+                picker.code.text = "#F80"
+                backend.smokeKey(Qt.Key_Return, 0)
+            },
+            400,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                smoke.check("colour: a three-digit code is read too (" + prefs.values["ui.color_seed"] + ")",
+                            prefs.values["ui.color_seed"] === "#ff8800" && Theme.sourceColor === "#ff8800"
+                            && picker.code.text === "#ff8800")
+                picker.code.text = "zz12"
+                backend.smokeKey(Qt.Key_Return, 0)
+            },
+            300,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                smoke.check("colour: a code that is not a colour is refused, calmly (" + prefs.values["ui.color_seed"] + ")",
+                            picker.invalid && prefs.values["ui.color_seed"] === "#ff8800" && Theme.sourceColor === "#ff8800"
+                            && picker.hex === "#ff8800" && picker.code.text === "zz12")
+                smoke.shot("-colour-invalid")
+            },
+            400,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                // ---- the square by the keys: Left, Shift+Left (ten times as far), Down
+                s.colourBefore = { sat: picker.sat, val: picker.val, hue: picker.hue, x: picker.squareHandle.x }
+                picker.square.forceActiveFocus()
+                backend.smokeKey(Qt.Key_Left, 0)
+                backend.smokeKey(Qt.Key_Left, Qt.ShiftModifier)
+                backend.smokeKey(Qt.Key_Down, 0)
+            },
+            900,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                const b = s.colourBefore
+                smoke.check("colour: the arrows move the square's handle (" + b.sat.toFixed(3) + " to "
+                            + picker.sat.toFixed(3) + ", " + Math.round(b.x) + " to "
+                            + Math.round(picker.squareHandle.x) + " px)",
+                            Math.abs(b.sat - 0.11 - picker.sat) < 0.002 && Math.abs(b.val - 0.01 - picker.val) < 0.002
+                            && picker.squareHandle.x < b.x - 10 && !picker.invalid && picker.code.text === picker.hex)
+                smoke.check("colour: and the colour they stepped to is kept (" + prefs.values["ui.color_seed"] + ")",
+                            prefs.values["ui.color_seed"] === picker.hex && Theme.sourceColor === picker.hex
+                            && picker.hex !== "#ff8800")
+                // ---- the hue bar by the keys
+                s.colourBefore = { sat: picker.sat, val: picker.val, hue: picker.hue, x: 0 }
+                picker.hueBar.forceActiveFocus()
+                backend.smokeKey(Qt.Key_Right, Qt.ShiftModifier)
+            },
+            900,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                const b = s.colourBefore
+                smoke.check("colour: Shift+Right turns the hue 15 degrees (" + Math.round(b.hue * 360) + " to "
+                            + Math.round(picker.hue * 360) + "), and it is kept",
+                            Math.abs(picker.hue - b.hue - 15 / 360) < 0.001
+                            && picker.hueBar.value === Math.round(picker.hue * 360)
+                            && prefs.values["ui.color_seed"] === picker.hex && Theme.sourceColor === picker.hex)
+                // ---- the pointer: a press in the square and a drag across it
+                const sq = picker.square
+                const from = sq.mapToItem(null, sq.width * 0.25, sq.height * 0.25)
+                const to = sq.mapToItem(null, sq.width * 0.75, sq.height * 0.5)
+                s.savedCount = 0
+                backend.smokePointer(0, from.x, from.y)
+                backend.smokePointer(1, from.x, from.y)
+                for (let i = 1; i <= 8; i++)
+                    backend.smokePointer(3, from.x + (to.x - from.x) * i / 8, from.y + (to.y - from.y) * i / 8)
+            },
+            200,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                s.dragHex = picker.hex
+                smoke.check("colour: a drag in the square moves the colour and the window wears it at once, "
+                            + "kept only on letting go (" + picker.hex + ", " + Theme.sourceColor + ", "
+                            + s.savedCount + " kept)",
+                            Math.abs(picker.sat - 0.75) < 0.02 && Math.abs(picker.val - 0.5) < 0.02 && picker.dragging
+                            && Theme.sourceColor === picker.hex && prefs.values["ui.color_seed"] !== picker.hex
+                            && s.savedCount === 0)
+                const sq = picker.square
+                const to = sq.mapToItem(null, sq.width * 0.75, sq.height * 0.5)
+                backend.smokePointer(2, to.x, to.y)
+            },
+            500,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                smoke.check("colour: letting go keeps it (" + prefs.values["ui.color_seed"] + ")",
+                            !picker.dragging && prefs.values["ui.color_seed"] === s.dragHex
+                            && Theme.sourceColor === s.dragHex && picker.code.text === s.dragHex)
+                smoke.shot("-colour-picker")
+            },
+            400,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                // ---- "before": back to the colour the picker opened on
+                click(entryOf("ui.color_source").colourPicker.beforeSwatch)
+            },
+            500,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                smoke.check("colour: Before takes the colour back (" + picker.before + ")",
+                            picker.hex === picker.before && prefs.values["ui.color_seed"] === picker.before
+                            && Theme.sourceColor === picker.before && !picker.beforeSwatch.activeFocusOnTab)
+                // The light theme, with a colour of its own, for the eyes.
+                prefs.set("ui.theme", "light")
+                picker.code.forceActiveFocus()
+                picker.code.text = "#2f9e8f"
+                backend.smokeKey(Qt.Key_Return, 0)
+                picker.square.forceActiveFocus()
+            },
+            1200,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                smoke.check("colour: the light theme wears it too (" + Theme.sourceColor + ")",
+                            !Theme.dark && Theme.sourceColor === "#2f9e8f")
+                smoke.shot("-colour-picker-light")
+            },
+            400,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                prefs.set("ui.theme", "system")
+            },
+            700,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                // Narrow: the picker stacks.
+                shell.width = 1000
+            },
+            600,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                smoke.check("colour: at the narrowest window the picker still stands beside itself and fits ("
+                            + Math.round(picker.width) + " px)",
+                            picker.wide && picker.square.width + picker.gap + picker.swatches.width <= picker.width + 0.5)
+                // Narrower than any window today (a wider rail, a larger text later): it stacks.
+                picker.width = 420
+            },
+            700,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                smoke.check("colour: a narrow picker stacks: the square, the bar, then the rest under them",
+                            !picker.wide && picker.square.width === 420 && picker.swatches.width <= 420
+                            && picker.beforeSwatch.mapToItem(picker, 0, 0).y > picker.hueBar.y + picker.hueBar.height)
+                smoke.shot("-colour-picker-narrow")
+            },
+            400,
+            () => {
+                if (s.pickedSeed === "")
+                    return
+                const picker = entryOf("ui.color_source").colourPicker
+                picker.width = Qt.binding(() => picker.parent.width)
+                shell.width = s.startWidth
+            },
+            500,
+            () => { prefs.set("ui.color_source", "cover") },
             500,
             () => {
                 const idle = backend.seedScheme("").split(",")[0]
@@ -501,11 +705,50 @@ Item {
         ]
         next()
     }
+    // The colour picker's walk: where the handles stood before a step, the colour a drag left.
+    property var colourBefore: null
+    property string dragHex: ""
+    // The colour helper (Colours.qml): codes read, written and read back the same.
+    function checkColourMath() {
+        const codes = page.seedColours.map(c => c.value).concat(["#000000", "#ffffff", "#808080", "#ff0000",
+                                                                  "#00ff00", "#0000ff", "#7a2fa0", "#010203"])
+        const back = codes.filter(c => {
+            const hsv = Colours.hexToHsv(c)
+            return Colours.hsvToHex(hsv.h, hsv.s, hsv.v) !== c
+        })
+        smoke.check("colour math: every code survives the handles (" + (back.join(" ") || "all " + codes.length) + ")",
+                    back.length === 0)
+        smoke.check("colour math: HSV to a code",
+                    Colours.hsvToHex(0, 1, 1) === "#ff0000" && Colours.hsvToHex(1 / 3, 1, 1) === "#00ff00"
+                    && Colours.hsvToHex(2 / 3, 1, 0.5) === "#000080" && Colours.hsvToHex(1, 1, 1) === "#ff0000"
+                    && Colours.hsvToHex(0.5, 0, 1) === "#ffffff")
+        const read = ["#ABC", "abc123", " #F80 ", "#12345", "zz", "#ff88001", "", "#gg0000", "##ff8800"]
+                     .map(t => Colours.normalise(t))
+        smoke.check("colour math: codes with or without #, three or six digits, the rest refused ("
+                    + read.join(",") + ")",
+                    read.join(",") === "#aabbcc,#abc123,#ff8800,,,,,,")
+    }
+    // What a new scheme costs, the picker's live re-tint each frame of a drag: the scheme from
+    // Rust, and with the start of the blend the window makes towards it.
+    function measureSchemes() {
+        const n = 40
+        let t = Date.now()
+        for (let i = 0; i < n; i++)
+            backend.seedScheme(Colours.hsvToHex(i / n, 0.7, 0.6))
+        const build = (Date.now() - t) / n
+        t = Date.now()
+        for (let i = 0; i < n; i++)
+            Theme.setScheme(backend.seedScheme(Colours.hsvToHex(i / n, 0.7, 0.6)), true)
+        const wear = (Date.now() - t) / n
+        Theme.setScheme(backend.seedScheme(prefs.colourSeed), false)
+        smoke.check("colour: a scheme takes " + build.toFixed(2) + " ms, with the blend's start "
+                    + wear.toFixed(2) + " ms (a frame at 165 Hz is 6 ms)", wear < 6)
+    }
     property string titleBefore: ""
     property var keyRow: null
     property bool keyBefore: false
-    // The seed colour a swatch click picked ("" in the hostile scenario, which refuses the
-    // colour source and so never shows the swatches).
+    // The seed colour a quick pick click picked ("" in the hostile scenario, which refuses the
+    // colour source and so never shows the picker).
     property string pickedSeed: ""
     property int cycles: 0
 

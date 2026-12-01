@@ -637,6 +637,38 @@
             <source>Pink</source>
             <translation>Pink</translation>
         </message>
+        <message id="settings.color.shade">
+            <source>Richness and brightness</source>
+            <translation>Richness and brightness</translation>
+        </message>
+        <message id="settings.color.hue">
+            <source>Hue</source>
+            <translation>Hue</translation>
+        </message>
+        <message id="settings.color.back">
+            <source>Back to the colour before</source>
+            <translation>Back to the colour before</translation>
+        </message>
+        <message id="settings.color.before">
+            <source>Before</source>
+            <translation>Before</translation>
+        </message>
+        <message id="settings.color.now">
+            <source>Now</source>
+            <translation>Now</translation>
+        </message>
+        <message id="settings.color.code">
+            <source>Colour code</source>
+            <translation>Colour code</translation>
+        </message>
+        <message id="settings.color.code.invalid">
+            <source>I can't read this colour. Try one like #ff8800</source>
+            <translation>I can't read this colour. Try one like #ff8800</translation>
+        </message>
+        <message id="settings.color.code.hint">
+            <source>A code like #ff8800 or #f80</source>
+            <translation>A code like #ff8800 or #f80</translation>
+        </message>
         <message id="settings.motion">
             <source>Less motion</source>
             <translation>Less motion</translation>

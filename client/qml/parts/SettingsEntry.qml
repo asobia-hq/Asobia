@@ -4,8 +4,9 @@ import Asobia.Kit
 import Asobia.App
 
 // One row of the settings page (pages/Settings.qml), made from its data: a switch, a choice,
-// a colour picker (a choice plus seed swatches), a language (a dialog the page opens), a
-// store account, the trailer cache with its in-row confirmation, a licence or words only.
+// a colour (a choice plus, for "My colour", the colour picker), a language (a dialog the page
+// opens), a store account, the trailer cache with its in-row confirmation, a licence or words
+// only.
 // The values come from the settings (parts/SettingsState.qml) and changes go back there.
 SettingRow {
     id: e
@@ -39,7 +40,7 @@ SettingRow {
     enabled: !(row.soon === true) && whyOff === ""
     // "choice" and "color" both carry a kit ButtonGroup in the trailing slot.
     stacked: (kind === "choice" || kind === "color") && width - 2 * pad - lead - choice.implicitWidth < 240
-    // Under the row: the cache's question, or the seed swatches of "My colour".
+    // Under the row: the cache's question, or the colour picker of "My colour".
     belowShown: kind === "cache" ? page.confirmClear : (kind === "color" && value === "custom")
     onToggled: {
         if (kind === "account") {
@@ -135,7 +136,7 @@ SettingRow {
         onClicked: e.page.chooseLanguage()
     }
 
-    // ---- under the row: the cache's question, or the seed swatches of "My colour"
+    // ---- under the row: the cache's question, or the colour picker of "My colour"
     below: Item {
         width: parent ? parent.width : 0
         height: childrenRect.height
@@ -194,16 +195,20 @@ SettingRow {
                 }
             }
         }
+        // "My colour": the picker. The window wears its colour while it is dragged and keeps it
+        // when let go (why: parts/ColourPicker.qml).
         Item {
             width: parent.width
             visible: e.kind === "color"
-            height: visible ? seedStrip.height + 12 : 0
-            SeedSwatches {
-                id: seedStrip
+            height: visible ? colourPicker.height + 16 : 0
+            ColourPicker {
+                id: colourPicker
+                y: 4
                 width: parent.width
                 seeds: e.row.seeds || []
-                selected: e.prefs.values["ui.color_seed"] || ""
-                onPicked: value => e.prefs.set("ui.color_seed", value)
+                value: e.prefs.values["ui.color_seed"] || ""
+                onPreviewed: hex => e.page.shell.previewColour(hex)
+                onCommitted: hex => e.prefs.set("ui.color_seed", hex)
             }
         }
     }
@@ -224,6 +229,6 @@ SettingRow {
     readonly property alias deleteButtonItem: deleteButton
     readonly property alias keepButtonItem: keepButton
     readonly property alias choiceItem: choice
-    readonly property alias swatchStrip: seedStrip
+    readonly property alias colourPicker: colourPicker
     readonly property alias languageButton: languageButton
 }
