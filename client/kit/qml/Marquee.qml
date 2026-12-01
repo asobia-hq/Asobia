@@ -1,11 +1,17 @@
 import QtQuick
+import QtQuick.Effects
 
 // One line of text that may not fit. At rest it is elided; while `active` (its card is lit:
 // hovered or the keyboard's current one) a text that does not fit runs like a ticker: after
 // Theme.marqueeDelay it moves left at Theme.marqueeSpeed, leaves on the left while its next
 // copy comes in on the right, Theme.marqueeGap behind, and waits again at the start of every
-// lap (clipped, not elided, while it runs). Going dark brings the elided line back at once.
-// With less motion it never runs.
+// lap. Going dark brings the elided line back at once. With less motion it never runs.
+//
+// While it runs, the text dissolves at the line's edges instead of being cut (the author,
+// 30.11.2026, like the cards' own fades): a mask fades it out over Theme.marqueeFade on the
+// right, and on the left as soon as it has moved (a lap starts with its first letter crisp).
+// The mask is a layer only while it runs; the software renderer, which draws no shaders,
+// clips instead.
 //
 // A ticker moves at an even speed, which no spring does: so it advances on a FrameAnimation of
 // its own by the real frame time (smooth at any refresh rate, as Spring), and only while it
@@ -28,9 +34,15 @@ Item {
     // How far the text has moved left in this lap (0 at its start).
     readonly property real offset: ticker.offset
 
+    // The edges dissolve (a GPU renderer) or cut (the software one).
+    readonly property bool fades: running && GraphicsInfo.api !== GraphicsInfo.Software
+    // How much the left edge fades now: none at a lap's start, all once the text has moved
+    // as far as the fade is wide.
+    readonly property real leftFade: Math.min(1, ticker.offset / Theme.marqueeFade)
+
     implicitHeight: still.implicitHeight
     height: implicitHeight
-    clip: running
+    clip: running && !fades
 
     M3Text {
         id: still
@@ -43,24 +55,56 @@ Item {
         maximumLineCount: 1
         visible: !root.running
     }
-    // The running text and its next copy, one gap behind.
+    // The running text and its next copy, one gap behind, in a frame of the line's size: its
+    // layer (with the mask) holds exactly the line, so it also cuts what runs past it.
     Item {
-        visible: root.running
-        x: -ticker.offset
+        id: band
+        width: root.width
         height: root.height
-        M3Text {
-            id: runner
-            role: root.role
-            emphasized: root.emphasized
-            color: root.color
-            text: root.text
+        visible: root.running
+        layer.enabled: root.fades
+        layer.effect: MultiEffect {
+            maskEnabled: true
+            maskSource: edgeMask
+            // A soft mask: the effect smoothsteps the mask's alpha between
+            // min * (1 + spread) - spread and min * (1 + spread), so 0.5 and 1 give 0..1. The
+            // defaults (0, 0) count any alpha above zero as whole, which cuts, not fades.
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 1
         }
-        M3Text {
-            x: runner.implicitWidth + Theme.marqueeGap
-            role: root.role
-            emphasized: root.emphasized
-            color: root.color
-            text: root.text
+        Item {
+            x: -ticker.offset
+            height: root.height
+            M3Text {
+                id: runner
+                role: root.role
+                emphasized: root.emphasized
+                color: root.color
+                text: root.text
+            }
+            M3Text {
+                x: runner.implicitWidth + Theme.marqueeGap
+                role: root.role
+                emphasized: root.emphasized
+                color: root.color
+                text: root.text
+            }
+        }
+    }
+    // The mask: opaque in the middle, clear at the edges (only its alpha counts).
+    Rectangle {
+        id: edgeMask
+        readonly property real edge: Math.min(0.45, Theme.marqueeFade / Math.max(1, root.width))
+        width: root.width
+        height: root.height
+        visible: false
+        layer.enabled: root.fades
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: Theme.alpha(root.color, 1 - root.leftFade) }
+            GradientStop { position: edgeMask.edge; color: Theme.alpha(root.color, 1) }
+            GradientStop { position: 1 - edgeMask.edge; color: Theme.alpha(root.color, 1) }
+            GradientStop { position: 1; color: Theme.alpha(root.color, 0) }
         }
     }
 

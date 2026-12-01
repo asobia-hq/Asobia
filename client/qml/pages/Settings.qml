@@ -200,6 +200,7 @@ Item {
             accountRows.push({
                 kind: "account", key: key, title: shown,
                 monogram: page.firstLetter(shown),
+                avatar: page.backend.accountAvatar(key),
                 supporting: key.indexOf("steam-") === 0 ? "Steam" : "",
                 keywords: "account steam аккаунт"
             })

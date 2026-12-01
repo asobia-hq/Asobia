@@ -730,7 +730,7 @@ fn accounts_for(game: &GameSummary) -> Vec<GameAccount> {
         played: true,
         playtime_s,
         last_played: game.last_played,
-        avatar: None,
+        avatar: avatar_for(key),
     };
     let mut accounts = Vec::new();
     // A game that is not installed was played on the second account only.
@@ -759,6 +759,18 @@ fn cover_for(id: &str) -> Option<String> {
             .to_string_lossy()
             .into_owned(),
     )
+}
+
+/// The avatar of a made-up account: Kitsune wears the green cover (a path in the
+/// `ASOBIA_FAKE_COVERS` folder, if set), the other has none, so the window shows both kinds.
+fn avatar_for(key: &str) -> Option<String> {
+    let folder = std::env::var_os("ASOBIA_FAKE_COVERS").filter(|f| !f.is_empty())?;
+    (key == KITSUNE).then(|| {
+        std::path::Path::new(&folder)
+            .join("garden.png")
+            .to_string_lossy()
+            .into_owned()
+    })
 }
 
 /// The game page's pictures in `ASOBIA_FAKE_COVERS`: (game, hero, logo).

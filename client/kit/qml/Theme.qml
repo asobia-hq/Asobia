@@ -370,6 +370,8 @@ QtObject {
     // it waits this long first and at each lap's start, then moves at this speed (px/s),
     // with this much room between the end and its next start.
     readonly property int marqueeDelay: 900
+    readonly property real marqueeFade: 20             // px a running ticker fades out over at its edges
+    readonly property int sizeRestDelay: 150           // a size unchanged this long has stopped changing
     readonly property real marqueeSpeed: 44
     readonly property real marqueeGap: 40
 

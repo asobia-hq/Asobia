@@ -547,6 +547,8 @@ Item {
             const b = smoke.backend
             if (smoke.probe === "page")
                 pageProbe.begin()
+            if (smoke.probe === "marquee")
+                marqueeProbe.start()
             if (smoke.probe !== "")
                 return
             if (smoke.fake === "fail" && !smoke.retried) {
@@ -578,6 +580,8 @@ Item {
             }
             if (b.env("ASOBIA_BENCH") === "resize")
                 resizeBench.begin()
+            else if (b.env("ASOBIA_BENCH") === "resize-after-page")
+                resizeBench.afterPage()
             else
                 walk.start()
         }
@@ -662,6 +666,13 @@ Item {
             case 5: {
                 smoke.check("marquee: lit, it runs after its wait (moved " + probeMarquee.offset.toFixed(1) + " px)",
                             probeMarquee.running && probeMarquee.offset > 1 && !probeMarquee.label.visible)
+                // Its left edge dissolves once it has moved (the mask itself needs a GPU: the
+                // software renderer here clips instead).
+                // (The game page's fades know whether this renderer draws shaders.)
+                const shaders = smoke.shell.gamePage.heroFades.shaders
+                smoke.check("marquee: moving, its left edge fades (" + probeMarquee.leftFade.toFixed(2)
+                            + (probeMarquee.fades ? ", masked" : ", clipped") + ")",
+                            probeMarquee.leftFade > 0 && probeMarquee.fades === shaders)
                 probeMarquee.active = false
                 smoke.check("marquee: dark again, the elided line is back at once",
                             probeMarquee.offset === 0 && probeMarquee.label.visible)
@@ -856,6 +867,12 @@ Item {
     // of different builds can be compared frame by frame. Run with
     // QT_LOGGING_RULES=qt.scenegraph.time.renderloop=true to get Qt's polish, sync and render
     // times of the same frames.
+    //
+    // ASOBIA_BENCH=resize-after-page: the same drag after a visit to a game page with art;
+    // with ASOBIA_BENCH_OFF=open the page stays open for the drag, and "page", "art" or
+    // "game" take that part of the closed page away first (to find what a drag pays for).
+    // Measure without QT_QPA_PLATFORM=offscreen too: the window then renders on the GPU,
+    // far off-screen and without focus (Main.qml), and only that shows GPU costs.
     FrameAnimation {
         id: resizeBench
         property var legs: [[1600, 1100], [1100, 1900], [1900, 1500]]
@@ -864,9 +881,48 @@ Item {
         property int frames: 0
         property real last: 0
         property int rest: 0
+        // Milliseconds spent in the bindings a width change sets off, all frames together.
+        property real spent: 0
         running: false
 
+        // ASOBIA_BENCH=resize-after-page: the same drag, after the game page of the first
+        // card has opened and closed (the author's lag shows only after a visit there).
+        function afterPage() {
+            // A game with a hero and a logo (src/fake_daemon.rs), so the page has art.
+            const grid = smoke.shell.grid
+            let card = grid.itemAtIndex(0)
+            for (let i = 0; i < grid.count; ++i) {
+                const c = grid.itemAtIndex(i)
+                if (c && c.name === "Lantern Tide")
+                    card = c
+            }
+            smoke.backend.log("bench page: " + card.name)
+            smoke.shell.openDetail(card)
+            pageVisit.start()
+        }
+        // What keeps running in the window: every object with `running` or `playing` set,
+        // with the chain of its parents (a bench finding, not a check).
+        function runningNow() {
+            const found = []
+            const seen = new Set()
+            function walk(o, path, depth) {
+                if (!o || seen.has(o) || depth > 60)
+                    return
+                seen.add(o)
+                const name = String(o).replace(/_QMLTYPE_\d+|\(0x[0-9a-f]+\)/g, "")
+                const here = path + "/" + (o.objectName || name)
+                if (o.running === true || o.playing === true || o.playbackState === 1)
+                    found.push(here)
+                const kids = o.data || o.children || []
+                for (let i = 0; i < kids.length; ++i)
+                    walk(kids[i], here, depth + 1)
+            }
+            walk(smoke.shell.contentItem, "", 0)
+            return found
+        }
         function begin() {
+            for (const r of runningNow())
+                smoke.backend.log("bench running: " + r)
             smoke.shell.width = legs[0][0]
             w = legs[0][0]
             last = Date.now()
@@ -890,14 +946,15 @@ Item {
             smoke.backend.log("bench frame " + frames + " dt " + (now - last) + " w " + Math.round(smoke.shell.width)
                               + " card " + (c ? c.cardWidth.toFixed(1) : "-") + " cols " + grid.columns
                               + " vis " + (c ? (c.cardWidth * c.shownScale).toFixed(2) : "0")
-                              + " ideal " + fluid.toFixed(2) + " springs " + springs + " glide " + (c && c.gliding ? 1 : 0))
+                              + " ideal " + fluid.toFixed(2) + " springs " + springs + " glide " + (c && c.gliding ? 1 : 0)
+                              + " page " + (smoke.shell.gamePage.visible ? 1 : 0))
             last = now
             frames += 1
             if (leg >= legs.length) {
                 rest += 1
                 if (rest > 60) {
                     stop()
-                    smoke.backend.log("bench end")
+                    smoke.backend.log("bench end, bindings " + spent + " ms")
                     Qt.exit(0)
                 }
                 return
@@ -905,9 +962,81 @@ Item {
             const to = legs[leg][1]
             const dir = to > w ? 1 : -1
             w = dir > 0 ? Math.min(to, w + 6) : Math.max(to, w - 6)
+            const t0 = Date.now()
             smoke.shell.width = w
+            spent += Date.now() - t0
             if (w === to)
                 leg += 1
+        }
+    }
+
+    // ---- ASOBIA_PROBE=marquee: the probe ticker brought into view and lit, then one picture
+    // of it running (ASOBIA_SMOKE_SHOT, "-marquee"), to look at its faded edges as the GPU
+    // draws them. One grab per run (see the shapes probe).
+    Rectangle {
+        parent: smoke.shell.contentItem
+        visible: smoke.probe === "marquee"
+        x: 24
+        y: 24
+        width: 208
+        height: 64
+        z: 999
+        color: Theme.surfaceContainerHighest
+    }
+    Timer {
+        id: marqueeProbe
+        interval: 1300
+        repeat: true
+        property int n: 0
+        onTriggered: {
+            if (n === 0) {
+                probeMarquee.parent = smoke.shell.contentItem
+                probeMarquee.x = 48
+                probeMarquee.y = 48
+                probeMarquee.width = 160
+                probeMarquee.z = 1000
+                probeMarquee.active = true
+            } else if (n === 2) {
+                const base = smoke.backend.env("ASOBIA_SMOKE_SHOT").replace(/\.png$/, "")
+                smoke.backend.smokeGrab(base + "-marquee.png", 0, 0, 256, 112, 3)
+            } else if (n > 3) {
+                Qt.exit(0)
+            }
+            n += 1
+        }
+    }
+
+    // The game page's visit before the bench: four seconds open, four to settle after.
+    Timer {
+        id: pageVisit
+        interval: 4000
+        property bool closed: false
+        onTriggered: {
+            if (!closed && smoke.backend.env("ASOBIA_BENCH_OFF") === "open") {
+                // The drag with the page open.
+                closed = true
+                resizeBench.begin()
+            } else if (!closed) {
+                closed = true
+                smoke.shell.closeDetail()
+                restart()
+            } else {
+                const d = smoke.shell.gamePage
+                smoke.backend.log("bench after page: visible " + d.visible + " recede " + d.recede
+                                  + " covering " + d.covering + " lib layer " + smoke.page.layer.enabled
+                                  + " lib visible " + smoke.page.visible)
+                // ASOBIA_BENCH_OFF: what to take away before the drag, to find the cost.
+                const off = smoke.backend.env("ASOBIA_BENCH_OFF").split(",")
+                if (off.indexOf("page") >= 0)
+                    d.visible = false
+                if (off.indexOf("art") >= 0) {
+                    d.hero = ""
+                    d.logo = ""
+                }
+                if (off.indexOf("game") >= 0)
+                    smoke.shell.selected = null
+                resizeBench.begin()
+            }
         }
     }
 
@@ -2390,6 +2519,7 @@ Item {
                     }
                     b.smokeKey(Qt.Key_Backtab, 0)
                     onTop = onTop && lang.holds(shell.activeFocusItem)
+                    smoke.shot("-language-over-filters")
                     smoke.check("modals: two open at once, the topmost keeps the focus ("
                                 + shell.activeFocusItem + ")", onTop && sheet.open && lang.open)
                     lang.open = false

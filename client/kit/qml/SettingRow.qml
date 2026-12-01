@@ -23,6 +23,9 @@ Item {
 
     property string icon: ""
     property string monogram: ""
+    // A round picture in the leading circle (an account's avatar, a `file:` URL); the icon or
+    // the monogram stays under it until it is decoded, and if it cannot be.
+    property string avatar: ""
     // The circle's colour role pair: "secondary" (default), "primary" or "tertiary" containers.
     property string tone: "secondary"
     property string title: ""
@@ -40,11 +43,12 @@ Item {
     readonly property bool pressed: tap.pressed
     readonly property alias switchItem: sw
     readonly property alias titleItem: titleText
+    readonly property bool avatarShown: face.shown
     readonly property real matchX: highlight.x
     signal toggled()
 
     readonly property real pad: 16
-    readonly property real lead: icon !== "" || monogram !== "" ? 40 + 16 : 0
+    readonly property real lead: icon !== "" || monogram !== "" || avatar !== "" ? 40 + 16 : 0
     readonly property real trailingWidth: toggle ? sw.width : trailingSlot.childrenRect.width
     readonly property real textWidth: Math.max(0, width - 2 * pad - lead - (stacked ? 0 : trailingWidth + (trailingWidth > 0 ? 16 : 0)))
     readonly property real textHeight: titleText.height + (supporting !== "" ? supportingText.height : 0)
@@ -117,7 +121,7 @@ Item {
         opacity: row.enabled ? 1 : 0.38
         Icon {
             anchors.centerIn: parent
-            visible: row.monogram === ""
+            visible: row.monogram === "" && !face.shown
             name: row.icon
             size: Theme.iconSmall
             filled: true
@@ -125,11 +129,21 @@ Item {
         }
         M3Text {
             anchors.centerIn: parent
-            visible: row.monogram !== ""
+            visible: row.monogram !== "" && !face.shown
             role: "titleSmall"
             emphasized: true
             text: row.monogram
             color: badge.content
+        }
+        RoundedImage {
+            id: face
+            readonly property bool shown: status === Image.Ready
+            anchors.fill: parent
+            visible: row.avatar !== ""
+            radius: width / 2
+            source: row.avatar
+            decodeWidth: Math.ceil(40 * Screen.devicePixelRatio)
+            Accessible.ignored: true
         }
     }
 

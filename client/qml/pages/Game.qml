@@ -315,6 +315,25 @@ FocusScope {
             width: detail.width
             height: detail.height
 
+            // The art's readings (the veil, the blur and the logo's halo below) wait while the
+            // page changes size: each one walks the art in Rust, and a window drag moves the
+            // layout on every frame (the author's resize lag, 01.12.2026). They keep their last
+            // values meanwhile and read once, when the size rests.
+            property bool sizing: false
+            function sized() {
+                sizing = true
+                sizeRest.restart()
+            }
+            onWidthChanged: sized()
+            onHeightChanged: sized()
+            Timer {
+                id: sizeRest
+                interval: Theme.sizeRestDelay
+                onTriggered: page.sizing = false
+            }
+            // A reading is asked only while the page shows and its size rests.
+            readonly property bool reads: detail.visible && !sizing
+
             // Page layout (px)
             readonly property real side: Math.round(Math.max(32, Math.min(64, width * 0.035)))
             readonly property real heroH: Math.round(Math.max(300, height * 0.70))
@@ -408,10 +427,22 @@ FocusScope {
             // With the colours where a theme switch lands, not as they blend: worked out per
             // frame of the blend, the veil swelled into a dark ellipse for a moment (the
             // author, 25.11.2026).
-            readonly property real veilLightInk: shadeFor(Theme.settled("contentSurfaceVariant", true),
-                                                          Theme.settled("surface", true))
-            readonly property real veilDarkInk: island ? shadeFor(Theme.settled("contentSurfaceVariant", false),
-                                                                  Theme.settled("surface", false)) : 1
+            readonly property real veilLightInk: reads ? shadeFor(Theme.settled("contentSurfaceVariant", true),
+                                                                  Theme.settled("surface", true))
+                                                       : heldLightInk
+            readonly property real veilDarkInk: !island ? 1
+                                                : reads ? shadeFor(Theme.settled("contentSurfaceVariant", false),
+                                                                   Theme.settled("surface", false))
+                                                : heldDarkInk
+            // The last readings, kept while `reads` is off (a closed page starts from none).
+            property real heldLightInk: 0
+            property real heldDarkInk: 0
+            property real heldBlur: 0
+            property var heldHalo: [0, 0]
+            onVeilLightInkChanged: heldLightInk = detail.visible ? veilLightInk : 0
+            onVeilDarkInkChanged: heldDarkInk = detail.visible ? veilDarkInk : 0
+            onBlurNeedChanged: heldBlur = detail.visible ? blurNeed : 0
+            onLogoHaloChanged: heldHalo = detail.visible ? logoHalo : [0, 0]
             function shadeFor(text, veilColour) {
                 const g = detail.game
                 if (!g)
@@ -438,6 +469,8 @@ FocusScope {
             // logo on a dark art): light behind a dark logo, dark behind a light one
             // (src/hero_shade.rs logo_halo). [strength, 1 for light].
             readonly property var logoHalo: {
+                if (!reads)
+                    return detail.visible ? heldHalo : [0, 0]
                 const g = detail.game
                 if (!g || !logoBox.logoShown || !artSampled || logoTrim.length !== 5)
                     return [0, 0]
@@ -450,6 +483,8 @@ FocusScope {
             // details behind the logo and buttons (most art is left exactly as it is, the
             // author: a beautiful cover must not be blurred). A trailer keeps its art's value.
             readonly property real blurNeed: {
+                if (!reads)
+                    return detail.visible ? heldBlur : 0
                 const g = detail.game
                 if (!g || !fades.shaders || !artSampled)
                     return 0

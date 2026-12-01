@@ -24,6 +24,7 @@ SettingRow {
     supporting: kind === "cache" ? cacheText : (whyOff !== "" ? whyOff : (row.supporting || ""))
     icon: row.key === "ui.theme" ? (Theme.dark ? "dark_mode" : "light_mode") : (row.icon || "")
     monogram: row.monogram || ""
+    avatar: row.avatar || ""
     tone: row.tone || (kind === "licence" ? "primary" : "secondary")
     // The whole search when the title has it, else its first word the title has.
     match: {

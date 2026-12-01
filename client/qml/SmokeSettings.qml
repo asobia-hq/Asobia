@@ -139,6 +139,16 @@ Item {
                 smoke.check("settings: the trailer cache's size is known (" + page.cacheBytes + ")",
                             page.cacheBytes > 0)
                 smoke.shot("-settings")
+                // The store accounts' rows: the fake daemon gives Kitsune an avatar
+                // (src/fake_daemon.rs avatar_for), the other account none.
+                const kitsune = "steam-4b1d7c0a9e"
+                if (smoke.backend.accounts.indexOf(kitsune) >= 0) {
+                    const accounts = entries().filter(e => e.kind === "account")
+                    const face = accounts.find(e => e.row.key === kitsune)
+                    smoke.check("accounts: Kitsune's row wears its avatar", face !== undefined && face.avatarShown)
+                    smoke.check("accounts: a row without an avatar keeps its monogram",
+                                accounts.some(e => e.row.key !== kitsune && !e.avatarShown && e.monogram !== ""))
+                }
             },
             400,
             // ---- the search
@@ -283,6 +293,7 @@ Item {
                 if (s.pickedSeed === "")
                     return
                 const strip = entryOf("ui.color_source").swatchStrip
+                smoke.shot("-colour-swatches")
                 smoke.check("colour: the arrows walk the swatches", strip.itemAt(1).activeFocus)
                 backend.smokeKey(Qt.Key_Enter, 0)
             },
@@ -320,6 +331,7 @@ Item {
             500,
             () => {
                 const sheet = shell.languageSheet
+                smoke.shot("-language")
                 smoke.check("language: the dialog opens with the search and System first",
                             sheet.open && sheet.search.searching && page.languages[0].value === "system")
                 sheet.search.typeIntoSearch("zzz")
