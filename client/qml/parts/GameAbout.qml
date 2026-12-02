@@ -1,0 +1,374 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import Asobia.Kit
+import Asobia.App
+
+// The game page's About tab: what the store says about the game (protocol 1.7, `game.about`,
+// asked through `backend.requestAbout`): its description, genres as chips, who made and
+// published it, when it came out, and the PC it needs (minimum and recommended, side by side
+// when there is room). Everything is the daemon's plain text and is shown as plain text.
+//
+// Asked when the tab is first shown for a game, and again when the window's language changes.
+// Nothing known (a game the store does not know, or one not from a store): said calmly. A
+// failure: said in words, with Try again. An answer for another game is not ours.
+Item {
+    id: about
+
+    required property var backend
+    property string gameId: ""
+    // The language the text is asked in ("ru", "en": the window's).
+    property string lang: "en"
+    // Each ask of the daemon (the smoke test counts them).
+    signal asked()
+
+    // "loading", "ready", "empty" or "error" (errorKind says why).
+    property string phase: "loading"
+    property string errorKind: ""
+    property var info: null
+    // The description shows its first lines until "Show more".
+    property bool expanded: false
+    readonly property alias descriptionItem: description
+    readonly property alias requirementsItem: requirements
+    readonly property alias noteItem: note
+
+    implicitHeight: phase === "ready" ? content.height : (phase === "loading" ? loading.height : note.height)
+
+    // The game and language last asked about: a change of either asks again, once.
+    property string askedFor: ""
+    function ensure() {
+        if (gameId + "|" + lang !== askedFor)
+            request()
+    }
+    function request() {
+        if (gameId === "")
+            return
+        askedFor = gameId + "|" + lang
+        phase = "loading"
+        info = null
+        expanded = false
+        asked()
+        backend.requestAbout(gameId, lang)
+    }
+    Component.onCompleted: ensure()
+    onGameIdChanged: ensure()
+    onLangChanged: ensure()
+
+    Connections {
+        target: about.backend
+        function onAboutReady(id, json) {
+            if (id !== about.gameId)
+                return
+            let answer = null
+            try {
+                answer = JSON.parse(json)
+            } catch (e) {
+                answer = { error: "link.protocol" }
+            }
+            if (answer.error !== undefined) {
+                about.errorKind = String(answer.error)
+                about.phase = "error"
+                return
+            }
+            const a = answer.about
+            const known = a && (a.description || a.release || a.requirements_min || a.requirements_rec
+                                || (a.developers || []).length > 0 || (a.publishers || []).length > 0
+                                || (a.genres || []).length > 0)
+            about.info = known ? a : null
+            about.phase = known ? "ready" : "empty"
+        }
+    }
+
+    // ---- words
+
+    function list(items) {
+        return (items || []).join(", ")
+    }
+    // A requirements text ("OS: Windows 10\nMemory: 8 GB") as lines of { key, value }: a short
+    // name before the first colon is the key; any other line is a value alone.
+    function requirementLines(text) {
+        if (!text)
+            return []
+        return text.split("\n").map(l => l.trim()).filter(l => l !== "").slice(0, 30).map(l => {
+            const i = l.indexOf(":")
+            if (i > 0 && i <= 40 && l.substring(i + 1).trim() !== "")
+                return { key: l.substring(0, i).trim(), value: l.substring(i + 1).trim() }
+            return { key: "", value: l }
+        })
+    }
+    readonly property var minLines: info ? requirementLines(info.requirements_min) : []
+    readonly property var recLines: info ? requirementLines(info.requirements_rec) : []
+    readonly property var facts: {
+        if (!info)
+            return []
+        const f = []
+        const dev = info.developers || [], pub = info.publishers || []
+        if (dev.length > 0)
+            f.push({ label: dev.length > 1
+                            //% "Developers"
+                            ? qsTrId("game.about.developers")
+                            //% "Developer"
+                            : qsTrId("game.about.developer"), value: list(dev) })
+        if (pub.length > 0)
+            f.push({ label: pub.length > 1
+                            //% "Publishers"
+                            ? qsTrId("game.about.publishers")
+                            //% "Publisher"
+                            : qsTrId("game.about.publisher"), value: list(pub) })
+        if (info.release)
+            //% "Released"
+            f.push({ label: qsTrId("game.about.release"), value: info.release })
+        return f
+    }
+
+    // ---- waiting: a small indicator, only once the wait is long enough to notice
+    Row {
+        id: loading
+        visible: about.phase === "loading" && grace.passed
+        spacing: 16
+        height: 56
+        LoadingIndicator {
+            anchors.verticalCenter: parent.verticalCenter
+            size: 40
+            running: loading.visible
+            label: loadingText.text
+        }
+        M3Text {
+            id: loadingText
+            anchors.verticalCenter: parent.verticalCenter
+            role: "bodyLarge"
+            color: Theme.contentSurfaceVariant
+            //% "Asking the store about this game…"
+            text: qsTrId("game.about.loading")
+        }
+        Timer {
+            id: grace
+            property bool passed: false
+            interval: Theme.loadingGrace
+            running: about.phase === "loading"
+            onRunningChanged: if (running) passed = false
+            onTriggered: passed = true
+        }
+    }
+
+    // ---- nothing known, or it could not be had
+    TabNote {
+        id: note
+        width: Math.min(about.width, 640)
+        visible: about.phase === "empty" || about.phase === "error"
+        icon: about.phase === "error" ? "info" : "search"
+        title: about.phase === "error"
+               //% "I couldn't get the store's text"
+               ? qsTrId("game.about.error")
+               //% "I don't know anything about this game yet"
+               : qsTrId("game.about.empty")
+        body: about.phase === "error"
+              ? (about.errorKind === "link.unsupported"
+                 //% "This Asobia service can't tell about games yet. Update Asobia."
+                 ? qsTrId("game.about.unsupported")
+                 : Format.errorKind(about.errorKind))
+              //% "The store has nothing to tell about it, or it isn't from a store."
+              : qsTrId("game.about.empty_body")
+        //% "Try again"
+        action: about.phase === "error" && about.errorKind !== "link.unsupported" ? qsTrId("game.tab.retry") : ""
+        actionIcon: "history"
+        onActionTriggered: about.request()
+    }
+
+    // ---- what the store says
+    Column {
+        id: content
+        width: about.width
+        visible: about.phase === "ready"
+        spacing: 28
+
+        Column {
+            width: parent.width
+            spacing: 8
+            visible: description.text !== ""
+            M3Text {
+                id: description
+                // A comfortable line length on wide windows.
+                width: Math.min(parent.width, 760)
+                role: "bodyLarge"
+                text: about.info && about.info.description ? about.info.description : ""
+                wrapMode: Text.Wrap
+                maximumLineCount: about.expanded ? 1000 : 6
+                elide: Text.ElideRight
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+            }
+            Button {
+                visible: description.truncated || about.expanded
+                variant: "text"
+                label: about.expanded
+                       //% "Show less"
+                       ? qsTrId("game.about.less")
+                       //% "Show more"
+                       : qsTrId("game.about.more")
+                Accessible.name: label
+                onClicked: about.expanded = !about.expanded
+            }
+        }
+
+        // Genres, as chips.
+        Flow {
+            id: genres
+            width: parent.width
+            spacing: 8
+            visible: about.info !== null && (about.info.genres || []).length > 0
+            Accessible.role: Accessible.List
+            //% "Genres"
+            Accessible.name: qsTrId("game.about.genres")
+            Repeater {
+                model: about.info ? (about.info.genres || []).slice(0, 20) : []
+                delegate: InfoChip {
+                    required property string modelData
+                    label: modelData
+                    width: Math.min(implicitWidth, genres.width)
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: modelData
+                }
+            }
+        }
+
+        // Who made it, who published it, when it came out.
+        Flow {
+            id: factsFlow
+            readonly property int columns: width >= 620 ? 3 : (width >= 400 ? 2 : 1)
+            readonly property real cell: Math.floor((width - (columns - 1) * spacing) / columns)
+            width: parent.width
+            spacing: 24
+            visible: about.facts.length > 0
+            Repeater {
+                model: about.facts
+                delegate: Column {
+                    id: fact
+                    required property var modelData
+                    width: factsFlow.cell
+                    spacing: 4
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: modelData.label + ": " + modelData.value
+                    M3Text {
+                        width: parent.width
+                        role: "labelMedium"
+                        color: Theme.contentSurfaceVariant
+                        text: fact.modelData.label
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
+                    }
+                    M3Text {
+                        width: parent.width
+                        role: "bodyLarge"
+                        text: fact.modelData.value
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 4
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
+                    }
+                }
+            }
+        }
+
+        // The PC it needs: minimum and recommended, side by side when both fit.
+        Column {
+            id: requirements
+            width: parent.width
+            spacing: 12
+            visible: about.minLines.length > 0 || about.recLines.length > 0
+            readonly property bool both: about.minLines.length > 0 && about.recLines.length > 0
+            readonly property bool sideBySide: both && width >= 2 * 260 + 16
+            readonly property real blockWidth: sideBySide ? Math.floor((width - 16) / 2) : Math.min(width, 560)
+
+            M3Text {
+                role: "titleMedium"
+                //% "System requirements"
+                text: qsTrId("game.about.requirements")
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            Flow {
+                width: parent.width
+                spacing: 16
+                RequirementBlock {
+                    id: minBlock
+                    visible: about.minLines.length > 0
+                    width: requirements.blockWidth
+                    lines: about.minLines
+                    //% "Minimum"
+                    title: qsTrId("game.about.minimum")
+                    // Side by side, the two are as tall as the taller one.
+                    height: requirements.sideBySide ? Math.max(implicitHeight, recBlock.implicitHeight) : implicitHeight
+                }
+                RequirementBlock {
+                    id: recBlock
+                    visible: about.recLines.length > 0
+                    width: requirements.blockWidth
+                    lines: about.recLines
+                    //% "Recommended"
+                    title: qsTrId("game.about.recommended")
+                    height: requirements.sideBySide ? Math.max(implicitHeight, minBlock.implicitHeight) : implicitHeight
+                }
+            }
+        }
+    }
+
+    // One set of requirements on a soft container: its title, then each line as a small name
+    // over its value.
+    component RequirementBlock: Item {
+        id: block
+        property string title: ""
+        property var lines: []
+        implicitHeight: blockColumn.height + 40
+        Accessible.role: Accessible.Grouping
+        Accessible.name: title
+
+        Surface {
+            anchors.fill: parent
+            role: "surfaceContainerLow"
+            radius: Theme.cornerLarge
+        }
+        Column {
+            id: blockColumn
+            x: 20
+            y: 20
+            width: block.width - 40
+            spacing: 12
+            M3Text {
+                width: parent.width
+                role: "labelLarge"
+                color: Theme.primary
+                text: block.title
+                elide: Text.ElideRight
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            Repeater {
+                model: block.lines
+                delegate: Column {
+                    id: line
+                    required property var modelData
+                    width: blockColumn.width
+                    spacing: 2
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: modelData.key !== "" ? modelData.key + ": " + modelData.value : modelData.value
+                    M3Text {
+                        width: parent.width
+                        visible: line.modelData.key !== ""
+                        role: "labelMedium"
+                        color: Theme.contentSurfaceVariant
+                        text: line.modelData.key
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
+                    }
+                    M3Text {
+                        width: parent.width
+                        role: "bodyMedium"
+                        text: line.modelData.value
+                        wrapMode: Text.Wrap
+                        Accessible.ignored: true
+                    }
+                }
+            }
+        }
+    }
+}

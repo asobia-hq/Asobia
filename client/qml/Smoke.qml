@@ -127,6 +127,11 @@ Item {
         id: addGameWalk
         smoke: smoke
     }
+    // The game page's tabs (About, History, Saves), before that.
+    SmokeTabs {
+        id: tabsWalk
+        smoke: smoke
+    }
 
     // The synthetic trailers (assets/trailers, ASOBIA_FAKE_TRAILERS) as file URLs.
     function clipUrl(name) {
@@ -242,6 +247,103 @@ Item {
                     pageProbe.marks = pageProbe.marks.slice(1)
                 }
             }
+        }
+    }
+
+    // ---- ASOBIA_PROBE=tabs: the game page's tabs as the GPU draws them
+    //
+    // Like `page`: the window stays hidden and each picture is a grab by the real graphics API.
+    // Lantern Tide's page with each tab, in the dark and the light theme, scrolled down too;
+    // Moss and Iron's empty History, Saltwind Harbor's failed About, and History in the
+    // smallest window. Saves ASOBIA_SMOKE_SHOT with "-tabs-<tab>-<theme>[-scrolled]",
+    // "-tabs-empty-dark", "-tabs-error-dark", "-tabs-small-dark". ASOBIA_PROBE_ONLY=<name>:
+    // that picture only, one per run (see `page`). Trailers are off, so the art shows.
+    Item {
+        id: tabsShots
+        property var steps: []
+        readonly property var detail: smoke.shell.gamePage
+        function grab(name) {
+            if (pageProbe.only !== "" && pageProbe.only !== name)
+                return
+            const base = smoke.backend.env("ASOBIA_SMOKE_SHOT").replace(/\.png$/, "")
+            smoke.check("tabs probe: " + name + " saved",
+                        smoke.backend.smokeGrab(base + name + ".png", 0, 0, smoke.shell.width, smoke.shell.height, 1))
+            if (pageProbe.only !== "")
+                smoke.finish()
+        }
+        // The hidden window lays its columns out only when it is drawn (the grab): lay them
+        // out now, deepest first, so the page knows its height before it is scrolled.
+        function layoutAll(item) {
+            if (!item)
+                return
+            for (let i = 0; i < item.children.length; i++)
+                layoutAll(item.children[i])
+            if (typeof item.forceLayout === "function")
+                item.forceLayout()
+        }
+        function show(tab, scrolled) {
+            detail.tab = tab
+            Qt.callLater(() => {
+                layoutAll(detail.tabsLoader.item)
+                detail.scroller.contentY = scrolled ? detail.scroller.contentHeight - detail.scroller.height : 0
+            })
+        }
+        function begin() {
+            Theme.trailersOn = false
+            Theme.feather = false
+            Theme.reducedMotion = false
+            Theme.setDark(true, false)
+            const open = id => () => { detail.tab = ""; pageProbe.open(id) }
+            const close = () => smoke.shell.closeDetail()
+            steps = [
+                400, open("steam-900001"),
+                2000, () => show("about", false),
+                600, () => grab("-tabs-about-dark"),
+                () => show("about", true),
+                600, () => grab("-tabs-about-dark-scrolled"),
+                () => show("history", false),
+                600, () => grab("-tabs-history-dark"),
+                () => show("history", true),
+                600, () => grab("-tabs-history-dark-scrolled"),
+                () => show("saves", false),
+                600, () => grab("-tabs-saves-dark"),
+                () => { Theme.setDark(false, false); show("about", false) },
+                900, () => grab("-tabs-about-light"),
+                () => show("history", false),
+                600, () => grab("-tabs-history-light"),
+                () => show("saves", false),
+                600, () => grab("-tabs-saves-light"),
+                () => { Theme.setDark(true, false); close() },
+                1200, open("steam-900003"),
+                1800, () => show("history", false),
+                600, () => grab("-tabs-empty-dark"),
+                close,
+                1200, open("steam-900005"),
+                1800, () => show("about", false),
+                600, () => grab("-tabs-error-dark"),
+                close,
+                1200, () => { smoke.shell.width = 960; smoke.shell.height = 600 },
+                600, open("steam-900001"),
+                1800, () => show("history", false),
+                600, () => grab("-tabs-small-dark"),
+                800, () => smoke.finish()
+            ]
+            next()
+        }
+        function next() {
+            while (steps.length > 0) {
+                const s = steps.shift()
+                if (typeof s === "number") {
+                    tabsShotPause.interval = s
+                    tabsShotPause.restart()
+                    return
+                }
+                s()
+            }
+        }
+        Timer {
+            id: tabsShotPause
+            onTriggered: tabsShots.next()
         }
     }
 
@@ -547,6 +649,8 @@ Item {
             const b = smoke.backend
             if (smoke.probe === "page")
                 pageProbe.begin()
+            if (smoke.probe === "tabs")
+                tabsShots.begin()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
             if (smoke.probe === "picker")
@@ -601,21 +705,33 @@ Item {
     // answers both as JSON. Only the data is checked here, the tabs have their own walk.
     QtObject {
         id: tabsProbe
+        property bool started: false
         function start() {
+            started = true
             smoke.check("tabs: the daemon offers history and about",
                         smoke.backend.canHistory && smoke.backend.canAbout)
             smoke.backend.requestHistory("steam-900001")
             smoke.backend.requestAbout("steam-900001", "en")
         }
+        // Only the first answers: the tabs' own walk (SmokeTabs.qml) asks about other games.
+        property bool heardHistory: false
+        property bool heardAbout: false
         property Connections answers: Connections {
             target: smoke.backend
+            enabled: tabsProbe.started && (!tabsProbe.heardHistory || !tabsProbe.heardAbout)
             function onHistoryReady(id, json) {
+                if (tabsProbe.heardHistory)
+                    return
+                tabsProbe.heardHistory = true
                 const h = JSON.parse(json)
                 smoke.check("tabs: history answers with sessions, newest first (" + h.count + ")",
                             id === "steam-900001" && Array.isArray(h.sessions) && h.count > 1
                             && h.sessions[0].started_at > h.sessions[1].started_at)
             }
             function onAboutReady(id, json) {
+                if (tabsProbe.heardAbout)
+                    return
+                tabsProbe.heardAbout = true
                 const a = JSON.parse(json)
                 smoke.check("tabs: about answers with plain text",
                             id === "steam-900001" && typeof a.about.description === "string"
@@ -3284,6 +3400,8 @@ Item {
                 // launch question's new button. The ordinary library only; it gives one of
                 // its games away for the removal (nothing after this needs the game).
                 () => { return menuWalk.begin() },
+                // The game page's tabs (SmokeTabs.qml).
+                () => { tabsWalk.begin(() => extra.next()); return "wait" },
                 // Adding a game of one's own (SmokeAddGame.qml), then the settings page last
                 // (SmokeSettings.qml): it finishes the test.
                 () => { addGameWalk.begin(() => extra.next()); return "wait" },

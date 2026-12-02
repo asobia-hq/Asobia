@@ -37,26 +37,29 @@ Item {
     property string errorKind: ""
     property var games: []
     property real totalBytes: 0
-    // The open game, its places and copies.
+    // The open game, and its copies with what can be done with them (parts/SaveCopies.qml).
     property string openId: ""
-    property var places: null
-    property var copies: []
-    // The copy whose Put back question is open, its plan, and whether a restore runs.
-    property string askingId: ""
-    property var plan: null
-    property bool restoring: false
-    // The copy a restore runs for, and, after one that found Steam running, the copy whose
-    // cloud files wait and how many: {copy, files}, or null.
-    property string restoringId: ""
-    property var steamWait: null
-    // A copy on request runs.
-    property bool copying: false
+    readonly property alias copiesOf: copiesOf
+    readonly property alias places: copiesOf.places
+    readonly property alias copies: copiesOf.copies
+    readonly property alias askingId: copiesOf.askingId
+    readonly property alias plan: copiesOf.plan
+    readonly property alias restoring: copiesOf.restoring
+    readonly property alias steamWait: copiesOf.steamWait
+    readonly property alias copying: copiesOf.copying
+
+    SaveCopies {
+        id: copiesOf
+        backend: page.backend
+        shell: page.shell
+        tag: "saves-page"
+        gameId: page.openId
+        // A pin, a restore or a new copy changes the list of games too.
+        onUpdated: page.refresh()
+    }
 
     onActiveChanged: if (active) refresh()
 
-    function ask(tag, method, params) {
-        backend.savesRequest(tag, method, JSON.stringify(params))
-    }
     function refresh() {
         if (!backend.canSaves) {
             loadState = "unsupported"
@@ -64,206 +67,42 @@ Item {
         }
         if (loadState !== "ready")
             loadState = "loading"
-        ask("overview", "saves.overview", {})
-        if (openId !== "")
-            loadGame(openId)
-    }
-    function loadGame(id) {
-        ask("list:" + id, "saves.list", { game: id })
-        ask("places:" + id, "saves.locations", { game: id })
+        backend.savesRequest("overview", "saves.overview", "{}")
+        copiesOf.load()
     }
     function toggle(id) {
-        askingId = ""
-        plan = null
-        steamWait = null
-        if (openId === id) {
-            openId = ""
-            return
-        }
-        openId = id
-        places = null
-        copies = []
-        loadGame(id)
+        openId = openId === id ? "" : id
+        copiesOf.load()
     }
-    // After Steam was closed: the same copy's question again (its plan now has the cloud files).
-    function retrySteam() {
-        if (!steamWait || restoring)
-            return
-        const copy = copies.find(c => c.id === steamWait.copy)
-        steamWait = null
-        if (copy)
-            askPutBack(copy)
-    }
-    function askPutBack(copy) {
-        askingId = copy.id
-        plan = null
-        ask("plan:" + copy.id, "saves.restore.plan", { game: openId, snapshot: copy.id })
-    }
-    function putBack() {
-        if (!plan || restoring)
-            return
-        restoring = true
-        restoringId = askingId
-        ask("restore", "saves.restore", { game: openId, snapshot: askingId, plan: plan.plan })
-    }
-    function undo() {
-        if (restoring)
-            return
-        restoring = true
-        ask("undo", "saves.undo", { game: openId })
-    }
-    function copyNow() {
-        if (copying || restoring)
-            return
-        copying = true
-        ask("snapshot", "saves.snapshot", { game: openId })
-    }
+    function retrySteam() { copiesOf.retrySteam() }
+    function askPutBack(copy) { copiesOf.askPutBack(copy) }
+    function putBack() { copiesOf.putBack() }
+    function undo() { copiesOf.undo() }
+    function copyNow() { copiesOf.copyNow() }
+    function pin(copy) { copiesOf.pin(copy) }
+    function notice(kind) { return copiesOf.notice(kind) }
     // Esc on the page: closes the question. False when there was nothing to close.
-    function dismiss() {
-        if (askingId !== "") {
-            askingId = ""
-            plan = null
-            return true
-        }
-        return false
-    }
+    function dismiss() { return copiesOf.dismiss() }
 
     Connections {
         target: page.backend
         function onSavesAnswer(tag, json, kind) {
-            const result = json !== "" ? JSON.parse(json) : null
-            if (tag === "overview") {
-                if (kind !== "") {
-                    page.loadState = "failed"
-                    page.errorKind = kind
-                    return
-                }
-                page.games = result.games
-                page.totalBytes = result.bytes
-                page.loadState = "ready"
-            } else if (tag === "list:" + page.openId) {
-                page.copies = kind === "" ? result.snapshots : []
-            } else if (tag === "places:" + page.openId) {
-                page.places = kind === "" ? result : null
-            } else if (tag === "plan:" + page.askingId) {
-                if (kind !== "") {
-                    page.askingId = ""
-                    page.shell.notify(page.saveError(kind), "info")
-                    return
-                }
-                page.plan = result
-            } else if (tag === "pin") {
-                if (kind !== "")
-                    page.shell.notify(page.saveError(kind), "info")
-                page.refresh()
-            } else if (tag === "snapshot") {
-                // The job's end comes as savesJobEnded; a refusal at once comes here.
-                if (kind !== "") {
-                    page.copying = false
-                    page.shell.notify(page.saveError(kind), "info")
-                }
-            } else if (tag === "restore" || tag === "undo") {
-                // The job's end comes as savesJobEnded; a refusal at once comes here.
-                if (kind !== "") {
-                    page.restoring = false
-                    page.shell.notify(page.saveError(kind), "info")
-                }
-            }
-        }
-        function onSavesJobEnded(game, operation, state, kind, outcome) {
-            if (game !== page.openId)
+            if (tag !== "overview")
                 return
-            // { waiting: files of Steam Cloud left while Steam runs, unchanged: no copy needed }
-            const result = JSON.parse(outcome)
-            const waiting = result.waiting || 0
-            const unchanged = result.unchanged === true
-            if (operation === "saves.snapshot") {
-                page.copying = false
-                if (state !== "done")
-                    page.shell.notify(page.saveError(kind), "info")
-                else if (unchanged)
-                    //% "Nothing changed since the last copy, so I didn't make another one."
-                    page.shell.notify(qsTrId("saves.copy_unchanged"), "info")
-                else
-                    //% "I made a copy of the saves."
-                    page.shell.notify(qsTrId("saves.copied"), "history")
-                page.refresh()
+            if (kind !== "") {
+                page.loadState = "failed"
+                page.errorKind = kind
                 return
             }
-            page.restoring = false
-            page.askingId = ""
-            page.plan = null
-            page.steamWait = state === "done" && operation === "saves.restore" && waiting > 0
-                             ? { copy: page.restoringId, files: waiting } : null
-            if (page.steamWait)
-                page.shell.notify(qsTrId("saves.close_steam"), "info")
-            else if (state === "done")
-                page.shell.notify(operation === "saves.undo"
-                                  //% "The saves are back as they were before."
-                                  ? qsTrId("saves.undone")
-                                  //% "The saves are back as in that copy. You can undo it."
-                                  : qsTrId("saves.restored"), "history")
-            else
-                page.shell.notify(page.saveError(kind), "info")
-            page.refresh()
+            const result = JSON.parse(json)
+            page.games = result.games
+            page.totalBytes = result.bytes
+            page.loadState = "ready"
         }
     }
 
     // ---- words
 
-    function saveError(kind) {
-        switch (kind) {
-        //% "The game is running. Close it first, then try again."
-        case "saves.game_running": return qsTrId("saves.error.running")
-        //% "Something else is busy with this game right now. Try again in a moment."
-        case "saves.game_busy": return qsTrId("saves.error.busy")
-        //% "The save files changed meanwhile. Look at the copy again."
-        case "saves.plan_changed": return qsTrId("saves.error.plan_changed")
-        //% "I could not look at all the current save files, so I changed nothing."
-        case "saves.scan_incomplete": return qsTrId("saves.error.scan_incomplete")
-        //% "Putting the copy back did not work. Your files are as they were."
-        case "saves.restore_failed": return qsTrId("saves.error.restore_failed")
-        //% "There is nothing to undo."
-        case "saves.nothing_to_undo": return qsTrId("saves.error.nothing_to_undo")
-        //% "I don't know where this game keeps its saves."
-        case "saves.unknown_paths": return qsTrId("saves.error.unknown_paths")
-        //% "This copy is no longer there."
-        case "saves.unknown_snapshot": return qsTrId("saves.error.unknown_snapshot")
-        //% "The copies cannot be read right now. Try again in a moment."
-        case "saves.vault_unavailable": return qsTrId("saves.error.vault")
-        }
-        return Format.errorKind(kind)
-    }
-    function kindTitle(kind) {
-        switch (kind) {
-        //% "Before playing"
-        case "pre_launch": return qsTrId("saves.kind.pre_launch")
-        //% "After playing"
-        case "post_exit": return qsTrId("saves.kind.post_exit")
-        //% "Before putting a copy back"
-        case "pre_restore": return qsTrId("saves.kind.pre_restore")
-        //% "Made by hand"
-        case "manual": return qsTrId("saves.kind.manual")
-        //% "Changed outside Asobia"
-        case "external_change": return qsTrId("saves.kind.external_change")
-        //% "First copy"
-        case "baseline": return qsTrId("saves.kind.baseline")
-        }
-        //% "Copy"
-        return qsTrId("saves.kind.other")
-    }
-    function when(time) {
-        const d = new Date(time)
-        return Format.lastPlayed(d.getTime() / 1000) + ", " + d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
-    }
-    function copyLine(copy) {
-        //% "%n file(s)"
-        let line = when(copy.created_at) + " · " + qsTrId("saves.files", copy.files) + " · " + Format.bytes(copy.bytes)
-        if (!copy.complete)
-            //% "some files are missing"
-            line += " · " + qsTrId("saves.incomplete")
-        return line
-    }
     function gameLine(game) {
         //% "%n copy(ies)"
         return qsTrId("saves.copies", game.copies) + " · " + Format.lastPlayed(new Date(game.last_at).getTime() / 1000)
@@ -315,13 +154,6 @@ Item {
     }
     readonly property bool fromLudusavi: places !== null
                                          && places.rules.some(r => r.sources.indexOf("ludusavi") >= 0)
-    readonly property bool hasUndo: copies.some(c => c.kind === "pre_restore")
-    function notice(kind) {
-        if (!plan)
-            return 0
-        const n = plan.warnings.find(w => w.kind === kind)
-        return n ? (n.params.files || 0) : 0
-    }
 
     // ---- the page
 
@@ -485,146 +317,9 @@ Item {
                 //% "Copies of the saves"
                 title: qsTrId("saves.copies_title")
             }
-            // A restore found Steam running: the rest is back, its cloud files wait.
-            SettingRow {
+            CopyList {
                 width: parent.width
-                visible: page.steamWait !== null
-                icon: "cloud_sync"
-                //% "Close Steam so I can put back the saves from its cloud."
-                title: qsTrId("saves.close_steam")
-                //% "%n file(s) in Steam Cloud are still as they were. The rest of the copy is back."
-                supporting: qsTrId("saves.close_steam_files", page.steamWait ? page.steamWait.files : 0)
-                first: true
-                last: true
-                Button {
-                    variant: "tonal"
-                    icon: "history"
-                    enabled: !page.restoring
-                    //% "Try again"
-                    label: qsTrId("saves.retry")
-                    Accessible.name: label
-                    onClicked: page.retrySteam()
-                }
-            }
-            Row {
-                spacing: 8
-                Button {
-                    visible: page.places !== null && page.places.rules.length > 0
-                    enabled: !page.copying && !page.restoring
-                    variant: "tonal"
-                    icon: "inventory_2"
-                    //% "Make a copy now"
-                    label: qsTrId("saves.copy_now")
-                    Accessible.name: label
-                    onClicked: page.copyNow()
-                }
-                Button {
-                    visible: page.hasUndo
-                    enabled: !page.restoring
-                    variant: "text"
-                    icon: "history"
-                    //% "Undo the last put back"
-                    label: qsTrId("saves.undo")
-                    Accessible.name: label
-                    onClicked: page.undo()
-                }
-            }
-            Column {
-                width: parent.width
-                spacing: 2
-                Repeater {
-                    model: page.copies
-                    delegate: SettingRow {
-                        id: copyRow
-                        required property var modelData
-                        required property int index
-                        readonly property bool asking: page.askingId === modelData.id
-                        width: parent.width
-                        icon: modelData.pinned ? "inventory_2" : (modelData.kind === "pre_launch" ? "play_arrow" : "history")
-                        title: page.kindTitle(modelData.kind) + (modelData.label ? " · " + modelData.label : "")
-                        supporting: page.copyLine(modelData)
-                        first: index === 0
-                        last: index === page.copies.length - 1
-                        belowShown: asking
-                        Row {
-                            spacing: 8
-                            IconButton {
-                                icon: "inventory_2"
-                                toggle: true
-                                selected: copyRow.modelData.pinned
-                                tip: copyRow.modelData.pinned
-                                     //% "Unpin: old copies may go"
-                                     ? qsTrId("saves.unpin")
-                                     //% "Pin: this copy always stays"
-                                     : qsTrId("saves.pin")
-                                Accessible.name: tip
-                                onClicked: page.ask("pin", "saves.pin", { game: page.openId, snapshot: copyRow.modelData.id, pinned: !copyRow.modelData.pinned })
-                            }
-                            Button {
-                                variant: "tonal"
-                                icon: "history"
-                                enabled: !page.restoring
-                                //% "Put back"
-                                label: qsTrId("saves.put_back")
-                                Accessible.name: label
-                                onClicked: page.askPutBack(copyRow.modelData)
-                            }
-                        }
-                        below: Column {
-                            width: parent ? parent.width : 0
-                            bottomPadding: 8
-                            spacing: 12
-                            M3Text {
-                                width: parent.width
-                                role: "bodyMedium"
-                                wrapMode: Text.WordWrap
-                                text: !page.plan
-                                      //% "Looking at the current files…"
-                                      ? qsTrId("saves.plan_loading")
-                                      : (page.plan.changes.length === 0
-                                         //% "Your files already match this copy."
-                                         ? qsTrId("saves.plan_nothing")
-                                         //% "I'll replace %1, add %2 and remove %3 file(s). First I'll make a copy of the saves as they are now, so you can always undo it."
-                                         : qsTrId("saves.plan_text").arg(page.plan.totals.replace).arg(page.plan.totals.add).arg(page.plan.totals.remove))
-                            }
-                            M3Text {
-                                width: parent.width
-                                visible: page.notice("saves.client_owned") > 0
-                                role: "bodySmall"
-                                color: Theme.contentSurfaceVariant
-                                wrapMode: Text.WordWrap
-                                //% "I don't touch %n file(s) in Steam's own folder: Steam Cloud brings those back."
-                                text: qsTrId("saves.plan_client_owned", page.notice("saves.client_owned"))
-                            }
-                            M3Text {
-                                width: parent.width
-                                visible: page.notice("saves.waiting_for_steam") > 0
-                                role: "bodySmall"
-                                color: Theme.contentSurfaceVariant
-                                wrapMode: Text.WordWrap
-                                //% "Steam is open, so I'll leave %n file(s) in its cloud as they are for now. Close Steam to put those back too."
-                                text: qsTrId("saves.plan_waiting_for_steam", page.notice("saves.waiting_for_steam"))
-                            }
-                            Row {
-                                spacing: 8
-                                Button {
-                                    variant: "filled"
-                                    enabled: page.plan !== null && page.plan.changes.length > 0 && !page.restoring
-                                    label: qsTrId("saves.put_back")
-                                    Accessible.name: label
-                                    onClicked: page.putBack()
-                                }
-                                Button {
-                                    variant: "text"
-                                    //% "Cancel"
-                                    label: qsTrId("saves.cancel")
-                                    Accessible.name: label
-                                    onClicked: page.dismiss()
-                                }
-                            }
-                        }
-                    }
-                }
+                copies: copiesOf
             }
         }
     }
@@ -648,7 +343,7 @@ Item {
         }
         body: {
             switch (page.loadState) {
-            case "failed": return page.saveError(page.errorKind)
+            case "failed": return copiesOf.saveError(page.errorKind)
             //% "This Asobia service does not show copies yet. Update Asobia."
             case "unsupported": return qsTrId("saves.empty.unsupported")
             case "loading": case "idle": return ""

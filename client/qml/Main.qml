@@ -749,9 +749,11 @@ Window {
             else if (app.settingsOpen) {
                 if (!app.settingsPage.dismiss())
                     app.closeSettings()
-            } else if (app.detailOpen)
-                app.closeDetail()
-            else if (savesPage.active)
+            } else if (app.detailOpen) {
+                // An open question in a tab of the page first (Put back in Saves).
+                if (!detail.dismiss())
+                    app.closeDetail()
+            } else if (savesPage.active)
                 savesPage.dismiss()
             else
                 libraryPage.search.clearSearch()

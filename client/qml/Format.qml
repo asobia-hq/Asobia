@@ -170,6 +170,10 @@ QtObject {
         case "link.no_cache": return qsTrId("error.no_cache")
         //% "This value does not fit the setting."
         case "settings.invalid_value": return qsTrId("error.setting_invalid")
+        //% "I can't reach the store right now. Check the internet, then try again."
+        case "net.unavailable": return qsTrId("error.net_unavailable")
+        //% "I asked the store a lot just now. Try again in a minute."
+        case "net.rate_limited": return qsTrId("error.net_rate_limited")
         //% "Something went wrong."
         default: return qsTrId("error.unknown")
         }

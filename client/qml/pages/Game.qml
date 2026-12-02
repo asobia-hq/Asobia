@@ -9,9 +9,9 @@ import Asobia.App
 // bottom, with the game's logo on it (or its title), Play (Download for a game that is not
 // installed), round buttons (the saves one with a dot for how well they are protected), a meta
 // line (time played, when last played) and, at the right, a ledger of what Asobia knows: where
-// the game comes from, its store accounts, its save snapshots. Nothing is drawn that has no
-// data behind it (no "where you stopped", screenshots, about, DLC or achievements yet), and with
-// one tab of content there is no tab bar.
+// the game comes from, its store accounts, its save snapshots. Under the hero, beside the
+// ledger, the tabs (parts/GameTabs.qml): About, History, Saves. The page scrolls when they
+// need more room than the window has (the hero goes up with them, as on a store's page).
 //
 // Opening ("Растущая 2.0", the prototype OpenGameMotion, morph2): the shell first lets the
 // pressed cover sink (Main.qml); then the page, laid out at full size from the first frame, is
@@ -56,6 +56,20 @@ FocusScope {
     property real lastSnapshot: 0
     // Less motion when this opening started (the shell sets it): a crossfade.
     property bool plain: false
+    // The tab the player chose last ("" until one is chosen), kept while the window runs for
+    // every game. Until then a store's game opens on About (what the store says is what one
+    // wants to see first), any other on History (nothing to say about it yet).
+    property string tab: ""
+    readonly property string shownTab: tab !== "" ? tab : (game && game.provider === "steam" ? "about" : "history")
+    // The language the store's text is asked in: the one the window speaks.
+    readonly property string tabLang: {
+        const chosen = shell && shell.prefs ? shell.prefs.language : ""
+        return (chosen !== "" ? chosen : Qt.locale().name).toLowerCase().indexOf("ru") === 0 ? "ru" : "en"
+    }
+    // Each ask of the daemon made by the tabs (the smoke test: none while the page is closed).
+    property int tabAsks: 0
+    readonly property alias tabsLoader: tabsLoader
+    readonly property alias scroller: scroller
     // The loading pill shows on the hero while the online trailer is on its way and has
     // not shown its first frame (for the smoke test too).
     readonly property bool trailerLoading: open && settledOpen && Theme.videoAllowed
@@ -215,6 +229,8 @@ FocusScope {
     onOpenChanged: {
         if (open) {
             stage = plain ? 3 : 0
+            glide.stop()
+            scroller.contentY = 0
             forceActiveFocus()
         } else {
             stage = 0
@@ -262,7 +278,11 @@ FocusScope {
         enabled: detail.open
         hoverEnabled: true
         acceptedButtons: Qt.AllButtons
-        onWheel: wheel => wheel.accepted = true
+        // The wheel scrolls the page (and never reaches the grid underneath).
+        onWheel: wheel => {
+            wheel.accepted = true
+            page.wheel(wheel)
+        }
         onClicked: mouse => {
             if (mouse.button === Qt.BackButton)
                 detail.shell.closeDetail()
@@ -304,8 +324,10 @@ FocusScope {
         anchors.fill: parent
         box: Qt.rect(frame.x, frame.y, frame.width, frame.height)
         radius: frame.radius
-        // Only while the window is smaller than the pane: at rest the page is drawn as it is.
-        clipping: !detail.plain && detail.g < 0.9995
+        // Only while the window is smaller than the pane, or the page is scrolled (the art's
+        // square edge must not show past the pane's round corners): at rest the page is drawn
+        // as it is.
+        clipping: (!detail.plain && detail.g < 0.9995) || scroller.contentY > 0.5
         opacity: detail.windowOpacity
         visible: detail.visible && opacity > 0.001
 
@@ -359,6 +381,8 @@ FocusScope {
             // Low enough that the art has faded out behind it (text over the art's last details
             // read badly); on the island, below the art.
             readonly property real ledgerTop: Math.round(detail.lerp(heroH * 0.95, heroH + 28, islandT))
+            // The tabs: clear of the meta line and of the art's end, beside the ledger.
+            readonly property real tabsTop: Math.round(Math.max(heroH * 0.92 + 36, ledgerTop - 10))
 
             // The colours of what stands on the art: the dark theme's (in either theme, the
             // light island is dark art too); on the island over light art (snow, a yellow
@@ -500,318 +524,695 @@ FocusScope {
                 radius: Theme.cornerExtraLarge
             }
 
-            // ---- the header: the hero art (or what stands in for it), the trailer over it,
-            // and the fades into the page.
+            // ---- everything that scrolls: the header, the ledger and the tabs, moved up by
+            // `contentY`. Not a Flickable: an item that takes the pointer would stop the header
+            // from dragging the window (WindowFrame), so the wheel comes from the page's own
+            // mouse area underneath (wheel()), gliding on a spring as the settings page does,
+            // and a control that takes the keyboard focus scrolls into view. A short page does
+            // not scroll at all.
             Item {
-                id: hero
-                width: page.width
-                height: page.heroH
+                id: scroller
+                anchors.fill: parent
+                property real contentY: 0
+                readonly property real contentWidth: width
+                readonly property real contentHeight: Math.max(height, tabsLoader.y + tabsLoader.height + page.side,
+                                                               ledger.y + ledger.height + page.side)
+                readonly property bool interactive: contentHeight > height + 0.5
+                readonly property alias contentItem: scrolled
+                // Shorter content (another tab): stay within it.
+                onContentHeightChanged: {
+                    const end = Math.max(0, contentHeight - height)
+                    if (contentY > end) {
+                        glide.stop()
+                        contentY = end
+                    }
+                }
 
-                // The art and the trailer: the spot's blur reads them as one picture.
                 Item {
-                    id: media
-                    anchors.fill: parent
+                    id: scrolled
+                    y: -scroller.contentY
+                    width: scroller.width
+                    height: scroller.contentHeight
 
-                    RoundClip {
-                        anchors.fill: parent
-                        topLeftRadius: page.artCornerTL
-                        topRightRadius: Theme.cornerExtraLarge
-                        bottomLeftRadius: page.artCornerBottom
-                        bottomRightRadius: page.artCornerBottom
+                    // ---- the header: the hero art (or what stands in for it), the trailer over it,
+                    // and the fades into the page.
+                    Item {
+                        id: hero
+                        width: page.width
+                        height: page.heroH
 
+                        // The art and the trailer: the spot's blur reads them as one picture.
                         Item {
-                            id: artMotion
-                            // The zoom on the way in (from the cover's centre); at rest the art stands still.
-                            readonly property real zoom: detail.plain ? 1 : detail.lerp(1, Theme.openHeroZoom, heroZoom.value)
+                            id: media
+                            anchors.fill: parent
+
+                            RoundClip {
+                                anchors.fill: parent
+                                topLeftRadius: page.artCornerTL
+                                topRightRadius: Theme.cornerExtraLarge
+                                bottomLeftRadius: page.artCornerBottom
+                                bottomRightRadius: page.artCornerBottom
+
+                                Item {
+                                    id: artMotion
+                                    // The zoom on the way in (from the cover's centre); at rest the art stands still.
+                                    readonly property real zoom: detail.plain ? 1 : detail.lerp(1, Theme.openHeroZoom, heroZoom.value)
+                                    width: hero.width
+                                    height: hero.height
+                                    transform: Scale {
+                                        origin.x: detail.origin.x
+                                        origin.y: detail.origin.y
+                                        xScale: artMotion.zoom
+                                        yScale: artMotion.zoom
+                                    }
+
+                                    // Always underneath: the game's colours (the scheme of its cover or
+                                    // seed colour). The whole header for a game with neither hero nor cover.
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        gradient: Gradient {
+                                            orientation: Gradient.Horizontal
+                                            GradientStop { position: 0; color: Theme.primaryContainer }
+                                            GradientStop { position: 1; color: Theme.tertiaryContainer }
+                                        }
+                                    }
+                                    // No hero but a cover: the cover, blown up and blurred into a field of
+                                    // its colours.
+                                    Image {
+                                        id: coverField
+                                        anchors.fill: parent
+                                        readonly property bool wanted: detail.detailsKnown && detail.game !== null
+                                                                       && detail.game.cover !== ""
+                                                                       && (detail.hero === "" || heroImage.status === Image.Error)
+                                        source: wanted ? detail.game.cover : ""
+                                        sourceSize.width: 300
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        visible: false
+                                    }
+                                    MultiEffect {
+                                        anchors.fill: parent
+                                        source: coverField
+                                        visible: coverField.wanted && coverField.status === Image.Ready
+                                        blurEnabled: true
+                                        blurMax: 64
+                                        blur: 1
+                                        saturation: 0.1
+                                    }
+                                    // The hero art, faded in once decoded. Steam's is 1920 px wide: never
+                                    // decoded larger than that.
+                                    Image {
+                                        id: heroImage
+                                        anchors.fill: parent
+                                        source: detail.hero
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        opacity: artIn.value
+                                        visible: opacity > 0.001
+                                        Spring {
+                                            id: artIn
+                                            motion: "effectsSlow"
+                                            epsilon: 0.005
+                                            target: heroImage.status === Image.Ready ? 1 : 0
+                                        }
+                                    }
+                                }
+                        }
+
+                        // The trailer, over the art (which stays as its poster) and under the fades. It
+                        // starts once the page covers the pane (decoding never competes with the flight),
+                        // fades in on its first frame and fades out on Back. Its top corners are the
+                        // page's.
+                        VideoSurface {
+                            id: heroVideo
                             width: hero.width
                             height: hero.height
-                            transform: Scale {
-                                origin.x: detail.origin.x
-                                origin.y: detail.origin.y
-                                xScale: artMotion.zoom
-                                yScale: artMotion.zoom
+                            source: detail.game ? detail.game.trailer || detail.onlineTrailer : ""
+                            active: detail.settledOpen
+                            topLeftRadius: page.artCornerTL
+                            topRightRadius: Theme.cornerExtraLarge
+                            bottomLeftRadius: page.artCornerBottom
+                            bottomRightRadius: page.artCornerBottom
+                        }
+                        }
+
+                        // Over the art, in one dithered pass (kit/shaders/herofade.frag): the spot under the
+                        // logo, the buttons and the meta line (the art blurred, only where it is crowded
+                        // with detail, and a veil only as dark as the text needs; src/hero_shade.rs), and
+                        // the bottom fade into exactly the page's colour (none on the light theme's
+                        // island). One screen pixel wider than the art on each side, so no edge of the
+                        // art can show beside it while the window moves.
+                        Item {
+                            id: fades
+                            readonly property color end: detail.containerColor
+                            // Dark under light text, the page's own colour under dark text.
+                            readonly property color veilColor: page.mixColour(Theme.darkSurface, end, page.inkT)
+                            // On the island the fade slides down past the art's edge and is gone.
+                            readonly property real bottomFrom: detail.lerp(0.5, 2, page.islandT)
+                            readonly property real bottomTo: detail.lerp(0.97, 3, page.islandT)
+                            readonly property real veil: veilSpring.value
+                            readonly property real blur: blurSpring.value
+                            // The software renderer (the smoke test's, a computer without a GPU) draws no
+                            // shaders: there, the bottom fade as a plain gradient, and no spot.
+                            readonly property bool shaders: GraphicsInfo.api !== GraphicsInfo.Software
+                            x: -1
+                            width: parent.width + 2
+                            height: parent.height + 1
+
+                            Spring {
+                                id: veilSpring
+                                motion: "effectsDefault"
+                                epsilon: 0.002
+                                target: page.veilNeed
+                            }
+                            Spring {
+                                id: blurSpring
+                                motion: "effectsDefault"
+                                epsilon: 0.002
+                                target: page.blurNeed
                             }
 
-                            // Always underneath: the game's colours (the scheme of its cover or
-                            // seed colour). The whole header for a game with neither hero nor cover.
-                            Rectangle {
-                                anchors.fill: parent
-                                gradient: Gradient {
-                                    orientation: Gradient.Horizontal
-                                    GradientStop { position: 0; color: Theme.primaryContainer }
-                                    GradientStop { position: 1; color: Theme.tertiaryContainer }
+                            // The art and the trailer under the spot, to the end of its soft edge, mipmapped: the
+                            // shader's blur samples a deep level. Drawn only while there is a blur.
+                            ShaderEffectSource {
+                                id: spotSource
+                                readonly property rect area: {
+                                    const b = page.spotBox, e = Theme.heroSpotEdge
+                                    const cx = b.x + b.width / 2, cy = b.y + b.height / 2
+                                    const hx = b.width / 2 * e, hy = b.height / 2 * e
+                                    const x0 = Math.max(0, Math.floor(cx - hx)), y0 = Math.max(0, Math.floor(cy - hy))
+                                    const x1 = Math.min(hero.width, Math.ceil(cx + hx))
+                                    const y1 = Math.min(hero.height, Math.ceil(cy + hy))
+                                    return Qt.rect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0))
                                 }
-                            }
-                            // No hero but a cover: the cover, blown up and blurred into a field of
-                            // its colours.
-                            Image {
-                                id: coverField
-                                anchors.fill: parent
-                                readonly property bool wanted: detail.detailsKnown && detail.game !== null
-                                                               && detail.game.cover !== ""
-                                                               && (detail.hero === "" || heroImage.status === Image.Error)
-                                source: wanted ? detail.game.cover : ""
-                                sourceSize.width: 300
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
+                                width: area.width
+                                height: area.height
+                                sourceItem: media
+                                sourceRect: area
+                                live: fades.shaders && fades.blur > 0.005
+                                mipmap: true
+                                hideSource: false
                                 visible: false
                             }
-                            MultiEffect {
+
+                            ShaderEffect {
                                 anchors.fill: parent
-                                source: coverField
-                                visible: coverField.wanted && coverField.status === Image.Ready
-                                blurEnabled: true
-                                blurMax: 64
-                                blur: 1
-                                saturation: 0.1
+                                visible: fades.shaders
+                                property color fadeColor: fades.end
+                                property color veilColor: fades.veilColor
+                                property var spotTex: spotSource
+                                // In this item's units: it starts one pixel left of the art.
+                                property vector4d spotRect: Qt.vector4d(spotSource.area.x + 1, spotSource.area.y,
+                                                                        spotSource.area.width, spotSource.area.height)
+                                property size size: Qt.size(width, height)
+                                property point spotCenter: Qt.point(page.spotBox.x + 1 + page.spotBox.width / 2,
+                                                                    page.spotBox.y + page.spotBox.height / 2)
+                                property size spotHalf: Qt.size(page.spotBox.width / 2, page.spotBox.height / 2)
+                                property real spotEdge: Theme.heroSpotEdge
+                                property real blur: fades.blur
+                                property real veil: fades.veil
+                                // One texel of spotTex (its texture is the area in device pixels).
+                                property size spotTexel: Qt.size(1 / Math.max(1, spotSource.area.width * Screen.devicePixelRatio),
+                                                                 1 / Math.max(1, spotSource.area.height * Screen.devicePixelRatio))
+                                property real lod: Theme.heroSpotBlurLod
+                                property real bottomFrom: fades.bottomFrom
+                                property real bottomTo: fades.bottomTo
+                                fragmentShader: "qrc:/qt/qml/Asobia/Kit/shaders/herofade.frag.qsb"
                             }
-                            // The hero art, faded in once decoded. Steam's is 1920 px wide: never
-                            // decoded larger than that.
-                            Image {
-                                id: heroImage
+
+                            // Without shaders: the bottom fade, undithered (its stops follow the
+                            // shader's smoothstep).
+                            Rectangle {
+                                visible: !fades.shaders && !page.island
                                 anchors.fill: parent
-                                source: detail.hero
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                opacity: artIn.value
-                                visible: opacity > 0.001
-                                Spring {
-                                    id: artIn
-                                    motion: "effectsSlow"
-                                    epsilon: 0.005
-                                    target: heroImage.status === Image.Ready ? 1 : 0
+                                gradient: Gradient {
+                                    GradientStop { position: 0.5; color: Theme.alpha(fades.end, 0) }
+                                    GradientStop { position: 0.6; color: Theme.alpha(fades.end, 0.104) }
+                                    GradientStop { position: 0.7; color: Theme.alpha(fades.end, 0.352) }
+                                    GradientStop { position: 0.8; color: Theme.alpha(fades.end, 0.648) }
+                                    GradientStop { position: 0.9; color: Theme.alpha(fades.end, 0.896) }
+                                    GradientStop { position: 0.97; color: fades.end }
                                 }
                             }
                         }
+
+                        // While the online trailer is on its way: a small pill in the art's bottom-right
+                        // corner, above the ledger, where the art has faded and nothing else stands
+                        // (the author's pick, 24.11.2026): the kit's loading indicator and "Loading the
+                        // trailer" (no percentage: the author's call). It is also the quick way out: pointed at (or focused), it says
+                        // "Turn trailers off", and a press turns them off everywhere (the setting
+                        // `trailers.play`, back on in Settings). It stays while the pointer is on it, so
+                        // it does not run away from a click when the trailer arrives.
+                        Item {
+                            id: trailerPill
+                            readonly property bool asking: hover.hovered || (activeFocus && Theme.keyboard)
+                            readonly property real shown: indicatorFade.value
+                            // Laid out like an assist chip with a leading icon: the indicator, then the words.
+                            readonly property int padStart: 12
+                            readonly property int padEnd: 16
+                            readonly property string text: asking
+                                //% "Turn trailers off"
+                                ? qsTrId("game.trailers_turn_off")
+                                : qsTrId("game.trailer_loading")
+                            x: Math.round(page.width - page.side - width)
+                            y: Math.round(page.ledgerTop - height - 20)
+                            // As wide as what it says, nothing to spare: pointed at, it grows (or
+                            // shrinks) to the new words on a spring, towards the left.
+                            width: Math.round(pillWidth.value)
+                            height: 40
+                            opacity: shown
+                            visible: shown > 0.01
+                            activeFocusOnTab: visible
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTrId("game.trailers_turn_off")
+                            //% "Loading the trailer"
+                            Accessible.description: qsTrId("game.trailer_loading")
+                            Accessible.onPressAction: detail.shell.turnTrailersOff()
+
+                            Spring {
+                                id: indicatorFade
+                                motion: "effectsDefault"
+                                epsilon: 0.005
+                                target: detail.trailerLoading || (trailerPill.asking && indicatorFade.value > 0.01) ? 1 : 0
+                            }
+                            Spring {
+                                id: pillWidth
+                                motion: "spatialFast"
+                                epsilon: 0.5
+                                target: Math.ceil(pillRow.implicitWidth) + trailerPill.padStart + trailerPill.padEnd
+                            }
+                            // Hidden, it already has its width: it never grows out of nothing.
+                            function snapWidth() {
+                                pillWidth.value = pillWidth.target
+                                pillWidth.velocity = 0
+                            }
+                            Component.onCompleted: snapWidth()
+                            onVisibleChanged: if (!visible) snapWidth()
+
+                            Surface {
+                                anchors.fill: parent
+                                role: trailerPill.asking ? "secondaryContainer" : "surfaceContainerHigh"
+                                radius: height / 2
+                            }
+                            StateLayer {
+                                anchors.fill: parent
+                                radius: height / 2
+                                color: Theme.contentSurface
+                                hovered: hover.hovered
+                                pressed: tap.pressed
+                                focused: trailerPill.activeFocus && Theme.keyboard
+                            }
+                            Row {
+                                id: pillRow
+                                x: trailerPill.padStart
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+                                // Bare, in primary: a container of its own inside the pill read as a
+                                // blot in a circle in a pill (the author, 25.11.2026).
+                                LoadingIndicator {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    size: 24
+                                    // Without a percentage beside it, no progress either: the download
+                                    // comes in bursts, and a shape that follows it stalled and jerked
+                                    // (the author, 25.11.2026). It just keeps morphing.
+                                    running: trailerPill.visible
+                                    label: ""
+                                }
+                                M3Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelLarge"
+                                    text: trailerPill.text
+                                    color: trailerPill.asking ? Theme.contentSecondaryContainer : Theme.contentSurface
+                                }
+                            }
+                            FocusRing {
+                                targetRadius: trailerPill.height / 2
+                                shown: trailerPill.activeFocus && Theme.keyboard
+                            }
+                            HoverHandler {
+                                id: hover
+                                enabled: trailerPill.visible
+                                cursorShape: Qt.PointingHandCursor
+                            }
+                            TapHandler {
+                                id: tap
+                                enabled: trailerPill.visible
+                                gesturePolicy: TapHandler.ReleaseWithinBounds
+                                onTapped: detail.shell.turnTrailersOff()
+                            }
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    detail.shell.turnTrailersOff()
+                                    event.accepted = true
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- on the art, at the left: logo, actions, meta line. Bottom-aligned at the
+                    // lower part of the header.
+                    Column {
+                        id: info
+                        x: page.side + 4
+                        y: Math.round(page.heroH * 0.92) - height
+                        width: page.infoW
+                        spacing: 0
+
+                        // The logo, or the title in words. Nothing until `game.get` answered, so the
+                        // title never flashes before the logo.
+                        Item {
+                            id: logoBox
+                            width: logoShown ? page.logoFit.w : page.logoW
+                            height: logoShown ? page.logoFit.h : page.logoH
+                            opacity: riseLogo.value
+                            transform: Translate { y: (detail.plain ? 0 : Theme.openRiseLogo) * (1 - riseLogo.value) }
+                            readonly property bool logoShown: detail.logo !== "" && logoImage.status !== Image.Error
+
+                            // The whole picture, placed so that its drawn part fills the box.
+                            Image {
+                                id: logoImage
+                                x: -page.logoFit.x0 * width
+                                y: -page.logoFit.y0 * height
+                                width: page.logoFit.w / page.logoFit.fx
+                                height: page.logoFit.h / page.logoFit.fy
+                                source: detail.logo
+                                fillMode: Image.Stretch
+                                asynchronous: true
+                                visible: logoBox.logoShown && status === Image.Ready
+                                // A soft shadow keeps a logo's edge on any art; a logo lost on its art gets
+                                // a wide halo of the other brightness instead (page.logoHalo).
+                                readonly property real halo: haloSpring.value
+                                readonly property bool lightHalo: page.logoHalo[1] > 0.5
+                                Spring {
+                                    id: haloSpring
+                                    motion: "effectsDefault"
+                                    epsilon: 0.005
+                                    target: page.logoHalo[0]
+                                }
+                                layer.enabled: visible
+                                layer.effect: MultiEffect {
+                                    shadowEnabled: true
+                                    shadowColor: logoImage.lightHalo && logoImage.halo > 0.01 ? page.onArt : Theme.shadow
+                                    shadowOpacity: detail.lerp(0.55, 0.95, logoImage.halo)
+                                    shadowBlur: detail.lerp(0.5, 1, logoImage.halo)
+                                    shadowScale: detail.lerp(1, 1.04, logoImage.halo)
+                                    shadowVerticalOffset: detail.lerp(2, 0, logoImage.halo)
+                                }
+                                Accessible.role: Accessible.Heading
+                                Accessible.name: detail.game ? detail.game.name : ""
+                            }
+                            M3Text {
+                                id: titleText
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                visible: detail.detailsKnown && !logoBox.logoShown
+                                role: "displayLarge"
+                                sizeOverride: Math.round(Math.max(Theme.gameTitleMinSize, Math.min(Theme.gameTitleMaxSize, page.width * 0.045)))
+                                weight: Theme.weightGameTitle
+                                widthAxis: 112
+                                text: detail.game ? detail.game.name : ""
+                                color: page.onArt
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                                lineHeightMode: Text.ProportionalHeight
+                                lineHeight: 0.98
+                                verticalAlignment: Text.AlignBottom
+                                font.letterSpacing: Theme.gameTitleTracking
+                                Accessible.role: Accessible.Heading
+                                Accessible.name: text
+                            }
+                        }
+
+                        Item { width: 1; height: 28 }
+
+                        // Play (or Download), then the round buttons.
+                        Row {
+                            id: actions
+                            spacing: 12
+                            opacity: riseActions.value
+                            transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
+
+                            Button {
+                                id: playButton
+                                size: "medium"
+                                variant: "filled"
+                                icon: Format.playIcon(detail.playState, detail.installed)
+                                label: Format.playLabel(detail.playState, detail.installed)
+                                onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
+                            }
+                            // Saves: the protection state as a dot (and in words, in the tip and the
+                            // ledger).
+                            IconButton {
+                                id: savesButton
+                                size: 56
+                                variant: "tonal"
+                                icon: "cloud_sync"
+                                tip: detail.game ? Format.protection(detail.game.protection) : ""
+                                //% "Save snapshots come in the first version"
+                                onClicked: detail.shell.notify(qsTrId("game.snapshots_soon"), "backup")
+                                Rectangle {
+                                    x: parent.width - 17
+                                    y: 9
+                                    width: 8
+                                    height: 8
+                                    radius: 4
+                                    color: detail.protectionColor
+                                }
+                            }
+                            IconButton {
+                                size: 56
+                                variant: "tonal"
+                                icon: "layers"
+                                //% "Mods"
+                                tip: qsTrId("game.mods")
+                                //% "Mods are still a plan"
+                                onClicked: detail.shell.notify(qsTrId("game.mods_soon"), "layers")
+                            }
+                            IconButton {
+                                size: 56
+                                variant: "tonal"
+                                icon: "folder_open"
+                                //% "Game folder"
+                                tip: qsTrId("game.folder")
+                                //% "Opening folders comes later"
+                                onClicked: detail.shell.notify(qsTrId("game.folder_soon"), "folder_open")
+                            }
+                        }
+
+                        Item { width: 1; height: 22 }
+
+                        // Time played and when.
+                        Row {
+                            id: meta
+                            spacing: 10
+                            opacity: riseActions.value
+                            transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
+                            M3Text {
+                                role: "bodyLarge"
+                                emphasized: true
+                                color: page.onArt
+                                text: detail.playtime > 0
+                                      //% "%1 played"
+                                      ? qsTrId("card.played").arg(Format.playtime(detail.playtime))
+                                      //% "Not launched yet"
+                                      : qsTrId("card.never_launched")
+                            }
+                            M3Text {
+                                visible: lastPlayedText.visible
+                                role: "bodyLarge"
+                                color: page.onArtQuiet
+                                text: "·"
+                                Accessible.ignored: true
+                            }
+                            M3Text {
+                                id: lastPlayedText
+                                visible: detail.lastPlayed > 0
+                                role: "bodyLarge"
+                                color: page.onArtQuiet
+                                text: Format.lastPlayed(detail.lastPlayed)
+                            }
+                        }
+                    }
+
+                    // ---- the ledger: what Asobia knows of the game, in short lines with thin rules
+                    // between the groups. Groups without data are left out.
+                    Column {
+                        id: ledger
+                        x: page.width - page.side - page.ledgerW
+                        y: page.ledgerTop
+                        width: page.ledgerW
+                        spacing: 0
+                        opacity: riseLedger.value
+                        transform: Translate { y: (detail.plain ? 0 : Theme.openRiseLedger) * (1 - riseLedger.value) }
+                        readonly property real rowH: 30
+                        // Accounts that fit above the page's bottom margin (the rest as "+N").
+                        readonly property int accountRoom: Math.max(1, Math.floor((page.height - page.side - y
+                                                                                  - (savesGroup.visible ? savesGroup.height : 0)
+                                                                                  - 2 * rowH - 40) / rowH) - 1)
+
+                        LedgerRow {
+                            //% "From"
+                            label: qsTrId("game.ledger_from")
+                            value: detail.game ? Format.provider(detail.game.provider, detail.game.providerName) : ""
+                        }
+                        Column {
+                            id: accountsGroup
+                            width: parent.width
+                            visible: detail.accounts.length > 0
+                            LedgerRule {}
+                            M3Text {
+                                height: 26
+                                role: "labelMedium"
+                                color: Theme.contentSurfaceVariant
+                                //% "Accounts"
+                                text: qsTrId("game.ledger_accounts")
+                                Accessible.role: Accessible.Heading
+                                Accessible.name: text
+                            }
+                            Repeater {
+                                model: detail.accounts.slice(0, detail.accounts.length > ledger.accountRoom ? ledger.accountRoom - 1 : ledger.accountRoom)
+                                delegate: LedgerRow {
+                                    required property var modelData
+                                    avatar: modelData.avatar || ""
+                                    label: modelData.name !== "" ? modelData.name : qsTrId("game.account_unnamed")
+                                    value: modelData.played
+                                           ? Format.playtime(modelData.playtime)
+                                           : qsTrId("game.account_not_played")
+                                }
+                            }
+                            LedgerRow {
+                                readonly property int shown: detail.accounts.length > ledger.accountRoom ? ledger.accountRoom - 1 : ledger.accountRoom
+                                visible: detail.accounts.length > shown
+                                //% "+%n account(s)"
+                                label: qsTrId("game.more_accounts", detail.accounts.length - shown)
+                                value: ""
+                            }
+                        }
+                        // Saves: how they are protected, and the snapshots once the daemon said.
+                        Column {
+                            id: savesGroup
+                            width: parent.width
+                            LedgerRule {}
+                            M3Text {
+                                height: 26
+                                role: "labelMedium"
+                                color: Theme.contentSurfaceVariant
+                                //% "Save snapshots"
+                                text: qsTrId("game.snapshots")
+                                Accessible.role: Accessible.Heading
+                                Accessible.name: text
+                            }
+                            LedgerRow {
+                                label: detail.game ? Format.protection(detail.game.protection) : ""
+                                value: ""
+                            }
+                            // No copies yet: the protection line above already says so.
+                            LedgerRow {
+                                visible: detail.snapshots > 0
+                                //% "%n snapshot(s)"
+                                label: qsTrId("game.ledger_count", detail.snapshots)
+                                value: ""
+                            }
+                            LedgerRow {
+                                visible: detail.snapshots > 0 && detail.lastSnapshot > 0
+                                //% "Latest"
+                                label: qsTrId("game.ledger_latest")
+                                value: Format.lastPlayed(detail.lastSnapshot)
+                            }
+                        }
+                    }
+
+                    // ---- the tabs: About, History, Saves (parts/GameTabs.qml). Made only while the
+                    // page shows (a closed page keeps nothing that a resize would lay out again, and
+                    // asks nothing), made a little per frame so the opening flight does not wait;
+                    // they rise with the ledger.
+                    Loader {
+                        id: tabsLoader
+                        x: info.x
+                        y: page.tabsTop
+                        width: Math.max(0, ledger.x - 48 - x)
+                        active: detail.visible
+                        asynchronous: true
+                        opacity: riseLedger.value
+                        transform: Translate { y: (detail.plain ? 0 : Theme.openRiseLedger) * (1 - riseLedger.value) }
+                        sourceComponent: GameTabs {
+                            backend: detail.backend
+                            shell: detail.shell
+                            game: detail.game
+                            playState: detail.playState
+                            current: detail.shownTab
+                            lang: detail.tabLang
+                            onChosen: key => detail.tab = key
+                            onAsksChanged: detail.tabAsks += 1
+                        }
+                    }
                 }
+            }
 
-                // The trailer, over the art (which stays as its poster) and under the fades. It
-                // starts once the page covers the pane (decoding never competes with the flight),
-                // fades in on its first frame and fades out on Back. Its top corners are the
-                // page's.
-                VideoSurface {
-                    id: heroVideo
-                    width: hero.width
-                    height: hero.height
-                    source: detail.game ? detail.game.trailer || detail.onlineTrailer : ""
-                    active: detail.settledOpen
-                    topLeftRadius: page.artCornerTL
-                    topRightRadius: Theme.cornerExtraLarge
-                    bottomLeftRadius: page.artCornerBottom
-                    bottomRightRadius: page.artCornerBottom
+            // ---- scrolling by the wheel and to what takes the keyboard focus
+            readonly property int wheelLines: Qt.styleHints.wheelScrollLines
+            readonly property real wheelStep: wheelLines > 0 && wheelLines <= 20 ? wheelLines * Theme.wheelLine
+                                                                                 : Math.max(Theme.wheelLine, height - Theme.wheelLine)
+            function clampScroll(y) {
+                return Math.max(0, Math.min(Math.max(0, scroller.contentHeight - scroller.height), y))
+            }
+            function wheel(event) {
+                if (!scroller.interactive)
+                    return
+                if (event.pixelDelta.y !== 0) {
+                    glide.stop()
+                    scroller.contentY = clampScroll(scroller.contentY - event.pixelDelta.y)
+                } else if (event.angleDelta.y !== 0) {
+                    const from = glide.running ? glide.target : scroller.contentY
+                    glideTo(from - event.angleDelta.y / 120 * wheelStep)
                 }
+            }
+            function glideTo(y) {
+                if (!glide.running) {
+                    glide.value = scroller.contentY
+                    glide.velocity = 0
                 }
+                glide.target = clampScroll(y)
+                glide.kick()
+            }
+            Spring {
+                id: glide
+                motion: "scroll"
+                epsilon: 0.5
+                onValueChanged: if (running) scroller.contentY = page.clampScroll(value)
+                onSettled: scroller.contentY = page.clampScroll(target)
+            }
+            // A control under the hero that takes the keyboard focus scrolls into view.
+            readonly property Item focusedItem: detail.open ? Window.activeFocusItem : null
+            onFocusedItemChanged: {
+                const item = focusedItem
+                if (!item || !scroller.interactive)
+                    return
+                let inside = false
+                for (let p = item; p && !inside; p = p.parent)
+                    inside = p === scroller.contentItem
+                if (!inside)
+                    return
+                const top = item.mapToItem(scroller.contentItem, 0, 0).y
+                if (top - 24 < scroller.contentY)
+                    glideTo(top - 24)
+                else if (top + item.height + 24 > scroller.contentY + scroller.height)
+                    glideTo(top + item.height + 24 - scroller.height)
+            }
 
-                // Over the art, in one dithered pass (kit/shaders/herofade.frag): the spot under the
-                // logo, the buttons and the meta line (the art blurred, only where it is crowded
-                // with detail, and a veil only as dark as the text needs; src/hero_shade.rs), and
-                // the bottom fade into exactly the page's colour (none on the light theme's
-                // island). One screen pixel wider than the art on each side, so no edge of the
-                // art can show beside it while the window moves.
-                Item {
-                    id: fades
-                    readonly property color end: detail.containerColor
-                    // Dark under light text, the page's own colour under dark text.
-                    readonly property color veilColor: page.mixColour(Theme.darkSurface, end, page.inkT)
-                    // On the island the fade slides down past the art's edge and is gone.
-                    readonly property real bottomFrom: detail.lerp(0.5, 2, page.islandT)
-                    readonly property real bottomTo: detail.lerp(0.97, 3, page.islandT)
-                    readonly property real veil: veilSpring.value
-                    readonly property real blur: blurSpring.value
-                    // The software renderer (the smoke test's, a computer without a GPU) draws no
-                    // shaders: there, the bottom fade as a plain gradient, and no spot.
-                    readonly property bool shaders: GraphicsInfo.api !== GraphicsInfo.Software
-                    x: -1
-                    width: parent.width + 2
-                    height: parent.height + 1
-
-                    Spring {
-                        id: veilSpring
-                        motion: "effectsDefault"
-                        epsilon: 0.002
-                        target: page.veilNeed
-                    }
-                    Spring {
-                        id: blurSpring
-                        motion: "effectsDefault"
-                        epsilon: 0.002
-                        target: page.blurNeed
-                    }
-
-                    // The art and the trailer under the spot, to the end of its soft edge, mipmapped: the
-                    // shader's blur samples a deep level. Drawn only while there is a blur.
-                    ShaderEffectSource {
-                        id: spotSource
-                        readonly property rect area: {
-                            const b = page.spotBox, e = Theme.heroSpotEdge
-                            const cx = b.x + b.width / 2, cy = b.y + b.height / 2
-                            const hx = b.width / 2 * e, hy = b.height / 2 * e
-                            const x0 = Math.max(0, Math.floor(cx - hx)), y0 = Math.max(0, Math.floor(cy - hy))
-                            const x1 = Math.min(hero.width, Math.ceil(cx + hx))
-                            const y1 = Math.min(hero.height, Math.ceil(cy + hy))
-                            return Qt.rect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0))
-                        }
-                        width: area.width
-                        height: area.height
-                        sourceItem: media
-                        sourceRect: area
-                        live: fades.shaders && fades.blur > 0.005
-                        mipmap: true
-                        hideSource: false
-                        visible: false
-                    }
-
-                    ShaderEffect {
-                        anchors.fill: parent
-                        visible: fades.shaders
-                        property color fadeColor: fades.end
-                        property color veilColor: fades.veilColor
-                        property var spotTex: spotSource
-                        // In this item's units: it starts one pixel left of the art.
-                        property vector4d spotRect: Qt.vector4d(spotSource.area.x + 1, spotSource.area.y,
-                                                                spotSource.area.width, spotSource.area.height)
-                        property size size: Qt.size(width, height)
-                        property point spotCenter: Qt.point(page.spotBox.x + 1 + page.spotBox.width / 2,
-                                                            page.spotBox.y + page.spotBox.height / 2)
-                        property size spotHalf: Qt.size(page.spotBox.width / 2, page.spotBox.height / 2)
-                        property real spotEdge: Theme.heroSpotEdge
-                        property real blur: fades.blur
-                        property real veil: fades.veil
-                        // One texel of spotTex (its texture is the area in device pixels).
-                        property size spotTexel: Qt.size(1 / Math.max(1, spotSource.area.width * Screen.devicePixelRatio),
-                                                         1 / Math.max(1, spotSource.area.height * Screen.devicePixelRatio))
-                        property real lod: Theme.heroSpotBlurLod
-                        property real bottomFrom: fades.bottomFrom
-                        property real bottomTo: fades.bottomTo
-                        fragmentShader: "qrc:/qt/qml/Asobia/Kit/shaders/herofade.frag.qsb"
-                    }
-
-                    // Without shaders: the bottom fade, undithered (its stops follow the
-                    // shader's smoothstep).
-                    Rectangle {
-                        visible: !fades.shaders && !page.island
-                        anchors.fill: parent
-                        gradient: Gradient {
-                            GradientStop { position: 0.5; color: Theme.alpha(fades.end, 0) }
-                            GradientStop { position: 0.6; color: Theme.alpha(fades.end, 0.104) }
-                            GradientStop { position: 0.7; color: Theme.alpha(fades.end, 0.352) }
-                            GradientStop { position: 0.8; color: Theme.alpha(fades.end, 0.648) }
-                            GradientStop { position: 0.9; color: Theme.alpha(fades.end, 0.896) }
-                            GradientStop { position: 0.97; color: fades.end }
-                        }
-                    }
-                }
-
-                // While the online trailer is on its way: a small pill in the art's bottom-right
-                // corner, above the ledger, where the art has faded and nothing else stands
-                // (the author's pick, 24.11.2026): the kit's loading indicator and "Loading the
-                // trailer" (no percentage: the author's call). It is also the quick way out: pointed at (or focused), it says
-                // "Turn trailers off", and a press turns them off everywhere (the setting
-                // `trailers.play`, back on in Settings). It stays while the pointer is on it, so
-                // it does not run away from a click when the trailer arrives.
-                Item {
-                    id: trailerPill
-                    readonly property bool asking: hover.hovered || (activeFocus && Theme.keyboard)
-                    readonly property real shown: indicatorFade.value
-                    // Laid out like an assist chip with a leading icon: the indicator, then the words.
-                    readonly property int padStart: 12
-                    readonly property int padEnd: 16
-                    readonly property string text: asking
-                        //% "Turn trailers off"
-                        ? qsTrId("game.trailers_turn_off")
-                        : qsTrId("game.trailer_loading")
-                    x: Math.round(page.width - page.side - width)
-                    y: Math.round(page.ledgerTop - height - 20)
-                    // As wide as what it says, nothing to spare: pointed at, it grows (or
-                    // shrinks) to the new words on a spring, towards the left.
-                    width: Math.round(pillWidth.value)
-                    height: 40
-                    opacity: shown
-                    visible: shown > 0.01
-                    activeFocusOnTab: visible
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTrId("game.trailers_turn_off")
-                    //% "Loading the trailer"
-                    Accessible.description: qsTrId("game.trailer_loading")
-                    Accessible.onPressAction: detail.shell.turnTrailersOff()
-
-                    Spring {
-                        id: indicatorFade
-                        motion: "effectsDefault"
-                        epsilon: 0.005
-                        target: detail.trailerLoading || (trailerPill.asking && indicatorFade.value > 0.01) ? 1 : 0
-                    }
-                    Spring {
-                        id: pillWidth
-                        motion: "spatialFast"
-                        epsilon: 0.5
-                        target: Math.ceil(pillRow.implicitWidth) + trailerPill.padStart + trailerPill.padEnd
-                    }
-                    // Hidden, it already has its width: it never grows out of nothing.
-                    function snapWidth() {
-                        pillWidth.value = pillWidth.target
-                        pillWidth.velocity = 0
-                    }
-                    Component.onCompleted: snapWidth()
-                    onVisibleChanged: if (!visible) snapWidth()
-
-                    Surface {
-                        anchors.fill: parent
-                        role: trailerPill.asking ? "secondaryContainer" : "surfaceContainerHigh"
-                        radius: height / 2
-                    }
-                    StateLayer {
-                        anchors.fill: parent
-                        radius: height / 2
-                        color: Theme.contentSurface
-                        hovered: hover.hovered
-                        pressed: tap.pressed
-                        focused: trailerPill.activeFocus && Theme.keyboard
-                    }
-                    Row {
-                        id: pillRow
-                        x: trailerPill.padStart
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 8
-                        // Bare, in primary: a container of its own inside the pill read as a
-                        // blot in a circle in a pill (the author, 25.11.2026).
-                        LoadingIndicator {
-                            anchors.verticalCenter: parent.verticalCenter
-                            size: 24
-                            // Without a percentage beside it, no progress either: the download
-                            // comes in bursts, and a shape that follows it stalled and jerked
-                            // (the author, 25.11.2026). It just keeps morphing.
-                            running: trailerPill.visible
-                            label: ""
-                        }
-                        M3Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            role: "labelLarge"
-                            text: trailerPill.text
-                            color: trailerPill.asking ? Theme.contentSecondaryContainer : Theme.contentSurface
-                        }
-                    }
-                    FocusRing {
-                        targetRadius: trailerPill.height / 2
-                        shown: trailerPill.activeFocus && Theme.keyboard
-                    }
-                    HoverHandler {
-                        id: hover
-                        enabled: trailerPill.visible
-                        cursorShape: Qt.PointingHandCursor
-                    }
-                    TapHandler {
-                        id: tap
-                        enabled: trailerPill.visible
-                        gesturePolicy: TapHandler.ReleaseWithinBounds
-                        onTapped: detail.shell.turnTrailersOff()
-                    }
-                    Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            detail.shell.turnTrailersOff()
-                            event.accepted = true
-                        }
-                    }
+            // Scrolled, the top of the page fades into its colour, so the back button stands on
+            // calm ground and nothing passes under it sharply.
+            Rectangle {
+                readonly property real reach: 96
+                width: page.width
+                height: reach
+                opacity: Math.min(1, scroller.contentY / reach)
+                visible: opacity > 0.01
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Theme.alpha(Theme.surface, 0.94) }
+                    GradientStop { position: 1; color: Theme.alpha(Theme.surface, 0) }
                 }
             }
 
@@ -825,261 +1226,6 @@ FocusScope {
                 //% "Back to the library"
                 tip: qsTrId("game.back")
                 onClicked: detail.shell.closeDetail()
-            }
-
-            // ---- on the art, at the left: logo, actions, meta line. Bottom-aligned at the
-            // lower part of the header.
-            Column {
-                id: info
-                x: page.side + 4
-                y: Math.round(page.heroH * 0.92) - height
-                width: page.infoW
-                spacing: 0
-
-                // The logo, or the title in words. Nothing until `game.get` answered, so the
-                // title never flashes before the logo.
-                Item {
-                    id: logoBox
-                    width: logoShown ? page.logoFit.w : page.logoW
-                    height: logoShown ? page.logoFit.h : page.logoH
-                    opacity: riseLogo.value
-                    transform: Translate { y: (detail.plain ? 0 : Theme.openRiseLogo) * (1 - riseLogo.value) }
-                    readonly property bool logoShown: detail.logo !== "" && logoImage.status !== Image.Error
-
-                    // The whole picture, placed so that its drawn part fills the box.
-                    Image {
-                        id: logoImage
-                        x: -page.logoFit.x0 * width
-                        y: -page.logoFit.y0 * height
-                        width: page.logoFit.w / page.logoFit.fx
-                        height: page.logoFit.h / page.logoFit.fy
-                        source: detail.logo
-                        fillMode: Image.Stretch
-                        asynchronous: true
-                        visible: logoBox.logoShown && status === Image.Ready
-                        // A soft shadow keeps a logo's edge on any art; a logo lost on its art gets
-                        // a wide halo of the other brightness instead (page.logoHalo).
-                        readonly property real halo: haloSpring.value
-                        readonly property bool lightHalo: page.logoHalo[1] > 0.5
-                        Spring {
-                            id: haloSpring
-                            motion: "effectsDefault"
-                            epsilon: 0.005
-                            target: page.logoHalo[0]
-                        }
-                        layer.enabled: visible
-                        layer.effect: MultiEffect {
-                            shadowEnabled: true
-                            shadowColor: logoImage.lightHalo && logoImage.halo > 0.01 ? page.onArt : Theme.shadow
-                            shadowOpacity: detail.lerp(0.55, 0.95, logoImage.halo)
-                            shadowBlur: detail.lerp(0.5, 1, logoImage.halo)
-                            shadowScale: detail.lerp(1, 1.04, logoImage.halo)
-                            shadowVerticalOffset: detail.lerp(2, 0, logoImage.halo)
-                        }
-                        Accessible.role: Accessible.Heading
-                        Accessible.name: detail.game ? detail.game.name : ""
-                    }
-                    M3Text {
-                        id: titleText
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        visible: detail.detailsKnown && !logoBox.logoShown
-                        role: "displayLarge"
-                        sizeOverride: Math.round(Math.max(Theme.gameTitleMinSize, Math.min(Theme.gameTitleMaxSize, page.width * 0.045)))
-                        weight: Theme.weightGameTitle
-                        widthAxis: 112
-                        text: detail.game ? detail.game.name : ""
-                        color: page.onArt
-                        wrapMode: Text.WordWrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                        lineHeightMode: Text.ProportionalHeight
-                        lineHeight: 0.98
-                        verticalAlignment: Text.AlignBottom
-                        font.letterSpacing: Theme.gameTitleTracking
-                        Accessible.role: Accessible.Heading
-                        Accessible.name: text
-                    }
-                }
-
-                Item { width: 1; height: 28 }
-
-                // Play (or Download), then the round buttons.
-                Row {
-                    id: actions
-                    spacing: 12
-                    opacity: riseActions.value
-                    transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
-
-                    Button {
-                        id: playButton
-                        size: "medium"
-                        variant: "filled"
-                        icon: Format.playIcon(detail.playState, detail.installed)
-                        label: Format.playLabel(detail.playState, detail.installed)
-                        onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
-                    }
-                    // Saves: the protection state as a dot (and in words, in the tip and the
-                    // ledger).
-                    IconButton {
-                        id: savesButton
-                        size: 56
-                        variant: "tonal"
-                        icon: "cloud_sync"
-                        tip: detail.game ? Format.protection(detail.game.protection) : ""
-                        //% "Save snapshots come in the first version"
-                        onClicked: detail.shell.notify(qsTrId("game.snapshots_soon"), "backup")
-                        Rectangle {
-                            x: parent.width - 17
-                            y: 9
-                            width: 8
-                            height: 8
-                            radius: 4
-                            color: detail.protectionColor
-                        }
-                    }
-                    IconButton {
-                        size: 56
-                        variant: "tonal"
-                        icon: "layers"
-                        //% "Mods"
-                        tip: qsTrId("game.mods")
-                        //% "Mods are still a plan"
-                        onClicked: detail.shell.notify(qsTrId("game.mods_soon"), "layers")
-                    }
-                    IconButton {
-                        size: 56
-                        variant: "tonal"
-                        icon: "folder_open"
-                        //% "Game folder"
-                        tip: qsTrId("game.folder")
-                        //% "Opening folders comes later"
-                        onClicked: detail.shell.notify(qsTrId("game.folder_soon"), "folder_open")
-                    }
-                }
-
-                Item { width: 1; height: 22 }
-
-                // Time played and when.
-                Row {
-                    id: meta
-                    spacing: 10
-                    opacity: riseActions.value
-                    transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
-                    M3Text {
-                        role: "bodyLarge"
-                        emphasized: true
-                        color: page.onArt
-                        text: detail.playtime > 0
-                              //% "%1 played"
-                              ? qsTrId("card.played").arg(Format.playtime(detail.playtime))
-                              //% "Not launched yet"
-                              : qsTrId("card.never_launched")
-                    }
-                    M3Text {
-                        visible: lastPlayedText.visible
-                        role: "bodyLarge"
-                        color: page.onArtQuiet
-                        text: "·"
-                        Accessible.ignored: true
-                    }
-                    M3Text {
-                        id: lastPlayedText
-                        visible: detail.lastPlayed > 0
-                        role: "bodyLarge"
-                        color: page.onArtQuiet
-                        text: Format.lastPlayed(detail.lastPlayed)
-                    }
-                }
-            }
-
-            // ---- the ledger: what Asobia knows of the game, in short lines with thin rules
-            // between the groups. Groups without data are left out.
-            Column {
-                id: ledger
-                x: page.width - page.side - page.ledgerW
-                y: page.ledgerTop
-                width: page.ledgerW
-                spacing: 0
-                opacity: riseLedger.value
-                transform: Translate { y: (detail.plain ? 0 : Theme.openRiseLedger) * (1 - riseLedger.value) }
-                readonly property real rowH: 30
-                // Accounts that fit above the page's bottom margin (the rest as "+N").
-                readonly property int accountRoom: Math.max(1, Math.floor((page.height - page.side - y
-                                                                          - (savesGroup.visible ? savesGroup.height : 0)
-                                                                          - 2 * rowH - 40) / rowH) - 1)
-
-                LedgerRow {
-                    //% "From"
-                    label: qsTrId("game.ledger_from")
-                    value: detail.game ? Format.provider(detail.game.provider, detail.game.providerName) : ""
-                }
-                Column {
-                    id: accountsGroup
-                    width: parent.width
-                    visible: detail.accounts.length > 0
-                    LedgerRule {}
-                    M3Text {
-                        height: 26
-                        role: "labelMedium"
-                        color: Theme.contentSurfaceVariant
-                        //% "Accounts"
-                        text: qsTrId("game.ledger_accounts")
-                        Accessible.role: Accessible.Heading
-                        Accessible.name: text
-                    }
-                    Repeater {
-                        model: detail.accounts.slice(0, detail.accounts.length > ledger.accountRoom ? ledger.accountRoom - 1 : ledger.accountRoom)
-                        delegate: LedgerRow {
-                            required property var modelData
-                            avatar: modelData.avatar || ""
-                            label: modelData.name !== "" ? modelData.name : qsTrId("game.account_unnamed")
-                            value: modelData.played
-                                   ? Format.playtime(modelData.playtime)
-                                   : qsTrId("game.account_not_played")
-                        }
-                    }
-                    LedgerRow {
-                        readonly property int shown: detail.accounts.length > ledger.accountRoom ? ledger.accountRoom - 1 : ledger.accountRoom
-                        visible: detail.accounts.length > shown
-                        //% "+%n account(s)"
-                        label: qsTrId("game.more_accounts", detail.accounts.length - shown)
-                        value: ""
-                    }
-                }
-                // Saves: how they are protected, and the snapshots once the daemon said.
-                Column {
-                    id: savesGroup
-                    width: parent.width
-                    LedgerRule {}
-                    M3Text {
-                        height: 26
-                        role: "labelMedium"
-                        color: Theme.contentSurfaceVariant
-                        //% "Save snapshots"
-                        text: qsTrId("game.snapshots")
-                        Accessible.role: Accessible.Heading
-                        Accessible.name: text
-                    }
-                    LedgerRow {
-                        label: detail.game ? Format.protection(detail.game.protection) : ""
-                        value: ""
-                    }
-                    // No copies yet: the protection line above already says so.
-                    LedgerRow {
-                        visible: detail.snapshots > 0
-                        //% "%n snapshot(s)"
-                        label: qsTrId("game.ledger_count", detail.snapshots)
-                        value: ""
-                    }
-                    LedgerRow {
-                        visible: detail.snapshots > 0 && detail.lastSnapshot > 0
-                        //% "Latest"
-                        label: qsTrId("game.ledger_latest")
-                        value: Format.lastPlayed(detail.lastSnapshot)
-                    }
-                }
             }
         }
 
@@ -1197,7 +1343,11 @@ FocusScope {
         }
     }
 
-    Keys.onEscapePressed: shell.closeDetail()
+    // Esc (the shell's shortcut): closes an open question in a tab first (Put back in Saves);
+    // false when there was none, and the shell closes the page.
+    function dismiss() {
+        return tabsLoader.item !== null && tabsLoader.item.dismiss()
+    }
     Keys.onReturnPressed: installed ? shell.play(game) : shell.install(game)
     Keys.onEnterPressed: installed ? shell.play(game) : shell.install(game)
 }

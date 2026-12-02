@@ -1497,5 +1497,180 @@
             <source>Not it</source>
             <translation>Not it</translation>
         </message>
+        <message id="error.net_unavailable">
+            <source>I can&apos;t reach the store right now. Check the internet, then try again.</source>
+            <translation>I can&apos;t reach the store right now. Check the internet, then try again.</translation>
+        </message>
+        <message id="error.net_rate_limited">
+            <source>I asked the store a lot just now. Try again in a minute.</source>
+            <translation>I asked the store a lot just now. Try again in a minute.</translation>
+        </message>
+        <message id="game.tabs">
+            <source>Game sections</source>
+            <translation>Game sections</translation>
+        </message>
+        <message id="game.tab.about">
+            <source>About</source>
+            <translation>About</translation>
+        </message>
+        <message id="game.tab.history">
+            <source>History</source>
+            <translation>History</translation>
+        </message>
+        <message id="game.tab.saves">
+            <source>Saves</source>
+            <translation>Saves</translation>
+        </message>
+        <message id="game.tab.retry">
+            <source>Try again</source>
+            <translation>Try again</translation>
+        </message>
+        <message id="game.about.loading">
+            <source>Asking the store about this game…</source>
+            <translation>Asking the store about this game…</translation>
+        </message>
+        <message id="game.about.error">
+            <source>I couldn&apos;t get the store&apos;s text</source>
+            <translation>I couldn&apos;t get the store&apos;s text</translation>
+        </message>
+        <message id="game.about.empty">
+            <source>I don&apos;t know anything about this game yet</source>
+            <translation>I don&apos;t know anything about this game yet</translation>
+        </message>
+        <message id="game.about.unsupported">
+            <source>This Asobia service can&apos;t tell about games yet. Update Asobia.</source>
+            <translation>This Asobia service can&apos;t tell about games yet. Update Asobia.</translation>
+        </message>
+        <message id="game.about.empty_body">
+            <source>The store has nothing to tell about it, or it isn&apos;t from a store.</source>
+            <translation>The store has nothing to tell about it, or it isn&apos;t from a store.</translation>
+        </message>
+        <message id="game.about.less">
+            <source>Show less</source>
+            <translation>Show less</translation>
+        </message>
+        <message id="game.about.more">
+            <source>Show more</source>
+            <translation>Show more</translation>
+        </message>
+        <message id="game.about.genres">
+            <source>Genres</source>
+            <translation>Genres</translation>
+        </message>
+        <message id="game.about.developers">
+            <source>Developers</source>
+            <translation>Developers</translation>
+        </message>
+        <message id="game.about.developer">
+            <source>Developer</source>
+            <translation>Developer</translation>
+        </message>
+        <message id="game.about.publishers">
+            <source>Publishers</source>
+            <translation>Publishers</translation>
+        </message>
+        <message id="game.about.publisher">
+            <source>Publisher</source>
+            <translation>Publisher</translation>
+        </message>
+        <message id="game.about.release">
+            <source>Released</source>
+            <translation>Released</translation>
+        </message>
+        <message id="game.about.requirements">
+            <source>System requirements</source>
+            <translation>System requirements</translation>
+        </message>
+        <message id="game.about.minimum">
+            <source>Minimum</source>
+            <translation>Minimum</translation>
+        </message>
+        <message id="game.about.recommended">
+            <source>Recommended</source>
+            <translation>Recommended</translation>
+        </message>
+        <message id="game.history.under_minute">
+            <source>Under a minute</source>
+            <translation>Under a minute</translation>
+        </message>
+        <message id="game.history.since">
+            <source>Since %1</source>
+            <translation>Since %1</translation>
+        </message>
+        <message id="game.history.span">
+            <source>%1 to %2</source>
+            <translation>%1 to %2</translation>
+        </message>
+        <message id="game.history.loading">
+            <source>Looking through the sessions…</source>
+            <translation>Looking through the sessions…</translation>
+        </message>
+        <message id="game.history.error">
+            <source>I couldn&apos;t read the history</source>
+            <translation>I couldn&apos;t read the history</translation>
+        </message>
+        <message id="game.history.empty">
+            <source>I haven&apos;t seen you play this yet</source>
+            <translation>I haven&apos;t seen you play this yet</translation>
+        </message>
+        <message id="game.history.unsupported">
+            <source>This Asobia service doesn&apos;t keep play history yet. Update Asobia.</source>
+            <translation>This Asobia service doesn&apos;t keep play history yet. Update Asobia.</translation>
+        </message>
+        <message id="game.history.empty_body">
+            <source>When you play it through Asobia, each session shows up here.</source>
+            <translation>When you play it through Asobia, each session shows up here.</translation>
+        </message>
+        <message id="game.history.total">
+            <source>played in all</source>
+            <translation>played in all</translation>
+        </message>
+        <message id="game.history.longest">
+            <source>the longest session</source>
+            <translation>the longest session</translation>
+        </message>
+        <message id="game.history.weeks">
+            <source>The last 12 weeks</source>
+            <translation>The last 12 weeks</translation>
+        </message>
+        <message id="game.history.more">
+            <source>Show earlier sessions</source>
+            <translation>Show earlier sessions</translation>
+        </message>
+        <message id="game.history.running">
+            <source>Playing now</source>
+            <translation>Playing now</translation>
+        </message>
+        <message id="game.saves.off">
+            <source>I don&apos;t copy this game&apos;s saves</source>
+            <translation>I don&apos;t copy this game&apos;s saves</translation>
+        </message>
+        <message id="game.saves.off_body">
+            <source>You asked me not to. The game&apos;s menu in the library turns copies back on.</source>
+            <translation>You asked me not to. The game&apos;s menu in the library turns copies back on.</translation>
+        </message>
+        <message id="game.saves.online">
+            <source>An online game</source>
+            <translation>An online game</translation>
+        </message>
+        <message id="game.saves.online_body">
+            <source>Its progress lives on the game&apos;s servers, so there is nothing for me to copy.</source>
+            <translation>Its progress lives on the game&apos;s servers, so there is nothing for me to copy.</translation>
+        </message>
+        <message id="game.saves.unknown">
+            <source>I don&apos;t know where the saves are yet</source>
+            <translation>I don&apos;t know where the saves are yet</translation>
+        </message>
+        <message id="game.saves.none_body">
+            <source>I&apos;ll make one before you play. You can make one now too.</source>
+            <translation>I&apos;ll make one before you play. You can make one now too.</translation>
+        </message>
+        <message id="game.history.sessions" numerus="yes">
+            <source>session(s) through Asobia</source>
+            <translation>
+                <numerusform>session through Asobia</numerusform>
+                <numerusform>sessions through Asobia</numerusform>
+            </translation>
+        </message>
     </context>
 </TS>

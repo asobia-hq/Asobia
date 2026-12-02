@@ -59,7 +59,7 @@ Item {
                 smoke.check("saves: a rule is shown in words, not placeholders (" + page.placeName(page.places.rules[1].rule) + ")",
                             page.placeName(page.places.rules[1].rule).indexOf("<") < 0)
                 smoke.shot("-saves-open")
-                page.ask("pin", "saves.pin", { game: s.steamGame, snapshot: page.copies[0].id, pinned: true })
+                page.pin(page.copies[0])
                 return waitUntil(() => page.copies.length > 0 && page.copies[0].pinned, 5000)
             },
             () => {

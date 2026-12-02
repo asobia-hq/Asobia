@@ -48,6 +48,7 @@ client/
     Smoke.qml               the headless smoke test
     SmokeSettings.qml       its walk through the settings page
     SmokeAddGame.qml        its walk through adding a game of one's own
+    SmokeTabs.qml           its walk through the game page's tabs
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     pages/Library.qml       the library grid with search, sort and filters
     pages/Game.qml          the game page and its opening out of the cover
@@ -62,6 +63,9 @@ client/
     parts/LaunchSheet.qml   Play's questions and failures (launch without a copy, ...), a dialog
     parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the dialog
     parts/WindowControls.qml minimise, maximise or restore, close
+    parts/GameTabs.qml      the game page's tabs: About, History, Saves (GameAbout, GameHistory, GameSaves)
+    parts/SaveCopies.qml    one game's save copies and their actions (the Saves page and the Saves tab)
+    parts/CopyList.qml      those copies as rows, with Pin and Put back (asked first)
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
     qml/Theme.qml           every token: colour roles, corners, motion, type, timing
     qml/Spring.qml          the only way anything moves
@@ -230,6 +234,25 @@ when their rules are known. The page asks the daemon through one invokable,
 `savesRequest(tag, method, params)`, answered by `savesAnswer`; only the methods in
 `saves_link::METHODS` go out. The page uses only icons the font's subset has. A daemon
 without the feature shows a calm empty page. The smoke test walks it (`qml/SmokeSaves.qml`).
+
+### The game page's tabs
+
+Under the hero, beside the ledger (`parts/GameTabs.qml`, protocol 1.7): **About** (the store's
+text through `requestAbout`: description, genres, who made and published it, when it came
+out, minimum and recommended requirements, all plain text, asked in the window's language),
+**History** (`requestHistory`: how many sessions, the total and the longest, the last twelve
+weeks as bars, the sessions by day, thirty at a time) and **Saves** (the game's copies with the
+Saves page's own pieces, `parts/SaveCopies.qml` and `parts/CopyList.qml`, so Put back asks
+first here too). A store's game opens on About, any other on History, until the player picks
+a tab: that choice is kept for every game while the window runs. Each tab asks the daemon
+only when it is first shown for a game, and an answer for another game is ignored. The tabs
+exist only while the page shows (an asynchronous Loader), so a closed page costs
+nothing on a resize. The page scrolls when the tabs need more room (the hero goes up with
+them): the wheel glides on a spring from the page's own mouse area, so the header still drags
+the window, and a scrolled page is clipped to its round corners. Nothing known, nothing played
+or a failure is said calmly, with Try again where it helps. The smoke test walks the tabs
+(`qml/SmokeTabs.qml`); `ASOBIA_PROBE=tabs` takes GPU pictures of them (`-tabs-about-dark`,
+`-tabs-history-light`, ... see `qml/Smoke.qml`).
 
 ### The smoke test
 
@@ -458,6 +481,8 @@ a change goes in, run `scripts/smoke.ps1` as usual.
 | filter sheet | Space, Enter | turns an option on or off; on Show, applies and closes |
 | filter sheet | Esc | closes without applying (the focus goes back to the Filters button) |
 | game page | Enter | plays |
+| game page: tabs | Left, Right, Home, End | another tab (Tab then goes into it) |
+| game page | Esc | closes Put back's question in the Saves tab, else the page |
 | settings | Ctrl+F | goes to the settings' search |
 | settings | Esc | closes the cache's confirmation, else clears the search, else leaves the page |
 | settings: list of sections | Up, Down, Home, End | goes to that section (the page scrolls there) |

@@ -1511,5 +1511,181 @@
             <source>Not it</source>
             <translation>Не она</translation>
         </message>
+        <message id="error.net_unavailable">
+            <source>I can&apos;t reach the store right now. Check the internet, then try again.</source>
+            <translation>Не могу достучаться до магазина. Проверь интернет и попробуй ещё раз.</translation>
+        </message>
+        <message id="error.net_rate_limited">
+            <source>I asked the store a lot just now. Try again in a minute.</source>
+            <translation>Я только что много спрашивал у магазина. Попробуй через минуту.</translation>
+        </message>
+        <message id="game.tabs">
+            <source>Game sections</source>
+            <translation>Разделы игры</translation>
+        </message>
+        <message id="game.tab.about">
+            <source>About</source>
+            <translation>Об игре</translation>
+        </message>
+        <message id="game.tab.history">
+            <source>History</source>
+            <translation>История</translation>
+        </message>
+        <message id="game.tab.saves">
+            <source>Saves</source>
+            <translation>Сохранения</translation>
+        </message>
+        <message id="game.tab.retry">
+            <source>Try again</source>
+            <translation>Попробовать ещё раз</translation>
+        </message>
+        <message id="game.about.loading">
+            <source>Asking the store about this game…</source>
+            <translation>Спрашиваю магазин об этой игре…</translation>
+        </message>
+        <message id="game.about.error">
+            <source>I couldn&apos;t get the store&apos;s text</source>
+            <translation>Не получилось узнать, что пишет магазин</translation>
+        </message>
+        <message id="game.about.empty">
+            <source>I don&apos;t know anything about this game yet</source>
+            <translation>Пока ничего не знаю об этой игре</translation>
+        </message>
+        <message id="game.about.unsupported">
+            <source>This Asobia service can&apos;t tell about games yet. Update Asobia.</source>
+            <translation>Эта версия Asobia ещё не рассказывает об играх. Обнови Asobia.</translation>
+        </message>
+        <message id="game.about.empty_body">
+            <source>The store has nothing to tell about it, or it isn&apos;t from a store.</source>
+            <translation>Магазину нечего о ней рассказать, или она не из магазина.</translation>
+        </message>
+        <message id="game.about.less">
+            <source>Show less</source>
+            <translation>Свернуть</translation>
+        </message>
+        <message id="game.about.more">
+            <source>Show more</source>
+            <translation>Показать полностью</translation>
+        </message>
+        <message id="game.about.genres">
+            <source>Genres</source>
+            <translation>Жанры</translation>
+        </message>
+        <message id="game.about.developers">
+            <source>Developers</source>
+            <translation>Разработчики</translation>
+        </message>
+        <message id="game.about.developer">
+            <source>Developer</source>
+            <translation>Разработчик</translation>
+        </message>
+        <message id="game.about.publishers">
+            <source>Publishers</source>
+            <translation>Издатели</translation>
+        </message>
+        <message id="game.about.publisher">
+            <source>Publisher</source>
+            <translation>Издатель</translation>
+        </message>
+        <message id="game.about.release">
+            <source>Released</source>
+            <translation>Дата выхода</translation>
+        </message>
+        <message id="game.about.requirements">
+            <source>System requirements</source>
+            <translation>Системные требования</translation>
+        </message>
+        <message id="game.about.minimum">
+            <source>Minimum</source>
+            <translation>Минимальные</translation>
+        </message>
+        <message id="game.about.recommended">
+            <source>Recommended</source>
+            <translation>Рекомендуемые</translation>
+        </message>
+        <message id="game.history.under_minute">
+            <source>Under a minute</source>
+            <translation>Меньше минуты</translation>
+        </message>
+        <message id="game.history.since">
+            <source>Since %1</source>
+            <translation>С %1</translation>
+        </message>
+        <message id="game.history.span">
+            <source>%1 to %2</source>
+            <translation>С %1 до %2</translation>
+        </message>
+        <message id="game.history.loading">
+            <source>Looking through the sessions…</source>
+            <translation>Смотрю историю игры…</translation>
+        </message>
+        <message id="game.history.error">
+            <source>I couldn&apos;t read the history</source>
+            <translation>Не получилось прочитать историю</translation>
+        </message>
+        <message id="game.history.empty">
+            <source>I haven&apos;t seen you play this yet</source>
+            <translation>Я ещё не видел, как ты в неё играешь</translation>
+        </message>
+        <message id="game.history.unsupported">
+            <source>This Asobia service doesn&apos;t keep play history yet. Update Asobia.</source>
+            <translation>Эта версия Asobia ещё не ведёт историю игры. Обнови Asobia.</translation>
+        </message>
+        <message id="game.history.empty_body">
+            <source>When you play it through Asobia, each session shows up here.</source>
+            <translation>Каждый сеанс игры через Asobia появится здесь.</translation>
+        </message>
+        <message id="game.history.total">
+            <source>played in all</source>
+            <translation>наиграно всего</translation>
+        </message>
+        <message id="game.history.longest">
+            <source>the longest session</source>
+            <translation>самый долгий сеанс</translation>
+        </message>
+        <message id="game.history.weeks">
+            <source>The last 12 weeks</source>
+            <translation>Последние 12 недель</translation>
+        </message>
+        <message id="game.history.more">
+            <source>Show earlier sessions</source>
+            <translation>Показать более ранние</translation>
+        </message>
+        <message id="game.history.running">
+            <source>Playing now</source>
+            <translation>Играешь сейчас</translation>
+        </message>
+        <message id="game.saves.off">
+            <source>I don&apos;t copy this game&apos;s saves</source>
+            <translation>Я не копирую сохранения этой игры</translation>
+        </message>
+        <message id="game.saves.off_body">
+            <source>You asked me not to. The game&apos;s menu in the library turns copies back on.</source>
+            <translation>Копии выключены в меню игры в библиотеке, там же их можно включить снова.</translation>
+        </message>
+        <message id="game.saves.online">
+            <source>An online game</source>
+            <translation>Онлайн-игра</translation>
+        </message>
+        <message id="game.saves.online_body">
+            <source>Its progress lives on the game&apos;s servers, so there is nothing for me to copy.</source>
+            <translation>Её прогресс хранится на серверах игры, так что копировать мне нечего.</translation>
+        </message>
+        <message id="game.saves.unknown">
+            <source>I don&apos;t know where the saves are yet</source>
+            <translation>Пока не знаю, где сохранения</translation>
+        </message>
+        <message id="game.saves.none_body">
+            <source>I&apos;ll make one before you play. You can make one now too.</source>
+            <translation>Я сделаю копию перед игрой. А можно сделать её прямо сейчас.</translation>
+        </message>
+        <message id="game.history.sessions" numerus="yes">
+            <source>session(s) through Asobia</source>
+            <translation>
+                <numerusform>сеанс через Asobia</numerusform>
+                <numerusform>сеанса через Asobia</numerusform>
+                <numerusform>сеансов через Asobia</numerusform>
+            </translation>
+        </message>
     </context>
 </TS>
