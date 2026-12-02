@@ -728,7 +728,7 @@ Item {
                             id === "steam-900001" && Array.isArray(h.sessions) && h.count > 1
                             && h.sessions[0].started_at > h.sessions[1].started_at)
             }
-            function onAboutReady(id, json) {
+            function onAboutReady(id, lang, json) {
                 if (tabsProbe.heardAbout)
                     return
                 tabsProbe.heardAbout = true

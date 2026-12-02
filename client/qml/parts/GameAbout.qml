@@ -29,6 +29,7 @@ Item {
     property bool expanded: false
     readonly property alias descriptionItem: description
     readonly property alias requirementsItem: requirements
+    readonly property alias factsItem: factsFlow
     readonly property alias noteItem: note
 
     implicitHeight: phase === "ready" ? content.height : (phase === "loading" ? loading.height : note.height)
@@ -55,8 +56,10 @@ Item {
 
     Connections {
         target: about.backend
-        function onAboutReady(id, json) {
-            if (id !== about.gameId)
+        function onAboutReady(id, lang, json) {
+            // Only the answer to the last ask: another game's, or one in a language the page
+            // has left (a slow store answer after a fast cached one), is not this page's.
+            if (id + "|" + lang !== about.askedFor)
                 return
             let answer = null
             try {
@@ -231,24 +234,27 @@ Item {
             }
         }
 
-        // Who made it, who published it, when it came out.
+        // Who made it, who published it, when it came out: each as wide as its own text (a long
+        // one wraps at Theme.aboutFactMaxWidth), all the same gap apart (the author, 02.12.2026:
+        // equal thirds left a hole after a short name and none after a long one); a fact that
+        // does not fit beside the others goes to the next line.
         Flow {
             id: factsFlow
-            readonly property int columns: width >= 620 ? 3 : (width >= 400 ? 2 : 1)
-            readonly property real cell: Math.floor((width - (columns - 1) * spacing) / columns)
             width: parent.width
-            spacing: 24
+            spacing: Theme.aboutFactGap
             visible: about.facts.length > 0
             Repeater {
                 model: about.facts
                 delegate: Column {
                     id: fact
                     required property var modelData
-                    width: factsFlow.cell
+                    width: Math.ceil(Math.min(Math.max(factLabel.implicitWidth, factValue.implicitWidth),
+                                              Theme.aboutFactMaxWidth, factsFlow.width))
                     spacing: 4
                     Accessible.role: Accessible.StaticText
                     Accessible.name: modelData.label + ": " + modelData.value
                     M3Text {
+                        id: factLabel
                         width: parent.width
                         role: "labelMedium"
                         color: Theme.contentSurfaceVariant
@@ -257,6 +263,7 @@ Item {
                         Accessible.ignored: true
                     }
                     M3Text {
+                        id: factValue
                         width: parent.width
                         role: "bodyLarge"
                         text: fact.modelData.value

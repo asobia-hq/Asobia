@@ -44,8 +44,19 @@ Item {
     function request() {
         if (gameId === "")
             return
+        // The same game asked again (a session just ended): what is shown stays until the
+        // answer replaces it, no loading in between. Another game: nothing of the one before
+        // stays while its answer is on its way.
+        const again = gameId === askedFor && phase === "ready"
         askedFor = gameId
-        phase = "loading"
+        if (!again) {
+            phase = "loading"
+            sessions = []
+            count = 0
+            totalS = 0
+            longestS = 0
+            shownCount = pageSize
+        }
         asked()
         backend.requestHistory(gameId)
     }
@@ -73,7 +84,6 @@ Item {
             history.count = Math.max(answer.count || 0, history.sessions.length)
             history.totalS = answer.total_s || 0
             history.longestS = answer.longest_s || 0
-            history.shownCount = history.pageSize
             history.phase = history.sessions.length > 0 ? "ready" : "empty"
         }
     }

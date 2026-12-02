@@ -336,6 +336,8 @@ QtObject {
     readonly property real cardCaptionInset: 2
     readonly property real topBarHeight: 88            // search bar strip of the library
     readonly property real gridGap: 24                 // between cards
+    readonly property real aboutFactGap: 48            // between developer, publisher and release
+    readonly property real aboutFactMaxWidth: 360      // a longer one of them wraps
 
     // ------------------------------------------------------------------ icons (glyph px)
     readonly property real iconExtraSmall: 18

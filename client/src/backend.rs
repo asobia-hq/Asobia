@@ -149,10 +149,12 @@ pub mod qobject {
         /// The answer to `requestAbout`: the daemon's `game.about` result as compact JSON,
         /// `{}` (no text for this game) or `{"about":{"description"?,"developers","publishers",
         /// "release"?,"genres","requirements_min"?,"requirements_rec"?}}`, all plain text, or
-        /// `{"error":"<kind>"}` when it could not be had.
+        /// `{"error":"<kind>"}` when it could not be had. `lang` is the language it was asked
+        /// in: an answer in a language the page no longer shows (a slow one from the store
+        /// after a fast one from the cache) is not the page's.
         #[qsignal]
         #[cxx_name = "aboutReady"]
-        fn about_ready(self: Pin<&mut Backend>, id: QString, json: QString);
+        fn about_ready(self: Pin<&mut Backend>, id: QString, lang: QString, json: QString);
 
         /// The answer to `install`: `error_kind` is "" when the store's download was opened,
         /// else the machine key the window translates.
@@ -2366,14 +2368,14 @@ impl qobject::Backend {
     }
 
     pub fn request_about(self: Pin<&mut Self>, id: &QString, lang: &QString) {
-        let qid = id.clone();
+        let (qid, qlang) = (id.clone(), lang.clone());
         let (id, lang) = (id.to_string(), lang.to_string());
         let link = self
             .link
             .clone()
             .filter(|link| !link.client.is_closed() && self.can_about);
         let Some(link) = link else {
-            self.about_ready(qid, QString::from(NOT_ASKED));
+            self.about_ready(qid, qlang, QString::from(NOT_ASKED));
             return;
         };
         let qt = self.qt_thread();
@@ -2385,7 +2387,7 @@ impl qobject::Backend {
                     crate::log(&format!("game about failed: {}", e.kind()));
                 }
                 let json = QString::from(&daemon_link::about_json(answer));
-                let _ = qt.queue(move |this| this.about_ready(qid, json));
+                let _ = qt.queue(move |this| this.about_ready(qid, qlang, json));
             });
         if spawned.is_err() {
             crate::log("game about: the thread could not start");

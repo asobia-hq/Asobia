@@ -142,11 +142,31 @@ Item {
                             + Math.round(a.requirementsItem.width) + " px)",
                             a.requirementsItem.sideBySide === (a.requirementsItem.width >= 2 * 260 + 16))
                 smoke.check("about: the text stays inside the tabs", textsBehave(a).length === 0)
+                // Developer, publisher, release: the same gap between each two on a line, none
+                // wider than the row (the author, 02.12.2026).
+                const facts = []
+                for (let i = 0; i < a.factsItem.children.length; ++i) {
+                    const f = a.factsItem.children[i]
+                    if (f.visible && f.width > 0 && f.modelData !== undefined)
+                        facts.push(f)
+                }
+                let gapsEven = facts.length === 3
+                for (let i = 1; i < facts.length; ++i) {
+                    const p = facts[i - 1], f = facts[i]
+                    if (f.width > a.factsItem.width + 0.5)
+                        gapsEven = false
+                    if (Math.abs(f.y - p.y) < 0.5 && Math.abs(f.x - (p.x + p.width) - Theme.aboutFactGap) > 0.5)
+                        gapsEven = false
+                }
+                smoke.check("about: makers and release stand an even gap apart", gapsEven)
                 smoke.shot("-tabs-about")
                 // An answer for another game is not this page's.
-                backend.aboutReady("steam-900005", "{\"error\":\"net.unavailable\"}")
+                backend.aboutReady("steam-900005", a.lang, "{\"error\":\"net.unavailable\"}")
+                // Nor one in a language the page does not show.
+                backend.aboutReady(a.gameId, a.lang === "ru" ? "en" : "ru", "{\"error\":\"net.unavailable\"}")
                 backend.historyReady("steam-900005", "{\"sessions\":[],\"count\":0,\"total_s\":0,\"longest_s\":0}")
-                smoke.check("tabs: an answer for another game is ignored", a.phase === "ready" && a.info !== null)
+                smoke.check("tabs: an answer for another game or language is ignored",
+                            a.phase === "ready" && a.info !== null)
                 s.asksBefore = detail.tabAsks
                 click(tabs.tabAt(1))
                 return settle("history")
