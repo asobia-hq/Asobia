@@ -93,8 +93,10 @@ pub struct GameAboutResult {
     pub pending: bool,
 }
 
-/// All of it plain text: no markup, no links, no control characters but
-/// line breaks (the daemon cleans the store's HTML).
+/// All of it plain text: no tag of the store's HTML, no URL of a tag's
+/// attribute, no control or invisible characters but line breaks (the
+/// daemon cleans the store's HTML). A `<` the store wrote as text stays a
+/// `<`, so a window shows these texts as plain text, never as rich text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AboutText {
     #[serde(default, skip_serializing_if = "Option::is_none")]

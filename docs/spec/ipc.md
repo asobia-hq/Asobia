@@ -838,20 +838,33 @@ store text for the game page's About tab. Only for a game with a Steam copy
    removed (with the text of `script` and `style`; a tag that never closes
    drops the rest), `<br>`, `<li>`, `<p>` and the like become line breaks,
    entities are decoded once (`&amp;lt;` is the text `&lt;`), control
-   characters but the line break and bidi controls are removed, runs of spaces and
-   of blank lines collapse. A requirements block loses its leading
+   characters but the line break, bidi controls and invisible format
+   characters (zero-width space, word joiner, soft hyphen, tag characters;
+   not the zero-width joiner and non-joiner, which emoji and some scripts
+   need) are removed, runs of spaces and of blank lines collapse. A requirements block loses its leading
    "Minimum:" or "Recommended:" heading (any first line that is only a
    short label ending in a colon) and keeps the "Label: value" lines. Bounds,
    cut on a character boundary: 2000 characters for the description and for
    each requirements text, at most 10 items of at most 100 characters in
-   each list and for `release`. No HTML and no URL of a tag's attribute
-   reaches the window; a link written in the text itself is only text.
+   each list and for `release`. No tag of the store's HTML and no URL of a
+   tag's attribute reaches the window; a link written in the text itself
+   is only text. It is plain text, not text without `<`: a `<` the store
+   wrote as text (`&lt;`, or a `<` that starts no tag) stays a `<`, so a
+   text can read like markup. **A window shows these texts as plain text
+   only, never as rich text** (Qt: `Text.PlainText`, not the default
+   `AutoText`), or a `<img src=...>` written as text would load an image
+   from anywhere.
 3. **The cache.** `cache/steam-about/<appid>-<language>.json` in the data
    folder: the parsed, plain result, 14 days; an app the store does not
    know (or with no text) 1 day (`{}`); a failure 10 minutes
    (`net.unavailable` without asking again). A fresh file is served with no
    network. The file is the user's to change: it is cut to the bounds again
-   when read.
+   when read. The daemon also keeps each answer in memory while it runs, so
+   a cache it cannot write (a full disk, a read-only folder) still asks the
+   store at most once per freshness span. Like the movie list
+   (`cache/steam-store`), the folder is not emptied by
+   `trailers.cache.clear`, and an old file stays until its game is asked
+   about again: one small file per game and language.
 4. **No `pending`.** The request is made inside the call, with the
    network module's 5 s to connect and 10 s to answer (an answer is some
    kilobytes; a trailer, which downloads for minutes in the background, is

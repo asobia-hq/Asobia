@@ -46,12 +46,14 @@ pub const CACHE_FOLDER: [&str; 2] = ["cache", "steam-about"];
 const MAX_ANSWER_BYTES: u64 = 2 * 1024 * 1024;
 /// The largest cache file read back (an entry is some 30 KiB at most).
 const MAX_CACHE_BYTES: u64 = 128 * 1024;
+/// The most answers kept in memory (some kilobytes each).
+const MEMO_ENTRIES: usize = 512;
 /// The version of the cache files; another one is ignored.
 const CACHE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Kind {
+pub(super) enum Kind {
     Text,
     /// The store does not know the app, or has no text of it.
     Unknown,
@@ -59,7 +61,7 @@ enum Kind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Entry {
+pub(super) struct Entry {
     v: u32,
     /// Unix seconds.
     fetched_at: u64,
@@ -153,7 +155,9 @@ impl StoreData {
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
             let entry = self.ask_about(appid, language);
-            self.keep_about(appid, language, &entry);
+            if self.keeps(entry.kind == Kind::Failed) {
+                self.keep_about(appid, language, &entry);
+            }
             answer(&entry)
         })
     }
@@ -202,7 +206,17 @@ impl StoreData {
 
     /// The cached entry, if it is there, readable and fresh; its texts are
     /// cut to their bounds again.
-    fn about_cached(&self, appid: u32, language: &str, now: u64) -> Option<Entry> {
+    fn about_cached(&self, appid: u32, language: &'static str, now: u64) -> Option<Entry> {
+        let remembered = self
+            .about_memo
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(appid, language))
+            .filter(|entry| entry.fresh(now))
+            .cloned();
+        if remembered.is_some() {
+            return remembered;
+        }
         let path = self.about_path(appid, language)?;
         let file = std::fs::File::open(&path).ok()?;
         let mut bytes = Vec::new();
@@ -225,19 +239,23 @@ impl StoreData {
     /// Writes the entry whole (a new file renamed over the old one). A
     /// cache that cannot be written is skipped: the next lookup asks again,
     /// under the rate limit.
-    fn keep_about(&self, appid: u32, language: &str, entry: &Entry) {
+    fn keep_about(&self, appid: u32, language: &'static str, entry: &Entry) {
+        {
+            let mut memo = self.about_memo.lock().unwrap_or_else(|p| p.into_inner());
+            // Bounded: a long session over a big library starts the memory
+            // over instead of growing (the files still hold the answers).
+            if memo.len() >= MEMO_ENTRIES {
+                memo.clear();
+            }
+            memo.insert((appid, language), entry.clone());
+        }
         let Some(path) = self.about_path(appid, language) else {
             return;
         };
         let (Some(dir), Ok(text)) = (path.parent(), serde_json::to_vec(entry)) else {
             return;
         };
-        let draft = dir.join(format!("{appid}-{language}.json.draft"));
-        let written = std::fs::create_dir_all(dir)
-            .and_then(|()| std::fs::write(&draft, &text))
-            .and_then(|()| std::fs::rename(&draft, &path));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&draft);
+        if super::write_whole(dir, &format!("{appid}-{language}.json"), &text).is_err() {
             self.log
                 .line("store data: the text cache could not be written");
         }
@@ -299,8 +317,13 @@ fn bounded(about: AboutText) -> AboutText {
 fn about_of(body: &[u8], appid: u32) -> Option<Option<AboutText>> {
     let value: Value = serde_json::from_slice(body).ok()?;
     let app = value.as_object()?.get(&appid.to_string())?.as_object()?;
-    if app.get("success").and_then(Value::as_bool) != Some(true) {
-        return Some(None);
+    // `success: false` is the store's word that it does not know the app;
+    // an answer without it is no answer of the store's shape (Codex review,
+    // 02.12.2026: `{"10":{}}` read as "unknown" for a day, not a failure).
+    match app.get("success").and_then(Value::as_bool) {
+        Some(true) => {}
+        Some(false) => return Some(None),
+        None => return None,
     }
     let Some(data) = app.get("data").and_then(Value::as_object) else {
         return Some(None);
@@ -560,6 +583,99 @@ mod tests {
         // Only the cache: an app never asked gives nothing and asks nothing.
         assert_eq!(data.about_cached_only("32", None), None);
         assert_eq!(store.asked.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn an_answer_without_success_is_a_failure_not_an_unknown_app() {
+        // Codex review, 02.12.2026: it was "unknown" for a day.
+        let (dir, store, data) = setup();
+        set(&store, "60", Ok(br#"{"60":{}}"#.to_vec()));
+        assert_eq!(
+            ask(&data, "60", None).unwrap_err().kind,
+            codes::NET_UNAVAILABLE.kind
+        );
+        let kept =
+            std::fs::read_to_string(dir.path().join("cache/steam-about/60-english.json")).unwrap();
+        assert!(kept.contains("\"failed\""), "{kept}");
+    }
+
+    #[test]
+    fn a_refusal_of_the_switched_off_network_is_not_remembered() {
+        // Codex review, 02.12.2026: switched off between the caller's look and
+        // the request, the refusal was kept as the store's failure for 10 min.
+        let (dir, store, data) = setup();
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let data = data.with_switch(Arc::clone(&on));
+        set(&store, "61", Err(NetError::Unreachable));
+        assert!(ask(&data, "61", None).is_err());
+        assert!(
+            !dir.path()
+                .join("cache/steam-about/61-english.json")
+                .exists()
+        );
+        // On again: asked at once.
+        on.store(true, Ordering::Release);
+        set(&store, "61", Ok(answer_json(61)));
+        assert!(ask(&data, "61", None).unwrap().is_some());
+        // A failure while it is on is remembered as before.
+        set(&store, "62", Err(NetError::Unreachable));
+        assert!(ask(&data, "62", None).is_err());
+        assert!(
+            dir.path()
+                .join("cache/steam-about/62-english.json")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_leftover_draft_linked_to_another_file_is_not_written_through() {
+        // Codex review, 02.12.2026: `fs::write` truncated the linked file.
+        let (dir, store, data) = setup();
+        set(&store, "63", Ok(answer_json(63)));
+        let folder = dir.path().join("cache/steam-about");
+        std::fs::create_dir_all(&folder).unwrap();
+        let other = dir.path().join("someone-elses.txt");
+        std::fs::write(&other, "keep me").unwrap();
+        std::fs::hard_link(&other, folder.join("63-english.json.draft")).unwrap();
+        assert!(ask(&data, "63", None).unwrap().is_some());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep me");
+        assert!(folder.join("63-english.json").is_file());
+        assert!(!folder.join("63-english.json.draft").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_folder_that_is_a_link_is_not_written_into() {
+        let (dir, store, data) = setup();
+        set(&store, "64", Ok(answer_json(64)));
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("cache")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("cache/steam-about")).unwrap();
+        // Still answered (from memory), nothing written through the link.
+        assert!(ask(&data, "64", None).unwrap().is_some());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_unwritable_cache_still_asks_the_store_once() {
+        // Red team, 02.12.2026: every About tab asked the store again.
+        let (dir, store, data) = setup();
+        set(&store, "50", Err(NetError::Unreachable));
+        set(&store, "51", Ok(answer_json(51)));
+        // A folder where the drafts go: no write succeeds.
+        let folder = dir.path().join("cache/steam-about");
+        for draft in ["50-english.json.draft", "51-english.json.draft"] {
+            std::fs::create_dir_all(folder.join(draft)).unwrap();
+        }
+        for _ in 0..3 {
+            assert_eq!(
+                ask(&data, "50", None).unwrap_err().kind,
+                codes::NET_UNAVAILABLE.kind
+            );
+            assert!(ask(&data, "51", None).unwrap().is_some());
+        }
+        assert_eq!(store.asked.load(Ordering::Acquire), 2);
+        assert!(!folder.join("51-english.json").exists());
     }
 
     #[test]

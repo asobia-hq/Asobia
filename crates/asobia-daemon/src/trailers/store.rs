@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -124,6 +125,13 @@ pub struct StoreData {
     /// One lock per app being asked: two lookups of one game make one
     /// request, and a slow answer for one game holds up no other.
     asking: Mutex<HashMap<AskKey, Arc<Mutex<()>>>>,
+    /// The texts of `game.about` asked while the daemon runs, beside their
+    /// files: a cache that cannot be written still asks the store at most
+    /// once per freshness span (`about.rs`).
+    about_memo: Mutex<HashMap<(u32, &'static str), about::Entry>>,
+    /// The network switch (`trailers.download`), when there is one: a
+    /// request it refused is no failure of the store's to remember.
+    switch: Option<Arc<AtomicBool>>,
     log: Arc<Log>,
 }
 
@@ -134,8 +142,29 @@ impl StoreData {
             limit: RateLimit::new(RATE_BURST, RATE_EVERY),
             dir: data_dir.map(|d| d.join(CACHE_FOLDER[0]).join(CACHE_FOLDER[1])),
             asking: Mutex::new(HashMap::new()),
+            about_memo: Mutex::new(HashMap::new()),
+            switch: None,
             log,
         }
+    }
+
+    /// The network switch `fetch` is behind. A failure while it is off was
+    /// the switch refusing (turned off between the caller's look at it and
+    /// the request), not the store: it is not remembered, so turning the
+    /// network on again asks at once instead of after 10 minutes.
+    pub fn with_switch(mut self, on: Arc<AtomicBool>) -> Self {
+        self.switch = Some(on);
+        self
+    }
+
+    /// Whether an answer of this kind is kept: not a failure while the
+    /// switch is off.
+    fn keeps(&self, failed: bool) -> bool {
+        !(failed
+            && self
+                .switch
+                .as_ref()
+                .is_some_and(|on| !on.load(Ordering::Acquire)))
     }
 
     /// [`StoreData::lookup`] that is never cancelled (tests).
@@ -169,7 +198,9 @@ impl StoreData {
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
             let entry = self.ask_store(appid);
-            self.keep(appid, &entry);
+            if self.keeps(entry.outcome == Outcome::Failed) {
+                self.keep(appid, &entry);
+            }
             answer(&entry)
         })
     }
@@ -300,21 +331,47 @@ impl StoreData {
     /// cache that cannot be written is skipped: the next lookup asks again,
     /// under the rate limit.
     fn keep(&self, appid: u32, entry: &Entry) {
-        let (Some(dir), Some(path)) = (self.dir.as_ref(), self.path(appid)) else {
+        let Some(dir) = self.dir.as_ref() else {
             return;
         };
         let Ok(text) = serde_json::to_vec(entry) else {
             return;
         };
-        let draft = dir.join(format!("{appid}.json.draft"));
-        let written = std::fs::create_dir_all(dir)
-            .and_then(|()| std::fs::write(&draft, &text))
-            .and_then(|()| std::fs::rename(&draft, &path));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&draft);
+        if write_whole(dir, &format!("{appid}.json"), &text).is_err() {
             self.log.line("store data: the cache could not be written");
         }
     }
+}
+
+/// Writes `bytes` as `dir/name` whole: into a new draft beside it, then
+/// renamed over it. The draft is always a file of its own, made new (a
+/// leftover draft, even a hard link to another file, is taken away first,
+/// never written through), and nothing is written when `dir` or the cache
+/// folder above it is a link or junction (Codex review, 02.12.2026: either
+/// would carry the write out of the cache).
+fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    for folder in [Some(dir), dir.parent()].into_iter().flatten() {
+        if std::fs::symlink_metadata(folder)?.file_type().is_symlink() {
+            return Err(std::io::Error::other("the cache folder is a link"));
+        }
+    }
+    let draft = dir.join(format!("{name}.draft"));
+    match std::fs::remove_file(&draft) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&draft)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| std::fs::rename(&draft, dir.join(name)));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&draft);
+    }
+    written
 }
 
 /// The answer a cache entry gives.

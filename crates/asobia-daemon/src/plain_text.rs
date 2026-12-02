@@ -3,9 +3,18 @@
 //! Steam sends descriptions and requirements as HTML. The window shows
 //! plain text only, so the daemon takes everything else away: tags (and the
 //! text of `script` and `style`), comments, links, control characters and
-//! the characters that turn text around (bidi controls). What comes out
-//! has no markup, no URL that was a tag's attribute, and only `\n` as a
-//! control character.
+//! the characters that turn text around or hide in it (bidi controls,
+//! invisible format characters). What comes out has no tag of the store's
+//! markup, no URL that was a tag's attribute, and only `\n` as a control
+//! character.
+//!
+//! It is plain text, not text without `<`: a `<` the store wrote as text
+//! (`&lt;`, or a `<` that starts no tag) stays the character `<`, so a text
+//! can still read like markup ("RAM < 4 GB" must survive, and so does
+//! `&lt;img src=...&gt;`). The window shows it as plain text, never as
+//! rich text (its `M3Text` is `Text.PlainText`, and the smoke test checks
+//! every text of the tabs): that, not this module, is what keeps such a
+//! text from loading anything.
 //!
 //! The functions are pure and bounded: the work stops once enough text is
 //! there, whatever the input, and every result is cut to a length given by
@@ -53,8 +62,10 @@ pub fn tidy_bounded(text: &str, max_chars: usize) -> String {
 /// `text` (a name or a date) made safe and one line, at most `max_chars`
 /// long; `None` when nothing is left.
 pub fn one_line(text: &str, max_chars: usize) -> Option<String> {
-    let line = html_to_text(text, max_chars.saturating_mul(2)).replace('\n', " ");
-    let line = cut(line.trim(), max_chars);
+    let text = html_to_text(text, max_chars.saturating_mul(2));
+    // One space between words, also where a blank line was.
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = cut(&line, max_chars);
     (!line.is_empty()).then_some(line)
 }
 
@@ -120,8 +131,7 @@ fn strip_tags(html: &str, budget: usize) -> String {
         rest = &after[end + 1..];
         if !closing && (name == "script" || name == "style") {
             // Its text is code, not words: skip to the closing tag.
-            let closer = format!("</{name}");
-            let Some(at) = find_ignoring_case(rest, &closer) else {
+            let Some(at) = find_end_tag(rest, &name) else {
                 break;
             };
             let from_closer = &rest[at..];
@@ -167,30 +177,71 @@ fn push_bounded(out: &mut String, text: &str, budget: usize) {
 }
 
 /// The index of the `>` that ends the tag whose text (after `<`) is
-/// `tag`, not counting one inside a quoted attribute value.
+/// `tag`, not counting one inside a quoted attribute value. Read the way
+/// HTML reads it: a value is quoted only when its first character after
+/// `=` (and spaces) is a quote; an unquoted value runs to a space or `>`,
+/// quotes in it are only characters (Codex review, 02.12.2026: `a=="`
+/// opened a quote there and let the next attribute's URL out as text).
 fn tag_end(tag: &str) -> Option<usize> {
-    let mut quote: Option<u8> = None;
-    let mut previous = 0u8;
+    enum At {
+        /// Names, spaces, `/` between attributes.
+        Between,
+        /// Right after `=`, before the value.
+        ValueStart,
+        Quoted(u8),
+        Unquoted,
+    }
+    let mut at = At::Between;
     for (i, b) in tag.bytes().enumerate() {
-        match quote {
-            Some(q) => {
+        at = match at {
+            At::Quoted(q) => {
                 if b == q {
-                    quote = None;
+                    At::Between
+                } else {
+                    At::Quoted(q)
                 }
             }
-            None => {
-                if b == b'>' {
-                    return Some(i);
-                }
-                // A quote opens a value only right after `=`.
-                if (b == b'"' || b == b'\'') && previous == b'=' {
-                    quote = Some(b);
+            _ if b == b'>' => return Some(i),
+            At::Between => {
+                if b == b'=' {
+                    At::ValueStart
+                } else {
+                    At::Between
                 }
             }
+            At::ValueStart => match b {
+                b'"' | b'\'' => At::Quoted(b),
+                b if b.is_ascii_whitespace() => At::ValueStart,
+                _ => At::Unquoted,
+            },
+            At::Unquoted => {
+                if b.is_ascii_whitespace() {
+                    At::Between
+                } else {
+                    At::Unquoted
+                }
+            }
+        };
+    }
+    None
+}
+
+/// The byte index of the end tag `</name` in `hay` (letter case aside)
+/// that really ends the element: its name followed by a space, `/`, `>` or
+/// the end of the text, so `</script-x>` or `</scripts>` inside a script is
+/// not its end (Codex review, 02.12.2026). Each look starts after the last
+/// one, so the whole text is gone through once.
+fn find_end_tag(hay: &str, name: &str) -> Option<usize> {
+    let closer = format!("</{name}");
+    let mut from = 0;
+    while let Some(found) = find_ignoring_case(&hay[from..], &closer) {
+        let at = from + found;
+        let after = hay.as_bytes().get(at + closer.len());
+        if after.is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>')) {
+            return Some(at);
         }
-        if !b.is_ascii_whitespace() {
-            previous = b;
-        }
+        // `<` is ASCII: one byte on is a character boundary.
+        from = at + 1;
     }
     None
 }
@@ -331,17 +382,30 @@ fn tidy(text: &str) -> String {
 }
 
 /// Characters that turn text around or hide in it: the bidi controls
-/// (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and the
-/// byte order mark.
+/// (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), the byte
+/// order mark, and the invisible format characters a player cannot see:
+/// the soft hyphen, the Mongolian vowel separator, the zero-width space,
+/// the word joiner and invisible operators (U+2060 to U+2064), the
+/// deprecated format controls (U+206A to U+206F), the interlinear
+/// annotation marks (U+FFF9 to U+FFFB) and the tag characters (U+E0000 to
+/// U+E007F: text hidden in plain sight). The zero-width joiner and
+/// non-joiner stay: emoji and some scripts (Persian, the Indic ones) need
+/// them to be written right.
 fn is_hidden_mark(c: char) -> bool {
     matches!(
         c,
-        '\u{61c}'
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
             | '\u{200e}'
             | '\u{200f}'
             | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
             | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
     )
 }
 
@@ -400,6 +464,32 @@ mod tests {
     }
 
     #[test]
+    fn quotes_count_only_where_html_counts_them() {
+        // Codex review, 02.12.2026: `a=="` opened a quote and let `b`'s URL out.
+        assert_eq!(
+            text("<img a==\" b=\">https://example.test/\">after"),
+            "after"
+        );
+        // Unquoted values with quotes inside, spaces around `=`.
+        assert_eq!(text("<a href=x\"y title = 'a>b'>link</a>"), "link");
+        assert_eq!(text("<a title= \"x>y\" >link</a>"), "link");
+        // A quote that is no value's start is only a character.
+        assert_eq!(text("<a \"x>y"), "y");
+    }
+
+    #[test]
+    fn a_script_ends_only_at_its_own_end_tag() {
+        // Codex review, 02.12.2026: `</script-x>` ended the script.
+        assert_eq!(
+            text("a<script>const s = \"</script-x>hidden\";</script>b"),
+            "ab"
+        );
+        assert_eq!(text("a<script>x</scripts>y</SCRIPT >b"), "ab");
+        assert_eq!(text("a<style>p{}</style/>b"), "ab");
+        assert_eq!(text("a<script>x</script"), "a");
+    }
+
+    #[test]
     fn markup_that_is_only_escaped_text_stays_text_and_is_decoded_once() {
         assert_eq!(
             text("&lt;script&gt;alert(1)&lt;/script&gt;"),
@@ -433,6 +523,49 @@ mod tests {
         assert_eq!(text("a\tb\r\nc\u{2028}d"), "a b\nc\nd");
         // Entities cannot smuggle them in.
         assert_eq!(text("a&#x202E;b&#8238;c&#7;d"), "abcd");
+    }
+
+    #[test]
+    fn invisible_characters_go_but_the_joiners_emoji_need_stay() {
+        // Red team, 02.12.2026: these passed before.
+        let hidden = [
+            '\u{ad}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{206a}',
+            '\u{206f}',
+            '\u{fff9}',
+            '\u{fffb}',
+            '\u{e0001}',
+            '\u{e0041}',
+            '\u{e007f}',
+        ];
+        let input: String = hidden.iter().map(|c| format!("a{c}")).collect();
+        assert_eq!(text(&input), "a".repeat(hidden.len()));
+        // An entity cannot bring them back either.
+        assert_eq!(text("a&#xE0041;b&#173;c&shy;d"), "abc&shy;d");
+        // The zero-width joiner holds a family emoji together; the non-joiner
+        // shapes Persian words.
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(text(family), family);
+        assert_eq!(
+            text("\u{645}\u{6cc}\u{200c}\u{62e}"),
+            "\u{645}\u{6cc}\u{200c}\u{62e}"
+        );
+    }
+
+    #[test]
+    fn a_less_than_written_as_text_stays_a_character() {
+        // Plain text, not text without `<` (see the module's doc): the window
+        // shows it as plain text, so these are only characters.
+        assert_eq!(text("RAM &lt; 4 GB"), "RAM < 4 GB");
+        assert_eq!(
+            text("<<b>img src=http://evil.test/x.png>"),
+            "<img src=http://evil.test/x.png>"
+        );
+        assert_eq!(text("&lt;img src=x&gt;"), "<img src=x>");
     }
 
     #[test]
@@ -489,6 +622,8 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0], "A B");
         assert_eq!(list[1].chars().count(), MAX_ITEM_CHARS);
+        // Red team, 02.12.2026: a blank line between paragraphs gave two spaces.
+        assert_eq!(clean_list(["<p>Studio</p><p>Two</p>"]), ["Studio Two"]);
     }
 
     #[test]

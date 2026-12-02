@@ -157,7 +157,8 @@ impl Trailers {
             log.line(&format!("trailer cache: not touched: {}", e.key()));
         }
         Self {
-            store: StoreData::new(Arc::clone(&fetch), data_dir, Arc::clone(&log)),
+            store: StoreData::new(Arc::clone(&fetch), data_dir, Arc::clone(&log))
+                .with_switch(Arc::clone(&online)),
             media,
             fetch,
             jobs: Arc::new(Mutex::new(HashMap::new())),
