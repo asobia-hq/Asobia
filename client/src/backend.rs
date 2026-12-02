@@ -2340,6 +2340,7 @@ impl qobject::Backend {
     }
 
     pub fn request_history(self: Pin<&mut Self>, id: &QString) {
+        tabs_trace(|| "history asked".to_owned());
         let qid = id.clone();
         let id = id.to_string();
         let link = self
@@ -2354,13 +2355,29 @@ impl qobject::Backend {
         let spawned = std::thread::Builder::new()
             .name("game history".into())
             .spawn(move || {
+                let asked = std::time::Instant::now();
                 let answer = daemon_link::sessions(&link, &id);
                 if let Err(e) = &answer {
                     // The machine key only: no game id.
                     crate::log(&format!("game history failed: {}", e.kind()));
                 }
                 let json = QString::from(&daemon_link::history_json(answer));
-                let _ = qt.queue(move |this| this.history_ready(qid, json));
+                tabs_trace(|| {
+                    format!(
+                        "history answered in {:.1} ms",
+                        asked.elapsed().as_secs_f64() * 1e3
+                    )
+                });
+                let queued = std::time::Instant::now();
+                let _ = qt.queue(move |this| {
+                    tabs_trace(|| {
+                        format!(
+                            "history emitted after {:.1} ms in the queue",
+                            queued.elapsed().as_secs_f64() * 1e3
+                        )
+                    });
+                    this.history_ready(qid, json)
+                });
             });
         if spawned.is_err() {
             crate::log("game history: the thread could not start");
@@ -2368,6 +2385,7 @@ impl qobject::Backend {
     }
 
     pub fn request_about(self: Pin<&mut Self>, id: &QString, lang: &QString) {
+        tabs_trace(|| "about asked".to_owned());
         let (qid, qlang) = (id.clone(), lang.clone());
         let (id, lang) = (id.to_string(), lang.to_string());
         let link = self
@@ -2382,12 +2400,28 @@ impl qobject::Backend {
         let spawned = std::thread::Builder::new()
             .name("game about".into())
             .spawn(move || {
+                let asked = std::time::Instant::now();
                 let answer = daemon_link::about(&link, &id, &lang);
                 if let Err(e) = &answer {
                     crate::log(&format!("game about failed: {}", e.kind()));
                 }
                 let json = QString::from(&daemon_link::about_json(answer));
-                let _ = qt.queue(move |this| this.about_ready(qid, qlang, json));
+                tabs_trace(|| {
+                    format!(
+                        "about answered in {:.1} ms",
+                        asked.elapsed().as_secs_f64() * 1e3
+                    )
+                });
+                let queued = std::time::Instant::now();
+                let _ = qt.queue(move |this| {
+                    tabs_trace(|| {
+                        format!(
+                            "about emitted after {:.1} ms in the queue",
+                            queued.elapsed().as_secs_f64() * 1e3
+                        )
+                    });
+                    this.about_ready(qid, qlang, json)
+                });
             });
         if spawned.is_err() {
             crate::log("game about: the thread could not start");
@@ -3000,5 +3034,15 @@ impl qobject::Backend {
 
     pub fn row_count(&self, _parent: &QModelIndex) -> i32 {
         to_i32(self.visible.len())
+    }
+}
+
+/// With `ASOBIA_TABS_TRACE=1`, a line to the log when a tab asks the daemon, when the answer
+/// comes and how long it waited for the Qt thread (no ids: times only). The smoke test's tabs
+/// walk adds the Qt thread's stalls (`qml/SmokeTabs.qml`).
+fn tabs_trace(line: impl FnOnce() -> String) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var("ASOBIA_TABS_TRACE").as_deref() == Ok("1")) {
+        crate::log(&format!("tabs trace: {}", line()));
     }
 }

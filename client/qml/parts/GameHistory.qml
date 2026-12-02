@@ -37,8 +37,13 @@ Item {
     implicitHeight: phase === "ready" ? content.height : (phase === "loading" ? loading.height : note.height)
 
     property string askedFor: ""
+    // Asks only once made in full. The tab is made a little per frame (the page's Loader is
+    // asynchronous), and the game can arrive while it is still being made: an ask then could
+    // be answered before the Connections below listen, and the answer would be lost, the tab
+    // loading for good (the smoke test's stall, 02.12.2026).
+    property bool complete: false
     function ensure() {
-        if (gameId !== askedFor)
+        if (complete && gameId !== askedFor)
             request()
     }
     function request() {
@@ -60,7 +65,10 @@ Item {
         asked()
         backend.requestHistory(gameId)
     }
-    Component.onCompleted: ensure()
+    Component.onCompleted: {
+        complete = true
+        ensure()
+    }
     onGameIdChanged: ensure()
     onPlayStateChanged: if (playState === "idle" && phase === "ready") request()
 

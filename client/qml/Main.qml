@@ -500,7 +500,17 @@ Window {
     // The card of a game in the grid now, or null (scrolled away, filtered out).
     function cardOf(id) {
         const row = id !== "" ? appBackend.indexOf(id) : -1
-        return row >= 0 ? grid.itemAtIndex(row) : null
+        if (row < 0)
+            return null
+        // The grid takes the model's changes only when it lays out (before the next frame):
+        // until then the card at a row may still be the one that stood there before a game was
+        // removed or moved, another game's. Laid out now, the row's card is the game's.
+        let card = grid.itemAtIndex(row)
+        if (!card || card.gameId !== id) {
+            grid.forceLayout()
+            card = grid.itemAtIndex(row)
+        }
+        return card && card.gameId === id ? card : null
     }
     // `instant`: no growing out of the cover, the page simply fades in (the live mode).
     function beginOpen(instant) {

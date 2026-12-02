@@ -54,13 +54,19 @@ Item {
         gameId: tab.gameId
         onGameIdChanged: tab.load()
     }
+    // Asks only once made in full, as History does (GameHistory.qml): an ask while the tab is
+    // still being made could be answered before SaveCopies listens.
+    property bool complete: false
     function load() {
-        if (gameId === "" || !backend.canSaves)
+        if (!complete || gameId === "" || !backend.canSaves)
             return
         asked()
         copiesOf.load()
     }
-    Component.onCompleted: load()
+    Component.onCompleted: {
+        complete = true
+        load()
+    }
 
     // ---- waiting: a small indicator, only once the wait is long enough to notice
     Row {

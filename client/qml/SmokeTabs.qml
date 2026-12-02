@@ -20,6 +20,8 @@ import Asobia.App
 // inside the page's width.
 //
 // Screenshots: ASOBIA_SMOKE_SHOT adds "-tabs-about", "-tabs-history", "-tabs-saves".
+// A stress run: ASOBIA_TABS_REPEAT=25 walks the ordinary steps 25 times; ASOBIA_TABS_TRACE=1
+// logs each ask and answer of the tabs and the window's stalls longer than 250 ms.
 Item {
     id: s
 
@@ -31,6 +33,16 @@ Item {
     property var steps: []
     property var done: null
     property int asksBefore: 0
+    // Walks still to go (ASOBIA_TABS_REPEAT).
+    property int rounds: 1
+    // The end of one walk: the next one, or back to the smoke test after the last.
+    function walked() {
+        rounds -= 1
+        if (rounds === 0) {
+            watch.running = false
+            s.done()
+        }
+    }
 
     function click(item) {
         const p = item.mapToItem(null, item.width / 2, item.height / 2)
@@ -106,10 +118,44 @@ Item {
             done()
             return
         }
-        smoke.hangGuard.interval = smoke.hangGuard.interval + 60000
+        // ASOBIA_TABS_REPEAT walks the ordinary library's steps that many times: an ask lost
+        // while a tab is being made showed in about one walk of four (02.12.2026), so a stress
+        // run of 25 walks finds such a race where one walk mostly passes.
+        rounds = smoke.fake === "hostile" ? 1 : Math.max(1, parseInt(backend.env("ASOBIA_TABS_REPEAT")) || 1)
+        smoke.hangGuard.interval = smoke.hangGuard.interval + 60000 * rounds
         smoke.hangGuard.restart()
-        steps = smoke.fake === "hostile" ? hostileSteps() : ordinarySteps()
+        if (smoke.fake !== "hostile")
+            cardOfAtOnce()
+        steps = []
+        for (let i = 0; i < rounds; ++i)
+            steps = steps.concat(smoke.fake === "hostile" ? hostileSteps() : ordinarySteps())
+        watch.running = backend.env("ASOBIA_TABS_TRACE") === "1"
         next()
+    }
+
+    // The grid takes a change of its rows only when it next lays out, so right after a change
+    // the card standing at a row can be another game's. A card asked for at once is still the
+    // game's own: the walk opened another game than the one it named when a removal came just
+    // before it (02.12.2026). The second card's game, searched for, moves to the first row.
+    function cardOfAtOnce() {
+        smoke.page.scrollToTop()
+        shell.grid.forceLayout()
+        const second = shell.grid.itemAtIndex(1)
+        if (!second) {
+            smoke.check("tabs: a second card to search for", false)
+            return
+        }
+        const id = second.gameId
+        backend.setFilter(second.name, shell.flagsOf(shell.filters), shell.storesOf(shell.filters),
+                          shell.accountsOf(shell.filters), shell.sort)
+        const moved = backend.indexOf(id) === 0
+        const raw = shell.grid.itemAtIndex(0)
+        backend.log("tabs: right after the change the grid's first card is the game's: " + (raw !== null && raw.gameId === id))
+        const card = shell.cardOf(id)
+        smoke.check("tabs: a card asked for right after the rows changed is the game's (moved " + moved + ")",
+                    moved && card !== null && card.gameId === id)
+        shell.applyFilter()
+        shell.grid.forceLayout()
     }
 
     function ordinarySteps() {
@@ -304,7 +350,7 @@ Item {
             () => {
                 smoke.check("tabs: a closed page asks nothing on resize",
                             detail.tabAsks === s.asksBefore && detail.tabsLoader.item === null)
-                s.done()
+                s.walked()
             }
         ]
     }
@@ -341,7 +387,7 @@ Item {
                 smoke.shot("-tabs-hostile")
                 return close()
             },
-            () => s.done()
+            () => s.walked()
         ]
     }
 
@@ -352,6 +398,21 @@ Item {
         poll.start()
         return "wait"
     }
+    // With ASOBIA_TABS_TRACE=1: how long the GUI thread was away, when it is more than 250 ms
+    // (the window's own log says when each tab asked and was answered, src/backend.rs).
+    Timer {
+        id: watch
+        property real last: 0
+        interval: 20
+        repeat: true
+        onRunningChanged: last = 0
+        onTriggered: {
+            const now = Date.now()
+            if (last > 0 && now - last > 250)
+                s.backend.log("tabs: the window did not run for " + (now - last) + " ms")
+            last = now
+        }
+    }
     Timer {
         id: poll
         property var condition: null
@@ -359,7 +420,10 @@ Item {
         interval: 50
         repeat: true
         onTriggered: {
-            if (condition() || Date.now() > deadline) {
+            const met = condition()
+            if (met || Date.now() > deadline) {
+                if (!met)
+                    s.backend.log("tabs: a wait ran out")
                 stop()
                 s.next()
             }
@@ -374,7 +438,19 @@ Item {
                 pause.restart()
                 return
             }
-            if (step() === "wait")
+            // A step that throws (a check's data missing after a failed wait) ends the walk as
+            // a failure, so the run goes on and reports instead of waiting for its guard.
+            let result
+            try {
+                result = step()
+            } catch (e) {
+                smoke.check("tabs: the walk ran to its end (" + e + ")", false)
+                steps = []
+                rounds = 1
+                s.walked()
+                return
+            }
+            if (result === "wait")
                 return
         }
     }

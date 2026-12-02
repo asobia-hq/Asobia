@@ -36,8 +36,13 @@ Item {
 
     // The game and language last asked about: a change of either asks again, once.
     property string askedFor: ""
+    // Asks only once made in full. The tab is made a little per frame (the page's Loader is
+    // asynchronous), and the game can arrive while it is still being made: an ask then could
+    // be answered before the Connections below listen, and the answer would be lost, the tab
+    // loading for good (as History, GameHistory.qml).
+    property bool complete: false
     function ensure() {
-        if (gameId + "|" + lang !== askedFor)
+        if (complete && gameId + "|" + lang !== askedFor)
             request()
     }
     function request() {
@@ -50,7 +55,10 @@ Item {
         asked()
         backend.requestAbout(gameId, lang)
     }
-    Component.onCompleted: ensure()
+    Component.onCompleted: {
+        complete = true
+        ensure()
+    }
     onGameIdChanged: ensure()
     onLangChanged: ensure()
 
