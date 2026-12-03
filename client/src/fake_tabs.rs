@@ -151,10 +151,11 @@ fn all_sessions(id: &str, mode: Mode, now: Timestamp) -> Vec<PlaySession> {
             // The most a session counts (31 days).
             session(now, days(40), days(31)),
             // Played more than the clock between start and end shows (sleep is left out,
-            // the other way round, but a clock set back looks like this).
+            // the other way round, but a clock set back looks like this). 100 days back is
+            // past History's shortest period (3 calendar months, at most 92 days) on any date.
             PlaySession {
-                started_at: now.checked_sub(days(90)).unwrap_or(now),
-                ended_at: now.checked_sub(days(91)).ok(),
+                started_at: now.checked_sub(days(100)).unwrap_or(now),
+                ended_at: now.checked_sub(days(101)).ok(),
                 played_s: 3600,
             },
             PlaySession {
