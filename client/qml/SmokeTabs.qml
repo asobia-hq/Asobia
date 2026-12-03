@@ -881,9 +881,17 @@ Item {
                 s.trailersWere = Theme.trailersOn
                 Theme.trailersOn = false
                 backend.smokePointer(0, 2, 2)
+                // One opening to warm up (the stage's first making), then the trailer's player is gone.
+                content("about").openViewer(0)
+            },
+            600,
+            () => {
+                viewer.close()
+                return waitUntil(viewerGone, 4000)
+            },
+            1500,
+            () => {
                 s.cycles = 0
-                gc()
-                s.memBefore = backend.smokeMemoryMb()
                 viewerCycler.start()
                 return "wait"
             },
@@ -908,7 +916,9 @@ Item {
             }
         ]
     }
-    // Twenty openings and closings of the viewer, one every few frames.
+    // Forty openings and closings of the viewer, one every few frames: memory is read after the
+    // first twenty (by then what the page let go of under the viewer, its trailer's player, is
+    // gone) and after the last twenty.
     Timer {
         id: viewerCycler
         interval: 160
@@ -917,7 +927,11 @@ Item {
             if (s.viewer.open) {
                 s.viewer.close()
                 s.cycles += 1
-                if (s.cycles >= 20) {
+                if (s.cycles === 20) {
+                    gc()
+                    s.memBefore = s.backend.smokeMemoryMb()
+                }
+                if (s.cycles >= 40) {
                     stop()
                     Qt.callLater(s.next)
                 }
