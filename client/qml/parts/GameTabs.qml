@@ -30,6 +30,12 @@ FocusScope {
     property string lang: "en"
     // A click or a key chose a tab (the page remembers it).
     signal chosen(string key)
+    // History's calendar period as the page remembers it ("" until one is chosen), and a
+    // chip choosing another.
+    property string historyPeriod: ""
+    signal historyPeriodChosen(string key)
+    // An item of a tab to scroll into view (the page's scroller does it).
+    signal reveal(Item item)
     // Each ask of the daemon (the smoke test counts them).
     property int asks: 0
 
@@ -250,7 +256,10 @@ FocusScope {
                     backend: tabs.backend
                     gameId: historyPane.forGame
                     playState: tabs.playState
+                    period: tabs.historyPeriod
                     onAsked: tabs.asks += 1
+                    onPeriodChosen: key => tabs.historyPeriodChosen(key)
+                    onReveal: item => tabs.reveal(item)
                 }
             }
         }

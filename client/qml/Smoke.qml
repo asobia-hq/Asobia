@@ -256,6 +256,8 @@ Item {
     // Lantern Tide's page with each tab, in the dark and the light theme, scrolled down too;
     // Moss and Iron's empty History, Saltwind Harbor's failed About, and History in the
     // smallest window. Saves ASOBIA_SMOKE_SHOT with "-tabs-<tab>-<theme>[-scrolled]",
+    // "-tabs-calendar-dark" and "-light" (History's calendar with the keyboard on a day: its
+    // ring and tooltip),
     // "-tabs-empty-dark", "-tabs-error-dark", "-tabs-small-dark". ASOBIA_PROBE_ONLY=<name>:
     // that picture only, one per run (see `page`). Trailers are off, so the art shows.
     Item {
@@ -305,6 +307,21 @@ Item {
                 600, () => grab("-tabs-history-dark"),
                 () => show("history", true),
                 600, () => grab("-tabs-history-dark-scrolled"),
+                // The calendar with the keyboard on a played day: its ring and its tooltip.
+                () => { show("history", false); Theme.keyboard = true },
+                600, () => {
+                    const h = detail.tabsLoader.item.historyPane.item
+                    const days = h.cal.days
+                    let i = days.length - 1
+                    while (i > 0 && days[i].n === 0)
+                        i--
+                    h.calendarItem.forceActiveFocus()
+                    h.calendarItem.moveTo(i)
+                },
+                1500, () => grab("-tabs-calendar-dark"),
+                () => Theme.setDark(false, false),
+                900, () => grab("-tabs-calendar-light"),
+                () => { Theme.setDark(true, false); Theme.keyboard = false; detail.tabsLoader.item.bar.forceActiveFocus() },
                 () => show("saves", false),
                 600, () => grab("-tabs-saves-dark"),
                 () => { Theme.setDark(false, false); show("about", false) },
@@ -325,6 +342,11 @@ Item {
                 1200, () => { smoke.shell.width = 960; smoke.shell.height = 600 },
                 600, open("steam-900001"),
                 1800, () => show("history", false),
+                // History's calendar in view: its chips stand under it here.
+                300, () => {
+                    const h = detail.tabsLoader.item.historyPane.item
+                    detail.scroller.contentY = h.calendarItem.mapToItem(detail.scroller.contentItem, 0, 0).y - 220
+                },
                 600, () => grab("-tabs-small-dark"),
                 800, () => smoke.finish()
             ]

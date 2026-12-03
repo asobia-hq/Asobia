@@ -40,7 +40,7 @@ use asobia_rpc::methods::settings::{
 };
 use asobia_rpc::methods::tabs::{
     GameAbout, GameAboutParams, GameAboutResult, GameSessions, GameSessionsParams,
-    GameSessionsResult,
+    GameSessionsResult, SESSIONS_MAX,
 };
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, StreamTransport, Transport};
@@ -172,12 +172,14 @@ pub fn can_about(link: &Link) -> bool {
     supports_since(link, TABS_MINOR, FEATURE_ABOUT)
 }
 
-/// `game.sessions`: the game's newest play sessions and the totals over all of them (the
-/// daemon's default page, 200 sessions).
+/// `game.sessions`: the game's newest play sessions and the totals over all of them. As many
+/// as the daemon gives at once ([`SESSIONS_MAX`]): the History tab's calendar and its tiles
+/// count the sessions of up to a year, and the daemon's default page (200) can end well
+/// within it.
 pub fn sessions(link: &Link, id: &str) -> Result<GameSessionsResult, LinkError> {
     let params = GameSessionsParams {
         game: GameId(id.to_owned()),
-        limit: None,
+        limit: Some(SESSIONS_MAX),
     };
     link.client
         .call::<GameSessions>(&params)

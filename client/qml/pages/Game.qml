@@ -68,6 +68,8 @@ FocusScope {
     }
     // Each ask of the daemon made by the tabs (the smoke test: none while the page is closed).
     property int tabAsks: 0
+    // History's calendar period, kept for the window's session ("" until one is chosen).
+    property string historyPeriod: ""
     readonly property alias tabsLoader: tabsLoader
     readonly property alias scroller: scroller
     // The loading pill shows on the hero while the online trailer is on its way and has
@@ -1122,6 +1124,9 @@ FocusScope {
                             current: detail.shownTab
                             lang: detail.tabLang
                             onChosen: key => detail.tab = key
+                            historyPeriod: detail.historyPeriod
+                            onHistoryPeriodChosen: key => detail.historyPeriod = key
+                            onReveal: item => page.reveal(item)
                             onAsksChanged: detail.tabAsks += 1
                         }
                     }
@@ -1165,15 +1170,21 @@ FocusScope {
             readonly property Item focusedItem: detail.open ? Window.activeFocusItem : null
             onFocusedItemChanged: {
                 const item = focusedItem
-                if (!item || !scroller.interactive)
+                if (!item)
                     return
                 let inside = false
                 for (let p = item; p && !inside; p = p.parent)
                     inside = p === scroller.contentItem
-                if (!inside)
+                if (inside)
+                    reveal(item)
+            }
+            // Glides the least that shows `item` (a part of what scrolls) with a margin; one
+            // taller than the page shows its top. Also asked by a tab (History's picked day).
+            function reveal(item) {
+                if (!item || !scroller.interactive)
                     return
                 const top = item.mapToItem(scroller.contentItem, 0, 0).y
-                if (top - 24 < scroller.contentY)
+                if (top - 24 < scroller.contentY || item.height + 48 > scroller.height)
                     glideTo(top - 24)
                 else if (top + item.height + 24 > scroller.contentY + scroller.height)
                     glideTo(top + item.height + 24 - scroller.height)

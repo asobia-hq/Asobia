@@ -338,6 +338,13 @@ QtObject {
     readonly property real gridGap: 24                 // between cards
     readonly property real aboutFactGap: 48            // between developer, publisher and release
     readonly property real aboutFactMaxWidth: 360      // a longer one of them wraps
+    // The History tab's calendar: a day's cell and the gap after it, at most and at least
+    // (the cells fill the width the period leaves them, between the two).
+    readonly property real historyPitchMax: 26
+    readonly property real historyPitchMin: 6
+    // How much of `primary` a day of play takes, by how long it was against the longest day
+    // of the last year (four steps; a day without play is surfaceContainerHighest).
+    readonly property var historyLevels: [0.3, 0.55, 0.8, 1]
 
     // ------------------------------------------------------------------ icons (glyph px)
     readonly property real iconExtraSmall: 18
@@ -358,6 +365,7 @@ QtObject {
     // Waits and dwells, not motion: motion is always a Spring.
     readonly property int tooltipDelay: 600
     readonly property int snackbarDuration: 3200
+    readonly property int historyLitHold: 1400         // a day picked on the calendar stays lit in the list
     // The window re-tints to a card's game once the pointer (or the keyboard's current card)
     // has stayed on it this long; another card or a scroll starts the wait again.
     readonly property int tintDwell: 300
