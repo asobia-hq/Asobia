@@ -166,6 +166,8 @@ pub fn start_with(
             crate::daemon_link::FEATURE_ABOUT.into(),
             // The game page's folder button (protocol 1.7): recorded, nothing opens.
             crate::daemon_link::FEATURE_OPEN_FOLDER.into(),
+            // Screenshots and trailers' stills (protocol 1.8): pictures it draws, `fake_media.rs`.
+            crate::daemon_link::FEATURE_MEDIA.into(),
         ],
     };
     let server = Server::new(router(mode, stream), info);

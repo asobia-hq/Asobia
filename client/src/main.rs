@@ -31,6 +31,7 @@ mod daemon_link;
 mod fake_add;
 mod fake_daemon;
 mod fake_launch;
+mod fake_media;
 mod fake_saves;
 mod fake_stream;
 mod fake_tabs;

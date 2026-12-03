@@ -99,6 +99,9 @@ pub mod qobject {
         // The daemon shows a game's folder in the file manager (`game.open_folder`; protocol
         // 1.7, feature `open_folder`): the game page's folder button.
         #[qproperty(bool, can_open_folder, cxx_name = "canOpenFolder")]
+        // The daemon gives the About tab's screenshots and trailers' stills as local files
+        // (`game.media`; protocol 1.8, feature `media`).
+        #[qproperty(bool, can_media, cxx_name = "canMedia")]
         // Counts the times the library was loaded again (a scan may change which games are
         // installed): QML reads it so what depends on `isInstalled` is worked out again.
         #[qproperty(i32, library_revision, cxx_name = "libraryRevision")]
@@ -161,6 +164,21 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "aboutReady"]
         fn about_ready(self: Pin<&mut Backend>, id: QString, lang: QString, json: QString);
+
+        /// The answer to `requestMedia`: `path` is the picture's local file (an absolute path,
+        /// read it as a file URL) and `error_kind` is "", or `path` is "" and `error_kind`
+        /// the machine key the window translates (`net.unavailable`, `net.rate_limited`,
+        /// `rpc.invalid_params`, `link.unsupported`, ...). `size` is "thumb" or "full" as asked.
+        #[qsignal]
+        #[cxx_name = "mediaReady"]
+        fn media_ready(
+            self: Pin<&mut Backend>,
+            id: QString,
+            media_id: QString,
+            size: QString,
+            path: QString,
+            error_kind: QString,
+        );
 
         /// The answer to `install`: `error_kind` is "" when the store's download was opened,
         /// else the machine key the window translates.
@@ -472,6 +490,22 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "requestAbout"]
         fn request_about(self: Pin<&mut Backend>, id: &QString, lang: &QString);
+
+        /// Asks the daemon for a picture the About tab lists (`game.media`): `media_id` is a
+        /// screenshot's or a trailer still's id from `aboutReady`'s lists (`s<n>`, `t<n>`),
+        /// `size` "thumb" or "full", `lang` the tag `requestAbout` was asked with. The window
+        /// sends no URL and opens no connection; answers with `mediaReady`, also when it
+        /// cannot ask. It may take seconds (the daemon downloads the picture) and many asks
+        /// may be open at once.
+        #[qinvokable]
+        #[cxx_name = "requestMedia"]
+        fn request_media(
+            self: Pin<&mut Backend>,
+            id: &QString,
+            media_id: &QString,
+            size: &QString,
+            lang: &QString,
+        );
 
         /// Asks the daemon for the game's trailer (`game.trailer`, each time the game page
         /// opens); follows it with `trailerState` until it is complete or none, or ends with
@@ -834,6 +868,7 @@ use cxx_qt_lib::{
 };
 
 use asobia_rpc::methods::settings::{self, SETTINGS};
+use asobia_rpc::methods::tabs::MediaSize;
 use material_colors::color::Argb;
 use serde_json::{Map, Value};
 
@@ -938,6 +973,7 @@ pub struct BackendRust {
     can_history: bool,
     can_about: bool,
     can_open_folder: bool,
+    can_media: bool,
     library_revision: i32,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
@@ -1017,6 +1053,7 @@ impl Default for BackendRust {
             can_history: false,
             can_about: false,
             can_open_folder: false,
+            can_media: false,
             library_revision: 0,
             setting_queue: None,
             hide_not_installed: false,
@@ -1511,6 +1548,10 @@ impl qobject::Backend {
             .link
             .as_ref()
             .is_some_and(|link| !link.client.is_closed() && daemon_link::can_open_folder(link));
+        let can_media = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && daemon_link::can_media(link));
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -1545,6 +1586,7 @@ impl qobject::Backend {
         self.as_mut().set_can_history(can_history);
         self.as_mut().set_can_about(can_about);
         self.as_mut().set_can_open_folder(can_open_folder);
+        self.as_mut().set_can_media(can_media);
         let revision = self.library_revision.saturating_add(1);
         self.as_mut().set_library_revision(revision);
         let count = to_i32(self.visible.len());
@@ -2497,6 +2539,54 @@ impl qobject::Backend {
             });
         if spawned.is_err() {
             crate::log("game about: the thread could not start");
+        }
+    }
+
+    pub fn request_media(
+        self: Pin<&mut Self>,
+        id: &QString,
+        media_id: &QString,
+        size: &QString,
+        lang: &QString,
+    ) {
+        let (qid, qmedia, qsize) = (id.clone(), media_id.clone(), size.clone());
+        let (id, media_id, lang) = (id.to_string(), media_id.to_string(), lang.to_string());
+        let size_asked = size.to_string();
+        let kind = |key: &str| QString::from(key);
+        let size = match size_asked.as_str() {
+            "thumb" => Some(MediaSize::Thumb),
+            "full" => Some(MediaSize::Full),
+            _ => None,
+        };
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_media);
+        let (Some(link), Some(size)) = (link, size) else {
+            let key = if size.is_none() {
+                "rpc.invalid_params"
+            } else {
+                "link.unsupported"
+            };
+            self.media_ready(qid, qmedia, qsize, QString::default(), kind(key));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game media".into())
+            .spawn(move || {
+                let (path, error) = match daemon_link::media(&link, &id, &media_id, size, &lang) {
+                    Ok(answer) => (answer.path, String::new()),
+                    Err(e) => {
+                        crate::log(&format!("game media failed: {}", e.kind()));
+                        (String::new(), e.kind())
+                    }
+                };
+                let (path, error) = (QString::from(&path), QString::from(&error));
+                let _ = qt.queue(move |this| this.media_ready(qid, qmedia, qsize, path, error));
+            });
+        if spawned.is_err() {
+            crate::log("game media: the thread could not start");
         }
     }
 

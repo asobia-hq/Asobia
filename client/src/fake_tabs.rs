@@ -1,5 +1,6 @@
 //! The fake daemon's answers for the game page's History and About tabs (protocol 1.7):
-//! made-up play sessions and made-up store text. Nothing is read from disk or the network.
+//! made-up play sessions and made-up store text, and (1.8) made-up screenshots and trailers
+//! with pictures it draws (`fake_media.rs`). Nothing is read from the network.
 //!
 //! | Game | `game.sessions` | `game.about` |
 //! |---|---|---|
@@ -9,6 +10,13 @@
 //! | `steam-900004` | one session that still runs (no `ended_at`) | text |
 //! | Saltwind Harbor (`steam-900005`) | three short sessions | `net.unavailable` |
 //! | the other games | three short sessions | Steam games: text; others: none |
+//!
+//! | Game | `game.about` media | `game.media` |
+//! |---|---|---|
+//! | Lantern Tide | 6 screenshots (one ultrawide) and 2 trailers | all answer; `s4` after 1.5 s |
+//! | Paper Comet | 3 screenshots, no trailer | `s1` is `net.unavailable`, `s2` `net.rate_limited` |
+//! | the hostile mode's markup game | 30 screenshots and 10 trailers with odd names | all answer |
+//! | the other games | none | `rpc.invalid_params` |
 //!
 //! `game.open_folder` records the game it is asked about and opens nothing. An installed game
 //! answers `{}`; a game that is not installed `library.not_installed`; in the `hostile` mode
@@ -28,8 +36,9 @@ use asobia_rpc::method::NoResult;
 use asobia_rpc::methods::GameRef;
 use asobia_rpc::methods::library::{GameOpenFolder, GameSummary};
 use asobia_rpc::methods::tabs::{
-    AboutText, GameAbout, GameAboutParams, GameAboutResult, GameSessions, GameSessionsParams,
-    GameSessionsResult, PlaySession,
+    AboutText, GameAbout, GameAboutParams, GameAboutResult, GameMedia, GameMediaParams,
+    GameMediaResult, GameSessions, GameSessionsParams, GameSessionsResult, MediaSize, MovieRef,
+    PlaySession, ScreenshotRef,
 };
 use asobia_rpc::{Router, RpcError};
 use jiff::{SignedDuration, Timestamp};
@@ -74,11 +83,16 @@ fn open_folder(
     Ok(NoResult {})
 }
 
-/// Adds `game.sessions`, `game.about` and `game.open_folder` to `router`.
+/// Adds `game.sessions`, `game.about`, `game.open_folder` and `game.media` to `router`.
 pub fn methods(router: Router, library: Arc<Vec<GameSummary>>, mode: Mode) -> Router {
     let sessions_library = Arc::clone(&library);
     let folder_library = Arc::clone(&library);
+    let media_library = Arc::clone(&library);
     router
+        .method::<GameMedia, _>(move |params: GameMediaParams, _| {
+            let game = find(&media_library, &params.game.0)?;
+            media(&game.id.0, mode, &params)
+        })
         .method::<GameOpenFolder, _>(move |params: GameRef, _| {
             open_folder(&folder_library, mode, &params)
         })
@@ -212,10 +226,107 @@ fn about(game: &GameSummary, mode: Mode, lang: Option<&str>) -> Result<GameAbout
     } else {
         english_text(&game.title)
     };
+    let (screenshots, movies) = media_list(&game.id.0, mode);
     Ok(GameAboutResult {
         about: Some(text),
         pending: false,
+        screenshots,
+        movies,
     })
+}
+
+/// The game with three screenshots, one of which fails and one is rate limited.
+const MEDIA_ERRORS: &str = "steam-900002";
+/// The picture that answers late (to see the window wait).
+const SLOW_PICTURE: (&str, u32) = ("steam-900001", 4);
+
+/// How the made-up screenshot `n` of a game is shaped: (w, h) of the full picture.
+fn shot_shape(n: u32) -> (u32, u32) {
+    match n % 6 {
+        5 => (2560, 1080),
+        2 => (1280, 720),
+        _ => (1920, 1080),
+    }
+}
+
+/// The made-up screenshots and trailers a game lists: (screenshots, movies).
+fn media_list(id: &str, mode: Mode) -> (Vec<ScreenshotRef>, Vec<MovieRef>) {
+    let shots = |count: u32| -> Vec<ScreenshotRef> {
+        (0..count)
+            .map(|n| {
+                let (w, h) = shot_shape(n);
+                ScreenshotRef {
+                    id: format!("s{n}"),
+                    w: Some(w),
+                    h: Some(h),
+                }
+            })
+            .collect()
+    };
+    let movie = |n: u32, name: String| MovieRef {
+        id: format!("m{n}"),
+        name,
+        thumb_id: Some(format!("t{n}")),
+    };
+    if mode == Mode::Hostile && id == HOSTILE_MARKUP_ID {
+        // The most a daemon lists (30 and 10), with names no daemon would send.
+        let movies = (1..=10)
+            .map(|n| movie(n, format!("<b>Trailer {n}</b> \u{202e}{}", "w".repeat(90))))
+            .collect();
+        return (shots(30), movies);
+    }
+    match id {
+        "steam-900001" => (
+            shots(6),
+            vec![
+                movie(1, "Launch trailer".into()),
+                movie(2, "Gameplay: the lantern festival".into()),
+            ],
+        ),
+        MEDIA_ERRORS => (shots(3), Vec::new()),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// `game.media`: a picture the fake daemon draws.
+fn media(id: &str, mode: Mode, params: &GameMediaParams) -> Result<GameMediaResult, RpcError> {
+    let invalid = || RpcError::new(codes::INVALID_PARAMS);
+    let (kind, digits) = params.id.split_at_checked(1).ok_or_else(invalid)?;
+    let n: u32 = digits.parse().map_err(|_| invalid())?;
+    let (shots, movies) = media_list(id, mode);
+    let shape = match kind {
+        "s" if shots.iter().any(|s| s.id == params.id) => shot_shape(n),
+        "t" if movies
+            .iter()
+            .any(|m| m.thumb_id.as_deref() == Some(params.id.as_str())) =>
+        {
+            (1920, 1080)
+        }
+        _ => return Err(invalid()),
+    };
+    if id == MEDIA_ERRORS && kind == "s" {
+        match n {
+            1 => return Err(RpcError::new(codes::NET_UNAVAILABLE)),
+            2 => return Err(RpcError::new(codes::NET_RATE_LIMITED)),
+            _ => {}
+        }
+    }
+    if (id, n) == SLOW_PICTURE && kind == "s" {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    let shape = crate::fake_media::Shape {
+        w: shape.0,
+        h: shape.1,
+    };
+    // A thumbnail and a full picture of a movie's still are the same shot.
+    let size = if kind == "t" {
+        MediaSize::Thumb
+    } else {
+        params.size
+    };
+    crate::fake_media::file(&params.id, n, shape, size)
+        .map(|path| GameMediaResult { path })
+        .ok_or_else(|| RpcError::new(codes::NET_UNAVAILABLE))
 }
 
 fn english_text(title: &str) -> AboutText {

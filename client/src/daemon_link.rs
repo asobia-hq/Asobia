@@ -39,8 +39,8 @@ use asobia_rpc::methods::settings::{
     SettingsGet, SettingsGetParams, SettingsSet, SettingsSetParams,
 };
 use asobia_rpc::methods::tabs::{
-    GameAbout, GameAboutParams, GameAboutResult, GameSessions, GameSessionsParams,
-    GameSessionsResult, SESSIONS_MAX,
+    GameAbout, GameAboutParams, GameAboutResult, GameMedia, GameMediaParams, GameMediaResult,
+    GameSessions, GameSessionsParams, GameSessionsResult, MediaSize, SESSIONS_MAX,
 };
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, EventStream, Limits, StreamTransport, Transport};
@@ -75,6 +75,11 @@ pub const FEATURE_ABOUT: &str = "about";
 pub const FEATURE_OPEN_FOLDER: &str = "open_folder";
 /// The minor version of `game.sessions`, `game.about` and `game.open_folder` (1.7).
 pub const TABS_MINOR: u32 = 7;
+/// The hello feature of a daemon that answers `game.media` and lists screenshots and
+/// trailers in `game.about` (protocol 1.8).
+pub const FEATURE_MEDIA: &str = "media";
+/// The minor version of `game.media` (1.8).
+pub const MEDIA_MINOR: u32 = 8;
 
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
@@ -170,6 +175,31 @@ pub fn can_history(link: &Link) -> bool {
 /// Whether the daemon answers the game page's About tab (protocol 1.7, feature `about`).
 pub fn can_about(link: &Link) -> bool {
     supports_since(link, TABS_MINOR, FEATURE_ABOUT)
+}
+
+/// Whether the daemon gives the About tab's pictures (protocol 1.8, feature `media`).
+pub fn can_media(link: &Link) -> bool {
+    supports_since(link, MEDIA_MINOR, FEATURE_MEDIA)
+}
+
+/// `game.media`: a picture `game.about` listed (`s<n>` or `t<n>`), as a local file. `lang` is
+/// the tag `game.about` was asked with ("" for none). The window sends no URL.
+pub fn media(
+    link: &Link,
+    id: &str,
+    media_id: &str,
+    size: MediaSize,
+    lang: &str,
+) -> Result<GameMediaResult, LinkError> {
+    let params = GameMediaParams {
+        game: GameId(id.to_owned()),
+        id: media_id.to_owned(),
+        size,
+        lang: Some(lang.to_owned()).filter(|l| !l.is_empty()),
+    };
+    link.client
+        .call::<GameMedia>(&params)
+        .map_err(LinkError::Call)
 }
 
 /// `game.sessions`: the game's newest play sessions and the totals over all of them. As many
@@ -841,6 +871,48 @@ mod tests {
         link.hello.protocol.minor = 7;
         link.hello.features.clear();
         assert!(!can_history(&link) && !can_about(&link));
+    }
+
+    #[test]
+    fn the_pictures_are_listed_by_id_and_asked_for_only_from_protocol_1_8() {
+        let mut link = fake();
+        assert!(can_media(&link));
+        let a = about(&link, "steam-900001", "").unwrap();
+        assert_eq!(a.screenshots.len(), 6);
+        assert_eq!(a.movies[0].thumb_id.as_deref(), Some("t1"));
+        // The list holds ids only, never a URL or a path.
+        let wire = about_json(Ok(a));
+        assert!(!wire.contains("http") && !wire.contains(".png"), "{wire}");
+        let shot = media(&link, "steam-900001", "s0", MediaSize::Thumb, "").unwrap();
+        let bytes = std::fs::read(&shot.path).unwrap();
+        assert_eq!(&bytes[1..4], b"PNG");
+        let full = media(&link, "steam-900001", "s0", MediaSize::Full, "ru").unwrap();
+        assert!(std::fs::metadata(&full.path).unwrap().len() > bytes.len() as u64);
+        assert!(media(&link, "steam-900001", "t1", MediaSize::Thumb, "").is_ok());
+        // An id the game does not list, another game, a game with no pictures: errors.
+        for (game, id) in [
+            ("steam-900001", "s6"),
+            ("steam-900001", "m1"),
+            ("steam-900001", "../s0"),
+            ("steam-900001", "https://example.test/a.png"),
+            ("steam-900003", "s0"),
+        ] {
+            let e = media(&link, game, id, MediaSize::Thumb, "").unwrap_err();
+            assert_eq!(e.kind(), "rpc.invalid_params", "{game} {id}");
+        }
+        let e = media(&link, "nope", "s0", MediaSize::Thumb, "").unwrap_err();
+        assert_eq!(e.kind(), "library.unknown_game");
+        // The game whose pictures fail on purpose.
+        assert!(media(&link, "steam-900002", "s0", MediaSize::Thumb, "").is_ok());
+        let e = media(&link, "steam-900002", "s1", MediaSize::Thumb, "").unwrap_err();
+        assert_eq!(e.kind(), "net.unavailable");
+        let e = media(&link, "steam-900002", "s2", MediaSize::Full, "").unwrap_err();
+        assert_eq!(e.kind(), "net.rate_limited");
+        link.hello.protocol.minor = 7;
+        assert!(!can_media(&link));
+        link.hello.protocol.minor = 8;
+        link.hello.features.clear();
+        assert!(!can_media(&link));
     }
 
     #[test]
