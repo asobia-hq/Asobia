@@ -1202,20 +1202,9 @@ FocusScope {
                     glideTo(top + item.height + 24 - scroller.height)
             }
 
-            // Scrolled, the top of the page fades into its colour, so the back button stands on
-            // calm ground and nothing passes under it sharply.
-            Rectangle {
-                readonly property real reach: 96
-                width: page.width
-                height: reach
-                opacity: Math.min(1, scroller.contentY / reach)
-                visible: opacity > 0.01
-                gradient: Gradient {
-                    GradientStop { position: 0; color: Theme.alpha(Theme.surface, 0.94) }
-                    GradientStop { position: 1; color: Theme.alpha(Theme.surface, 0) }
-                }
-            }
-
+            // No fade at the top when scrolled (the author, 03.12.2026): it washed the art out (a
+            // white fog in the light theme), and the back button reads on any art on its own
+            // tonal tile.
             IconButton {
                 id: back
                 x: 20
