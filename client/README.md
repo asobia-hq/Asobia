@@ -64,6 +64,9 @@ client/
     parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the dialog
     parts/WindowControls.qml minimise, maximise or restore, close
     parts/GameTabs.qml      the game page's tabs: About, History, Saves (GameAbout, GameHistory, GameSaves)
+    parts/GameShots.qml     About's screenshots: a mosaic (ShotTile), "All N" unfolds it in place
+    parts/MediaViewer.qml   the screenshot viewer over the window: one large, or all at once
+    parts/MediaPictures.qml a game's pictures asked from the daemon by id (game.media), a few at a time
     parts/SaveCopies.qml    one game's save copies and their actions (the Saves page and the Saves tab)
     parts/CopyList.qml      those copies as rows, with Pin and Put back (asked first)
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
@@ -255,7 +258,18 @@ them): the wheel glides on a spring from the page's own mouse area, so the heade
 the window, and a scrolled page is clipped to its round corners. Nothing known, nothing played
 or a failure is said calmly, with Try again where it helps. The smoke test walks the tabs
 (`qml/SmokeTabs.qml`); `ASOBIA_PROBE=tabs` takes GPU pictures of them (`-tabs-about-dark`,
-`-tabs-history-light`, `-tabs-calendar-dark`, ... see `qml/Smoke.qml`).
+`-tabs-history-light`, `-tabs-calendar-dark`, `-tabs-media-dark`, `-viewer-dark`, ... see
+`qml/Smoke.qml`), and `ASOBIA_PROBE=tabswalk` runs only the tabs' walk.
+
+About shows the store's screenshots as a mosaic under the description (protocol 1.8): a big
+tile and four small ones, the fifth with "All N", which unfolds the rest in place. A tile asks
+the daemon for its thumbnail only once it is laid out (`game.media`, never a URL: the daemon
+answers with a local file). A click opens the viewer over the window: the picture large (the
+thumbnail at once, the full picture when it arrives, asked only for the picture shown and its
+neighbours), arrows, keys, the wheel and a swipe to move, a strip of small pictures, "All at
+once" for a grid of all. Esc goes back from a picture of the grid to the grid, then closes;
+the keyboard goes back to the tile. Closed, the viewer keeps nothing (a Loader), and the
+page's trailer stops while it covers the page.
 
 ### The smoke test
 

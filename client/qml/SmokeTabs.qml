@@ -21,8 +21,20 @@ import Asobia.App
 // History; with less motion a switch is instant; the page scrolls when History is long; and
 // a closed page keeps no tabs and asks nothing while the window is resized.
 //
+// About's screenshots (parts/GameShots.qml, parts/MediaViewer.qml): Lantern Tide's mosaic of
+// five tiles with "All 6" on the fifth, a slow picture waiting on a quiet tile, answers for
+// another game, id or size ignored; unfolding shows all six (one after another, at once with
+// less motion) and folding brings the mosaic back into view; the viewer opened from the
+// keyboard, moved by the arrows and the wheel with "N of 6" right, the full picture asked for
+// only around the one shown, "All at once" and its grid, Esc from a picture of the grid back
+// to the grid and then closed, the keyboard back on its tile; a click on a tile and one on the
+// scrim; twenty openings leave memory flat and the open viewer renders nothing at rest. Paper
+// Comet's failing pictures say so in words and are asked again on a click; a game without
+// screenshots shows none.
+//
 // The hostile library checks that the markup game's odd sessions and text stay plain text and
-// inside the page's width.
+// inside the page's width, and that its thirty screenshots unfold inside it and fill the
+// viewer's strip and grid.
 //
 // Screenshots: ASOBIA_SMOKE_SHOT adds "-tabs-about", "-tabs-history", "-tabs-saves".
 // A stress run: ASOBIA_TABS_REPEAT=25 walks the ordinary steps 25 times; ASOBIA_TABS_TRACE=1
@@ -46,6 +58,21 @@ Item {
     property real jumpSync: 0
     // Walks still to go (ASOBIA_TABS_REPEAT).
     property int rounds: 1
+    // The screenshots' checks: the viewer, what was seen while waiting, memory and frames.
+    readonly property var viewer: shell.mediaViewer
+    property bool slowSeen: false
+    property bool thumbFirst: false
+    property real memBefore: 0
+    property int cycles: 0
+    property int frames: 0
+    property int mediaAsks: 0
+    property bool trailersWere: true
+    Connections {
+        target: s.shell
+        function onFrameSwapped() {
+            s.frames += 1
+        }
+    }
     // The end of one walk: the next one, or back to the smoke test after the last.
     function walked() {
         rounds -= 1
@@ -110,6 +137,41 @@ Item {
         }
         walk(root)
         return bad
+    }
+
+    // The About tab's mosaic.
+    function media() {
+        const a = content("about")
+        return a ? a.mediaItem : null
+    }
+    // Scrolls the page so `item` stands near the top of its view.
+    function bringIntoView(item) {
+        const y = item.mapToItem(detail.scroller.contentItem, 0, 0).y - 120
+        detail.scroller.contentY = Math.max(0, Math.min(detail.scroller.contentHeight - detail.scroller.height, y))
+    }
+    // The mosaic's tiles on screen (laid out and fully in).
+    function tilesShown(m) {
+        let n = 0
+        for (let i = 0; i < m.count; ++i) {
+            const t = m.tileAt(i)
+            if (t && t.visible && t.opacity > 0.99)
+                n += 1
+        }
+        return n
+    }
+    // The viewer is open and at rest.
+    function viewerOpen() {
+        return viewer.open && viewer.settled && viewer.stage !== null
+    }
+    function viewerGone() {
+        return !viewer.open && !viewer.loader.active
+    }
+    // `item` holds the window's keyboard focus or is an ancestor of the item that does.
+    function hasFocus(item) {
+        for (let p = shell.activeFocusItem; p; p = p.parent)
+            if (p === item)
+                return true
+        return false
     }
 
     // `item` stands inside the page's view.
@@ -293,7 +355,20 @@ Item {
                 backend.historyReady("steam-900005", "{\"sessions\":[],\"count\":0,\"total_s\":0,\"longest_s\":0}")
                 smoke.check("tabs: an answer for another game or language is ignored",
                             a.phase === "ready" && a.info !== null)
+                s.slowSeen = false
+                const m = a.mediaItem
+                // The slow picture (s4, 1.5 s) waits on a quiet tile: seen while the tiles come in.
+                return waitUntil(() => {
+                    const slow = m.tileAt(4)
+                    if (slow && slow.phase === "waiting" && slow.placeholderShown && !slow.pictureShown)
+                        s.slowSeen = true
+                    return m.tileAt(0) !== null && m.tileAt(0).pictureShown && slow !== null && slow.pictureShown
+                }, 6000)
+            },
+        ].concat(mediaSteps()).concat([
+            () => {
                 s.asksBefore = detail.tabAsks
+                detail.scroller.contentY = 0
                 click(tabs.tabAt(1))
                 return settle("history")
             },
@@ -529,6 +604,39 @@ Item {
                 smoke.check("calendar: the remembered 6 months, one day coloured, one launch counted",
                             h.shownPeriod === "half" && h.cal.days.filter(d => d.n > 0).length === 1
                             && h.periodStats.count === 1 && h.periodStats.longest === 9 * 3600)
+                tabs.go(0)
+                return settle("about")
+            },
+            // Paper Comet's pictures: one answers, one cannot be had, one is turned away.
+            () => {
+                const m = media()
+                return waitUntil(() => m.tileAt(2) !== null && m.tileAt(1).failed && m.tileAt(2).failed
+                                 && m.tileAt(0).pictureShown, 5000)
+            },
+            () => {
+                const m = media(), t1 = m.tileAt(1), t2 = m.tileAt(2)
+                smoke.check("media: three pictures are a big one and two stacked beside it, no All pill",
+                            m.count === 3 && m.allPill === null && tilesShown(m) === 3 && Math.abs(t1.x - t2.x) < 0.5
+                            && t2.y > t1.y && m.tileAt(0).height > t1.height && t1.x + t1.width <= m.width + 0.5)
+                smoke.check("media: a picture that could not be had says so in words (" + t1.Accessible.name + ")",
+                            t1.failed && t2.failed && m.pictures.error("s1", "thumb") === "net.unavailable"
+                            && m.pictures.error("s2", "thumb") === "net.rate_limited"
+                            && t1.Accessible.name.indexOf(t1.failedText) > 0 && t1.tipItem.text === t1.failedText
+                            && !t1.pictureShown && t1.placeholderShown)
+                s.mediaAsks = m.pictures.asks
+                bringIntoView(m)
+                click(t1)
+                return waitUntil(() => m.pictures.asks > s.mediaAsks && m.tileAt(1).failed, 3000)
+            },
+            () => {
+                const m = media()
+                smoke.check("media: a click on a failed picture asks for it again, nothing opens ("
+                            + (m.pictures.asks - s.mediaAsks) + " ask)",
+                            m.pictures.asks === s.mediaAsks + 1 && m.tileAt(1).failed && !viewer.open)
+                backend.smokePointer(0, 2, 2)
+                detail.scroller.contentY = 0
+                // The walk goes on with History remembered.
+                tabs.go(1)
                 return close()
             },
             // Moss and Iron: nothing played, nothing known.
@@ -553,6 +661,13 @@ Item {
                 smoke.check("history: a session that still runs says so",
                             h.phase === "ready" && !h.sessions[0].ended_at
                             && h.byDay[0].items[0] === h.sessions[0])
+                tabs.go(0)
+                return settle("about")
+            },
+            () => {
+                const a = content("about")
+                smoke.check("media: a game the store has no screenshots of shows no mosaic",
+                            a.phase === "ready" && a.shots.length === 0 && !a.mediaItem.visible)
                 return close()
             },
             // Saltwind Harbor: the store cannot be reached.
@@ -586,7 +701,230 @@ Item {
                             detail.tabAsks === s.asksBefore && detail.tabsLoader.item === null)
                 s.walked()
             }
+        ])
+    }
+
+    // Lantern Tide's screenshots: the mosaic, unfolding, the viewer (About is shown).
+    function mediaSteps() {
+        return [
+            () => {
+                const a = content("about"), m = a.mediaItem
+                const t = i => m.tileAt(i)
+                let laid = 0
+                for (let i = 0; i < m.count; ++i)
+                    laid += t(i).visible ? 1 : 0
+                smoke.check("media: Lantern Tide's About shows a mosaic of five tiles under the description ("
+                            + laid + " of " + m.count + ")",
+                            m.visible && m.count === 6 && laid === 5 && m.y > a.descriptionItem.y && m.width <= 760.5)
+                const big = t(0), small = t(1), g = Theme.mediaGap
+                smoke.check("media: the big tile spans two by two cells, the cells are 16:9, the big one is rounder",
+                            Math.abs(big.width - (2 * small.width + g)) <= 1.5 && Math.abs(big.height - (2 * small.height + g)) <= 1.5
+                            && Math.abs(small.width / small.height - 16 / 9) < 0.06 && big.radius > small.radius
+                            && t(4).x + t(4).width <= m.width + 0.5)
+                smoke.check("media: the fifth tile says " + (m.allPill ? m.allPill.label : "nothing"),
+                            m.allPill !== null && m.allPill.visible && m.allPill.label === qsTrId("game.media.all").arg(6)
+                            && m.allPill.Accessible.name === qsTrId("game.media.all_name").arg(6))
+                smoke.check("media: the tiles are one tab stop, each named",
+                            m.tileSet.activeFocusOnTab && !t(2).activeFocusOnTab
+                            && t(2).Accessible.name === qsTrId("game.media.shot").arg(3).arg(6))
+                smoke.check("media: only the five laid out asked for their thumbnails",
+                            m.pictures.state("s5", "thumb") === ""
+                            && [0, 1, 2, 3, 4].every(i => m.pictures.state("s" + i, "thumb") === "ready")
+                            && m.pictures.state("s0", "full") === "")
+                smoke.check("media: the slow picture waited on a quiet tile, then showed ("
+                            + m.pictures.took["s4|thumb"] + " ms)",
+                            s.slowSeen && m.pictures.took["s4|thumb"] >= 1400 && t(4).pictureShown)
+                // Answers for another game, a picture not asked for, a size not asked for.
+                const revision = m.pictures.revision
+                backend.mediaReady("steam-900005", "s0", "thumb", "C:/elsewhere.png", "")
+                backend.mediaReady(m.gameId, "s5", "thumb", "C:/elsewhere.png", "")
+                backend.mediaReady(m.gameId, "s0", "full", "C:/elsewhere.png", "")
+                smoke.check("media: answers for another game, id or size are ignored",
+                            m.pictures.revision === revision && m.pictures.path("s5", "thumb") === ""
+                            && m.pictures.path("s0", "full") === "")
+                // The slow one asked again: it waits on a quiet tile.
+                m.pictures.reload("s4", "thumb")
+            },
+            150,
+            () => {
+                const m = media(), slow = m.tileAt(4)
+                smoke.check("media: asked again, the slow picture waits on a quiet tile",
+                            slow.phase === "waiting" && slow.placeholderShown)
+                return waitUntil(() => m.tileAt(4).pictureShown, 4000)
+            },
+            () => {
+                const m = media()
+                smoke.check("media: then its picture shows", m.tileAt(4).pictureShown)
+                bringIntoView(m)
+                click(m.allPill)
+                // Right after the click the sixth is still on its way in.
+                smoke.check("media: All unfolds the mosaic, the new tile comes in after the others",
+                            m.unfolded && m.laidOut === 6 && m.tileAt(5).opacity < 0.5)
+                return waitUntil(() => tilesShown(m) === 6 && !m.growing && m.tileAt(5).pictureShown, 4000)
+            },
+            () => {
+                const m = media(), t5 = m.tileAt(5)
+                smoke.check("media: unfolded, all six show, the sixth under the mosaic, Show fewer after them",
+                            tilesShown(m) === 6 && t5.y >= m.mosaicH + Theme.mediaGap - 1 && m.foldButton.visible
+                            && m.foldButton.y >= t5.y + t5.height && m.height >= m.foldButton.y + m.foldButton.height - 0.5
+                            && m.allPill.opacity < 0.5)
+                smoke.shot("-tabs-media-unfolded")
+                // Scrolled down to "Show fewer", then folded: the mosaic comes back into view.
+                detail.scroller.contentY = Math.max(0, Math.min(detail.scroller.contentHeight - detail.scroller.height,
+                                                                m.foldButton.mapToItem(detail.scroller.contentItem, 0, 0).y
+                                                                - detail.scroller.height + 80))
+                click(m.foldButton)
+                return waitUntil(() => !m.unfolded && !m.growing && tilesShown(m) === 5 && shown(m.tileSet), 4000)
+            },
+            () => {
+                const m = media()
+                smoke.check("media: Show fewer folds back to five, the pill back, the mosaic in view",
+                            !m.unfolded && tilesShown(m) === 5 && m.allPill.visible && Math.abs(m.height - m.mosaicH) < 0.5
+                            && shown(m.tileSet))
+                // Less motion: all at once.
+                Theme.reducedMotion = true
+                m.unfold()
+                const atOnce = tilesShown(m) === 6 && !m.growing
+                m.fold()
+                Theme.reducedMotion = false
+                smoke.check("media: with less motion the tiles unfold at once", atOnce && tilesShown(m) === 5)
+                // The viewer, from the keyboard: the second tile.
+                bringIntoView(m)
+                m.tileSet.focusIndex = 0
+                m.tileSet.forceActiveFocus()
+                backend.smokeKey(Qt.Key_Right, 0)
+                smoke.check("media: Right moves the keyboard to the next tile, ringed",
+                            m.tileSet.focusIndex === 1 && m.tileAt(1).focused && Theme.keyboard
+                            && m.tileSet.Accessible.name.indexOf(qsTrId("game.media.shot").arg(2).arg(6)) > 0)
+                backend.smokeKey(Qt.Key_Return, 0)
+                smoke.check("viewer: Enter on a tile opens it, the page stays", viewer.open && detail.open)
+                s.thumbFirst = false
+                return waitUntil(() => {
+                    const slot = viewer.stage ? viewer.stage.slotOf(1) : null
+                    if (slot && slot.thumbShown && !slot.fullShown)
+                        s.thumbFirst = true
+                    return viewerOpen() && slot !== null && slot.fullShown
+                }, 5000)
+            },
+            () => {
+                const v = viewer.stage
+                backend.log("viewer: the thumbnail showed before the full picture: " + s.thumbFirst)
+                smoke.check("viewer: a dialog over the window on the second picture (" + v.counter.text + ")",
+                            v.index === 1 && v.counter.text === qsTrId("game.viewer.counter").arg(2).arg(6)
+                            && v.Accessible.role === Accessible.Dialog && Modals.top === viewer && hasFocus(v)
+                            && v.closeButton.Accessible.name === qsTrId("game.viewer.close")
+                            && v.prevButton.Accessible.name !== "" && v.allButton.Accessible.name === qsTrId("game.viewer.all"))
+                const slot = v.slotOf(1)
+                smoke.check("viewer: its full picture is in, laid inside the window",
+                            slot.fullShown && slot.box.x >= 0 && slot.box.y >= 0
+                            && slot.box.x + slot.box.width <= v.width && slot.box.y + slot.box.height <= v.strip.y)
+                backend.smokeKey(Qt.Key_Right, 0)
+                const right = v.index
+                backend.smokeKey(Qt.Key_Left, 0)
+                const left = v.index
+                const c = v.mapToItem(null, v.width / 2, v.height / 2)
+                backend.smokeWheel(c.x, c.y, -120, 0, 0)
+                smoke.check("viewer: Right, Left and a wheel notch move between pictures (" + right + ", " + left + ", "
+                            + v.index + ")", right === 2 && left === 1 && v.index === 2
+                            && v.counter.text === qsTrId("game.viewer.counter").arg(3).arg(6))
+                smoke.check("viewer: the full picture is asked for only around the one shown",
+                            ["s1", "s2", "s3"].every(id => v.pictures.state(id, "full") !== "")
+                            && v.pictures.state("s4", "full") === "" && v.pictures.state("s5", "full") === "")
+                v.go(5)
+                smoke.check("viewer: at the last picture the next arrow is gone", !v.nextButton.visible && v.prevButton.visible)
+                v.go(2)
+                click(v.allButton)
+                return waitUntil(() => v.gridValue > 0.99 && v.gridTileAt(5) !== null, 4000)
+            },
+            () => {
+                const v = viewer.stage
+                smoke.check("viewer: All at once shows the grid of six, the keyboard on the picture shown",
+                            v.mode === "grid" && v.gridTileAt(5) !== null && v.gridSet.activeFocus
+                            && v.gridSet.focusIndex === 2 && !v.strip.visible
+                            && v.counter.text === qsTrId("game.viewer.count", 6))
+                backend.smokeKey(Qt.Key_Right, 0)
+                backend.smokeKey(Qt.Key_Return, 0)
+                smoke.check("viewer: Enter in the grid shows that picture large",
+                            v.mode === "picture" && v.index === 3 && v.fromGrid)
+                backend.smokeKey(Qt.Key_Escape, 0)
+                smoke.check("viewer: Esc from a picture of the grid goes back to the grid",
+                            viewer.open && v.mode === "grid" && detail.open)
+                backend.smokeKey(Qt.Key_Escape, 0)
+                smoke.check("viewer: Esc in the grid closes the viewer, the page stays (" + viewer.open + ", " + detail.open + ", "
+                            + shell.activeFocusItem + ")", !viewer.open && detail.open)
+                return waitUntil(viewerGone, 4000)
+            },
+            () => {
+                const m = media()
+                smoke.check("viewer: closed, it keeps nothing and the keyboard is back on its tile ("
+                            + shell.activeFocusItem + ", " + m.tileSet.focusIndex + ")",
+                            viewer.stage === null && viewer.args === null && m.tileSet.activeFocus && m.tileSet.focusIndex === 1)
+                Theme.keyboard = false
+                click(m.tileAt(0))
+                return waitUntil(viewerOpen, 4000)
+            },
+            () => {
+                const v = viewer.stage
+                smoke.check("viewer: a click on the big tile opens the first picture, no previous arrow",
+                            v.index === 0 && !v.prevButton.visible && v.nextButton.visible)
+                const p = v.mapToItem(null, v.scrimPoint().x, v.scrimPoint().y)
+                backend.smokePointer(0, p.x, p.y)
+                backend.smokePointer(1, p.x, p.y)
+                backend.smokePointer(2, p.x, p.y)
+                smoke.check("viewer: a click on the scrim closes it", !viewer.open && detail.open)
+                return waitUntil(viewerGone, 4000)
+            },
+            // Twenty openings and closings: memory stays where it was. Trailers off meanwhile: the
+            // page's trailer stops under the viewer and starts again after it, and its own cycles
+            // are measured elsewhere (Smoke.qml, "trailers").
+            () => {
+                s.trailersWere = Theme.trailersOn
+                Theme.trailersOn = false
+                backend.smokePointer(0, 2, 2)
+                s.cycles = 0
+                gc()
+                s.memBefore = backend.smokeMemoryMb()
+                viewerCycler.start()
+                return "wait"
+            },
+            () => waitUntil(viewerGone, 4000),
+            () => {
+                gc()
+                const after = backend.smokeMemoryMb()
+                smoke.check("memory: twenty openings of the viewer, " + s.memBefore.toFixed(1) + " to "
+                            + after.toFixed(1) + " MB", after - s.memBefore < 12)
+                Theme.trailersOn = s.trailersWere
+                content("about").openViewer(2)
+                return waitUntil(() => viewerOpen() && viewer.stage.slotOf(2).fullShown, 4000)
+            },
+            1000,
+            () => { s.frames = 0 },
+            1500,
+            () => {
+                smoke.check("idle: the open viewer renders nothing while it rests (" + s.frames + " frames in 1.5 s)",
+                            s.frames <= 3)
+                viewer.close()
+                return waitUntil(viewerGone, 4000)
+            }
         ]
+    }
+    // Twenty openings and closings of the viewer, one every few frames.
+    Timer {
+        id: viewerCycler
+        interval: 160
+        repeat: true
+        onTriggered: {
+            if (s.viewer.open) {
+                s.viewer.close()
+                s.cycles += 1
+                if (s.cycles >= 20) {
+                    stop()
+                    Qt.callLater(s.next)
+                }
+            } else {
+                s.content("about").openViewer(s.cycles % 6)
+            }
+        }
     }
 
     function hostileSteps() {
@@ -628,6 +966,48 @@ Item {
                             bad.length === 0 && tabs.width <= detail.width
                             && detail.scroller.contentWidth === detail.scroller.width)
                 smoke.shot("-tabs-hostile")
+                const m = a.mediaItem
+                smoke.check("hostile media: thirty screenshots, five laid out (" + m.count + ")",
+                            m.count === 30 && m.laidOut === 5 && m.allPill !== null)
+                m.unfold()
+                return waitUntil(() => tilesShown(m) === 30 && !m.growing, 8000)
+            },
+            () => {
+                const a = content("about"), m = a.mediaItem
+                let inside = true
+                for (let i = 0; i < m.count; ++i) {
+                    const t = m.tileAt(i)
+                    if (t.mapToItem(tabs, t.width, 0).x > tabs.width + 0.5 || t.x < -0.5)
+                        inside = false
+                }
+                const bad = textsBehave(a)
+                smoke.check("hostile media: thirty tiles unfold inside the tabs" + (bad.length ? " (" + bad[0] + ")" : ""),
+                            tilesShown(m) === 30 && inside && bad.length === 0 && m.foldButton.visible
+                            && m.height >= m.foldButton.y + m.foldButton.height - 0.5)
+                a.openViewer(29)
+                return waitUntil(viewerOpen, 4000)
+            },
+            () => {
+                const v = viewer.stage
+                const strip = v.strip
+                const last = strip.itemAt(29)
+                smoke.check("hostile viewer: the last of thirty, its small picture in the strip's view ("
+                            + v.counter.text + ")",
+                            v.index === 29 && v.counter.text === qsTrId("game.viewer.counter").arg(30).arg(30)
+                            && strip.overflows && last.x >= 0 && last.x + last.width <= strip.width + 0.5)
+                v.showGrid()
+                return waitUntil(() => v.gridValue > 0.99 && v.gridTileAt(29) !== null, 4000)
+            },
+            () => {
+                const v = viewer.stage
+                smoke.check("hostile viewer: the grid holds all thirty, the last in view",
+                            v.mode === "grid" && v.gridTileAt(29) !== null && v.gridSet.focusIndex === 29
+                            && v.gridView.contentY > 0)
+                viewer.close()
+                return waitUntil(viewerGone, 4000)
+            },
+            () => {
+                content("about").mediaItem.fold()
                 return close()
             },
             () => s.walked()

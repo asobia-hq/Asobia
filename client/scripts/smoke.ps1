@@ -3,13 +3,13 @@
 # Exit code 0 when every check passed. Build first: cargo build --release.
 #
 # Usage (from the client folder):
-#   .\scripts\smoke.ps1 [normal|slow|fail|hostile|big] [-Lang ru|en] [-Seconds 360]
+#   .\scripts\smoke.ps1 [normal|slow|fail|hostile|big] [-Lang ru|en] [-Seconds 480]
 #   .\scripts\smoke.ps1 -All          every scenario, in English and Russian
 param(
     # The scenario comes first: it is what a positional argument names, as above.
     [ValidateSet('normal', 'slow', 'fail', 'hostile', 'big')][string]$Fake = 'normal',
     [string]$Lang = 'en',
-    [int]$Seconds = 360,
+    [int]$Seconds = 480,
     [switch]$All
 )
 $ErrorActionPreference = 'Stop'

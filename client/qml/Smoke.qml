@@ -258,8 +258,13 @@ Item {
     // smallest window. Saves ASOBIA_SMOKE_SHOT with "-tabs-<tab>-<theme>[-scrolled]",
     // "-tabs-calendar-dark" and "-light" (History's calendar with the keyboard on a day: its
     // ring and tooltip),
-    // "-tabs-empty-dark", "-tabs-error-dark", "-tabs-small-dark". ASOBIA_PROBE_ONLY=<name>:
-    // that picture only, one per run (see `page`). Trailers are off, so the art shows.
+    // "-tabs-empty-dark", "-tabs-error-dark", "-tabs-small-dark"; About's screenshots:
+    // "-tabs-media-dark" and "-light" (the mosaic in view), "-tabs-media-unfolded-dark", the
+    // viewer over the window "-viewer-dark", "-viewer-light" and its grid "-viewer-grid-dark",
+    // Paper Comet's pictures that could not be had "-tabs-media-errors-dark",
+    // and in the smallest window "-tabs-media-small-dark" and "-viewer-small-dark".
+    // ASOBIA_PROBE_ONLY=<name>: that picture only, one per run (see `page`). Trailers are off,
+    // so the art shows.
     Item {
         id: tabsShots
         property var steps: []
@@ -283,6 +288,24 @@ Item {
             if (typeof item.forceLayout === "function")
                 item.forceLayout()
         }
+        function aboutOf() {
+            return detail.tabsLoader.item.aboutPane.item
+        }
+        function mediaOf() {
+            return aboutOf().mediaItem
+        }
+        // About with its mosaic in view (a few lines of the description over it), or with the
+        // end of the unfolded grid in view.
+        function showMedia(end) {
+            detail.tab = "about"
+            Qt.callLater(() => {
+                layoutAll(detail.tabsLoader.item)
+                const m = mediaOf()
+                const top = m.mapToItem(detail.scroller.contentItem, 0, 0).y
+                const y = end ? top + m.height - detail.scroller.height + 64 : top - 200
+                detail.scroller.contentY = Math.max(0, Math.min(detail.scroller.contentHeight - detail.scroller.height, y))
+            })
+        }
         function show(tab, scrolled) {
             detail.tab = tab
             Qt.callLater(() => {
@@ -301,7 +324,19 @@ Item {
                 400, open("steam-900001"),
                 2000, () => show("about", false),
                 600, () => grab("-tabs-about-dark"),
-                () => show("about", true),
+                // The screenshots: the mosaic, unfolded, the viewer and its grid.
+                () => showMedia(false),
+                1500, () => grab("-tabs-media-dark"),
+                () => mediaOf().unfold(),
+                900, () => showMedia(true),
+                600, () => grab("-tabs-media-unfolded-dark"),
+                () => { mediaOf().fold(); showMedia(false) },
+                900, () => aboutOf().openViewer(2),
+                1500, () => grab("-viewer-dark"),
+                () => smoke.shell.mediaViewer.stage.showGrid(),
+                1200, () => grab("-viewer-grid-dark"),
+                () => smoke.shell.mediaViewer.close(),
+                800, () => show("about", true),
                 600, () => grab("-tabs-about-dark-scrolled"),
                 () => show("history", false),
                 600, () => grab("-tabs-history-dark"),
@@ -331,6 +366,12 @@ Item {
                 600, () => grab("-tabs-saves-dark"),
                 () => { Theme.setDark(false, false); show("about", false) },
                 900, () => grab("-tabs-about-light"),
+                () => showMedia(false),
+                900, () => grab("-tabs-media-light"),
+                () => aboutOf().openViewer(2),
+                1500, () => grab("-viewer-light"),
+                () => smoke.shell.mediaViewer.close(),
+                800,
                 () => show("history", false),
                 600, () => grab("-tabs-history-light"),
                 () => show("saves", false),
@@ -344,6 +385,16 @@ Item {
                 1800, () => show("about", false),
                 600, () => grab("-tabs-error-dark"),
                 close,
+                // Paper Comet's pictures that could not be had, the keyboard on one: its ring and words.
+                1200, open("steam-900002"),
+                1800, () => showMedia(false),
+                900, () => {
+                    Theme.keyboard = true
+                    mediaOf().tileSet.focusIndex = 1
+                    mediaOf().tileSet.forceActiveFocus()
+                },
+                1200, () => grab("-tabs-media-errors-dark"),
+                () => { Theme.keyboard = false; close() },
                 1200, () => { smoke.shell.width = 960; smoke.shell.height = 600 },
                 600, open("steam-900001"),
                 1800, () => show("history", false),
@@ -353,6 +404,10 @@ Item {
                     detail.scroller.contentY = h.calendarItem.mapToItem(detail.scroller.contentItem, 0, 0).y - 220
                 },
                 600, () => grab("-tabs-small-dark"),
+                () => showMedia(false),
+                1200, () => grab("-tabs-media-small-dark"),
+                () => aboutOf().openViewer(4),
+                2500, () => grab("-viewer-small-dark"),
                 800, () => smoke.finish()
             ]
             next()
@@ -684,6 +739,9 @@ Item {
                 pickerBench.begin()
             if (smoke.probe === "card")
                 cardProbe.start()
+            // ASOBIA_PROBE=tabswalk: only the game page tabs' walk (SmokeTabs.qml), for working on it.
+            if (smoke.probe === "tabswalk")
+                tabsWalk.begin(() => smoke.finish())
             if (smoke.probe !== "")
                 return
             if (smoke.fake === "fail" && !smoke.retried) {
