@@ -144,6 +144,9 @@ pub mod codes {
     pub const RESTORE_FAILED: Code = code(2008, "saves.restore_failed", true);
     /// 1.6: the vault could not be opened or read just now.
     pub const VAULT_UNAVAILABLE: Code = code(2009, "saves.vault_unavailable", true);
+    /// 1.7: `saves.snapshot` looked at every place the saves can be and found no file: no
+    /// empty copy is made.
+    pub const NO_SAVES_FOUND: Code = code(2010, "saves.no_saves_found", false);
 
     // ----- 3xxx: launch (protocol 1.4) ------------------------------------------
     // 3001 to 3014 and 3018 are the launch pipeline's own
@@ -230,6 +233,7 @@ pub mod codes {
         SCAN_INCOMPLETE,
         RESTORE_FAILED,
         VAULT_UNAVAILABLE,
+        NO_SAVES_FOUND,
         LAUNCH_ALREADY_RUNNING,
         LAUNCH_NO_PLAN,
         LAUNCH_UNSUPPORTED_PLAN,

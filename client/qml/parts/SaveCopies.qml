@@ -224,6 +224,8 @@ QtObject {
         case "saves.nothing_to_undo": return qsTrId("saves.error.nothing_to_undo")
         //% "I don't know where this game keeps its saves."
         case "saves.unknown_paths": return qsTrId("saves.error.unknown_paths")
+        //% "I found no saves of this game, so there is nothing to copy."
+        case "saves.no_saves_found": return qsTrId("saves.error.no_saves_found")
         //% "This copy is no longer there."
         case "saves.unknown_snapshot": return qsTrId("saves.error.unknown_snapshot")
         //% "The copies cannot be read right now. Try again in a moment."

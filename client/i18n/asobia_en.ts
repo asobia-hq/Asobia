@@ -303,18 +303,6 @@
             <source>Save snapshots</source>
             <translation>Save snapshots</translation>
         </message>
-        <message id="game.snapshots_soon">
-            <source>Save snapshots come in the first version</source>
-            <translation>Save snapshots come in the first version</translation>
-        </message>
-        <message id="game.mods">
-            <source>Mods</source>
-            <translation>Mods</translation>
-        </message>
-        <message id="game.mods_soon">
-            <source>Mods are still a plan</source>
-            <translation>Mods are still a plan</translation>
-        </message>
         <message id="game.folder">
             <source>Game folder</source>
             <translation>Game folder</translation>
@@ -1214,6 +1202,10 @@
         <message id="saves.error.unknown_paths">
             <source>I don&apos;t know where this game keeps its saves.</source>
             <translation>I don&apos;t know where this game keeps its saves.</translation>
+        </message>
+        <message id="saves.error.no_saves_found">
+            <source>I found no saves of this game, so there is nothing to copy.</source>
+            <translation>I found no saves of this game, so there is nothing to copy.</translation>
         </message>
         <message id="saves.error.unknown_snapshot">
             <source>This copy is no longer there.</source>

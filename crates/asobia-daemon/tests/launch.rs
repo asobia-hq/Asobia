@@ -894,6 +894,42 @@ fn a_copy_on_request_is_made_with_its_label_and_never_while_the_game_runs() {
     stop(&stop_flag, daemon);
 }
 
+/// `saves.snapshot` with every save gone (the game's own folder and Steam Cloud's): the job
+/// fails with `saves.no_saves_found` and no empty copy is kept. Found on the author's library,
+/// 03.12.2026: a game not installed got a copy of 0 files, announced as made.
+#[test]
+fn a_copy_on_request_with_no_save_file_is_refused_not_kept_empty() {
+    let s = setup("nosaves", true);
+    with_steam_cloud(&s);
+    std::fs::remove_file(s.steam.join("steamapps/common/Fake Ten/saves/slot1.sav")).unwrap();
+    std::fs::remove_file(s.steam.join("userdata/1001/10/remote/profile.dat")).unwrap();
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let asked = client
+        .call::<SavesSnapshot>(&SnapshotParams {
+            game: GameId("steam-10".into()),
+            label: None,
+        })
+        .unwrap();
+    let end = job_end(&mut heard, &events, &asked.job);
+    assert_eq!(end.state, JobState::Failed);
+    assert_eq!(
+        end.error.map(|e| e.kind),
+        Some("saves.no_saves_found".to_owned())
+    );
+    assert!(
+        client
+            .call::<SavesList>(&game("steam-10"))
+            .unwrap()
+            .snapshots
+            .is_empty()
+    );
+    client.close();
+    stop(&stop_flag, daemon);
+}
+
 /// A restore cut off by a crash leaves its journal in the vault. The daemon settles it
 /// at start (after the first scan), so the game is never left refused.
 #[test]

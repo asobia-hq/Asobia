@@ -450,7 +450,7 @@ impl Launcher {
     }
 
     /// The copy itself: a scan, and a snapshot of kind "manual" unless the files equal the
-    /// newest copy (then `None`). A scan that missed files still makes a copy, marked as
+    /// newest copy (then `None`) or there is no file at all (refused, `saves.no_saves_found`). A scan that missed files still makes a copy, marked as
     /// missing files, as a launch that allows it does.
     fn run_snapshot(
         &self,
@@ -460,6 +460,16 @@ impl Launcher {
     ) -> Result<Option<SnapshotSummary>, RpcError> {
         let log = &self.setup.log;
         let report = asobia_launch_host::saves::scan(&work.home, &work.saves);
+        // No file anywhere: no empty copy (it would hold nothing and still read as "copied").
+        // Saves can outlive the game's install (documents, Steam Cloud), so a game that is
+        // not installed is copied as any other; only a scan that found nothing is refused.
+        if report.files.is_empty() {
+            return Err(RpcError::new(if report.looks_complete() {
+                codes::NO_SAVES_FOUND
+            } else {
+                codes::SCAN_INCOMPLETE
+            }));
+        }
         let vault = Vault::open_or_create(&self.setup.vault_dir).map_err(|e| {
             log.line(&format!("saves: the vault could not be opened: {e}"));
             RpcError::new(codes::VAULT_UNAVAILABLE)

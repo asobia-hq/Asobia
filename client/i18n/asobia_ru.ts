@@ -307,18 +307,6 @@
             <source>Save snapshots</source>
             <translation>Копии сохранений</translation>
         </message>
-        <message id="game.snapshots_soon">
-            <source>Save snapshots come in the first version</source>
-            <translation>Копии сохранений появятся в первой версии</translation>
-        </message>
-        <message id="game.mods">
-            <source>Mods</source>
-            <translation>Моды</translation>
-        </message>
-        <message id="game.mods_soon">
-            <source>Mods are still a plan</source>
-            <translation>Моды пока в планах</translation>
-        </message>
         <message id="game.folder">
             <source>Game folder</source>
             <translation>Папка игры</translation>
@@ -1222,6 +1210,10 @@
         <message id="saves.error.unknown_paths">
             <source>I don&apos;t know where this game keeps its saves.</source>
             <translation>Не знаю, где эта игра хранит сохранения.</translation>
+        </message>
+        <message id="saves.error.no_saves_found">
+            <source>I found no saves of this game, so there is nothing to copy.</source>
+            <translation>Не нашёл сохранений этой игры, копировать нечего.</translation>
         </message>
         <message id="saves.error.unknown_snapshot">
             <source>This copy is no longer there.</source>
