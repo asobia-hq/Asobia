@@ -2008,7 +2008,7 @@ Item {
                                 detail.playButton.icon === "download" && detail.playButton.label === qsTrId("game.download"))
                     // A game that is not installed has no folder to show: the button is not offered.
                     smoke.check("folder: a game that is not installed does not offer its folder",
-                                !detail.folderButton.visible)
+                                !detail.folderButton.visible && !smoke.shell.installedNow(smoke.shell.selected))
                     // The fake daemon only counts the call: nothing is opened, no store starts.
                     if (smoke.shell.selected && smoke.shell.selected.gameId === "steam-900003")
                         detail.playButton.clicked()
@@ -2032,7 +2032,9 @@ Item {
                         return undefined
                     const button = smoke.shell.gamePage.folderButton
                     smoke.check("folder: an installed game offers its folder",
-                                smoke.backend.canOpenFolder && button.visible)
+                                smoke.backend.canOpenFolder && button.visible && smoke.shell.installedNow(smoke.shell.selected))
+                    smoke.check("folder: the library's load count is known (" + smoke.backend.libraryRevision + ")",
+                                smoke.backend.libraryRevision >= 1)
                     smoke.check("folder: nothing is asked before the press", smoke.backend.smokeFolderCalls() === "")
                     button.clicked()
                     return waitFor(() => smoke.backend.smokeFolderCalls() !== "", 5000)

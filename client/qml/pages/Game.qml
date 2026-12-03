@@ -968,7 +968,7 @@ FocusScope {
                             // game that is installed: a game that is not has no folder to show.
                             IconButton {
                                 id: folderButton
-                                visible: detail.installed
+                                visible: detail.shell.installedNow(detail.game)
                                 size: 56
                                 variant: "tonal"
                                 icon: "folder_open"

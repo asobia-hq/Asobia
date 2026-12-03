@@ -697,6 +697,15 @@ Window {
         //% "Opening the download of “%1” in its store"
         notify(qsTrId("shell.installing").arg(game.name), "download")
     }
+    // Whether the game is installed now: the library's row as the last load left it (a scan
+    // may have found it gone since the page opened), else what the page opened with.
+    function installedNow(game) {
+        if (!game)
+            return false
+        appBackend.libraryRevision
+        const state = appBackend.isInstalled(game.gameId)
+        return state < 0 ? game.installed !== false : state === 1
+    }
     // The game page's folder button: the daemon shows the game's install folder.
     function openFolder(game) {
         if (game)

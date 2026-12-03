@@ -99,6 +99,9 @@ pub mod qobject {
         // The daemon shows a game's folder in the file manager (`game.open_folder`; protocol
         // 1.7, feature `open_folder`): the game page's folder button.
         #[qproperty(bool, can_open_folder, cxx_name = "canOpenFolder")]
+        // Counts the times the library was loaded again (a scan may change which games are
+        // installed): QML reads it so what depends on `isInstalled` is worked out again.
+        #[qproperty(i32, library_revision, cxx_name = "libraryRevision")]
         type Backend = super::BackendRust;
     }
 
@@ -935,6 +938,7 @@ pub struct BackendRust {
     can_history: bool,
     can_about: bool,
     can_open_folder: bool,
+    library_revision: i32,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
     setting_queue: Option<std::sync::mpsc::Sender<SettingJob>>,
@@ -1013,6 +1017,7 @@ impl Default for BackendRust {
             can_history: false,
             can_about: false,
             can_open_folder: false,
+            library_revision: 0,
             setting_queue: None,
             hide_not_installed: false,
             hidden_accounts: Vec::new(),
@@ -1540,6 +1545,8 @@ impl qobject::Backend {
         self.as_mut().set_can_history(can_history);
         self.as_mut().set_can_about(can_about);
         self.as_mut().set_can_open_folder(can_open_folder);
+        let revision = self.library_revision.saturating_add(1);
+        self.as_mut().set_library_revision(revision);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
         self.as_mut().set_error_kind(QString::default());

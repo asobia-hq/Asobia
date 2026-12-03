@@ -7,7 +7,18 @@
 //! the window sends. It is opened only when it is, right now, an absolute path to a
 //! plain folder: a link, a junction or a file is refused (`library.folder_refused`), so
 //! a link someone planted in a game's folder cannot take the file manager somewhere else.
-//! The folder's own entry is what is checked; the folders above it are the user's.
+//! The folder's own entry is what is checked; the folders above it are the user's: a junction
+//! on the way (a Steam library moved to another drive) stays allowed, on purpose.
+//!
+//! Before the disk is touched the path must be on this computer's own drives (the policy of
+//! `add.not_local`, `asobia_platform::game_file::is_plain_local_path`): a game's folder can
+//! come from `games.json`, and a network share or a device path would make Windows talk to
+//! another machine (and send the user's credentials) just by looking at it. A last part that
+//! ends in a class id (`Demo.{645FF040-...}`) is refused too: the Shell shows such a folder as
+//! the namespace the id names (the Recycle Bin, say), not as the folder. A `desktop.ini`
+//! that redirects a folder needs a registered extension (a registry write), so it is out of
+//! reach here and not checked. The Windows opener fixes the Shell's class to `Folder`, so a
+//! program swapped in for the folder after the check is never run.
 //!
 //! Nothing here is logged with a path: the log has no user names.
 
@@ -15,6 +26,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use asobia_platform::game_file::is_plain_local_path;
 use asobia_platform::links;
 use asobia_platform::opener::Opener;
 use asobia_rpc::RpcError;
@@ -63,7 +75,8 @@ pub fn open_folder(
 
 /// `path` when it is an absolute path to a real folder.
 fn plain_folder(path: &Path) -> Result<PathBuf, RpcError> {
-    if !path.is_absolute() {
+    let local = path.to_str().is_some_and(is_plain_local_path);
+    if !local || ends_in_class_id(path) {
         return Err(RpcError::new(codes::FOLDER_REFUSED));
     }
     match fs::symlink_metadata(path) {
@@ -72,6 +85,26 @@ fn plain_folder(path: &Path) -> Result<PathBuf, RpcError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(RpcError::new(codes::FOLDER_MISSING)),
         Err(_) => Err(RpcError::new(codes::FOLDER_NOT_OPENED)),
     }
+}
+
+/// The last part's extension is a class id in braces (`Demo.{645FF040-5081-101B-9F08-00AA002F954E}`).
+fn ends_in_class_id(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let Some(id) = ext.strip_prefix('{').and_then(|e| e.strip_suffix('}')) else {
+        return false;
+    };
+    // 8-4-4-4-12 hexadecimal digits.
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 #[cfg(test)]
@@ -101,6 +134,45 @@ mod tests {
             "library.folder_refused"
         );
         assert_eq!(kind(plain_folder(Path::new(""))), "library.folder_refused");
+    }
+
+    #[test]
+    fn a_network_share_or_a_device_path_is_refused_before_the_disk_is_touched() {
+        for odd in [
+            r"\\server\share\Demo",
+            "//server/share/Demo",
+            r"\\?\C:\Games\Demo",
+            r"\\.\C:\Games\Demo",
+            r"\??\C:\Games\Demo",
+            r"C:\Games\..\Demo",
+            r"C:\Games\Demo:stream",
+        ] {
+            assert_eq!(
+                kind(plain_folder(Path::new(odd))),
+                "library.folder_refused",
+                "{odd}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_ending_in_a_class_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir
+            .path()
+            .join("Demo.{645FF040-5081-101B-9F08-00AA002F954E}");
+        fs::create_dir(&bin).unwrap();
+        assert_eq!(kind(plain_folder(&bin)), "library.folder_refused");
+        // Braces that are not a class id are an ordinary name.
+        let plain = dir.path().join("Demo.{not-an-id}");
+        fs::create_dir(&plain).unwrap();
+        assert!(plain_folder(&plain).is_ok());
+        assert!(ends_in_class_id(Path::new(
+            "x.{645ff040-5081-101b-9f08-00aa002f954e}"
+        )));
+        assert!(!ends_in_class_id(Path::new(
+            "{645FF040-5081-101B-9F08-00AA002F954E}"
+        )));
     }
 
     #[test]

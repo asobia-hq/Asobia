@@ -14,7 +14,7 @@
 //!
 //! | OS | How |
 //! |---|---|
-//! | Windows | `ShellExecuteExW` with the verb `open`, no error dialogs (`SEE_MASK_FLAG_NO_UI`), on a thread with COM set up as the call asks |
+//! | Windows | `ShellExecuteExW` with the verb `open`, no error dialogs (`SEE_MASK_FLAG_NO_UI`), on a thread with COM set up as the call asks; a folder with the class fixed to `Folder` (`SEE_MASK_CLASSNAME`), so a program swapped in for it is never run |
 //! | Linux | `xdg-open <link>` in the background (not waited for) |
 //! | macOS | `open <link>` in the background |
 
@@ -67,7 +67,7 @@ impl Opener for SystemOpener {
     }
 
     fn open_folder(&self, folder: &Path) -> io::Result<()> {
-        os::open(folder.as_os_str())
+        os::open_folder(folder.as_os_str())
     }
 }
 
@@ -82,7 +82,8 @@ mod os {
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
     use windows_sys::Win32::UI::Shell::{
-        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+        SEE_MASK_CLASSNAME, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+        ShellExecuteExW,
     };
 
     /// `SW_SHOWNORMAL`: the store's window opens as it usually does.
@@ -92,8 +93,23 @@ mod os {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// The Shell's own class of folders (`HKCR\Folder`): with it a name is only ever
+    /// shown as a folder, never run, whatever it ends in.
+    pub(super) const FOLDER_CLASS: &str = "Folder";
+
     pub(super) fn open(target: &OsStr) -> io::Result<()> {
+        execute(target, None)
+    }
+
+    /// Shows a folder and nothing else: the class is fixed to `Folder`, so if the path
+    /// was swapped for a program after it was checked, the Shell does not run it.
+    pub(super) fn open_folder(target: &OsStr) -> io::Result<()> {
+        execute(target, Some(FOLDER_CLASS))
+    }
+
+    fn execute(target: &OsStr, class: Option<&str>) -> io::Result<()> {
         let verb = wide("open");
+        let class_name = class.map(wide);
         // A NUL inside would cut the name short: refused, never opened.
         if target.encode_wide().any(|unit| unit == 0) {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -113,8 +129,15 @@ mod os {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             // Wait until the link is handed over (the thread may end right
             // after), and never show an error dialog from the daemon.
-            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            fMask: SEE_MASK_NOASYNC
+                | SEE_MASK_FLAG_NO_UI
+                | if class_name.is_some() {
+                    SEE_MASK_CLASSNAME
+                } else {
+                    0
+                },
             lpVerb: verb.as_ptr(),
+            lpClass: class_name.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
             lpFile: file.as_ptr(),
             nShow: SHOW_NORMAL,
             ..Default::default()
@@ -147,6 +170,10 @@ mod os {
         "/bin/xdg-open",
     ];
 
+    pub(super) fn open_folder(target: &OsStr) -> io::Result<()> {
+        open(target)
+    }
+
     pub(super) fn open(target: &OsStr) -> io::Result<()> {
         let program = OPENERS
             .iter()
@@ -160,6 +187,27 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder never goes the way a link goes: the folder function is its own, and a
+    /// fake opener that only takes links opens no folder.
+    #[test]
+    fn a_folder_has_its_own_opening_and_a_link_only_fake_refuses_it() {
+        struct LinksOnly;
+        impl Opener for LinksOnly {
+            fn open(&self, _link: &StoreLink) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let refused = LinksOnly.open_folder(Path::new("/games/demo")).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_folder_function_fixes_the_shell_class() {
+        // Not called against the real Shell: only that the class is the folder class.
+        assert_eq!(os::FOLDER_CLASS, "Folder");
+    }
 
     #[test]
     fn only_strict_steam_ids_make_a_link() {
