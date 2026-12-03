@@ -10,6 +10,10 @@
 //! | Saltwind Harbor (`steam-900005`) | three short sessions | `net.unavailable` |
 //! | the other games | three short sessions | Steam games: text; others: none |
 //!
+//! `game.open_folder` records the game it is asked about and opens nothing. An installed game
+//! answers `{}`; a game that is not installed `library.not_installed`; in the `hostile` mode
+//! the markup game's folder is `library.folder_missing`.
+//!
 //! The text is Russian when `lang` starts with `ru`, English otherwise. The hostile mode's
 //! game with markup in its title gets sessions with odd but valid values (the epoch, a
 //! zero-length one, 31 days played, one that runs since a year, one far in the future) and
@@ -17,10 +21,12 @@
 //! controls, a control character, full lists. A real daemon cleans all of that
 //! (`crates/asobia-daemon/src/plain_text.rs`); the fake does not, on purpose.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use asobia_rpc::error::codes;
-use asobia_rpc::methods::library::GameSummary;
+use asobia_rpc::method::NoResult;
+use asobia_rpc::methods::GameRef;
+use asobia_rpc::methods::library::{GameOpenFolder, GameSummary};
 use asobia_rpc::methods::tabs::{
     AboutText, GameAbout, GameAboutParams, GameAboutResult, GameSessions, GameSessionsParams,
     GameSessionsResult, PlaySession,
@@ -41,10 +47,41 @@ const NO_ABOUT: &str = "steam-900003";
 /// The game whose text cannot be fetched.
 const ABOUT_FAILS: &str = "steam-900005";
 
-/// Adds `game.sessions` and `game.about` to `router`.
+/// The games `game.open_folder` was asked about, in order (the smoke test reads them).
+static FOLDER_CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The games the fake daemon was asked to show the folder of, in order.
+pub fn folder_calls() -> Vec<String> {
+    FOLDER_CALLS.lock().map(|c| c.clone()).unwrap_or_default()
+}
+
+/// `game.open_folder`: records the call of a game that is installed; opens nothing.
+fn open_folder(
+    library: &[GameSummary],
+    mode: Mode,
+    params: &GameRef,
+) -> Result<NoResult, RpcError> {
+    let game = find(library, &params.game.0)?;
+    if !game.installed {
+        return Err(RpcError::new(codes::NOT_INSTALLED));
+    }
+    if mode == Mode::Hostile && game.id.0 == HOSTILE_MARKUP_ID {
+        return Err(RpcError::new(codes::FOLDER_MISSING));
+    }
+    if let Ok(mut calls) = FOLDER_CALLS.lock() {
+        calls.push(game.id.0);
+    }
+    Ok(NoResult {})
+}
+
+/// Adds `game.sessions`, `game.about` and `game.open_folder` to `router`.
 pub fn methods(router: Router, library: Arc<Vec<GameSummary>>, mode: Mode) -> Router {
     let sessions_library = Arc::clone(&library);
+    let folder_library = Arc::clone(&library);
     router
+        .method::<GameOpenFolder, _>(move |params: GameRef, _| {
+            open_folder(&folder_library, mode, &params)
+        })
         .method::<GameSessions, _>(move |params: GameSessionsParams, _| {
             let game = find(&sessions_library, &params.game.0)?;
             Ok(sessions(

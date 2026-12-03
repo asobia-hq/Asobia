@@ -174,6 +174,14 @@ QtObject {
         case "net.unavailable": return qsTrId("error.net_unavailable")
         //% "I asked the store a lot just now. Try again in a minute."
         case "net.rate_limited": return qsTrId("error.net_rate_limited")
+        //% "This game isn't installed, so it has no folder yet."
+        case "library.not_installed": return qsTrId("error.not_installed")
+        //% "I can't find the game's folder. Was it moved?"
+        case "library.folder_missing": return qsTrId("error.folder_missing")
+        //% "I won't open that folder: it only points somewhere else."
+        case "library.folder_refused": return qsTrId("error.folder_refused")
+        //% "I couldn't open the folder. Try again in a moment."
+        case "library.folder_not_opened": return qsTrId("error.folder_not_opened")
         //% "Something went wrong."
         default: return qsTrId("error.unknown")
         }

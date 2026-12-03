@@ -307,10 +307,6 @@
             <source>Game folder</source>
             <translation>Game folder</translation>
         </message>
-        <message id="game.folder_soon">
-            <source>Opening folders comes later</source>
-            <translation>Opening folders comes later</translation>
-        </message>
         <message id="game.menu">
             <source>Game menu</source>
             <translation>Game menu</translation>
@@ -1496,6 +1492,26 @@
         <message id="error.net_rate_limited">
             <source>I asked the store a lot just now. Try again in a minute.</source>
             <translation>I asked the store a lot just now. Try again in a minute.</translation>
+        </message>
+        <message id="error.not_installed">
+            <source>This game isn&apos;t installed, so it has no folder yet.</source>
+            <translation>This game isn&apos;t installed, so it has no folder yet.</translation>
+        </message>
+        <message id="error.folder_missing">
+            <source>I can&apos;t find the game&apos;s folder. Was it moved?</source>
+            <translation>I can&apos;t find the game&apos;s folder. Was it moved?</translation>
+        </message>
+        <message id="error.folder_refused">
+            <source>I won&apos;t open that folder: it only points somewhere else.</source>
+            <translation>I won&apos;t open that folder: it only points somewhere else.</translation>
+        </message>
+        <message id="error.folder_not_opened">
+            <source>I couldn&apos;t open the folder. Try again in a moment.</source>
+            <translation>I couldn&apos;t open the folder. Try again in a moment.</translation>
+        </message>
+        <message id="shell.no_folder">
+            <source>This Asobia service can&apos;t open folders yet.</source>
+            <translation>This Asobia service can&apos;t open folders yet.</translation>
         </message>
         <message id="game.tabs">
             <source>Game sections</source>

@@ -39,6 +39,7 @@
 //! | `saves.overview` (1.6) | [`NoParams`](crate::method::NoParams) | [`saves::SavesOverviewResult`] |
 //! | `game.sessions` (1.7) | [`tabs::GameSessionsParams`] | [`tabs::GameSessionsResult`] |
 //! | `game.about` (1.7) | [`tabs::GameAboutParams`] | [`tabs::GameAboutResult`] |
+//! | `game.open_folder` (1.7) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `saves.pin` (1.6) | [`saves::PinParams`] | [`NoResult`](crate::method::NoResult) |
 //!
 //! | Event | Payload |

@@ -164,6 +164,8 @@ pub fn start_with(
             // The History and About tabs (protocol 1.7): made-up answers, `fake_tabs.rs`.
             crate::daemon_link::FEATURE_HISTORY.into(),
             crate::daemon_link::FEATURE_ABOUT.into(),
+            // The game page's folder button (protocol 1.7): recorded, nothing opens.
+            crate::daemon_link::FEATURE_OPEN_FOLDER.into(),
         ],
     };
     let server = Server::new(router(mode, stream), info);

@@ -185,6 +185,25 @@ impl Library {
         true
     }
 
+    /// The folder a game is installed in, as its installed copy names it (a Steam
+    /// library's `steamapps/common/<installdir>`, a game added by hand: its own
+    /// folder). `Ok(None)`: the game has no installed copy. `Err(None)` for a game the
+    /// library does not show, `Err(Some(e))` when the store could not be read.
+    pub fn install_dir(&self, id: &GameId) -> Result<Option<String>, Option<StoreError>> {
+        if !self.view().games.iter().any(|g| &g.id == id) {
+            return Err(None);
+        }
+        let key = GameKey::new(id.0.clone()).map_err(|_| None)?;
+        let copies = self.store.read(|r| r.copies_of_game(&key)).map_err(Some)?;
+        Ok(copies
+            .iter()
+            .filter(|c| c.removed_at.is_none() && c.record.kind.is_playable())
+            .find_map(|c| match &c.record.install {
+                InstallState::Installed(install) => Some(install.dir.as_str().to_owned()),
+                _ => None,
+            }))
+    }
+
     /// The Steam app of a game the window shows: `None` for a game in the
     /// library that has no Steam copy; `Err(None)` for a game the library
     /// does not show (`library.unknown_game`), `Err(Some(e))` when the store

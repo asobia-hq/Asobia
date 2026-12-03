@@ -29,7 +29,7 @@ use asobia_rpc::error::{codes, looks_like_method_name};
 use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::handshake::HelloResult;
 use asobia_rpc::methods::library::{
-    GameDetails, GameGet, GameInstall, GameSummary, GameTrailer, GameTrailerParams,
+    GameDetails, GameGet, GameInstall, GameOpenFolder, GameSummary, GameTrailer, GameTrailerParams,
     GameTrailerResult, LibraryList, LibraryListParams, LibraryListResult,
 };
 use asobia_rpc::methods::media::{
@@ -71,7 +71,9 @@ pub const GAME_ACTIONS_MINOR: u32 = 6;
 pub const FEATURE_HISTORY: &str = "history";
 /// The hello feature of a daemon that answers `game.about` (protocol 1.7).
 pub const FEATURE_ABOUT: &str = "about";
-/// The minor version of `game.sessions` and `game.about` (1.7).
+/// The hello feature of a daemon that answers `game.open_folder` (protocol 1.7).
+pub const FEATURE_OPEN_FOLDER: &str = "open_folder";
+/// The minor version of `game.sessions`, `game.about` and `game.open_folder` (1.7).
 pub const TABS_MINOR: u32 = 7;
 
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
@@ -130,6 +132,22 @@ pub fn install(link: &Link, id: &str) -> Result<(), LinkError> {
     };
     link.client
         .call::<GameInstall>(&params)
+        .map(drop)
+        .map_err(LinkError::Call)
+}
+
+/// Whether the daemon shows a game's folder (protocol 1.7, feature `open_folder`).
+pub fn can_open_folder(link: &Link) -> bool {
+    supports_since(link, TABS_MINOR, FEATURE_OPEN_FOLDER)
+}
+
+/// `game.open_folder`: the daemon shows the game's install folder in the file manager.
+pub fn open_folder(link: &Link, id: &str) -> Result<(), LinkError> {
+    let params = GameRef {
+        game: GameId(id.to_owned()),
+    };
+    link.client
+        .call::<GameOpenFolder>(&params)
         .map(drop)
         .map_err(LinkError::Call)
 }
@@ -818,6 +836,28 @@ mod tests {
         link.hello.protocol.minor = 7;
         link.hello.features.clear();
         assert!(!can_history(&link) && !can_about(&link));
+    }
+
+    #[test]
+    fn the_folder_button_asks_only_from_protocol_1_7_and_only_for_an_installed_game() {
+        let mut link = fake();
+        assert!(can_open_folder(&link));
+        open_folder(&link, "steam-900001").unwrap();
+        assert!(crate::fake_tabs::folder_calls().contains(&"steam-900001".to_owned()));
+        assert_eq!(
+            open_folder(&link, "steam-900003").unwrap_err().kind(),
+            "library.not_installed"
+        );
+        assert_eq!(
+            open_folder(&link, "nope").unwrap_err().kind(),
+            "library.unknown_game"
+        );
+        assert!(!crate::fake_tabs::folder_calls().contains(&"steam-900003".to_owned()));
+        link.hello.protocol.minor = 6;
+        assert!(!can_open_folder(&link));
+        link.hello.protocol.minor = 7;
+        link.hello.features.clear();
+        assert!(!can_open_folder(&link));
     }
 
     /// Red team: an error kind from the daemon that is no key is not passed on.

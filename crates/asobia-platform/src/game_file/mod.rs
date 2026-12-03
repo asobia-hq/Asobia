@@ -233,8 +233,20 @@ fn program(
 /// past the drive's, which would name an alternate data stream of a file
 /// (`notes.txt:game.exe`), a program hidden inside another file.
 fn plain_local(host: &LocalHost, path: &str) -> bool {
-    HostPath::new(path).is_local_absolute(host.os())
-        && (host.os() != HostOs::Windows || !path.get(2..).is_some_and(|rest| rest.contains(':')))
+    plain_local_on(host.os(), path)
+}
+
+fn plain_local_on(os: HostOs, path: &str) -> bool {
+    HostPath::new(path).is_local_absolute(os)
+        && (os != HostOs::Windows || !path.get(2..).is_some_and(|rest| rest.contains(':')))
+}
+
+/// The policy of `add.not_local` for any caller (a game's folder too): a path on this
+/// computer's own drives, absolute, without `..`, never a network share (`\server\share`),
+/// a device or verbatim path (`\?\`, `\.\`), and on Windows no colon past the drive's.
+/// A pure check of the text: nothing is touched on disk or the network.
+pub fn is_plain_local_path(path: &str) -> bool {
+    plain_local_on(crate::host_os(), path)
 }
 
 /// A shortcut's working folder Asobia may start a game in: a folder that is

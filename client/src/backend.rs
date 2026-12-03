@@ -96,6 +96,12 @@ pub mod qobject {
         // The daemon answers the game page's About tab (`game.about`; protocol 1.7, feature
         // `about`).
         #[qproperty(bool, can_about, cxx_name = "canAbout")]
+        // The daemon shows a game's folder in the file manager (`game.open_folder`; protocol
+        // 1.7, feature `open_folder`): the game page's folder button.
+        #[qproperty(bool, can_open_folder, cxx_name = "canOpenFolder")]
+        // Counts the times the library was loaded again (a scan may change which games are
+        // installed): QML reads it so what depends on `isInstalled` is worked out again.
+        #[qproperty(i32, library_revision, cxx_name = "libraryRevision")]
         type Backend = super::BackendRust;
     }
 
@@ -161,6 +167,12 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "installFinished"]
         fn install_finished(self: Pin<&mut Backend>, id: QString, error_kind: QString);
+
+        /// The answer to `openFolder`: `error_kind` is "" when the file manager was asked to
+        /// show the folder, else the machine key the window translates.
+        #[qsignal]
+        #[cxx_name = "folderOpened"]
+        fn folder_opened(self: Pin<&mut Backend>, id: QString, error_kind: QString);
 
         /// A game's play state changed (protocol 1.4): `launching`, `running`, `exiting` or
         /// `idle`. With `idle` after a session: its play time in seconds and its last play
@@ -395,6 +407,12 @@ pub mod qobject {
         /// (`game.install`); ends with `installFinished`. Only on the user's press.
         #[qinvokable]
         fn install(self: Pin<&mut Backend>, id: &QString);
+
+        /// Shows the game's install folder in the file manager (`game.open_folder`); ends with
+        /// `folderOpened`, also when it cannot ask. Only on the user's press.
+        #[qinvokable]
+        #[cxx_name = "openFolder"]
+        fn open_folder(self: Pin<&mut Backend>, id: &QString);
 
         /// Play (protocol 1.4): asks the daemon to launch the game. `pre_snapshot` is
         /// `required` (the default), `allow_incomplete` or `skip`, as the user answered.
@@ -681,6 +699,12 @@ pub mod qobject {
         #[qinvokable]
         fn log(self: &Backend, message: &QString);
 
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise ""): the games the fake daemon was
+        /// asked to show the folder of, in order, joined with a comma.
+        #[qinvokable]
+        #[cxx_name = "smokeFolderCalls"]
+        fn smoke_folder_calls(self: &Backend) -> QString;
+
         /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): types one key
         /// into the window, with Qt key and modifier codes.
         #[qinvokable]
@@ -913,6 +937,8 @@ pub struct BackendRust {
     can_game_actions: bool,
     can_history: bool,
     can_about: bool,
+    can_open_folder: bool,
+    library_revision: i32,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
     setting_queue: Option<std::sync::mpsc::Sender<SettingJob>>,
@@ -990,6 +1016,8 @@ impl Default for BackendRust {
             can_game_actions: false,
             can_history: false,
             can_about: false,
+            can_open_folder: false,
+            library_revision: 0,
             setting_queue: None,
             hide_not_installed: false,
             hidden_accounts: Vec::new(),
@@ -1479,6 +1507,10 @@ impl qobject::Backend {
                 open && daemon_link::can_about(link),
             )
         });
+        let can_open_folder = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && daemon_link::can_open_folder(link));
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -1512,6 +1544,9 @@ impl qobject::Backend {
         self.as_mut().set_can_game_actions(can_game_actions);
         self.as_mut().set_can_history(can_history);
         self.as_mut().set_can_about(can_about);
+        self.as_mut().set_can_open_folder(can_open_folder);
+        let revision = self.library_revision.saturating_add(1);
+        self.as_mut().set_library_revision(revision);
         let count = to_i32(self.visible.len());
         self.as_mut().set_count(count);
         self.as_mut().set_error_kind(QString::default());
@@ -2050,6 +2085,43 @@ impl qobject::Backend {
         if spawned.is_err() {
             crate::log("install: the thread could not start");
         }
+    }
+
+    pub fn open_folder(self: Pin<&mut Self>, id: &QString) {
+        let qid = id.clone();
+        let id = id.to_string();
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_open_folder);
+        let Some(link) = link else {
+            self.folder_opened(qid, QString::from("link.unsupported"));
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game folder".into())
+            .spawn(move || {
+                let kind = match daemon_link::open_folder(&link, &id) {
+                    Ok(()) => String::new(),
+                    Err(e) => e.kind(),
+                };
+                if !kind.is_empty() {
+                    // The machine key only: no game id, no path.
+                    crate::log(&format!("game folder failed: {kind}"));
+                }
+                let _ = qt.queue(move |this| this.folder_opened(qid, QString::from(&kind)));
+            });
+        if spawned.is_err() {
+            crate::log("game folder: the thread could not start");
+        }
+    }
+
+    pub fn smoke_folder_calls(&self) -> QString {
+        if std::env::var("ASOBIA_SMOKE").as_deref() != Ok("1") {
+            return QString::default();
+        }
+        QString::from(&crate::fake_tabs::folder_calls().join(","))
     }
 
     pub fn play(self: Pin<&mut Self>, id: &QString, pre_snapshot: &QString) {

@@ -2006,9 +2006,45 @@ Item {
                     smoke.check("download: a game that is not installed has Download instead of Play ("
                                 + detail.playButton.label + ")",
                                 detail.playButton.icon === "download" && detail.playButton.label === qsTrId("game.download"))
+                    // A game that is not installed has no folder to show: the button is not offered.
+                    smoke.check("folder: a game that is not installed does not offer its folder",
+                                !detail.folderButton.visible && !smoke.shell.installedNow(smoke.shell.selected))
                     // The fake daemon only counts the call: nothing is opened, no store starts.
                     if (smoke.shell.selected && smoke.shell.selected.gameId === "steam-900003")
                         detail.playButton.clicked()
+                    smoke.shell.closeDetail()
+                },
+                1200,
+                // The folder button on the page of an installed game (Lantern Tide): one press,
+                // one ask of the daemon, for that game (the fake records it and opens nothing).
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const row = smoke.backend.indexOf("steam-900001")
+                    const lantern = row >= 0 ? grid.itemAtIndex(row) : null
+                    smoke.check("folder: the installed game is on screen", lantern !== null)
+                    if (lantern)
+                        smoke.shell.openDetail(lantern)
+                },
+                1600,
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const button = smoke.shell.gamePage.folderButton
+                    smoke.check("folder: an installed game offers its folder",
+                                smoke.backend.canOpenFolder && button.visible && smoke.shell.installedNow(smoke.shell.selected))
+                    smoke.check("folder: the library's load count is known (" + smoke.backend.libraryRevision + ")",
+                                smoke.backend.libraryRevision >= 1)
+                    smoke.check("folder: nothing is asked before the press", smoke.backend.smokeFolderCalls() === "")
+                    button.clicked()
+                    return waitFor(() => smoke.backend.smokeFolderCalls() !== "", 5000)
+                },
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const calls = smoke.backend.smokeFolderCalls()
+                    smoke.check("folder: a press asks the daemon once, for that game (" + calls + ")",
+                                ok && calls === "steam-900001")
                     smoke.shell.closeDetail()
                 },
                 1200,
