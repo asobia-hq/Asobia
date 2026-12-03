@@ -162,7 +162,16 @@ pub fn file(key: &str, n: u32, shape: Shape, size: MediaSize) -> Option<String> 
         };
         let height = (u64::from(width) * u64::from(shape.h) / u64::from(shape.w)).max(1) as u32;
         let draft = path.with_extension("draft");
-        std::fs::write(&draft, png(width, height, hue_of(n))).ok()?;
+        // The draft's name is predictable: a leftover (or a link put there) is taken away
+        // first and the file is made new, never written through.
+        let _ = std::fs::remove_file(&draft);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&draft)
+            .ok()?;
+        std::io::Write::write_all(&mut file, &png(width, height, hue_of(n))).ok()?;
+        drop(file);
         std::fs::rename(&draft, &path).ok()?;
     }
     path.to_str().map(str::to_owned)
@@ -194,6 +203,24 @@ mod tests {
         // The sizes in the header.
         assert_eq!(&bytes[16..20], &33u32.to_be_bytes());
         assert_eq!(&bytes[20..24], &5u32.to_be_bytes());
+    }
+
+    #[test]
+    fn a_leftover_draft_linked_to_another_file_is_not_written_through() {
+        let shape = Shape { w: 16, h: 9 };
+        let dir = folder();
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = format!("linktest{}", std::process::id());
+        let other = dir.join(format!("{key}-keep.txt"));
+        std::fs::write(&other, "keep me").unwrap();
+        let draft = dir.join(format!("{key}-thumb-16x9.draft"));
+        let _ = std::fs::remove_file(&draft);
+        std::fs::hard_link(&other, &draft).unwrap();
+        let path = file(&key, 1, shape, MediaSize::Thumb).unwrap();
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep me");
+        assert!(std::fs::read(&path).unwrap().starts_with(&[0x89, b'P']));
+        let _ = std::fs::remove_file(&other);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
