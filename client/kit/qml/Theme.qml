@@ -356,7 +356,7 @@ QtObject {
     // The picture viewer over the window (parts/MediaViewer.qml): how dark its backdrop is (of
     // `scrim`), its strip of small pictures (16:9) and how faint the ones not shown are, and
     // the widest cell of its grid of all pictures.
-    readonly property real viewerScrim: 0.9
+    readonly property real viewerScrim: 0.95
     readonly property real viewerThumbWidth: 64
     readonly property real viewerThumbGap: 6
     readonly property real viewerThumbDim: 0.5

@@ -535,14 +535,21 @@ FocusScope {
             Flickable {
                 id: gridView
                 readonly property real gap: 12
-                readonly property real room: Math.min(stage.width - 2 * 64, 1400)
-                readonly property int cols: Math.max(2, Math.min(6, Math.round(room / (Theme.viewerGridCell + gap))))
-                readonly property real cellW: Math.floor((room - (cols - 1) * gap) / cols)
+                // The widest the grid may be, and the most columns that fit there.
+                readonly property real span: Math.min(stage.width - 2 * 64, 1400)
+                readonly property int most: Math.max(2, Math.min(6, Math.round(span / (Theme.viewerGridCell + gap))))
+                // Rows as even as they go: 6 pictures are 3 + 3, not 5 + 1.
+                readonly property int cols: stage.count > 0
+                    ? Math.min(most, Math.ceil(stage.count / Math.ceil(stage.count / most))) : most
+                readonly property real cellW: Math.floor((span - (most - 1) * gap) / most)
                 readonly property real cellH: Math.round(cellW * 9 / 16)
+                readonly property real room: cols * cellW + (cols - 1) * gap
+                // The height there is for it; a grid shorter than that sits in its middle.
+                readonly property real roomH: Math.max(1, stage.height - stage.areaTop - 24)
                 x: Math.round((stage.width - room) / 2)
-                y: stage.areaTop
+                y: stage.areaTop + Math.max(0, Math.round((roomH - contentHeight) / 2))
                 width: room
-                height: stage.height - stage.areaTop - 24
+                height: Math.min(roomH, contentHeight)
                 contentWidth: width
                 contentHeight: Math.ceil(stage.count / cols) * (cellH + gap) - gap + 16
                 clip: true
