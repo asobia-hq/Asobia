@@ -9,7 +9,7 @@ import Asobia.App
 // The ordinary library checks: a store's game opens on About; the tabs switch by a click and
 // by the arrows, and the page remembers the choice; About shows the store's text in the
 // window's language, with genres and both requirements; History sums up Lantern Tide's 40
-// sessions and lists the newest 30 by day, and its calendar shows the played days of 12 weeks,
+// sessions and lists the newest 30 by day, and its calendar shows the played days of 3 months,
 // then of 6 months by a chip (the tiles follow, the page remembers it), a day's words on
 // pointing, a click and Enter on a day scrolling the list to it, the arrows moving between
 // days, and back to the calendar on the next arrow; time shared over midnight, the periods,
@@ -38,7 +38,7 @@ Item {
     property var steps: []
     property var done: null
     property int asksBefore: 0
-    // The History calendar's checks: the 12 weeks' total, and the day picked.
+    // The History calendar's checks: the 3 months' total, and the day picked.
     property real weeksTotal: 0
     property int pick: -1
     property string pickKey: ""
@@ -133,22 +133,22 @@ Item {
         smoke.check("history sums: clipped at the period's start, the day before is not counted",
                     clipped[h.dayKey(d(2026, 11, 5))] === undefined && Math.abs(clipped[h.dayKey(d(2026, 11, 6))].s - 800) < 1
                     && clipped[h.dayKey(d(2026, 11, 6))].n === 0)
-        // Monday 7 December: 12 weeks from 14 September, 6 months from 7 June, a year from 7 December 2025.
+        // Monday 7 December: 3 months from 7 September, 6 months from 7 June, a year from 7 December 2025.
         const sep15 = { started_at: iso(d(2026, 8, 15, 20)), ended_at: iso(d(2026, 8, 15, 21)), played_s: 3600 }
         const jun10 = { started_at: iso(d(2026, 5, 10, 20)), ended_at: iso(d(2026, 5, 10, 21)), played_s: 3600 }
         const days = h.perDayOf([sep15, jun10], h.cutoffOf("year", dec7), dec7, dec7.getTime())
-        const weeks = h.calendarOf("weeks", dec7, days, 1, 3600)
+        const weeks = h.calendarOf("quarter", dec7, days, 1, 3600)
         const half = h.calendarOf("half", dec7, days, 1, 3600)
         const year = h.calendarOf("year", dec7, days, 0, 3600)
         smoke.check("history periods: from today back by the date, the grid from the week holding the first day",
-                    h.dayKey(new Date(weeks.start)) === h.dayKey(d(2026, 8, 14)) && weeks.offset === 0
+                    h.dayKey(new Date(weeks.start)) === h.dayKey(d(2026, 8, 7)) && weeks.offset === 0
                     && h.dayKey(new Date(half.start)) === h.dayKey(d(2026, 5, 7)) && half.offset === 6
                     && h.dayKey(new Date(year.start)) === h.dayKey(d(2025, 11, 7)) && year.offset === 0
                     && weeks.days[weeks.days.length - 1].key === h.dayKey(dec7))
-        smoke.check("history periods: the launch of 15 September counts in 12 weeks, 10 June in 6 months",
+        smoke.check("history periods: the launch of 15 September counts in 3 months, 10 June in 6 months",
                     h.statsOf([sep15], weeks).count === 1 && h.statsOf([sep15, jun10], half).count === 2
                     && h.statsOf([sep15, jun10], weeks).count === 1 && weeks.days.some(x => x.n === 1 && x.level > 0))
-        const thu3 = h.calendarOf("weeks", d(2026, 11, 3), {}, 1, 1)
+        const thu3 = h.calendarOf("quarter", d(2026, 11, 3), {}, 1, 1)
         const december = thu3.months.find(m => m.month === 11)
         smoke.check("history months: a month's name stands over the column holding its 1st",
                     december !== undefined && december.col === thu3.cols - 1
@@ -325,12 +325,14 @@ Item {
                 const keys = {}
                 within.forEach(x => keys[h.dayKey(new Date(x.started_at))] = true)
                 const launched = c.days.filter(d => d.n > 0)
-                // 12 weeks back from today, whole days: 85 of them, from the column holding the first.
-                smoke.check("calendar: 12 weeks at first, from the week holding their first day, today last and outlined ("
+                // 3 calendar months back from today, whole days, from the column holding the first.
+                const first = h.cutoffOf("quarter", h.today)
+                const span = Math.round((h.today.getTime() - first.getTime()) / 86400000) + 1
+                smoke.check("calendar: 3 months at first, from the week holding their first day, today last and outlined ("
                             + c.cols + " columns, " + c.days.length + " days)",
-                            h.shownPeriod === "weeks" && c.days.length === 85
-                            && c.cols === Math.floor((c.offset + 84) / 7) + 1
-                            && c.days[0].key === h.dayKey(h.addDays(h.today, -84))
+                            h.shownPeriod === "quarter" && c.days.length === span && span >= 90 && span <= 93
+                            && c.cols === Math.floor((c.offset + span - 1) / 7) + 1
+                            && c.days[0].key === h.dayKey(first)
                             && c.days[c.days.length - 1].today && c.days.filter(d => d.today).length === 1)
                 smoke.check("calendar: the game's launches are on their days, every day with play coloured ("
                             + launched.length + " of " + Object.keys(keys).length + ")",
@@ -339,7 +341,7 @@ Item {
                             && c.days.every(d => (d.level > 0) === (d.n > 0 || d.s > 0) && d.level <= 4))
                 const withinPlayed = within.reduce((t, x) => t + x.played_s, 0)
                 const daysPlayed = c.days.reduce((t, d) => t + d.s, 0)
-                smoke.check("calendar: the tiles count the 12 weeks (" + h.periodStats.count + " of " + h.count + ")",
+                smoke.check("calendar: the tiles count the 3 months (" + h.periodStats.count + " of " + h.count + ")",
                             h.periodStats.count === within.length && within.length < h.count
                             && Math.abs(h.periodStats.total - daysPlayed) < 0.5 && h.periodStats.total >= withinPlayed - 0.5
                             && h.periodStats.longest === Math.max(...within.map(x => x.played_s)))
@@ -602,7 +604,7 @@ Item {
                 const now = Date.now()
                 smoke.check("hostile calendar: no day after today, the future and the old sessions not counted ("
                             + h.periodStats.count + ")",
-                            h.cal.days.every(d => d.t <= now) && h.shownPeriod === "weeks" && h.periodStats.count === 2)
+                            h.cal.days.every(d => d.t <= now) && h.shownPeriod === "quarter" && h.periodStats.count === 2)
                 const listed = h.byDay.reduce((all, d) => all.concat(d.items), [])
                 smoke.check("hostile history: a start in the future is left out of the list too ("
                             + h.valid.length + " of " + h.sessions.length + ")",

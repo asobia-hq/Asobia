@@ -15,7 +15,7 @@ import Asobia.App
 //
 // Time played is shared out over the local days a session ran on (one from 23:50 to 00:20
 // gives each day its part); a launch counts on the day it started. A period runs from today
-// back 12 weeks, 6 months or a year by the date; the dates follow local midnight while the tab
+// back 3, 6 or 12 calendar months by the date; the dates follow local midnight while the tab
 // is open. A session whose start cannot be read or lies ahead is left out everywhere.
 //
 // Asked when the tab is first shown for a game, and again when a session of it ends. No
@@ -259,11 +259,11 @@ Item {
 
     // ---- the calendar's numbers
 
-    readonly property var periods: ["weeks", "half", "year"]
+    readonly property var periods: ["quarter", "half", "year"]
     function periodTitle(key) {
         switch (key) {
-        //% "12 weeks"
-        case "weeks": return qsTrId("game.history.period_weeks")
+        //% "3 months"
+        case "quarter": return qsTrId("game.history.period_quarter")
         //% "6 months"
         case "half": return qsTrId("game.history.period_half")
         }
@@ -275,12 +275,11 @@ Item {
         const last = new Date(d.getFullYear(), d.getMonth() - k + 1, 0).getDate()
         return new Date(d.getFullYear(), d.getMonth() - k, Math.min(d.getDate(), last))
     }
-    // A period's first day, by the local date: 12 weeks, 6 calendar months or a year before
-    // `now` (a day). The period runs from it to `now`, both whole.
+    // A period's first day, by the local date: 3, 6 or 12 calendar months before `now` (a day).
+    // The period runs from it to `now`, both whole. (3 months, not 12 weeks: they read as
+    // one kind beside half a year and a year, the author 03.12.2026.)
     function cutoffOf(period, now) {
-        if (period === "weeks")
-            return addDays(now, -84)
-        return monthsBack(now, period === "half" ? 6 : 12)
+        return monthsBack(now, period === "quarter" ? 3 : (period === "half" ? 6 : 12))
     }
     // The first day of the week `d` lies in, weeks starting on `first` (0 is Sunday).
     function weekStart(d, first) {
@@ -341,7 +340,7 @@ Item {
     // The shortest period that holds the newest session (the year when none does).
     readonly property string autoPeriod: {
         const newest = valid.length > 0 ? timeOf(valid[0].started_at) : -1
-        for (const p of ["weeks", "half"]) {
+        for (const p of ["quarter", "half"]) {
             if (newest >= cutoffOf(p, today).getTime())
                 return p
         }
@@ -561,7 +560,7 @@ Item {
 
         // The period's chips in a row over the calendar, at its right edge, and the calendar as
         // wide as the tiles above it. Chips beside the grid made a year's 53 weeks dots lower
-        // than the chips, or stood far from 12 weeks' narrow grid (the author, 03.12.2026); over
+        // than the chips, or stood far from 3 months' narrow grid (the author, 03.12.2026); over
         // it, they stay put whatever the period.
         Item {
             id: calendarBlock
