@@ -345,6 +345,22 @@ QtObject {
     // How much of `primary` a day of play takes, by how long it was against the longest day
     // of the last year (four steps; a day without play is surfaceContainerHighest).
     readonly property var historyLevels: [0.3, 0.55, 0.8, 1]
+    // The About tab's screenshots (the app's parts/GameShots.qml): the gap between the
+    // mosaic's tiles; a tile under the pointer grows a little and sinks while pressed; a tile
+    // unfolding grows from mediaEnterScale and rises mediaEnterRise px.
+    readonly property real mediaGap: 8
+    readonly property real mediaHoverScale: 1.02
+    readonly property real mediaPressScale: 0.98
+    readonly property real mediaEnterScale: 0.92
+    readonly property real mediaEnterRise: 16
+    // The picture viewer over the window (parts/MediaViewer.qml): how dark its backdrop is (of
+    // `scrim`), its strip of small pictures (16:9) and how faint the ones not shown are, and
+    // the widest cell of its grid of all pictures.
+    readonly property real viewerScrim: 0.9
+    readonly property real viewerThumbWidth: 64
+    readonly property real viewerThumbGap: 6
+    readonly property real viewerThumbDim: 0.5
+    readonly property real viewerGridCell: 260
 
     // ------------------------------------------------------------------ icons (glyph px)
     readonly property real iconExtraSmall: 18
@@ -366,6 +382,8 @@ QtObject {
     readonly property int tooltipDelay: 600
     readonly property int snackbarDuration: 3200
     readonly property int historyLitHold: 1400         // a day picked on the calendar stays lit in the list
+    readonly property int mediaStagger: 35             // screenshot tiles unfolding one after another
+    readonly property int viewerSwipeRest: 220         // a touchpad swipe in the viewer ends after this quiet
     // The window re-tints to a card's game once the pointer (or the keyboard's current card)
     // has stayed on it this long; another card or a scroll starts the wait again.
     readonly property int tintDwell: 300

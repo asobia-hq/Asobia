@@ -132,6 +132,29 @@ def trash_shape():
     return pen
 
 
+def chevron(left):
+    """A chevron pointing left or right (Material's "chevron_left", "chevron_right")."""
+    pen = Pen()
+    if left:
+        pen.move(14.5, 6).line(8.5, 12).line(14.5, 18)
+    else:
+        pen.move(9.5, 6).line(15.5, 12).line(9.5, 18)
+    return pen
+
+
+def picture_shape():
+    """A framed picture with a hill (Material's "image"), for "hide_image" under a slash."""
+    pen = Pen()
+    pen.move(5.5, 3.5).line(18.5, 3.5)
+    pen.arc(18.5, 5.5, 2, 270, 360).line(20.5, 18.5)
+    pen.arc(18.5, 18.5, 2, 0, 90).line(5.5, 20.5)
+    pen.arc(5.5, 18.5, 2, 90, 180).line(3.5, 5.5)
+    pen.arc(5.5, 5.5, 2, 180, 270)
+    pen.close()
+    pen.move(7, 17).line(10.5, 12.5).line(13, 15.5).line(14.5, 13.5).line(17, 17)
+    return pen
+
+
 def slash(pen):
     (x0, y0), (x1, y1) = SLASH
     pen.move(x0, y0).line(x1, y1)
@@ -284,6 +307,9 @@ def glyphs():
         "save": floppy_shape(),
         "save_off": with_slash(floppy_shape(ring=False)),
         "delete": trash_shape(),
+        "chevron_left": chevron(True),
+        "chevron_right": chevron(False),
+        "hide_image": with_slash(picture_shape()),
     }
 
 
