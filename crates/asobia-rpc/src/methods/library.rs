@@ -245,6 +245,18 @@ impl Method for GameInstall {
     type Result = crate::method::NoResult;
 }
 
+/// Opens the game's install folder in the system's file manager (protocol 1.7, feature
+/// `open_folder`). Params: [`GameRef`]. Errors: `library.unknown_game`,
+/// `library.not_installed`, `library.folder_missing`, `library.folder_refused`,
+/// `library.folder_not_opened`.
+pub struct GameOpenFolder;
+
+impl Method for GameOpenFolder {
+    const NAME: &'static str = "game.open_folder";
+    type Params = GameRef;
+    type Result = crate::method::NoResult;
+}
+
 /// The game's trailer from the store's public data (protocol 1.1, feature
 /// `trailers`), asked for when the game's page opens. The daemon downloads
 /// it into its media cache: `pending` until a few seconds of it are there,

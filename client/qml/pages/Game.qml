@@ -112,6 +112,7 @@ FocusScope {
     readonly property real playtime: game ? shell.playtimeOf(game.gameId, game.playtime) : 0
     readonly property real lastPlayed: game ? shell.lastPlayedOf(game.gameId, game.lastPlayed) : 0
     readonly property alias playButton: playButton
+    readonly property alias folderButton: folderButton
     readonly property alias logoImage: logoImage
     readonly property alias titleText: titleText
     readonly property alias heroArt: heroImage
@@ -963,15 +964,17 @@ FocusScope {
                                 onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
                             }
                             // No saves or mods button here (the author, 03.12.2026): the saves have
-                            // their own tab under the hero, mods come later. The folder stays.
+                            // their own tab under the hero, mods come later. The folder stays, for a
+                            // game that is installed: a game that is not has no folder to show.
                             IconButton {
+                                id: folderButton
+                                visible: detail.installed
                                 size: 56
                                 variant: "tonal"
                                 icon: "folder_open"
                                 //% "Game folder"
                                 tip: qsTrId("game.folder")
-                                //% "Opening folders comes later"
-                                onClicked: detail.shell.notify(qsTrId("game.folder_soon"), "folder_open")
+                                onClicked: detail.shell.openFolder(detail.game)
                             }
                         }
 

@@ -8,13 +8,19 @@
 //! `Arc<dyn Opener>`: [`SystemOpener`] for real, a fake in tests, which
 //! must never start a store.
 //!
+//! The same trait opens a folder in the system's file manager
+//! ([`Opener::open_folder`]), given as a path, never as text that is run: no
+//! command line is built from it.
+//!
 //! | OS | How |
 //! |---|---|
 //! | Windows | `ShellExecuteExW` with the verb `open`, no error dialogs (`SEE_MASK_FLAG_NO_UI`), on a thread with COM set up as the call asks |
 //! | Linux | `xdg-open <link>` in the background (not waited for) |
 //! | macOS | `open <link>` in the background |
 
+use std::ffi::OsStr;
 use std::io;
+use std::path::Path;
 
 /// A link to a store's own action, made only here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +48,13 @@ impl StoreLink {
 /// returns once the system took the link.
 pub trait Opener: Send + Sync {
     fn open(&self, link: &StoreLink) -> io::Result<()>;
+
+    /// Shows `folder` in the system's file manager. The caller has checked it is a
+    /// plain folder. The default says no, so a fake that only takes links opens no
+    /// folder by accident.
+    fn open_folder(&self, _folder: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
 }
 
 /// The system's handler of the link's scheme.
@@ -50,13 +63,19 @@ pub struct SystemOpener;
 
 impl Opener for SystemOpener {
     fn open(&self, link: &StoreLink) -> io::Result<()> {
-        os::open(link.as_str())
+        os::open(OsStr::new(link.as_str()))
+    }
+
+    fn open_folder(&self, folder: &Path) -> io::Result<()> {
+        os::open(folder.as_os_str())
     }
 }
 
 #[cfg(windows)]
 mod os {
+    use std::ffi::OsStr;
     use std::io;
+    use std::os::windows::ffi::OsStrExt as _;
     use std::ptr;
 
     use windows_sys::Win32::System::Com::{
@@ -73,10 +92,14 @@ mod os {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub(super) fn open(link: &str) -> io::Result<()> {
+    pub(super) fn open(target: &OsStr) -> io::Result<()> {
         let verb = wide("open");
-        let file = wide(link);
-        // ShellExecuteEx may hand the link to a shell extension over COM:
+        // A NUL inside would cut the name short: refused, never opened.
+        if target.encode_wide().any(|unit| unit == 0) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        let file: Vec<u16> = target.encode_wide().chain(std::iter::once(0)).collect();
+        // ShellExecuteEx may hand the link or folder to a shell extension over COM:
         // the thread needs COM, single-threaded, as its documentation says.
         // SAFETY: plain call; a success (S_OK or S_FALSE) is paired with
         // CoUninitialize below, a failure is not.
@@ -110,7 +133,7 @@ mod os {
 
 #[cfg(not(windows))]
 mod os {
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
     use std::io;
     use std::path::Path;
 
@@ -124,13 +147,13 @@ mod os {
         "/bin/xdg-open",
     ];
 
-    pub(super) fn open(link: &str) -> io::Result<()> {
+    pub(super) fn open(target: &OsStr) -> io::Result<()> {
         let program = OPENERS
             .iter()
             .map(Path::new)
             .find(|p| p.is_file())
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        crate::background::spawn_background(program, &[OsString::from(link)], None).map(drop)
+        crate::background::spawn_background(program, &[OsString::from(target)], None).map(drop)
     }
 }
 

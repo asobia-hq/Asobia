@@ -23,9 +23,9 @@ use asobia_rpc::methods::add::{
 use asobia_rpc::methods::jobs::{JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
-    GameDetails, GameGet, GameInstall, GameRemove, GameSetHidden, GameSetNoSaves, GameTrailer,
-    GameTrailerParams, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList, LibraryListParams,
-    LibraryListResult, SetHiddenParams, SetNoSavesParams,
+    GameDetails, GameGet, GameInstall, GameOpenFolder, GameRemove, GameSetHidden, GameSetNoSaves,
+    GameTrailer, GameTrailerParams, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList,
+    LibraryListParams, LibraryListResult, SetHiddenParams, SetNoSavesParams,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -83,6 +83,8 @@ pub const FEATURES: &[&str] = &[
     "history",
     // 1.7: `game.about` (trailers/store/about.rs).
     "about",
+    // 1.7: `game.open_folder` (folder.rs).
+    "open_folder",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -135,13 +137,20 @@ fn game_action_methods(router: Router, library: Arc<Library>, services: &Service
         })
 }
 
-/// `game.sessions` and `game.about` (protocol 1.7): what the game page's
-/// history and about tabs show.
+/// `game.sessions`, `game.about` and `game.open_folder` (protocol 1.7): what the game
+/// page's history and about tabs show, and its folder button.
 fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Router {
     let history = Arc::clone(&library);
+    let folder_library = Arc::clone(&library);
+    let (folder_opener, folder_log) = (Arc::clone(&services.opener), Arc::clone(&services.log));
     let history_log = Arc::clone(&services.log);
     let (about_library, about_services) = (library, services.clone());
     router
+        .method::<GameOpenFolder, _>(move |params: GameRef, ctx| {
+            ready(&folder_library, ctx)?;
+            crate::folder::open_folder(&folder_library, &*folder_opener, &folder_log, &params.game)
+                .map(|()| NoResult {})
+        })
         .method::<GameSessions, _>(move |params: GameSessionsParams, ctx| {
             ready(&history, ctx)?;
             match history.sessions(&params.game, params.page_size()) {

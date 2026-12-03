@@ -311,10 +311,6 @@
             <source>Game folder</source>
             <translation>Папка игры</translation>
         </message>
-        <message id="game.folder_soon">
-            <source>Opening folders comes later</source>
-            <translation>Открывать папки я пока не умею</translation>
-        </message>
         <message id="game.menu">
             <source>Game menu</source>
             <translation>Меню игры</translation>
@@ -1510,6 +1506,26 @@
         <message id="error.net_rate_limited">
             <source>I asked the store a lot just now. Try again in a minute.</source>
             <translation>Я только что много спрашивал у магазина. Попробуй через минуту.</translation>
+        </message>
+        <message id="error.not_installed">
+            <source>This game isn&apos;t installed, so it has no folder yet.</source>
+            <translation>Игра не установлена, так что папки у неё пока нет.</translation>
+        </message>
+        <message id="error.folder_missing">
+            <source>I can&apos;t find the game&apos;s folder. Was it moved?</source>
+            <translation>Не нашёл папку игры. Может, её перенесли?</translation>
+        </message>
+        <message id="error.folder_refused">
+            <source>I won&apos;t open that folder: it only points somewhere else.</source>
+            <translation>Эту папку я не открою: это просто ссылка на другое место.</translation>
+        </message>
+        <message id="error.folder_not_opened">
+            <source>I couldn&apos;t open the folder. Try again in a moment.</source>
+            <translation>Не получилось открыть папку. Попробуй ещё раз чуть позже.</translation>
+        </message>
+        <message id="shell.no_folder">
+            <source>This Asobia service can&apos;t open folders yet.</source>
+            <translation>Эта версия службы Asobia пока не умеет открывать папки.</translation>
         </message>
         <message id="game.tabs">
             <source>Game sections</source>

@@ -88,6 +88,15 @@ pub mod codes {
     /// 1.6: `game.remove`: the game was not added by hand (a store's game comes
     /// from the store).
     pub const NOT_MANUAL: Code = code(1106, "library.not_manual", false);
+    /// 1.7: `game.open_folder`: the game has no installed copy, so no folder is known.
+    pub const NOT_INSTALLED: Code = code(1107, "library.not_installed", false);
+    /// 1.7: `game.open_folder`: the folder the copy names is not there any more.
+    pub const FOLDER_MISSING: Code = code(1108, "library.folder_missing", false);
+    /// 1.7: `game.open_folder`: the folder is not a plain folder (a link, a junction, a
+    /// file, a path that is not absolute); Asobia never follows it.
+    pub const FOLDER_REFUSED: Code = code(1109, "library.folder_refused", false);
+    /// 1.7: `game.open_folder`: the system's file manager did not take the folder.
+    pub const FOLDER_NOT_OPENED: Code = code(1110, "library.folder_not_opened", true);
     /// No running job with this id (finished jobs are forgotten).
     pub const UNKNOWN_JOB: Code = code(1201, "jobs.unknown_job", false);
     /// A network request failed (offline, a timeout, an odd answer), now or
@@ -208,6 +217,10 @@ pub mod codes {
         STORE_UNAVAILABLE,
         LIBRARY_NOT_SAVED,
         NOT_MANUAL,
+        NOT_INSTALLED,
+        FOLDER_MISSING,
+        FOLDER_REFUSED,
+        FOLDER_NOT_OPENED,
         UNKNOWN_JOB,
         NET_UNAVAILABLE,
         NET_RATE_LIMITED,

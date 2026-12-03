@@ -172,6 +172,13 @@ Window {
             if (errorKind !== "")
                 app.notify(Format.errorKind(errorKind), "info")
         }
+        // The folder button was pressed: the file manager opens by itself; only a refusal is told.
+        onFolderOpened: (id, errorKind) => {
+            if (errorKind === "")
+                return
+            //% "This Asobia service can't open folders yet."
+            app.notify(errorKind === "link.unsupported" ? qsTrId("shell.no_folder") : Format.errorKind(errorKind), "folder_open")
+        }
         // A launch moved on (launching, running, exiting, idle with the new play time).
         onPlayStateChanged: (id, state, playtime, lastPlayed) => {
             const before = app.playNews[id]
@@ -689,6 +696,11 @@ Window {
         appBackend.install(game.gameId)
         //% "Opening the download of “%1” in its store"
         notify(qsTrId("shell.installing").arg(game.name), "download")
+    }
+    // The game page's folder button: the daemon shows the game's install folder.
+    function openFolder(game) {
+        if (game)
+            appBackend.openFolder(game.gameId)
     }
     function notify(text, icon) {
         snackbar.show(text, icon)

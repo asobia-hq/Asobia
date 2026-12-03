@@ -241,7 +241,8 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `settings.*` and the trailer cache; 1.3 `game.get`; 1.4 `game.launch`
   and `jobs.cancel`; 1.5 adding games (`library.inspect`, `library.add`);
   1.6 saves, `library.identify` and the card menu's `game_actions`; 1.7
-  `game.sessions` (feature `history`) and `game.about` (feature `about`).
+  `game.sessions` (feature `history`), `game.about` (feature `about`) and
+  `game.open_folder` (feature `open_folder`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -371,6 +372,10 @@ Every failed call answers with this error object:
 | 1104 | `library.store_unavailable` | yes | `game.install`: the store's client could not be opened |
 | 1105 | `library.not_saved` | yes | (1.6) `game.set_hidden`, `game.set_no_saves`: the database could not be written just now |
 | 1106 | `library.not_manual` | no | (1.6) `game.remove`: the game was not added by hand (a store's game comes from the store) |
+| 1107 | `library.not_installed` | no | (1.7) `game.open_folder`: the game has no installed copy, so no folder is known |
+| 1108 | `library.folder_missing` | no | (1.7) `game.open_folder`: the folder the copy names is not there any more |
+| 1109 | `library.folder_refused` | no | (1.7) `game.open_folder`: the folder is a link, a junction, a file or not an absolute path; it is never followed |
+| 1110 | `library.folder_not_opened` | yes | (1.7) `game.open_folder`: the system's file manager did not take the folder |
 | 1201 | `jobs.unknown_job` | no | no running job with this id |
 | 1301 | `net.unavailable` | yes | a network request failed now or a moment ago (offline, a timeout, an odd answer) |
 | 1302 | `net.rate_limited` | yes | Asobia holds back to stay under the service's limit |
@@ -468,6 +473,7 @@ client does not know read as `unknown`.
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool}` | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
+| `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
@@ -814,6 +820,27 @@ see `store.md`); it asks no network and no store client.
   last heartbeat when the daemon started again, so it has an end.
 - A game with no sessions gives an empty list and zeros. A game the
   library does not show is `library.unknown_game`; a hidden one is shown.
+
+**The game's folder** (1.7, feature `open_folder`). `game.open_folder`
+shows the game's install folder in the system's file manager (Explorer,
+Finder, whatever `xdg-open` picks). The window sends only the game id; the
+folder is the one the daemon holds for the game's installed copy: a Steam
+game's `steamapps/common/<installdir>` in the library folder that holds it,
+a game added by hand: its own folder (the program's, or the one it was added
+with).
+
+- A game without an installed copy answers `library.not_installed` (a copy
+  Steam calls incomplete counts as not installed). A game the library does
+  not show is `library.unknown_game`; a hidden one is shown.
+- The folder is looked at right before it is opened, as an entry itself,
+  without following it: not there is `library.folder_missing`; a link, a
+  junction, a file or a path that is not absolute is `library.folder_refused`;
+  one that cannot be looked at, or that the system did not take, is
+  `library.folder_not_opened` (retryable).
+- It goes through the same opener as `game.install`, as a path, never as a
+  command line (Windows: `ShellExecuteEx` with the verb `open`, Linux
+  `xdg-open`, macOS `open`). One call, one open. Nothing is started but the
+  file manager; the daemon logs that a folder was opened, never which.
 
 **About a game** (1.7, feature `about`). `game.about` gives a Steam game's
 store text for the game page's About tab. Only for a game with a Steam copy
@@ -1232,10 +1259,10 @@ which is always correct, only less live.
   `saves.list`, `saves.locations`, `saves.pin`, `saves.restore.plan`,
   `saves.restore`, `saves.undo` and `saves.snapshot`,
   `library.identify`, and the `game_actions` methods `game.set_hidden`,
-  `game.remove` and `game.set_no_saves`, and (1.7) `game.sessions` and
-  `game.about` so far; its hello names the features
+  `game.remove` and `game.set_no_saves`, and (1.7) `game.sessions`,
+  `game.about` and `game.open_folder` so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games`, `saves`, `identify`, `game_actions`, `history` and `about`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about` and `open_folder`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6, the 1.7
@@ -1243,8 +1270,9 @@ which is always correct, only less live.
   `saves.snapshot` too (1.6). The in-process fake daemon of the window
   answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
   `library.inspect`, `library.add`, `library.identify`, the 1.6
-  `saves.*` methods, the `game_actions` methods and the 1.7 `game.sessions`
-  and `game.about` with made-up data.
+  `saves.*` methods, the `game_actions` methods and the 1.7 `game.sessions`,
+  `game.about` and `game.open_folder` with made-up data (the last one records
+  its calls and opens nothing).
 - Guessing a game added by hand (1.6, `library.identify`, a prototype,
   `crates/asobia-daemon/src/identify.rs`): the ludusavi manifest by the
   names of the program's folders (its install folder) and by the title,

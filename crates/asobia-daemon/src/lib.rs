@@ -51,6 +51,7 @@
 
 pub mod accounts;
 pub mod config;
+pub mod folder;
 pub mod identify;
 pub mod install;
 pub mod launch;
