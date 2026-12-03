@@ -5,7 +5,7 @@ import Asobia.App
 
 // The game page's tabs, under the hero: About (what the store says), History (the sessions
 // Asobia saw) and Saves (the game's save copies). M3 Expressive primary tabs: the labels, and
-// an indicator under the chosen one that slides to the next on the spatial spring, stretching
+// an indicator under the chosen one (no rule under the row) that slides to the next on the spatial spring, stretching
 // on the way (its leading edge a little quicker, as the settings' list does); hover and press
 // layers, and the focus ring. The chosen tab's content fades and slides in on a spring (at once
 // with less motion).
@@ -99,14 +99,10 @@ FocusScope {
             }
         }
 
-        // The rule under the row, the width of the content.
-        Rectangle {
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: 1
-            color: Theme.outlineVariant
-        }
-
+        // No rule under the row (the author, 03.12.2026): a rule the width of the content met the
+        // hover layer, which reaches past the first label, mid-tile, and a long line sat badly
+        // beside the column on the right, whose rules stand only between its rows. The
+        // indicator alone marks the chosen tab.
         Row {
             id: labels
             // The first label lines up with the content's left edge; its hover layer reaches
@@ -138,8 +134,7 @@ FocusScope {
                         target: tabItem.selected ? 1 : 0
                     }
                     StateLayer {
-                        topLeftRadius: Theme.cornerMedium
-                        topRightRadius: Theme.cornerMedium
+                        radius: Theme.cornerMedium
                         color: tabItem.selected ? Theme.primary : Theme.contentSurface
                         hovered: hover.hovered
                         pressed: tap.pressed
