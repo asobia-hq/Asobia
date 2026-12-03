@@ -947,7 +947,7 @@ FocusScope {
 
                         Item { width: 1; height: 28 }
 
-                        // Play (or Download), then the round buttons.
+                        // Play (or Download), then the folder.
                         Row {
                             id: actions
                             spacing: 12
@@ -962,34 +962,8 @@ FocusScope {
                                 label: Format.playLabel(detail.playState, detail.installed)
                                 onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
                             }
-                            // Saves: the protection state as a dot (and in words, in the tip and the
-                            // ledger).
-                            IconButton {
-                                id: savesButton
-                                size: 56
-                                variant: "tonal"
-                                icon: "cloud_sync"
-                                tip: detail.game ? Format.protection(detail.game.protection) : ""
-                                //% "Save snapshots come in the first version"
-                                onClicked: detail.shell.notify(qsTrId("game.snapshots_soon"), "backup")
-                                Rectangle {
-                                    x: parent.width - 17
-                                    y: 9
-                                    width: 8
-                                    height: 8
-                                    radius: 4
-                                    color: detail.protectionColor
-                                }
-                            }
-                            IconButton {
-                                size: 56
-                                variant: "tonal"
-                                icon: "layers"
-                                //% "Mods"
-                                tip: qsTrId("game.mods")
-                                //% "Mods are still a plan"
-                                onClicked: detail.shell.notify(qsTrId("game.mods_soon"), "layers")
-                            }
+                            // No saves or mods button here (the author, 03.12.2026): the saves have
+                            // their own tab under the hero, mods come later. The folder stays.
                             IconButton {
                                 size: 56
                                 variant: "tonal"
@@ -1259,18 +1233,6 @@ FocusScope {
                 radius: 0
             }
         }
-    }
-
-    // The saves dot: protected, needs a look, or nothing known (the words say which).
-    readonly property color protectionColor: {
-        const p = game ? game.protection : ""
-        if (p === "protected")
-            return Theme.primary
-        if (p === "error")
-            return Theme.error
-        if (p === "stale" || p === "partial" || p === "needs_confirm")
-            return Theme.tertiary
-        return Theme.outline
     }
 
     component LedgerRule: Item {
