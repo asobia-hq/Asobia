@@ -643,14 +643,19 @@ mod tests {
         assert!(!folder.join("63-english.json.draft").exists());
     }
 
-    #[cfg(unix)]
+    /// A junction on Windows, a symlink elsewhere (`make_dir_link`), so the test runs on
+    /// every system without an OS `cfg` of its own (check-deps).
     #[test]
     fn a_cache_folder_that_is_a_link_is_not_written_into() {
         let (dir, store, data) = setup();
         set(&store, "64", Ok(answer_json(64)));
         let elsewhere = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("cache")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("cache/steam-about")).unwrap();
+        asobia_platform::links::make_dir_link(
+            elsewhere.path(),
+            &dir.path().join("cache").join("steam-about"),
+        )
+        .unwrap();
         // Still answered (from memory), nothing written through the link.
         assert!(ask(&data, "64", None).unwrap().is_some());
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);

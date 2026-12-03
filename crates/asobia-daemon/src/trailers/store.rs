@@ -353,7 +353,8 @@ fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     std::fs::create_dir_all(dir)?;
     for folder in [Some(dir), dir.parent()].into_iter().flatten() {
-        if std::fs::symlink_metadata(folder)?.file_type().is_symlink() {
+        // `is_link`: every kind of reparse point on Windows, as the rest of the cache code asks.
+        if asobia_platform::links::is_link(&std::fs::symlink_metadata(folder)?) {
             return Err(std::io::Error::other("the cache folder is a link"));
         }
     }
