@@ -1614,16 +1614,40 @@
             <translation>When you play it through Asobia, each session shows up here.</translation>
         </message>
         <message id="game.history.total">
-            <source>played in all</source>
-            <translation>played in all</translation>
+            <source>in total</source>
+            <translation>in total</translation>
         </message>
         <message id="game.history.longest">
-            <source>the longest session</source>
-            <translation>the longest session</translation>
+            <source>longest</source>
+            <translation>longest</translation>
         </message>
-        <message id="game.history.weeks">
-            <source>The last 12 weeks</source>
-            <translation>The last 12 weeks</translation>
+        <message id="game.history.note">
+            <source>I count only the games you start through me</source>
+            <translation>I count only the games you start through me</translation>
+        </message>
+        <message id="game.history.period_weeks">
+            <source>12 weeks</source>
+            <translation>12 weeks</translation>
+        </message>
+        <message id="game.history.period_half">
+            <source>6 months</source>
+            <translation>6 months</translation>
+        </message>
+        <message id="game.history.period_year">
+            <source>Year</source>
+            <translation>Year</translation>
+        </message>
+        <message id="game.history.calendar">
+            <source>Days of play</source>
+            <translation>Days of play</translation>
+        </message>
+        <message id="game.history.day_none">
+            <source>%1: no play</source>
+            <translation>%1: no play</translation>
+        </message>
+        <message id="game.history.day_played">
+            <source>%1: %2, %3</source>
+            <translation>%1: %2, %3</translation>
         </message>
         <message id="game.history.more">
             <source>Show earlier sessions</source>
@@ -1657,11 +1681,18 @@
             <source>I&apos;ll make one before you play. You can make one now too.</source>
             <translation>I&apos;ll make one before you play. You can make one now too.</translation>
         </message>
-        <message id="game.history.sessions" numerus="yes">
-            <source>session(s) through Asobia</source>
+        <message id="game.history.launches" numerus="yes">
+            <source>launch(es)</source>
             <translation>
-                <numerusform>session through Asobia</numerusform>
-                <numerusform>sessions through Asobia</numerusform>
+                <numerusform>launch</numerusform>
+                <numerusform>launches</numerusform>
+            </translation>
+        </message>
+        <message id="game.history.day_launches" numerus="yes">
+            <source>%n launch(es)</source>
+            <translation>
+                <numerusform>%n launch</numerusform>
+                <numerusform>%n launches</numerusform>
             </translation>
         </message>
     </context>

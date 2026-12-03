@@ -9,7 +9,10 @@ import Asobia.App
 // The ordinary library checks: a store's game opens on About; the tabs switch by a click and
 // by the arrows, and the page remembers the choice; About shows the store's text in the
 // window's language, with genres and both requirements; History sums up Lantern Tide's 40
-// sessions and lists the newest 30 by day; Saves lists the copies, and Put back asks first
+// sessions and lists the newest 30 by day, and its calendar shows the played days of 12 weeks,
+// then of 6 months by a chip (the tiles follow, the page remembers it), a day's words on
+// pointing, a click and Enter on a day scrolling the list to it, the arrows moving between
+// days; Saves lists the copies, and Put back asks first
 // (Esc closes the question, nothing is restored); an answer for another game is ignored;
 // Paper Comet's one long session, Moss and Iron's empty History and About, a session that
 // still runs, Saltwind Harbor's About failing with Try again; a game added by hand opens on
@@ -33,6 +36,10 @@ Item {
     property var steps: []
     property var done: null
     property int asksBefore: 0
+    // The History calendar's checks: the 12 weeks' total, and the day picked.
+    property real weeksTotal: 0
+    property int pick: -1
+    property string pickKey: ""
     // Walks still to go (ASOBIA_TABS_REPEAT).
     property int rounds: 1
     // The end of one walk: the next one, or back to the smoke test after the last.
@@ -101,6 +108,14 @@ Item {
         return bad
     }
 
+    // The heading of History's day `key` is listed and stands inside the page's view.
+    function headingShown(h, key) {
+        const heading = h.headingOf(key)
+        if (!heading)
+            return false
+        const y = heading.mapToItem(detail.scroller, 0, 0).y
+        return y >= 0 && y + heading.height <= detail.scroller.height
+    }
     // The indicator stands under the chosen tab's label, as wide as it.
     function indicatorUnder(index) {
         const label = tabs.tabAt(index).labelItem
@@ -162,6 +177,7 @@ Item {
         return [
             () => {
                 detail.tab = ""
+                detail.historyPeriod = ""
                 return open("steam-900001")
             },
             () => {
@@ -228,7 +244,7 @@ Item {
                 smoke.check("tabs: the indicator slid under History", indicatorUnder(1))
                 smoke.check("history: 40 sessions summed up, the newest 30 listed by day (" + h.count + ")",
                             h.phase === "ready" && h.count === 40 && h.byDay.reduce((n, d) => n + d.items.length, 0) === 30
-                            && h.daysRepeater.count === h.byDay.length && h.weeksShown)
+                            && h.daysRepeater.count === h.byDay.length)
                 smoke.check("history: the longest session and the total are the daemon's",
                             h.longestS > 0 && h.totalS >= h.longestS)
                 smoke.check("history: the text stays inside the tabs", textsBehave(h).length === 0)
@@ -239,6 +255,106 @@ Item {
                             detail.clipWindow.layered)
                 detail.scroller.contentY = 0
                 smoke.shot("-tabs-history")
+                const c = h.cal
+                // The sessions within the calendar, counted here on their own.
+                const within = h.sessions.filter(x => new Date(x.started_at).getTime() >= c.start)
+                const keys = {}
+                within.forEach(x => keys[h.dayKey(new Date(x.started_at))] = true)
+                const played = c.days.filter(d => d.n > 0)
+                smoke.check("calendar: 12 weeks at first, a column a week, today last and outlined (" + c.cols + ", "
+                            + c.days.length + " days)",
+                            h.shownPeriod === "weeks" && c.cols === 12 && c.days.length > 77 && c.days.length <= 84
+                            && c.days[c.days.length - 1].today && c.days.filter(d => d.today).length === 1)
+                smoke.check("calendar: the game's played days are coloured (" + played.length + " of "
+                            + Object.keys(keys).length + ")",
+                            played.length > 0 && played.length === Object.keys(keys).length
+                            && played.every(d => keys[d.key] === true && d.level >= 1 && d.level <= 4)
+                            && c.days.every(d => d.n > 0 || d.level === 0))
+                smoke.check("calendar: the tiles count the 12 weeks (" + h.periodStats.count + " of " + h.count + ")",
+                            h.periodStats.count === within.length && within.length < h.count
+                            && h.periodStats.total === within.reduce((t, x) => t + x.played_s, 0)
+                            && h.periodStats.longest === Math.max(...within.map(x => x.played_s)))
+                smoke.check("calendar: one tab stop with a role and a name",
+                            h.calendarItem.activeFocusOnTab && h.calendarItem.Accessible.role === Accessible.Table
+                            && h.calendarItem.Accessible.name !== "")
+                s.weeksTotal = h.periodStats.total
+                // The calendar on screen, then 6 months.
+                detail.scroller.contentY = h.calendarItem.mapToItem(detail.scroller.contentItem, 0, 0).y - 160
+                click(h.chipRepeater.itemAt(1))
+                return waitUntil(() => h.shownPeriod === "half", 2000)
+            },
+            () => {
+                const h = content("history")
+                smoke.check("calendar: a click on 6 months shows 26 weeks, and the page remembers it",
+                            h.shownPeriod === "half" && h.cal.cols === 26 && detail.historyPeriod === "half"
+                            && h.chipRepeater.itemAt(1).selected && !h.chipRepeater.itemAt(0).selected)
+                smoke.check("calendar: the tiles follow the period (" + h.periodStats.count + ")",
+                            h.periodStats.count === 40 && h.periodStats.total > s.weeksTotal)
+                const bad = textsBehave(h)
+                smoke.check("calendar: the text stays inside the tabs" + (bad.length ? " (" + bad[0] + ")" : ""), bad.length === 0)
+                const played = h.cal.days.find(d => d.n > 0)
+                const none = h.cal.days.find(d => d.n === 0)
+                const playedText = h.dayText(played)
+                const noneText = h.dayText(none)
+                smoke.check("calendar: a played day's words (" + playedText + ")",
+                            playedText.indexOf(h.shortTime(played.s)) > 0
+                            && playedText.indexOf(qsTrId("game.history.day_launches", played.n)) > 0)
+                smoke.check("calendar: an empty day's words (" + noneText + ")",
+                            noneText.endsWith(qsTrId("game.history.day_none").arg("")) && noneText.length > 6)
+                // Pointed at, a day says what was played.
+                s.pick = h.cal.days.indexOf(played)
+                const at = h.calendarItem.centreOf(s.pick)
+                const p = h.calendarItem.mapToItem(null, at.x, at.y)
+                backend.smokePointer(0, p.x, p.y)
+                return waitUntil(() => h.tipItem.opacity > 0.9, 4000)
+            },
+            () => {
+                const h = content("history")
+                smoke.check("calendar: pointed at, a day says what was played (" + h.tipItem.text + ")",
+                            h.calendarItem.hoverIndex === s.pick && h.tipItem.visible
+                            && h.tipItem.text === h.dayText(h.cal.days[s.pick]))
+                // A click on the oldest played day: its sessions are past the first 30 listed.
+                const oldest = h.sessions[h.sessions.length - 1]
+                s.pickKey = h.dayKey(new Date(oldest.started_at))
+                const i = h.cal.days.findIndex(d => d.key === s.pickKey)
+                const at = h.calendarItem.centreOf(i)
+                const p = h.calendarItem.mapToItem(null, at.x, at.y)
+                backend.smokePointer(0, p.x, p.y)
+                backend.smokePointer(1, p.x, p.y)
+                backend.smokePointer(2, p.x, p.y)
+                smoke.check("calendar: a click on a day past the list lists it and lights it (" + h.shownCount + ")",
+                            i >= 0 && h.litKey === s.pickKey && h.shownCount >= h.sessions.length)
+                return waitUntil(() => headingShown(h, s.pickKey), 5000)
+            },
+            () => {
+                const h = content("history")
+                smoke.check("calendar: the list scrolled to the clicked day's heading", headingShown(h, s.pickKey))
+                // The keyboard: from a week after a played day, Left, Down, Up, then Enter.
+                const days = h.cal.days
+                s.pick = days.findIndex((d, i) => d.n > 0 && i + 7 < days.length - 1
+                                        && d.key !== s.pickKey && i > days.length / 2)
+                h.calendarItem.forceActiveFocus()
+                h.calendarItem.moveTo(s.pick + 7)
+                backend.smokeKey(Qt.Key_Left, 0)
+                const left = h.calendarItem.focusIndex
+                backend.smokeKey(Qt.Key_Down, 0)
+                const down = h.calendarItem.focusIndex
+                backend.smokeKey(Qt.Key_Up, 0)
+                smoke.check("calendar: Left goes a week back, Down and Up a day (" + left + ", " + down + ")",
+                            s.pick >= 0 && left === s.pick && down === s.pick + 1 && h.calendarItem.focusIndex === s.pick)
+                smoke.check("calendar: the focused day has its ring and its name",
+                            h.calendarItem.activeFocus && Theme.keyboard
+                            && h.calendarItem.Accessible.name.indexOf(h.dayText(days[s.pick])) > 0)
+                s.pickKey = days[s.pick].key
+                backend.smokeKey(Qt.Key_Return, 0)
+                smoke.check("calendar: Enter on a played day lights it in the list", h.litKey === s.pickKey)
+                return waitUntil(() => headingShown(h, s.pickKey), 5000)
+            },
+            () => {
+                const h = content("history")
+                smoke.check("calendar: Enter scrolled the list to that day", headingShown(h, s.pickKey))
+                backend.smokePointer(0, 2, 2)
+                detail.scroller.contentY = 0
                 tabs.bar.forceActiveFocus()
                 backend.smokeKey(Qt.Key_Right, 0)
                 return settle("saves")
@@ -294,7 +410,10 @@ Item {
             () => {
                 const h = content("history")
                 smoke.check("history: Paper Comet's one long session (9 h)",
-                            h.count === 1 && h.byDay.length === 1 && h.longestS === 9 * 3600 && !h.weeksShown)
+                            h.count === 1 && h.byDay.length === 1 && h.longestS === 9 * 3600)
+                smoke.check("calendar: the remembered 6 months, one day coloured, one launch counted",
+                            h.shownPeriod === "half" && h.cal.days.filter(d => d.n > 0).length === 1
+                            && h.periodStats.count === 1 && h.periodStats.longest === 9 * 3600)
                 return close()
             },
             // Moss and Iron: nothing played, nothing known.
@@ -367,6 +486,10 @@ Item {
                 smoke.check("hostile history: odd sessions are listed (" + h.count + ")",
                             h.phase === "ready" && h.count === 6 && h.byDay.length > 0)
                 smoke.check("hostile history: the text stays inside the tabs", textsBehave(h).length === 0)
+                const now = Date.now()
+                smoke.check("hostile calendar: no day after today, the future and the old sessions not counted ("
+                            + h.periodStats.count + ")",
+                            h.cal.days.every(d => d.t <= now) && h.shownPeriod === "weeks" && h.periodStats.count === 2)
                 tabs.go(0)
                 return settle("about")
             },

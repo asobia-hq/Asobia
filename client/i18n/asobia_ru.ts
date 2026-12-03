@@ -1628,16 +1628,40 @@
             <translation>Каждый сеанс игры через Asobia появится здесь.</translation>
         </message>
         <message id="game.history.total">
-            <source>played in all</source>
-            <translation>наиграно всего</translation>
+            <source>in total</source>
+            <translation>всего</translation>
         </message>
         <message id="game.history.longest">
-            <source>the longest session</source>
-            <translation>самый долгий сеанс</translation>
+            <source>longest</source>
+            <translation>дольше всего</translation>
         </message>
-        <message id="game.history.weeks">
-            <source>The last 12 weeks</source>
-            <translation>Последние 12 недель</translation>
+        <message id="game.history.note">
+            <source>I count only the games you start through me</source>
+            <translation>Считаю только игры, запущенные через меня</translation>
+        </message>
+        <message id="game.history.period_weeks">
+            <source>12 weeks</source>
+            <translation>12 недель</translation>
+        </message>
+        <message id="game.history.period_half">
+            <source>6 months</source>
+            <translation>Полгода</translation>
+        </message>
+        <message id="game.history.period_year">
+            <source>Year</source>
+            <translation>Год</translation>
+        </message>
+        <message id="game.history.calendar">
+            <source>Days of play</source>
+            <translation>Дни игры</translation>
+        </message>
+        <message id="game.history.day_none">
+            <source>%1: no play</source>
+            <translation>%1: без игры</translation>
+        </message>
+        <message id="game.history.day_played">
+            <source>%1: %2, %3</source>
+            <translation>%1: %2, %3</translation>
         </message>
         <message id="game.history.more">
             <source>Show earlier sessions</source>
@@ -1671,12 +1695,20 @@
             <source>I&apos;ll make one before you play. You can make one now too.</source>
             <translation>Я сделаю копию перед игрой. А можно сделать её прямо сейчас.</translation>
         </message>
-        <message id="game.history.sessions" numerus="yes">
-            <source>session(s) through Asobia</source>
+        <message id="game.history.launches" numerus="yes">
+            <source>launch(es)</source>
             <translation>
-                <numerusform>сеанс через Asobia</numerusform>
-                <numerusform>сеанса через Asobia</numerusform>
-                <numerusform>сеансов через Asobia</numerusform>
+                <numerusform>запуск</numerusform>
+                <numerusform>запуска</numerusform>
+                <numerusform>запусков</numerusform>
+            </translation>
+        </message>
+        <message id="game.history.day_launches" numerus="yes">
+            <source>%n launch(es)</source>
+            <translation>
+                <numerusform>%n запуск</numerusform>
+                <numerusform>%n запуска</numerusform>
+                <numerusform>%n запусков</numerusform>
             </translation>
         </message>
     </context>
