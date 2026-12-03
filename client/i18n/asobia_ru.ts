@@ -1655,9 +1655,9 @@
             <source>I count only the games you start through me</source>
             <translation>Считаю только игры, запущенные через меня</translation>
         </message>
-        <message id="game.history.period_weeks">
-            <source>12 weeks</source>
-            <translation>12 недель</translation>
+        <message id="game.history.period_quarter">
+            <source>3 months</source>
+            <translation>3 месяца</translation>
         </message>
         <message id="game.history.period_half">
             <source>6 months</source>

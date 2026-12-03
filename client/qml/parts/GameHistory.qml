@@ -7,7 +7,7 @@ import Asobia.App
 // through `backend.requestHistory`). On top, one calm line that only launches through Asobia
 // count, then how many, how long in all and the longest one within the chosen period, and a
 // calendar of that period (a column a week, a cell a day, as deep in colour as the time played
-// that day), with the period's choice on its right (under it when narrow). Pointing at a day
+// that day), with the period's choice over it, at its right edge. Pointing at a day
 // says what was played; a click on a played day, or Enter on it, scrolls the list below to that
 // day and lights its heading. Then the sessions newest first, by day: when each started and
 // ended, and how long it ran. A session that still runs says so. Thirty at a time, "Show
@@ -15,7 +15,7 @@ import Asobia.App
 //
 // Time played is shared out over the local days a session ran on (one from 23:50 to 00:20
 // gives each day its part); a launch counts on the day it started. A period runs from today
-// back 12 weeks, 6 months or a year by the date; the dates follow local midnight while the tab
+// back 3, 6 or 12 calendar months by the date; the dates follow local midnight while the tab
 // is open. A session whose start cannot be read or lies ahead is left out everywhere.
 //
 // Asked when the tab is first shown for a game, and again when a session of it ends. No
@@ -259,11 +259,11 @@ Item {
 
     // ---- the calendar's numbers
 
-    readonly property var periods: ["weeks", "half", "year"]
+    readonly property var periods: ["quarter", "half", "year"]
     function periodTitle(key) {
         switch (key) {
-        //% "12 weeks"
-        case "weeks": return qsTrId("game.history.period_weeks")
+        //% "3 months"
+        case "quarter": return qsTrId("game.history.period_quarter")
         //% "6 months"
         case "half": return qsTrId("game.history.period_half")
         }
@@ -275,12 +275,11 @@ Item {
         const last = new Date(d.getFullYear(), d.getMonth() - k + 1, 0).getDate()
         return new Date(d.getFullYear(), d.getMonth() - k, Math.min(d.getDate(), last))
     }
-    // A period's first day, by the local date: 12 weeks, 6 calendar months or a year before
-    // `now` (a day). The period runs from it to `now`, both whole.
+    // A period's first day, by the local date: 3, 6 or 12 calendar months before `now` (a day).
+    // The period runs from it to `now`, both whole. (3 months, not 12 weeks: they read as
+    // one kind beside half a year and a year, the author 03.12.2026.)
     function cutoffOf(period, now) {
-        if (period === "weeks")
-            return addDays(now, -84)
-        return monthsBack(now, period === "half" ? 6 : 12)
+        return monthsBack(now, period === "quarter" ? 3 : (period === "half" ? 6 : 12))
     }
     // The first day of the week `d` lies in, weeks starting on `first` (0 is Sunday).
     function weekStart(d, first) {
@@ -341,7 +340,7 @@ Item {
     // The shortest period that holds the newest session (the year when none does).
     readonly property string autoPeriod: {
         const newest = valid.length > 0 ? timeOf(valid[0].started_at) : -1
-        for (const p of ["weeks", "half"]) {
+        for (const p of ["quarter", "half"]) {
             if (newest >= cutoffOf(p, today).getTime())
                 return p
         }
@@ -559,23 +558,32 @@ Item {
             }
         }
 
-        // The calendar, the period's chips on its right (under it when narrow).
+        // The period's chips in a row over the calendar, at its right edge, and the calendar as
+        // wide as the tiles above it. Chips beside the grid made a year's 53 weeks dots lower
+        // than the chips, or stood far from 3 months' narrow grid (the author, 03.12.2026); over
+        // it, they stay put whatever the period.
         Item {
             id: calendarBlock
             width: Math.min(parent.width, 760)
-            readonly property bool beside: width >= 600
-            // Room for the widest chip with its check mark, so the calendar's width does not
-            // follow the chips' spring.
-            readonly property real chipsW: Math.max(probeWeeks.implicitWidth, probeHalf.implicitWidth, probeYear.implicitWidth) + 50
-            height: beside ? Math.max(calendar.height, calendar.monthsH + chips.height)
-                           : calendar.height + 16 + chips.height
+            height: calendar.y + calendar.height
 
-            Item {
-                opacity: 0
-                Accessible.ignored: true
-                M3Text { id: probeWeeks; role: "labelLarge"; text: history.periodTitle("weeks") }
-                M3Text { id: probeHalf; role: "labelLarge"; text: history.periodTitle("half") }
-                M3Text { id: probeYear; role: "labelLarge"; text: history.periodTitle("year") }
+            // The period: a row of chips at the right edge (first: the
+            // keyboard reaches it before the calendar, as the eye does).
+            Row {
+                id: chips
+                x: calendarBlock.width - width
+                spacing: 8
+                Repeater {
+                    id: chipRepeater
+                    model: history.periods
+                    delegate: FilterChip {
+                        required property string modelData
+                        label: history.periodTitle(modelData)
+                        selected: history.shownPeriod === modelData
+                        Accessible.role: Accessible.RadioButton
+                        onToggled: history.choosePeriod(modelData)
+                    }
+                }
             }
 
             Item {
@@ -597,7 +605,8 @@ Item {
                 property point pressAt: Qt.point(0, 0)
                 readonly property var focusDay: focusIndex >= 0 && focusIndex <= lastIndex ? calDays[focusIndex] : null
 
-                width: calendarBlock.beside ? calendarBlock.width - calendarBlock.chipsW - 24 : calendarBlock.width
+                y: chips.height + 8
+                width: calendarBlock.width
                 height: monthsH + 7 * pitch - gap
                 // Its tooltip stands over the chips.
                 z: 1
@@ -675,7 +684,7 @@ Item {
                     delegate: M3Text {
                         required property var modelData
                         readonly property real end: modelData.nextCol >= 0 ? calendar.labelW + modelData.nextCol * calendar.pitch
-                                                                           : calendar.width + (calendarBlock.beside ? 20 : 0)
+                                                                           : calendar.width
                         x: calendar.labelW + modelData.col * calendar.pitch
                         role: "labelSmall"
                         color: Theme.contentSurfaceVariant
@@ -774,26 +783,6 @@ Item {
                         calendar.focusIndex = i
                         calendar.focusKey = calendar.calDays[i].key
                         calendar.act(i)
-                    }
-                }
-            }
-
-            // The period: a column of chips on the right, a row under the calendar when narrow.
-            Grid {
-                id: chips
-                x: calendarBlock.beside ? calendarBlock.width - calendarBlock.chipsW : 0
-                y: calendarBlock.beside ? calendar.monthsH : calendar.height + 16
-                columns: calendarBlock.beside ? 1 : history.periods.length
-                spacing: 8
-                Repeater {
-                    id: chipRepeater
-                    model: history.periods
-                    delegate: FilterChip {
-                        required property string modelData
-                        label: history.periodTitle(modelData)
-                        selected: history.shownPeriod === modelData
-                        Accessible.role: Accessible.RadioButton
-                        onToggled: history.choosePeriod(modelData)
                     }
                 }
             }
