@@ -179,6 +179,9 @@ pub fn can_about(link: &Link) -> bool {
 pub fn sessions(link: &Link, id: &str) -> Result<GameSessionsResult, LinkError> {
     let params = GameSessionsParams {
         game: GameId(id.to_owned()),
+        // Not every session of a year when there are more than 1000 (about three a day): the
+        // History tab's "Year" then counts only the newest 1000. Exact sums for long periods
+        // need totals by day from the daemon (decided 03.12.2026: not now).
         limit: Some(SESSIONS_MAX),
     };
     link.client

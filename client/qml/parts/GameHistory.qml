@@ -13,6 +13,11 @@ import Asobia.App
 // ended, and how long it ran. A session that still runs says so. Thirty at a time, "Show
 // earlier" for more.
 //
+// Time played is shared out over the local days a session ran on (one from 23:50 to 00:20
+// gives each day its part); a launch counts on the day it started. A period runs from today
+// back 12 weeks, 6 months or a year by the date; the dates follow local midnight while the tab
+// is open. A session whose start cannot be read or lies ahead is left out everywhere.
+//
 // Asked when the tab is first shown for a game, and again when a session of it ends. No
 // sessions: said calmly. A failure: said in words, with Try again. An answer for another game
 // is not ours.
@@ -87,6 +92,7 @@ Item {
     }
     Component.onCompleted: {
         complete = true
+        armMidnight()
         ensure()
     }
     onGameIdChanged: ensure()
@@ -108,12 +114,69 @@ Item {
                 history.phase = "error"
                 return
             }
+            // The day may have turned while the window slept: the answer is read against now.
+            history.today = history.startOfDay(new Date())
             history.sessions = Array.isArray(answer.sessions) ? answer.sessions : []
             history.count = Math.max(answer.count || 0, history.sessions.length)
             history.totalS = answer.total_s || 0
             history.longestS = answer.longest_s || 0
-            history.phase = history.sessions.length > 0 ? "ready" : "empty"
+            history.phase = history.valid.length > 0 ? "ready" : "empty"
         }
+    }
+
+    // ---- the date: one `today` that everything derived from the date follows
+
+    // Today at local midnight. A timer moves it on at the next local midnight, so the
+    // calendar, the tiles and the list's "Today" and "Yesterday" turn over while the tab is open.
+    property var today: startOfDay(new Date())
+    function startOfDay(d) {
+        return new Date(d.getFullYear(), d.getMonth(), d.getDate())
+    }
+    // `n` days on from `d` by the calendar (a day across a change of clocks is still one day).
+    function addDays(d, n) {
+        return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)
+    }
+    // A day's key: the same for every moment of that day, here.
+    function dayKey(d) {
+        return d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate()
+    }
+    // A moment as milliseconds; NaN when it is missing or cannot be read.
+    function timeOf(text) {
+        return text ? new Date(text).getTime() : NaN
+    }
+    function armMidnight() {
+        midnight.interval = Math.max(1000, addDays(startOfDay(new Date()), 1).getTime() - Date.now() + 500)
+        midnight.restart()
+    }
+    Timer {
+        id: midnight
+        onTriggered: {
+            history.today = history.startOfDay(new Date())
+            history.armMidnight()
+        }
+    }
+
+    // ---- the sessions that count: read once, here, for the grid, the tiles, the list and the
+    // jump alike. A start that cannot be read or lies in the future is left out; the rest are
+    // newest first (as the daemon gives them; an odd order is put right).
+    function validOf(list, now) {
+        return list.map((s, i) => ({ s: s, i: i, t: s ? timeOf(s.started_at) : NaN }))
+            .filter(x => isFinite(x.t) && x.t <= now)
+            .sort((x, y) => y.t - x.t || x.i - y.i)
+            .map(x => x.s)
+    }
+    readonly property var valid: {
+        history.today
+        return validOf(sessions, Date.now())
+    }
+    // When a session ran by the clock: from its start to its end, or to now while it runs. An end
+    // that cannot be read, or one before the start (a clock set back), leaves the start alone.
+    function spanOf(s, now) {
+        const start = timeOf(s.started_at)
+        if (!s.ended_at)
+            return [start, Math.max(start, now)]
+        const end = timeOf(s.ended_at)
+        return [start, isFinite(end) && end > start ? end : start]
     }
 
     // ---- words
@@ -136,18 +199,13 @@ Item {
     function capital(text) {
         return text.charAt(0).toLocaleUpperCase() + text.substring(1)
     }
-    // A day's key: the same for every moment of that day, here.
-    function dayKey(d) {
-        return d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate()
-    }
-    // A day's heading: "Today", "Yesterday", else the weekday and the date.
-    function dayTitle(d) {
-        const now = new Date()
-        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-        const day = 24 * 3600 * 1000
-        if (d.getTime() >= start && d.getTime() < start + day)
+    // A day's heading: "Today", "Yesterday", else the weekday and the date. By the local date,
+    // not by 24 hours (a day across a change of clocks is 23 or 25 hours long).
+    function dayTitle(d, now) {
+        const key = dayKey(d)
+        if (key === dayKey(now))
             return qsTrId("format.today")
-        if (d.getTime() >= start - day && d.getTime() < start)
+        if (key === dayKey(addDays(now, -1)))
             return qsTrId("format.yesterday")
         return capital(d.toLocaleDateString(Qt.locale(), d.getFullYear() === now.getFullYear() ? "dddd, d MMMM" : "dddd, d MMMM yyyy"))
     }
@@ -163,16 +221,20 @@ Item {
         return qsTrId("game.history.span").arg(clock(s.started_at)).arg(clock(s.ended_at))
     }
     // A calendar day in words (its tooltip, and its name for a screen reader):
-    // "Fri, 27 November: 11 min, 4 launches", or that nothing was played.
+    // "Fri, 27 November: 11 min, 4 launches", what was played on from the night before, or
+    // that nothing was played.
     function dayText(day) {
         if (!day)
             return ""
         const d = new Date(day.t)
-        const date = capital(d.toLocaleDateString(Qt.locale(), d.getFullYear() === new Date().getFullYear()
+        const date = capital(d.toLocaleDateString(Qt.locale(), d.getFullYear() === today.getFullYear()
                                                   ? "ddd, d MMMM" : "ddd, d MMMM yyyy"))
-        if (day.n === 0)
+        if (day.n === 0 && day.s <= 0)
             //% "%1: no play"
             return qsTrId("game.history.day_none").arg(date)
+        if (day.n === 0)
+            //% "%1: %2"
+            return qsTrId("game.history.day_carried").arg(date).arg(shortTime(day.s))
         //% "%1: %2, %3"
         return qsTrId("game.history.day_played").arg(date).arg(shortTime(day.s))
             //% "%n launch(es)"
@@ -183,11 +245,11 @@ Item {
     readonly property var byDay: {
         const groups = []
         let key = ""
-        for (const s of sessions.slice(0, shownCount)) {
+        for (const s of valid.slice(0, shownCount)) {
             const d = new Date(s.started_at)
             const k = dayKey(d)
             if (k !== key) {
-                groups.push({ key: k, title: dayTitle(d), items: [] })
+                groups.push({ key: k, title: dayTitle(d, today), items: [] })
                 key = k
             }
             groups[groups.length - 1].items.push(s)
@@ -198,7 +260,6 @@ Item {
     // ---- the calendar's numbers
 
     readonly property var periods: ["weeks", "half", "year"]
-    readonly property var periodWeeks: ({ weeks: 12, half: 26, year: 53 })
     function periodTitle(key) {
         switch (key) {
         //% "12 weeks"
@@ -209,41 +270,79 @@ Item {
         //% "Year"
         return qsTrId("game.history.period_year")
     }
-    // The first day of a calendar of `weeks` columns, the last of which holds today; weeks
-    // start on the locale's day.
-    function startOf(weeks) {
-        const now = new Date()
-        const back = (now.getDay() - Qt.locale().firstDayOfWeek + 7) % 7
-        return new Date(now.getFullYear(), now.getMonth(), now.getDate() - back - 7 * (weeks - 1))
+    // `k` calendar months before `d` (the 31st of a shorter month is its last day).
+    function monthsBack(d, k) {
+        const last = new Date(d.getFullYear(), d.getMonth() - k + 1, 0).getDate()
+        return new Date(d.getFullYear(), d.getMonth() - k, Math.min(d.getDate(), last))
     }
-    // Play by day, over every loaded session that started by now: { key: { s, n } }.
-    readonly property var perDay: {
+    // A period's first day, by the local date: 12 weeks, 6 calendar months or a year before
+    // `now` (a day). The period runs from it to `now`, both whole.
+    function cutoffOf(period, now) {
+        if (period === "weeks")
+            return addDays(now, -84)
+        return monthsBack(now, period === "half" ? 6 : 12)
+    }
+    // The first day of the week `d` lies in, weeks starting on `first` (0 is Sunday).
+    function weekStart(d, first) {
+        return addDays(d, -((d.getDay() - first + 7) % 7))
+    }
+    // Play by day from `from` to `now` (days), over `list` (valid sessions, newest first):
+    // { key: { s, n, jump } }. A session's played time (sleep left out) is shared out over the
+    // local days its run by the clock covers, as much to each as the day's part of the run; a
+    // launch counts on the day it started. `jump` is the day whose sessions a click on the day
+    // shows: where the newest session that touches it started.
+    function perDayOf(list, from, now, nowMs) {
         const out = {}
-        const now = Date.now()
-        for (const s of sessions) {
-            const d = new Date(s.started_at)
-            const t = d.getTime()
-            if (isNaN(t) || t > now)
+        const at = key => {
+            if (out[key] === undefined)
+                out[key] = { s: 0, n: 0, jump: "" }
+            return out[key]
+        }
+        const fromMs = from.getTime()
+        const endMs = addDays(now, 1).getTime()
+        for (const s of list) {
+            const [a, b] = spanOf(s, nowMs)
+            const startDay = startOfDay(new Date(a))
+            const startKey = dayKey(startDay)
+            const played = Math.max(0, Number(s.played_s) || 0)
+            if (b < fromMs || a >= endMs)
                 continue
-            const k = dayKey(d)
-            if (out[k] === undefined)
-                out[k] = { s: 0, n: 0 }
-            out[k].s += s.played_s || 0
-            out[k].n += 1
+            if (a >= fromMs) {
+                const e = at(startKey)
+                e.n += 1
+                if (e.jump === "")
+                    e.jump = startKey
+            }
+            if (b <= a) {
+                if (a >= fromMs)
+                    at(startKey).s += played
+                continue
+            }
+            for (let d = startDay.getTime() < fromMs ? from : startDay; d.getTime() < b && d.getTime() < endMs; d = addDays(d, 1)) {
+                const part = Math.min(b, addDays(d, 1).getTime()) - Math.max(a, d.getTime())
+                if (part <= 0)
+                    continue
+                const e = at(dayKey(d))
+                e.s += played * part / (b - a)
+                if (e.jump === "")
+                    e.jump = startKey
+            }
         }
         return out
     }
+    // The last year's play by day (every period is within it), and its longest day.
+    readonly property var perDay: perDayOf(valid, cutoffOf("year", today), today, Date.now())
+    readonly property real mostInADay: {
+        let most = 0
+        for (const k in perDay)
+            most = Math.max(most, perDay[k].s)
+        return most
+    }
     // The shortest period that holds the newest session (the year when none does).
     readonly property string autoPeriod: {
-        const now = Date.now()
-        let newest = -1
-        for (const s of sessions) {
-            const t = new Date(s.started_at).getTime()
-            if (!isNaN(t) && t <= now && t > newest)
-                newest = t
-        }
+        const newest = valid.length > 0 ? timeOf(valid[0].started_at) : -1
         for (const p of ["weeks", "half"]) {
-            if (newest >= startOf(periodWeeks[p]).getTime())
+            if (newest >= cutoffOf(p, today).getTime())
                 return p
         }
         return "year"
@@ -253,75 +352,74 @@ Item {
         if (key !== shownPeriod)
             periodChosen(key)
     }
-    // The chosen period's days, oldest first, column by column: { days: [{ t, key, col, row,
-    // s, n, level, today }], cols, months: [{ col, name, nextCol }], start }. A day's level (0
-    // to 4) weighs its play against the longest day of the last year, so a day keeps its
-    // colour whatever the period.
-    readonly property var cal: {
-        const cols = periodWeeks[shownPeriod]
-        const start = startOf(cols)
-        const now = new Date()
+    // A period's calendar: { days: [{ t, key, col, row, s, n, jump, level, today }], cols,
+    // offset, months: [{ col, month, name, nextCol }], start }. Its columns are the weeks from
+    // the one holding the period's first day to this one; the days of that first week before
+    // the period are not drawn (`offset` of them). A month's name stands over the column holding
+    // its 1st (the first column's month too, when its 1st is earlier). A day's level (0 to 4)
+    // weighs its play against `most`, the longest day of the last year, so a day keeps its colour
+    // whatever the period.
+    function calendarOf(period, now, days, first, most) {
+        const cutoff = cutoffOf(period, now)
+        const offset = (cutoff.getDay() - first + 7) % 7
         const todayKey = dayKey(now)
-        const yearStart = startOf(periodWeeks.year)
-        let most = 0
-        for (let i = 0; ; ++i) {
-            const d = new Date(yearStart.getFullYear(), yearStart.getMonth(), yearStart.getDate() + i)
-            if (d > now)
-                break
-            const p = perDay[dayKey(d)]
-            if (p)
-                most = Math.max(most, p.s)
-        }
         const out = []
         const months = []
+        const month = (col, d) => {
+            if (months.length > 0)
+                months[months.length - 1].nextCol = col
+            months.push({ col: col, month: d.getMonth(), nextCol: -1,
+                          name: Qt.locale().standaloneMonthName(d.getMonth(), Locale.ShortFormat) })
+        }
         for (let i = 0; ; ++i) {
-            const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)
-            if (d > now)
+            const d = addDays(cutoff, i)
+            if (d.getTime() > now.getTime())
                 break
+            const k = offset + i
+            const col = Math.floor(k / 7)
+            if (i === 0 || d.getDate() === 1)
+                month(col, d)
             const key = dayKey(d)
-            const p = perDay[key]
+            const p = days[key]
             const s = p ? p.s : 0
             const n = p ? p.n : 0
-            const col = Math.floor(i / 7)
-            const row = i % 7
-            if (row === 0 && (col === 0 || d.getMonth() !== months[months.length - 1].month)) {
-                if (months.length > 0)
-                    months[months.length - 1].nextCol = col
-                months.push({ col: col, month: d.getMonth(), nextCol: -1,
-                              name: Qt.locale().standaloneMonthName(d.getMonth(), Locale.ShortFormat) })
-            }
-            const level = n === 0 ? 0 : Math.max(1, Math.min(4, Math.ceil(4 * s / Math.max(1, most))))
-            out.push({ t: d.getTime(), key: key, col: col, row: row, s: s, n: n, level: level, today: key === todayKey })
+            const level = n === 0 && s <= 0 ? 0 : Math.max(1, Math.min(4, Math.ceil(4 * s / Math.max(1, most))))
+            out.push({ t: d.getTime(), key: key, col: col, row: k % 7, s: s, n: n, jump: p ? p.jump : "",
+                       level: level, today: key === todayKey })
         }
-        return { days: out, cols: cols, months: months, start: start.getTime() }
+        return { days: out, cols: Math.floor((offset + out.length - 1) / 7) + 1, offset: offset,
+                 months: months, start: cutoff.getTime() }
     }
-    // The tiles' numbers: the sessions that started within the period.
-    readonly property var periodStats: {
-        const from = cal.start
-        const now = Date.now()
+    readonly property var cal: calendarOf(shownPeriod, today, perDay, Qt.locale().firstDayOfWeek, mostInADay)
+    // The tiles' numbers within the period: the launches that started in it and the longest of
+    // them, and the time played on its days.
+    function statsOf(list, calendar) {
         let n = 0, total = 0, longest = 0
-        for (const s of sessions) {
-            const t = new Date(s.started_at).getTime()
-            if (isNaN(t) || t < from || t > now)
+        for (const s of list) {
+            if (timeOf(s.started_at) < calendar.start)
                 continue
             n += 1
-            total += s.played_s || 0
-            longest = Math.max(longest, s.played_s || 0)
+            longest = Math.max(longest, Number(s.played_s) || 0)
         }
+        for (const d of calendar.days)
+            total += d.s
         return { count: n, total: total, longest: longest }
     }
+    readonly property var periodStats: statsOf(valid, cal)
 
-    // ---- a picked day: shown in the list (more of it listed when needed), lit and scrolled to
+    // ---- a picked day: shown in the list (more of it listed when needed, at once), lit and
+    // scrolled to
     function showDay(key) {
         let last = -1
-        for (let i = 0; i < sessions.length; ++i) {
-            if (dayKey(new Date(sessions[i].started_at)) === key)
+        for (let i = 0; i < valid.length; ++i) {
+            if (dayKey(new Date(valid[i].started_at)) === key)
                 last = i
         }
         if (last < 0)
             return
-        while (shownCount <= last)
-            shownCount += pageSize
+        const needed = Math.ceil((last + 1) / pageSize) * pageSize
+        if (needed > shownCount)
+            shownCount = needed
         litKey = key
         litTimer.restart()
         Qt.callLater(revealDay, key)
@@ -514,17 +612,19 @@ Item {
                     const row = Math.floor((p.y - monthsH) / pitch)
                     if (col < 0 || col >= cols || row < 0 || row > 6)
                         return -1
-                    const i = col * 7 + row
-                    return i <= lastIndex ? i : -1
+                    // The first column's days before the period are not drawn.
+                    const i = col * 7 + row - history.cal.offset
+                    return i >= 0 && i <= lastIndex ? i : -1
                 }
                 // The centre of day `i`, in the calendar's coordinates (the smoke test points there).
                 function centreOf(i) {
                     const d = calDays[i]
                     return Qt.point(labelW + d.col * pitch + cell / 2, monthsH + d.row * pitch + cell / 2)
                 }
+                // A day with play shows its sessions: those started on it, or the night's before.
                 function act(i) {
-                    if (i >= 0 && i <= lastIndex && calDays[i].n > 0)
-                        history.showDay(calDays[i].key)
+                    if (i >= 0 && i <= lastIndex && calDays[i].level > 0)
+                        history.showDay(calDays[i].jump)
                 }
                 function moveTo(i) {
                     focusIndex = Math.max(0, Math.min(lastIndex, i))
@@ -563,6 +663,8 @@ Item {
                     // A week back from the first column stays put; a week on past today lands on today.
                     if (to >= 0)
                         moveTo(to)
+                    // The list may have been scrolled away to a picked day: the calendar comes back.
+                    history.reveal(calendar)
                     event.accepted = true
                 }
 
@@ -659,7 +761,7 @@ Item {
                 }
                 HoverHandler {
                     id: hover
-                    cursorShape: calendar.hoverIndex >= 0 && calendar.calDays[calendar.hoverIndex].n > 0
+                    cursorShape: calendar.hoverIndex >= 0 && calendar.calDays[calendar.hoverIndex].level > 0
                                  ? Qt.PointingHandCursor : Qt.ArrowCursor
                 }
                 TapHandler {
@@ -766,7 +868,7 @@ Item {
         }
 
         Button {
-            visible: history.shownCount < history.sessions.length
+            visible: history.shownCount < history.valid.length
             variant: "tonal"
             icon: "expand_more"
             //% "Show earlier sessions"

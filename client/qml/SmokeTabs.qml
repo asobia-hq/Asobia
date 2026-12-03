@@ -12,8 +12,10 @@ import Asobia.App
 // sessions and lists the newest 30 by day, and its calendar shows the played days of 12 weeks,
 // then of 6 months by a chip (the tiles follow, the page remembers it), a day's words on
 // pointing, a click and Enter on a day scrolling the list to it, the arrows moving between
-// days; Saves lists the copies, and Put back asks first
-// (Esc closes the question, nothing is restored); an answer for another game is ignored;
+// days, and back to the calendar on the next arrow; time shared over midnight, the periods,
+// the months and today on made-up dates; the oldest of a thousand sessions in one jump; Saves
+// lists the copies, and Put back asks first (Esc closes the question, nothing is restored); an
+// answer for another game is ignored;
 // Paper Comet's one long session, Moss and Iron's empty History and About, a session that
 // still runs, Saltwind Harbor's About failing with Try again; a game added by hand opens on
 // History; with less motion a switch is instant; the page scrolls when History is long; and
@@ -40,6 +42,8 @@ Item {
     property real weeksTotal: 0
     property int pick: -1
     property string pickKey: ""
+    property real jumpStarted: 0
+    property real jumpSync: 0
     // Walks still to go (ASOBIA_TABS_REPEAT).
     property int rounds: 1
     // The end of one walk: the next one, or back to the smoke test after the last.
@@ -108,6 +112,66 @@ Item {
         return bad
     }
 
+    // `item` stands inside the page's view.
+    function shown(item) {
+        const y = item.mapToItem(detail.scroller, 0, 0).y
+        return y >= 0 && y + item.height <= detail.scroller.height
+    }
+    // History's sums by day and its periods, on made-up dates (pure functions: whatever today is).
+    function pureChecks(h) {
+        const d = (y, m, day, hh, mm) => new Date(y, m, day, hh || 0, mm || 0)
+        const iso = t => t.toISOString()
+        const dec7 = d(2026, 11, 7)
+        // A session from 23:50 to 00:20, 20 minutes played (sleep left out): shared 1 to 2.
+        const night = { started_at: iso(d(2026, 11, 5, 23, 50)), ended_at: iso(d(2026, 11, 6, 0, 20)), played_s: 1200 }
+        const split = h.perDayOf([night], d(2026, 10, 1), dec7, dec7.getTime())
+        const d5 = split[h.dayKey(d(2026, 11, 5))], d6 = split[h.dayKey(d(2026, 11, 6))]
+        smoke.check("history sums: a session over midnight shares its time by the clock, its launch on the first day",
+                    d5 && d6 && Math.abs(d5.s - 400) < 1 && Math.abs(d6.s - 800) < 1 && d5.n === 1 && d6.n === 0
+                    && d6.jump === h.dayKey(d(2026, 11, 5)))
+        const clipped = h.perDayOf([night], d(2026, 11, 6), dec7, dec7.getTime())
+        smoke.check("history sums: clipped at the period's start, the day before is not counted",
+                    clipped[h.dayKey(d(2026, 11, 5))] === undefined && Math.abs(clipped[h.dayKey(d(2026, 11, 6))].s - 800) < 1
+                    && clipped[h.dayKey(d(2026, 11, 6))].n === 0)
+        // Monday 7 December: 12 weeks from 14 September, 6 months from 7 June, a year from 7 December 2025.
+        const sep15 = { started_at: iso(d(2026, 8, 15, 20)), ended_at: iso(d(2026, 8, 15, 21)), played_s: 3600 }
+        const jun10 = { started_at: iso(d(2026, 5, 10, 20)), ended_at: iso(d(2026, 5, 10, 21)), played_s: 3600 }
+        const days = h.perDayOf([sep15, jun10], h.cutoffOf("year", dec7), dec7, dec7.getTime())
+        const weeks = h.calendarOf("weeks", dec7, days, 1, 3600)
+        const half = h.calendarOf("half", dec7, days, 1, 3600)
+        const year = h.calendarOf("year", dec7, days, 0, 3600)
+        smoke.check("history periods: from today back by the date, the grid from the week holding the first day",
+                    h.dayKey(new Date(weeks.start)) === h.dayKey(d(2026, 8, 14)) && weeks.offset === 0
+                    && h.dayKey(new Date(half.start)) === h.dayKey(d(2026, 5, 7)) && half.offset === 6
+                    && h.dayKey(new Date(year.start)) === h.dayKey(d(2025, 11, 7)) && year.offset === 0
+                    && weeks.days[weeks.days.length - 1].key === h.dayKey(dec7))
+        smoke.check("history periods: the launch of 15 September counts in 12 weeks, 10 June in 6 months",
+                    h.statsOf([sep15], weeks).count === 1 && h.statsOf([sep15, jun10], half).count === 2
+                    && h.statsOf([sep15, jun10], weeks).count === 1 && weeks.days.some(x => x.n === 1 && x.level > 0))
+        const thu3 = h.calendarOf("weeks", d(2026, 11, 3), {}, 1, 1)
+        const december = thu3.months.find(m => m.month === 11)
+        smoke.check("history months: a month's name stands over the column holding its 1st",
+                    december !== undefined && december.col === thu3.cols - 1
+                    && thu3.months.every(m => m.col === 0 || thu3.days.some(x => x.col === m.col && new Date(x.t).getDate() === 1
+                                                                             && new Date(x.t).getMonth() === m.month)))
+        // The clocks moved (29 March 2026 in much of Europe): yesterday is still yesterday.
+        smoke.check("history titles: today and yesterday by the date",
+                    h.dayTitle(d(2026, 2, 29, 0, 30), d(2026, 2, 30)) === qsTrId("format.yesterday")
+                    && h.dayTitle(d(2026, 2, 30, 23, 59), d(2026, 2, 30)) === qsTrId("format.today")
+                    && h.dayTitle(d(2026, 2, 28, 23, 59), d(2026, 2, 30)) !== qsTrId("format.yesterday"))
+        const nowMs = Date.now()
+        const odd = [{ started_at: "not a date" }, { started_at: iso(new Date(nowMs + 3600 * 1000)) },
+                     { started_at: iso(new Date(nowMs - 3600 * 1000)), played_s: 60 }, null]
+        smoke.check("history sessions: an unreadable or future start is left out", h.validOf(odd, nowMs).length === 1)
+        // Midnight while the tab is open: one `today` moves everything.
+        const before = h.today
+        const titleBefore = h.byDay[0].title
+        h.today = h.addDays(before, 1)
+        const moved = h.cal.days[h.cal.days.length - 1].key === h.dayKey(h.today) && h.byDay[0].title !== titleBefore
+        h.today = before
+        smoke.check("history: a new day moves the calendar and the list's headings",
+                    moved && h.byDay[0].title === titleBefore && h.cal.days[h.cal.days.length - 1].today)
+    }
     // The heading of History's day `key` is listed and stands inside the page's view.
     function headingShown(h, key) {
         const heading = h.headingOf(key)
@@ -260,20 +324,26 @@ Item {
                 const within = h.sessions.filter(x => new Date(x.started_at).getTime() >= c.start)
                 const keys = {}
                 within.forEach(x => keys[h.dayKey(new Date(x.started_at))] = true)
-                const played = c.days.filter(d => d.n > 0)
-                smoke.check("calendar: 12 weeks at first, a column a week, today last and outlined (" + c.cols + ", "
-                            + c.days.length + " days)",
-                            h.shownPeriod === "weeks" && c.cols === 12 && c.days.length > 77 && c.days.length <= 84
+                const launched = c.days.filter(d => d.n > 0)
+                // 12 weeks back from today, whole days: 85 of them, from the column holding the first.
+                smoke.check("calendar: 12 weeks at first, from the week holding their first day, today last and outlined ("
+                            + c.cols + " columns, " + c.days.length + " days)",
+                            h.shownPeriod === "weeks" && c.days.length === 85
+                            && c.cols === Math.floor((c.offset + 84) / 7) + 1
+                            && c.days[0].key === h.dayKey(h.addDays(h.today, -84))
                             && c.days[c.days.length - 1].today && c.days.filter(d => d.today).length === 1)
-                smoke.check("calendar: the game's played days are coloured (" + played.length + " of "
-                            + Object.keys(keys).length + ")",
-                            played.length > 0 && played.length === Object.keys(keys).length
-                            && played.every(d => keys[d.key] === true && d.level >= 1 && d.level <= 4)
-                            && c.days.every(d => d.n > 0 || d.level === 0))
+                smoke.check("calendar: the game's launches are on their days, every day with play coloured ("
+                            + launched.length + " of " + Object.keys(keys).length + ")",
+                            launched.length > 0 && launched.length === Object.keys(keys).length
+                            && launched.every(d => keys[d.key] === true)
+                            && c.days.every(d => (d.level > 0) === (d.n > 0 || d.s > 0) && d.level <= 4))
+                const withinPlayed = within.reduce((t, x) => t + x.played_s, 0)
+                const daysPlayed = c.days.reduce((t, d) => t + d.s, 0)
                 smoke.check("calendar: the tiles count the 12 weeks (" + h.periodStats.count + " of " + h.count + ")",
                             h.periodStats.count === within.length && within.length < h.count
-                            && h.periodStats.total === within.reduce((t, x) => t + x.played_s, 0)
+                            && Math.abs(h.periodStats.total - daysPlayed) < 0.5 && h.periodStats.total >= withinPlayed - 0.5
                             && h.periodStats.longest === Math.max(...within.map(x => x.played_s)))
+                pureChecks(h)
                 smoke.check("calendar: one tab stop with a role and a name",
                             h.calendarItem.activeFocusOnTab && h.calendarItem.Accessible.role === Accessible.Table
                             && h.calendarItem.Accessible.name !== "")
@@ -285,15 +355,19 @@ Item {
             },
             () => {
                 const h = content("history")
-                smoke.check("calendar: a click on 6 months shows 26 weeks, and the page remembers it",
-                            h.shownPeriod === "half" && h.cal.cols === 26 && detail.historyPeriod === "half"
+                const half = h.addDays(h.today, 0)
+                half.setMonth(half.getMonth() - 6)
+                smoke.check("calendar: a click on 6 months shows them, and the page remembers it ("
+                            + h.cal.cols + " columns)",
+                            h.shownPeriod === "half" && h.cal.cols >= 26 && h.cal.cols <= 28 && detail.historyPeriod === "half"
+                            && (half.getDate() !== h.today.getDate() || h.cal.days[0].key === h.dayKey(half))
                             && h.chipRepeater.itemAt(1).selected && !h.chipRepeater.itemAt(0).selected)
                 smoke.check("calendar: the tiles follow the period (" + h.periodStats.count + ")",
                             h.periodStats.count === 40 && h.periodStats.total > s.weeksTotal)
                 const bad = textsBehave(h)
                 smoke.check("calendar: the text stays inside the tabs" + (bad.length ? " (" + bad[0] + ")" : ""), bad.length === 0)
                 const played = h.cal.days.find(d => d.n > 0)
-                const none = h.cal.days.find(d => d.n === 0)
+                const none = h.cal.days.find(d => d.n === 0 && d.s <= 0)
                 const playedText = h.dayText(played)
                 const noneText = h.dayText(none)
                 smoke.check("calendar: a played day's words (" + playedText + ")",
@@ -353,6 +427,45 @@ Item {
             () => {
                 const h = content("history")
                 smoke.check("calendar: Enter scrolled the list to that day", headingShown(h, s.pickKey))
+                // The next arrow brings the calendar back into view.
+                backend.smokeKey(Qt.Key_Right, 0)
+                return waitUntil(() => shown(h.calendarItem), 5000)
+            },
+            () => {
+                const h = content("history")
+                smoke.check("calendar: an arrow after a jump brings the calendar back", shown(h.calendarItem))
+                // A thousand sessions over a year: the oldest day is listed at once, in one step.
+                const now = Date.now()
+                const many = []
+                for (let i = 0; i < 1000; ++i) {
+                    const start = now - (i * 8.7 + 1) * 3600 * 1000
+                    many.push({ started_at: new Date(start).toISOString(), ended_at: new Date(start + 1800 * 1000).toISOString(),
+                                played_s: 1800 })
+                }
+                backend.historyReady(h.gameId, JSON.stringify({ sessions: many, count: 1000, total_s: 1800000, longest_s: 1800 }))
+                smoke.check("history: a thousand sessions are taken (" + h.valid.length + ")",
+                            h.phase === "ready" && h.valid.length === 1000)
+                s.pickKey = h.dayKey(new Date(many[999].started_at))
+                s.jumpStarted = Date.now()
+                h.showDay(s.pickKey)
+                s.jumpSync = Date.now() - s.jumpStarted
+                smoke.check("history: the oldest of a thousand is listed in one step (" + h.shownCount + ")",
+                            h.shownCount === Math.ceil(1000 / h.pageSize) * h.pageSize)
+                return waitUntil(() => headingShown(h, s.pickKey), 15000)
+            },
+            () => {
+                const h = content("history")
+                const took = Date.now() - s.jumpStarted
+                backend.log("history: the jump to the oldest of 1000 sessions took " + s.jumpSync + " ms at once, "
+                            + took + " ms until shown")
+                smoke.check("history: the jump to the oldest of a thousand shows it (" + took + " ms)",
+                            headingShown(h, s.pickKey) && took < 10000)
+                h.request()
+                return waitUntil(() => h.phase === "ready" && h.sessions.length === 40, 5000)
+            },
+            () => {
+                const h = content("history")
+                smoke.check("history: asked again, the game's own sessions are back", h.sessions.length === 40)
                 backend.smokePointer(0, 2, 2)
                 detail.scroller.contentY = 0
                 tabs.bar.forceActiveFocus()
@@ -490,6 +603,11 @@ Item {
                 smoke.check("hostile calendar: no day after today, the future and the old sessions not counted ("
                             + h.periodStats.count + ")",
                             h.cal.days.every(d => d.t <= now) && h.shownPeriod === "weeks" && h.periodStats.count === 2)
+                const listed = h.byDay.reduce((all, d) => all.concat(d.items), [])
+                smoke.check("hostile history: a start in the future is left out of the list too ("
+                            + h.valid.length + " of " + h.sessions.length + ")",
+                            h.valid.length === h.sessions.length - 1
+                            && listed.every(x => new Date(x.started_at).getTime() <= now))
                 tabs.go(0)
                 return settle("about")
             },

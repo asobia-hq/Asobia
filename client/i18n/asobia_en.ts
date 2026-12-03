@@ -1661,6 +1661,10 @@
             <source>%1: no play</source>
             <translation>%1: no play</translation>
         </message>
+        <message id="game.history.day_carried">
+            <source>%1: %2</source>
+            <translation>%1: %2</translation>
+        </message>
         <message id="game.history.day_played">
             <source>%1: %2, %3</source>
             <translation>%1: %2, %3</translation>
