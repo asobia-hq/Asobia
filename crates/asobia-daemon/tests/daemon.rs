@@ -81,10 +81,15 @@ struct FakeStore {
 }
 
 const SHOT: &str = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/70/ss_a";
+/// Small but whole pictures: the daemon checks how a picture starts and ends.
 const JPEG: &[u8] = &[
-    0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1,
+    0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+    7, 0xFF, 0xD9,
 ];
-const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+const PNG: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4, 0, 0, 0, 0, b'I', b'E', b'N', b'D',
+    0xAE, 0x42, 0x60, 0x82,
+];
 
 const VIDEO: &str = "https://video.akamai.steamstatic.com/store_trailers/70/1/abc/1";
 
@@ -98,7 +103,7 @@ impl Fetch for FakeStore {
         if let Some(rest) = url.strip_prefix(SHOT) {
             self.pictures.fetch_add(1, Ordering::AcqRel);
             return match rest {
-                ".600x338.jpg?t=1" | ".1920x1080.jpg?t=1" => Ok(JPEG.to_vec()),
+                ".600x338.jpg?t=1" | ".1920x1080.jpg?t=1" | ".700x400.jpg?t=1" => Ok(JPEG.to_vec()),
                 ".293x165.jpg?t=1" => Ok(PNG.to_vec()),
                 ".fake.jpg?t=1" => Ok(b"<html>not a picture</html>".to_vec()),
                 _ => Err(NetError::Status(404)),
@@ -124,7 +129,8 @@ impl Fetch for FakeStore {
                 r#"{{"70":{{"success":true,"data":{{"short_description":"Made up <b>text</b> ({language})","developers":["Dev"],"genres":[{{"description":"Indie"}}],
                 "screenshots":[{{"id":0,"path_thumbnail":"{SHOT}.600x338.jpg?t=1","path_full":"{SHOT}.1920x1080.jpg?t=1"}},
                                {{"id":1,"path_full":"https://evil.test/x.jpg"}},
-                               {{"id":2,"path_thumbnail":"{SHOT}.fake.jpg?t=1"}}],
+                               {{"id":2,"path_thumbnail":"{SHOT}.fake.jpg?t=1"}},
+                               {{"id":3,"path_thumbnail":"{SHOT}.700x400.jpg?t=1"}}],
                 "movies":[{{"id":9,"name":"Trailer","thumbnail":"{SHOT}.293x165.jpg?t=1","hls_h264":"{VIDEO}/hls_264_master.m3u8?t=1"}}]}}}}}}"#
             )
             .into_bytes());
@@ -582,7 +588,7 @@ fn a_store_picture_comes_by_id_as_a_local_file_and_never_by_url() {
         .unwrap();
     // The list has ids and sizes: no URL, the picture on a foreign host is not listed.
     let ids: Vec<_> = about.screenshots.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["s0", "s2"]);
+    assert_eq!(ids, ["s0", "s2", "s3"]);
     assert_eq!(
         (about.screenshots[0].w, about.screenshots[0].h),
         (Some(1920), Some(1080))
@@ -607,9 +613,19 @@ fn a_store_picture_comes_by_id_as_a_local_file_and_never_by_url() {
     };
     let thumb = media("s0", MediaSize::Thumb).unwrap();
     assert_eq!(std::fs::read(&thumb.path).unwrap(), JPEG);
+    // The file is named by the app and a hash of the URL, not by the id or the size.
+    let name = std::path::Path::new(&thumb.path)
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        name.starts_with("70-") && name.ends_with(".jpg") && !name.contains("s0"),
+        "{name}"
+    );
     assert_eq!(
-        std::path::Path::new(&thumb.path),
-        s.data.join("cache/steam-media/70-s0-thumb.jpg")
+        std::path::Path::new(&thumb.path).parent().unwrap(),
+        s.data.join("cache/steam-media")
     );
     assert_eq!(media("s0", MediaSize::Thumb).unwrap(), thumb);
     assert_eq!(
@@ -617,15 +633,16 @@ fn a_store_picture_comes_by_id_as_a_local_file_and_never_by_url() {
         1,
         "the second ask is the cache's"
     );
-    assert!(
-        media("s0", MediaSize::Full)
-            .unwrap()
-            .path
-            .ends_with("70-s0-full.jpg")
-    );
+    // The full picture is another URL, so another file.
+    assert_ne!(media("s0", MediaSize::Full).unwrap(), thumb);
+    // A screenshot with one URL only: both sizes are that file.
+    let lone = media("s3", MediaSize::Full).unwrap();
+    assert_eq!(media("s3", MediaSize::Thumb).unwrap(), lone);
     let still = media("t9", MediaSize::Thumb).unwrap();
     assert_eq!(std::fs::read(&still.path).unwrap(), PNG);
-    assert!(still.path.ends_with("70-t9-thumb.png"));
+    assert!(still.path.ends_with(".png"));
+    // A movie's still has one URL: the other size is the same file.
+    assert_eq!(media("t9", MediaSize::Full).unwrap(), still);
     // The store's answer was cached by `game.about`: no new request for it.
     assert_eq!(store.asked.load(Ordering::Acquire), asked);
 
@@ -654,7 +671,10 @@ fn a_store_picture_comes_by_id_as_a_local_file_and_never_by_url() {
     // The fake type: HTML where a picture was promised.
     assert_eq!(error_kind(media("s2", MediaSize::Thumb)), "net.unavailable");
     assert_eq!(store.pictures.load(Ordering::Acquire), pictures + 1);
-    assert!(!s.data.join("cache/steam-media/70-s2-thumb.jpg").exists());
+    let kept = std::fs::read_dir(s.data.join("cache/steam-media"))
+        .unwrap()
+        .count();
+    assert_eq!(kept, 4, "the HTML left nothing, not even a draft");
     let other = client.call::<GameMedia>(&GameMediaParams {
         game: GameId("steam-404".into()),
         id: "s0".into(),
@@ -672,7 +692,9 @@ fn a_store_picture_comes_by_id_as_a_local_file_and_never_by_url() {
         .unwrap();
     let requests = store.pictures.load(Ordering::Acquire);
     assert_eq!(media("s0", MediaSize::Thumb).unwrap(), thumb);
-    assert_eq!(error_kind(media("t9", MediaSize::Full)), "net.unavailable");
+    assert_eq!(media("t9", MediaSize::Full).unwrap(), still);
+    // Not in the cache: unavailable, nothing asked (s2 failed above).
+    assert_eq!(error_kind(media("s2", MediaSize::Thumb)), "net.unavailable");
     assert_eq!(store.pictures.load(Ordering::Acquire), requests);
     client.close();
     stop.store(true, Ordering::Release);

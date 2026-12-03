@@ -21,7 +21,7 @@
 use std::collections::BTreeSet;
 
 use asobia_net::HttpsUrl;
-use asobia_rpc::methods::tabs::{MAX_MOVIES, MAX_SCREENSHOTS, MovieRef, ScreenshotRef};
+use asobia_rpc::methods::tabs::{MAX_MOVIES, MAX_SCREENSHOTS, MediaSize, MovieRef, ScreenshotRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -118,6 +118,20 @@ fn plain_number(digits: &str) -> Option<u32> {
 pub struct PictureUrls {
     pub thumb: Option<HttpsUrl>,
     pub full: Option<HttpsUrl>,
+}
+
+impl PictureUrls {
+    /// The URL to fetch for `size`, and the size it is for: the one asked
+    /// for, else the other that exists. A movie's still has one URL (thumb)
+    /// whichever size is asked.
+    pub fn pick(self, size: MediaSize) -> Option<(HttpsUrl, MediaSize)> {
+        let thumb = |u: Option<HttpsUrl>| u.map(|u| (u, MediaSize::Thumb));
+        let full = |u: Option<HttpsUrl>| u.map(|u| (u, MediaSize::Full));
+        match size {
+            MediaSize::Thumb => thumb(self.thumb).or_else(|| full(self.full)),
+            MediaSize::Full => full(self.full).or_else(|| thumb(self.thumb)),
+        }
+    }
 }
 
 impl StoredMedia {
@@ -350,6 +364,31 @@ mod tests {
         assert!(u.full.unwrap().as_str().ends_with(".b.jpg"));
         assert!(m.urls_of(PictureId::Screenshot(4)).is_none());
         assert!(m.urls_of(PictureId::MovieThumb(3)).is_none());
+    }
+
+    #[test]
+    fn the_url_and_its_size_follow_what_the_store_lists() {
+        let m = media(serde_json::json!({
+            "screenshots": [
+                {"id": 1, "path_thumbnail": format!("{SHOT}.a.jpg"), "path_full": format!("{SHOT}.b.jpg")},
+                {"id": 2, "path_full": format!("{SHOT}.c.jpg")},
+                {"id": 3, "path_thumbnail": format!("{SHOT}.d.jpg")}],
+            "movies": [{"id": 4, "thumbnail": format!("{SHOT}.e.jpg"), "hls_h264": HLS}]}));
+        let pick = |id, size| {
+            m.urls_of(id)
+                .unwrap()
+                .pick(size)
+                .map(|(u, r)| (u.as_str().rsplit('.').nth(1).unwrap().to_owned(), r))
+        };
+        let (t, f) = (MediaSize::Thumb, MediaSize::Full);
+        assert_eq!(pick(PictureId::Screenshot(1), t), Some(("a".into(), t)));
+        assert_eq!(pick(PictureId::Screenshot(1), f), Some(("b".into(), f)));
+        // Only a full URL: asked as a thumb, it is the full one, with the full cap.
+        assert_eq!(pick(PictureId::Screenshot(2), t), Some(("c".into(), f)));
+        assert_eq!(pick(PictureId::Screenshot(3), f), Some(("d".into(), t)));
+        // A movie's still: one URL, one size, whichever is asked.
+        assert_eq!(pick(PictureId::MovieThumb(4), t), Some(("e".into(), t)));
+        assert_eq!(pick(PictureId::MovieThumb(4), f), Some(("e".into(), t)));
     }
 
     #[test]

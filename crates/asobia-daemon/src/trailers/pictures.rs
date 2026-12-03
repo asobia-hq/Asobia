@@ -4,27 +4,37 @@
 //! the URL in the game's stored `appdetails` answer (`store/media_list.rs`).
 //!
 //! ```text
-//! cache/steam-media/<appid>-<id>-<size>.<jpg|png|webp>   (id: s<n> or t<n>)
-//!   hit  -> the path, no network (also while the network is switched off)
-//!   miss -> the URL by id (https, Steam's picture hosts: PICTURE_HOSTS)
-//!        -> streamed into <name>.draft (at most 300 KB for a thumb, 8 MB
-//!           for a full picture), never through a link
-//!        -> the first bytes must be JPEG, PNG or WebP, else it is thrown
-//!           away: the extension comes from them, not from the URL
+//! cache/steam-media/<appid>-<16 hex of the URL's BLAKE3>.<jpg|png|webp>
+//!   the URL comes from the stored answer by id (https, Steam's picture
+//!   hosts: PICTURE_HOSTS), so a picture the store changed under the same id
+//!   is another file, and one URL is one file whatever size was asked for
+//!   hit  -> the path, no network
+//!   miss -> streamed into <name>.draft (at most 300 KB for a thumb URL, 8 MB
+//!           for a full one), never through a link
+//!        -> the first bytes must be JPEG, PNG or WebP and the last ones the
+//!           format's own ending (a cut picture is thrown away): the
+//!           extension comes from the bytes, not from the URL
 //!        -> renamed into place, the oldest files go past 256 MiB
 //! ```
 //!
 //! **Limits.** At most [`MAX_ACTIVE`] downloads at once, the rest wait (a
-//! page asks for a dozen thumbnails together); past [`MAX_WAITING`] waiting
-//! the answer is `net.rate_limited`. Two asks for one picture make one
-//! download. A failure is remembered for [`FAILED_FOR`], so a broken picture
-//! is not asked again at once.
+//! page asks for a dozen thumbnails together). Every ask that misses the
+//! cache counts as waiting from the start, also one that only waits for
+//! another ask of the same picture: past [`MAX_WAITING`] the answer is
+//! `net.rate_limited`, so a slow download cannot take all of a connection's
+//! request slots. Two asks for one picture make one download. A failure is
+//! remembered for [`FAILED_FOR`], so a broken picture is not asked again at
+//! once, also by asks that were already waiting.
 //!
 //! **No way out of the folder.** `cache` and `steam-media` are looked at as
 //! themselves, and nothing is read, written or deleted when either is a
 //! link or junction. Files are deleted by handle ([`PlainDir`]), only those
 //! with the daemon's own names; anything else in the folder is left alone
-//! and not counted.
+//! and not counted. Writing is as careful as `write_whole` of the store
+//! cache: the folders are checked, the draft is made new (a leftover one,
+//! even a hard link, is taken away first) and renamed; a folder swapped for
+//! a link between the check and the rename is not guarded against (that
+//! needs handle-based creates, which `PlainDir` does not have).
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -38,7 +48,6 @@ use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::tabs::MediaSize;
 
-use super::store::media_list::PictureId;
 use crate::log::Log;
 
 /// The folder of the pictures, under the data folder.
@@ -46,14 +55,20 @@ pub const FOLDER: [&str; 2] = ["cache", "steam-media"];
 
 /// Downloads at once.
 pub const MAX_ACTIVE: usize = 4;
-/// Asks waiting for a place before the answer is `net.rate_limited`.
-pub const MAX_WAITING: usize = 64;
+/// Asks that wait (for a place or for another ask of the same picture)
+/// before the answer is `net.rate_limited`. Under the 64 requests a
+/// connection may run at once, so an ordinary call still gets a slot.
+pub const MAX_WAITING: usize = 32;
 /// How long a failed picture is not asked again.
 pub const FAILED_FOR: Duration = Duration::from_secs(60);
 /// A draft this old is a leftover of a download that died.
 const STALE_DRAFT: Duration = Duration::from_secs(10 * 60);
 /// The most failures remembered.
 const MAX_FAILED: usize = 1024;
+/// Less than this is no picture.
+const MIN_BYTES: u64 = 24;
+/// The hex digits of the URL's hash in a file name.
+const HASH_CHARS: usize = 16;
 
 /// The sizes of the pictures and of their cache.
 #[derive(Debug, Clone, Copy)]
@@ -83,6 +98,9 @@ enum Kind {
 
 const KINDS: [Kind; 3] = [Kind::Jpeg, Kind::Png, Kind::Webp];
 
+/// PNG's last chunk: length 0, `IEND`, its CRC.
+const PNG_END: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
+
 impl Kind {
     fn extension(self) -> &'static str {
         match self {
@@ -105,19 +123,61 @@ impl Kind {
             None
         }
     }
+
+    /// Whether the picture ends the way its format does: JPEG with `FF D9`
+    /// (zero padding after it allowed), PNG with its `IEND` chunk, WebP when
+    /// its RIFF size is the file's size less the 8 bytes of the header.
+    fn complete(self, head: &[u8], tail: &[u8], written: u64) -> bool {
+        if written < MIN_BYTES {
+            return false;
+        }
+        match self {
+            Self::Jpeg => {
+                let end = tail.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+                tail[..end].ends_with(&[0xFF, 0xD9])
+            }
+            Self::Png => tail.ends_with(&PNG_END),
+            Self::Webp => {
+                let size = head
+                    .get(4..8)
+                    .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                    .map(u32::from_le_bytes);
+                size.is_some_and(|s| u64::from(s) + 8 == written)
+            }
+        }
+    }
 }
 
-/// The first bytes written through it are kept to look at.
+/// The first and the last bytes written through it are kept to look at.
 struct Sniff<W: Write> {
     inner: W,
     head: Vec<u8>,
+    tail: Vec<u8>,
+}
+
+impl<W: Write> Sniff<W> {
+    const HEAD: usize = 16;
+    const TAIL: usize = 32;
+
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            head: Vec::new(),
+            tail: Vec::new(),
+        }
+    }
 }
 
 impl<W: Write> Write for Sniff<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let n = self.inner.write(buf)?;
-        let room = 16usize.saturating_sub(self.head.len());
-        self.head.extend_from_slice(&buf[..n.min(room)]);
+        let seen = &buf[..n];
+        let room = Self::HEAD.saturating_sub(self.head.len());
+        self.head.extend_from_slice(&seen[..n.min(room)]);
+        self.tail.extend_from_slice(seen);
+        if self.tail.len() > Self::TAIL {
+            self.tail.drain(..self.tail.len() - Self::TAIL);
+        }
         Ok(n)
     }
 
@@ -136,9 +196,11 @@ pub struct Pictures {
     log: Arc<Log>,
     /// One lock per picture being downloaded.
     asking: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// (downloading now, waiting for a place).
+    /// (downloading now, waiting).
     load: Mutex<(usize, usize)>,
     failed: Mutex<HashMap<String, Instant>>,
+    /// Two trims at once would both count the same overage.
+    trimming: Mutex<()>,
 }
 
 impl Pictures {
@@ -152,18 +214,21 @@ impl Pictures {
             asking: Mutex::new(HashMap::new()),
             load: Mutex::new((0, 0)),
             failed: Mutex::new(HashMap::new()),
+            trimming: Mutex::new(()),
         }
     }
 
-    fn cap_of(&self, size: MediaSize) -> u64 {
-        match size {
+    fn cap_of(&self, role: MediaSize) -> u64 {
+        match role {
             MediaSize::Thumb => self.caps.thumb_bytes,
             MediaSize::Full => self.caps.full_bytes,
         }
     }
 
-    fn stem(appid: u32, id: PictureId, size: MediaSize) -> String {
-        format!("{appid}-{}-{}", id.key(), size.as_str())
+    /// `<appid>-<16 hex of the URL's hash>`: the same URL is the same file.
+    fn stem(appid: u32, url: &HttpsUrl) -> String {
+        let hash = blake3::hash(url.as_str().as_bytes()).to_hex();
+        format!("{appid}-{}", &hash.as_str()[..HASH_CHARS])
     }
 
     /// `cache` and `steam-media` as plain folders (made when `create`), a
@@ -185,54 +250,65 @@ impl Pictures {
         Ok(())
     }
 
-    /// The file of a picture already in the cache, looked at again (a plain
-    /// file of a sane size whose first bytes are what its extension says).
-    pub fn cached(&self, appid: u32, id: PictureId, size: MediaSize) -> Option<PathBuf> {
+    /// The file of the picture at `url` when it is in the cache, looked at
+    /// again: a plain file (looked at without following, and opened only
+    /// then) of a sane size whose first bytes are what its extension says.
+    /// `role` is the size the URL is for (it sets the size cap).
+    pub fn cached(&self, appid: u32, url: &HttpsUrl, role: MediaSize) -> Option<PathBuf> {
         self.plain_folder(false).ok()?;
-        let stem = Self::stem(appid, id, size);
+        let stem = Self::stem(appid, url);
         KINDS.iter().find_map(|kind| {
             let path = self.dir.join(format!("{stem}.{}", kind.extension()));
             let meta = std::fs::symlink_metadata(&path).ok()?;
             let sane = asobia_platform::links::is_plain_file(&meta)
-                && meta.len() > 0
-                && meta.len() <= self.cap_of(size);
+                && meta.len() >= MIN_BYTES
+                && meta.len() <= self.cap_of(role);
+            // Not opened unless it is a plain file: a link would reach outside, a pipe
+            // would block.
+            if !sane {
+                return None;
+            }
             let mut head = [0u8; 16];
             let read =
                 std::io::Read::read(&mut std::fs::File::open(&path).ok()?, &mut head).ok()?;
-            (sane && Kind::of(&head[..read]) == Some(*kind)).then_some(path)
+            (Kind::of(&head[..read]) == Some(*kind)).then_some(path)
         })
     }
 
-    /// The picture, downloaded when it is not in the cache. `online` is asked
-    /// after a failure: a failure while the switch is off is the switch's,
-    /// not the picture's, and is not remembered.
+    /// The picture at `url`, downloaded when it is not in the cache. `online`
+    /// is asked after a failure: a failure while the switch is off is the
+    /// switch's, not the picture's, and is not remembered.
     pub fn get(
         &self,
         appid: u32,
-        id: PictureId,
-        size: MediaSize,
         url: &HttpsUrl,
+        role: MediaSize,
         online: &dyn Fn() -> bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<PathBuf, RpcError> {
-        if let Some(path) = self.cached(appid, id, size) {
+        if let Some(path) = self.cached(appid, url, role) {
             return Ok(path);
         }
-        let key = Self::stem(appid, id, size);
+        let key = Self::stem(appid, url);
         if self.recently_failed(&key) {
             return Err(RpcError::new(codes::NET_UNAVAILABLE));
         }
+        // Waiting counts from here, also while another ask holds this picture.
+        let mut ticket = self.queue()?;
         let lock = {
             let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
             Arc::clone(asking.entry(key.clone()).or_default())
         };
         let result = hold(&lock, cancelled).and_then(|_this_one| {
-            // Another ask may have downloaded it meanwhile.
-            if let Some(path) = self.cached(appid, id, size) {
+            // Another ask may have downloaded it, or failed to, meanwhile.
+            if let Some(path) = self.cached(appid, url, role) {
                 return Ok(path);
             }
-            let _place = self.place(cancelled)?;
-            let result = self.download(&key, size, url);
+            if self.recently_failed(&key) {
+                return Err(RpcError::new(codes::NET_UNAVAILABLE));
+            }
+            ticket.start(cancelled)?;
+            let result = self.download(&key, role, url);
             if let Err(why) = &result {
                 self.log.line(&format!("picture: not kept: {why}"));
                 if online() {
@@ -241,9 +317,11 @@ impl Pictures {
             }
             result.map_err(|_| RpcError::new(codes::NET_UNAVAILABLE))
         });
+        drop(ticket);
         // The last one out takes the lock away (the map stays small).
+        drop(lock);
         let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
-        if asking.get(&key).is_some_and(|l| Arc::strong_count(l) == 2) {
+        if asking.get(&key).is_some_and(|l| Arc::strong_count(l) == 1) {
             asking.remove(&key);
         }
         result
@@ -269,34 +347,18 @@ impl Pictures {
         failed.insert(key.to_owned(), Instant::now());
     }
 
-    /// Waits for one of the [`MAX_ACTIVE`] places; `net.rate_limited` when
-    /// too many wait already, `rpc.cancelled` when `cancelled` says so.
-    fn place(&self, cancelled: &dyn Fn() -> bool) -> Result<Place<'_>, RpcError> {
-        {
-            let mut load = self.load.lock().unwrap_or_else(|p| p.into_inner());
-            if load.0 < MAX_ACTIVE {
-                load.0 += 1;
-                return Ok(Place(&self.load));
-            }
-            if load.1 >= MAX_WAITING {
-                return Err(RpcError::new(codes::NET_RATE_LIMITED));
-            }
-            load.1 += 1;
+    /// Counts an ask as waiting; `net.rate_limited` when [`MAX_WAITING`]
+    /// already wait.
+    fn queue(&self) -> Result<Ticket<'_>, RpcError> {
+        let mut load = self.load.lock().unwrap_or_else(|p| p.into_inner());
+        if load.1 >= MAX_WAITING {
+            return Err(RpcError::new(codes::NET_RATE_LIMITED));
         }
-        loop {
-            let mut load = self.load.lock().unwrap_or_else(|p| p.into_inner());
-            if load.0 < MAX_ACTIVE {
-                load.0 += 1;
-                load.1 -= 1;
-                return Ok(Place(&self.load));
-            }
-            if cancelled() {
-                load.1 -= 1;
-                return Err(RpcError::cancelled());
-            }
-            drop(load);
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        load.1 += 1;
+        Ok(Ticket {
+            load: &self.load,
+            state: Waiting::Yes,
+        })
     }
 
     /// Streams `url` into a draft, checks it and renames it into place.
@@ -304,7 +366,7 @@ impl Pictures {
     fn download(
         &self,
         key: &str,
-        size: MediaSize,
+        role: MediaSize,
         url: &HttpsUrl,
     ) -> Result<PathBuf, &'static str> {
         self.plain_folder(true).map_err(|_| "media.root_link")?;
@@ -320,11 +382,8 @@ impl Pictures {
             .create_new(true)
             .open(&draft)
             .map_err(|_| "media.io")?;
-        let mut sink = Sniff {
-            inner: file,
-            head: Vec::new(),
-        };
-        let fetched = self.fetch.get_into(url, self.cap_of(size), &mut sink);
+        let mut sink = Sniff::new(file);
+        let fetched = self.fetch.get_into(url, self.cap_of(role), &mut sink);
         let finished = fetched
             .map_err(|e| match e {
                 NetError::TooLarge => "media.too_large",
@@ -332,9 +391,10 @@ impl Pictures {
             })
             .and_then(|written| {
                 let kind = Kind::of(&sink.head).ok_or("media.not_a_picture")?;
-                (written > 0 && sink.inner.sync_all().is_ok())
-                    .then_some(kind)
-                    .ok_or("media.io")
+                if !kind.complete(&sink.head, &sink.tail, written) {
+                    return Err("media.cut_short");
+                }
+                sink.inner.sync_all().map(|()| kind).map_err(|_| "media.io")
             });
         drop(sink);
         let kind = match finished {
@@ -355,8 +415,10 @@ impl Pictures {
 
     /// Takes the oldest of the daemon's picture files away until the folder
     /// holds at most the cap (never `keep`), and the drafts of downloads
-    /// that died. Nothing is touched when the folder is a link.
+    /// that died. One trim at a time. Nothing is touched when the folder is a
+    /// link.
     pub fn trim(&self, keep: Option<&Path>) {
+        let _alone = self.trimming.lock().unwrap_or_else(|p| p.into_inner());
         if self.plain_folder(false).is_err() {
             return;
         }
@@ -400,13 +462,51 @@ impl Pictures {
     }
 }
 
-/// A place among the [`MAX_ACTIVE`], given back when dropped.
-struct Place<'a>(&'a Mutex<(usize, usize)>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    Yes,
+    Active,
+    Done,
+}
 
-impl Drop for Place<'_> {
+/// An ask's place in the line: waiting from the start, one of the
+/// [`MAX_ACTIVE`] once it downloads; given back when dropped.
+struct Ticket<'a> {
+    load: &'a Mutex<(usize, usize)>,
+    state: Waiting,
+}
+
+impl Ticket<'_> {
+    /// Waits for a free place and takes it; `rpc.cancelled` when `cancelled`
+    /// says so while it waits.
+    fn start(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), RpcError> {
+        loop {
+            {
+                let mut load = self.load.lock().unwrap_or_else(|p| p.into_inner());
+                if load.0 < MAX_ACTIVE {
+                    load.0 += 1;
+                    load.1 = load.1.saturating_sub(1);
+                    self.state = Waiting::Active;
+                    return Ok(());
+                }
+            }
+            if cancelled() {
+                return Err(RpcError::cancelled());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Ticket<'_> {
     fn drop(&mut self) {
-        let mut load = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        load.0 = load.0.saturating_sub(1);
+        let mut load = self.load.lock().unwrap_or_else(|p| p.into_inner());
+        match self.state {
+            Waiting::Yes => load.1 = load.1.saturating_sub(1),
+            Waiting::Active => load.0 = load.0.saturating_sub(1),
+            Waiting::Done => {}
+        }
+        self.state = Waiting::Done;
     }
 }
 
@@ -437,54 +537,68 @@ fn is_picture_name(name: &str) -> bool {
         .is_some_and(|(stem, ext)| KINDS.iter().any(|k| k.extension() == ext) && is_stem(stem))
 }
 
-/// `<appid>-<s|t><n>-<thumb|full>`, the daemon's own file names.
+/// Exactly what [`Pictures::stem`] writes: an app id as `u32` text (no sign,
+/// no leading zero), a dash, [`HASH_CHARS`] lowercase hex digits.
 fn is_stem(stem: &str) -> bool {
-    let mut parts = stem.split('-');
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let id = parts
-        .next()
-        .zip(parts.next())
-        .zip(parts.next())
-        .filter(|_| parts.next().is_none());
-    id.is_some_and(|((app, id), size)| {
-        digits(app)
-            && matches!(size, "thumb" | "full")
-            && id.len() > 1
-            && matches!(id.as_bytes()[0], b's' | b't')
-            && digits(&id[1..])
-    })
+    let Some((app, hash)) = stem.split_once('-') else {
+        return false;
+    };
+    let app_ok = app
+        .parse::<u32>()
+        .is_ok_and(|n| n > 0 && n.to_string() == app);
+    app_ok
+        && hash.len() == HASH_CHARS
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
 
-    const JPEG: &[u8] = &[
-        0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 2, 3,
-    ];
-    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
-
-    fn webp() -> Vec<u8> {
-        let mut v = b"RIFF".to_vec();
-        v.extend_from_slice(&[10, 0, 0, 0]);
-        v.extend_from_slice(b"WEBPVP8 ");
+    /// A JPEG that is long enough and ends as one.
+    fn jpeg(len: usize) -> Vec<u8> {
+        let mut v = vec![
+            0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1,
+        ];
+        v.resize(len.max(32) - 2, 7);
+        v.extend_from_slice(&[0xFF, 0xD9]);
         v
     }
 
-    /// Answers by URL; counts the asks.
+    fn png() -> Vec<u8> {
+        let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        v.extend_from_slice(&PNG_END);
+        v
+    }
+
+    fn webp() -> Vec<u8> {
+        let mut v = b"RIFF".to_vec();
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(b"WEBPVP8 ");
+        v.extend_from_slice(&[0; 16]);
+        let size = (v.len() - 8) as u32;
+        v[4..8].copy_from_slice(&size.to_le_bytes());
+        v
+    }
+
+    /// Answers by URL; counts the asks; holds an answer back while `block` is set.
     #[derive(Default)]
     struct Cdn {
         files: Mutex<HashMap<String, Vec<u8>>>,
         asked: AtomicUsize,
-        urls: Mutex<Vec<String>>,
+        block: AtomicBool,
     }
 
     impl Fetch for Cdn {
         fn get(&self, url: &HttpsUrl, max: u64) -> Result<Vec<u8>, NetError> {
             self.asked.fetch_add(1, Ordering::AcqRel);
-            self.urls.lock().unwrap().push(url.as_str().to_owned());
+            while self.block.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let body = self.files.lock().unwrap().get(url.as_str()).cloned();
             match body {
                 Some(b) if b.len() as u64 > max => Err(NetError::TooLarge),
@@ -508,15 +622,12 @@ mod tests {
         HttpsUrl::new(raw, &["shared.akamai.steamstatic.com"]).unwrap()
     }
 
-    fn get(p: &Pictures, n: u32, size: MediaSize, raw: &str) -> Result<PathBuf, RpcError> {
-        p.get(
-            7,
-            PictureId::Screenshot(n),
-            size,
-            &url(raw),
-            &|| true,
-            &|| false,
-        )
+    fn get(p: &Pictures, role: MediaSize, raw: &str) -> Result<PathBuf, RpcError> {
+        p.get(7, &url(raw), role, &|| true, &|| false)
+    }
+
+    fn numbered(n: u32) -> String {
+        format!("https://shared.akamai.steamstatic.com/a/{n}.jpg")
     }
 
     fn put(cdn: &Cdn, raw: &str, body: &[u8]) {
@@ -526,138 +637,222 @@ mod tests {
             .insert(raw.to_owned(), body.to_vec());
     }
 
-    #[test]
-    fn a_picture_is_downloaded_once_and_then_served_from_the_cache() {
-        let (dir, cdn, p) = setup(PictureCaps::default());
-        put(&cdn, U1, JPEG);
-        let path = get(&p, 1, MediaSize::Thumb, U1).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), JPEG);
-        assert_eq!(path, dir.path().join("cache/steam-media/7-s1-thumb.jpg"));
-        assert_eq!(get(&p, 1, MediaSize::Thumb, U1).unwrap(), path);
-        assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
-        // The other size is another file.
-        put(&cdn, U1, PNG);
-        let full = get(&p, 1, MediaSize::Full, U1).unwrap();
-        assert!(
-            full.to_str().unwrap().ends_with("7-s1-full.png"),
-            "{full:?}"
-        );
-        // No draft is left, and the log names neither a game nor an address.
-        let names: Vec<_> = std::fs::read_dir(dir.path().join("cache/steam-media"))
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(dir.join("cache/steam-media"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert!(names.iter().all(|n| !n.ends_with(".draft")), "{names:?}");
+        v.sort();
+        v
     }
 
     #[test]
-    fn jpeg_png_and_webp_are_known_by_their_first_bytes() {
+    fn a_picture_is_downloaded_once_and_then_served_from_the_cache() {
+        let (dir, cdn, p) = setup(PictureCaps::default());
+        put(&cdn, U1, &jpeg(40));
+        let path = get(&p, MediaSize::Thumb, U1).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), jpeg(40));
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(is_picture_name(name), "{name}");
+        assert!(name.starts_with("7-") && name.ends_with(".jpg"), "{name}");
+        assert_eq!(get(&p, MediaSize::Thumb, U1).unwrap(), path);
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
+        // Same URL, the other size asked: the same file, no new download.
+        assert_eq!(get(&p, MediaSize::Full, U1).unwrap(), path);
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
+        // Another URL is another file; none is a draft.
+        put(&cdn, &numbered(2), &png());
+        let other = get(&p, MediaSize::Full, &numbered(2)).unwrap();
+        assert!(other.to_str().unwrap().ends_with(".png"), "{other:?}");
+        assert!(names(dir.path()).iter().all(|n| !n.ends_with(".draft")));
+    }
+
+    #[test]
+    fn the_same_id_with_a_new_url_is_a_new_picture() {
+        // Codex review: the store may change what an id shows; the file follows the URL.
         let (_dir, cdn, p) = setup(PictureCaps::default());
-        for (n, body, ext) in [
-            (1, JPEG.to_vec(), "jpg"),
-            (2, PNG.to_vec(), "png"),
-            (3, webp(), "webp"),
-        ] {
+        let (old, new) = (
+            "https://shared.akamai.steamstatic.com/a/s0.jpg?t=1",
+            "https://shared.akamai.steamstatic.com/a/s0.jpg?t=2",
+        );
+        put(&cdn, old, &jpeg(40));
+        put(&cdn, new, &jpeg(50));
+        let first = get(&p, MediaSize::Thumb, old).unwrap();
+        let second = get(&p, MediaSize::Thumb, new).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&second).unwrap().len(), 50);
+    }
+
+    #[test]
+    fn jpeg_png_and_webp_are_known_by_their_bytes_not_the_url() {
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        for (n, body, ext) in [(1, jpeg(40), "jpg"), (2, png(), "png"), (3, webp(), "webp")] {
             let raw = format!("https://shared.akamai.steamstatic.com/a/{n}.bin");
             put(&cdn, &raw, &body);
-            // The URL says nothing: the bytes decide the extension.
-            let path = get(&p, n, MediaSize::Thumb, &raw).unwrap();
+            let path = get(&p, MediaSize::Thumb, &raw).unwrap();
             assert!(path.to_str().unwrap().ends_with(ext), "{path:?}");
         }
     }
 
     #[test]
-    fn html_pretending_to_be_a_jpeg_is_thrown_away() {
+    fn html_a_cut_picture_and_scraps_are_thrown_away() {
         let (dir, cdn, p) = setup(PictureCaps::default());
+        let mut cut_png = png();
+        cut_png.truncate(cut_png.len() - 3);
+        let mut cut_webp = webp();
+        cut_webp.truncate(cut_webp.len() - 1);
+        let mut cut_jpeg = jpeg(60);
+        cut_jpeg.truncate(50);
+        let mut webp_wrong_size = webp();
+        webp_wrong_size.push(0);
         for (n, body) in [
-            (1, b"<html><script>x()</script></html>".to_vec()),
-            (2, b"GIF89a....".to_vec()),
-            (3, b"RIFF\0\0\0\0WAVEfmt ".to_vec()),
-            (4, vec![0xFF, 0xD8]),
+            (
+                1,
+                b"<html><script>x()</script> and some more text</html>".to_vec(),
+            ),
+            (2, b"GIF89a.....................................".to_vec()),
+            (3, b"RIFF\0\0\0\0WAVEfmt ................".to_vec()),
+            (4, vec![0xFF, 0xD8, 0xFF]),
             (5, Vec::new()),
+            (6, cut_png),
+            (7, cut_webp),
+            (8, cut_jpeg),
+            (9, webp_wrong_size),
+            // Three bytes of a JPEG and its ending: too small to be a picture.
+            (10, vec![0xFF, 0xD8, 0xFF, 0xD9]),
         ] {
-            put(&cdn, U1, &body);
-            let err = get(&p, n, MediaSize::Thumb, U1).unwrap_err();
+            let raw = numbered(n);
+            put(&cdn, &raw, &body);
+            let err = get(&p, MediaSize::Thumb, &raw).unwrap_err();
             assert_eq!(err.kind, codes::NET_UNAVAILABLE.kind, "{n}");
         }
-        let left: Vec<_> = std::fs::read_dir(dir.path().join("cache/steam-media"))
-            .unwrap()
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+        // A JPEG with zero padding after its ending is still a JPEG.
+        let mut padded = jpeg(40);
+        padded.extend_from_slice(&[0; 4]);
+        let raw = numbered(99);
+        put(&cdn, &raw, &padded);
+        assert!(get(&p, MediaSize::Thumb, &raw).is_ok());
     }
 
     #[test]
-    fn a_picture_over_its_size_cap_is_not_kept() {
+    fn the_size_cap_is_the_one_of_the_url_asked() {
         let caps = PictureCaps {
             thumb_bytes: 100,
             full_bytes: 1000,
             cache_bytes: u64::MAX,
         };
         let (dir, cdn, p) = setup(caps);
-        let mut big = JPEG.to_vec();
-        big.resize(101, 0);
-        put(&cdn, U1, &big);
-        assert!(get(&p, 1, MediaSize::Thumb, U1).is_err());
-        // The same bytes fit the full size.
-        assert!(get(&p, 1, MediaSize::Full, U1).is_ok());
-        big.resize(1001, 0);
-        put(&cdn, U1, &big);
-        assert!(get(&p, 2, MediaSize::Full, U1).is_err());
-        let names: Vec<_> = std::fs::read_dir(dir.path().join("cache/steam-media"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(names, ["7-s1-full.jpg"]);
+        put(&cdn, U1, &jpeg(101));
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        // The same bytes at a URL that is for the full size.
+        let big = numbered(2);
+        put(&cdn, &big, &jpeg(101));
+        assert!(get(&p, MediaSize::Full, &big).is_ok());
+        let huge = numbered(3);
+        put(&cdn, &huge, &jpeg(1001));
+        assert!(get(&p, MediaSize::Full, &huge).is_err());
+        assert_eq!(names(dir.path()).len(), 1);
+        // A file that grew past its cap is not served.
+        let path = get(&p, MediaSize::Full, &big).unwrap();
+        std::fs::write(&path, jpeg(1001)).unwrap();
+        assert_eq!(p.cached(7, &url(&big), MediaSize::Full), None);
     }
 
     #[test]
-    fn a_cached_file_that_grew_or_changed_is_not_trusted() {
-        let (dir, cdn, p) = setup(PictureCaps::default());
-        put(&cdn, U1, JPEG);
-        let path = get(&p, 1, MediaSize::Thumb, U1).unwrap();
-        // Replaced by HTML: asked again, and the good file is back.
-        std::fs::write(&path, b"<html>").unwrap();
-        assert_eq!(
-            p.cached(7, PictureId::Screenshot(1), MediaSize::Thumb),
-            None
-        );
-        // A failure is remembered, but a good file would have been served.
-        std::fs::remove_file(&path).unwrap();
+    fn a_cached_file_that_changed_is_not_trusted() {
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        put(&cdn, U1, &jpeg(40));
+        let path = get(&p, MediaSize::Thumb, U1).unwrap();
+        std::fs::write(&path, b"<html>................................").unwrap();
+        assert_eq!(p.cached(7, &url(U1), MediaSize::Thumb), None);
         std::fs::write(&path, vec![0xFF; 400 * 1024]).unwrap();
-        assert_eq!(
-            p.cached(7, PictureId::Screenshot(1), MediaSize::Thumb),
-            None
-        );
-        drop(dir);
+        assert_eq!(p.cached(7, &url(U1), MediaSize::Thumb), None);
     }
 
     #[test]
     fn a_failure_is_remembered_but_not_while_the_network_is_off() {
         let (_dir, cdn, p) = setup(PictureCaps::default());
-        let id = PictureId::Screenshot(1);
-        let ask = |online: bool| {
-            p.get(7, id, MediaSize::Thumb, &url(U1), &move || online, &|| {
-                false
-            })
+        let ask = |raw: &str, online: bool| {
+            p.get(7, &url(raw), MediaSize::Thumb, &move || online, &|| false)
         };
         // Nothing is planted: 404.
-        assert!(ask(true).is_err());
-        assert!(ask(true).is_err());
+        assert!(ask(U1, true).is_err());
+        assert!(ask(U1, true).is_err());
         assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
-        // Another picture, failing with the switch off: asked again later.
-        let other = |n: u32, online: bool| {
-            p.get(
-                7,
-                PictureId::Screenshot(n),
-                MediaSize::Thumb,
-                &url(U1),
-                &move || online,
-                &|| false,
-            )
-        };
-        assert!(other(2, false).is_err());
-        assert!(other(2, false).is_err());
+        // Failing with the switch off: asked again later.
+        let other = numbered(2);
+        assert!(ask(&other, false).is_err());
+        assert!(ask(&other, false).is_err());
         assert_eq!(cdn.asked.load(Ordering::Acquire), 3);
+    }
+
+    #[test]
+    fn asks_that_waited_for_a_failing_download_do_not_download_again() {
+        // Codex review: six asks passed the failure check before the first 404.
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        let p = Arc::new(p);
+        cdn.block.store(true, Ordering::Release);
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let p = Arc::clone(&p);
+                std::thread::spawn(move || get(&p, MediaSize::Thumb, U1).is_err())
+            })
+            .collect();
+        // All of them are in the line before the one that downloads is let go.
+        loop {
+            let (active, waiting) = *p.load.lock().unwrap();
+            if active + waiting >= 6 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cdn.block.store(false, Ordering::Release);
+        assert!(handles.into_iter().all(|h| h.join().unwrap()));
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn asks_waiting_for_one_slow_picture_are_counted_and_limited() {
+        // Codex review: duplicates of a slow download took every request slot.
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        put(&cdn, U1, &jpeg(40));
+        let p = Arc::new(p);
+        cdn.block.store(true, Ordering::Release);
+        // One ask downloads (held back inside the fetch) ...
+        let first = {
+            let p = Arc::clone(&p);
+            std::thread::spawn(move || get(&p, MediaSize::Thumb, U1))
+        };
+        while p.load.lock().unwrap().0 == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // ... and more duplicates of it come than may wait.
+        let handles: Vec<_> = (0..MAX_WAITING + 6)
+            .map(|_| {
+                let p = Arc::clone(&p);
+                std::thread::spawn(move || get(&p, MediaSize::Thumb, U1))
+            })
+            .collect();
+        // The ones over the limit answer at once, while the download is held.
+        let limited = |h: &std::thread::JoinHandle<_>| h.is_finished();
+        let started = Instant::now();
+        while handles.iter().filter(|h| limited(h)).count() < 6 && started.elapsed().as_secs() < 10
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(handles.iter().filter(|h| limited(h)).count(), 6);
+        cdn.block.store(false, Ordering::Release);
+        assert!(first.join().unwrap().is_ok());
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let rate_limited = results
+            .iter()
+            .filter(|r| matches!(r, Err(e) if e.kind == codes::NET_RATE_LIMITED.kind))
+            .count();
+        assert_eq!(rate_limited, 6);
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), MAX_WAITING);
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
+        assert_eq!(*p.load.lock().unwrap(), (0, 0), "every place is given back");
     }
 
     #[test]
@@ -668,13 +863,11 @@ mod tests {
             cache_bytes: 250,
         };
         let (dir, cdn, p) = setup(caps);
-        let mut body = JPEG.to_vec();
-        body.resize(100, 0);
-        put(&cdn, U1, &body);
-        let folder = dir.path().join("cache/steam-media");
         let mut paths = Vec::new();
-        for n in 1..=4 {
-            paths.push(get(&p, n, MediaSize::Thumb, U1).unwrap());
+        for n in 1..=4u32 {
+            let raw = numbered(n);
+            put(&cdn, &raw, &jpeg(100));
+            paths.push(get(&p, MediaSize::Thumb, &raw).unwrap());
             // Older mtimes for the earlier ones, whatever the clock's grain.
             let age = Duration::from_secs(1000 - u64::from(n) * 100);
             let file = std::fs::File::options()
@@ -683,15 +876,16 @@ mod tests {
                 .unwrap();
             file.set_modified(SystemTime::now() - age).unwrap();
         }
-        // Folder ends within the cap, the newest is there, the oldest gone.
         assert!(paths[3].is_file());
         assert!(!paths[0].exists(), "the oldest stays");
-        let total: u64 = std::fs::read_dir(&folder)
+        let total: u64 = std::fs::read_dir(dir.path().join("cache/steam-media"))
             .unwrap()
             .map(|e| e.unwrap().metadata().unwrap().len())
             .sum();
         assert!(total <= 250, "{total}");
     }
+
+    const H1: &str = "0123456789abcdef";
 
     #[test]
     fn trim_leaves_foreign_files_and_removes_only_stale_drafts() {
@@ -702,35 +896,71 @@ mod tests {
         let (dir, _cdn, p) = setup(caps);
         let folder = dir.path().join("cache/steam-media");
         std::fs::create_dir_all(&folder).unwrap();
+        let name = |app: u32, ext: &str| format!("{app}-{H1}.{ext}");
         std::fs::write(folder.join("notes.txt"), vec![0u8; 100]).unwrap();
-        std::fs::write(folder.join("7-s1-thumb.jpg.bak"), vec![0u8; 100]).unwrap();
-        std::fs::write(folder.join("7-s1-thumb.draft"), b"fresh").unwrap();
-        std::fs::write(folder.join("7-s2-thumb.draft"), b"stale").unwrap();
+        std::fs::write(folder.join(name(7, "jpg.bak")), vec![0u8; 100]).unwrap();
+        std::fs::write(folder.join(name(7, "draft")), b"fresh").unwrap();
+        std::fs::write(folder.join(name(8, "draft")), b"stale").unwrap();
         std::fs::File::options()
             .write(true)
-            .open(folder.join("7-s2-thumb.draft"))
+            .open(folder.join(name(8, "draft")))
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(3600))
             .unwrap();
-        std::fs::write(folder.join("7-s3-thumb.jpg"), vec![0u8; 100]).unwrap();
+        std::fs::write(folder.join(name(9, "jpg")), vec![0u8; 100]).unwrap();
         p.trim(None);
         assert!(folder.join("notes.txt").exists());
-        assert!(folder.join("7-s1-thumb.jpg.bak").exists());
-        assert!(folder.join("7-s1-thumb.draft").exists());
-        assert!(!folder.join("7-s2-thumb.draft").exists());
-        assert!(!folder.join("7-s3-thumb.jpg").exists());
+        assert!(folder.join(name(7, "jpg.bak")).exists());
+        assert!(folder.join(name(7, "draft")).exists());
+        assert!(!folder.join(name(8, "draft")).exists());
+        assert!(!folder.join(name(9, "jpg")).exists());
+    }
+
+    #[test]
+    fn trims_at_once_delete_no_more_than_the_overage() {
+        // Codex review: both saw the same overage and the second removed one more.
+        for _ in 0..30 {
+            let caps = PictureCaps {
+                cache_bytes: 250,
+                ..PictureCaps::default()
+            };
+            let (dir, _cdn, p) = setup(caps);
+            let folder = dir.path().join("cache/steam-media");
+            std::fs::create_dir_all(&folder).unwrap();
+            for app in 1..=3u32 {
+                let path = folder.join(format!("{app}-{H1}.jpg"));
+                std::fs::write(&path, vec![0u8; 100]).unwrap();
+                let age = Duration::from_secs(1000 - u64::from(app));
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - age)
+                    .unwrap();
+            }
+            let p = Arc::new(p);
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    let p = Arc::clone(&p);
+                    std::thread::spawn(move || p.trim(None))
+                })
+                .collect();
+            handles.into_iter().for_each(|h| h.join().unwrap());
+            assert_eq!(names(dir.path()).len(), 2);
+        }
     }
 
     #[test]
     fn a_leftover_draft_linked_to_another_file_is_not_written_through() {
         let (dir, cdn, p) = setup(PictureCaps::default());
-        put(&cdn, U1, JPEG);
+        put(&cdn, U1, &jpeg(40));
         let folder = dir.path().join("cache/steam-media");
         std::fs::create_dir_all(&folder).unwrap();
         let other = dir.path().join("someone-elses.txt");
         std::fs::write(&other, "keep me").unwrap();
-        std::fs::hard_link(&other, folder.join("7-s1-thumb.draft")).unwrap();
-        assert!(get(&p, 1, MediaSize::Thumb, U1).is_ok());
+        let stem = Pictures::stem(7, &url(U1));
+        std::fs::hard_link(&other, folder.join(format!("{stem}.draft"))).unwrap();
+        assert!(get(&p, MediaSize::Thumb, U1).is_ok());
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep me");
     }
 
@@ -739,7 +969,7 @@ mod tests {
     #[test]
     fn a_cache_folder_that_is_a_link_is_not_written_into_or_read() {
         let (dir, cdn, p) = setup(PictureCaps::default());
-        put(&cdn, U1, JPEG);
+        put(&cdn, U1, &jpeg(40));
         let elsewhere = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("cache")).unwrap();
         asobia_platform::links::make_dir_link(
@@ -747,54 +977,60 @@ mod tests {
             &dir.path().join("cache").join("steam-media"),
         )
         .unwrap();
-        assert!(get(&p, 1, MediaSize::Thumb, U1).is_err());
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
         assert_eq!(cdn.asked.load(Ordering::Acquire), 0);
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
         // A picture planted behind the link is not served either.
-        std::fs::write(elsewhere.path().join("7-s1-thumb.jpg"), JPEG).unwrap();
-        assert_eq!(
-            p.cached(7, PictureId::Screenshot(1), MediaSize::Thumb),
-            None
-        );
+        let stem = Pictures::stem(7, &url(U1));
+        let planted = elsewhere.path().join(format!("{stem}.jpg"));
+        std::fs::write(&planted, jpeg(40)).unwrap();
+        assert_eq!(p.cached(7, &url(U1), MediaSize::Thumb), None);
         // And trimming does not delete through it.
         p.trim(None);
-        assert!(elsewhere.path().join("7-s1-thumb.jpg").exists());
+        assert!(planted.exists());
     }
 
     #[test]
     fn the_parent_folder_being_a_link_is_refused_too() {
         let (dir, cdn, p) = setup(PictureCaps::default());
-        put(&cdn, U1, JPEG);
+        put(&cdn, U1, &jpeg(40));
         let elsewhere = tempfile::tempdir().unwrap();
         asobia_platform::links::make_dir_link(elsewhere.path(), &dir.path().join("cache")).unwrap();
-        assert!(get(&p, 1, MediaSize::Thumb, U1).is_err());
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
     #[test]
-    fn a_picture_file_that_is_a_link_is_not_served() {
+    fn a_name_that_is_not_a_plain_file_is_not_served_or_opened() {
+        // Codex review: the file was opened before it was known to be plain. A
+        // link or a pipe named like a picture must not be opened (a pipe would
+        // block the request); here a folder and a link to a folder stand in.
         let (dir, _cdn, p) = setup(PictureCaps::default());
-        let folder = dir.path().join("cache/steam-media");
+        let folder = dir.path().join("cache").join("steam-media");
         std::fs::create_dir_all(&folder).unwrap();
+        let stem = Pictures::stem(7, &url(U1));
+        std::fs::create_dir(folder.join(format!("{stem}.jpg"))).unwrap();
+        assert_eq!(p.cached(7, &url(U1), MediaSize::Thumb), None);
         let target = tempfile::tempdir().unwrap();
-        std::fs::write(target.path().join("x.jpg"), JPEG).unwrap();
-        // A folder named like a picture: not a plain file.
-        std::fs::create_dir(folder.join("7-s1-thumb.jpg")).unwrap();
-        assert_eq!(
-            p.cached(7, PictureId::Screenshot(1), MediaSize::Thumb),
-            None
-        );
+        std::fs::write(target.path().join("x.jpg"), jpeg(40)).unwrap();
+        let other = url(&numbered(5));
+        asobia_platform::links::make_dir_link(
+            target.path(),
+            &folder.join(format!("{}.png", Pictures::stem(7, &other))),
+        )
+        .unwrap();
+        assert_eq!(p.cached(7, &other, MediaSize::Thumb), None);
     }
 
     #[test]
     fn two_asks_for_one_picture_make_one_download() {
         let (_dir, cdn, p) = setup(PictureCaps::default());
-        put(&cdn, U1, JPEG);
+        put(&cdn, U1, &jpeg(40));
         let p = Arc::new(p);
         let handles: Vec<_> = (0..6)
             .map(|_| {
                 let p = Arc::clone(&p);
-                std::thread::spawn(move || get(&p, 1, MediaSize::Thumb, U1).is_ok())
+                std::thread::spawn(move || get(&p, MediaSize::Thumb, U1).is_ok())
             })
             .collect();
         assert!(handles.into_iter().all(|h| h.join().unwrap()));
@@ -802,58 +1038,52 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_ask_stops_waiting() {
+    fn a_cancelled_ask_stops_waiting_and_gives_its_place_back() {
         let (_dir, cdn, p) = setup(PictureCaps::default());
-        put(&cdn, U1, JPEG);
+        put(&cdn, U1, &jpeg(40));
         // Every place taken, then an ask that is cancelled while it waits.
         p.load.lock().unwrap().0 = MAX_ACTIVE;
         let err = p
-            .get(
-                7,
-                PictureId::Screenshot(1),
-                MediaSize::Thumb,
-                &url(U1),
-                &|| true,
-                &|| true,
-            )
+            .get(7, &url(U1), MediaSize::Thumb, &|| true, &|| true)
             .unwrap_err();
         assert_eq!(err.kind, codes::CANCELLED.kind);
         assert_eq!(cdn.asked.load(Ordering::Acquire), 0);
+        assert_eq!(*p.load.lock().unwrap(), (MAX_ACTIVE, 0));
         // Too many waiting: rate limited.
         p.load.lock().unwrap().1 = MAX_WAITING;
-        let err = p
-            .get(
-                7,
-                PictureId::Screenshot(2),
-                MediaSize::Thumb,
-                &url(U1),
-                &|| true,
-                &|| false,
-            )
-            .unwrap_err();
+        let err = get(&p, MediaSize::Thumb, &numbered(2)).unwrap_err();
         assert_eq!(err.kind, codes::NET_RATE_LIMITED.kind);
     }
 
     #[test]
-    fn names_are_only_the_daemons_own() {
-        for ok in ["7-s1-thumb.jpg", "10-t256-full.webp", "1-s0-full.png"] {
-            assert!(is_picture_name(ok), "{ok}");
+    fn names_are_exactly_the_daemons_own() {
+        for ok in [
+            format!("7-{H1}.jpg"),
+            format!("4294967295-{H1}.webp"),
+            format!("1-{H1}.png"),
+        ] {
+            assert!(is_picture_name(&ok), "{ok}");
         }
         for bad in [
-            "7-s1-thumb.gif",
-            "7-s1-thumb",
-            "x-s1-thumb.jpg",
-            "7-m1-thumb.jpg",
-            "7-s-thumb.jpg",
-            "7-s1-big.jpg",
-            "7-s1-thumb.jpg.bak",
-            "../7-s1-thumb.jpg",
-            "7-s1-thumb-x.jpg",
-            ".jpg",
+            format!("07-{H1}.jpg"),
+            format!("0-{H1}.jpg"),
+            format!("+7-{H1}.jpg"),
+            format!("4294967296-{H1}.jpg"),
+            format!("7-{}.jpg", H1.to_uppercase()),
+            "7-0123456789abcde.jpg".to_owned(),
+            "7-0123456789abcdef0.jpg".to_owned(),
+            "7-0123456789abcdeg.jpg".to_owned(),
+            format!("7-{H1}.gif"),
+            format!("7-{H1}"),
+            format!("7-{H1}.jpg.bak"),
+            format!("../7-{H1}.jpg"),
+            "7-s1-thumb.jpg".to_owned(),
+            ".jpg".to_owned(),
         ] {
-            assert!(!is_picture_name(bad), "{bad}");
+            assert!(!is_picture_name(&bad), "{bad}");
         }
-        assert!(is_draft_name("7-s1-thumb.draft"));
+        assert!(is_draft_name(&format!("7-{H1}.draft")));
         assert!(!is_draft_name("notes.draft"));
+        assert!(!is_draft_name(&format!("007-{H1}.draft")));
     }
 }

@@ -49,8 +49,11 @@ pub const CACHE_FOLDER: [&str; 2] = ["cache", "steam-about"];
 /// The largest `appdetails` answer read: a whole answer for a game with
 /// many languages and long texts runs to a few hundred kilobytes.
 const MAX_ANSWER_BYTES: u64 = 2 * 1024 * 1024;
-/// The largest cache file read back (an entry is some 30 KiB at most).
-const MAX_CACHE_BYTES: u64 = 128 * 1024;
+/// The largest cache file, written and read back (the same number, so a file
+/// the daemon writes is one it reads). The text is some 30 KiB at most; the
+/// media lists add at most 30 screenshots and 10 movies of two URLs of at most
+/// 2048 characters each, about 170 KiB with all of them at the longest.
+const MAX_CACHE_BYTES: u64 = 256 * 1024;
 /// The most answers kept in memory (some kilobytes each).
 const MEMO_ENTRIES: usize = 512;
 /// The version of the cache files; another one is ignored.
@@ -294,6 +297,12 @@ impl StoreData {
         let (Some(dir), Ok(text)) = (path.parent(), serde_json::to_vec(entry)) else {
             return;
         };
+        // Not a file that reading would refuse (the memory still answers).
+        if text.len() as u64 > MAX_CACHE_BYTES {
+            self.log
+                .line("store data: the text is too large for the cache");
+            return;
+        }
         if super::write_whole(dir, &format!("{appid}-{language}.json"), &text).is_err() {
             self.log
                 .line("store data: the text cache could not be written");
@@ -593,6 +602,41 @@ mod tests {
             codes::NET_RATE_LIMITED.kind
         );
         assert_eq!(store.asked.load(Ordering::Acquire), 4);
+    }
+
+    #[test]
+    fn an_answer_with_every_list_at_its_longest_is_read_back_from_its_file() {
+        // Codex review: such an entry was over the 128 KiB the cache read.
+        let (dir, store, data) = setup();
+        let long = |tag: &str, n: u32| {
+            let pad = "x".repeat(2048 - 60 - tag.len());
+            format!("https://shared.akamai.steamstatic.com/{tag}{n}/{pad}")
+        };
+        let video = |n: u32| {
+            let pad = "x".repeat(2048 - 70);
+            format!("https://video.akamai.steamstatic.com/m{n}/{pad}/a.m3u8")
+        };
+        let shots: Vec<_> = (0..30)
+            .map(|n| serde_json::json!({"id": n, "path_thumbnail": long("t", n), "path_full": long("f", n)}))
+            .collect();
+        let movies: Vec<_> = (0..10)
+            .map(|n| serde_json::json!({"id": n, "name": "n", "thumbnail": long("m", n), "hls_h264": video(n)}))
+            .collect();
+        let body = serde_json::json!({"80": {"success": true, "data": {
+            "short_description": "x", "screenshots": shots, "movies": movies}}});
+        set(&store, "80", Ok(body.to_string().into_bytes()));
+        let answer = data.about_of_steam_app("80", None, &|| false).unwrap();
+        assert_eq!(answer.media.refs().0.len(), 30);
+        let file = dir.path().join("cache/steam-about/80-english.json");
+        let size = std::fs::metadata(&file).unwrap().len();
+        assert!(size > 128 * 1024 && size <= MAX_CACHE_BYTES, "{size}");
+        // A new run reads the file, not the memory.
+        let log = Arc::new(Log::open(dir.path(), false));
+        let again = StoreData::new(store.clone(), Some(dir.path()), log);
+        let asked = store.asked.load(Ordering::Acquire);
+        let read = again.about_cached_only("80", None).unwrap();
+        assert_eq!(read, answer);
+        assert_eq!(store.asked.load(Ordering::Acquire), asked);
     }
 
     #[test]

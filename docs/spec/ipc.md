@@ -925,7 +925,8 @@ turns an id into a local file the window only reads.
    `screenshots` (`id`, `path_thumbnail`, `path_full`) and `movies` (`id`,
    `name`, `thumbnail`, `hls_h264`): no extra request, kept in the same
    cache file (`cache/steam-about/`, whose version is now 2: an older file
-   is asked again). `game.about` answers `screenshots` as
+   is asked again; that file may now be up to 256 KiB, written and read
+   with the same bound). `game.about` answers `screenshots` as
    `{id: "s<n>", w?, h?}` and `movies` as `{id: "m<n>", name, thumb_id?:
    "t<n>"}`. `n` is the store's own number (a `u32`), so ids stay the same
    from one answer to the next. At most 30 screenshots and 10 movies; a name
@@ -942,33 +943,49 @@ turns an id into a local file the window only reads.
    was asked with; it only picks which stored answer is looked in (the
    ids are the same in every language), and a missing one reads as English.
    If that answer is not in the cache, it is asked for as `game.about` does.
+   The id is always looked up first, so an id the store dropped or moved to
+   another picture is never answered with an old file: the cache is named by
+   the picture's URL (below).
 3. **Download.** The URL comes from the stored answer, never from the
    window. It is `https` on one of Steam's picture hosts only
    (`shared.akamai.steamstatic.com`, `cdn.akamai.steamstatic.com`,
    `shared.fastly.steamstatic.com`, `cdn.cloudflare.steamstatic.com`,
    `shared.cloudflare.steamstatic.com`: `HttpsUrl`, so no port, no user
    part, no other host), through the same network module and switch as
-   the rest. It is streamed into a draft (at most 300 KB for `thumb`, 8 MB
-   for `full`; more is dropped) and its first bytes must be JPEG
-   (`FF D8 FF`), PNG or WebP (`RIFF`..`WEBP`), else it is thrown away: the
-   file's extension comes from the bytes, not the URL. Then it is renamed
-   into place. If the store lists only one size, the other is answered
-   with it. At most 4 pictures download at once, the rest of the asks wait
-   (a page asks for a dozen thumbnails together); with 64 waiting the
-   answer is `net.rate_limited`. Two asks for one picture make one download;
-   a picture that failed is not asked again for a minute (not counted while
-   the network is switched off). Any failure of the source (offline, a
-   status, a wrong type, too large) is `net.unavailable`.
-4. **The cache.** `cache/steam-media/<appid>-<id>-<size>.<jpg|png|webp>` in
-   the data folder, 256 MiB at most: past it the oldest files go (never the
-   one just written), and drafts of a download that died. A picture in the
-   cache is served with no network, also while the network is switched off
-   (anything else is then `net.unavailable`, nothing asked); it is looked
-   at again each time (a plain file, at most the size cap, the first bytes
-   right). The daemon reads, writes and deletes there only when `cache` and
-   `steam-media` are plain folders, never through a link or junction, and
-   deletes only files with its own names. `trailers.cache.clear` does not
-   empty it, like the other store caches.
+   the rest. It is streamed into a draft (at most 300 KB for a URL that is
+   the thumbnail, 8 MB for the full one; more is dropped) and its first bytes
+   must be JPEG (`FF D8 FF`), PNG or WebP (`RIFF`..`WEBP`) and its end the
+   format's own (JPEG `FF D9`, PNG's `IEND` chunk, WebP's RIFF size equal to
+   the file's), and at least 24 bytes, else it is thrown away: the file's
+   extension comes from the bytes, not the URL. Then it is renamed into
+   place. If the store lists only one size, the other is answered with it,
+   under the cap of the URL actually fetched; a movie's still has one URL,
+   so `thumb` and `full` give one file. Every ask that misses the cache is
+   counted as waiting from the start (also one that only waits for another
+   ask of the same picture): at most 4 pictures download at once, at most 32
+   asks wait, the next is `net.rate_limited` (a page asks for a dozen
+   thumbnails together; this keeps a slow picture from using up a
+   connection's 64 request slots). Two asks for one picture make one
+   download, and asks that waited for one that failed do not try again. A
+   picture that failed is not asked again for a minute (not counted while the
+   network is switched off). Any failure of the source (offline, a status, a
+   wrong type, too large, cut short) is `net.unavailable`.
+4. **The cache.** `cache/steam-media/<appid>-<16 hex>.<jpg|png|webp>` in the
+   data folder, where the hex is the start of the BLAKE3 of the picture's
+   URL: one URL is one file whatever size or id asked, and a picture the
+   store changed (its URL carries a new `t=`) is a new file. 256 MiB at most:
+   past it the oldest files go (one clean-up at a time, never the file just
+   written), and drafts of a download that died. A picture in the cache is
+   served with no network, also while the network is switched off, as long as
+   the stored answer that names its URL is still fresh (anything else is then
+   `net.unavailable`, nothing asked); it is looked at again each time (a
+   plain file, opened only then, at least 24 bytes, at most the size cap, the
+   first bytes right). The daemon reads, writes and deletes there only when
+   `cache` and `steam-media` are plain folders, never through a link or
+   junction, and deletes only files with its own names. A folder swapped for a
+   link between the check and the rename is not guarded against (the same
+   level as the store text cache). `trailers.cache.clear` does not empty it,
+   like the other store caches.
 5. **The log** gets no game, no id and no URL, only words such as
    `media.not_a_picture`.
 

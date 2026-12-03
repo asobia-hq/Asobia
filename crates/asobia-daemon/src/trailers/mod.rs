@@ -135,6 +135,32 @@ impl Fetch for Gate {
         }
         self.inner.get(url, max_bytes)
     }
+
+    // Streamed too, or the default would hold a whole body in memory.
+    fn get_into(
+        &self,
+        url: &HttpsUrl,
+        max_bytes: u64,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<u64, NetError> {
+        if !self.online.load(Ordering::Acquire) {
+            return Err(NetError::Unreachable);
+        }
+        self.inner.get_into(url, max_bytes, sink)
+    }
+
+    fn get_into_if_changed(
+        &self,
+        url: &HttpsUrl,
+        max_bytes: u64,
+        known: &asobia_net::Validators,
+        sink: &mut dyn std::io::Write,
+    ) -> Result<asobia_net::Freshness, NetError> {
+        if !self.online.load(Ordering::Acquire) {
+            return Err(NetError::Unreachable);
+        }
+        self.inner.get_into_if_changed(url, max_bytes, known, sink)
+    }
 }
 
 impl Trailers {
@@ -282,24 +308,21 @@ impl Trailers {
         let Some(pictures) = self.pictures.as_ref() else {
             return Err(RpcError::new(codes::NET_UNAVAILABLE));
         };
-        if let Some(path) = pictures.cached(app, id, size) {
-            return Ok(path);
-        }
         let online = self.downloads_on();
         let urls = self
             .store
             .picture_urls(appid, lang, id, online, cancelled)?
             .ok_or_else(invalid)?;
-        // The size asked for, else the other one the store lists.
-        let url = match size {
-            MediaSize::Thumb => urls.thumb.or(urls.full),
-            MediaSize::Full => urls.full.or(urls.thumb),
+        // The URL, and the size it is for (which sets the cap): the one asked
+        // for, else the other the store lists. One URL is one file.
+        let (url, role) = urls.pick(size).ok_or_else(invalid)?;
+        if let Some(path) = pictures.cached(app, &url, role) {
+            return Ok(path);
         }
-        .ok_or_else(invalid)?;
         if !online {
             return Err(RpcError::new(codes::NET_UNAVAILABLE));
         }
-        pictures.get(app, id, size, &url, &|| self.downloads_on(), cancelled)
+        pictures.get(app, &url, role, &|| self.downloads_on(), cancelled)
     }
 
     /// The trailer of a Steam app; see the module docs. `playing`: the window
@@ -445,6 +468,55 @@ mod tests {
     use super::media::tests::{BASE, FakeCdn, until};
     use super::*;
     use asobia_net::NetError;
+
+    /// Only `get_into` is overridden: the gate must pass a streamed body on as a stream.
+    #[derive(Default)]
+    struct Streams {
+        streamed: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Fetch for Streams {
+        fn get(&self, _: &HttpsUrl, _: u64) -> Result<Vec<u8>, NetError> {
+            Err(NetError::Failed)
+        }
+
+        fn get_into(
+            &self,
+            _: &HttpsUrl,
+            _: u64,
+            sink: &mut dyn std::io::Write,
+        ) -> Result<u64, NetError> {
+            self.streamed.fetch_add(1, Ordering::AcqRel);
+            sink.write_all(b"abc").map_err(|_| NetError::Failed)?;
+            Ok(3)
+        }
+    }
+
+    #[test]
+    fn the_gate_streams_and_refuses_streams_while_the_network_is_off() {
+        // Codex review: without `get_into` on the gate every body was held whole in memory.
+        let inner = Arc::new(Streams::default());
+        let online = Arc::new(AtomicBool::new(true));
+        let gate = Gate {
+            inner: inner.clone(),
+            online: Arc::clone(&online),
+        };
+        let url = HttpsUrl::new(
+            "https://shared.akamai.steamstatic.com/a.jpg",
+            store::media_list::PICTURE_HOSTS,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        assert_eq!(gate.get_into(&url, 10, &mut out), Ok(3));
+        assert_eq!(out, b"abc");
+        assert_eq!(inner.streamed.load(Ordering::Acquire), 1);
+        online.store(false, Ordering::Release);
+        assert_eq!(
+            gate.get_into(&url, 10, &mut Vec::new()),
+            Err(NetError::Unreachable)
+        );
+        assert_eq!(inner.streamed.load(Ordering::Acquire), 1);
+    }
 
     /// The store and the CDN in one fake: app 10's movie is the CDN's master.
     struct FakeSteam {
