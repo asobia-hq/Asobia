@@ -241,9 +241,11 @@ FocusScope {
             content: Component {
                 GameAbout {
                     backend: tabs.backend
+                    shell: tabs.shell
                     gameId: aboutPane.forGame
                     lang: tabs.lang
                     onAsked: tabs.asks += 1
+                    onReveal: item => tabs.reveal(item)
                 }
             }
         }

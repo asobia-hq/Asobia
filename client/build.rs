@@ -44,6 +44,10 @@ const QML_FILES: &[&str] = &[
     "qml/parts/GameAbout.qml",
     "qml/parts/GameHistory.qml",
     "qml/parts/GameSaves.qml",
+    "qml/parts/MediaPictures.qml",
+    "qml/parts/ShotTile.qml",
+    "qml/parts/GameShots.qml",
+    "qml/parts/MediaViewer.qml",
     "qml/SmokeTabs.qml",
 ];
 

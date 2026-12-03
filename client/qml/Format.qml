@@ -199,4 +199,16 @@ QtObject {
         const time = playtime(seconds)
         return time !== "" ? who + " · " + time : who
     }
+
+    // A local file's path as the daemon gives it (with backslashes on Windows) as a file URL
+    // an Image reads: each part of the path escaped, a drive letter kept.
+    function fileUrl(path) {
+        if (!path)
+            return ""
+        let p = String(path).replace(/\\/g, "/")
+        const share = p.indexOf("//") === 0
+        p = p.replace(/^\/+/, "")
+        const encoded = p.split("/").map(encodeURIComponent).join("/").replace(/^([A-Za-z])%3A/, "$1:")
+        return (share ? "file://" : "file:///") + encoded
+    }
 }

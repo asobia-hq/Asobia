@@ -1715,5 +1715,60 @@
                 <numerusform>%n launches</numerusform>
             </translation>
         </message>
+        <message id="game.media.shots">
+            <source>Screenshots</source>
+            <translation>Screenshots</translation>
+        </message>
+        <message id="game.media.shot">
+            <source>Screenshot %1 of %2</source>
+            <translation>Screenshot %1 of %2</translation>
+        </message>
+        <message id="game.media.all">
+            <source>All %1</source>
+            <translation>All %1</translation>
+        </message>
+        <message id="game.media.all_name">
+            <source>Show all %1 screenshots</source>
+            <translation>Show all %1 screenshots</translation>
+        </message>
+        <message id="game.media.fold">
+            <source>Show fewer</source>
+            <translation>Show fewer</translation>
+        </message>
+        <message id="game.media.failed">
+            <source>I couldn&apos;t load it. Press to try again</source>
+            <translation>I couldn&apos;t load it. Press to try again</translation>
+        </message>
+        <message id="game.viewer.failed">
+            <source>I couldn&apos;t load this picture</source>
+            <translation>I couldn&apos;t load this picture</translation>
+        </message>
+        <message id="game.viewer.close">
+            <source>Close</source>
+            <translation>Close</translation>
+        </message>
+        <message id="game.viewer.all">
+            <source>All at once</source>
+            <translation>All at once</translation>
+        </message>
+        <message id="game.viewer.counter">
+            <source>%1 of %2</source>
+            <translation>%1 of %2</translation>
+        </message>
+        <message id="game.viewer.previous">
+            <source>Previous</source>
+            <translation>Previous</translation>
+        </message>
+        <message id="game.viewer.next">
+            <source>Next</source>
+            <translation>Next</translation>
+        </message>
+        <message id="game.viewer.count" numerus="yes">
+            <source>%n screenshot(s)</source>
+            <translation>
+                <numerusform>%n screenshot</numerusform>
+                <numerusform>%n screenshots</numerusform>
+            </translation>
+        </message>
     </context>
 </TS>

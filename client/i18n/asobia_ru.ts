@@ -1731,5 +1731,61 @@
                 <numerusform>%n запусков</numerusform>
             </translation>
         </message>
+        <message id="game.media.shots">
+            <source>Screenshots</source>
+            <translation>Скриншоты</translation>
+        </message>
+        <message id="game.media.shot">
+            <source>Screenshot %1 of %2</source>
+            <translation>Скриншот %1 из %2</translation>
+        </message>
+        <message id="game.media.all">
+            <source>All %1</source>
+            <translation>Все %1</translation>
+        </message>
+        <message id="game.media.all_name">
+            <source>Show all %1 screenshots</source>
+            <translation>Показать все скриншоты (%1)</translation>
+        </message>
+        <message id="game.media.fold">
+            <source>Show fewer</source>
+            <translation>Свернуть</translation>
+        </message>
+        <message id="game.media.failed">
+            <source>I couldn&apos;t load it. Press to try again</source>
+            <translation>Не получилось загрузить. Нажми, чтобы попробовать ещё раз</translation>
+        </message>
+        <message id="game.viewer.failed">
+            <source>I couldn&apos;t load this picture</source>
+            <translation>Не получилось загрузить картинку</translation>
+        </message>
+        <message id="game.viewer.close">
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
+        <message id="game.viewer.all">
+            <source>All at once</source>
+            <translation>Все сразу</translation>
+        </message>
+        <message id="game.viewer.counter">
+            <source>%1 of %2</source>
+            <translation>%1 из %2</translation>
+        </message>
+        <message id="game.viewer.previous">
+            <source>Previous</source>
+            <translation>Предыдущий</translation>
+        </message>
+        <message id="game.viewer.next">
+            <source>Next</source>
+            <translation>Следующий</translation>
+        </message>
+        <message id="game.viewer.count" numerus="yes">
+            <source>%n screenshot(s)</source>
+            <translation>
+                <numerusform>%n скриншот</numerusform>
+                <numerusform>%n скриншота</numerusform>
+                <numerusform>%n скриншотов</numerusform>
+            </translation>
+        </message>
     </context>
 </TS>

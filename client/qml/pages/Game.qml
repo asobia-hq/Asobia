@@ -56,6 +56,9 @@ FocusScope {
     property real lastSnapshot: 0
     // Less motion when this opening started (the shell sets it): a crossfade.
     property bool plain: false
+    // The screenshot viewer covers the page (the shell sets it): the trailer stops under it, so
+    // a page nobody sees draws nothing.
+    property bool covered: false
     // The tab the player chose last ("" until one is chosen), kept while the window runs for
     // every game. Until then a store's game opens on About (what the store says is what one
     // wants to see first), any other on History (nothing to say about it yet).
@@ -651,7 +654,7 @@ FocusScope {
                             width: hero.width
                             height: hero.height
                             source: detail.game ? detail.game.trailer || detail.onlineTrailer : ""
-                            active: detail.settledOpen
+                            active: detail.settledOpen && !detail.covered
                             topLeftRadius: page.artCornerTL
                             topRightRadius: Theme.cornerExtraLarge
                             bottomLeftRadius: page.artCornerBottom

@@ -1,0 +1,796 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import Asobia.Kit
+import Asobia.App
+
+// The screenshot viewer over the whole window (Main.qml; opened by the About tab's mosaic,
+// parts/GameShots.qml): a dark scrim, the picture large in the middle (fitted inside, with
+// room for the controls), arrows at the sides, "3 of 12" at the top, a strip of small pictures
+// at the bottom with the one shown marked, and a close button. "All at once" turns it into a
+// grid of every picture; a click on one shows it large, and Esc goes back to the grid. Esc
+// otherwise closes, as does a click on the scrim (not on the picture). The keyboard goes back
+// to the tile it opened from.
+//
+// Moving: the arrows (buttons and keys, Home and End), a mouse wheel notch, a touchpad swipe
+// (sideways or up and down: one picture per swipe), a click in the strip. The pictures slide
+// on a spring; with less motion they change at once.
+//
+// Opening: the picture grows out of its tile into place on a spring while the scrim fades in,
+// and on closing it flies back into the tile of the picture shown, when that tile is on screen
+// (else it shrinks a little and fades). With less motion it appears and goes at once.
+//
+// Pictures: the thumbnail the mosaic already has shows at once, scaled; the full picture is
+// asked for only for the picture shown and its two neighbours, and fades in over it when it
+// arrives (no blank flash between). Only those three are made. Closed, nothing is kept: the
+// whole stage is a Loader's, inactive.
+//
+// Keyboard: a dialog; Tab and Shift+Tab stay inside it (kit Modals, as ModalDialog). The grid is
+// one tab stop with the arrows (Up and Down a row), Enter or Space shows the picture.
+FocusScope {
+    id: viewer
+
+    required property var backend
+    // What show() was given: { gameId, lang, shots: [{ id, w?, h? }], index, mosaic (the
+    // About tab's parts/GameShots.qml: its pictures, tileRect(i) and focusTile(i)) }.
+    property var args: null
+    // The mosaic it was opened from (null once that is gone).
+    readonly property Item mosaic: args && args.mosaic ? args.mosaic : null
+    // Open, or opening; false while it closes and once closed.
+    property bool open: false
+    readonly property Item stage: loader.item
+    readonly property alias loader: loader
+    // At rest: fully open or fully gone.
+    readonly property bool settled: !appear.running && !fade.running
+    // Where the picture flies from on opening and to on closing (window coordinates), or null.
+    property var landing: null
+    readonly property real appearValue: appear.value
+    readonly property real fadeValue: fade.value
+
+    visible: loader.active
+    enabled: open
+
+    function show(a) {
+        if (!a || !a.shots || a.shots.length === 0)
+            return
+        args = a
+        landing = a.mosaic ? a.mosaic.tileRect(a.index) : null
+        open = true
+        Modals.opened(viewer)
+        if (stage)
+            stage.begin()
+    }
+    function close() {
+        if (!open)
+            return
+        const at = stage ? stage.index : args.index
+        landing = stage && stage.mode === "picture" && mosaic ? mosaic.tileRect(at) : null
+        Modals.closed(viewer)
+        // The keyboard goes back first: an item that turns disabled with the focus in it would
+        // leave the window with none.
+        if (mosaic)
+            mosaic.focusTile(args.index)
+        open = false
+    }
+    Component.onDestruction: Modals.closed(viewer)
+
+    // The picture's flight (may swing a little past; lands on the tile without going past it).
+    Spring {
+        id: appear
+        motion: "spatialDefault"
+        epsilon: 0.002
+        landOnTarget: !viewer.open
+        target: viewer.open ? 1 : 0
+        onTargetChanged: if (Theme.reducedMotion) snap()
+    }
+    // The scrim and the controls.
+    Spring {
+        id: fade
+        motion: "effectsDefault"
+        epsilon: 0.002
+        target: viewer.open ? 1 : 0
+        onTargetChanged: if (Theme.reducedMotion) snap()
+    }
+
+    Loader {
+        id: loader
+        anchors.fill: parent
+        active: viewer.open || appear.running || fade.running
+        sourceComponent: stageComponent
+        onLoaded: item.begin()
+        // Closed: nothing of the last opening is kept.
+        onActiveChanged: if (!active) {
+            viewer.args = null
+            viewer.landing = null
+        }
+    }
+
+    // ---- the window's Tab shortcut asks these while the viewer is the topmost modal (kit Modals)
+    function holds(item) {
+        for (let p = item; p; p = p.parent)
+            if (p === stage)
+                return true
+        return false
+    }
+    function nextFocus(from, forward) {
+        let item = from
+        for (let i = 0; i < 1000 && item; i++) {
+            item = item.nextItemInFocusChain(forward)
+            if (item && item !== stage && holds(item) && item.activeFocusOnTab && item.visible)
+                return item
+            if (item === from)
+                break
+        }
+        return null
+    }
+
+    // The stage: made while the viewer shows, nothing of it kept once it is closed.
+    Component {
+        id: stageComponent
+        FocusScope {
+            id: stage
+
+            readonly property var shots: viewer.args ? viewer.args.shots : []
+            readonly property int count: shots.length
+            // The picture shown.
+            property int index: 0
+            // "picture" (one large) or "grid" (all at once).
+            property string mode: "picture"
+            // The picture was opened from the grid: Esc goes back there.
+            property bool fromGrid: false
+            // The grid was shown once (it is made then, not before).
+            property bool gridMade: false
+            readonly property alias pictures: pictures
+            readonly property alias closeButton: closeButton
+            readonly property alias allButton: allButton
+            readonly property alias prevButton: prevButton
+            readonly property alias nextButton: nextButton
+            readonly property alias counter: counter
+            readonly property alias gridSet: gridSet
+            readonly property alias gridView: gridView
+            readonly property alias strip: strip
+            readonly property real gridValue: gridShown.value
+
+            anchors.fill: parent
+            Accessible.role: Accessible.Dialog
+            Accessible.name: qsTrId("game.media.shots")
+
+            MediaPictures {
+                id: pictures
+                backend: viewer.backend
+                gameId: viewer.args ? viewer.args.gameId : ""
+                lang: viewer.args ? viewer.args.lang : "en"
+            }
+
+            // Each opening: the picture it was opened on, as large, the mosaic's thumbnails at once.
+            function begin() {
+                if (!viewer.args)
+                    return
+                index = Math.max(0, Math.min(count - 1, viewer.args.index))
+                mode = "picture"
+                fromGrid = false
+                pos.snap()
+                gridShown.snap()
+                stripShift.snap()
+                if (viewer.mosaic)
+                    pictures.adopt(viewer.mosaic.pictures)
+                forceActiveFocus(Qt.OtherFocusReason)
+            }
+            function nameOf(i) {
+                return qsTrId("game.media.shot").arg(i + 1).arg(count)
+            }
+            // The slot holding picture `i`, and the grid's tile of it (null when not made).
+            function slotOf(i) {
+                for (let k = 0; k < slots.count; ++k) {
+                    const it = slots.itemAt(k)
+                    if (it && it.at === i)
+                        return it
+                }
+                return null
+            }
+            function gridTileAt(i) {
+                return gridTiles.itemAt(i)
+            }
+            function go(i) {
+                const to = Math.max(0, Math.min(count - 1, i))
+                if (to === index)
+                    return
+                // A far jump (the strip) slides in from the next one, not across all between.
+                if (Math.abs(to - index) > 1 && !Theme.reducedMotion)
+                    pos.value = to - Math.sign(to - index)
+                index = to
+                // The arrow that leaves at an end hands the keyboard to the stage.
+                if ((prevButton.activeFocus && to === 0) || (nextButton.activeFocus && to === count - 1))
+                    stage.forceActiveFocus(Qt.OtherFocusReason)
+            }
+            function showGrid() {
+                gridMade = true
+                mode = "grid"
+                fromGrid = false
+                gridSet.focusIndex = index
+                gridFocus.restart()
+            }
+            // The grid takes the keyboard once it is laid out (a tick after it is shown).
+            Timer {
+                id: gridFocus
+                interval: 0
+                onTriggered: {
+                    if (stage.mode !== "grid")
+                        return
+                    gridSet.forceActiveFocus(Qt.OtherFocusReason)
+                    gridSet.reveal(gridSet.focusIndex)
+                }
+            }
+            // One picture large; `back` when it came from the grid (Esc returns there).
+            function showPicture(i, back) {
+                // The keyboard leaves the grid before it stops taking it.
+                stage.forceActiveFocus(Qt.OtherFocusReason)
+                index = Math.max(0, Math.min(count - 1, i))
+                pos.snap()
+                stripShift.snap()
+                mode = "picture"
+                fromGrid = back
+                stage.forceActiveFocus(Qt.OtherFocusReason)
+            }
+            // Esc: from a picture opened in the grid back to the grid, otherwise closed.
+            function back() {
+                if (mode === "picture" && fromGrid) {
+                    showGrid()
+                    return
+                }
+                viewer.close()
+            }
+            // A point on the scrim, clear of the picture and the controls (the smoke test clicks it).
+            function scrimPoint() {
+                return Qt.point(width / 2, area.y + area.height + 10)
+            }
+
+            // ---- moving between pictures
+            Spring {
+                id: pos
+                motion: "spatialDefault"
+                epsilon: 0.002
+                target: stage.index
+                onTargetChanged: if (Theme.reducedMotion) snap()
+            }
+            // A touchpad swipe: its travel adds up to one step, then it waits for the swipe to end.
+            property real swipe: 0
+            property bool swipeLocked: false
+            Timer {
+                id: swipeRest
+                interval: Theme.viewerSwipeRest
+                onTriggered: {
+                    stage.swipe = 0
+                    stage.swipeLocked = false
+                }
+            }
+            function wheel(e) {
+                if (mode !== "picture")
+                    return
+                const pixels = e.pixelDelta.x !== 0 || e.pixelDelta.y !== 0
+                // A mouse notch: one picture each, down for the next.
+                if (!pixels && e.angleDelta.x === 0 && Math.abs(e.angleDelta.y) >= 120) {
+                    go(index + (e.angleDelta.y < 0 ? 1 : -1))
+                    return
+                }
+                swipeRest.restart()
+                if (swipeLocked)
+                    return
+                const dx = pixels ? e.pixelDelta.x : e.angleDelta.x
+                const dy = pixels ? e.pixelDelta.y : e.angleDelta.y
+                swipe -= Math.abs(dx) >= Math.abs(dy) ? dx : dy
+                if (Math.abs(swipe) >= (pixels ? 80 : 120)) {
+                    go(index + (swipe > 0 ? 1 : -1))
+                    swipe = 0
+                    swipeLocked = true
+                }
+            }
+
+            // Esc: the stage's own when it holds the keyboard; from a control or the grid it comes
+            // as the window's shortcut, which asks back() too (Main.qml).
+            Keys.onShortcutOverride: event => event.accepted = viewer.open && event.key === Qt.Key_Escape
+            Keys.onEscapePressed: event => {
+                stage.back()
+                event.accepted = true
+            }
+            Keys.onPressed: event => {
+                if (mode !== "picture")
+                    return
+                switch (event.key) {
+                case Qt.Key_Left: go(index - 1); break
+                case Qt.Key_Right: go(index + 1); break
+                case Qt.Key_Home: go(0); break
+                case Qt.Key_End: go(count - 1); break
+                default: return
+                }
+                event.accepted = true
+            }
+
+            // ---- layout
+            readonly property real side: width >= 1100 ? 96 : 80
+            readonly property real areaTop: 88
+            readonly property real stripH: Math.round(Theme.viewerThumbWidth * 9 / 16)
+            readonly property real areaBottom: stripH + 56
+            // Where a picture may stand.
+            readonly property rect area: Qt.rect(side, areaTop, Math.max(1, width - 2 * side), Math.max(1, height - areaTop - areaBottom))
+            // Picture `i` fitted inside the area, whole pixels.
+            function fitOf(i) {
+                const s = i >= 0 && i < count ? shots[i] : null
+                const aspect = s && s.w > 0 && s.h > 0 ? s.w / s.h : 16 / 9
+                const a = area
+                let w = a.width, h = w / aspect
+                if (h > a.height) {
+                    h = a.height
+                    w = h * aspect
+                }
+                const x = Math.round(a.x + (a.width - w) / 2), y = Math.round(a.y + (a.height - h) / 2)
+                return Qt.rect(x, y, Math.round(w), Math.round(h))
+            }
+
+            // ---- the scrim: takes every press, wheel turn and hover from what lies under it
+            TapHandler {
+                acceptedButtons: Qt.AllButtons
+                gesturePolicy: TapHandler.WithinBounds
+                onTapped: viewer.close()
+            }
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+                onWheel: wheel => {
+                    wheel.accepted = true
+                    stage.wheel(wheel)
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    color: Theme.alpha(Theme.scrim, Theme.viewerScrim * Math.max(0, Math.min(1, fade.value)))
+                }
+            }
+
+            // ---- one picture large: three slots (the picture shown and its neighbours), each
+            // holding the picture whose number leaves its slot number when divided by 3, so a
+            // step keeps two of them as they are.
+            Spring {
+                id: gridShown
+                motion: "effectsDefault"
+                epsilon: 0.002
+                target: stage.mode === "grid" ? 1 : 0
+                onTargetChanged: if (Theme.reducedMotion) snap()
+            }
+            Item {
+                id: pictureLayer
+                anchors.fill: parent
+                opacity: 1 - gridShown.value
+                visible: opacity > 0.01
+
+                Repeater {
+                    id: slots
+                    model: 3
+                    delegate: Item {
+                        id: slot
+                        required property int index
+                        readonly property int at: stage.index - 1 + ((index - stage.index + 1) % 3 + 3) % 3
+                        readonly property var shot: at >= 0 && at < stage.count ? stage.shots[at] : null
+                        readonly property string shotId: shot ? String(shot.id) : ""
+                        readonly property bool current: at === stage.index
+                        readonly property rect box: stage.fitOf(at)
+                        readonly property string thumbPath: shot ? pictures.path(shotId, "thumb") : ""
+                        readonly property string fullPath: shot ? pictures.path(shotId, "full") : ""
+                        readonly property string fullState: shot ? pictures.state(shotId, "full") : ""
+                        readonly property string thumbState: shot ? pictures.state(shotId, "thumb") : ""
+                        readonly property bool fullShown: full.status === Image.Ready && fullIn.value > 0.99
+                        readonly property bool thumbShown: thumb.status === Image.Ready
+                        readonly property bool failed: fullState === "failed" && thumbState !== "ready"
+                        readonly property alias frame: frame
+
+                        width: stage.width
+                        height: stage.height
+                        x: Math.round((at - pos.value) * stage.width)
+                        visible: shot !== null && Math.abs(at - pos.value) < 1
+
+                        function ask() {
+                            if (!shot)
+                                return
+                            pictures.want(shotId, "thumb", true)
+                            pictures.want(shotId, "full", current)
+                        }
+                        onShotIdChanged: ask()
+                        onCurrentChanged: ask()
+                        Component.onCompleted: ask()
+
+                        // Opening and closing: the picture shown flies between its tile and its place.
+                        readonly property var from: {
+                            const l = viewer.landing
+                            if (!current || !l || !viewer.visible)
+                                return null
+                            const p = stage.mapFromItem(null, l.x, l.y)
+                            return { x: p.x, y: p.y, w: l.w, h: l.h, radius: l.radius }
+                        }
+                        readonly property real k: current ? viewer.appearValue : 1
+                        // The scale it starts from: covering the tile, or a little smaller than its place.
+                        readonly property real s0: from ? Math.max(from.w / Math.max(1, box.width), from.h / Math.max(1, box.height))
+                                                        : Theme.dialogEnterScale
+                        readonly property real s: s0 + (1 - s0) * k
+
+                        Item {
+                            id: frame
+                            x: slot.box.x
+                            y: slot.box.y
+                            width: slot.box.width
+                            height: slot.box.height
+                            scale: slot.s
+                            opacity: slot.from || !slot.current ? 1 : Math.max(0, Math.min(1, viewer.fadeValue))
+                            transform: Translate {
+                                x: slot.from ? (slot.from.x + slot.from.w / 2 - (slot.box.x + slot.box.width / 2)) * (1 - slot.k) : 0
+                                y: slot.from ? (slot.from.y + slot.from.h / 2 - (slot.box.y + slot.box.height / 2)) * (1 - slot.k) : 0
+                            }
+                            Accessible.role: Accessible.Graphic
+                            Accessible.name: slot.current ? stage.nameOf(slot.at) : ""
+                            // The corner on screen: the tile's while it flies, the viewer's at rest.
+                            readonly property real radius: {
+                                const r = slot.from ? slot.from.radius + (Theme.cornerLarge - slot.from.radius) * Math.min(1, slot.k)
+                                                    : Theme.cornerLarge
+                                return Math.max(0, r / Math.max(0.05, slot.s))
+                            }
+
+                            // A press on the picture stays on it (a press on the scrim closes).
+                            TapHandler {
+                                acceptedButtons: Qt.AllButtons
+                                gesturePolicy: TapHandler.WithinBounds
+                            }
+                            Surface {
+                                anchors.fill: parent
+                                role: "surfaceContainerHigh"
+                                radius: frame.radius
+                                visible: !slot.thumbShown && !slot.fullShown
+                            }
+                            RoundedImage {
+                                id: thumb
+                                anchors.fill: parent
+                                radius: frame.radius
+                                fade: false
+                                source: slot.thumbPath
+                                visible: !slot.fullShown && status === Image.Ready
+                            }
+                            RoundedImage {
+                                id: full
+                                anchors.fill: parent
+                                radius: frame.radius
+                                fade: false
+                                opacity: fullIn.value
+                                visible: opacity > 0.001
+                                source: slot.fullPath
+                                // About its size on screen, in steps (a resize does not decode it on
+                                // every frame), never more than the picture has.
+                                decodeWidth: {
+                                    const want = Math.ceil(slot.box.width * Screen.devicePixelRatio / 256) * 256
+                                    return slot.shot && slot.shot.w > 0 ? Math.min(slot.shot.w, want) : want
+                                }
+                                Spring {
+                                    id: fullIn
+                                    motion: "effectsSlow"
+                                    epsilon: 0.002
+                                    target: full.status === Image.Ready ? 1 : 0
+                                    onTargetChanged: if (Theme.reducedMotion || !slot.thumbShown) snap()
+                                }
+                            }
+                            // Neither picture yet: a loading indicator once the wait is long enough to see.
+                            LoadingIndicator {
+                                anchors.centerIn: parent
+                                size: 48
+                                visible: slot.current && !slot.thumbShown && !slot.fullShown && !slot.failed && loadingGrace.passed
+                                running: visible
+                                label: ""
+                                Timer {
+                                    id: loadingGrace
+                                    property bool passed: false
+                                    interval: Theme.loadingGrace
+                                    running: slot.current && !slot.thumbShown && !slot.fullShown
+                                    onRunningChanged: if (running) passed = false
+                                    onTriggered: passed = true
+                                }
+                            }
+                            // It could not be had: said in words, with Try again.
+                            Column {
+                                anchors.centerIn: parent
+                                width: Math.min(parent.width - 32, 360)
+                                spacing: 12
+                                visible: slot.failed
+                                Icon {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    name: "hide_image"
+                                    size: Theme.iconExtraLarge
+                                    color: Theme.contentSurfaceVariant
+                                }
+                                M3Text {
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    role: "bodyLarge"
+                                    wrapMode: Text.Wrap
+                                    //% "I couldn't load this picture"
+                                    text: qsTrId("game.viewer.failed")
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: text
+                                }
+                            }
+                            // The full picture failed (with or without the thumbnail): ask again.
+                            Button {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 16
+                                visible: slot.current && slot.fullState === "failed"
+                                variant: "tonal"
+                                icon: "history"
+                                label: qsTrId("game.tab.retry")
+                                onClicked: {
+                                    pictures.retry(slot.shotId, "thumb")
+                                    pictures.retry(slot.shotId, "full")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- all at once: a grid of every picture, scrolling when it is taller than the room
+            Flickable {
+                id: gridView
+                readonly property real gap: 12
+                readonly property real room: Math.min(stage.width - 2 * 64, 1400)
+                readonly property int cols: Math.max(2, Math.min(6, Math.round(room / (Theme.viewerGridCell + gap))))
+                readonly property real cellW: Math.floor((room - (cols - 1) * gap) / cols)
+                readonly property real cellH: Math.round(cellW * 9 / 16)
+                x: Math.round((stage.width - room) / 2)
+                y: stage.areaTop
+                width: room
+                height: stage.height - stage.areaTop - 24
+                contentWidth: width
+                contentHeight: Math.ceil(stage.count / cols) * (cellH + gap) - gap + 16
+                clip: true
+                interactive: contentHeight > height + 0.5
+                boundsBehavior: Flickable.StopAtBounds
+                flickDeceleration: 2600
+                opacity: gridShown.value * Math.max(0, Math.min(1, fade.value))
+                visible: opacity > 0.01
+                enabled: stage.mode === "grid"
+
+                Item {
+                    id: gridSet
+                    y: 8
+                    width: gridView.width
+                    height: gridView.contentHeight - 16
+                    activeFocusOnTab: stage.mode === "grid"
+                    property int focusIndex: 0
+                    Accessible.role: Accessible.List
+                    Accessible.name: qsTrId("game.media.shots")
+                                     + (activeFocus ? ": " + stage.nameOf(focusIndex) : "")
+                    // Scrolls the grid the least that shows tile `i`.
+                    function reveal(i) {
+                        const row = Math.floor(i / gridView.cols)
+                        const top = 8 + row * (gridView.cellH + gridView.gap)
+                        const most = Math.max(0, gridView.contentHeight - gridView.height)
+                        if (top - 8 < gridView.contentY)
+                            gridView.contentY = Math.max(0, top - 8)
+                        else if (top + gridView.cellH + 8 > gridView.contentY + gridView.height)
+                            gridView.contentY = Math.min(most, top + gridView.cellH + 8 - gridView.height)
+                    }
+                    Keys.onPressed: event => {
+                        let to = focusIndex
+                        switch (event.key) {
+                        case Qt.Key_Left: to -= 1; break
+                        case Qt.Key_Right: to += 1; break
+                        case Qt.Key_Up: to -= gridView.cols; break
+                        case Qt.Key_Down: to += gridView.cols; break
+                        case Qt.Key_Home: to = 0; break
+                        case Qt.Key_End: to = stage.count - 1; break
+                        case Qt.Key_Return:
+                        case Qt.Key_Enter:
+                        case Qt.Key_Space: {
+                            const t = gridTiles.itemAt(focusIndex)
+                            if (t)
+                                t.act()
+                            event.accepted = true
+                            return
+                        }
+                        default:
+                            return
+                        }
+                        Theme.keyboard = true
+                        if (to >= 0 && to < stage.count) {
+                            focusIndex = to
+                            reveal(to)
+                        }
+                        event.accepted = true
+                    }
+
+                    Repeater {
+                        id: gridTiles
+                        model: stage.gridMade ? stage.count : 0
+                        delegate: ShotTile {
+                            id: cell
+                            required property int index
+                            x: (index % gridView.cols) * (gridView.cellW + gridView.gap)
+                            y: Math.floor(index / gridView.cols) * (gridView.cellH + gridView.gap)
+                            width: gridView.cellW
+                            height: gridView.cellH
+                            pictures: stage.pictures
+                            shot: stage.shots[index] || null
+                            radius: Theme.cornerLarge
+                            // Asked for once it is near the part of the grid in view.
+                            wanted: stage.mode === "grid" && gridSet.y + y + height > gridView.contentY - height
+                                    && gridSet.y + y < gridView.contentY + gridView.height + height
+                            decodeWidth: Math.min(1920, Math.ceil(width * Screen.devicePixelRatio / 128) * 128)
+                            focused: gridSet.activeFocus && gridSet.focusIndex === index
+                            name: stage.nameOf(index)
+                            onActivated: {
+                                gridSet.focusIndex = index
+                                stage.showPicture(index, true)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- the controls: close and "All at once" at the top left (the window's own buttons
+            // stand at the top right), the count in the middle, the arrows at the sides, the strip
+            // at the bottom.
+            Item {
+                id: chrome
+                anchors.fill: parent
+                opacity: Math.max(0, Math.min(1, fade.value))
+                visible: opacity > 0.01
+
+                IconButton {
+                    id: closeButton
+                    x: 20
+                    y: 20
+                    size: 48
+                    variant: "tonal"
+                    icon: "close"
+                    //% "Close"
+                    tip: qsTrId("game.viewer.close")
+                    onClicked: viewer.close()
+                }
+                Button {
+                    id: allButton
+                    x: closeButton.x + closeButton.width + 12
+                    y: closeButton.y + (closeButton.height - height) / 2
+                    variant: stage.mode === "grid" ? "filled" : "tonal"
+                    icon: "grid_view"
+                    //% "All at once"
+                    label: qsTrId("game.viewer.all")
+                    onClicked: stage.mode === "grid" ? stage.showPicture(stage.index, false) : stage.showGrid()
+                }
+                M3Text {
+                    id: counter
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: closeButton.y + (closeButton.height - height) / 2
+                    role: "titleMedium"
+                    // On the dark scrim in either theme.
+                    color: Theme.darkContentSurface
+                    text: stage.mode === "grid"
+                          //% "%n screenshot(s)"
+                          ? qsTrId("game.viewer.count", stage.count)
+                          //% "%1 of %2"
+                          : qsTrId("game.viewer.counter").arg(stage.index + 1).arg(stage.count)
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+
+                IconButton {
+                    id: prevButton
+                    x: 20
+                    y: Math.round(stage.area.y + stage.area.height / 2 - height / 2)
+                    size: 56
+                    variant: "tonal"
+                    icon: "chevron_left"
+                    //% "Previous"
+                    tip: qsTrId("game.viewer.previous")
+                    visible: stage.mode === "picture" && stage.index > 0
+                    onClicked: stage.go(stage.index - 1)
+                }
+                IconButton {
+                    id: nextButton
+                    x: stage.width - 20 - width
+                    y: prevButton.y
+                    size: 56
+                    variant: "tonal"
+                    icon: "chevron_right"
+                    //% "Next"
+                    tip: qsTrId("game.viewer.next")
+                    visible: stage.mode === "picture" && stage.index < stage.count - 1
+                    onClicked: stage.go(stage.index + 1)
+                }
+
+                // The strip of small pictures, the one shown marked; centred, and when it is wider
+                // than the room, it keeps the one shown in the middle.
+                Item {
+                    id: strip
+                    readonly property real thumbW: Theme.viewerThumbWidth
+                    readonly property real pitch: thumbW + Theme.viewerThumbGap
+                    readonly property real pad: 4
+                    readonly property real fullW: stage.count * pitch - Theme.viewerThumbGap
+                    readonly property real room: stage.width - 2 * stage.side
+                    readonly property bool overflows: fullW > room
+                    readonly property real shift: overflows ? Math.max(room - fullW, Math.min(0, room / 2 - (stage.index * pitch + thumbW / 2)))
+                                                            : 0
+                    width: Math.min(fullW, room) + 2 * pad
+                    height: stage.stripH + 2 * pad
+                    x: Math.round((stage.width - width) / 2)
+                    y: stage.height - 28 - stage.stripH - pad
+                    clip: overflows
+                    visible: stage.mode === "picture" && stage.count > 1
+                    function itemAt(i) {
+                        return stripTiles.itemAt(i)
+                    }
+                    Spring {
+                        id: stripShift
+                        motion: "spatialDefault"
+                        dampingRatio: 1
+                        epsilon: 0.5
+                        target: strip.shift
+                        onTargetChanged: if (Theme.reducedMotion) snap()
+                    }
+                    Repeater {
+                        id: stripTiles
+                        model: stage.count
+                        delegate: Item {
+                            id: small
+                            required property int index
+                            readonly property var shot: stage.shots[index] || null
+                            readonly property string shotId: shot ? String(shot.id) : ""
+                            readonly property bool current: index === stage.index
+                            readonly property bool inView: x + width > -strip.pitch && x < strip.width + strip.pitch
+                            x: strip.pad + Math.round(index * strip.pitch + stripShift.value)
+                            y: strip.pad
+                            width: strip.thumbW
+                            height: stage.stripH
+                            opacity: dim.value
+                            onInViewChanged: if (inView) pictures.want(shotId, "thumb", false)
+                            Component.onCompleted: if (inView) pictures.want(shotId, "thumb", false)
+                            Spring {
+                                id: dim
+                                motion: "effectsDefault"
+                                epsilon: 0.005
+                                target: small.current ? 1 : (smallHover.hovered ? 0.85 : Theme.viewerThumbDim)
+                            }
+                            Surface {
+                                anchors.fill: parent
+                                role: "surfaceContainerHigh"
+                                radius: Theme.cornerSmall
+                                visible: smallPicture.status !== Image.Ready
+                            }
+                            RoundedImage {
+                                id: smallPicture
+                                anchors.fill: parent
+                                radius: Theme.cornerSmall
+                                source: small.inView ? pictures.path(small.shotId, "thumb") : ""
+                                decodeWidth: Math.ceil(strip.thumbW * Screen.devicePixelRatio / 64) * 64
+                            }
+                            // The one shown: a ring in the light primary (the dark scheme's on the
+                            // scrim in either theme).
+                            Rectangle {
+                                x: -3
+                                y: -3
+                                width: parent.width + 6
+                                height: parent.height + 6
+                                radius: Theme.cornerSmall + 3
+                                color: "transparent"
+                                border.width: 2
+                                border.color: Theme.dark ? Theme.primary : Theme.inversePrimary
+                                visible: small.current
+                            }
+                            HoverHandler {
+                                id: smallHover
+                                cursorShape: Qt.PointingHandCursor
+                            }
+                            TapHandler {
+                                gesturePolicy: TapHandler.ReleaseWithinBounds
+                                onTapped: stage.go(small.index)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

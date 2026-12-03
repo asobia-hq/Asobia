@@ -101,6 +101,12 @@ Window {
     readonly property alias launchSheet: launchSheet
     // The Saves page (pages/Saves.qml), the rail's second destination.
     readonly property alias savesPage: savesPage
+    // The screenshot viewer over the window (parts/MediaViewer.qml), opened by the game
+    // page's About tab.
+    readonly property alias mediaViewer: mediaViewer
+    function openViewer(args) {
+        mediaViewer.show(args)
+    }
 
     // No system title bar (Windows): the window draws its own buttons, and the system still
     // moves, snaps and resizes it (cpp/window_frame.h). Elsewhere the system frame stays.
@@ -607,6 +613,8 @@ Window {
         appBackend.stopTrailers()
     }
     function closeDetail() {
+        // The viewer belongs to the page.
+        mediaViewer.close()
         // A press that has not opened the page yet: let go.
         if (pressingId !== "") {
             pressHold.stop()
@@ -773,6 +781,9 @@ Window {
         onActivated: {
             if (launchSheet.open)
                 launchSheet.open = false
+            // The screenshot viewer: back from a picture to its grid, else closed.
+            else if (mediaViewer.open && mediaViewer.stage)
+                mediaViewer.stage.back()
             else if (app.filtersOpen)
                 app.closeFilters()
             else if (languageSheet.open)
@@ -1015,6 +1026,7 @@ Window {
                 anchors.fill: parent
                 game: app.selected
                 open: app.detailOpen
+                covered: mediaViewer.open
                 shell: app
                 backend: appBackend
                 onClosed: app.flyingId = ""
@@ -1027,6 +1039,14 @@ Window {
                 anchors.bottomMargin: 24
                 z: 60
             }
+        }
+
+        // The screenshot viewer, over the whole window but the window buttons and the sheets.
+        MediaViewer {
+            id: mediaViewer
+            anchors.fill: parent
+            z: 64
+            backend: appBackend
         }
 
         // The library's filters: a modal sheet over the whole window but the window buttons.

@@ -4,9 +4,11 @@ import Asobia.Kit
 import Asobia.App
 
 // The game page's About tab: what the store says about the game (protocol 1.7, `game.about`,
-// asked through `backend.requestAbout`): its description, genres as chips, who made and
-// published it, when it came out, and the PC it needs (minimum and recommended, side by side
-// when there is room). Everything is the daemon's plain text and is shown as plain text.
+// asked through `backend.requestAbout`): its description, its screenshots as a mosaic
+// (protocol 1.8; parts/GameShots.qml, which opens the viewer over the window), genres as chips,
+// who made and published it, when it came out, and the PC it needs (minimum and recommended,
+// side by side when there is room). Everything is the daemon's plain text and is shown as
+// plain text.
 //
 // Asked when the tab is first shown for a game, and again when the window's language changes.
 // Nothing known (a game the store does not know, or one not from a store): said calmly. A
@@ -15,22 +17,29 @@ Item {
     id: about
 
     required property var backend
+    // The window (Main.qml): its viewer shows the screenshots large.
+    property var shell: null
     property string gameId: ""
     // The language the text is asked in ("ru", "en": the window's).
     property string lang: "en"
     // Each ask of the daemon (the smoke test counts them).
     signal asked()
+    // An item of this tab to scroll into view (the page's scroller does it, Game.qml).
+    signal reveal(Item item)
 
     // "loading", "ready", "empty" or "error" (errorKind says why).
     property string phase: "loading"
     property string errorKind: ""
     property var info: null
+    // The store's screenshots: [{ id, w, h }] (w and h 0 when unknown), at most 30.
+    property var shots: []
     // The description shows its first lines until "Show more".
     property bool expanded: false
     readonly property alias descriptionItem: description
     readonly property alias requirementsItem: requirements
     readonly property alias factsItem: factsFlow
     readonly property alias noteItem: note
+    readonly property alias mediaItem: media
 
     implicitHeight: phase === "ready" ? content.height : (phase === "loading" ? loading.height : note.height)
 
@@ -51,6 +60,7 @@ Item {
         askedFor = gameId + "|" + lang
         phase = "loading"
         info = null
+        shots = []
         expanded = false
         asked()
         backend.requestAbout(gameId, lang)
@@ -80,13 +90,36 @@ Item {
                 about.phase = "error"
                 return
             }
-            const a = answer.about
-            const known = a && (a.description || a.release || a.requirements_min || a.requirements_rec
-                                || (a.developers || []).length > 0 || (a.publishers || []).length > 0
-                                || (a.genres || []).length > 0)
+            const a = answer.about || {}
+            const pictures = about.shotsOf(answer.screenshots)
+            const known = pictures.length > 0 || a.description || a.release || a.requirements_min || a.requirements_rec
+                          || (a.developers || []).length > 0 || (a.publishers || []).length > 0
+                          || (a.genres || []).length > 0
             about.info = known ? a : null
+            about.shots = known ? pictures : []
             about.phase = known ? "ready" : "empty"
         }
+    }
+
+    // The daemon's list of screenshots, taken only as far as it is what the protocol says: an
+    // id (a short string) with a size when it is a positive number.
+    function shotsOf(list) {
+        if (!Array.isArray(list))
+            return []
+        return list.filter(x => x && typeof x.id === "string" && x.id !== "" && x.id.length <= 16).slice(0, 30)
+                   .map(x => ({ id: x.id, w: Number(x.w) > 0 ? Number(x.w) : 0, h: Number(x.h) > 0 ? Number(x.h) : 0 }))
+    }
+    // A tile was clicked: the viewer over the window, from that tile.
+    function openViewer(index) {
+        if (!shell)
+            return
+        shell.openViewer({
+            gameId: gameId,
+            lang: lang,
+            shots: shots,
+            index: index,
+            mosaic: media
+        })
     }
 
     // ---- words
@@ -219,6 +252,19 @@ Item {
                 Accessible.name: label
                 onClicked: about.expanded = !about.expanded
             }
+        }
+
+        // The screenshots: a mosaic as wide as the description's lines.
+        GameShots {
+            id: media
+            width: Math.min(parent.width, 760)
+            visible: about.shots.length > 0
+            backend: about.backend
+            gameId: about.gameId
+            lang: about.lang
+            list: about.shots
+            onOpenShot: index => about.openViewer(index)
+            onReveal: item => about.reveal(item)
         }
 
         // Genres, as chips.
