@@ -1,7 +1,8 @@
 //! `game.sessions` and `game.about` (protocol 1.7): what the game page's
-//! "History" and "About" tabs show.
+//! "History" and "About" tabs show, and `game.media` (1.8): one of the
+//! pictures `game.about` lists, as a local file.
 //!
-//! Both are plain reads. `game.sessions` answers from the daemon's own
+//! All are plain reads. `game.sessions` answers from the daemon's own
 //! database and asks no network; `game.about` gives a Steam game's store
 //! text, turned into plain text by the daemon (see `docs/spec/ipc.md`,
 //! "Game history" and "About a game").
@@ -91,6 +92,88 @@ pub struct GameAboutResult {
     /// Reserved: the daemon asks the store inside the call and never sends it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// (1.8) The game's store screenshots, as ids for [`GameMedia`]. No URL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screenshots: Vec<ScreenshotRef>,
+    /// (1.8) The game's store trailers, as ids and names. No URL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub movies: Vec<MovieRef>,
+}
+
+/// The most screenshots and movies `game.about` lists.
+pub const MAX_SCREENSHOTS: usize = 30;
+pub const MAX_MOVIES: usize = 10;
+
+/// A store screenshot (1.8). `id` is `s<digits>`: ask `game.media` for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenshotRef {
+    pub id: String,
+    /// The full picture's size in pixels, when the store's file name says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+}
+
+/// A store trailer (1.8). `id` is `m<digits>` (played by a later step);
+/// `thumb_id` (`t<digits>`) is its still picture for `game.media`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovieRef {
+    pub id: String,
+    /// Plain text, at most 100 characters; may be empty.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb_id: Option<String>,
+}
+
+/// One of the pictures `game.about` lists, as a local file (protocol 1.8,
+/// feature `media`). The daemon looks the id up in the game's store answer
+/// and downloads the picture itself; the window sends no URL and opens no
+/// connection. Errors: `library.unknown_game`, `rpc.invalid_params` (an id
+/// that is not one of the game's), `net.unavailable`, `net.rate_limited`.
+pub struct GameMedia;
+
+impl Method for GameMedia {
+    const NAME: &'static str = "game.media";
+    type Params = GameMediaParams;
+    type Result = GameMediaResult;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaSize {
+    Thumb,
+    Full,
+}
+
+impl MediaSize {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Thumb => "thumb",
+            Self::Full => "full",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameMediaParams {
+    pub game: GameId,
+    /// An id from `game.about`'s `screenshots` (`s<digits>`) or a movie's
+    /// `thumb_id` (`t<digits>`).
+    pub id: String,
+    pub size: MediaSize,
+    /// The tag `game.about` was asked with (ids are the same in every
+    /// language; it picks which stored answer is looked in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameMediaResult {
+    /// An absolute path of a picture file (JPEG, PNG or WebP) in the
+    /// daemon's cache; the window only reads it.
+    pub path: String,
 }
 
 /// All of it plain text: no tag of the store's HTML, no URL of a tag's
@@ -139,6 +222,29 @@ mod tests {
         );
         let r: GameAboutResult = serde_json::from_str("{}").unwrap();
         assert!(r.about.is_none() && !r.pending);
+        assert!(r.screenshots.is_empty() && r.movies.is_empty());
+    }
+
+    #[test]
+    fn a_media_ask_names_its_size_in_lowercase() {
+        let p = GameMediaParams {
+            game: GameId("steam-1".into()),
+            id: "s0".into(),
+            size: MediaSize::Thumb,
+            lang: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            r#"{"game":"steam-1","id":"s0","size":"thumb"}"#
+        );
+        let q: GameMediaParams =
+            serde_json::from_str(r#"{"game":"steam-1","id":"t9","size":"full","lang":"ru"}"#)
+                .unwrap();
+        assert_eq!((q.size, q.lang.as_deref()), (MediaSize::Full, Some("ru")));
+        assert!(
+            serde_json::from_str::<GameMediaParams>(r#"{"game":"a","id":"s0","size":"huge"}"#)
+                .is_err()
+        );
     }
 
     #[test]

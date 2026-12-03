@@ -47,7 +47,10 @@ use asobia_rpc::methods::media::{TrailerCacheClear, TrailerCacheGet};
 use asobia_rpc::methods::settings::{
     SettingsGet, SettingsGetParams, SettingsSet, SettingsSetParams,
 };
-use asobia_rpc::methods::tabs::{GameAbout, GameAboutParams, GameSessions, GameSessionsParams};
+use asobia_rpc::methods::tabs::{
+    GameAbout, GameAboutParams, GameMedia, GameMediaParams, GameSessions, GameSessionsParams,
+    MediaSize,
+};
 use asobia_rpc::methods::{GameId, GameRef};
 use asobia_rpc::{CallError, Client, Limits, StreamTransport};
 use asobia_store::Store;
@@ -73,7 +76,15 @@ struct FakeStore {
     asked: AtomicUsize,
     /// Requests to the video host.
     downloads: AtomicUsize,
+    /// Requests to the picture host.
+    pictures: AtomicUsize,
 }
+
+const SHOT: &str = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/70/ss_a";
+const JPEG: &[u8] = &[
+    0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1,
+];
+const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
 
 const VIDEO: &str = "https://video.akamai.steamstatic.com/store_trailers/70/1/abc/1";
 
@@ -83,6 +94,15 @@ impl Fetch for FakeStore {
         // The daemon also asks for the ludusavi manifest at start: not the store.
         if url.contains("ludusavi-manifest") {
             return Err(NetError::Unreachable);
+        }
+        if let Some(rest) = url.strip_prefix(SHOT) {
+            self.pictures.fetch_add(1, Ordering::AcqRel);
+            return match rest {
+                ".600x338.jpg?t=1" | ".1920x1080.jpg?t=1" => Ok(JPEG.to_vec()),
+                ".293x165.jpg?t=1" => Ok(PNG.to_vec()),
+                ".fake.jpg?t=1" => Ok(b"<html>not a picture</html>".to_vec()),
+                _ => Err(NetError::Status(404)),
+            };
         }
         if let Some(path) = url.strip_prefix(VIDEO) {
             self.downloads.fetch_add(1, Ordering::AcqRel);
@@ -101,7 +121,11 @@ impl Fetch for FakeStore {
             url.strip_prefix("https://store.steampowered.com/api/appdetails?appids=70&l=")
         {
             return Ok(format!(
-                r#"{{"70":{{"success":true,"data":{{"short_description":"Made up <b>text</b> ({language})","developers":["Dev"],"genres":[{{"description":"Indie"}}]}}}}}}"#
+                r#"{{"70":{{"success":true,"data":{{"short_description":"Made up <b>text</b> ({language})","developers":["Dev"],"genres":[{{"description":"Indie"}}],
+                "screenshots":[{{"id":0,"path_thumbnail":"{SHOT}.600x338.jpg?t=1","path_full":"{SHOT}.1920x1080.jpg?t=1"}},
+                               {{"id":1,"path_full":"https://evil.test/x.jpg"}},
+                               {{"id":2,"path_thumbnail":"{SHOT}.fake.jpg?t=1"}}],
+                "movies":[{{"id":9,"name":"Trailer","thumbnail":"{SHOT}.293x165.jpg?t=1","hls_h264":"{VIDEO}/hls_264_master.m3u8?t=1"}}]}}}}}}"#
             )
             .into_bytes());
         }
@@ -539,6 +563,122 @@ fn the_about_text_comes_from_the_store_once_per_language_then_from_the_cache() {
     assert!(s.data.join("cache/steam-about/70-russian.json").is_file());
     let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
     for secret in ["steampowered", "appids", "Made up"] {
+        assert!(!log.contains(secret), "{log}");
+    }
+}
+
+#[test]
+fn a_store_picture_comes_by_id_as_a_local_file_and_never_by_url() {
+    let s = setup("media");
+    let (_opener, store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    assert!(asobia_daemon::methods::FEATURES.contains(&"media"));
+    let about = client
+        .call::<GameAbout>(&GameAboutParams {
+            game: GameId("steam-70".into()),
+            lang: None,
+        })
+        .unwrap();
+    // The list has ids and sizes: no URL, the picture on a foreign host is not listed.
+    let ids: Vec<_> = about.screenshots.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["s0", "s2"]);
+    assert_eq!(
+        (about.screenshots[0].w, about.screenshots[0].h),
+        (Some(1920), Some(1080))
+    );
+    assert_eq!(about.movies.len(), 1);
+    assert_eq!(about.movies[0].id, "m9");
+    assert_eq!(about.movies[0].thumb_id.as_deref(), Some("t9"));
+    let wire = serde_json::to_string(&about).unwrap();
+    assert!(
+        !wire.contains("steamstatic") && !wire.contains("http"),
+        "{wire}"
+    );
+    let asked = store.asked.load(Ordering::Acquire);
+
+    let media = |id: &str, size: MediaSize| {
+        client.call::<GameMedia>(&GameMediaParams {
+            game: GameId("steam-70".into()),
+            id: id.into(),
+            size,
+            lang: None,
+        })
+    };
+    let thumb = media("s0", MediaSize::Thumb).unwrap();
+    assert_eq!(std::fs::read(&thumb.path).unwrap(), JPEG);
+    assert_eq!(
+        std::path::Path::new(&thumb.path),
+        s.data.join("cache/steam-media/70-s0-thumb.jpg")
+    );
+    assert_eq!(media("s0", MediaSize::Thumb).unwrap(), thumb);
+    assert_eq!(
+        store.pictures.load(Ordering::Acquire),
+        1,
+        "the second ask is the cache's"
+    );
+    assert!(
+        media("s0", MediaSize::Full)
+            .unwrap()
+            .path
+            .ends_with("70-s0-full.jpg")
+    );
+    let still = media("t9", MediaSize::Thumb).unwrap();
+    assert_eq!(std::fs::read(&still.path).unwrap(), PNG);
+    assert!(still.path.ends_with("70-t9-thumb.png"));
+    // The store's answer was cached by `game.about`: no new request for it.
+    assert_eq!(store.asked.load(Ordering::Acquire), asked);
+
+    // An id the game does not have, ids that are not ids, a URL, a path: nothing is asked.
+    let pictures = store.pictures.load(Ordering::Acquire);
+    for bad in [
+        "s5",
+        "s1",
+        "m9",
+        "x",
+        "",
+        "../s0",
+        "s0/../s0",
+        "s-1",
+        "s01",
+        "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/70/ss_a.600x338.jpg",
+        "https://evil.test/a.jpg",
+        "C:\\x.jpg",
+    ] {
+        assert_eq!(
+            error_kind(media(bad, MediaSize::Thumb)),
+            "rpc.invalid_params",
+            "{bad:?}"
+        );
+    }
+    // The fake type: HTML where a picture was promised.
+    assert_eq!(error_kind(media("s2", MediaSize::Thumb)), "net.unavailable");
+    assert_eq!(store.pictures.load(Ordering::Acquire), pictures + 1);
+    assert!(!s.data.join("cache/steam-media/70-s2-thumb.jpg").exists());
+    let other = client.call::<GameMedia>(&GameMediaParams {
+        game: GameId("steam-404".into()),
+        id: "s0".into(),
+        size: MediaSize::Thumb,
+        lang: None,
+    });
+    assert_eq!(error_kind(other), "library.unknown_game");
+
+    // The network off: what is in the cache is given, anything else is unavailable.
+    client
+        .call::<SettingsSet>(&SettingsSetParams {
+            key: "trailers.download".into(),
+            value: serde_json::json!(false),
+        })
+        .unwrap();
+    let requests = store.pictures.load(Ordering::Acquire);
+    assert_eq!(media("s0", MediaSize::Thumb).unwrap(), thumb);
+    assert_eq!(error_kind(media("t9", MediaSize::Full)), "net.unavailable");
+    assert_eq!(store.pictures.load(Ordering::Acquire), requests);
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+    let log = std::fs::read_to_string(s.data.join("logs/daemon.log")).unwrap();
+    for secret in ["steamstatic", "steampowered", "ss_a", "evil"] {
         assert!(!log.contains(secret), "{log}");
     }
 }

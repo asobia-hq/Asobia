@@ -242,7 +242,8 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   and `jobs.cancel`; 1.5 adding games (`library.inspect`, `library.add`);
   1.6 saves, `library.identify` and the card menu's `game_actions`; 1.7
   `game.sessions` (feature `history`), `game.about` (feature `about`) and
-  `game.open_folder` (feature `open_folder`).
+  `game.open_folder` (feature `open_folder`); 1.8 `game.media` (feature
+  `media`) and the media lists of `game.about`.
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -474,7 +475,8 @@ client does not know read as `unknown`.
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool}` | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
-| `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
+| `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
+| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string}` | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no Steam copy), `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params`; the job fails with (1.7) `saves.no_saves_found` when no save file is there, or `saves.scan_incomplete` when none was found but not every place could be looked at |
@@ -552,6 +554,16 @@ type GameAbout = {              // 1.7: game.about, all of it plain text
   genres: string[],
   requirements_min?: string,   // "Label: value" lines, at most 2000 characters
   requirements_rec?: string,
+}
+
+type ScreenshotRef = {          // 1.8: game.about, a store screenshot; no URL
+  id: string,                  // "s<n>", n from the store's own id; ask game.media with it
+  w?: u32, h?: u32,            // the full picture's size, when the store's file name says it
+}
+type MovieRef = {               // 1.8: game.about, a store trailer; no URL
+  id: string,                  // "m<n>" (played by a later step)
+  name: string,                // plain text, at most 100 characters, may be empty
+  thumb_id?: string,           // "t<n>": its still picture, for game.media
 }
 
 type SaveLocations = {         // 1.6: saves.locations
@@ -903,6 +915,62 @@ store text for the game page's About tab. Only for a game with a Steam copy
    a fresh cached text is given, anything else is `{}`.
 
 The log gets no app id, no URL and no text.
+
+**Pictures of a game** (1.8, feature `media`). The About tab shows the
+store's screenshots and trailers' stills. **The window opens no network
+connection and is given no URL:** `game.about` lists ids, and `game.media`
+turns an id into a local file the window only reads.
+
+1. **The list.** The same `appdetails` answer that gives the text lists
+   `screenshots` (`id`, `path_thumbnail`, `path_full`) and `movies` (`id`,
+   `name`, `thumbnail`, `hls_h264`): no extra request, kept in the same
+   cache file (`cache/steam-about/`, whose version is now 2: an older file
+   is asked again). `game.about` answers `screenshots` as
+   `{id: "s<n>", w?, h?}` and `movies` as `{id: "m<n>", name, thumb_id?:
+   "t<n>"}`. `n` is the store's own number (a `u32`), so ids stay the same
+   from one answer to the next. At most 30 screenshots and 10 movies; a name
+   is plain text of at most 100 characters; `w` and `h` come from the file
+   name of the full picture (`...1920x1080.jpg`) and are missing when it
+   has none. An entry with no usable URL or no plain number is left out
+   (also a movie with no HLS playlist on Steam's video hosts: it could not
+   be played). Movies are only listed in 1.8; playing one is a later step.
+2. **The picture.** `game.media {game, id, size, lang?}` accepts `s<n>`
+   (a screenshot) and `t<n>` (a movie's still; it has one size, `thumb` and
+   `full` give the same picture) and nothing else: a sign, a leading zero, a
+   path, a URL are `rpc.invalid_params`, as is an id the game's answer does
+   not list, and a game with no Steam copy. `lang` is the tag `game.about`
+   was asked with; it only picks which stored answer is looked in (the
+   ids are the same in every language), and a missing one reads as English.
+   If that answer is not in the cache, it is asked for as `game.about` does.
+3. **Download.** The URL comes from the stored answer, never from the
+   window. It is `https` on one of Steam's picture hosts only
+   (`shared.akamai.steamstatic.com`, `cdn.akamai.steamstatic.com`,
+   `shared.fastly.steamstatic.com`, `cdn.cloudflare.steamstatic.com`,
+   `shared.cloudflare.steamstatic.com`: `HttpsUrl`, so no port, no user
+   part, no other host), through the same network module and switch as
+   the rest. It is streamed into a draft (at most 300 KB for `thumb`, 8 MB
+   for `full`; more is dropped) and its first bytes must be JPEG
+   (`FF D8 FF`), PNG or WebP (`RIFF`..`WEBP`), else it is thrown away: the
+   file's extension comes from the bytes, not the URL. Then it is renamed
+   into place. If the store lists only one size, the other is answered
+   with it. At most 4 pictures download at once, the rest of the asks wait
+   (a page asks for a dozen thumbnails together); with 64 waiting the
+   answer is `net.rate_limited`. Two asks for one picture make one download;
+   a picture that failed is not asked again for a minute (not counted while
+   the network is switched off). Any failure of the source (offline, a
+   status, a wrong type, too large) is `net.unavailable`.
+4. **The cache.** `cache/steam-media/<appid>-<id>-<size>.<jpg|png|webp>` in
+   the data folder, 256 MiB at most: past it the oldest files go (never the
+   one just written), and drafts of a download that died. A picture in the
+   cache is served with no network, also while the network is switched off
+   (anything else is then `net.unavailable`, nothing asked); it is looked
+   at again each time (a plain file, at most the size cap, the first bytes
+   right). The daemon reads, writes and deletes there only when `cache` and
+   `steam-media` are plain folders, never through a link or junction, and
+   deletes only files with its own names. `trailers.cache.clear` does not
+   empty it, like the other store caches.
+5. **The log** gets no game, no id and no URL, only words such as
+   `media.not_a_picture`.
 
 **Settings** (1.2). The daemon owns the user's settings and keeps them in
 its database (`setting` table, one row per key, see `store.md`); the
@@ -1260,19 +1328,20 @@ which is always correct, only less live.
   `saves.restore`, `saves.undo` and `saves.snapshot`,
   `library.identify`, and the `game_actions` methods `game.set_hidden`,
   `game.remove` and `game.set_no_saves`, and (1.7) `game.sessions`,
-  `game.about` and `game.open_folder` so far; its hello names the features
+  `game.about` and `game.open_folder`, and (1.8) `game.media` so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about` and `open_folder`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder` and `media`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6, the 1.7
-  ones only from minor 7.
+  ones only from minor 7, the 1.8 ones only from minor 8.
   `saves.snapshot` too (1.6). The in-process fake daemon of the window
   answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
   `library.inspect`, `library.add`, `library.identify`, the 1.6
   `saves.*` methods, the `game_actions` methods and the 1.7 `game.sessions`,
   `game.about` and `game.open_folder` with made-up data (the last one records
-  its calls and opens nothing).
+  its calls and opens nothing), and the 1.8 `game.media` (made-up screenshots
+  for one game, pictures it draws itself, and an error for another).
 - Guessing a game added by hand (1.6, `library.identify`, a prototype,
   `crates/asobia-daemon/src/identify.rs`): the ludusavi manifest by the
   names of the program's folders (its install folder) and by the title,

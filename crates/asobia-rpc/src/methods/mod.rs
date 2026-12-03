@@ -40,6 +40,7 @@
 //! | `game.sessions` (1.7) | [`tabs::GameSessionsParams`] | [`tabs::GameSessionsResult`] |
 //! | `game.about` (1.7) | [`tabs::GameAboutParams`] | [`tabs::GameAboutResult`] |
 //! | `game.open_folder` (1.7) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
+//! | `game.media` (1.8) | [`tabs::GameMediaParams`] | [`tabs::GameMediaResult`] |
 //! | `saves.pin` (1.6) | [`saves::PinParams`] | [`NoResult`](crate::method::NoResult) |
 //!
 //! | Event | Payload |
@@ -62,7 +63,7 @@ pub mod tabs;
 
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion =
-    handshake::ProtocolVersion { major: 1, minor: 7 };
+    handshake::ProtocolVersion { major: 1, minor: 8 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`
 /// or `local-<uuid>`. Stable across devices.

@@ -39,8 +39,8 @@ use asobia_rpc::methods::settings::{
     SettingsSetResult,
 };
 use asobia_rpc::methods::tabs::{
-    GameAbout, GameAboutParams, GameAboutResult, GameSessions, GameSessionsParams,
-    GameSessionsResult,
+    GameAbout, GameAboutParams, GameAboutResult, GameMedia, GameMediaParams, GameMediaResult,
+    GameSessions, GameSessionsParams, GameSessionsResult,
 };
 use asobia_rpc::{CallContext, Router, RpcError};
 
@@ -85,6 +85,9 @@ pub const FEATURES: &[&str] = &[
     "about",
     // 1.7: `game.open_folder` (folder.rs).
     "open_folder",
+    // 1.8: `game.media` and the media lists of `game.about`
+    // (trailers/pictures.rs, trailers/store/media_list.rs).
+    "media",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -138,14 +141,49 @@ fn game_action_methods(router: Router, library: Arc<Library>, services: &Service
 }
 
 /// `game.sessions`, `game.about` and `game.open_folder` (protocol 1.7): what the game
-/// page's history and about tabs show, and its folder button.
+/// page's history and about tabs show, and its folder button; `game.media` (1.8): the
+/// pictures the about tab lists.
 fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Router {
     let history = Arc::clone(&library);
     let folder_library = Arc::clone(&library);
     let (folder_opener, folder_log) = (Arc::clone(&services.opener), Arc::clone(&services.log));
     let history_log = Arc::clone(&services.log);
-    let (about_library, about_services) = (library, services.clone());
+    let (about_library, about_services) = (Arc::clone(&library), services.clone());
+    let (media_library, media_services) = (library, services.clone());
     router
+        .method::<GameMedia, _>(move |params: GameMediaParams, ctx| {
+            ready(&media_library, ctx)?;
+            let app = match media_library.steam_app(&params.game) {
+                Ok(Some(app)) => app,
+                // A game with no Steam copy has no store pictures.
+                Ok(None) => return Err(RpcError::new(codes::INVALID_PARAMS)),
+                Err(None) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
+                Err(Some(e)) => {
+                    media_services
+                        .log
+                        .line(&format!("media: cannot read the library: {}", e.key()));
+                    return Err(RpcError::internal());
+                }
+            };
+            let path = media_services.trailers.media_of_steam_app(
+                &app.appid,
+                params.lang.as_deref(),
+                &params.id,
+                params.size,
+                &|| ctx.is_cancelled(),
+            )?;
+            match path.to_str() {
+                Some(path) => Ok(GameMediaResult {
+                    path: path.to_owned(),
+                }),
+                None => {
+                    media_services
+                        .log
+                        .line("media: the data folder's path is not text");
+                    Err(RpcError::internal())
+                }
+            }
+        })
         .method::<GameOpenFolder, _>(move |params: GameRef, ctx| {
             ready(&folder_library, ctx)?;
             crate::folder::open_folder(&folder_library, &*folder_opener, &folder_log, &params.game)
@@ -164,13 +202,13 @@ fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Ro
         })
         .method::<GameAbout, _>(move |params: GameAboutParams, ctx| {
             ready(&about_library, ctx)?;
-            let about = match about_library.steam_app(&params.game) {
+            let answer = match about_library.steam_app(&params.game) {
                 Ok(Some(app)) => about_services.trailers.about_of_steam_app(
                     &app.appid,
                     params.lang.as_deref(),
                     &|| ctx.is_cancelled(),
                 )?,
-                Ok(None) => None,
+                Ok(None) => Default::default(),
                 Err(None) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
                 Err(Some(e)) => {
                     about_services
@@ -179,9 +217,12 @@ fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Ro
                     return Err(RpcError::internal());
                 }
             };
+            let (screenshots, movies) = answer.media.refs();
             Ok(GameAboutResult {
-                about,
+                about: answer.about,
                 pending: false,
+                screenshots,
+                movies,
             })
         })
 }

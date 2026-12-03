@@ -11,6 +11,10 @@
 //!      failure 10 minutes
 //! ```
 //!
+//! The same answer lists the game's screenshots and movies
+//! (`media_list.rs`): they are kept in the same cache file, with no extra
+//! request, and `game.media` looks a picture's URL up there.
+//!
 //! The request is made inside the call (a single answer of some kilobytes,
 //! unlike a trailer, which downloads for minutes), so `pending` is never
 //! sent. What the cache holds is plain text too: it is cut to its bounds
@@ -26,6 +30,7 @@ use asobia_rpc::methods::tabs::AboutText;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::media_list::{PictureId, PictureUrls, StoredMedia, media_of};
 use super::{STORE_HOST, StoreData, strict_appid, unix_now};
 use crate::plain_text::{
     MAX_TEXT_CHARS, clean_list, html_to_text, one_line, requirements_text, tidy_bounded,
@@ -49,7 +54,7 @@ const MAX_CACHE_BYTES: u64 = 128 * 1024;
 /// The most answers kept in memory (some kilobytes each).
 const MEMO_ENTRIES: usize = 512;
 /// The version of the cache files; another one is ignored.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,15 +73,26 @@ pub(super) struct Entry {
     kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     about: Option<AboutText>,
+    #[serde(default)]
+    media: StoredMedia,
+}
+
+/// What `game.about` answers from one store answer: the text and the media
+/// (ids only once it reaches the window).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AboutAnswer {
+    pub about: Option<AboutText>,
+    pub media: StoredMedia,
 }
 
 impl Entry {
-    fn new(kind: Kind, about: Option<AboutText>) -> Self {
+    fn new(kind: Kind, about: Option<AboutText>, media: StoredMedia) -> Self {
         Self {
             v: CACHE_VERSION,
             fetched_at: unix_now(),
             kind,
             about,
+            media,
         }
     }
 
@@ -137,9 +153,9 @@ impl StoreData {
         appid: &str,
         lang: Option<&str>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Option<AboutText>, RpcError> {
+    ) -> Result<AboutAnswer, RpcError> {
         let Some(appid) = strict_appid(appid) else {
-            return Ok(None);
+            return Ok(AboutAnswer::default());
         };
         let language = steam_language(lang);
         if let Some(entry) = self.about_cached(appid, language, unix_now()) {
@@ -164,17 +180,39 @@ impl StoreData {
 
     /// The text from the cache alone, nothing asked over the network: `None`
     /// when there is none that is fresh.
-    pub fn about_cached_only(&self, appid: &str, lang: Option<&str>) -> Option<AboutText> {
+    pub fn about_cached_only(&self, appid: &str, lang: Option<&str>) -> Option<AboutAnswer> {
         let appid = strict_appid(appid)?;
         let entry = self.about_cached(appid, steam_language(lang), unix_now())?;
-        answer(&entry).ok().flatten()
+        answer(&entry).ok()
+    }
+
+    /// Where the picture `id` of a Steam app comes from, by the app's
+    /// stored store answer: `Ok(None)` for an id the game does not have (or
+    /// an app id that is not strict). With `network` false only a fresh
+    /// cached answer is looked in (nothing is asked), and none is
+    /// `net.unavailable`. Otherwise as [`StoreData::about_of_steam_app`].
+    pub fn picture_urls(
+        &self,
+        appid: &str,
+        lang: Option<&str>,
+        id: PictureId,
+        network: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<PictureUrls>, RpcError> {
+        let answer = if network {
+            self.about_of_steam_app(appid, lang, cancelled)?
+        } else {
+            self.about_cached_only(appid, lang)
+                .ok_or_else(|| RpcError::new(codes::NET_UNAVAILABLE))?
+        };
+        Ok(answer.media.urls_of(id))
     }
 
     fn ask_about(&self, appid: u32, language: &str) -> Entry {
         let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&l={language}");
         let failed = |log: &crate::log::Log, key: &str| {
             log.line(&format!("store data: text request failed: {key}"));
-            Entry::new(Kind::Failed, None)
+            Entry::new(Kind::Failed, None, StoredMedia::default())
         };
         let Some(url) = HttpsUrl::new(&raw, &[STORE_HOST]) else {
             return failed(&self.log, NetError::RefusedUrl.key());
@@ -184,13 +222,13 @@ impl StoreData {
             Err(e) => return failed(&self.log, e.key()),
         };
         match about_of(&body, appid) {
-            Some(Some(about)) => {
+            Some(Some((about, media))) => {
                 self.log.line("store data: text fetched");
-                Entry::new(Kind::Text, Some(about))
+                Entry::new(Kind::Text, about, media)
             }
             Some(None) => {
                 self.log.line("store data: text fetched, none");
-                Entry::new(Kind::Unknown, None)
+                Entry::new(Kind::Unknown, None, StoredMedia::default())
             }
             None => failed(&self.log, "store.unreadable_answer"),
         }
@@ -231,6 +269,7 @@ impl StoreData {
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
         let entry = Entry {
             about: entry.about.map(bounded),
+            media: entry.media.checked(),
             ..entry
         };
         entry.fresh(now).then_some(entry)
@@ -263,11 +302,14 @@ impl StoreData {
 }
 
 /// The answer a cache entry gives.
-fn answer(entry: &Entry) -> Result<Option<AboutText>, RpcError> {
+fn answer(entry: &Entry) -> Result<AboutAnswer, RpcError> {
     match entry.kind {
         Kind::Failed => Err(RpcError::new(codes::NET_UNAVAILABLE)),
-        Kind::Unknown => Ok(None),
-        Kind::Text => Ok(entry.about.clone()),
+        Kind::Unknown => Ok(AboutAnswer::default()),
+        Kind::Text => Ok(AboutAnswer {
+            about: entry.about.clone(),
+            media: entry.media.clone(),
+        }),
     }
 }
 
@@ -300,9 +342,9 @@ fn bounded(about: AboutText) -> AboutText {
     }
 }
 
-/// The text of an `appdetails` answer for `appid`, as plain text; `None`
-/// when the answer is not what the store sends, `Some(None)` for an app the
-/// store does not know or has no text of.
+/// The text and media of an `appdetails` answer for `appid`, the text as
+/// plain text; `None` when the answer is not what the store sends,
+/// `Some(None)` for an app the store does not know or has neither of.
 ///
 /// ```text
 /// {"<appid>": {"success": true, "data": {
@@ -314,7 +356,7 @@ fn bounded(about: AboutText) -> AboutText {
 /// ```
 ///
 /// `pc_requirements` is `[]` for an app that lists none.
-fn about_of(body: &[u8], appid: u32) -> Option<Option<AboutText>> {
+fn about_of(body: &[u8], appid: u32) -> Option<Option<(Option<AboutText>, StoredMedia)>> {
     let value: Value = serde_json::from_slice(body).ok()?;
     let app = value.as_object()?.get(&appid.to_string())?.as_object()?;
     // `success: false` is the store's word that it does not know the app;
@@ -377,7 +419,9 @@ fn about_of(body: &[u8], appid: u32) -> Option<Option<AboutText>> {
         requirements_min: requirement("minimum"),
         requirements_rec: requirement("recommended"),
     };
-    Some((about != AboutText::default()).then_some(about))
+    let about = (about != AboutText::default()).then_some(about);
+    let media = media_of(data);
+    Some((about.is_some() || !media.is_empty()).then_some((about, media)))
 }
 
 #[cfg(test)]
@@ -428,6 +472,7 @@ mod tests {
         lang: Option<&str>,
     ) -> Result<Option<AboutText>, RpcError> {
         data.about_of_steam_app(appid, lang, &|| false)
+            .map(|a| a.about)
     }
 
     #[test]
@@ -557,7 +602,7 @@ mod tests {
         let folder = dir.path().join("cache/steam-about");
         std::fs::create_dir_all(&folder).unwrap();
         let old = format!(
-            r#"{{"v":1,"fetched_at":{},"kind":"text","about":{{"description":"old","developers":[],"publishers":[],"genres":[]}}}}"#,
+            r#"{{"v":2,"fetched_at":{},"kind":"text","about":{{"description":"old","developers":[],"publishers":[],"genres":[]}}}}"#,
             unix_now() - 15 * 24 * 3600
         );
         std::fs::write(folder.join("30-english.json"), old).unwrap();
@@ -568,13 +613,13 @@ mod tests {
         // A fresh file the user edited: too long, with control characters.
         let long = "x".repeat(5000);
         let hostile = serde_json::json!({
-            "v": 1, "fetched_at": unix_now(), "kind": "text",
+            "v": 2, "fetched_at": unix_now(), "kind": "text",
             "about": {"description": format!("a\u{0}b\u{202e}c{long}"),
                       "developers": (0..40).map(|i| format!("d{i}")).collect::<Vec<_>>(),
                       "publishers": [], "genres": ["g\nh"]}
         });
         std::fs::write(folder.join("31-english.json"), hostile.to_string()).unwrap();
-        let about = data.about_cached_only("31", None).unwrap();
+        let about = data.about_cached_only("31", None).unwrap().about.unwrap();
         let description = about.description.unwrap();
         assert!(description.starts_with("abcx"));
         assert_eq!(description.chars().count(), MAX_TEXT_CHARS);

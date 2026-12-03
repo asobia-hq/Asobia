@@ -47,6 +47,7 @@
 pub mod cache_files;
 pub mod hls;
 pub mod media;
+pub mod pictures;
 pub mod store;
 
 use std::collections::HashMap;
@@ -58,11 +59,13 @@ use std::time::{Duration, Instant};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
-use asobia_rpc::methods::tabs::AboutText;
+use asobia_rpc::methods::tabs::MediaSize;
 
 use crate::log::Log;
 use media::{Answer, Caps, MediaCache, MediaError};
-use store::{StoreData, VIDEO_HOSTS};
+use pictures::{PictureCaps, Pictures};
+use store::media_list::PictureId;
+use store::{AboutAnswer, StoreData, VIDEO_HOSTS};
 
 /// Downloads at once.
 pub const MAX_DOWNLOADS: usize = 2;
@@ -108,6 +111,8 @@ pub struct Trailers {
     store: StoreData,
     /// `None`: no data folder, so no trailers.
     media: Option<Arc<MediaCache>>,
+    /// The store pictures of `game.media`; `None`: no data folder.
+    pictures: Option<Pictures>,
     fetch: Arc<dyn Fetch>,
     jobs: Arc<Mutex<HashMap<u32, Job>>>,
     log: Arc<Log>,
@@ -149,6 +154,17 @@ impl Trailers {
             online: Arc::clone(&online),
         });
         let media = data_dir.map(|d| Arc::new(MediaCache::new(d, caps)));
+        let pictures = data_dir.map(|d| {
+            let pictures = Pictures::new(
+                Arc::clone(&fetch),
+                d,
+                PictureCaps::default(),
+                Arc::clone(&log),
+            );
+            // At start: the cache keeps its size, drafts of a dead run go.
+            pictures.trim(None);
+            pictures
+        });
         // At start: downloads an earlier run left unfinished go (once stale), the cache keeps its
         // size. A cache folder that is a link or junction is not touched (red team C1).
         if let Some(media) = &media
@@ -160,12 +176,24 @@ impl Trailers {
             store: StoreData::new(Arc::clone(&fetch), data_dir, Arc::clone(&log))
                 .with_switch(Arc::clone(&online)),
             media,
+            pictures,
             fetch,
             jobs: Arc::new(Mutex::new(HashMap::new())),
             log,
             online,
             cache_limit: caps.cache_bytes,
         }
+    }
+
+    /// Sets the sizes of the store pictures' cache (tests).
+    pub fn with_picture_caps(mut self, data_dir: &Path, caps: PictureCaps) -> Self {
+        self.pictures = Some(Pictures::new(
+            Arc::clone(&self.fetch),
+            data_dir,
+            caps,
+            Arc::clone(&self.log),
+        ));
+        self
     }
 
     /// The network switch (`trailers.download`); see the module docs.
@@ -223,11 +251,55 @@ impl Trailers {
         appid: &str,
         lang: Option<&str>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Option<AboutText>, RpcError> {
+    ) -> Result<AboutAnswer, RpcError> {
         if !self.downloads_on() {
-            return Ok(self.store.about_cached_only(appid, lang));
+            return Ok(self
+                .store
+                .about_cached_only(appid, lang)
+                .unwrap_or_default());
         }
         self.store.about_of_steam_app(appid, lang, cancelled)
+    }
+
+    /// A store picture of a Steam app as a local file (`game.media`): from the
+    /// picture cache, else downloaded (see `pictures.rs`). `id` is
+    /// looked up in the app's stored `appdetails` answer, never taken as a
+    /// URL: `rpc.invalid_params` for an id that is not one of its pictures.
+    /// With the network switched off only a picture already in the cache
+    /// is given; anything else is `net.unavailable`.
+    pub fn media_of_steam_app(
+        &self,
+        appid: &str,
+        lang: Option<&str>,
+        id: &str,
+        size: MediaSize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<std::path::PathBuf, RpcError> {
+        let invalid = || RpcError::new(codes::INVALID_PARAMS);
+        let (Some(id), Ok(app)) = (PictureId::parse(id), appid.parse::<u32>()) else {
+            return Err(invalid());
+        };
+        let Some(pictures) = self.pictures.as_ref() else {
+            return Err(RpcError::new(codes::NET_UNAVAILABLE));
+        };
+        if let Some(path) = pictures.cached(app, id, size) {
+            return Ok(path);
+        }
+        let online = self.downloads_on();
+        let urls = self
+            .store
+            .picture_urls(appid, lang, id, online, cancelled)?
+            .ok_or_else(invalid)?;
+        // The size asked for, else the other one the store lists.
+        let url = match size {
+            MediaSize::Thumb => urls.thumb.or(urls.full),
+            MediaSize::Full => urls.full.or(urls.thumb),
+        }
+        .ok_or_else(invalid)?;
+        if !online {
+            return Err(RpcError::new(codes::NET_UNAVAILABLE));
+        }
+        pictures.get(app, id, size, &url, &|| self.downloads_on(), cancelled)
     }
 
     /// The trailer of a Steam app; see the module docs. `playing`: the window
