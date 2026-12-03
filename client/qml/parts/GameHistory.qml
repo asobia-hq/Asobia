@@ -7,7 +7,7 @@ import Asobia.App
 // through `backend.requestHistory`). On top, one calm line that only launches through Asobia
 // count, then how many, how long in all and the longest one within the chosen period, and a
 // calendar of that period (a column a week, a cell a day, as deep in colour as the time played
-// that day), with the period's choice on its right (under it when narrow). Pointing at a day
+// that day), with the period's choice over it, at its right edge. Pointing at a day
 // says what was played; a click on a played day, or Enter on it, scrolls the list below to that
 // day and lights its heading. Then the sessions newest first, by day: when each started and
 // ended, and how long it ran. A session that still runs says so. Thirty at a time, "Show
@@ -559,23 +559,32 @@ Item {
             }
         }
 
-        // The calendar, the period's chips on its right (under it when narrow).
+        // The period's chips in a row over the calendar, at its right edge, and the calendar as
+        // wide as the tiles above it. Chips beside the grid made a year's 53 weeks dots lower
+        // than the chips, or stood far from 12 weeks' narrow grid (the author, 03.12.2026); over
+        // it, they stay put whatever the period.
         Item {
             id: calendarBlock
             width: Math.min(parent.width, 760)
-            readonly property bool beside: width >= 600
-            // Room for the widest chip with its check mark, so the calendar's width does not
-            // follow the chips' spring.
-            readonly property real chipsW: Math.max(probeWeeks.implicitWidth, probeHalf.implicitWidth, probeYear.implicitWidth) + 50
-            height: beside ? Math.max(calendar.height, calendar.monthsH + chips.height)
-                           : calendar.height + 16 + chips.height
+            height: calendar.y + calendar.height
 
-            Item {
-                opacity: 0
-                Accessible.ignored: true
-                M3Text { id: probeWeeks; role: "labelLarge"; text: history.periodTitle("weeks") }
-                M3Text { id: probeHalf; role: "labelLarge"; text: history.periodTitle("half") }
-                M3Text { id: probeYear; role: "labelLarge"; text: history.periodTitle("year") }
+            // The period: a row of chips at the right edge (first: the
+            // keyboard reaches it before the calendar, as the eye does).
+            Row {
+                id: chips
+                x: calendarBlock.width - width
+                spacing: 8
+                Repeater {
+                    id: chipRepeater
+                    model: history.periods
+                    delegate: FilterChip {
+                        required property string modelData
+                        label: history.periodTitle(modelData)
+                        selected: history.shownPeriod === modelData
+                        Accessible.role: Accessible.RadioButton
+                        onToggled: history.choosePeriod(modelData)
+                    }
+                }
             }
 
             Item {
@@ -597,7 +606,8 @@ Item {
                 property point pressAt: Qt.point(0, 0)
                 readonly property var focusDay: focusIndex >= 0 && focusIndex <= lastIndex ? calDays[focusIndex] : null
 
-                width: calendarBlock.beside ? calendarBlock.width - calendarBlock.chipsW - 24 : calendarBlock.width
+                y: chips.height + 8
+                width: calendarBlock.width
                 height: monthsH + 7 * pitch - gap
                 // Its tooltip stands over the chips.
                 z: 1
@@ -675,7 +685,7 @@ Item {
                     delegate: M3Text {
                         required property var modelData
                         readonly property real end: modelData.nextCol >= 0 ? calendar.labelW + modelData.nextCol * calendar.pitch
-                                                                           : calendar.width + (calendarBlock.beside ? 20 : 0)
+                                                                           : calendar.width
                         x: calendar.labelW + modelData.col * calendar.pitch
                         role: "labelSmall"
                         color: Theme.contentSurfaceVariant
@@ -774,26 +784,6 @@ Item {
                         calendar.focusIndex = i
                         calendar.focusKey = calendar.calDays[i].key
                         calendar.act(i)
-                    }
-                }
-            }
-
-            // The period: a column of chips on the right, a row under the calendar when narrow.
-            Grid {
-                id: chips
-                x: calendarBlock.beside ? calendarBlock.width - calendarBlock.chipsW : 0
-                y: calendarBlock.beside ? calendar.monthsH : calendar.height + 16
-                columns: calendarBlock.beside ? 1 : history.periods.length
-                spacing: 8
-                Repeater {
-                    id: chipRepeater
-                    model: history.periods
-                    delegate: FilterChip {
-                        required property string modelData
-                        label: history.periodTitle(modelData)
-                        selected: history.shownPeriod === modelData
-                        Accessible.role: Accessible.RadioButton
-                        onToggled: history.choosePeriod(modelData)
                     }
                 }
             }

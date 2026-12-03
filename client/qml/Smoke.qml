@@ -319,6 +319,11 @@ Item {
                     h.calendarItem.moveTo(i)
                 },
                 1500, () => grab("-tabs-calendar-dark"),
+                () => detail.tabsLoader.item.historyPane.item.choosePeriod("half"),
+                900, () => grab("-tabs-calendar-half-dark"),
+                () => detail.tabsLoader.item.historyPane.item.choosePeriod("year"),
+                900, () => grab("-tabs-calendar-year-dark"),
+                () => detail.tabsLoader.item.historyPane.item.choosePeriod("weeks"),
                 () => Theme.setDark(false, false),
                 900, () => grab("-tabs-calendar-light"),
                 () => { Theme.setDark(true, false); Theme.keyboard = false; detail.tabsLoader.item.bar.forceActiveFocus() },
