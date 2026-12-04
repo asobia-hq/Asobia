@@ -244,7 +244,9 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `game.sessions` (feature `history`), `game.about` (feature `about`) and
   `game.open_folder` (feature `open_folder`); 1.8 `game.media` (feature
   `media`) and the media lists of `game.about`; 1.9 `game.trailer`'s
-  `movie` and `lang` and `game.media`'s `retry` (feature `movies`).
+  `movie` and `lang` and `game.media`'s `retry` (feature `movies`); 1.10
+  `game.trailer`'s `quality` (in the params and in the answer) and the
+  `trailers.quality` setting (feature `trailer_quality`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -473,7 +475,7 @@ client does not know read as `unknown`.
 | `game.remove` (1.6, feature `game_actions`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_manual`, `add.not_saved`, `library.not_saved` |
 | `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
-| `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string}` (1.9: `movie`, `lang`, feature `movies`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
+| `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080"}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, quality?: string}` (1.10: `quality`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
@@ -694,10 +696,14 @@ and hands the window a local file:
    `video.cloudflare.steamstatic.com`) with a plain host (no port, no user
    part) and nothing but a path and a query, at most 2048 characters.
 2. **The download** (`crates/asobia-daemon/src/trailers/media.rs`), in
-   the background. One video variant: of those at most 2.7 Mbit/s (at most
-   four fifths of the rate of the last download, on a slow link), the
-   tallest at most 720 lines (Steam's top H.264 variant, 2.6 Mbit/s at 940
-   x 528), and its audio rendition when the audio is separate. Its size is
+   the background. One video variant: of those at most the quality's
+   ceiling (480: 1.5, 720: 2.7, 1080: 6.0 Mbit/s; at most four fifths of the
+   rate of the last download, on a slow link), the tallest at most the
+   quality's height (1.10, see "Trailer quality" below; 720 before), and its
+   audio rendition when the audio is separate. Steam's H.264 master playlist
+   has four variants (checked 04.12.2026 on the public `appdetails` answers
+   of three games): 1920 x 1080 at 5.8, 1280 x 720 at 2.6, 854 x 480 at 1.4 and
+   640 x 360 at 1.0 Mbit/s, with separate audio; there is no 4K. Its size is
    known from its playlist before a piece is fetched (the length times the
    variant's bandwidth): one that would not fit the cap gives way to the
    next lighter variant (three tried at most), else `media.too_large`. The
@@ -1003,6 +1009,37 @@ turns an id into a local file the window only reads.
 5. **The log** gets no game, no id and no URL, only words such as
    `media.not_a_picture`.
 
+**Trailer quality** (1.10, feature `trailer_quality`). The quality is
+the tallest picture the daemon takes: `"480"`, `"720"` or `"1080"` lines.
+It comes from `game.trailer`'s `quality`, else from the `trailers.quality`
+setting (default `"720"`, what every version before 1.10 took), so the hero,
+the cards and the mosaic's previews follow the setting and the media
+viewer's own switch asks for its own. Any other value is `rpc.invalid_params`
+(and nothing is fetched); an older daemon ignores the field.
+
+1. **The variant.** The tallest at most the quality's height whose bandwidth
+   is at most the quality's ceiling (above) and, on a slow link, at most four
+   fifths of the last download's rate. A movie without the variant gives the
+   nearest lower one; when none is that low, the lightest. One that would not
+   fit the trailer's cap (80 MiB) gives way to the next lighter one, as
+   before (three tried at most).
+2. **The cache is per quality.** An entry remembers the quality it was
+   asked for (`quality` in `entry.json`; missing in entries before 1.10:
+   `"720"`), and a download is told apart by its URL and quality. A movie in
+   two qualities is two entries side by side: switching quality in the
+   viewer downloads the other while the first plays, and neither replaces
+   the other. A newer entry replaces an older one of the same game, movie
+   and quality only; the trim by size and by last play, and sparing only the
+   entry that just finished, are as before. (A movie that lacks the quality
+   asked for is cached under that quality, as the lower picture it got; asking
+   for the lower quality itself downloads once more.)
+3. **The answer says what the file is.** `quality` is the height in lines of
+   the picture the file really has, as text: the one asked for, a lower one
+   (the movie lacks it, the link or the cache's size ruled it out) or Steam's
+   lowest, `"360"`. A window shows it as the quality of what plays. Missing
+   when the daemon does not know it. It is there with `trailer`, for a file
+   that still downloads as well as a whole one.
+
 **A movie by id** (1.9, feature `movies`). The About tab plays the
 store's movies that `game.about` lists (`m<n>`): `game.trailer {game,
 movie: "m<n>", lang?}` answers as for the game's own trailer (`pending`,
@@ -1055,6 +1092,7 @@ table in code with each key's type, default and allowed values):
 | `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown |
 | `trailers.play` | bool | `true` | the window |
 | `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
+| `trailers.quality` | `"480"`, `"720"`, `"1080"` (1.10) | `"720"` | the daemon: the tallest trailer picture it takes, for the hero, the cards and the mosaic's previews, and where the media viewer starts; `game.trailer`'s own `quality` wins for that request (the viewer's switch) |
 | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded before still plays, anything else is `{}`) without asking the network, and a download under way stops at its next request (its views get their end); the window stops following downloads, as when a page closes |
 | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode and are put back afterwards (`docs/spec/launch.md`, "Keeping Steam quiet"); off puts them back at once |
 
@@ -1395,14 +1433,15 @@ which is always correct, only less live.
   `library.identify`, and the `game_actions` methods `game.set_hidden`,
   `game.remove` and `game.set_no_saves`, and (1.7) `game.sessions`,
   `game.about` and `game.open_folder`, and (1.8) `game.media`, and (1.9)
-  `game.trailer`'s `movie` and `game.media`'s `retry` so far; its hello names the features
+  `game.trailer`'s `movie` and `game.media`'s `retry`, and (1.10)
+  `game.trailer`'s `quality` so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media` and `movies`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies` and `trailer_quality`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6, the 1.7
   ones only from minor 7, the 1.8 ones only from minor 8, the 1.9 ones
-  only from minor 9.
+  only from minor 9, the 1.10 ones only from minor 10.
   `saves.snapshot` too (1.6). The in-process fake daemon of the window
   answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
   `library.inspect`, `library.add`, `library.identify`, the 1.6

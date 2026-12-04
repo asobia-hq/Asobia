@@ -21,12 +21,20 @@ pub const MAX_PLAYLIST_BYTES: u64 = 256 * 1024;
 /// The most pieces of one track (Steam cuts 3 s pieces: about 30 minutes).
 pub const MAX_SEGMENTS: usize = 600;
 
-/// The highest bandwidth picked when a lower variant exists (bits per
-/// second; Steam's top H.264 variant is 2 600 000 at 940 x 528).
-pub const MAX_BANDWIDTH: u64 = 2_700_000;
+/// The trailer quality asked for: the tallest picture taken.
+pub use asobia_rpc::methods::library::TrailerQuality as Quality;
 
-/// The height preferred, at most.
-pub const PREFERRED_HEIGHT: u32 = 720;
+/// The highest bandwidth picked for a quality when a lower variant exists (bits per second).
+/// Steam's H.264 variants (checked 04.12.2026): 1920 x 1080 at 5 800 000, 1280 x 720 at
+/// 2 600 000, 854 x 480 at 1 400 000, 640 x 360 at 1 000 000. Each ceiling sits a little
+/// above its quality's variant, so that variant fits and the one above it does not.
+pub fn bandwidth_ceiling(quality: Quality) -> u64 {
+    match quality {
+        Quality::P480 => 1_500_000,
+        Quality::P720 => 2_700_000,
+        Quality::P1080 => 6_000_000,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum HlsError {
@@ -208,27 +216,28 @@ pub fn parse_master(bytes: &[u8]) -> Result<Master, HlsError> {
     Ok(master)
 }
 
-/// The variant to download: of those at most [`MAX_BANDWIDTH`], the
-/// tallest at most [`PREFERRED_HEIGHT`] (then the highest bandwidth); when
-/// none is that low, the lowest. Its audio: the default rendition of its
-/// group with a playlist, else the first one.
-pub fn choose(master: &Master) -> Result<Choice, HlsError> {
-    ranked(master, MAX_BANDWIDTH)
+/// The variant to download: of those at most [`bandwidth_ceiling`] of `quality`, the
+/// tallest at most `quality`'s height (then the highest bandwidth), so a movie without the
+/// quality asked for gives the nearest lower one; when none is that low, the lowest. Its
+/// audio: the default rendition of its group with a playlist, else the first one.
+pub fn choose(master: &Master, quality: Quality) -> Result<Choice, HlsError> {
+    ranked(master, bandwidth_ceiling(quality), quality)
         .into_iter()
         .next()
         .ok_or(HlsError::NoVariant)
 }
 
 /// The variants to try, best first: [`choose`]'s pick under `max_bandwidth`
-/// (at most [`MAX_BANDWIDTH`]), then every lighter one, the heaviest first.
+/// (at most the quality's ceiling), then every lighter one, the heaviest first.
 /// A caller takes the first that fits its size and its link.
-pub fn ranked(master: &Master, max_bandwidth: u64) -> Vec<Choice> {
-    let max_bandwidth = max_bandwidth.min(MAX_BANDWIDTH);
+pub fn ranked(master: &Master, max_bandwidth: u64, quality: Quality) -> Vec<Choice> {
+    let max_bandwidth = max_bandwidth.min(bandwidth_ceiling(quality));
+    let max_height = quality.height();
     let height = |v: &Variant| v.resolution.map_or(0, |(_, h)| h);
     let best = master
         .variants
         .iter()
-        .filter(|v| v.bandwidth <= max_bandwidth && height(v) <= PREFERRED_HEIGHT)
+        .filter(|v| v.bandwidth <= max_bandwidth && height(v) <= max_height)
         .max_by_key(|v| (height(v), v.bandwidth))
         .or_else(|| master.variants.iter().min_by_key(|v| v.bandwidth));
     let Some(best) = best else {
@@ -434,9 +443,122 @@ hls_264_1_video.m3u8
 hls_264_2_video.m3u8
 ";
 
+    /// The four variants Steam served on 04.12.2026 (public appdetails, three games; made-up
+    /// paths): 1080p at 5.8, 720p at 2.6, 480p at 1.4, 360p at 1.0 Mbit/s.
+    const FOUR: &str = "#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",AUTOSELECT=YES,DEFAULT=YES,URI=\"a.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=5800000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=1920x1080,AUDIO=\"audio\"
+v1080.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2600000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=1280x720,AUDIO=\"audio\"
+v720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1400000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=854x480,AUDIO=\"audio\"
+v480.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=640x360,AUDIO=\"audio\"
+v360.m3u8
+";
+
+    fn picked(master: &str, quality: Quality) -> String {
+        choose(&parse_master(master.as_bytes()).unwrap(), quality)
+            .unwrap()
+            .video
+            .uri
+    }
+
     #[test]
-    fn steams_master_gives_the_528p_variant_and_its_audio() {
-        let choice = choose(&parse_master(MASTER.as_bytes()).unwrap()).unwrap();
+    fn each_quality_takes_the_tallest_variant_at_most_its_height() {
+        assert_eq!(picked(FOUR, Quality::P1080), "v1080.m3u8");
+        assert_eq!(picked(FOUR, Quality::P720), "v720.m3u8");
+        assert_eq!(picked(FOUR, Quality::P480), "v480.m3u8");
+        let master = parse_master(FOUR.as_bytes()).unwrap();
+        let choice = choose(&master, Quality::P1080).unwrap();
+        assert_eq!(choice.video.resolution, Some((1920, 1080)));
+        assert_eq!(choice.audio.unwrap().uri, "a.m3u8");
+    }
+
+    #[test]
+    fn a_missing_quality_gives_the_nearest_lower_one() {
+        // No 1080p: 1080 asked, 720 taken. No 720p either: 480.
+        let no_1080: String = FOUR
+            .lines()
+            .filter(|l| !l.contains("1920x1080") && *l != "v1080.m3u8")
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
+            .collect();
+        assert_eq!(picked(&no_1080, Quality::P1080), "v720.m3u8");
+        let only_low: String = no_1080
+            .lines()
+            .filter(|l| !l.contains("1280x720") && *l != "v720.m3u8")
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
+            .collect();
+        assert_eq!(picked(&only_low, Quality::P1080), "v480.m3u8");
+        assert_eq!(picked(&only_low, Quality::P720), "v480.m3u8");
+        // Nothing as low as asked: the lightest.
+        assert_eq!(picked(&only_low, Quality::P480), "v480.m3u8");
+        let tall = "#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=5800000,RESOLUTION=1920x1080
+only.m3u8
+";
+        assert_eq!(picked(tall, Quality::P480), "only.m3u8");
+    }
+
+    #[test]
+    fn lighter_variants_come_next_and_a_slow_link_starts_lower() {
+        let master = parse_master(FOUR.as_bytes()).unwrap();
+        let bandwidths = |max, quality| {
+            ranked(&master, max, quality)
+                .iter()
+                .map(|c| c.video.bandwidth)
+                .collect::<Vec<_>>()
+        };
+        let top = bandwidth_ceiling(Quality::P1080);
+        assert_eq!(
+            bandwidths(top, Quality::P1080),
+            [5_800_000, 2_600_000, 1_400_000, 1_000_000]
+        );
+        assert_eq!(
+            bandwidths(bandwidth_ceiling(Quality::P720), Quality::P720),
+            [2_600_000, 1_400_000, 1_000_000]
+        );
+        // The ceiling of a quality is never passed, whatever the link could carry.
+        assert_eq!(bandwidths(u64::MAX, Quality::P480), [1_400_000, 1_000_000]);
+        // The slow-link rule (four fifths of the last rate) still lowers the pick.
+        assert_eq!(
+            bandwidths(3_000_000, Quality::P1080),
+            [2_600_000, 1_400_000, 1_000_000]
+        );
+        assert_eq!(
+            bandwidths(1_500_000, Quality::P1080),
+            [1_400_000, 1_000_000]
+        );
+        // Slower than the lightest: the lightest still.
+        assert_eq!(bandwidths(10, Quality::P1080), [1_000_000]);
+        assert!(ranked(&master, 10, Quality::P720)[0].audio.is_some());
+    }
+
+    #[test]
+    fn the_ceilings_fit_steams_variants_of_their_quality_only() {
+        for (quality, bandwidth, next) in [
+            (Quality::P480, 1_400_000, 2_600_000),
+            (Quality::P720, 2_600_000, 5_800_000),
+            (Quality::P1080, 5_800_000, u64::MAX),
+        ] {
+            assert!(bandwidth_ceiling(quality) >= bandwidth, "{quality:?}");
+            assert!(bandwidth_ceiling(quality) < next, "{quality:?}");
+        }
+    }
+
+    #[test]
+    fn the_old_shape_of_steams_master_still_gives_its_528p_variant_and_its_audio() {
+        let choice = choose(&parse_master(MASTER.as_bytes()).unwrap(), Quality::P720).unwrap();
         assert_eq!(choice.video.uri, "hls_264_0_video.m3u8");
         assert_eq!(choice.video.resolution, Some((940, 528)));
         assert_eq!(
@@ -444,22 +566,6 @@ hls_264_2_video.m3u8
             Some("avc1.640029,mp4a.40.2")
         );
         assert_eq!(choice.audio.unwrap().uri, "hls_264_3_audio.m3u8");
-    }
-
-    #[test]
-    fn lighter_variants_come_next_and_a_slow_link_starts_lower() {
-        let master = parse_master(MASTER.as_bytes()).unwrap();
-        let bandwidths = |max| {
-            ranked(&master, max)
-                .iter()
-                .map(|c| c.video.bandwidth)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(bandwidths(MAX_BANDWIDTH), [2_600_000, 1_400_000, 1_000_000]);
-        assert_eq!(bandwidths(1_500_000), [1_400_000, 1_000_000]);
-        // Slower than the lightest: the lightest still.
-        assert_eq!(bandwidths(10), [1_000_000]);
-        assert!(ranked(&master, 10)[0].audio.is_some());
     }
 
     #[test]
@@ -472,20 +578,30 @@ hd.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1920x1080
 fhd-cheap.m3u8
 ";
-        let choice = choose(&parse_master(master.as_bytes()).unwrap()).unwrap();
+        let q = Quality::P720;
+        let choice = choose(&parse_master(master.as_bytes()).unwrap(), q).unwrap();
         assert_eq!(choice.video.uri, "hd.m3u8");
         assert!(choice.audio.is_none());
+        // 1080 asked: the cheap 1080p, never the 2160p.
+        assert_eq!(picked(master, Quality::P1080), "fhd-cheap.m3u8");
         // Only heavy ones: the lightest.
-        let heavy = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9000000\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\nb.m3u8\n";
+        let heavy = "#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=9000000
+a.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=8000000
+b.m3u8
+";
+        assert_eq!(picked(heavy, q), "b.m3u8");
         assert_eq!(
-            choose(&parse_master(heavy.as_bytes()).unwrap())
-                .unwrap()
-                .video
-                .uri,
-            "b.m3u8"
-        );
-        assert_eq!(
-            choose(&parse_master(b"#EXTM3U\n").unwrap()).unwrap_err(),
+            choose(
+                &parse_master(
+                    b"#EXTM3U
+"
+                )
+                .unwrap(),
+                q
+            )
+            .unwrap_err(),
             HlsError::NoVariant
         );
     }

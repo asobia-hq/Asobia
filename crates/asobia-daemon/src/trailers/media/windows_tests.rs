@@ -35,7 +35,12 @@ fn a_view_end_that_did_not_land_is_written_later() {
     cdn.allow(10);
     let mut view = None;
     assert!(until(|| {
-        if let Answer::Partial { path, .. } = cache.answer(10, master().as_str(), false) {
+        if let Answer::Partial { path, .. } = cache.answer(
+            10,
+            master().as_str(),
+            crate::trailers::hls::Quality::DEFAULT,
+            false,
+        ) {
             view = Some(path);
         }
         view.is_some()
@@ -49,8 +54,13 @@ fn a_view_end_that_did_not_land_is_written_later() {
     drop(held);
     // Any later answer (or trim) writes it.
     assert!(matches!(
-        cache.answer(10, master().as_str(), false),
-        Answer::Complete(_)
+        cache.answer(
+            10,
+            master().as_str(),
+            crate::trailers::hls::Quality::DEFAULT,
+            false
+        ),
+        Answer::Complete { .. }
     ));
     assert!(
         std::fs::read_to_string(&video)

@@ -257,11 +257,16 @@ impl MediaError {
 /// What the cache has of a game's trailer now.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
-    /// The whole trailer: the master playlist the window plays.
-    Complete(PathBuf),
-    /// Playable while the rest downloads: a view's master playlist, and how
-    /// much is there (0 to 1, by play time).
-    Partial { path: PathBuf, progress: f32 },
+    /// The whole trailer: the master playlist the window plays, and the height in lines of
+    /// its picture.
+    Complete { path: PathBuf, height: Option<u32> },
+    /// Playable while the rest downloads: a view's master playlist, how
+    /// much is there (0 to 1, by play time) and the height in lines of its picture.
+    Partial {
+        path: PathBuf,
+        progress: f32,
+        height: Option<u32>,
+    },
     /// Downloading, not enough there to play yet; how much, once known.
     Pending { progress: Option<f32> },
     /// Neither a download of this run nor a complete entry.
@@ -291,6 +296,11 @@ struct Entry {
     /// newer entry replaces an older one of the same app and movie only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     movie: Option<u32>,
+    /// The quality asked for (`game.trailer`'s `quality`, or the setting): entries of one movie
+    /// are per quality, so another quality downloads beside this one. Missing (entries before
+    /// 1.10, which took at most 720 lines): 720.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quality: Option<hls::Quality>,
     bandwidth: u64,
     resolution: Option<(u32, u32)>,
     codecs: Option<String>,
@@ -300,6 +310,11 @@ struct Entry {
 }
 
 impl Entry {
+    /// The quality it was downloaded for.
+    fn asked(&self) -> hls::Quality {
+        self.quality.unwrap_or(hls::Quality::P720)
+    }
+
     fn tracks(&self) -> impl Iterator<Item = (char, &Track)> {
         [('v', Some(&self.video)), ('a', self.audio.as_ref())]
             .into_iter()
@@ -388,7 +403,7 @@ pub struct MediaCache {
     caps: Caps,
     /// The downloads of this run, by the URL they come from (one per trailer: a game may
     /// download its hero trailer and a movie the viewer opened at once).
-    live: Mutex<HashMap<String, Arc<Live>>>,
+    live: Mutex<HashMap<(String, hls::Quality), Arc<Live>>>,
     /// Downloads that ended with a view whose end did not land yet (the
     /// window held the file): tried again on later answers and trims (red
     /// team M2), so no view stays live for ever.
@@ -443,7 +458,7 @@ impl MediaCache {
         cache_files::open_root(&self.data_dir)
     }
 
-    fn live(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Live>>> {
+    fn live(&self) -> std::sync::MutexGuard<'_, HashMap<(String, hls::Quality), Arc<Live>>> {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -460,82 +475,91 @@ impl MediaCache {
         self.closing().retain(|live| !live.settled());
     }
 
-    /// What there is of `source`, the trailer of `appid`; see [`Answer`].
+    /// What there is of `source`, the trailer of `appid`, in `quality`; see [`Answer`].
     /// A complete entry handed out is marked played now. `playing`: the asker already plays
     /// a view of this download and only wants to know how it stands, so no new view is made
     /// (the newest is named; each view costs a rewrite per piece).
-    pub fn answer(&self, appid: u32, source: &str, playing: bool) -> Answer {
+    pub fn answer(&self, appid: u32, source: &str, quality: hls::Quality, playing: bool) -> Answer {
         if matches!(self.open_root(), Err(PlainDirError::Link)) {
             return Answer::Refused;
         }
         self.retry_ends();
-        let live = self.live().get(source).cloned();
+        let live = self.live().get(&(source.to_owned(), quality)).cloned();
         if let Some(live) = live
             && !live.lock().ended
         {
             let now = Instant::now();
             live.asked(now, self.caps.abandon_after);
             live.refresh(now, REWRITE_PATIENCE);
-            let progress = live.lock().progress();
+            let (progress, height) = {
+                let state = live.lock();
+                let height = state.shape.as_ref().and_then(|s| s.resolution).map(|r| r.1);
+                (state.progress(), height)
+            };
             return match live.view_for_answer(now, playing) {
                 Some(n) => Answer::Partial {
                     path: live.dir.join(hls::view_master_name(n)),
                     progress: progress.unwrap_or(0.0),
+                    height,
                 },
                 None => Answer::Pending { progress },
             };
         }
-        match self.complete(appid, source) {
-            Some(path) => Answer::Complete(path),
+        match self.complete(appid, source, quality) {
+            Some((path, height)) => Answer::Complete { path, height },
             None => Answer::Missing,
         }
     }
 
-    /// The master playlist of a complete entry of `source` for `appid`
-    /// that passes every check; marks it played now.
-    fn complete(&self, appid: u32, source: &str) -> Option<PathBuf> {
+    /// The master playlist of a complete entry of `source` for `appid` in `quality`
+    /// that passes every check, and the height of its picture; marks it played now.
+    fn complete(
+        &self,
+        appid: u32,
+        source: &str,
+        quality: hls::Quality,
+    ) -> Option<(PathBuf, Option<u32>)> {
         let prefix = format!("{appid}-{LAYOUT}-");
-        let mut best: Option<(SystemTime, PathBuf)> = None;
+        let mut best: Option<(SystemTime, PathBuf, Option<u32>)> = None;
         for item in std::fs::read_dir(&self.root).ok()?.flatten() {
             let name = item.file_name().to_string_lossy().into_owned();
             if !name.starts_with(&prefix) || !matches!(classify(&name), Folder::Entry(_)) {
                 continue;
             }
             let dir = item.path();
-            if self.whole(&dir, source) {
+            if let Some(entry) = self.whole(&dir, source, quality) {
                 let made = modified(&dir.join(ENTRY_FILE));
-                if best.as_ref().is_none_or(|(t, _)| made > *t) {
-                    best = Some((made, dir));
+                if best.as_ref().is_none_or(|(t, _, _)| made > *t) {
+                    best = Some((made, dir, entry.resolution.map(|r| r.1)));
                 }
             }
         }
-        let (_, dir) = best?;
+        let (_, dir, height) = best?;
         mark_played(&dir);
-        Some(dir.join(hls::MASTER_NAME))
+        Some((dir.join(hls::MASTER_NAME), height))
     }
 
-    /// The folder holds a complete entry of `source`: every file there with
-    /// its recorded size, the playlists exactly what the daemon writes.
-    fn whole(&self, dir: &Path, source: &str) -> bool {
-        let Some(entry) = read_entry(dir) else {
-            return false;
-        };
-        if entry.source != source || !entry.sane(&self.caps) {
-            return false;
+    /// The folder holds a complete entry of `source` for `quality`: every file there with
+    /// its recorded size, the playlists exactly what the daemon writes. The entry.
+    fn whole(&self, dir: &Path, source: &str, quality: hls::Quality) -> Option<Entry> {
+        let entry = read_entry(dir)?;
+        if entry.source != source || entry.asked() != quality || !entry.sane(&self.caps) {
+            return None;
         }
         let files_ok = entry.files().iter().all(|(name, bytes)| {
             std::fs::symlink_metadata(dir.join(name))
                 .is_ok_and(|m| m.is_file() && m.len() == *bytes)
         });
-        files_ok
+        let whole = files_ok
             && entry.playlists().iter().all(|(name, text)| {
                 read_small(&dir.join(name), hls::MAX_PLAYLIST_BYTES)
                     .is_some_and(|on_disk| on_disk == text.as_bytes())
-            })
+            });
+        whole.then_some(entry)
     }
 
     /// Downloads `source` (an HLS master playlist on one of `hosts`) for
-    /// `appid` into a new entry, under the caps, while [`MediaCache::answer`]
+    /// `appid` at the default quality (720) into a new entry, under the caps, while [`MediaCache::answer`]
     /// hands it out as it grows; then trims the cache. Returns the complete
     /// entry's master playlist.
     pub fn download(
@@ -545,17 +569,18 @@ impl MediaCache {
         source: &HttpsUrl,
         hosts: &[&str],
     ) -> Result<PathBuf, MediaError> {
-        self.download_movie(fetch, appid, None, source, hosts)
+        self.download_movie(fetch, appid, None, hls::Quality::DEFAULT, source, hosts)
     }
 
     /// [`MediaCache::download`] of the store's movie `movie` of `appid` (`None`: the game's
-    /// own trailer): the entry remembers it, so it replaces only an older entry of the same
-    /// movie.
+    /// own trailer) for `quality`: the entry remembers both, so it replaces only an older
+    /// entry of the same movie in the same quality.
     pub fn download_movie(
         &self,
         fetch: &dyn Fetch,
         appid: u32,
         movie: Option<u32>,
+        quality: hls::Quality,
         source: &HttpsUrl,
         hosts: &[&str],
     ) -> Result<PathBuf, MediaError> {
@@ -567,12 +592,13 @@ impl MediaCache {
         let dir = self.root.join(&name);
         std::fs::create_dir(&dir).map_err(|_| MediaError::Io)?;
         let live = Arc::new(Live::new(dir.clone(), self.caps.view_hold));
-        self.live()
-            .insert(source.as_str().to_owned(), Arc::clone(&live));
+        let live_key = (source.as_str().to_owned(), quality);
+        self.live().insert(live_key.clone(), Arc::clone(&live));
         // A link that was slow last time starts with a variant it keeps up
         // with: at most four fifths of its rate.
         let link_rate = *self.rate.lock().unwrap_or_else(|p| p.into_inner());
-        let max_bandwidth = link_rate.map_or(hls::MAX_BANDWIDTH, |r| (r * 8.0 * 0.8) as u64);
+        let max_bandwidth =
+            link_rate.map_or(hls::bandwidth_ceiling(quality), |r| (r * 8.0 * 0.8) as u64);
         let started = Instant::now();
         let mut download = Download {
             fetch,
@@ -582,6 +608,7 @@ impl MediaCache {
             started,
             total: 0,
             max_bandwidth,
+            quality,
         };
         let result = download
             .run(source)
@@ -591,7 +618,7 @@ impl MediaCache {
         // Every view gets its end: a window playing one plays to the end of
         // what is there instead of waiting.
         live.refresh(Instant::now(), FINAL_PATIENCE);
-        self.live().remove(source.as_str());
+        self.live().remove(&live_key);
         if !live.settled() {
             self.closing().push(Arc::clone(&live));
         }
@@ -668,6 +695,7 @@ impl MediaCache {
                             entries.push(Kept {
                                 appid,
                                 movie: entry.movie,
+                                quality: entry.asked(),
                                 name: name.clone(),
                                 // The order: when last played, else when made.
                                 used: played.unwrap_or(made),
@@ -708,18 +736,18 @@ impl MediaCache {
             total <= self.caps.cache_bytes.saturating_mul(2)
                 && recent.iter().any(|(_, p)| p == path)
         };
-        // Newest first per game and movie: the older ones were replaced.
+        // Newest first per game, movie and quality: the older ones were replaced.
         // (By when they were made: a window playing the old one again changes nothing.)
         entries.sort_by(|a, b| {
-            (a.appid, a.movie)
-                .cmp(&(b.appid, b.movie))
+            (a.appid, a.movie, a.quality.height())
+                .cmp(&(b.appid, b.movie, b.quality.height()))
                 .then(b.made.cmp(&a.made))
         });
         let mut kept: Vec<Kept> = Vec::new();
         for entry in entries {
-            let replaced = kept
-                .last()
-                .is_some_and(|k| (k.appid, k.movie) == (entry.appid, entry.movie));
+            let replaced = kept.last().is_some_and(|k| {
+                (k.appid, k.movie, k.quality) == (entry.appid, entry.movie, entry.quality)
+            });
             if replaced {
                 if !in_use(&entry.path, total) {
                     total = total.saturating_sub(evict(&root, &entry.name));
@@ -749,6 +777,8 @@ struct Kept {
     appid: u32,
     /// The store's movie it is, if it was asked by one.
     movie: Option<u32>,
+    /// The quality it was downloaded for.
+    quality: hls::Quality,
     /// Its folder's name in the cache.
     name: String,
     /// Last played, else made.
@@ -926,6 +956,8 @@ struct Download<'a> {
     total: u64,
     /// The heaviest variant this link is expected to keep up with.
     max_bandwidth: u64,
+    /// The quality asked for: the tallest variant taken.
+    quality: hls::Quality,
 }
 
 /// A track to fetch: its URLs, all checked before the first piece.
@@ -959,7 +991,7 @@ impl Download<'_> {
         source: &HttpsUrl,
         master: &hls::Master,
     ) -> Result<(hls::Choice, Vec<Plan>), MediaError> {
-        let ranked = hls::ranked(master, self.max_bandwidth);
+        let ranked = hls::ranked(master, self.max_bandwidth, self.quality);
         if ranked.is_empty() {
             return Err(MediaError::Hls(HlsError::NoVariant));
         }
@@ -1060,6 +1092,7 @@ impl Download<'_> {
             v: ENTRY_VERSION,
             source: source.as_str().to_owned(),
             movie: None,
+            quality: Some(self.quality),
             bandwidth: shape.bandwidth,
             resolution: shape.resolution,
             codecs: shape.codecs.clone(),
@@ -1551,14 +1584,35 @@ pub(crate) mod tests {
         let video = std::fs::read_to_string(folder.join("video.m3u8")).unwrap();
         assert!(video.ends_with("#EXT-X-ENDLIST\n"), "{video}");
         assert_eq!(
-            cache.answer(10, master().as_str(), false),
-            Answer::Complete(path)
+            cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
+            Answer::Complete {
+                path,
+                height: Some(528)
+            }
         );
         assert_eq!(
-            cache.answer(10, "https://video.akamai.steamstatic.com/other.m3u8", false),
+            cache.answer(
+                10,
+                "https://video.akamai.steamstatic.com/other.m3u8",
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
             Answer::Missing
         );
-        assert_eq!(cache.answer(11, master().as_str(), false), Answer::Missing);
+        assert_eq!(
+            cache.answer(
+                11,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
+            Answer::Missing
+        );
     }
 
     #[test]
@@ -1570,8 +1624,13 @@ pub(crate) mod tests {
         let folder = the_entry(dir.path());
         let ok = || {
             matches!(
-                cache.answer(10, master().as_str(), false),
-                Answer::Complete(_)
+                cache.answer(
+                    10,
+                    master().as_str(),
+                    crate::trailers::hls::Quality::DEFAULT,
+                    false
+                ),
+                Answer::Complete { .. }
             )
         };
         // A playlist that points elsewhere.
@@ -1615,7 +1674,7 @@ pub(crate) mod tests {
 
     fn partial(answer: Answer) -> Option<(PathBuf, f32)> {
         match answer {
-            Answer::Partial { path, progress } => Some((path, progress)),
+            Answer::Partial { path, progress, .. } => Some((path, progress)),
             _ => None,
         }
     }
@@ -1636,7 +1695,14 @@ pub(crate) mod tests {
             let (cdn, cache) = (Arc::clone(&cdn), Arc::clone(&cache));
             std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
         };
-        let answer = || cache.answer(10, master().as_str(), false);
+        let answer = || {
+            cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false,
+            )
+        };
         // Nothing to play yet: pending, with the progress once the playlists were read.
         assert!(until(|| matches!(
             answer(),
@@ -1679,7 +1745,12 @@ pub(crate) mod tests {
         assert_eq!(partial(answer()).unwrap().0, view);
         std::thread::sleep(Duration::from_millis(350));
         // A window that plays it only asks how it stands: no new view.
-        let playing = cache.answer(10, master().as_str(), true);
+        let playing = cache.answer(
+            10,
+            master().as_str(),
+            crate::trailers::hls::Quality::DEFAULT,
+            true,
+        );
         assert_eq!(partial(playing).unwrap().0, view);
         // After the hold, the view lists everything there, and a new answer
         // gets a new view.
@@ -1689,11 +1760,24 @@ pub(crate) mod tests {
         assert_eq!(pieces_listed(&grown), 5, "{grown}");
         // No entry yet: nothing would take this folder for a complete one.
         assert!(!folder.join(ENTRY_FILE).exists());
-        assert_eq!(cache.complete(10, master().as_str()), None);
+        assert_eq!(
+            cache.complete(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT
+            ),
+            None
+        );
         // The rest: complete, and every view has its end.
         cdn.allow(usize::MAX);
         let path = thread.join().unwrap().unwrap();
-        assert_eq!(answer(), Answer::Complete(path));
+        assert_eq!(
+            answer(),
+            Answer::Complete {
+                path,
+                height: Some(528)
+            }
+        );
         let views: Vec<String> = names(&folder)
             .into_iter()
             .filter(|n| n.ends_with("-v.m3u8") || n.ends_with("-a.m3u8"))
@@ -1721,7 +1805,12 @@ pub(crate) mod tests {
         cdn.allow(10);
         let mut handed = None;
         assert!(until(|| {
-            handed = partial(cache.answer(10, master().as_str(), false));
+            handed = partial(cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false,
+            ));
             handed.is_some()
         }));
         cdn.allow(usize::MAX);
@@ -1733,7 +1822,15 @@ pub(crate) mod tests {
         assert_eq!(pieces_listed(&video), 6);
         // Handed out: left for the window (it learns of the failure when it asks again).
         assert!(folder.exists());
-        assert_eq!(cache.answer(10, master().as_str(), false), Answer::Missing);
+        assert_eq!(
+            cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
+            Answer::Missing
+        );
     }
 
     #[test]
@@ -1749,6 +1846,7 @@ pub(crate) mod tests {
         assert!(until(|| partial(first.answer(
             10,
             master().as_str(),
+            crate::trailers::hls::Quality::DEFAULT,
             false
         ))
         .is_some()));
@@ -1759,7 +1857,15 @@ pub(crate) mod tests {
         for name in ["v-00001.mp4", "a-00001.mp4", "v-init.mp4", "view-0.m3u8"] {
             assert!(folder.join(name).exists(), "{name}");
         }
-        assert_eq!(second.answer(10, master().as_str(), false), Answer::Missing);
+        assert_eq!(
+            second.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
+            Answer::Missing
+        );
         second.trim(None).unwrap();
         assert!(
             folder.exists(),
@@ -1776,7 +1882,15 @@ pub(crate) mod tests {
         std::fs::write(stale.join("master.m3u8"), b"#EXTM3U\n").unwrap();
         std::fs::write(stale.join("v-00001.mp4"), mp4_box(b"styp", 100)).unwrap();
         let third = MediaCache::new(other.path(), Caps::default());
-        assert_eq!(third.answer(10, master().as_str(), false), Answer::Missing);
+        assert_eq!(
+            third.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
+            Answer::Missing
+        );
         third.trim(None).unwrap();
         assert!(stale.exists(), "fresh: maybe another daemon's download");
         // An hour on.
@@ -2018,8 +2132,13 @@ pub(crate) mod tests {
         age(2, 2 * 3600, false);
         // 1 played again: 2 is now the oldest.
         assert!(matches!(
-            cache.answer(1, master().as_str(), false),
-            Answer::Complete(_)
+            cache.answer(
+                1,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
+            Answer::Complete { .. }
         ));
         age(1, 3600, true);
         cache.download(&cdn, 3, &master(), HOSTS).unwrap();
@@ -2088,8 +2207,13 @@ pub(crate) mod tests {
         for appid in 1..=12 {
             roomy.download(&cdn, appid, &master(), HOSTS).unwrap();
             assert!(matches!(
-                roomy.answer(appid, master().as_str(), false),
-                Answer::Complete(_)
+                roomy.answer(
+                    appid,
+                    master().as_str(),
+                    crate::trailers::hls::Quality::DEFAULT,
+                    false
+                ),
+                Answer::Complete { .. }
             ));
         }
         let left = the_entries(other.path()).len();
@@ -2134,7 +2258,14 @@ pub(crate) mod tests {
         let mut newest = PathBuf::new();
         for movie in 1..=7 {
             newest = small
-                .download_movie(&cdn, 1, Some(movie), &master(), HOSTS)
+                .download_movie(
+                    &cdn,
+                    1,
+                    Some(movie),
+                    crate::trailers::hls::Quality::DEFAULT,
+                    &master(),
+                    HOSTS,
+                )
                 .unwrap();
         }
         let left = the_entries(dir.path());
@@ -2156,7 +2287,15 @@ pub(crate) mod tests {
         let freed = evict(&root, name);
         assert!(freed > 0 && !folder.exists());
         assert_eq!(evict(&root, name), 0, "nothing left to remove");
-        assert_eq!(cache.answer(10, master().as_str(), false), Answer::Missing);
+        assert_eq!(
+            cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
+            Answer::Missing
+        );
     }
 
     #[test]
@@ -2169,8 +2308,13 @@ pub(crate) mod tests {
         set_time(&old_entry, SystemTime::now() - Duration::from_secs(60));
         // A window plays it.
         assert!(matches!(
-            cache.answer(10, master().as_str(), false),
-            Answer::Complete(_)
+            cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
+            Answer::Complete { .. }
         ));
         // Downloaded again (say the old one broke): a new folder, the old one
         // untouched while it may still play.
@@ -2184,9 +2328,290 @@ pub(crate) mod tests {
         cache.trim(None).unwrap();
         assert!(!first.exists() && second.exists());
         assert_eq!(
-            cache.answer(10, master().as_str(), false),
-            Answer::Complete(second)
+            cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
+            Answer::Complete {
+                path: second,
+                height: Some(528)
+            }
         );
+    }
+
+    // ---- quality (protocol 1.10) ----
+
+    /// Steam's four variants (04.12.2026), each with the same pieces; they differ in the master's
+    /// bandwidth and resolution only.
+    fn steam_with_four_variants() -> FakeCdn {
+        let cdn = FakeCdn::steam_like();
+        let pieces = {
+            let files = cdn.files.lock().unwrap();
+            files[&format!("{BASE}/hls_264_0_video.m3u8")].clone()
+        };
+        for name in ["v1080", "v720", "v480", "v360"] {
+            cdn.put(&format!("{name}.m3u8"), pieces.clone());
+        }
+        cdn.put(
+            "hls_264_master.m3u8?t=1",
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",DEFAULT=YES,URI=\"hls_264_3_audio.m3u8\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=5800000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=1920x1080,AUDIO=\"audio\"\nv1080.m3u8\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=2600000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=1280x720,AUDIO=\"audio\"\nv720.m3u8\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=1400000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=854x480,AUDIO=\"audio\"\nv480.m3u8\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=640x360,AUDIO=\"audio\"\nv360.m3u8\n",
+        );
+        cdn
+    }
+
+    fn at(cache: &MediaCache, quality: hls::Quality) -> Answer {
+        cache.answer(10, master().as_str(), quality, false)
+    }
+
+    fn height_of(answer: &Answer) -> Option<u32> {
+        match answer {
+            Answer::Complete { height, .. } | Answer::Partial { height, .. } => *height,
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn each_quality_downloads_the_variant_it_asks_for_and_answers_its_height() {
+        let cdn = steam_with_four_variants();
+        for (quality, height) in [
+            (hls::Quality::P1080, 1080),
+            (hls::Quality::P720, 720),
+            (hls::Quality::P480, 480),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let cache = cache(dir.path());
+            assert_eq!(at(&cache, quality), Answer::Missing);
+            cache
+                .download_movie(&cdn, 10, None, quality, &master(), HOSTS)
+                .unwrap();
+            let answer = at(&cache, quality);
+            assert_eq!(height_of(&answer), Some(height), "{quality:?}");
+            assert!(matches!(answer, Answer::Complete { .. }));
+        }
+    }
+
+    #[test]
+    fn a_missing_top_variant_gives_the_nearest_lower_one_and_says_so() {
+        let cdn = steam_with_four_variants();
+        // Steam's master as the old shape had it: 528 lines at most (here without a 1080p).
+        let master_text = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",DEFAULT=YES,URI=\"hls_264_3_audio.m3u8\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=2600000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=1280x720,AUDIO=\"audio\"\nv720.m3u8\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=1400000,CODECS=\"avc1.640029,mp4a.40.2\",RESOLUTION=854x480,AUDIO=\"audio\"\nv480.m3u8\n";
+        cdn.put("hls_264_master.m3u8?t=1", master_text);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache(dir.path());
+        cache
+            .download_movie(&cdn, 10, None, hls::Quality::P1080, &master(), HOSTS)
+            .unwrap();
+        // Found again under the quality that was asked for, and it is a 720p file.
+        assert_eq!(height_of(&at(&cache, hls::Quality::P1080)), Some(720));
+    }
+
+    #[test]
+    fn a_slow_link_takes_a_lighter_variant_than_the_quality_asked() {
+        let cdn = steam_with_four_variants();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache(dir.path());
+        // The last download ran at 250 kB/s: four fifths of 2 Mbit/s, so 480p is the most.
+        *cache.rate.lock().unwrap() = Some(250_000.0);
+        cache
+            .download_movie(&cdn, 10, None, hls::Quality::P1080, &master(), HOSTS)
+            .unwrap();
+        assert_eq!(height_of(&at(&cache, hls::Quality::P1080)), Some(480));
+        // A fast one (1 MB/s: 6.4 Mbit/s, four fifths of it): the quality's own variant.
+        let dir = tempfile::tempdir().unwrap();
+        let cache = self::cache(dir.path());
+        *cache.rate.lock().unwrap() = Some(1_000_000.0);
+        cache
+            .download_movie(&cdn, 10, None, hls::Quality::P1080, &master(), HOSTS)
+            .unwrap();
+        assert_eq!(height_of(&at(&cache, hls::Quality::P1080)), Some(1080));
+    }
+
+    #[test]
+    fn a_variant_over_the_trailer_cap_gives_way_to_a_lighter_quality() {
+        let cdn = steam_with_four_variants();
+        let dir = tempfile::tempdir().unwrap();
+        // Four and a half seconds at 5.8 Mbit/s is about 3.3 MB, at 2.6 Mbit/s 1.5 MB.
+        let cache = MediaCache::new(
+            dir.path(),
+            Caps {
+                trailer_bytes: 2 * 1024 * 1024,
+                ..Caps::default()
+            },
+        );
+        cache
+            .download_movie(&cdn, 10, None, hls::Quality::P1080, &master(), HOSTS)
+            .unwrap();
+        assert_eq!(height_of(&at(&cache, hls::Quality::P1080)), Some(720));
+    }
+
+    #[test]
+    fn a_movie_in_two_qualities_is_two_entries_side_by_side() {
+        let cdn = steam_with_four_variants();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache(dir.path());
+        let high = cache
+            .download_movie(&cdn, 10, Some(7), hls::Quality::P1080, &master(), HOSTS)
+            .unwrap();
+        // The viewer plays the 1080p file; it asks for 720 and gets nothing yet.
+        assert!(matches!(
+            at(&cache, hls::Quality::P1080),
+            Answer::Complete { .. }
+        ));
+        assert_eq!(at(&cache, hls::Quality::P720), Answer::Missing);
+        let low = cache
+            .download_movie(&cdn, 10, Some(7), hls::Quality::P720, &master(), HOSTS)
+            .unwrap();
+        assert_ne!(high.parent(), low.parent());
+        // The first is not destroyed by the second, and each answers its own file.
+        assert!(high.exists() && low.exists());
+        assert_eq!(
+            at(&cache, hls::Quality::P1080),
+            Answer::Complete {
+                path: high.clone(),
+                height: Some(1080)
+            }
+        );
+        assert_eq!(
+            at(&cache, hls::Quality::P720),
+            Answer::Complete {
+                path: low.clone(),
+                height: Some(720)
+            }
+        );
+        assert_eq!(at(&cache, hls::Quality::P480), Answer::Missing);
+        cache.trim(None).unwrap();
+        assert!(high.exists() && low.exists(), "a trim keeps both");
+    }
+
+    #[test]
+    fn a_newer_entry_replaces_only_the_older_one_of_its_own_quality() {
+        let cdn = steam_with_four_variants();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache(dir.path());
+        let high = cache
+            .download_movie(&cdn, 10, Some(7), hls::Quality::P1080, &master(), HOSTS)
+            .unwrap();
+        let low_old = cache
+            .download_movie(&cdn, 10, Some(7), hls::Quality::P720, &master(), HOSTS)
+            .unwrap();
+        set_time(
+            &low_old.parent().unwrap().join(ENTRY_FILE),
+            SystemTime::now() - Duration::from_secs(60),
+        );
+        let low_new = cache
+            .download_movie(&cdn, 10, Some(7), hls::Quality::P720, &master(), HOSTS)
+            .unwrap();
+        assert!(
+            high.exists() && low_new.exists(),
+            "the 1080p one and the newest 720p one stay"
+        );
+        assert!(!low_old.exists(), "the older 720p one was replaced");
+        // Another movie of the game is not replaced by either.
+        let other = cache
+            .download_movie(&cdn, 10, Some(8), hls::Quality::P720, &master(), HOSTS)
+            .unwrap();
+        assert!(high.exists() && low_new.exists() && other.exists());
+    }
+
+    #[test]
+    fn qualities_of_one_movie_are_trimmed_to_the_cap_sparing_the_one_that_finished() {
+        let cdn = steam_with_four_variants();
+        let one = {
+            let probe = tempfile::tempdir().unwrap();
+            cache(probe.path())
+                .download_movie(&cdn, 10, Some(7), hls::Quality::P720, &master(), HOSTS)
+                .unwrap();
+            folder_bytes(&the_entry(probe.path()))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let small = MediaCache::new(
+            dir.path(),
+            Caps {
+                cache_bytes: one * 2,
+                ..Caps::default()
+            },
+        );
+        let first = small
+            .download_movie(&cdn, 10, Some(7), hls::Quality::P1080, &master(), HOSTS)
+            .unwrap();
+        set_time(
+            &first.parent().unwrap().join(ENTRY_FILE),
+            SystemTime::now() - Duration::from_secs(3600),
+        );
+        let second = small
+            .download_movie(&cdn, 10, Some(7), hls::Quality::P720, &master(), HOSTS)
+            .unwrap();
+        let third = small
+            .download_movie(&cdn, 10, Some(7), hls::Quality::P480, &master(), HOSTS)
+            .unwrap();
+        let bytes: u64 = the_entries(dir.path())
+            .iter()
+            .map(|p| folder_bytes(p))
+            .sum();
+        assert!(bytes <= one * 2, "{bytes} bytes left, cap {}", one * 2);
+        assert!(third.exists(), "the one that just finished stays");
+        assert!(!first.exists(), "the least recently used goes first");
+        assert!(second.exists());
+    }
+
+    #[test]
+    fn an_entry_from_before_quality_reads_as_720() {
+        let cdn = steam_with_four_variants();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache(dir.path());
+        let path = cache
+            .download_movie(&cdn, 10, None, hls::Quality::P720, &master(), HOSTS)
+            .unwrap();
+        // Take the field out of entry.json, as an older daemon wrote it.
+        let file = path.parent().unwrap().join(ENTRY_FILE);
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(json["quality"], "720");
+        json.as_object_mut().unwrap().remove("quality");
+        std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(matches!(
+            at(&cache, hls::Quality::P720),
+            Answer::Complete { .. }
+        ));
+        assert_eq!(at(&cache, hls::Quality::P1080), Answer::Missing);
+    }
+
+    #[test]
+    fn a_download_in_progress_is_told_apart_by_quality() {
+        let cdn = std::sync::Arc::new(FakeCdn::gated(3));
+        // Gated master has two variants; the quality asked for 1080 takes the 528p one.
+        let dir = tempfile::tempdir().unwrap();
+        let cache = std::sync::Arc::new(cache(dir.path()));
+        let worker = {
+            let (cache, cdn) = (std::sync::Arc::clone(&cache), std::sync::Arc::clone(&cdn));
+            std::thread::spawn(move || {
+                cache.download_movie(
+                    cdn.as_ref(),
+                    10,
+                    None,
+                    hls::Quality::P1080,
+                    &master(),
+                    HOSTS,
+                )
+            })
+        };
+        cdn.allow(3);
+        assert!(until(|| matches!(
+            at(&cache, hls::Quality::P1080),
+            Answer::Partial { .. } | Answer::Complete { .. } | Answer::Pending { .. }
+        )));
+        // Another quality of the same movie is not that download.
+        assert_eq!(at(&cache, hls::Quality::P480), Answer::Missing);
+        cdn.allow(1000);
+        worker.join().unwrap().unwrap();
     }
 
     #[test]
@@ -2270,7 +2695,12 @@ pub(crate) mod tests {
             std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
         };
         assert!(until(|| matches!(
-            cache.answer(10, master().as_str(), false),
+            cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false
+            ),
             Answer::Pending { progress: Some(_) }
         )));
         cdn.allow(2);
@@ -2300,7 +2730,12 @@ pub(crate) mod tests {
         for allowed in (2..=16).step_by(2) {
             cdn.allow(allowed);
             for _ in 0..4 {
-                let _ = cache.answer(10, master().as_str(), false);
+                let _ = cache.answer(
+                    10,
+                    master().as_str(),
+                    crate::trailers::hls::Quality::DEFAULT,
+                    false,
+                );
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
@@ -2321,7 +2756,12 @@ pub(crate) mod tests {
             std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
         };
         for _ in 0..6 {
-            let _ = cache.answer(10, master().as_str(), false);
+            let _ = cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false,
+            );
             std::thread::sleep(Duration::from_millis(30));
         }
         std::thread::sleep(Duration::from_millis(300));

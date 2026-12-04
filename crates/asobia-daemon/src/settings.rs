@@ -25,6 +25,7 @@ use serde_json::{Map, Value};
 use crate::log::Log;
 use crate::quiet::QuietSteam;
 use crate::trailers::Trailers;
+use crate::trailers::hls::Quality;
 
 pub struct Settings {
     store: Store,
@@ -114,6 +115,13 @@ impl Settings {
             } else {
                 "settings: trailer downloads off"
             });
+        } else if key == keys::TRAILERS_QUALITY {
+            self.trailers.set_quality(
+                value
+                    .as_str()
+                    .and_then(Quality::from_tag)
+                    .unwrap_or(Quality::DEFAULT),
+            );
         } else if key == keys::PLAY_QUIET_STEAM {
             self.quiet.set_enabled(value.as_bool().unwrap_or(true));
         }
@@ -145,6 +153,19 @@ impl Settings {
         if !on {
             self.log.line("settings: trailer downloads off");
         }
+        // A stored quality that is not one of the three (or nothing) is the default.
+        let quality = self
+            .store
+            .read(|r| r.setting::<Value>(keys::TRAILERS_QUALITY))
+            .ok()
+            .flatten();
+        self.trailers.set_quality(
+            quality
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(Quality::from_tag)
+                .unwrap_or(Quality::DEFAULT),
+        );
         // Anything but a stored `false` (nothing, or a value that does not fit) is the
         // default: on.
         let quiet = self
@@ -227,6 +248,46 @@ mod tests {
             again.get(&["ui.theme".into()]).unwrap()["ui.theme"],
             json!("light")
         );
+    }
+
+    /// `trailers.quality` (1.10) reaches the trailers at once and again after a restart; a
+    /// stored value that is not one of the three is the default, 720.
+    #[test]
+    fn the_trailer_quality_reaches_the_trailers_and_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, trailers) = settings(dir.path());
+        assert_eq!(trailers.quality(), Quality::P720);
+        assert_eq!(s.get(&[]).unwrap()["trailers.quality"], json!("720"));
+        assert_eq!(
+            s.set("trailers.quality", &json!("1080")).unwrap(),
+            json!("1080")
+        );
+        assert_eq!(trailers.quality(), Quality::P1080);
+        assert_eq!(
+            s.set("trailers.quality", &json!("4k")).unwrap_err().kind,
+            "settings.invalid_value"
+        );
+        assert_eq!(
+            trailers.quality(),
+            Quality::P1080,
+            "a refused value changes nothing"
+        );
+        drop(s);
+        let (again, trailers) = settings(dir.path());
+        assert_eq!(
+            trailers.quality(),
+            Quality::P720,
+            "before the stored values are applied"
+        );
+        again.apply_stored();
+        assert_eq!(trailers.quality(), Quality::P1080);
+        again
+            .store
+            .write(|w| w.set_setting("trailers.quality", &json!("2160"), Timestamp::now()))
+            .unwrap();
+        again.apply_stored();
+        assert_eq!(trailers.quality(), Quality::P720);
+        assert_eq!(again.get(&[]).unwrap()["trailers.quality"], json!("720"));
     }
 
     #[test]
