@@ -155,6 +155,50 @@ def picture_shape():
     return pen
 
 
+def pause_shape():
+    """Two upright bars (Material's "pause"), as outlines."""
+    pen = Pen()
+    for x in (6.5, 14):
+        pen.move(x + 1, 5.5).line(x + 2.5, 5.5)
+        pen.arc(x + 2.5, 6.5, 1, 270, 360).line(x + 3.5, 17.5)
+        pen.arc(x + 2.5, 17.5, 1, 0, 90).line(x + 1, 18.5)
+        pen.arc(x + 1, 17.5, 1, 90, 180).line(x, 6.5)
+        pen.arc(x + 1, 6.5, 1, 180, 270)
+        pen.close()
+    return pen
+
+
+def speaker(pen):
+    """A loudspeaker facing right, the body of Material's "volume_up" and "volume_off"."""
+    pen.move(3.5, 9.5).line(7, 9.5).line(11.5, 5.5).line(11.5, 18.5).line(7, 14.5)
+    pen.line(3.5, 14.5)
+    pen.close()
+    return pen
+
+
+def volume_up_shape():
+    """The loudspeaker with two sound waves (Material's "volume_up")."""
+    pen = speaker(Pen())
+    pen.move(11.5 + 4 * math.cos(math.radians(-45)), 12 + 4 * math.sin(math.radians(-45)))
+    pen.arc(11.5, 12, 4, -45, 45)
+    pen.move(11.5 + 8 * math.cos(math.radians(-50)), 12 + 8 * math.sin(math.radians(-50)))
+    pen.arc(11.5, 12, 8, -50, 50)
+    return pen
+
+
+def camera_shape():
+    """A video camera (Material's "videocam"), for "videocam_off" under a slash."""
+    pen = Pen()
+    pen.move(5.5, 6.5).line(13.5, 6.5)
+    pen.arc(13.5, 8.5, 2, 270, 360).line(15.5, 15.5)
+    pen.arc(13.5, 15.5, 2, 0, 90).line(5.5, 17.5)
+    pen.arc(5.5, 15.5, 2, 90, 180).line(3.5, 8.5)
+    pen.arc(5.5, 8.5, 2, 180, 270)
+    pen.close()
+    pen.move(15.5, 10.5).line(20.5, 7.5).line(20.5, 16.5).line(15.5, 13.5)
+    return pen
+
+
 def slash(pen):
     (x0, y0), (x1, y1) = SLASH
     pen.move(x0, y0).line(x1, y1)
@@ -310,6 +354,10 @@ def glyphs():
         "chevron_left": chevron(True),
         "chevron_right": chevron(False),
         "hide_image": with_slash(picture_shape()),
+        "pause": pause_shape(),
+        "volume_up": volume_up_shape(),
+        "volume_off": with_slash(speaker(Pen())),
+        "videocam_off": with_slash(camera_shape()),
     }
 
 

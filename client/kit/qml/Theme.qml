@@ -361,6 +361,23 @@ QtObject {
     readonly property real viewerThumbGap: 6
     readonly property real viewerThumbDim: 0.5
     readonly property real viewerGridCell: 260
+    // A trailer's tile in the mosaic (protocol 1.9): its play badge, at most and at least this
+    // wide, and how much of the tile shows through it.
+    readonly property real mediaPlayBadge: 56
+    readonly property real mediaPlayBadgeSmall: 36
+    readonly property real mediaPlayBadgeOpacity: 0.88
+    // A trailer in the viewer: shown plainly, with square corners (the author, 04.12.2026); this
+    // one token is its corner radius. Its controls' pill lets a little of the video through.
+    readonly property real viewerVideoCorner: 0
+    readonly property real viewerControlsOpacity: 0.92
+    // How much of `scrim` darkens a trailer's still while it says in words why it cannot play.
+    readonly property real viewerVideoDim: 0.62
+    // Paging the viewer by dragging the picture: a drag over this share of the window's width,
+    // or one let go faster than this (px/s), goes on to the next item, any other springs back;
+    // past the first or the last one the picture follows the pointer only this much.
+    readonly property real viewerDragCommit: 0.18
+    readonly property real viewerDragFling: 500
+    readonly property real viewerEdgeResist: 0.3
 
     // ------------------------------------------------------------------ icons (glyph px)
     readonly property real iconExtraSmall: 18
