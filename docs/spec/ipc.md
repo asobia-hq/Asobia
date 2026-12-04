@@ -964,7 +964,7 @@ turns an id into a local file the window only reads.
    under the cap of the URL actually fetched; a movie's still has one URL,
    so `thumb` and `full` give one file. Every ask that misses the cache is
    counted as waiting from the start (also one that only waits for another
-   ask of the same picture): at most 4 pictures download at once, at most 32
+   ask of the same picture): at most 6 pictures download at once (4 before 1.9), at most 32
    asks wait, the next is `net.rate_limited` (a page asks for a dozen
    thumbnails together; this keeps a slow picture from using up a
    connection's 64 request slots). Two asks for one picture make one
@@ -976,7 +976,9 @@ turns an id into a local file the window only reads.
    looked at again and taken when it is a plain folder (before 1.9 the asks
    that lost that race failed). `retry: true` (1.9) is the user's own "try
    again": a failure remembered of that picture is forgotten first; the
-   window sends it only then. Any failure of the source (offline, a status, a
+   window sends it only then. The log has one line per picture kept, in
+   numbers only: its size (thumb or full), kilobytes, how long it took and
+   how long it waited for a place. Any failure of the source (offline, a status, a
    wrong type, too large, cut short) is `net.unavailable`.
 4. **The cache.** `cache/steam-media/<appid>-<16 hex>.<jpg|png|webp>` in the
    data folder, where the hex is the start of the BLAKE3 of the picture's

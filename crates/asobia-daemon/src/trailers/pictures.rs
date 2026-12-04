@@ -62,8 +62,10 @@ use crate::log::Log;
 /// The folder of the pictures, under the data folder.
 pub const FOLDER: [&str; 2] = ["cache", "steam-media"];
 
-/// Downloads at once.
-pub const MAX_ACTIVE: usize = 4;
+/// Downloads at once: as many as the window asks at once (six), so the mosaic's five
+/// thumbnails come together (measured 04.12.2026: with four the fifth waited for one of the
+/// others, some 300 ms more).
+pub const MAX_ACTIVE: usize = 6;
 /// Asks that wait (for a place or for another ask of the same picture)
 /// before the answer is `net.rate_limited`. Under the 64 requests a
 /// connection may run at once, so an ordinary call still gets a slot.
@@ -350,6 +352,7 @@ impl Pictures {
         if self.recently_failed(&key) {
             return Err(RpcError::new(codes::NET_UNAVAILABLE));
         }
+        let asked = Instant::now();
         // Waiting counts from here, also while another ask holds this picture.
         let mut ticket = self.queue()?;
         let lock = {
@@ -365,15 +368,30 @@ impl Pictures {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             }
             ticket.start(cancelled)?;
+            let waited = asked.elapsed();
+            let started = Instant::now();
             let result = self.download(&key, role, url);
-            if let Err(why) = &result {
-                self.log.line(&format!("picture: not kept: {}", why.key));
-                // The switch's refusal and this computer's own trouble are not the picture's.
-                if online() && !why.local {
-                    self.remember_failure(&key);
+            match &result {
+                // One line per picture, in numbers only: how long it took, and how long it
+                // waited for a place first (the author's "why are the screenshots slow?").
+                Ok((_, bytes)) => self.log.line(&format!(
+                    "picture: kept, {}, {} KB in {} ms, waited {} ms",
+                    role.as_str(),
+                    bytes.div_ceil(1024),
+                    started.elapsed().as_millis(),
+                    waited.as_millis()
+                )),
+                Err(why) => {
+                    self.log.line(&format!("picture: not kept: {}", why.key));
+                    // The switch's refusal and this computer's own trouble are not the picture's.
+                    if online() && !why.local {
+                        self.remember_failure(&key);
+                    }
                 }
             }
-            result.map_err(|_| RpcError::new(codes::NET_UNAVAILABLE))
+            result
+                .map(|(path, _)| path)
+                .map_err(|_| RpcError::new(codes::NET_UNAVAILABLE))
         });
         drop(ticket);
         // The last one out takes the lock away (the map stays small).
@@ -421,7 +439,13 @@ impl Pictures {
 
     /// Streams `url` into a draft, checks it and renames it into place.
     /// The error is a machine word for the log.
-    fn download(&self, key: &str, role: MediaSize, url: &HttpsUrl) -> Result<PathBuf, NotKept> {
+    /// The file and its size in bytes.
+    fn download(
+        &self,
+        key: &str,
+        role: MediaSize,
+        url: &HttpsUrl,
+    ) -> Result<(PathBuf, u64), NotKept> {
         self.plain_folder(true)?;
         let draft = self.dir.join(format!("{key}.draft"));
         // A leftover draft, even a hard link to another file, is taken away
@@ -449,12 +473,12 @@ impl Pictures {
                 }
                 sink.inner
                     .sync_all()
-                    .map(|()| kind)
+                    .map(|()| (kind, written))
                     .map_err(|_| NotKept::IO)
             });
         drop(sink);
-        let kind = match finished {
-            Ok(kind) => kind,
+        let (kind, written) = match finished {
+            Ok(done) => done,
             Err(why) => {
                 let _ = std::fs::remove_file(&draft);
                 return Err(why);
@@ -466,7 +490,7 @@ impl Pictures {
             return Err(NotKept::IO);
         }
         self.trim(Some(&path));
-        Ok(path)
+        Ok((path, written))
     }
 
     /// Takes the oldest of the daemon's picture files away until the folder
