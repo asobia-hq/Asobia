@@ -639,11 +639,13 @@ Item {
         onActionTriggered: page.shell.addGame.pick()
     }
 
-    // ---- the top bar: the search bar over the grid (the window buttons are the shell's)
+    // ---- the top bar: the search bar floats over the grid (the window buttons are the shell's)
     //
-    // At rest it has no band of its own. Once something has scrolled in under the bar, the bar
-    // takes a surface of its own (as every page's top bar does, kit TopBar), so no cover ever
-    // shows under the search bar or the window's buttons, and the pills cast a soft shadow. The bar is the window's drag area too (Main.qml): its empty parts
+    // No band of its own: the cards scroll on under it and show around the pills (the author's
+    // call, 04.12.2026: no surface on scroll, unlike other pages' top bars). Once
+    // something has scrolled in under the bar, the pills cast a soft shadow, and the buttons on
+    // the right get a pill of their own (they have no container at rest), so both stay
+    // readable over covers. The bar is the window's drag area too (Main.qml): its empty parts
     // move the window, the pills and buttons stay the app's. It takes the hover from what lies
     // under it, so a card half under the bar does not light up through it.
     Item {
@@ -658,17 +660,6 @@ Item {
             motion: "effectsDefault"
             target: page.underBar ? 1 : 0
             onTargetChanged: if (Theme.reducedMotion) snap()
-        }
-        Surface {
-            anchors.fill: parent
-            // M3: a top app bar takes surfaceContainer once content scrolls under it.
-            role: "surfaceContainer"
-            topLeftRadius: Theme.cornerExtraLarge
-            topRightRadius: Theme.cornerExtraLarge
-            bottomLeftRadius: 0
-            bottomRightRadius: 0
-            opacity: barLift.value
-            visible: opacity > 0.01
         }
         RectangularShadow {
             x: search.x
