@@ -28,7 +28,9 @@
 //! once, also by asks that were already waiting. A failure of this computer
 //! (the cache folder, the disk) is not: nothing was asked of the store, and the
 //! next ask tries again. A user's own "try again" (`game.media`'s `retry`,
-//! protocol 1.9) forgets the failure of that picture first ([`Pictures::forget_failure`]).
+//! protocol 1.9) forgets the failure of that picture, under the picture's own lock, so
+//! asks that come together make one try; and only once per [`RETRY_EVERY`] for a picture
+//! (a click at human speed always passes, a loop of them does not reach the CDN).
 //!
 //! **The folders are made by whoever comes first** (the author's run of
 //! 04.12.2026: four downloads at once into a cache folder not there yet, and the
@@ -72,6 +74,8 @@ pub const MAX_ACTIVE: usize = 6;
 pub const MAX_WAITING: usize = 32;
 /// How long a failed picture is not asked again.
 pub const FAILED_FOR: Duration = Duration::from_secs(60);
+/// The least time between two "try again"s that go to the network, per picture.
+pub const RETRY_EVERY: Duration = Duration::from_secs(5);
 /// A draft this old is a leftover of a download that died.
 const STALE_DRAFT: Duration = Duration::from_secs(10 * 60);
 /// The most failures remembered.
@@ -233,6 +237,10 @@ pub struct Pictures {
     /// (downloading now, waiting).
     load: Mutex<(usize, usize)>,
     failed: Mutex<HashMap<String, Instant>>,
+    /// When each picture's last "try again" went out.
+    retried: Mutex<HashMap<String, Instant>>,
+    /// See [`RETRY_EVERY`] (tests shorten it).
+    retry_every: Duration,
     /// Two trims at once would both count the same overage.
     trimming: Mutex<()>,
 }
@@ -248,6 +256,8 @@ impl Pictures {
             asking: Mutex::new(HashMap::new()),
             load: Mutex::new((0, 0)),
             failed: Mutex::new(HashMap::new()),
+            retried: Mutex::new(HashMap::new()),
+            retry_every: RETRY_EVERY,
             trimming: Mutex::new(()),
         }
     }
@@ -300,13 +310,21 @@ impl Pictures {
         Ok(())
     }
 
-    /// Forgets that the picture at `url` failed (the user asked for it again).
-    pub fn forget_failure(&self, appid: u32, url: &HttpsUrl) {
-        let key = Self::stem(appid, url);
-        self.failed
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&key);
+    /// Whether a "try again" of the picture `key` may go to the network now: the first one,
+    /// or one [`Pictures::retry_every`] after the last that did. Called under the picture's lock.
+    fn retry_allowed(&self, key: &str) -> bool {
+        let mut retried = self.retried.lock().unwrap_or_else(|p| p.into_inner());
+        if retried
+            .get(key)
+            .is_some_and(|at| at.elapsed() < self.retry_every)
+        {
+            return false;
+        }
+        if retried.len() >= MAX_FAILED {
+            retried.clear();
+        }
+        retried.insert(key.to_owned(), Instant::now());
+        true
     }
 
     /// The file of the picture at `url` when it is in the cache, looked at
@@ -334,7 +352,8 @@ impl Pictures {
         })
     }
 
-    /// The picture at `url`, downloaded when it is not in the cache. `online`
+    /// The picture at `url`, downloaded when it is not in the cache. `retry`: the user's own
+    /// "try again", which forgets a remembered failure once per [`RETRY_EVERY`]. `online`
     /// is asked after a failure: a failure while the switch is off is the
     /// switch's, not the picture's, and is not remembered.
     pub fn get(
@@ -342,6 +361,7 @@ impl Pictures {
         appid: u32,
         url: &HttpsUrl,
         role: MediaSize,
+        retry: bool,
         online: &dyn Fn() -> bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<PathBuf, RpcError> {
@@ -349,7 +369,8 @@ impl Pictures {
             return Ok(path);
         }
         let key = Self::stem(appid, url);
-        if self.recently_failed(&key) {
+        // A retry is decided under the lock below, where asks that came together are in line.
+        if !retry && self.recently_failed(&key) {
             return Err(RpcError::new(codes::NET_UNAVAILABLE));
         }
         let asked = Instant::now();
@@ -363,6 +384,12 @@ impl Pictures {
             // Another ask may have downloaded it, or failed to, meanwhile.
             if let Some(path) = self.cached(appid, url, role) {
                 return Ok(path);
+            }
+            if retry && online() && self.retry_allowed(&key) {
+                self.failed
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&key);
             }
             if self.recently_failed(&key) {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
@@ -703,7 +730,7 @@ mod tests {
     }
 
     fn get(p: &Pictures, role: MediaSize, raw: &str) -> Result<PathBuf, RpcError> {
-        p.get(7, &url(raw), role, &|| true, &|| false)
+        p.get(7, &url(raw), role, false, &|| true, &|| false)
     }
 
     fn numbered(n: u32) -> String {
@@ -854,7 +881,7 @@ mod tests {
     fn a_failure_is_remembered_but_not_while_the_network_is_off() {
         let (_dir, cdn, p) = setup(PictureCaps::default());
         let ask = |raw: &str, online: bool| {
-            p.get(7, &url(raw), MediaSize::Thumb, &move || online, &|| false)
+            p.get(7, &url(raw), MediaSize::Thumb, false, &move || online, &|| false)
         };
         // Nothing is planted: 404.
         assert!(ask(U1, true).is_err());
@@ -924,8 +951,66 @@ mod tests {
         assert!(get(&p, MediaSize::Thumb, U1).is_err());
         assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
         // The user pressed the tile: forgotten, asked, kept.
-        p.forget_failure(7, &url(U1));
-        assert!(get(&p, MediaSize::Thumb, U1).is_ok());
+        assert!(retry(&p, U1).is_ok());
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 2);
+    }
+
+    fn retry(p: &Pictures, raw: &str) -> Result<PathBuf, RpcError> {
+        p.get(7, &url(raw), MediaSize::Thumb, true, &|| true, &|| false)
+    }
+
+    #[test]
+    fn rapid_retries_of_a_missing_picture_reach_the_cdn_once_per_interval() {
+        let (_dir, cdn, mut p) = setup(PictureCaps::default());
+        p.retry_every = Duration::from_millis(300);
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
+        // The first retry goes out (and fails again); the loop after it does not.
+        for _ in 0..20 {
+            assert!(retry(&p, U1).is_err());
+        }
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 2);
+        // After the interval a click fetches again.
+        std::thread::sleep(Duration::from_millis(350));
+        assert!(retry(&p, U1).is_err());
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 3);
+    }
+
+    #[test]
+    fn retries_that_come_together_make_one_fetch() {
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        let p = Arc::new(p);
+        cdn.block.store(true, Ordering::Release);
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let p = Arc::clone(&p);
+                std::thread::spawn(move || retry(&p, U1).is_err())
+            })
+            .collect();
+        loop {
+            let (active, waiting) = *p.load.lock().unwrap();
+            if active + waiting >= 6 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cdn.block.store(false, Ordering::Release);
+        for h in handles {
+            assert!(h.join().unwrap());
+        }
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn a_retry_with_the_network_off_forgets_nothing_and_fetches_nothing() {
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        let off = p.get(7, &url(U1), MediaSize::Thumb, true, &|| false, &|| false);
+        assert!(off.is_err());
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
+        // The retry slot was not spent: the first retry online still goes out.
+        assert!(retry(&p, U1).is_err());
         assert_eq!(cdn.asked.load(Ordering::Acquire), 2);
     }
 
@@ -1186,7 +1271,7 @@ mod tests {
         // Every place taken, then an ask that is cancelled while it waits.
         p.load.lock().unwrap().0 = MAX_ACTIVE;
         let err = p
-            .get(7, &url(U1), MediaSize::Thumb, &|| true, &|| true)
+            .get(7, &url(U1), MediaSize::Thumb, false, &|| true, &|| true)
             .unwrap_err();
         assert_eq!(err.kind, codes::CANCELLED.kind);
         assert_eq!(cdn.asked.load(Ordering::Acquire), 0);

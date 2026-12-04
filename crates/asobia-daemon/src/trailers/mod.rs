@@ -342,10 +342,7 @@ impl Trailers {
         if !online {
             return Err(RpcError::new(codes::NET_UNAVAILABLE));
         }
-        if retry {
-            pictures.forget_failure(app, &url);
-        }
-        pictures.get(app, &url, role, &|| self.downloads_on(), cancelled)
+        pictures.get(app, &url, role, retry, &|| self.downloads_on(), cancelled)
     }
 
     /// The store's movie `movie` (`m<n>`, from `game.about`'s list) of a Steam

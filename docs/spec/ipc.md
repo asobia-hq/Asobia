@@ -975,7 +975,10 @@ turns an id into a local file the window only reads.
    made by whichever ask comes first: one that another ask made meanwhile is
    looked at again and taken when it is a plain folder (before 1.9 the asks
    that lost that race failed). `retry: true` (1.9) is the user's own "try
-   again": a failure remembered of that picture is forgotten first; the
+   again": a failure remembered of that picture is forgotten first, under the
+   picture's own lock (retries that come together make one fetch), and at most once every
+   5 seconds per picture (a retry inside that time is answered as a plain ask: from the
+   remembered failure, no fetch; not while the network is switched off); the
    window sends it only then. The log has one line per picture kept, in
    numbers only: its size (thumb or full), kilobytes, how long it took and
    how long it waited for a place. Any failure of the source (offline, a status, a
