@@ -40,6 +40,7 @@ Item {
     // The open game, and its copies with what can be done with them (parts/SaveCopies.qml).
     property string openId: ""
     readonly property alias copiesOf: copiesOf
+    readonly property alias view: view
     readonly property alias places: copiesOf.places
     readonly property alias copies: copiesOf.copies
     readonly property alias askingId: copiesOf.askingId
@@ -108,50 +109,9 @@ Item {
         return qsTrId("saves.copies", game.copies) + " · " + Format.lastPlayed(new Date(game.last_at).getTime() / 1000)
                + " · " + Format.bytes(game.bytes)
     }
-    // A rule as people read it: the folder's name for the placeholder, then the rest.
-    function placeName(rule) {
-        const parts = rule.split("/")
-        const names = {
-            //% "Documents"
-            "<winDocuments>": qsTrId("saves.place.documents"),
-            //% "AppData › Roaming"
-            "<winAppData>": qsTrId("saves.place.appdata_roaming"),
-            //% "AppData › Local"
-            "<winLocalAppData>": qsTrId("saves.place.appdata_local"),
-            //% "AppData › LocalLow"
-            "<winLocalAppDataLow>": qsTrId("saves.place.appdata_locallow"),
-            //% "Your user folder"
-            "<home>": qsTrId("saves.place.home"),
-            //% "The game's folder"
-            "<base>": qsTrId("saves.place.base"),
-            //% "Steam's folder"
-            "<root>": qsTrId("saves.place.root"),
-            //% "Public folder"
-            "<winPublic>": qsTrId("saves.place.public"),
-            //% "ProgramData"
-            "<winProgramData>": qsTrId("saves.place.programdata")
-        }
-        //% "your account"
-        const account = "‹" + qsTrId("saves.place.account") + "›"
-        const shown = parts.map((p, i) => i === 0 ? (names[p] || p)
-                                         : p.replace(/<storeUserId>/g, account)
-                                            //% "game id"
-                                            .replace(/<storeGameId>/g, "‹" + qsTrId("saves.place.game_id") + "›")
-                                            //% "game"
-                                            .replace(/<game>/g, "‹" + qsTrId("saves.place.game") + "›"))
-        return shown.join(" › ")
-    }
-    function sourceName(source) {
-        switch (source) {
-        //% "from Steam Cloud"
-        case "steam_cloud": return qsTrId("saves.source.steam_cloud")
-        //% "from the ludusavi list"
-        case "ludusavi": return qsTrId("saves.source.ludusavi")
-        //% "set by you"
-        case "user": return qsTrId("saves.source.user")
-        }
-        return ""
-    }
+    // A rule and its source in words (Format.placeName, Format.sourceName).
+    function placeName(rule) { return Format.placeName(rule) }
+    function sourceName(source) { return Format.sourceName(source) }
     readonly property bool fromLudusavi: places !== null
                                          && places.rules.some(r => r.sources.indexOf("ludusavi") >= 0)
 
@@ -248,66 +208,9 @@ Item {
             topPadding: 16
             bottomPadding: 24
 
-            SectionHeader {
+            SavePlaces {
                 width: parent.width
-                icon: "folder_open"
-                //% "Where the saves are"
-                title: qsTrId("saves.where")
-            }
-            M3Text {
-                width: parent.width
-                visible: page.places !== null && page.places.rules.length === 0
-                role: "bodyLarge"
-                wrapMode: Text.WordWrap
-                //% "I don't know where this game keeps its saves yet, so I cannot make copies of them."
-                text: qsTrId("saves.where_unknown")
-            }
-            Repeater {
-                model: page.places ? page.places.rules : []
-                delegate: Column {
-                    id: place
-                    required property var modelData
-                    width: parent.width
-                    spacing: 6
-                    M3Text {
-                        width: parent.width
-                        role: "bodyLarge"
-                        wrapMode: Text.WrapAnywhere
-                        text: page.placeName(place.modelData.rule)
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: text
-                    }
-                    Row {
-                        spacing: 8
-                        Repeater {
-                            model: place.modelData.sources
-                            delegate: InfoChip {
-                                required property string modelData
-                                icon: modelData === "user" ? "tune" : (modelData === "steam_cloud" ? "cloud_sync" : "extension")
-                                label: page.sourceName(modelData)
-                                visible: label !== ""
-                            }
-                        }
-                    }
-                }
-            }
-            M3Text {
-                width: parent.width
-                visible: page.places !== null && page.places.steam_partial
-                role: "bodyMedium"
-                color: Theme.contentSurfaceVariant
-                wrapMode: Text.WordWrap
-                //% "Steam Cloud names a few more places I cannot read, so a copy may miss some files."
-                text: qsTrId("saves.steam_partial")
-            }
-            M3Text {
-                width: parent.width
-                visible: page.fromLudusavi
-                role: "bodySmall"
-                color: Theme.contentSurfaceVariant
-                wrapMode: Text.WordWrap
-                //% "The ludusavi list is made from PCGamingWiki data (CC BY-NC-SA)."
-                text: qsTrId("saves.ludusavi_credit")
+                places: page.places
             }
 
             Item { width: 1; height: 8 }

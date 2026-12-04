@@ -211,4 +211,50 @@ QtObject {
         const encoded = p.split("/").map(encodeURIComponent).join("/").replace(/^([A-Za-z])%3A/, "$1:")
         return (share ? "file://" : "file:///") + encoded
     }
+
+    // Where a game keeps its saves (the Saves page, the game page's Saves tab).
+    // A rule as people read it: the folder's name for the placeholder, then the rest.
+    function placeName(rule) {
+        const parts = rule.split("/")
+        const names = {
+            //% "Documents"
+            "<winDocuments>": qsTrId("saves.place.documents"),
+            //% "AppData › Roaming"
+            "<winAppData>": qsTrId("saves.place.appdata_roaming"),
+            //% "AppData › Local"
+            "<winLocalAppData>": qsTrId("saves.place.appdata_local"),
+            //% "AppData › LocalLow"
+            "<winLocalAppDataLow>": qsTrId("saves.place.appdata_locallow"),
+            //% "Your user folder"
+            "<home>": qsTrId("saves.place.home"),
+            //% "The game's folder"
+            "<base>": qsTrId("saves.place.base"),
+            //% "Steam's folder"
+            "<root>": qsTrId("saves.place.root"),
+            //% "Public folder"
+            "<winPublic>": qsTrId("saves.place.public"),
+            //% "ProgramData"
+            "<winProgramData>": qsTrId("saves.place.programdata")
+        }
+        //% "your account"
+        const account = "‹" + qsTrId("saves.place.account") + "›"
+        const shown = parts.map((p, i) => i === 0 ? (names[p] || p)
+                                         : p.replace(/<storeUserId>/g, account)
+                                            //% "game id"
+                                            .replace(/<storeGameId>/g, "‹" + qsTrId("saves.place.game_id") + "›")
+                                            //% "game"
+                                            .replace(/<game>/g, "‹" + qsTrId("saves.place.game") + "›"))
+        return shown.join(" › ")
+    }
+    function sourceName(source) {
+        switch (source) {
+        //% "from Steam Cloud"
+        case "steam_cloud": return qsTrId("saves.source.steam_cloud")
+        //% "from the ludusavi list"
+        case "ludusavi": return qsTrId("saves.source.ludusavi")
+        //% "set by you"
+        case "user": return qsTrId("saves.source.user")
+        }
+        return ""
+    }
 }

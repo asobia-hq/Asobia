@@ -69,10 +69,13 @@ client/
     parts/MediaPictures.qml a game's pictures asked from the daemon by id (game.media), a few at a time
     parts/SaveCopies.qml    one game's save copies and their actions (the Saves page and the Saves tab)
     parts/CopyList.qml      those copies as rows, with Pin and Put back (asked first)
+    parts/SavePlaces.qml    where a game keeps its saves, in words (the Saves page and the Saves tab)
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
     qml/Theme.qml           every token: colour roles, corners, motion, type, timing
     qml/Spring.qml          the only way anything moves
     qml/Surface.qml         every pane and container
+    qml/PaneLayout.qml      a page's breakpoint, margins and panes (Material 3's layout of May 2026)
+    qml/TopBar.qml          a page's top bar: back, title, actions; a surface once content scrolls under it
     qml/VideoSurface.qml    muted looping video clipped to a rounded shape (trailers)
     qml/VideoLayer.qml      its player, loaded on demand (the kit's only Qt Multimedia import)
     shaders/roundclip.frag  the clip, compiled with Qt's qsb by kit/build.rs
