@@ -323,6 +323,59 @@ QtObject {
     readonly property int weightFallbackTitle: 760
     readonly property int weightEmptyTitle: 700
 
+    // ------------------------------------------------------------------ adaptive layout (px)
+    // Material 3's layout rules as published in May 2026 (breakpoints, panes, margins, the
+    // spacing scale). Pages take their margins and pane sizes from the kit's PaneLayout, which
+    // reads these; no page keeps a side margin or a width cap of its own.
+    //
+    // The spacing scale: space100 is the 8 px base unit; 2, 4, 6 and 10 only inside components.
+    readonly property real space0: 0
+    readonly property real space25: 2
+    readonly property real space50: 4
+    readonly property real space75: 6
+    readonly property real space100: 8
+    readonly property real space125: 10
+    readonly property real space150: 12
+    readonly property real space175: 14
+    readonly property real space200: 16
+    readonly property real space250: 20
+    readonly property real space300: 24
+    readonly property real space400: 32
+    readonly property real space450: 36
+    readonly property real space500: 40
+    readonly property real space600: 48
+    readonly property real space700: 56
+    readonly property real space800: 64
+    readonly property real space900: 72
+    // Breakpoints, by the window's width (not the pane's): expanded from 840, large from
+    // 1200, extra-large from 1600. The window is never narrower than 960, so compact and
+    // medium do not happen.
+    readonly property real breakpointExpanded: 840
+    readonly property real breakpointLarge: 1200
+    readonly property real breakpointExtraLarge: 1600
+    // The margin between the content pane's edges and what stands in it, the same on every
+    // page. M3 gives 24 from expanded up and lets a product pick its own value if it keeps
+    // one everywhere; this is the one closest to the look before (side margins of 28 to 64
+    // that grew with the window). The window's buttons line up with it too (Main.qml).
+    readonly property real paneMargin: space500
+    // Between two panes side by side, and between the two columns of a divided pane.
+    readonly property real paneSpacer: space300
+    // A fixed pane (the game page's ledger): 360 at expanded, 412 at large and extra-large.
+    readonly property real paneFixedExpanded: 360
+    readonly property real paneFixedLarge: 412
+    // A flexible pane narrower than this does not keep a fixed pane beside it: the fixed one
+    // goes below it instead (reflow).
+    readonly property real panePrimaryMin: 560
+    // A pane is divided into two columns at extra-large only when each column gets this much.
+    readonly property real paneColumnMin: 440
+    // Running text (a description, a note) stops at this width: about 60 characters of body
+    // text in a line (M3: 40 to 60; the layout probe logs the count, 04.12.2026: 7.4 px a
+    // character of an English description); it still starts on its pane's leading edge.
+    readonly property real readingWidth: 448
+    // The game page's hero never grows taller than this, so on a tall window the tabs and
+    // the start of their content show on the first screen.
+    readonly property real heroMaxHeight: 760
+
     // ------------------------------------------------------------------ layout (px)
     readonly property real cardTextHeight: 54          // title and fact under a cover
     readonly property real cardCaptionGap: 8           // from a cover down to its title
