@@ -406,28 +406,26 @@ impl Trailers {
             return Err(invalid());
         };
         let online = self.downloads_on();
-        // With the network off, only what is whole in the cache plays, also when the store's
-        // answer it came from has expired; the window asked for this one, so it hears why not.
-        let offline = |media: &Arc<MediaCache>| {
-            media
-                .complete_offline(app, Some(n), quality)
-                .and_then(|(path, height)| self.shown(Answer::Complete { path, height }))
-                .ok_or_else(|| RpcError::new(codes::NET_UNAVAILABLE))
-        };
+        let language = store::steam_language(lang);
+        // With the network off, only what is whole in the cache plays (see `offline`); the
+        // window asked for this one, so it hears why not.
+        let unavailable = || RpcError::new(codes::NET_UNAVAILABLE);
         let source = match self.store.movie_url(appid, lang, n, online, cancelled) {
             Ok(source) => source.ok_or_else(invalid)?,
             Err(e) if !online => {
-                return self.media.as_ref().map_or(Err(e), offline);
+                let Some(media) = self.media.as_ref() else {
+                    return Err(e);
+                };
+                return self
+                    .offline(media, app, Some(n), language, quality, None)
+                    .ok_or_else(unavailable);
             }
             Err(e) => return Err(e),
         };
         let Some(media) = self.media.as_ref() else {
             return Ok(TrailerAnswer::None);
         };
-        if !online {
-            return offline(media);
-        }
-        self.serve(app, Some(n), &source, quality, playing, media)
+        self.serve(app, Some(n), language, &source, quality, playing, media)
     }
 
     /// The trailer of a Steam app; see the module docs. `playing`: the window
@@ -452,22 +450,32 @@ impl Trailers {
         let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
             return Ok(TrailerAnswer::None);
         };
-        self.serve(appid, None, &source, quality, playing, media)
+        self.serve(appid, None, "", &source, quality, playing, media)
     }
 
     /// The answer for the trailer at `source` (the game's own, or its store
     /// movie `movie`) in `quality`: what the cache has, else a download started (at most
     /// [`MAX_DOWNLOADS`] at once), or a failure remembered.
+    #[expect(clippy::too_many_arguments, reason = "one request, as it came")]
     fn serve(
         &self,
         appid: u32,
         movie: Option<u32>,
+        lang: &str,
         source: &str,
         quality: Quality,
         playing: bool,
         media: &Arc<MediaCache>,
     ) -> Result<TrailerAnswer, RpcError> {
-        if let Some(answer) = self.shown(media.answer(appid, source, quality, playing)) {
+        media.bind(appid, movie, lang, quality, source);
+        let answer = media.answer(appid, source, quality, playing);
+        // The switch is looked at when the answer is chosen, not only when the request came: a
+        // wait for the store may have been long, and with downloads off nothing that is still
+        // coming is handed out (no partial file, no `pending`).
+        if !self.downloads_on() {
+            return self.offline_result(media, appid, movie, lang, quality, Some(source));
+        }
+        if let Some(answer) = self.shown(answer) {
             return Ok(answer);
         }
         let Some(url) = HttpsUrl::new(source, VIDEO_HOSTS) else {
@@ -489,6 +497,11 @@ impl Trailers {
             .count();
         if running >= MAX_DOWNLOADS {
             return Ok(pending);
+        }
+        // And again where the download is registered, under the lock `set_downloads` clears.
+        if !self.downloads_on() {
+            drop(jobs);
+            return self.offline_result(media, appid, movie, lang, quality, Some(source));
         }
         jobs.insert(key.clone(), (appid, Job::Running));
         drop(jobs);
@@ -540,17 +553,54 @@ impl Trailers {
         }
     }
 
-    /// The trailer of `appid` from the cache only (the network switch is
-    /// off): a complete entry, found by the game and the quality alone (the store's answer
-    /// it came from may have expired, and a whole file still plays). Never a download
-    /// under way (no partial file, no `pending`); nothing goes out, nothing starts.
+    /// What plays with the network off: a complete entry of the file the request is for,
+    /// found by its URL when a fresh store answer names it (`known`), else by the file the
+    /// request (game, movie, language, quality) was last bound to, which is what still
+    /// works once the answer has expired, in the language it was asked in and whichever game
+    /// downloaded the file. Never a download under way (no partial file, no `pending`).
+    fn offline(
+        &self,
+        media: &Arc<MediaCache>,
+        appid: u32,
+        movie: Option<u32>,
+        lang: &str,
+        quality: Quality,
+        known: Option<&str>,
+    ) -> Option<TrailerAnswer> {
+        let source = match known {
+            Some(source) => source.to_owned(),
+            None => media.bound_source(appid, movie, lang, quality)?,
+        };
+        let (path, height) = media.complete_by_source(&source, quality)?;
+        self.shown(Answer::Complete { path, height })
+    }
+
+    /// [`Trailers::offline`] as the answer of a request: nothing for the game's own trailer,
+    /// `net.unavailable` for a movie the window asked for by id.
+    fn offline_result(
+        &self,
+        media: &Arc<MediaCache>,
+        appid: u32,
+        movie: Option<u32>,
+        lang: &str,
+        quality: Quality,
+        known: Option<&str>,
+    ) -> Result<TrailerAnswer, RpcError> {
+        match self.offline(media, appid, movie, lang, quality, known) {
+            Some(answer) => Ok(answer),
+            None if movie.is_some() => Err(RpcError::new(codes::NET_UNAVAILABLE)),
+            None => Ok(TrailerAnswer::None),
+        }
+    }
+
+    /// The trailer of `appid` from the cache only (the network switch is off); nothing goes
+    /// out, nothing starts.
     fn cached_trailer(&self, appid: &str, quality: Quality) -> TrailerAnswer {
-        let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
+        let known = self.store.cached_only(appid).flatten();
+        let (Some(media), Ok(app)) = (self.media.as_ref(), appid.parse::<u32>()) else {
             return TrailerAnswer::None;
         };
-        media
-            .complete_offline(appid, None, quality)
-            .and_then(|(path, height)| self.shown(Answer::Complete { path, height }))
+        self.offline(media, app, None, "", quality, known.as_deref())
             .unwrap_or(TrailerAnswer::None)
     }
 
@@ -1123,6 +1173,82 @@ mod tests {
             Some(whole)
         );
         assert_eq!(fake.cdn.asked.load(Ordering::Acquire), asked);
+    }
+
+    /// The game's own trailer and its movie are one file, and a demo uses it too: with the
+    /// store's answers gone and the daemon restarted, every one of them still finds it, offline,
+    /// by what it was bound to (item 1 of the second review).
+    #[test]
+    fn requests_that_share_a_file_all_find_it_offline_by_their_bindings() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeMovies::new();
+        let log = Arc::new(Log::open(dir.path(), false));
+        let one = {
+            let trailers = Trailers::new(fake.clone(), Some(dir.path()), Arc::clone(&log));
+            let one = movie_complete(&trailers, "m1").unwrap();
+            // The game's own trailer is movie 1's file: found, not downloaded again.
+            assert_eq!(wait_complete(&trailers, "20"), Some(one.clone()));
+            one
+        };
+        std::fs::remove_dir_all(dir.path().join("cache")).unwrap();
+        let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
+        trailers.set_downloads(false);
+        let asked = fake.urls.lock().unwrap().len();
+        assert_eq!(
+            complete_path(&movie(&trailers, "m1").unwrap()),
+            Some(one.clone())
+        );
+        assert_eq!(
+            complete_path(&trailers.of_steam_app("20", None, false, &|| false).unwrap()),
+            Some(one)
+        );
+        // Another language of the same movie was never asked: not this file by luck.
+        assert_eq!(
+            trailers
+                .movie_of_steam_app("20", Some("ru"), "m1", None, false, &|| false)
+                .unwrap_err()
+                .kind,
+            "net.unavailable"
+        );
+        assert_eq!(fake.urls.lock().unwrap().len(), asked);
+    }
+
+    /// The store's answer fetched fresh while the switch is turned off, before the answer is
+    /// chosen: no `pending`, no download, nothing asked of the CDN.
+    #[test]
+    fn turning_downloads_off_while_the_store_answers_hands_out_nothing() {
+        struct Flipping {
+            inner: FakeSteam,
+            trailers: Mutex<Option<Arc<Trailers>>>,
+        }
+        impl Fetch for Flipping {
+            fn get(&self, url: &HttpsUrl, max: u64) -> Result<Vec<u8>, NetError> {
+                let body = self.inner.get(url, max);
+                if url.as_str().contains("appdetails")
+                    && let Some(t) = self.trailers.lock().unwrap().clone()
+                {
+                    t.set_downloads(false);
+                }
+                body
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Flipping {
+            inner: FakeSteam {
+                cdn: FakeCdn::steam_like(),
+            },
+            trailers: Mutex::new(None),
+        });
+        let log = Arc::new(Log::open(dir.path(), false));
+        let trailers = Arc::new(Trailers::new(fake.clone(), Some(dir.path()), log));
+        *fake.trailers.lock().unwrap() = Some(Arc::clone(&trailers));
+        assert_eq!(
+            trailers.of_steam_app("10", None, false, &|| false).unwrap(),
+            TrailerAnswer::None
+        );
+        assert_eq!(fake.inner.cdn.asked.load(Ordering::Acquire), 0);
+        assert!(trailers.jobs.lock().unwrap().is_empty());
+        *fake.trailers.lock().unwrap() = None;
     }
 
     /// With downloads off a download under way is not handed out: no partial file, no

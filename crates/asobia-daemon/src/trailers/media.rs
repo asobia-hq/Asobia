@@ -156,6 +156,19 @@ const LEGACY_STALE: Duration = Duration::from_secs(3600);
 /// (Windows refuses to rename over a file another program has open).
 const REWRITE_PATIENCE: Duration = Duration::from_millis(250);
 
+/// The file of the bindings in the cache folder.
+const BINDINGS_FILE: &str = "bindings.json";
+/// The most bindings kept, and the most bytes read back.
+const MAX_BINDINGS: usize = 2048;
+const MAX_BINDINGS_BYTES: u64 = 1024 * 1024;
+
+/// The key of a binding: game, movie (`own`: the game's own trailer), the store's name of
+/// the language the movie was asked in (empty for the own trailer) and quality.
+fn binding_key(appid: u32, movie: Option<u32>, lang: &str, quality: hls::Quality) -> String {
+    let movie = movie.map_or_else(|| "own".to_owned(), |n| n.to_string());
+    format!("{appid}/{movie}/{lang}/{}", quality.tag())
+}
+
 /// How long a finished download keeps trying to write the end of its views (while a window
 /// holds a playlist open) before it lets go of the folder.
 const CLOSING_PATIENCE: Duration = Duration::from_secs(10 * 60);
@@ -444,6 +457,11 @@ pub struct MediaCache {
     /// while they downloaded): an entry from an earlier run is read once before it is served,
     /// so a piece cut short whose size `entry.json` recorded is not played.
     verified: Mutex<std::collections::HashSet<String>>,
+    /// Which file each (game, movie, language, quality) was last asked for: the key
+    /// [`binding_key`], the source URL. Kept in `bindings.json` in the cache folder, so with
+    /// the store's answer gone a request still finds the file it is bound to, whichever game
+    /// or language downloaded it first.
+    bindings: Mutex<Option<std::collections::BTreeMap<String, String>>>,
 }
 
 impl MediaCache {
@@ -457,6 +475,7 @@ impl MediaCache {
             closing: Mutex::new(Vec::new()),
             rate: Mutex::new(None),
             verified: Mutex::new(std::collections::HashSet::new()),
+            bindings: Mutex::new(None),
         }
     }
 
@@ -575,16 +594,67 @@ impl MediaCache {
             .or_else(|| self.find_complete(None, &wanted))
     }
 
-    /// The game's complete entry of its store movie `movie` (`None`: its own trailer) in
-    /// `quality`, whatever URL it came from: with the network off the store's answer may
-    /// have expired, and what is whole on disk still plays. Marks it played now.
-    pub fn complete_offline(
+    /// The complete entry of `source` in `quality`, whichever game downloaded it (what a
+    /// request plays offline once its source is known). Marks it played now.
+    pub fn complete_by_source(
+        &self,
+        source: &str,
+        quality: hls::Quality,
+    ) -> Option<(PathBuf, Option<u32>)> {
+        self.find_complete(None, &|e| e.source == source && e.asked() == quality)
+    }
+
+    /// Remembers that (`appid`, `movie`, `lang`, `quality`) is the file at `source`.
+    /// Written only when it changed.
+    pub fn bind(
         &self,
         appid: u32,
         movie: Option<u32>,
+        lang: &str,
         quality: hls::Quality,
-    ) -> Option<(PathBuf, Option<u32>)> {
-        self.find_complete(Some(appid), &|e| e.movie == movie && e.asked() == quality)
+        source: &str,
+    ) {
+        let key = binding_key(appid, movie, lang, quality);
+        let mut map = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
+        let map = map.get_or_insert_with(|| self.read_bindings());
+        if map.get(&key).is_some_and(|s| s == source) {
+            return;
+        }
+        if map.len() >= MAX_BINDINGS {
+            map.clear();
+        }
+        map.insert(key, source.to_owned());
+        // A binding that cannot be written is only forgotten at the next start.
+        let Ok(json) = serde_json::to_vec(&*map) else {
+            return;
+        };
+        if let Ok(root) = cache_files::make_root(&self.data_dir) {
+            let _ = write_whole(&root, BINDINGS_FILE, &json, REWRITE_PATIENCE);
+        }
+    }
+
+    /// The source URL that (`appid`, `movie`, `lang`, `quality`) was last bound to.
+    pub fn bound_source(
+        &self,
+        appid: u32,
+        movie: Option<u32>,
+        lang: &str,
+        quality: hls::Quality,
+    ) -> Option<String> {
+        let key = binding_key(appid, movie, lang, quality);
+        let mut map = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
+        map.get_or_insert_with(|| self.read_bindings())
+            .get(&key)
+            .cloned()
+    }
+
+    fn read_bindings(&self) -> std::collections::BTreeMap<String, String> {
+        self.open_root()
+            .ok()
+            .flatten()
+            .and_then(|root| read_small(&root, BINDINGS_FILE, MAX_BINDINGS_BYTES))
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
     }
 
     /// The newest complete entry that passes every check and that `wanted` accepts (of the
@@ -2333,6 +2403,46 @@ pub(crate) mod tests {
 
     fn root_path_of(data: &Path) -> PathBuf {
         root(data)
+    }
+
+    /// What a request was last bound to follows its game, movie, language and quality, is
+    /// found by another game's request for the same file, and survives a restart.
+    #[test]
+    fn bindings_find_a_shared_file_in_the_language_asked_and_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        let q = crate::trailers::hls::Quality::DEFAULT;
+        let german = put_master_as(&cdn, "hls_264_master_de.m3u8?t=1");
+        let (english, german_path) = {
+            let cache = cache(dir.path());
+            let english = cache.download(&cdn, 10, &master(), HOSTS).unwrap();
+            let german_path = cache.download(&cdn, 10, &german, HOSTS).unwrap();
+            cache.bind(10, Some(1), "english", q, master().as_str());
+            cache.bind(10, Some(1), "german", q, german.as_str());
+            // A demo and the game's own trailer use the English file.
+            cache.bind(11, None, "", q, master().as_str());
+            (english, german_path)
+        };
+        let cache = cache(dir.path());
+        let found = |app, movie, lang: &str| {
+            let source = cache.bound_source(app, movie, lang, q)?;
+            cache.complete_by_source(&source, q).map(|(path, _)| path)
+        };
+        assert_eq!(found(10, Some(1), "english"), Some(english.clone()));
+        assert_eq!(found(10, Some(1), "german"), Some(german_path));
+        assert_eq!(found(11, None, ""), Some(english));
+        // Nothing is guessed: another language, another game, another quality are unbound.
+        assert_eq!(found(10, Some(1), "russian"), None);
+        assert_eq!(found(12, None, ""), None);
+        assert_eq!(
+            cache.bound_source(
+                11,
+                None,
+                "",
+                crate::trailers::hls::Quality::from_tag("480").unwrap()
+            ),
+            None
+        );
     }
 
     #[test]
