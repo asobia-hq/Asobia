@@ -127,11 +127,14 @@ const OS_CFG_NEEDLES: &[&str] = &[
 /// links: a symlink on Linux, a junction on Windows); product code never.
 /// The command line's tests make a file unreadable (a lock without
 /// sharing on Windows, no permission on Linux); the daemon's trailer cache
-/// tests a rename over a playlist FFmpeg holds open (Windows only).
+/// tests a rename over a playlist FFmpeg holds open (Windows only) and a cache
+/// folder swapped for a link mid-download (Unix only: Windows refuses the rename).
 const OS_CFG_TEST_FILES: &[(&str, &str)] = &[
     ("asobia-saves", "src/test_support.rs"),
     ("asobia-cli", "tests/support/unreadable.rs"),
     ("asobia-daemon", "src/trailers/media/windows_tests.rs"),
+    ("asobia-daemon", "src/trailers/media/unix_tests.rs"),
+    ("asobia-daemon", "src/trailers/pictures/unix_tests.rs"),
 ];
 
 const SAVES: &str = "asobia-saves";

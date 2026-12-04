@@ -33,7 +33,7 @@ use crate::log::Log;
 mod about;
 pub mod media_list;
 
-pub use about::AboutAnswer;
+pub use about::{AboutAnswer, steam_language};
 
 /// The store's API host.
 pub const STORE_HOST: &str = "store.steampowered.com";

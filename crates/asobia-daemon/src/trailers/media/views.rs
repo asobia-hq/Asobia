@@ -9,9 +9,11 @@
 //! open file), and that wait never holds `state`: the download thread marks
 //! its pieces and the answers read the progress meanwhile (red team M1).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+use asobia_platform::plain_dir::PlainDir;
 
 use super::super::hls;
 use super::{
@@ -82,6 +84,9 @@ pub(super) struct LiveState {
 /// A download of this run, shared by its thread and the answers.
 pub(super) struct Live {
     pub(super) dir: PathBuf,
+    /// The entry folder, open: every file of the download is made and renamed relative to
+    /// this handle, so a swap of the folder's path for a link changes nothing.
+    pub(super) folder: PlainDir,
     state: Mutex<LiveState>,
     writing: Mutex<()>,
 }
@@ -96,10 +101,11 @@ struct Write {
 
 impl Live {
     /// A new download, started because a window asked for it now.
-    pub(super) fn new(dir: PathBuf, hold: Duration) -> Live {
+    pub(super) fn new(dir: PathBuf, folder: PlainDir, hold: Duration) -> Live {
         let now = Instant::now();
         Live {
             dir,
+            folder,
             state: Mutex::new(LiveState {
                 hold,
                 asks: Some((now, now)),
@@ -147,6 +153,22 @@ impl Live {
         !self.lock().views.is_empty()
     }
 
+    /// A finished download with one view whose end never lands (tests of the cache's
+    /// patience for it).
+    #[cfg(test)]
+    pub(super) fn stuck_view_for_test(&self) {
+        let now = Instant::now();
+        let mut state = self.lock();
+        state.ended = true;
+        state.views.push(View {
+            n: 0,
+            made: now,
+            listed: Some(Vec::new()),
+            ended: false,
+            written: now,
+        });
+    }
+
     /// Every view has its end written (or the download has not ended).
     pub(super) fn settled(&self) -> bool {
         let state = self.lock();
@@ -167,7 +189,8 @@ impl Live {
         let landed: Vec<(Write, bool)> = writes
             .into_iter()
             .map(|w| {
-                let ok = write_view(&self.dir, &shape, w.n, &w.listing, w.ended, patience).is_ok();
+                let ok =
+                    write_view(&self.folder, &shape, w.n, &w.listing, w.ended, patience).is_ok();
                 (w, ok)
             })
             .collect();
@@ -215,7 +238,15 @@ impl Live {
             (state.shape.clone()?, view, state.ended)
         };
         let listing = self.lock().listing(&view, now);
-        write_view(&self.dir, &shape, view.n, &listing, ended, REWRITE_PATIENCE).ok()?;
+        write_view(
+            &self.folder,
+            &shape,
+            view.n,
+            &listing,
+            ended,
+            REWRITE_PATIENCE,
+        )
+        .ok()?;
         view.listed = Some(listing);
         view.ended = ended;
         let n = view.n;
@@ -312,7 +343,7 @@ impl LiveState {
 /// over (complete, or failed: then the view ends where the pieces end, and
 /// a window playing it reaches its end instead of waiting).
 fn write_view(
-    dir: &Path,
+    dir: &PlainDir,
     shape: &Shape,
     n: u32,
     listing: &[usize],
@@ -323,13 +354,14 @@ fn write_view(
         let listed = t.durations.get(..count).unwrap_or(&t.durations);
         let text = hls::render_media(t.letter, t.target_duration, t.has_init, listed, ended);
         write_whole(
-            &dir.join(hls::playlist_name(t.letter, Some(n))),
+            dir,
+            &hls::playlist_name(t.letter, Some(n)),
             text.as_bytes(),
             patience,
         )?;
     }
-    let master = dir.join(hls::view_master_name(n));
-    if !master.exists() {
+    let master = hls::view_master_name(n);
+    if dir.open_file(&master).is_err() {
         let text = hls::render_master(
             shape.bandwidth,
             shape.resolution,
@@ -337,7 +369,7 @@ fn write_view(
             shape.tracks.len() > 1,
             Some(n),
         );
-        write_whole(&master, text.as_bytes(), patience)?;
+        write_whole(dir, &master, text.as_bytes(), patience)?;
     }
     Ok(())
 }

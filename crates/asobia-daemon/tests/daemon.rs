@@ -84,8 +84,8 @@ struct FakeStore {
 const SHOT: &str = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/70/ss_a";
 /// Small but whole pictures: the daemon checks how a picture starts and ends.
 const JPEG: &[u8] = &[
-    0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
-    7, 0xFF, 0xD9,
+    0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xFF,
+    0xDA, 0, 4, 0, 0, 7, 7, 0xFF, 0xD9,
 ];
 const PNG: &[u8] = &[
     0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4, 0, 0, 0, 0, b'I', b'E', b'N', b'D',

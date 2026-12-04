@@ -61,26 +61,11 @@ pub fn open_root(data_dir: &Path) -> Result<Option<PlainDir>, PlainDirError> {
     }
 }
 
-/// Makes the cache folder, a step at a time and never through a link, and
-/// opens it. `Err(PlainDirError::Link)` when `media` or `trailers` is a link
-/// or junction: then nothing is made or written there.
+/// Makes the cache folder, a step at a time by handle and never through a link, and
+/// opens it. `Err(PlainDirError::Link)` when `media` or `trailers` is a link or junction:
+/// then nothing is made or written there.
 pub fn make_root(data_dir: &Path) -> Result<PlainDir, PlainDirError> {
-    let mut path = data_dir.to_path_buf();
-    for part in MEDIA_FOLDER {
-        path.push(part);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if asobia_platform::links::is_link(&meta) => return Err(PlainDirError::Link),
-            Ok(_) => {}
-            // Not followed if a link appears meanwhile: create_dir fails on any name there.
-            Err(_) => {
-                if std::fs::create_dir(&path).is_err() && std::fs::symlink_metadata(&path).is_err()
-                {
-                    return Err(PlainDirError::Io);
-                }
-            }
-        }
-    }
-    open_root(data_dir)?.ok_or(PlainDirError::NotFound)
+    PlainDir::create_beneath(data_dir, &MEDIA_FOLDER)
 }
 
 /// What [`remove_folder`] did.
@@ -192,7 +177,7 @@ pub fn usage(cache: &MediaCache) -> Usage {
     };
     for (name, kind) in folders(&root) {
         let bytes = match kind {
-            Folder::Entry(_) if cache.foreign_version(&name) => None,
+            Folder::Entry(_) if cache.foreign_version(&root, &name) => None,
             Folder::Entry(_) => daemon_bytes(&root, &name, &media::entry_rule()),
             Folder::Legacy => daemon_bytes(&root, &name, &media::legacy_rule()),
             Folder::Other => None,
@@ -219,7 +204,7 @@ pub fn clear(cache: &MediaCache, busy: &dyn Fn(u32) -> bool) -> Cleared {
         let path = cache.root().join(&name);
         let removal = match kind {
             Folder::Entry(appid) => {
-                if cache.foreign_version(&name) {
+                if cache.foreign_version(&root, &name) {
                     continue;
                 }
                 let keep = busy(appid) || running.contains(&name) || media::in_use(&path, now);

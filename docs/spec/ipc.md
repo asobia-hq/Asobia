@@ -1005,11 +1005,18 @@ turns an id into a local file the window only reads.
    the stored answer that names its URL is still fresh (anything else is then
    `net.unavailable`, nothing asked); it is looked at again each time (a
    plain file, opened only then, at least 24 bytes, at most the size cap, the
-   first bytes right). The daemon reads, writes and deletes there only when
-   `cache` and `steam-media` are plain folders, never through a link or
-   junction, and deletes only files with its own names. A folder swapped for a
-   link between the check and the rename is not guarded against (the same
-   level as the store text cache). `trailers.cache.clear` does not empty it,
+   first bytes right and the last ones the format's own end, and for a JPEG its
+   marker segments add up to the first scan, so a file cut short, also right
+   after an EXIF thumbnail's own end, is not served and is downloaded again). The daemon reads, writes and
+   deletes there only when `cache` and `steam-media` are plain folders, never
+   through a link or junction, and deletes only files with its own names. Both
+   folders are opened by handle, one by one, and every read, new draft (made
+   exclusively, a leftover one taken away first), rename and delete goes
+   relative to that open folder, so a folder swapped for a link after the check
+   is still the folder that was checked and nothing is written behind the link
+   (`asobia_platform::plain_dir`). A full disk during a download is this
+   computer's trouble, like the cache folder: the picture is not remembered
+   as a bad source, and the next ask tries again. `trailers.cache.clear` does not empty it,
    like the other store caches.
 5. **The log** gets no game, no id and no URL, only words such as
    `media.not_a_picture`.
@@ -1033,11 +1040,17 @@ viewer's own switch asks for its own. Any other value is `rpc.invalid_params`
    1080p, under half of the 512 MiB cache.
 2. **The cache is per quality.** An entry remembers the quality it was
    asked for (`quality` in `entry.json`; missing in entries before 1.10:
-   `"720"`), and a download is told apart by its URL and quality. A movie in
+   `"720"`), and a download is told apart by its URL and quality, also across
+   games: a complete entry of the same file and quality is found whichever game
+   it was downloaded for (a demo or DLC that uses the same trailer is not
+   downloaded twice). A movie in
    two qualities is two entries side by side: switching quality in the
    viewer downloads the other while the first plays, and neither replaces
    the other. A newer entry replaces an older one of the same game, movie
-   and quality only; the trim by size and by last play, and sparing only the
+   and quality only (and of the same file: its source URL without the query, so
+   the store's versions of one movie in other languages, which are other files,
+   do not push each other out; a newer download of the same file replaces the
+   older); the trim by size and by last play, and sparing only the
    entry that just finished, are as before. (A movie that lacks the quality
    asked for is cached under that quality, as the lower picture it got; asking
    for the lower quality itself downloads once more.)
@@ -1101,7 +1114,7 @@ table in code with each key's type, default and allowed values):
 | `trailers.play` | bool | `true` | the window |
 | `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
 | `trailers.quality` | `"480"`, `"720"`, `"1080"` (1.10) | `"720"` | the daemon: the tallest trailer picture it takes, for the hero, the cards and the mosaic's previews, and where the media viewer starts; `game.trailer`'s own `quality` wins for that request (the viewer's switch) |
-| `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded before still plays, anything else is `{}`) without asking the network, and a download under way stops at its next request (its views get their end); the window stops following downloads, as when a page closes |
+| `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded whole before still plays, found by the URL a fresh store answer names or, once the answer has expired, by the file the request (game, movie, language, quality) was last bound to; anything else is `{}`, and a download under way is never handed out, neither as a partial file nor as `pending`; with a `movie`, anything else is `net.unavailable`) without asking the network, and a download under way stops at its next request (its views get their end); the window stops following downloads, as when a page closes |
 | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode and are put back afterwards (`docs/spec/launch.md`, "Keeping Steam quiet"); off puts them back at once |
 
 `settings.get` without `keys` answers every key. A value is always
@@ -1129,8 +1142,33 @@ the folders left empty, nothing else.
 - No way out of the cache: `media` and `trailers` are opened one by one
   beneath the data folder and refused when either is a link or junction;
   every folder of the cache is opened by handle relative to the open cache
-  folder (refused when it is a link or any other reparse point), and its
-  files are deleted relative to that handle (Windows: `NtCreateFile` with
+  folder (refused when it is a link or any other reparse point). A download
+  is made the same way: its folder is created relative to the open cache
+  folder, and every piece, playlist, view and mark is made new (never over a
+  name that is taken, a leftover draft is taken away first), renamed and read
+  relative to the entry's open folder, and a complete entry is looked at
+  (its files, sizes and playlists) through the same handle that marks it
+  played. A piece whose bytes stop inside an MP4 box, or after a `moof`
+  before its `mdat` has all come, is refused (`media.cut_short`) and never
+  lands in the cache; a cut exactly between a whole fragment and the next
+  cannot be told from a whole piece. An entry from an earlier run has every
+  piece read through once before it is served (a cut piece whose size
+  `entry.json` recorded is not played), and housekeeping counts an entry as
+  one that replaces another only when it is whole (a missing piece does not
+  push out the older entry that plays). A finished download whose last
+  playlist writes keep failing (a window holds the file) is let go ten
+  minutes after it closed.
+  **Bindings:** `bindings.json` in the cache folder maps (game, movie or own
+  trailer, language, quality) to the source URL it was last asked for, so a
+  demo that uses another game's trailer, the game's own trailer that is one
+  of its movies, and a movie asked in another language each find their file
+  offline after the store's answer has expired, and never another one.
+  The window opens the path it is given again when it plays it, after the
+  daemon's check: the cache is the user's own folder under the user's own
+  account, so a program that already runs as the user could swap a file in
+  that gap; this is accepted (the threat model of the daemon does not
+  include the user's own account). Files are deleted relative to that
+  handle (Windows: `NtCreateFile` with
   `FILE_OPEN_REPARSE_POINT`, delete by the file's own handle; Unix:
   `openat` with `O_NOFOLLOW`, `unlinkat`). A folder swapped for a link
   between a look and a delete is refused when it is opened; one swapped

@@ -311,7 +311,10 @@ fn a_folder_that_is_gone_a_link_or_a_refusing_file_manager_is_told_in_a_key() {
             error_kind(open_folder(&client, "steam-10")),
             "library.folder_refused"
         );
-        std::fs::remove_dir(&steam_dir).unwrap();
+        // A junction goes with `remove_dir`, a Unix symbolic link with `remove_file`.
+        std::fs::remove_dir(&steam_dir)
+            .or_else(|_| std::fs::remove_file(&steam_dir))
+            .unwrap();
     }
     // Gone altogether.
     assert_eq!(

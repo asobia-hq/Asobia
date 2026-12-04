@@ -10,6 +10,12 @@
 //! and an open folder that is moved away meanwhile is still the folder that
 //! was checked. Names are single components: no separator, no `.` or `..`.
 //!
+//!
+//! Making things goes the same way: a folder, a new file (never over a name
+//! that is taken, never through a link), a plain file opened for reading, and
+//! a rename inside the folder are all done relative to the handle, so the
+//! file made or read is in the folder that was checked.
+//!
 //! - Windows: the first folder is opened with `CreateFileW`
 //!   (`FILE_FLAG_OPEN_REPARSE_POINT`), each child with `NtCreateFile`
 //!   relative to its parent's handle (`FILE_OPEN_REPARSE_POINT`); the
@@ -43,6 +49,9 @@ pub enum PlainDirError {
     InUse,
     #[error("plain_dir.not_empty")]
     NotEmpty,
+    /// A new file or folder was asked for under a name that is taken.
+    #[error("plain_dir.exists")]
+    Exists,
     /// Not a single plain name (a separator, `.`, `..`, a NUL).
     #[error("plain_dir.bad_name")]
     BadName,
@@ -58,6 +67,7 @@ impl PlainDirError {
             Self::WrongKind => "plain_dir.wrong_kind",
             Self::InUse => "plain_dir.in_use",
             Self::NotEmpty => "plain_dir.not_empty",
+            Self::Exists => "plain_dir.exists",
             Self::BadName => "plain_dir.bad_name",
             Self::Io => "plain_dir.io",
         }
@@ -117,6 +127,51 @@ impl PlainDir {
         self.inner.entries()
     }
 
+    /// Like [`PlainDir::open_beneath`], but makes each folder of `parts` that is not
+    /// there yet (a name that is a link, or a file, is refused as ever).
+    pub fn create_beneath(base: &Path, parts: &[&str]) -> Result<Self, PlainDirError> {
+        let mut dir = Self {
+            inner: imp::Dir::open_path(base)?,
+        };
+        for part in parts {
+            dir = dir.create_child(part)?;
+        }
+        Ok(dir)
+    }
+
+    /// The child folder `name`, made when it is not there; it must be a plain folder.
+    pub fn create_child(&self, name: &str) -> Result<Self, PlainDirError> {
+        check_name(name)?;
+        match self.inner.create_child_dir(name) {
+            Ok(inner) => Ok(Self { inner }),
+            // Made by another ask between the look and the make: looked at as itself.
+            Err(PlainDirError::Exists) => self.open_child(name),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A new, empty file `name` open for writing. Never over a name that is taken
+    /// ([`PlainDirError::Exists`]: a file, a link, anything) and never through a link.
+    pub fn create_new_file(&self, name: &str) -> Result<std::fs::File, PlainDirError> {
+        check_name(name)?;
+        self.inner.create_new_file(name)
+    }
+
+    /// The plain file `name` open for reading; a link is refused.
+    pub fn open_file(&self, name: &str) -> Result<std::fs::File, PlainDirError> {
+        check_name(name)?;
+        self.inner.open_file(name)
+    }
+
+    /// Renames the plain file `from` to `to` in this folder, replacing `to` when it is a
+    /// plain file (a link or a folder at `to` is refused). A file another program holds
+    /// open without allowing deletes at `to` is [`PlainDirError::InUse`].
+    pub fn rename_file(&self, from: &str, to: &str) -> Result<(), PlainDirError> {
+        check_name(from)?;
+        check_name(to)?;
+        self.inner.rename_file(from, to)
+    }
+
     /// Deletes the plain file `name`; returns its size. A link is refused
     /// (and left), a file in use is [`PlainDirError::InUse`].
     pub fn remove_file(&self, name: &str) -> Result<u64, PlainDirError> {
@@ -147,32 +202,35 @@ fn check_name(name: &str) -> Result<(), PlainDirError> {
 #[cfg(windows)]
 mod imp {
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::time::{Duration, SystemTime};
 
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::{
-        FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
-        FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+        FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
+        FileRenameInformation, FileRenameInformationEx, NtCreateFile, NtSetInformationFile,
     };
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND,
         ERROR_SHARING_VIOLATION, GetLastError, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
-        STATUS_DIRECTORY_NOT_EMPTY, STATUS_FILE_IS_A_DIRECTORY, STATUS_NOT_A_DIRECTORY,
-        STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SHARING_VIOLATION,
-        UNICODE_STRING,
+        STATUS_ACCESS_DENIED, STATUS_DIRECTORY_NOT_EMPTY, STATUS_FILE_IS_A_DIRECTORY,
+        STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_A_DIRECTORY,
+        STATUS_NOT_SUPPORTED, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
+        STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SHARING_VIOLATION, UNICODE_STRING,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE,
         FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
         FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FILE_STANDARD_INFO, FILE_TRAVERSE, FileAttributeTagInfo, FileDispositionInfo,
-        FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
-        FileStandardInfo, GetFileInformationByHandleEx, OPEN_EXISTING, SYNCHRONIZE,
-        SetFileInformationByHandle,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FileAttributeTagInfo,
+        FileDispositionInfo, FileDispositionInfoEx, FileFullDirectoryInfo,
+        FileFullDirectoryRestartInfo, FileStandardInfo, GetFileInformationByHandleEx,
+        OPEN_EXISTING, SYNCHRONIZE, SetFileInformationByHandle,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -191,6 +249,12 @@ mod imp {
     pub struct Dir {
         handle: Handle,
     }
+
+    // SAFETY: a folder handle is a kernel object reference; every call on it is
+    // safe from any thread, and `Dir` has no state of its own.
+    unsafe impl Send for Dir {}
+    // SAFETY: as above.
+    unsafe impl Sync for Dir {}
 
     const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     const DIR_ACCESS: u32 =
@@ -232,6 +296,7 @@ mod imp {
     fn status_error(status: NTSTATUS) -> PlainDirError {
         match status {
             STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND => PlainDirError::NotFound,
+            STATUS_OBJECT_NAME_COLLISION => PlainDirError::Exists,
             STATUS_SHARING_VIOLATION => PlainDirError::InUse,
             STATUS_NOT_A_DIRECTORY | STATUS_FILE_IS_A_DIRECTORY => PlainDirError::WrongKind,
             STATUS_DIRECTORY_NOT_EMPTY => PlainDirError::NotEmpty,
@@ -278,6 +343,7 @@ mod imp {
             &self,
             name: &str,
             access: u32,
+            disposition: u32,
             options: u32,
         ) -> Result<Handle, PlainDirError> {
             let mut wide: Vec<u16> = name.encode_utf16().collect();
@@ -309,7 +375,7 @@ mod imp {
                     std::ptr::null(),
                     0,
                     SHARE_ALL,
-                    FILE_OPEN,
+                    disposition,
                     options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
                     std::ptr::null(),
                     0,
@@ -322,9 +388,97 @@ mod imp {
         }
 
         pub fn open_child_dir(&self, name: &str) -> Result<Self, PlainDirError> {
-            let handle = self.open_relative(name, DIR_ACCESS, FILE_DIRECTORY_FILE)?;
+            let handle = self.open_relative(name, DIR_ACCESS, FILE_OPEN, FILE_DIRECTORY_FILE)?;
             check(&handle, true)?;
             Ok(Self { handle })
+        }
+
+        pub fn create_child_dir(&self, name: &str) -> Result<Self, PlainDirError> {
+            let handle = self.open_relative(name, DIR_ACCESS, FILE_CREATE, FILE_DIRECTORY_FILE)?;
+            check(&handle, true)?;
+            Ok(Self { handle })
+        }
+
+        /// A file handle as a `File` (the handle is synchronous, as `File` expects).
+        fn into_file(handle: Handle) -> std::fs::File {
+            let handle = std::mem::ManuallyDrop::new(handle);
+            // SAFETY: the handle is open and owned here; `ManuallyDrop` keeps `Handle`
+            // from closing it, so the `File` is its only owner from now on.
+            std::fs::File::from(unsafe { OwnedHandle::from_raw_handle(handle.0) })
+        }
+
+        pub fn create_new_file(&self, name: &str) -> Result<std::fs::File, PlainDirError> {
+            let handle = self.open_relative(
+                name,
+                FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+                FILE_CREATE,
+                FILE_NON_DIRECTORY_FILE,
+            )?;
+            check(&handle, false)?;
+            Ok(Self::into_file(handle))
+        }
+
+        pub fn open_file(&self, name: &str) -> Result<std::fs::File, PlainDirError> {
+            let handle =
+                self.open_relative(name, FILE_GENERIC_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE)?;
+            check(&handle, false)?;
+            Ok(Self::into_file(handle))
+        }
+
+        pub fn rename_file(&self, from: &str, to: &str) -> Result<(), PlainDirError> {
+            let handle = self.open_relative(
+                from,
+                DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                FILE_OPEN,
+                FILE_NON_DIRECTORY_FILE,
+            )?;
+            check(&handle, false)?;
+            let name: Vec<u16> = to.encode_utf16().collect();
+            let bytes = name.len() * 2;
+            let head = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
+            // 8-byte aligned, as the record holds a handle.
+            let mut buffer = vec![0u64; (head + bytes).div_ceil(8)];
+            let total = u32::try_from(head + bytes).map_err(|_| PlainDirError::BadName)?;
+            let base = buffer.as_mut_ptr().cast::<u8>();
+            // Replace what is there; POSIX semantics (the name goes at once even while a
+            // reader that allowed deleting has the old file open) where the file system
+            // has them, the classic rename otherwise.
+            const REPLACE_POSIX: u32 = 0x1 | 0x2;
+            for (class, flags) in [
+                (FileRenameInformationEx, REPLACE_POSIX),
+                (FileRenameInformation, 1),
+            ] {
+                // SAFETY: the buffer holds a FILE_RENAME_INFORMATION header followed by
+                // `bytes` bytes of name, all inside the allocation; the folder handle
+                // outlives the call.
+                let status = unsafe {
+                    let info = base.cast::<FILE_RENAME_INFORMATION>();
+                    (*info).Anonymous.Flags = flags;
+                    (*info).RootDirectory = self.handle.0;
+                    (*info).FileNameLength = bytes as u32;
+                    std::ptr::copy_nonoverlapping(
+                        name.as_ptr().cast::<u8>(),
+                        base.add(head),
+                        bytes,
+                    );
+                    let mut io: IO_STATUS_BLOCK = std::mem::zeroed();
+                    NtSetInformationFile(handle.0, &mut io, base.cast(), total, class)
+                };
+                if status >= 0 {
+                    return Ok(());
+                }
+                let no_extended = matches!(
+                    status,
+                    STATUS_INVALID_INFO_CLASS | STATUS_INVALID_PARAMETER | STATUS_NOT_SUPPORTED
+                );
+                if !no_extended || class == FileRenameInformation {
+                    return Err(match status {
+                        STATUS_ACCESS_DENIED => PlainDirError::InUse,
+                        other => status_error(other),
+                    });
+                }
+            }
+            Err(PlainDirError::Io)
         }
 
         pub fn entries(&self) -> Result<Vec<DirEntry>, PlainDirError> {
@@ -435,6 +589,7 @@ mod imp {
             let handle = self.open_relative(
                 name,
                 DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                FILE_OPEN,
                 FILE_NON_DIRECTORY_FILE,
             )?;
             check(&handle, false)?;
@@ -467,6 +622,7 @@ mod imp {
             let handle = self.open_relative(
                 name,
                 DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                FILE_OPEN,
                 FILE_DIRECTORY_FILE,
             )?;
             check(&handle, true)?;
@@ -514,6 +670,15 @@ mod imp {
             Some(libc::ENOTEMPTY | libc::EEXIST) => PlainDirError::NotEmpty,
             Some(libc::EBUSY) => PlainDirError::InUse,
             _ => PlainDirError::Io,
+        }
+    }
+
+    /// What a create that met a taken name says.
+    fn exists_or(error: PlainDirError) -> PlainDirError {
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST) {
+            PlainDirError::Exists
+        } else {
+            error
         }
     }
 
@@ -613,6 +778,71 @@ mod imp {
             // SAFETY: closes the stream (and the copied descriptor) once.
             unsafe { libc::closedir(stream) };
             Ok(out)
+        }
+
+        pub fn create_child_dir(&self, name: &str) -> Result<Self, PlainDirError> {
+            let name = cstring(name)?;
+            // SAFETY: a valid descriptor and a NUL-terminated name; mkdirat never follows
+            // a link at the last component (it fails with EEXIST).
+            if unsafe { libc::mkdirat(self.fd.0, name.as_ptr(), 0o700) } != 0 {
+                return Err(exists_or(errno_error()));
+            }
+            open_dir_at(self.fd.0, &name)
+        }
+
+        /// The file opened at `name` without following a link (and without blocking on a
+        /// pipe), as a `File`; `flags` say how.
+        fn open_at(
+            &self,
+            name: &CStr,
+            flags: libc::c_int,
+            mode: libc::c_uint,
+        ) -> Result<std::fs::File, PlainDirError> {
+            let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+            // SAFETY: a valid descriptor and a NUL-terminated name.
+            let fd = unsafe { libc::openat(self.fd.0, name.as_ptr(), flags, mode) };
+            if fd < 0 {
+                return Err(exists_or(errno_error()));
+            }
+            let fd = Fd(fd);
+            // SAFETY: an all-zero stat is a valid output buffer.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: a valid descriptor and a live buffer.
+            if unsafe { libc::fstat(fd.0, &mut st) } != 0 {
+                return Err(errno_error());
+            }
+            if kind(st.st_mode) != EntryKind::File {
+                return Err(PlainDirError::WrongKind);
+            }
+            // SAFETY: the descriptor is open and owned here; `File` is its only owner after.
+            let file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd.0) };
+            std::mem::forget(fd);
+            Ok(file)
+        }
+
+        pub fn create_new_file(&self, name: &str) -> Result<std::fs::File, PlainDirError> {
+            let name = cstring(name)?;
+            self.open_at(&name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600)
+        }
+
+        pub fn open_file(&self, name: &str) -> Result<std::fs::File, PlainDirError> {
+            let name = cstring(name)?;
+            self.open_at(&name, libc::O_RDONLY, 0)
+        }
+
+        pub fn rename_file(&self, from: &str, to: &str) -> Result<(), PlainDirError> {
+            let (from, to) = (cstring(from)?, cstring(to)?);
+            match kind(stat_at(self.fd.0, &from)?.st_mode) {
+                EntryKind::File => {}
+                EntryKind::Link => return Err(PlainDirError::Link),
+                _ => return Err(PlainDirError::WrongKind),
+            }
+            // SAFETY: a valid descriptor twice and NUL-terminated names; renameat replaces
+            // a link at `to` itself, never what it points to.
+            if unsafe { libc::renameat(self.fd.0, from.as_ptr(), self.fd.0, to.as_ptr()) } != 0 {
+                return Err(errno_error());
+            }
+            Ok(())
         }
 
         pub fn remove_file(&self, name: &str) -> Result<u64, PlainDirError> {
@@ -734,5 +964,71 @@ mod tests {
         assert!(outside.join("v.mp4").exists());
         assert!(!root.join("aside").join("v.mp4").exists());
         assert_eq!(d.open_child("10").err(), Some(PlainDirError::Link));
+    }
+
+    /// New files and folders land in the folder that was opened, even after a swap of
+    /// its path for a link; a taken name (a file, a link, a folder) is never written.
+    #[test]
+    fn making_goes_by_the_handle_and_never_over_a_name() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        put(&outside.join("keep.bin"), 5);
+        std::fs::create_dir_all(&root).unwrap();
+        let d = PlainDir::create_beneath(&root, &["a", "b"]).unwrap();
+        assert!(root.join("a").join("b").is_dir());
+
+        let mut f = d.create_new_file("x.draft").unwrap();
+        f.write_all(b"one").unwrap();
+        drop(f);
+        assert_eq!(
+            d.create_new_file("x.draft").err(),
+            Some(PlainDirError::Exists)
+        );
+        assert_eq!(std::fs::read(root.join("a/b/x.draft")).unwrap(), b"one");
+
+        // A link at the name: not written through.
+        make_dir_link(&outside, &root.join("a").join("b").join("l.draft")).unwrap();
+        assert!(d.create_new_file("l.draft").is_err());
+        assert!(d.open_file("l.draft").is_err());
+        assert!(d.rename_file("l.draft", "z").is_err());
+        assert_eq!(std::fs::read(outside.join("keep.bin")).unwrap().len(), 5);
+
+        // Read, rename over a plain file.
+        put(&root.join("a/b/x.jpg"), 3);
+        d.rename_file("x.draft", "x.jpg").unwrap();
+        let mut text = String::new();
+        d.open_file("x.jpg")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "one");
+        assert_eq!(
+            d.rename_file("x.draft", "y").err(),
+            Some(PlainDirError::NotFound)
+        );
+
+        // The folder swapped for a link after it was opened: still the folder that was opened.
+        std::fs::rename(root.join("a").join("b"), root.join("a").join("aside")).unwrap();
+        make_dir_link(&outside, &root.join("a").join("b")).unwrap();
+        let mut f = d.create_new_file("late.draft").unwrap();
+        f.write_all(b"late").unwrap();
+        drop(f);
+        d.rename_file("late.draft", "late.jpg").unwrap();
+        assert!(root.join("a/aside/late.jpg").exists());
+        assert!(!outside.join("late.jpg").exists());
+        assert!(!outside.join("late.draft").exists());
+        // A made-again path that is now a link is refused.
+        assert_eq!(
+            PlainDir::create_beneath(&root, &["a", "b"]).err(),
+            Some(PlainDirError::Link)
+        );
+        // A plain file where a folder must be.
+        put(&root.join("file"), 1);
+        assert_eq!(
+            PlainDir::create_beneath(&root, &["file"]).err(),
+            Some(PlainDirError::WrongKind)
+        );
     }
 }
