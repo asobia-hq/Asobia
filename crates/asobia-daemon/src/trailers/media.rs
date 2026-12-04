@@ -611,7 +611,7 @@ impl MediaCache {
             *self.rate.lock().unwrap_or_else(|p| p.into_inner()) = Some(fetched as f64 / seconds);
         }
         // A cache folder that turned into a link is refused there (and logged by the caller).
-        let _ = self.trim(Some(appid));
+        let _ = self.trim(Some(&name));
         result.map(|()| dir.join(hls::MASTER_NAME))
     }
 
@@ -619,18 +619,19 @@ impl MediaCache {
     /// removes downloads that will not end ([`STALE_PARTIAL`]), entries of
     /// a game that a newer entry replaced, the first layout's leftovers,
     /// then the least recently played entries. Never a download of this
-    /// run or `keep`; an entry a window was handed in the last [`IN_USE`]
+    /// run or the entry folder named `keep` (the one that just
+    /// finished, not its game's others); an entry a window was handed in the last [`IN_USE`]
     /// only while the cache is under twice its cap, and at most
     /// [`PROTECTED_MOST`] of them. Bytes are counted on disk.
     ///
     /// `Err(PlainDirError::Link)`: the cache folder is a link or junction,
     /// nothing was touched (the caller logs it).
-    pub fn trim(&self, keep: Option<u32>) -> Result<(), PlainDirError> {
+    pub fn trim(&self, keep: Option<&str>) -> Result<(), PlainDirError> {
         self.trim_at(keep, SystemTime::now())
     }
 
     /// [`MediaCache::trim`] as if it were `now` (tests look ahead in time).
-    fn trim_at(&self, keep: Option<u32>, now: SystemTime) -> Result<(), PlainDirError> {
+    fn trim_at(&self, keep: Option<&str>, now: SystemTime) -> Result<(), PlainDirError> {
         self.retry_ends();
         let Some(root) = self.open_root()? else {
             return Ok(());
@@ -734,7 +735,7 @@ impl MediaCache {
                 // Oldest first: the rest were played more recently.
                 break;
             }
-            if Some(entry.appid) == keep || in_use(&entry.path, total) {
+            if Some(entry.name.as_str()) == keep || in_use(&entry.path, total) {
                 continue;
             }
             total = total.saturating_sub(evict(&root, &entry.name));
@@ -2108,6 +2109,38 @@ pub(crate) mod tests {
             .map(|p| folder_bytes(p))
             .sum();
         assert!(left <= 2 * one, "{left} bytes left, cap {one}");
+    }
+
+    /// Review finding: the trim after a download spared every entry of that game, so many
+    /// finished movies of one game stayed above the cap. Only the one that just finished is spared.
+    #[test]
+    fn many_finished_movies_of_one_game_are_trimmed_to_the_cap() {
+        let cdn = FakeCdn::steam_like();
+        let one = {
+            let probe = tempfile::tempdir().unwrap();
+            cache(probe.path())
+                .download(&cdn, 1, &master(), HOSTS)
+                .unwrap();
+            folder_bytes(&the_entry(probe.path()))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let small = MediaCache::new(
+            dir.path(),
+            Caps {
+                cache_bytes: one * 3,
+                ..Caps::default()
+            },
+        );
+        let mut newest = PathBuf::new();
+        for movie in 1..=7 {
+            newest = small
+                .download_movie(&cdn, 1, Some(movie), &master(), HOSTS)
+                .unwrap();
+        }
+        let left = the_entries(dir.path());
+        let bytes: u64 = left.iter().map(|p| folder_bytes(p)).sum();
+        assert!(bytes <= one * 3, "{bytes} bytes left, cap {}", one * 3);
+        assert!(newest.exists(), "the one that just finished stays");
     }
 
     #[test]
