@@ -88,6 +88,9 @@ pub const FEATURES: &[&str] = &[
     // 1.8: `game.media` and the media lists of `game.about`
     // (trailers/pictures.rs, trailers/store/media_list.rs).
     "media",
+    // 1.9: `game.trailer`'s `movie` (a store movie by id, trailers/mod.rs) and
+    // `game.media`'s `retry` (trailers/pictures.rs).
+    "movies",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -170,6 +173,7 @@ fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Ro
                 params.lang.as_deref(),
                 &params.id,
                 params.size,
+                params.retry,
                 &|| ctx.is_cancelled(),
             )?;
             match path.to_str() {
@@ -396,15 +400,25 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
         })
         .method::<GameTrailer, _>(move |params: GameTrailerParams, ctx| {
             ready(&looker, ctx)?;
-            let answer = match looker.steam_app(&params.game) {
-                Ok(Some(app)) => {
+            let answer = match (looker.steam_app(&params.game), params.movie.as_deref()) {
+                (Ok(Some(app)), None) => {
                     services
                         .trailers
                         .of_steam_app(&app.appid, params.playing, &|| ctx.is_cancelled())?
                 }
-                Ok(None) => TrailerAnswer::None,
-                Err(None) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
-                Err(Some(e)) => {
+                // A store movie by id (1.9), looked up in the game's stored answer.
+                (Ok(Some(app)), Some(movie)) => services.trailers.movie_of_steam_app(
+                    &app.appid,
+                    params.lang.as_deref(),
+                    movie,
+                    params.playing,
+                    &|| ctx.is_cancelled(),
+                )?,
+                (Ok(None), None) => TrailerAnswer::None,
+                // A game with no Steam copy has no store movies.
+                (Ok(None), Some(_)) => return Err(RpcError::new(codes::INVALID_PARAMS)),
+                (Err(None), _) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
+                (Err(Some(e)), _) => {
                     services
                         .log
                         .line(&format!("trailer: cannot read the library: {}", e.key()));

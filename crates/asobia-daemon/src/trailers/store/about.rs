@@ -211,6 +211,27 @@ impl StoreData {
         Ok(answer.media.urls_of(id))
     }
 
+    /// The HLS playlist of the store's movie `n` of a Steam app, looked up as
+    /// [`StoreData::picture_urls`] looks up a picture: `Ok(None)` for a movie
+    /// the game does not list, `net.unavailable` with `network` false and no
+    /// fresh stored answer.
+    pub fn movie_url(
+        &self,
+        appid: &str,
+        lang: Option<&str>,
+        n: u32,
+        network: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, RpcError> {
+        let answer = if network {
+            self.about_of_steam_app(appid, lang, cancelled)?
+        } else {
+            self.about_cached_only(appid, lang)
+                .ok_or_else(|| RpcError::new(codes::NET_UNAVAILABLE))?
+        };
+        Ok(answer.media.movie_hls(n))
+    }
+
     fn ask_about(&self, appid: u32, language: &str) -> Entry {
         let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&l={language}");
         let failed = |log: &crate::log::Log, key: &str| {

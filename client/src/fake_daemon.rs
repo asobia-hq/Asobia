@@ -1142,6 +1142,8 @@ mod tests {
         GameTrailerParams {
             game: GameId(id.into()),
             playing: false,
+            movie: None,
+            lang: None,
         }
     }
 

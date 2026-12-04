@@ -20,7 +20,7 @@
 //! | `game.remove` (1.6) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.set_no_saves` (1.6) | [`library::SetNoSavesParams`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.install` (1.1) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
-//! | `game.trailer` (1.1) | [`library::GameTrailerParams`] | [`library::GameTrailerResult`] |
+//! | `game.trailer` (1.1; 1.9: `movie`, `lang`) | [`library::GameTrailerParams`] | [`library::GameTrailerResult`] |
 //! | `game.launch` (1.4) | [`launch::GameLaunchParams`] | [`jobs::JobTicket`] |
 //! | `saves.list` | [`GameRef`] | [`saves::SavesListResult`] |
 //! | `saves.snapshot` | [`saves::SnapshotParams`] | [`jobs::JobTicket`] |
@@ -40,7 +40,7 @@
 //! | `game.sessions` (1.7) | [`tabs::GameSessionsParams`] | [`tabs::GameSessionsResult`] |
 //! | `game.about` (1.7) | [`tabs::GameAboutParams`] | [`tabs::GameAboutResult`] |
 //! | `game.open_folder` (1.7) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
-//! | `game.media` (1.8) | [`tabs::GameMediaParams`] | [`tabs::GameMediaResult`] |
+//! | `game.media` (1.8; 1.9: `retry`) | [`tabs::GameMediaParams`] | [`tabs::GameMediaResult`] |
 //! | `saves.pin` (1.6) | [`saves::PinParams`] | [`NoResult`](crate::method::NoResult) |
 //!
 //! | Event | Payload |
@@ -63,7 +63,7 @@ pub mod tabs;
 
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion =
-    handshake::ProtocolVersion { major: 1, minor: 8 };
+    handshake::ProtocolVersion { major: 1, minor: 9 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`
 /// or `local-<uuid>`. Stable across devices.

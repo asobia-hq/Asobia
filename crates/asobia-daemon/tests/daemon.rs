@@ -381,6 +381,8 @@ fn trailer_of(id: &str) -> GameTrailerParams {
     GameTrailerParams {
         game: GameId(id.into()),
         playing: false,
+        movie: None,
+        lang: None,
     }
 }
 
@@ -459,6 +461,61 @@ fn the_game_page_gets_the_hero_and_the_logo_steam_keeps() {
         "library.unknown_game",
         "a tool is not in the library"
     );
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+}
+
+/// `game.trailer` of a movie by id (1.9): the id from `game.about`, the file a local one,
+/// and anything that is not one of the game's movies refused.
+#[test]
+fn a_store_movie_comes_by_id_as_a_local_file() {
+    let s = setup("movie");
+    let (_opener, store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    assert!(asobia_daemon::methods::FEATURES.contains(&"movies"));
+    let movie = |game: &str, id: &str| {
+        client.call::<GameTrailer>(&GameTrailerParams {
+            game: GameId(game.into()),
+            playing: false,
+            movie: Some(id.into()),
+            lang: Some("en".into()),
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ready = loop {
+        let answer = movie("steam-70", "m9").unwrap();
+        if answer.is_complete() || Instant::now() > deadline {
+            break answer;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let path = PathBuf::from(ready.trailer.as_deref().expect("a movie"));
+    assert!(path.starts_with(s.data.join("media/trailers")) && path.ends_with("master.m3u8"));
+    let downloads = store.downloads.load(Ordering::Acquire);
+    for bad in [
+        "m1",
+        "m09",
+        "s0",
+        "t9",
+        "",
+        "../m9",
+        "m9/..",
+        "https://evil.test/a.m3u8",
+    ] {
+        assert_eq!(
+            error_kind(movie("steam-70", bad)),
+            "rpc.invalid_params",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(error_kind(movie("steam-404", "m9")), "library.unknown_game");
+    assert_eq!(store.downloads.load(Ordering::Acquire), downloads);
+    // The window's own trailer of the game is the same movie: the same file, no download.
+    let own = client.call::<GameTrailer>(&trailer_of("steam-70")).unwrap();
+    assert_eq!(own.trailer, ready.trailer);
+    assert_eq!(store.downloads.load(Ordering::Acquire), downloads);
     client.close();
     stop.store(true, Ordering::Release);
     assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
@@ -609,6 +666,7 @@ fn a_store_picture_comes_by_id_as_a_local_file_and_never_by_url() {
             id: id.into(),
             size,
             lang: None,
+            retry: false,
         })
     };
     let thumb = media("s0", MediaSize::Thumb).unwrap();
@@ -671,6 +729,19 @@ fn a_store_picture_comes_by_id_as_a_local_file_and_never_by_url() {
     // The fake type: HTML where a picture was promised.
     assert_eq!(error_kind(media("s2", MediaSize::Thumb)), "net.unavailable");
     assert_eq!(store.pictures.load(Ordering::Acquire), pictures + 1);
+    // Asked again by itself: the failure is remembered, the store is not asked.
+    assert_eq!(error_kind(media("s2", MediaSize::Thumb)), "net.unavailable");
+    assert_eq!(store.pictures.load(Ordering::Acquire), pictures + 1);
+    // The user's "try again" (1.9): asked at once.
+    let retried = client.call::<GameMedia>(&GameMediaParams {
+        game: GameId("steam-70".into()),
+        id: "s2".into(),
+        size: MediaSize::Thumb,
+        lang: None,
+        retry: true,
+    });
+    assert_eq!(error_kind(retried), "net.unavailable");
+    assert_eq!(store.pictures.load(Ordering::Acquire), pictures + 2);
     let kept = std::fs::read_dir(s.data.join("cache/steam-media"))
         .unwrap()
         .count();
@@ -680,6 +751,7 @@ fn a_store_picture_comes_by_id_as_a_local_file_and_never_by_url() {
         id: "s0".into(),
         size: MediaSize::Thumb,
         lang: None,
+        retry: false,
     });
     assert_eq!(error_kind(other), "library.unknown_game");
 

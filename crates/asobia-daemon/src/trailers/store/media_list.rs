@@ -105,6 +105,12 @@ impl PictureId {
     }
 }
 
+/// The store's number of a movie id `m<digits>` (`game.trailer`'s `movie`), by the same
+/// rules as [`PictureId::parse`]; `None` for anything else.
+pub fn movie_number(text: &str) -> Option<u32> {
+    plain_number(text.strip_prefix('m')?)
+}
+
 fn plain_number(digits: &str) -> Option<u32> {
     let plain = !digits.is_empty()
         && digits.len() <= MAX_ID_DIGITS
@@ -182,6 +188,13 @@ impl StoredMedia {
                 })
             }
         }
+    }
+
+    /// The HLS playlist of movie `n`, checked again (https, Steam's video
+    /// hosts, `.m3u8`); `None` when this game lists no such movie.
+    pub fn movie_hls(&self, n: u32) -> Option<String> {
+        let m = self.movies.iter().find(|m| m.n == n)?;
+        video_url(&m.hls, ".m3u8")
     }
 
     /// The same media with every URL checked again, the lists cut and the
@@ -484,6 +497,40 @@ mod tests {
             PictureId::parse("s4294967295"),
             Some(PictureId::Screenshot(u32::MAX))
         );
+    }
+
+    #[test]
+    fn movie_ids_are_m_and_plain_digits_only() {
+        for bad in [
+            "",
+            "m",
+            "m-1",
+            "m+1",
+            "m01",
+            "m1.0",
+            "m1/../x",
+            "../m1",
+            "m1 ",
+            "M1",
+            "s1",
+            "t1",
+            "m4294967296",
+            "m1\0",
+            "m\\1",
+            "mm1",
+            "m\u{661}",
+        ] {
+            assert_eq!(movie_number(bad), None, "{bad:?}");
+        }
+        assert_eq!(movie_number("m0"), Some(0));
+        assert_eq!(movie_number("m256"), Some(256));
+        let m = media(serde_json::json!({"movies": [
+            {"id": 256, "hls_h264": HLS},
+            {"id": 257, "hls_h264": "https://evil.test/hls_264_master.m3u8"}]}));
+        assert_eq!(m.movie_hls(256).as_deref(), Some(HLS));
+        // Dropped when read (not Steam's video host), so not a movie of the game.
+        assert_eq!(m.movie_hls(257), None);
+        assert_eq!(m.movie_hls(1), None);
     }
 
     #[test]

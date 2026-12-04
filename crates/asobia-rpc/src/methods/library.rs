@@ -275,6 +275,11 @@ impl Method for GameTrailer {
 
 /// Params of [`GameTrailer`]: [`GameRef`]'s, and whether the window already plays a file
 /// of this trailer (a daemon before it ignores the field).
+///
+/// With `movie` (protocol 1.9, feature `movies`): one of the store's movies that
+/// `game.about` lists (`m<n>`) instead of the game's own trailer, answered the same way.
+/// An id the game's stored answer does not list is `rpc.invalid_params`, as is a game with no
+/// Steam copy; with the network switch off, a movie not in the cache is `net.unavailable`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameTrailerParams {
     pub game: GameId,
@@ -282,6 +287,13 @@ pub struct GameTrailerParams {
     /// the daemon makes no new file for it (each new one costs a rewrite per piece).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub playing: bool,
+    /// A movie of `game.about`'s list (`m<n>`), 1.9. Missing: the game's own trailer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub movie: Option<String>,
+    /// With `movie`: the tag `game.about` was asked with (it picks the stored answer the id
+    /// is looked up in, as `game.media`'s `lang`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,13 +424,25 @@ mod tests {
         let params = GameTrailerParams {
             game: GameId("steam-1".into()),
             playing: false,
+            movie: None,
+            lang: None,
         };
         assert_eq!(
             serde_json::to_string(&params).unwrap(),
             r#"{"game":"steam-1"}"#
         );
         let read: GameTrailerParams = serde_json::from_str(r#"{"game":"steam-1"}"#).unwrap();
-        assert!(!read.playing);
+        assert!(!read.playing && read.movie.is_none() && read.lang.is_none());
+        // A movie by id (1.9): an older daemon ignores the fields.
+        let movie = GameTrailerParams {
+            movie: Some("m256".into()),
+            lang: Some("ru".into()),
+            ..params
+        };
+        assert_eq!(
+            serde_json::to_string(&movie).unwrap(),
+            r#"{"game":"steam-1","movie":"m256","lang":"ru"}"#
+        );
     }
 
     #[test]

@@ -243,7 +243,8 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   1.6 saves, `library.identify` and the card menu's `game_actions`; 1.7
   `game.sessions` (feature `history`), `game.about` (feature `about`) and
   `game.open_folder` (feature `open_folder`); 1.8 `game.media` (feature
-  `media`) and the media lists of `game.about`.
+  `media`) and the media lists of `game.about`; 1.9 `game.trailer`'s
+  `movie` and `lang` and `game.media`'s `retry` (feature `movies`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -472,11 +473,11 @@ client does not know read as `unknown`.
 | `game.remove` (1.6, feature `game_actions`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_manual`, `add.not_saved`, `library.not_saved` |
 | `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
-| `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool}` | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
+| `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string}` (1.9: `movie`, `lang`, feature `movies`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
-| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string}` | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no Steam copy), `net.unavailable`, `net.rate_limited` |
+| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no Steam copy), `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params`; the job fails with (1.7) `saves.no_saves_found` when no save file is there, or `saves.scan_incomplete` when none was found but not every place could be looked at |
@@ -934,7 +935,8 @@ turns an id into a local file the window only reads.
    name of the full picture (`...1920x1080.jpg`) and are missing when it
    has none. An entry with no usable URL or no plain number is left out
    (also a movie with no HLS playlist on Steam's video hosts: it could not
-   be played). Movies are only listed in 1.8; playing one is a later step.
+   be played). Movies are only listed in 1.8; 1.9 plays them (**A movie by
+   id**, below).
 2. **The picture.** `game.media {game, id, size, lang?}` accepts `s<n>`
    (a screenshot) and `t<n>` (a movie's still; it has one size, `thumb` and
    `full` give the same picture) and nothing else: a sign, a leading zero, a
@@ -968,7 +970,13 @@ turns an id into a local file the window only reads.
    connection's 64 request slots). Two asks for one picture make one
    download, and asks that waited for one that failed do not try again. A
    picture that failed is not asked again for a minute (not counted while the
-   network is switched off). Any failure of the source (offline, a status, a
+   network is switched off, nor when the failure was this computer's: the
+   cache folder or the disk, then the next ask tries again). The folders are
+   made by whichever ask comes first: one that another ask made meanwhile is
+   looked at again and taken when it is a plain folder (before 1.9 the asks
+   that lost that race failed). `retry: true` (1.9) is the user's own "try
+   again": a failure remembered of that picture is forgotten first; the
+   window sends it only then. Any failure of the source (offline, a status, a
    wrong type, too large, cut short) is `net.unavailable`.
 4. **The cache.** `cache/steam-media/<appid>-<16 hex>.<jpg|png|webp>` in the
    data folder, where the hex is the start of the BLAKE3 of the picture's
@@ -988,6 +996,41 @@ turns an id into a local file the window only reads.
    like the other store caches.
 5. **The log** gets no game, no id and no URL, only words such as
    `media.not_a_picture`.
+
+**A movie by id** (1.9, feature `movies`). The About tab plays the
+store's movies that `game.about` lists (`m<n>`): `game.trailer {game,
+movie: "m<n>", lang?}` answers as for the game's own trailer (`pending`,
+then a local file `complete: false` that grows, then `complete: true`; the
+window asks again meanwhile, with `playing` once a file plays).
+
+1. **The id, never a URL.** `m` and the store's number by the rules of
+   `game.media`'s ids (no sign, no leading zero, a `u32`); anything else, an
+   id the game's stored `appdetails` answer does not list, and a game with no
+   Steam copy are `rpc.invalid_params`. `lang` picks the stored answer (the
+   one `game.about` keeps, asked for as `game.about` does when it is not in
+   the cache). The movie's `hls_h264` from there is checked again when read
+   (https, Steam's video hosts, `.m3u8`): a movie whose playlist is anywhere
+   else was never listed.
+2. **The same way as the game's trailer.** The same download, checks and
+   caps (one variant, 80 MiB per trailer, 512 MiB in all, two downloads at
+   once, the rest `pending` until a place is free), the same cache, views and
+   network switch, the same `net.unavailable` for 10 minutes after a failure
+   of the source. Downloads are told apart by their URL, so a game's own
+   trailer and a movie of it download side by side, and a movie that is the
+   game's own trailer is the same entry (no second download). An entry
+   remembers the movie it is (`movie` in `entry.json`, missing for the
+   game's own trailer and in older entries): a newer entry replaces an
+   older one of the same game and movie only, so the movies of one game do
+   not push each other out.
+3. **Network off.** A movie in the cache plays; any other is
+   `net.unavailable` (not `{}` as for the game's own trailer: the user asked
+   for this one and the window says why there is nothing), and nothing is
+   asked.
+
+The window plays a movie only after the user opened it (the viewer, with
+sound) or while the pointer rests on its tile (muted, only while trailers
+play by themselves); either stops asking when it leaves, so a download no
+one follows stops after 20 s as before.
 
 **Settings** (1.2). The daemon owns the user's settings and keeps them in
 its database (`setting` table, one row per key, see `store.md`); the
@@ -1345,20 +1388,24 @@ which is always correct, only less live.
   `saves.restore`, `saves.undo` and `saves.snapshot`,
   `library.identify`, and the `game_actions` methods `game.set_hidden`,
   `game.remove` and `game.set_no_saves`, and (1.7) `game.sessions`,
-  `game.about` and `game.open_folder`, and (1.8) `game.media` so far; its hello names the features
+  `game.about` and `game.open_folder`, and (1.8) `game.media`, and (1.9)
+  `game.trailer`'s `movie` and `game.media`'s `retry` so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder` and `media`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media` and `movies`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6, the 1.7
-  ones only from minor 7, the 1.8 ones only from minor 8.
+  ones only from minor 7, the 1.8 ones only from minor 8, the 1.9 ones
+  only from minor 9.
   `saves.snapshot` too (1.6). The in-process fake daemon of the window
   answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
   `library.inspect`, `library.add`, `library.identify`, the 1.6
   `saves.*` methods, the `game_actions` methods and the 1.7 `game.sessions`,
   `game.about` and `game.open_folder` with made-up data (the last one records
   its calls and opens nothing), and the 1.8 `game.media` (made-up screenshots
-  for one game, pictures it draws itself, and an error for another).
+  for one game, pictures it draws itself, and an error for another), and the
+  1.9 movies (one of Lantern Tide's plays the smoke test's growing stream,
+  the other is `net.unavailable`).
 - Guessing a game added by hand (1.6, `library.identify`, a prototype,
   `crates/asobia-daemon/src/identify.rs`): the ludusavi manifest by the
   names of the program's folders (its install folder) and by the title,

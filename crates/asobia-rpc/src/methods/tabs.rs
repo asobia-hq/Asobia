@@ -167,6 +167,11 @@ pub struct GameMediaParams {
     /// language; it picks which stored answer is looked in).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// The user asked for this picture again (1.9, feature `movies`): a failure the daemon
+    /// remembered of it (it waits a minute before asking the store again) is forgotten
+    /// first. Sent only on the user's own "try again", never by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +237,7 @@ mod tests {
             id: "s0".into(),
             size: MediaSize::Thumb,
             lang: None,
+            retry: false,
         };
         assert_eq!(
             serde_json::to_string(&p).unwrap(),

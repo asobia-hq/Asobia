@@ -286,6 +286,11 @@ struct Entry {
     v: u32,
     /// The URL it came from: another URL for the game is downloaded anew.
     source: String,
+    /// The store's number of the movie (`game.trailer`'s `movie`), when it was asked by one;
+    /// none for the game's own trailer (the hero's), and in entries written before it. A
+    /// newer entry replaces an older one of the same app and movie only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    movie: Option<u32>,
     bandwidth: u64,
     resolution: Option<(u32, u32)>,
     codecs: Option<String>,
@@ -381,8 +386,9 @@ pub struct MediaCache {
     /// Held by housekeeping and by clearing: one at a time.
     housekeeping: Mutex<()>,
     caps: Caps,
-    /// The downloads of this run, by app id.
-    live: Mutex<HashMap<u32, Arc<Live>>>,
+    /// The downloads of this run, by the URL they come from (one per trailer: a game may
+    /// download its hero trailer and a movie the viewer opened at once).
+    live: Mutex<HashMap<String, Arc<Live>>>,
     /// Downloads that ended with a view whose end did not land yet (the
     /// window held the file): tried again on later answers and trims (red
     /// team M2), so no view stays live for ever.
@@ -437,7 +443,7 @@ impl MediaCache {
         cache_files::open_root(&self.data_dir)
     }
 
-    fn live(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<Live>>> {
+    fn live(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Live>>> {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -463,14 +469,10 @@ impl MediaCache {
             return Answer::Refused;
         }
         self.retry_ends();
-        let live = self.live().get(&appid).cloned();
+        let live = self.live().get(source).cloned();
         if let Some(live) = live
             && !live.lock().ended
         {
-            if live.source != source {
-                // Another trailer of the game is downloading; this one comes after.
-                return Answer::Pending { progress: None };
-            }
             let now = Instant::now();
             live.asked(now, self.caps.abandon_after);
             live.refresh(now, REWRITE_PATIENCE);
@@ -543,6 +545,20 @@ impl MediaCache {
         source: &HttpsUrl,
         hosts: &[&str],
     ) -> Result<PathBuf, MediaError> {
+        self.download_movie(fetch, appid, None, source, hosts)
+    }
+
+    /// [`MediaCache::download`] of the store's movie `movie` of `appid` (`None`: the game's
+    /// own trailer): the entry remembers it, so it replaces only an older entry of the same
+    /// movie.
+    pub fn download_movie(
+        &self,
+        fetch: &dyn Fetch,
+        appid: u32,
+        movie: Option<u32>,
+        source: &HttpsUrl,
+        hosts: &[&str],
+    ) -> Result<PathBuf, MediaError> {
         let root = cache_files::make_root(&self.data_dir).map_err(|e| match e {
             PlainDirError::Link => MediaError::RootLink,
             _ => MediaError::Io,
@@ -550,12 +566,9 @@ impl MediaCache {
         let name = format!("{appid}-{LAYOUT}-{:016x}", nonce());
         let dir = self.root.join(&name);
         std::fs::create_dir(&dir).map_err(|_| MediaError::Io)?;
-        let live = Arc::new(Live::new(
-            dir.clone(),
-            source.as_str().to_owned(),
-            self.caps.view_hold,
-        ));
-        self.live().insert(appid, Arc::clone(&live));
+        let live = Arc::new(Live::new(dir.clone(), self.caps.view_hold));
+        self.live()
+            .insert(source.as_str().to_owned(), Arc::clone(&live));
         // A link that was slow last time starts with a variant it keeps up
         // with: at most four fifths of its rate.
         let link_rate = *self.rate.lock().unwrap_or_else(|p| p.into_inner());
@@ -570,13 +583,15 @@ impl MediaCache {
             total: 0,
             max_bandwidth,
         };
-        let result = download.run(source).and_then(|entry| commit(&dir, &entry));
+        let result = download
+            .run(source)
+            .and_then(|entry| commit(&dir, &Entry { movie, ..entry }));
         let fetched = download.total;
         live.lock().ended = true;
         // Every view gets its end: a window playing one plays to the end of
         // what is there instead of waiting.
         live.refresh(Instant::now(), FINAL_PATIENCE);
-        self.live().remove(&appid);
+        self.live().remove(source.as_str());
         if !live.settled() {
             self.closing().push(Arc::clone(&live));
         }
@@ -646,11 +661,12 @@ impl MediaCache {
                         continue;
                     }
                     match read_entry(&path).filter(|e| e.sane(&self.caps)) {
-                        Some(_) => {
+                        Some(entry) => {
                             let played = played_at(&path);
                             let made = modified(&path.join(ENTRY_FILE));
                             entries.push(Kept {
                                 appid,
+                                movie: entry.movie,
                                 name: name.clone(),
                                 // The order: when last played, else when made.
                                 used: played.unwrap_or(made),
@@ -691,12 +707,18 @@ impl MediaCache {
             total <= self.caps.cache_bytes.saturating_mul(2)
                 && recent.iter().any(|(_, p)| p == path)
         };
-        // Newest first per game: the older ones were replaced.
+        // Newest first per game and movie: the older ones were replaced.
         // (By when they were made: a window playing the old one again changes nothing.)
-        entries.sort_by(|a, b| a.appid.cmp(&b.appid).then(b.made.cmp(&a.made)));
+        entries.sort_by(|a, b| {
+            (a.appid, a.movie)
+                .cmp(&(b.appid, b.movie))
+                .then(b.made.cmp(&a.made))
+        });
         let mut kept: Vec<Kept> = Vec::new();
         for entry in entries {
-            let replaced = kept.last().is_some_and(|k| k.appid == entry.appid);
+            let replaced = kept
+                .last()
+                .is_some_and(|k| (k.appid, k.movie) == (entry.appid, entry.movie));
             if replaced {
                 if !in_use(&entry.path, total) {
                     total = total.saturating_sub(evict(&root, &entry.name));
@@ -724,6 +746,8 @@ impl MediaCache {
 /// A complete entry as housekeeping sees it.
 struct Kept {
     appid: u32,
+    /// The store's movie it is, if it was asked by one.
+    movie: Option<u32>,
     /// Its folder's name in the cache.
     name: String,
     /// Last played, else made.
@@ -1034,6 +1058,7 @@ impl Download<'_> {
         Ok(Entry {
             v: ENTRY_VERSION,
             source: source.as_str().to_owned(),
+            movie: None,
             bandwidth: shape.bandwidth,
             resolution: shape.resolution,
             codecs: shape.codecs.clone(),

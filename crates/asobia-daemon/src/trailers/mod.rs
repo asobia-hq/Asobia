@@ -21,8 +21,18 @@
 //!
 //! The window asks again while the answer is pending or not complete
 //! (`docs/spec/ipc.md`, "Online trailers"). At most [`MAX_DOWNLOADS`]
-//! downloads run at once; a game asked for meanwhile stays pending until a
+//! downloads run at once; a trailer asked for meanwhile stays pending until a
 //! place is free.
+//!
+//! **A movie by id** (protocol 1.9, `game.trailer`'s `movie`): the About tab's
+//! trailers, `m<n>` from `game.about`'s list. The id is looked up in the game's
+//! stored `appdetails` answer (`store/media_list.rs`, the same one `game.media`
+//! looks in), never taken as a URL; an id the answer does not list is
+//! `rpc.invalid_params`. From there it goes the same way as the game's own
+//! trailer: `hls_h264` on Steam's video hosts, the same caps, cache, network
+//! switch and limits. With the network switched off a movie not in the cache
+//! is `net.unavailable` (the window asked for this one, so it is told why
+//! there is nothing).
 //!
 //! **The format.** Steam's `appdetails` gives each movie as `dash_av1`,
 //! `dash_h264` and `hls_h264` (checked 22.11.2026; the `mp4` and `webm`
@@ -102,6 +112,10 @@ enum Job {
     Failed(Instant, Duration),
 }
 
+/// The downloads of this run and the failures remembered, by the URL of the
+/// trailer (a game may have several), each with its app.
+type Jobs = HashMap<String, (u32, Job)>;
+
 fn percent(progress: f32) -> u8 {
     (progress.clamp(0.0, 1.0) * 100.0).floor() as u8
 }
@@ -114,7 +128,7 @@ pub struct Trailers {
     /// The store pictures of `game.media`; `None`: no data folder.
     pictures: Option<Pictures>,
     fetch: Arc<dyn Fetch>,
-    jobs: Arc<Mutex<HashMap<u32, Job>>>,
+    jobs: Arc<Mutex<Jobs>>,
     log: Arc<Log>,
     /// `trailers.download`: false, nothing goes out (see [`Gate`]).
     online: Arc<AtomicBool>,
@@ -227,7 +241,7 @@ impl Trailers {
         let was = self.online.swap(on, Ordering::AcqRel);
         if on && !was {
             let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
-            jobs.retain(|_, job| matches!(job, Job::Running));
+            jobs.retain(|_, (_, job)| matches!(job, Job::Running));
         }
     }
 
@@ -254,7 +268,10 @@ impl Trailers {
     /// other, and an app whose download runs is left alone.
     pub fn clear_cache(&self) -> cache_files::Cleared {
         let jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
-        let busy = |appid: u32| matches!(jobs.get(&appid), Some(Job::Running));
+        let busy = |appid: u32| {
+            jobs.values()
+                .any(|(app, job)| *app == appid && matches!(job, Job::Running))
+        };
         let cleared = self
             .media
             .as_deref()
@@ -292,13 +309,16 @@ impl Trailers {
     /// looked up in the app's stored `appdetails` answer, never taken as a
     /// URL: `rpc.invalid_params` for an id that is not one of its pictures.
     /// With the network switched off only a picture already in the cache
-    /// is given; anything else is `net.unavailable`.
+    /// is given; anything else is `net.unavailable`. `retry`: the user asked
+    /// for this picture again (protocol 1.9), so a failure remembered of it is
+    /// forgotten first.
     pub fn media_of_steam_app(
         &self,
         appid: &str,
         lang: Option<&str>,
         id: &str,
         size: MediaSize,
+        retry: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<std::path::PathBuf, RpcError> {
         let invalid = || RpcError::new(codes::INVALID_PARAMS);
@@ -322,7 +342,44 @@ impl Trailers {
         if !online {
             return Err(RpcError::new(codes::NET_UNAVAILABLE));
         }
+        if retry {
+            pictures.forget_failure(app, &url);
+        }
         pictures.get(app, &url, role, &|| self.downloads_on(), cancelled)
+    }
+
+    /// The store's movie `movie` (`m<n>`, from `game.about`'s list) of a Steam
+    /// app, answered as [`Trailers::of_steam_app`] answers the game's own
+    /// trailer; see the module docs. `lang` picks the stored answer it is
+    /// looked up in, as for `game.media`.
+    pub fn movie_of_steam_app(
+        &self,
+        appid: &str,
+        lang: Option<&str>,
+        movie: &str,
+        playing: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<TrailerAnswer, RpcError> {
+        let invalid = || RpcError::new(codes::INVALID_PARAMS);
+        let (Some(n), Ok(app)) = (store::media_list::movie_number(movie), appid.parse::<u32>())
+        else {
+            return Err(invalid());
+        };
+        let online = self.downloads_on();
+        let source = self
+            .store
+            .movie_url(appid, lang, n, online, cancelled)?
+            .ok_or_else(invalid)?;
+        let Some(media) = self.media.as_ref() else {
+            return Ok(TrailerAnswer::None);
+        };
+        if !online {
+            // Only what the cache has; the window asked for this one, so it hears why not.
+            return self
+                .shown(media.answer(app, &source, false))
+                .ok_or_else(|| RpcError::new(codes::NET_UNAVAILABLE));
+        }
+        self.serve(app, Some(n), &source, playing, media)
     }
 
     /// The trailer of a Steam app; see the module docs. `playing`: the window
@@ -345,28 +402,45 @@ impl Trailers {
         let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
             return Ok(TrailerAnswer::None);
         };
-        if let Some(answer) = self.shown(media.answer(appid, &source, playing)) {
+        self.serve(appid, None, &source, playing, media)
+    }
+
+    /// The answer for the trailer at `source` (the game's own, or its store
+    /// movie `movie`): what the cache has, else a download started (at most
+    /// [`MAX_DOWNLOADS`] at once), or a failure remembered.
+    fn serve(
+        &self,
+        appid: u32,
+        movie: Option<u32>,
+        source: &str,
+        playing: bool,
+        media: &Arc<MediaCache>,
+    ) -> Result<TrailerAnswer, RpcError> {
+        if let Some(answer) = self.shown(media.answer(appid, source, playing)) {
             return Ok(answer);
         }
-        let Some(url) = HttpsUrl::new(&source, VIDEO_HOSTS) else {
+        let Some(url) = HttpsUrl::new(source, VIDEO_HOSTS) else {
             return Ok(TrailerAnswer::None);
         };
         let pending = TrailerAnswer::Pending { progress: None };
         let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
-        match jobs.get(&appid) {
-            Some(Job::Running) => return Ok(pending),
-            Some(Job::Failed(at, wait)) if at.elapsed() < *wait => {
+        match jobs.get(source) {
+            Some((_, Job::Running)) => return Ok(pending),
+            Some((_, Job::Failed(at, wait))) if at.elapsed() < *wait => {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             }
             _ => {}
         }
-        let running = jobs.values().filter(|j| matches!(j, Job::Running)).count();
+        let running = jobs
+            .values()
+            .filter(|(_, j)| matches!(j, Job::Running))
+            .count();
         if running >= MAX_DOWNLOADS {
             return Ok(pending);
         }
-        jobs.insert(appid, Job::Running);
+        jobs.insert(source.to_owned(), (appid, Job::Running));
         drop(jobs);
-        self.start(appid, url, Arc::clone(media));
+        self.start(appid, movie, url, Arc::clone(media));
         Ok(pending)
     }
 
@@ -413,20 +487,22 @@ impl Trailers {
             .unwrap_or(TrailerAnswer::None)
     }
 
-    fn start(&self, appid: u32, url: HttpsUrl, media: Arc<MediaCache>) {
+    fn start(&self, appid: u32, movie: Option<u32>, url: HttpsUrl, media: Arc<MediaCache>) {
         let fetch = Arc::clone(&self.fetch);
         let jobs = Arc::clone(&self.jobs);
         let log = Arc::clone(&self.log);
         let done = Arc::clone(&self.jobs);
+        let key = url.as_str().to_owned();
+        let failed_key = key.clone();
         let spawned = std::thread::Builder::new()
             .name("trailer download".into())
             .spawn(move || {
                 let started = Instant::now();
-                let result = media.download(fetch.as_ref(), appid, &url, VIDEO_HOSTS);
+                let result = media.download_movie(fetch.as_ref(), appid, movie, &url, VIDEO_HOSTS);
                 let mut jobs = jobs.lock().unwrap_or_else(|p| p.into_inner());
                 match result {
                     Ok(_) => {
-                        jobs.remove(&appid);
+                        jobs.remove(&key);
                         log.line(&format!(
                             "trailer: downloaded in {} ms",
                             started.elapsed().as_millis()
@@ -434,7 +510,7 @@ impl Trailers {
                     }
                     // Its page closed: nothing failed, the next opening starts afresh.
                     Err(MediaError::Abandoned) => {
-                        jobs.remove(&appid);
+                        jobs.remove(&key);
                         log.line("trailer: download stopped: nobody follows it (media.abandoned)");
                     }
                     Err(e) => {
@@ -443,14 +519,17 @@ impl Trailers {
                         } else {
                             DOWNLOAD_RETRY_AFTER
                         };
-                        jobs.insert(appid, Job::Failed(Instant::now(), wait));
+                        jobs.insert(key, (appid, Job::Failed(Instant::now(), wait)));
                         log.line(&format!("trailer: download failed: {}", e.key()));
                     }
                 }
             });
         if spawned.is_err() {
             let mut jobs = done.lock().unwrap_or_else(|p| p.into_inner());
-            jobs.insert(appid, Job::Failed(Instant::now(), LOCAL_RETRY_AFTER));
+            jobs.insert(
+                failed_key,
+                (appid, Job::Failed(Instant::now(), LOCAL_RETRY_AFTER)),
+            );
             self.log
                 .line("trailer: the download thread could not start");
         }
@@ -468,6 +547,7 @@ mod tests {
     use super::media::tests::{BASE, FakeCdn, until};
     use super::*;
     use asobia_net::NetError;
+    use media::Caps;
 
     /// Only `get_into` is overridden: the gate must pass a streamed body on as a stream.
     #[derive(Default)]
@@ -701,6 +781,228 @@ mod tests {
         );
     }
 
+    /// App 20's store answer: movies as `game.about` lists them, good and hostile, and a
+    /// CDN with two trailers (the second one a copy under `two/`). Every URL asked is kept.
+    struct FakeMovies {
+        cdn: FakeCdn,
+        urls: Mutex<Vec<String>>,
+    }
+
+    impl FakeMovies {
+        fn new() -> Arc<Self> {
+            let cdn = FakeCdn::steam_like();
+            let copies: Vec<(String, Vec<u8>)> = cdn
+                .files
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.replacen(BASE, &format!("{BASE}/two"), 1), v.clone()))
+                .collect();
+            cdn.files.lock().unwrap().extend(copies);
+            // A playlist whose variant is off Steam's video hosts.
+            cdn.put(
+                "off/hls_264_master.m3u8?t=1",
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://evil.test/v.m3u8\n",
+            );
+            Arc::new(Self {
+                cdn,
+                urls: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn asked_off_steam(&self) -> Vec<String> {
+            self.urls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|u| !u.contains("steamstatic.com/") && !u.contains("steampowered.com/"))
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl Fetch for FakeMovies {
+        fn get(&self, url: &HttpsUrl, max: u64) -> Result<Vec<u8>, NetError> {
+            self.urls.lock().unwrap().push(url.as_str().to_owned());
+            if url.as_str().contains("appdetails?appids=20&") {
+                return Ok(format!(
+                    r#"{{"20":{{"success":true,"data":{{"movies":[
+                        {{"id":1,"name":"One","hls_h264":"{BASE}/hls_264_master.m3u8?t=1"}},
+                        {{"id":2,"name":"Two","hls_h264":"{BASE}/two/hls_264_master.m3u8?t=1"}},
+                        {{"id":3,"name":"Evil","hls_h264":"https://evil.test/hls_264_master.m3u8"}},
+                        {{"id":4,"name":"Off","hls_h264":"{BASE}/off/hls_264_master.m3u8?t=1"}},
+                        {{"id":"../5","hls_h264":"{BASE}/hls_264_master.m3u8?t=1"}},
+                        {{"id":6,"hls_h264":"http://video.akamai.steamstatic.com/x/hls_264_master.m3u8"}},
+                        {{"id":7,"hls_h264":"{BASE}/x/dash_h264.mpd"}}]}}}}}}"#
+                )
+                .into_bytes());
+            }
+            self.cdn.get(url, max)
+        }
+    }
+
+    fn movie(trailers: &Trailers, id: &str) -> Result<TrailerAnswer, RpcError> {
+        trailers.movie_of_steam_app("20", None, id, false, &|| false)
+    }
+
+    fn movie_complete(trailers: &Trailers, id: &str) -> Option<String> {
+        let mut path = None;
+        until(|| {
+            path = movie(trailers, id).ok().as_ref().and_then(complete_path);
+            path.is_some()
+        });
+        path
+    }
+
+    #[test]
+    fn a_movie_by_id_downloads_beside_another_of_the_same_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeMovies::new();
+        let log = Arc::new(Log::open(dir.path(), false));
+        let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
+        // Both start at once: two downloads of one game.
+        assert_eq!(
+            movie(&trailers, "m1").unwrap(),
+            TrailerAnswer::Pending { progress: None }
+        );
+        assert_eq!(
+            movie(&trailers, "m2").unwrap(),
+            TrailerAnswer::Pending { progress: None }
+        );
+        let one = movie_complete(&trailers, "m1").expect("movie 1");
+        let two = movie_complete(&trailers, "m2").expect("movie 2");
+        assert_ne!(one, two);
+        for path in [&one, &two] {
+            assert!(Path::new(path).is_absolute() && Path::new(path).starts_with(dir.path()));
+            assert!(path.ends_with("master.m3u8"));
+        }
+        // Neither replaced the other: both stay after the trims of both downloads.
+        assert!(Path::new(&one).is_file() && Path::new(&two).is_file());
+        assert_eq!(trailers.cache_usage().trailers, 2);
+        // The game's own trailer is movie 1's: the same entry, nothing downloaded again.
+        let asked = fake.cdn.asked.load(Ordering::Acquire);
+        assert_eq!(wait_complete(&trailers, "20"), Some(one));
+        assert_eq!(fake.cdn.asked.load(Ordering::Acquire), asked);
+        assert!(
+            fake.asked_off_steam().is_empty(),
+            "{:?}",
+            fake.asked_off_steam()
+        );
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        for secret in ["steamstatic", "m3u8", "appids", "evil"] {
+            assert!(!log.contains(secret), "{log}");
+        }
+    }
+
+    #[test]
+    fn hostile_movies_and_unknown_ids_are_invalid_and_never_fetched() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeMovies::new();
+        let log = Arc::new(Log::open(dir.path(), false));
+        let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
+        // Listed with a URL off Steam's video hosts, not https, not HLS, or no plain id:
+        // the daemon dropped them, so they are no movie of the game.
+        for id in [
+            "m3",
+            "m5",
+            "m6",
+            "m7",
+            "m99",
+            "m01",
+            "m",
+            "m-1",
+            "m1/..",
+            "s1",
+            "t1",
+            "1",
+            "https://evil.test/hls_264_master.m3u8",
+            "",
+        ] {
+            assert_eq!(
+                movie(&trailers, id).unwrap_err().kind,
+                "rpc.invalid_params",
+                "{id:?}"
+            );
+        }
+        // An app id that is not a number is no app.
+        assert_eq!(
+            trailers
+                .movie_of_steam_app("x", None, "m1", false, &|| false)
+                .unwrap_err()
+                .kind,
+            "rpc.invalid_params"
+        );
+        // A playlist that leads off Steam's video hosts: refused before anything is fetched
+        // there, and the movie is unavailable for a while.
+        let mut err = None;
+        assert!(until(|| {
+            err = movie(&trailers, "m4").err();
+            err.is_some()
+        }));
+        assert_eq!(err.unwrap().kind, "net.unavailable");
+        assert!(
+            fake.asked_off_steam().is_empty(),
+            "{:?}",
+            fake.asked_off_steam()
+        );
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        assert!(
+            log.contains("trailer: download failed: media.refused_url"),
+            "{log}"
+        );
+        // The other movies of the game are not held up by it.
+        assert!(movie_complete(&trailers, "m1").is_some());
+    }
+
+    #[test]
+    fn a_movie_over_the_cap_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeMovies::new();
+        let log = Arc::new(Log::open(dir.path(), false));
+        let caps = Caps {
+            trailer_bytes: 64,
+            ..Caps::default()
+        };
+        let trailers = Trailers::with_caps(fake, Some(dir.path()), log, caps);
+        let mut err = None;
+        assert!(until(|| {
+            err = movie(&trailers, "m1").err();
+            err.is_some()
+        }));
+        assert_eq!(err.unwrap().kind, "net.unavailable");
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        assert!(
+            log.contains("trailer: download failed: media.too_large"),
+            "{log}"
+        );
+        assert_eq!(trailers.cache_usage().trailers, 0);
+    }
+
+    #[test]
+    fn with_the_network_off_a_movie_comes_only_from_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeMovies::new();
+        let log = Arc::new(Log::open(dir.path(), false));
+        let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
+        trailers.set_downloads(false);
+        // Nothing stored yet: unavailable, and nothing went out.
+        assert_eq!(movie(&trailers, "m1").unwrap_err().kind, "net.unavailable");
+        assert!(fake.urls.lock().unwrap().is_empty());
+        trailers.set_downloads(true);
+        let one = movie_complete(&trailers, "m1").unwrap();
+        trailers.set_downloads(false);
+        let asked = fake.urls.lock().unwrap().len();
+        // In the cache: it plays. Not in it: said so, nothing asked.
+        assert_eq!(complete_path(&movie(&trailers, "m1").unwrap()), Some(one));
+        assert_eq!(movie(&trailers, "m2").unwrap_err().kind, "net.unavailable");
+        // An id the stored answer does not list is still no movie.
+        assert_eq!(
+            movie(&trailers, "m3").unwrap_err().kind,
+            "rpc.invalid_params"
+        );
+        assert_eq!(fake.urls.lock().unwrap().len(), asked);
+    }
+
     #[test]
     fn a_failure_of_this_computer_waits_less_than_one_of_the_network() {
         assert!(MediaError::Io.is_local());
@@ -722,6 +1024,7 @@ mod tests {
         let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
         assert!(log.contains("trailer: download failed: media.io"), "{log}");
         let jobs = trailers.jobs.lock().unwrap();
-        assert!(matches!(jobs.get(&10), Some(Job::Failed(_, wait)) if *wait == LOCAL_RETRY_AFTER));
+        assert!(jobs.values().any(|(app, job)| *app == 10
+            && matches!(job, Job::Failed(_, wait) if *wait == LOCAL_RETRY_AFTER)));
     }
 }

@@ -82,7 +82,6 @@ pub(super) struct LiveState {
 /// A download of this run, shared by its thread and the answers.
 pub(super) struct Live {
     pub(super) dir: PathBuf,
-    pub(super) source: String,
     state: Mutex<LiveState>,
     writing: Mutex<()>,
 }
@@ -97,11 +96,10 @@ struct Write {
 
 impl Live {
     /// A new download, started because a window asked for it now.
-    pub(super) fn new(dir: PathBuf, source: String, hold: Duration) -> Live {
+    pub(super) fn new(dir: PathBuf, hold: Duration) -> Live {
         let now = Instant::now();
         Live {
             dir,
-            source,
             state: Mutex::new(LiveState {
                 hold,
                 asks: Some((now, now)),
