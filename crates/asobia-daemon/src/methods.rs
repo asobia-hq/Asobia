@@ -91,6 +91,9 @@ pub const FEATURES: &[&str] = &[
     // 1.9: `game.trailer`'s `movie` (a store movie by id, trailers/mod.rs) and
     // `game.media`'s `retry` (trailers/pictures.rs).
     "movies",
+    // 1.10: `game.trailer`'s `quality` and `quality` in its answer, the `trailers.quality`
+    // setting (trailers/hls.rs, trailers/mod.rs, settings.rs).
+    "trailer_quality",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -401,16 +404,18 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
         .method::<GameTrailer, _>(move |params: GameTrailerParams, ctx| {
             ready(&looker, ctx)?;
             let answer = match (looker.steam_app(&params.game), params.movie.as_deref()) {
-                (Ok(Some(app)), None) => {
-                    services
-                        .trailers
-                        .of_steam_app(&app.appid, params.playing, &|| ctx.is_cancelled())?
-                }
+                (Ok(Some(app)), None) => services.trailers.of_steam_app(
+                    &app.appid,
+                    params.quality,
+                    params.playing,
+                    &|| ctx.is_cancelled(),
+                )?,
                 // A store movie by id (1.9), looked up in the game's stored answer.
                 (Ok(Some(app)), Some(movie)) => services.trailers.movie_of_steam_app(
                     &app.appid,
                     params.lang.as_deref(),
                     movie,
+                    params.quality,
                     params.playing,
                     &|| ctx.is_cancelled(),
                 )?,
@@ -432,12 +437,14 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                     complete,
                     progress,
                     length_ms,
+                    quality,
                 } => GameTrailerResult {
                     trailer: Some(path),
                     pending: false,
                     complete: Some(complete),
                     progress: if complete { None } else { progress },
                     length_ms: if complete { None } else { length_ms },
+                    quality,
                 },
                 TrailerAnswer::Pending { progress } => GameTrailerResult {
                     trailer: None,
@@ -445,6 +452,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                     complete: None,
                     progress,
                     length_ms: None,
+                    quality: None,
                 },
             })
         })

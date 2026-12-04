@@ -42,6 +42,7 @@ use asobia_provider_steam::{SteamConfig, SteamProvider};
 use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::library::{
     GameGet, GameInstall, GameTrailer, GameTrailerParams, LibraryList, LibraryListParams,
+    TrailerQuality,
 };
 use asobia_rpc::methods::media::{TrailerCacheClear, TrailerCacheGet};
 use asobia_rpc::methods::settings::{
@@ -112,7 +113,7 @@ impl Fetch for FakeStore {
         if let Some(path) = url.strip_prefix(VIDEO) {
             self.downloads.fetch_add(1, Ordering::AcqRel);
             return match path {
-                "/hls_264_master.m3u8?t=1" => Ok(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\nv.m3u8\n".to_vec()),
+                "/hls_264_master.m3u8?t=1" => Ok(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5800000,RESOLUTION=1920x1080\nv.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\nv.m3u8\n".to_vec()),
                 "/v.m3u8" => Ok(b"#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-MAP:URI=\"i.m4s\"\n#EXTINF:3\nc1.m4s\n#EXT-X-ENDLIST\n".to_vec()),
                 // An init piece of one H.264 track and a media piece of 64 bytes.
                 "/i.m4s" => Ok(h264_init()),
@@ -383,6 +384,7 @@ fn trailer_of(id: &str) -> GameTrailerParams {
         playing: false,
         movie: None,
         lang: None,
+        quality: None,
     }
 }
 
@@ -481,6 +483,7 @@ fn a_store_movie_comes_by_id_as_a_local_file() {
             playing: false,
             movie: Some(id.into()),
             lang: Some("en".into()),
+            quality: None,
         })
     };
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -515,6 +518,107 @@ fn a_store_movie_comes_by_id_as_a_local_file() {
     // The window's own trailer of the game is the same movie: the same file, no download.
     let own = client.call::<GameTrailer>(&trailer_of("steam-70")).unwrap();
     assert_eq!(own.trailer, ready.trailer);
+    assert_eq!(store.downloads.load(Ordering::Acquire), downloads);
+    client.close();
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+}
+
+/// `game.trailer` with any params at all, to send what a typed client cannot.
+struct RawTrailer;
+impl asobia_rpc::method::Method for RawTrailer {
+    const NAME: &'static str = "game.trailer";
+    type Params = serde_json::Value;
+    type Result = serde_json::Value;
+}
+
+/// The trailer's quality (1.10): the setting is what a call without its own quality gets, the
+/// call's `quality` wins over it, each quality is its own file, the answer says which it is,
+/// and a quality that is not one of the three is refused before anything goes out.
+#[test]
+fn the_trailer_quality_comes_from_the_setting_or_the_call() {
+    let s = setup("quality");
+    let (_opener, store, outside) = fakes();
+    let (stop, daemon) = start_with(&s.config, outside);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    assert!(asobia_daemon::methods::FEATURES.contains(&"trailer_quality"));
+    let set = |value: serde_json::Value| {
+        client
+            .call::<SettingsSet>(&SettingsSetParams {
+                key: "trailers.quality".into(),
+                value,
+            })
+            .map(|r| r.value)
+    };
+    let ask = |quality: Option<TrailerQuality>| {
+        let params = GameTrailerParams {
+            quality,
+            ..trailer_of("steam-70")
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let answer = client.call::<GameTrailer>(&params).unwrap();
+            if answer.is_complete() || Instant::now() > deadline {
+                return answer;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let setting = || {
+        client
+            .call::<SettingsGet>(&SettingsGetParams {
+                keys: vec!["trailers.quality".into()],
+            })
+            .unwrap()
+            .values["trailers.quality"]
+            .clone()
+    };
+    assert_eq!(setting(), serde_json::json!("720"));
+    // The default, 720: the 1080p variant is too tall, the 360p one is the tallest left.
+    let by_default = ask(None);
+    assert_eq!(by_default.quality.as_deref(), Some("360"), "{by_default:?}");
+    // The call's own quality wins over the setting, and is another file.
+    let high = ask(Some(TrailerQuality::P1080));
+    assert_eq!(high.quality.as_deref(), Some("1080"), "{high:?}");
+    assert_ne!(high.trailer, by_default.trailer);
+    // The setting: checked, stored, and what a call without a quality gets from then on.
+    assert_eq!(
+        set(serde_json::json!("1080")).unwrap(),
+        serde_json::json!("1080")
+    );
+    assert_eq!(setting(), serde_json::json!("1080"));
+    for bad in [
+        serde_json::json!("2160"),
+        serde_json::json!(1080),
+        serde_json::json!(null),
+    ] {
+        assert_eq!(error_kind(set(bad)), "settings.invalid_value");
+    }
+    assert_eq!(setting(), serde_json::json!("1080"));
+    let downloads = store.downloads.load(Ordering::Acquire);
+    let now_high = ask(None);
+    assert_eq!(
+        now_high.trailer, high.trailer,
+        "the same file: no second download"
+    );
+    // Asking for 720 explicitly is the first file, still there beside the other.
+    let low = ask(Some(TrailerQuality::P720));
+    assert_eq!(low.trailer, by_default.trailer);
+    assert_eq!(store.downloads.load(Ordering::Acquire), downloads);
+    // Not one of the three: refused, nothing goes out.
+    let raw = |quality: serde_json::Value| {
+        client.call::<RawTrailer>(&serde_json::json!({"game": "steam-70", "quality": quality}))
+    };
+    for bad in [
+        serde_json::json!("4k"),
+        serde_json::json!("1440"),
+        serde_json::json!(720),
+        serde_json::json!(""),
+        serde_json::json!({}),
+    ] {
+        assert_eq!(error_kind(raw(bad.clone())), "rpc.invalid_params", "{bad}");
+    }
+    assert!(raw(serde_json::json!("480")).is_ok());
     assert_eq!(store.downloads.load(Ordering::Acquire), downloads);
     client.close();
     stop.store(true, Ordering::Release);

@@ -294,6 +294,58 @@ pub struct GameTrailerParams {
     /// is looked up in, as `game.media`'s `lang`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// The quality wanted for this request (1.10, feature `trailer_quality`), overriding the
+    /// `trailers.quality` setting (the media viewer's own switch). Missing: the setting. A
+    /// value that is not one of [`TrailerQuality`]'s is `rpc.invalid_params`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<TrailerQuality>,
+}
+
+/// A trailer quality asked for: the tallest picture the daemon may take, in lines. The wire
+/// form is the number as text, the same as the `trailers.quality` setting's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TrailerQuality {
+    #[serde(rename = "480")]
+    P480,
+    #[serde(rename = "720")]
+    P720,
+    #[serde(rename = "1080")]
+    P1080,
+}
+
+impl TrailerQuality {
+    /// The values of the `trailers.quality` setting, lowest first.
+    pub const TAGS: [&'static str; 3] = ["480", "720", "1080"];
+
+    /// What the setting has when nothing is stored.
+    pub const DEFAULT: Self = Self::P720;
+
+    /// The wire form: the height in lines, as text.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::P480 => "480",
+            Self::P720 => "720",
+            Self::P1080 => "1080",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "480" => Some(Self::P480),
+            "720" => Some(Self::P720),
+            "1080" => Some(Self::P1080),
+            _ => None,
+        }
+    }
+
+    /// The tallest picture taken, in lines.
+    pub fn height(self) -> u32 {
+        match self {
+            Self::P480 => 480,
+            Self::P720 => 720,
+            Self::P1080 => 1080,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +372,12 @@ pub struct GameTrailerResult {
     /// stream to the player and does not say it). Missing otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length_ms: Option<u32>,
+    /// With `trailer` (1.10, feature `trailer_quality`): the height in lines of the picture
+    /// the file really has, as text (`"1080"`, `"720"`, `"480"`, or Steam's lowest, `"360"`).
+    /// It is the quality asked for, or the nearest lower one the movie has (or one the link
+    /// or the cache's size allowed); missing when the daemon does not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
 }
 
 impl GameTrailerResult {
@@ -431,6 +489,7 @@ mod tests {
             playing: false,
             movie: None,
             lang: None,
+            quality: None,
         };
         assert_eq!(
             serde_json::to_string(&params).unwrap(),
@@ -448,6 +507,46 @@ mod tests {
             serde_json::to_string(&movie).unwrap(),
             r#"{"game":"steam-1","movie":"m256","lang":"ru"}"#
         );
+    }
+
+    #[test]
+    fn a_trailer_quality_is_one_of_three_texts() {
+        // 1.10: the quality is a text on the wire; any other value is refused.
+        let read = |q: &str| {
+            serde_json::from_str::<GameTrailerParams>(&format!(
+                r#"{{"game":"steam-1","quality":{q}}}"#
+            ))
+        };
+        assert_eq!(
+            read(r#""1080""#).unwrap().quality,
+            Some(TrailerQuality::P1080)
+        );
+        assert_eq!(
+            read(r#""480""#).unwrap().quality,
+            Some(TrailerQuality::P480)
+        );
+        for bad in [r#""4k""#, r#""1081""#, "720", r#""""#] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+        // Missing or null: the setting.
+        assert_eq!(read("null").unwrap().quality, None);
+        let sent = GameTrailerParams {
+            game: GameId("steam-1".into()),
+            playing: false,
+            movie: None,
+            lang: None,
+            quality: Some(TrailerQuality::P720),
+        };
+        assert_eq!(
+            serde_json::to_string(&sent).unwrap(),
+            r#"{"game":"steam-1","quality":"720"}"#
+        );
+        for tag in TrailerQuality::TAGS {
+            let q = TrailerQuality::from_tag(tag).unwrap();
+            assert_eq!(q.tag(), tag);
+            assert_eq!(q.height().to_string(), tag);
+        }
+        assert_eq!(TrailerQuality::from_tag("1440"), None);
     }
 
     #[test]

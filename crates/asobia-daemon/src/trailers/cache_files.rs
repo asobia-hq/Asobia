@@ -408,7 +408,15 @@ mod tests {
             assert_eq!(cache.trim(None), Err(PlainDirError::Link));
             assert_eq!(usage(&cache), Usage::default());
             assert_eq!(clear(&cache, IDLE), Cleared::default());
-            assert_eq!(cache.answer(10, "https://x", false), Answer::Refused);
+            assert_eq!(
+                cache.answer(
+                    10,
+                    "https://x",
+                    crate::trailers::hls::Quality::DEFAULT,
+                    false
+                ),
+                Answer::Refused
+            );
             let hosts = ["video.akamai.steamstatic.com"];
             let url = HttpsUrl::new("https://video.akamai.steamstatic.com/x/master.m3u8", &hosts)
                 .unwrap();

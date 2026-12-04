@@ -62,7 +62,7 @@ pub mod store;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -72,6 +72,7 @@ use asobia_rpc::error::codes;
 use asobia_rpc::methods::tabs::MediaSize;
 
 use crate::log::Log;
+use hls::Quality;
 use media::{Answer, Caps, MediaCache, MediaError};
 use pictures::{PictureCaps, Pictures};
 use store::media_list::PictureId;
@@ -102,6 +103,8 @@ pub enum TrailerAnswer {
         complete: bool,
         progress: Option<u8>,
         length_ms: Option<u32>,
+        /// The height in lines of the picture, as text, when known.
+        quality: Option<String>,
     },
     /// Being downloaded (or waiting for a place): ask again. `progress` in
     /// percent, once the daemon knows the trailer's length.
@@ -116,12 +119,17 @@ enum Job {
 }
 
 /// The downloads of this run and the failures remembered, by the URL of the
-/// trailer (a game may have several), each with its app.
+/// trailer (a game may have several) and the quality, each with its app.
 type Jobs = HashMap<String, (u32, Job)>;
 
 /// Seconds of play time in whole milliseconds (at most `u32::MAX`, about 49 days).
 fn millis(seconds: f64) -> u32 {
     (seconds.max(0.0) * 1000.0).round().min(f64::from(u32::MAX)) as u32
+}
+
+/// The key of a download: the same movie in two qualities is two downloads.
+fn job_key(source: &str, quality: Quality) -> String {
+    format!("{} {source}", quality.tag())
 }
 
 fn percent(progress: f32) -> u8 {
@@ -140,6 +148,9 @@ pub struct Trailers {
     log: Arc<Log>,
     /// `trailers.download`: false, nothing goes out (see [`Gate`]).
     online: Arc<AtomicBool>,
+    /// `trailers.quality`: what a request without its own quality gets (the tag's index in
+    /// [`Quality::TAGS`]).
+    quality: AtomicU8,
     cache_limit: u64,
 }
 
@@ -229,6 +240,7 @@ impl Trailers {
             jobs: Arc::new(Mutex::new(HashMap::new())),
             log,
             online,
+            quality: AtomicU8::new(Self::quality_index(Quality::DEFAULT)),
             cache_limit: caps.cache_bytes,
         }
     }
@@ -251,6 +263,27 @@ impl Trailers {
             let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
             jobs.retain(|_, (_, job)| matches!(job, Job::Running));
         }
+    }
+
+    fn quality_index(quality: Quality) -> u8 {
+        Quality::TAGS
+            .iter()
+            .position(|t| *t == quality.tag())
+            .map_or(1, |i| i as u8)
+    }
+
+    /// The quality setting (`trailers.quality`): the quality of every request that names none.
+    pub fn set_quality(&self, quality: Quality) {
+        self.quality
+            .store(Self::quality_index(quality), Ordering::Release);
+    }
+
+    /// The quality setting now.
+    pub fn quality(&self) -> Quality {
+        Quality::TAGS
+            .get(usize::from(self.quality.load(Ordering::Acquire)))
+            .and_then(|t| Quality::from_tag(t))
+            .unwrap_or(Quality::DEFAULT)
     }
 
     pub fn downloads_on(&self) -> bool {
@@ -362,9 +395,11 @@ impl Trailers {
         appid: &str,
         lang: Option<&str>,
         movie: &str,
+        quality: Option<Quality>,
         playing: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TrailerAnswer, RpcError> {
+        let quality = quality.unwrap_or_else(|| self.quality());
         let invalid = || RpcError::new(codes::INVALID_PARAMS);
         let (Some(n), Ok(app)) = (store::media_list::movie_number(movie), appid.parse::<u32>())
         else {
@@ -381,10 +416,10 @@ impl Trailers {
         if !online {
             // Only what the cache has; the window asked for this one, so it hears why not.
             return self
-                .shown(media.answer(app, &source, false))
+                .shown(media.answer(app, &source, quality, false))
                 .ok_or_else(|| RpcError::new(codes::NET_UNAVAILABLE));
         }
-        self.serve(app, Some(n), &source, playing, media)
+        self.serve(app, Some(n), &source, quality, playing, media)
     }
 
     /// The trailer of a Steam app; see the module docs. `playing`: the window
@@ -394,12 +429,14 @@ impl Trailers {
     pub fn of_steam_app(
         &self,
         appid: &str,
+        quality: Option<Quality>,
         playing: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TrailerAnswer, RpcError> {
+        let quality = quality.unwrap_or_else(|| self.quality());
         if !self.downloads_on() {
             // No network: a trailer already in the cache still plays.
-            return Ok(self.cached_trailer(appid));
+            return Ok(self.cached_trailer(appid, quality));
         }
         let Some(source) = self.store.lookup(appid, cancelled)? else {
             return Ok(TrailerAnswer::None);
@@ -407,29 +444,31 @@ impl Trailers {
         let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
             return Ok(TrailerAnswer::None);
         };
-        self.serve(appid, None, &source, playing, media)
+        self.serve(appid, None, &source, quality, playing, media)
     }
 
     /// The answer for the trailer at `source` (the game's own, or its store
-    /// movie `movie`): what the cache has, else a download started (at most
+    /// movie `movie`) in `quality`: what the cache has, else a download started (at most
     /// [`MAX_DOWNLOADS`] at once), or a failure remembered.
     fn serve(
         &self,
         appid: u32,
         movie: Option<u32>,
         source: &str,
+        quality: Quality,
         playing: bool,
         media: &Arc<MediaCache>,
     ) -> Result<TrailerAnswer, RpcError> {
-        if let Some(answer) = self.shown(media.answer(appid, source, playing)) {
+        if let Some(answer) = self.shown(media.answer(appid, source, quality, playing)) {
             return Ok(answer);
         }
         let Some(url) = HttpsUrl::new(source, VIDEO_HOSTS) else {
             return Ok(TrailerAnswer::None);
         };
         let pending = TrailerAnswer::Pending { progress: None };
+        let key = job_key(source, quality);
         let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
-        match jobs.get(source) {
+        match jobs.get(&key) {
             Some((_, Job::Running)) => return Ok(pending),
             Some((_, Job::Failed(at, wait))) if at.elapsed() < *wait => {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
@@ -443,9 +482,9 @@ impl Trailers {
         if running >= MAX_DOWNLOADS {
             return Ok(pending);
         }
-        jobs.insert(source.to_owned(), (appid, Job::Running));
+        jobs.insert(key.clone(), (appid, Job::Running));
         drop(jobs);
-        self.start(appid, movie, url, Arc::clone(media));
+        self.start(appid, movie, quality, key, url, Arc::clone(media));
         Ok(pending)
     }
 
@@ -453,26 +492,33 @@ impl Trailers {
     /// nothing yet and a download may start.
     fn shown(&self, answer: Answer) -> Option<TrailerAnswer> {
         // A data folder whose path is not text: no trailer.
-        let ready = |path: &Path, complete: bool, progress: Option<u8>, length_ms: Option<u32>| {
+        let ready = |path: &Path,
+                     complete: bool,
+                     progress: Option<u8>,
+                     length_ms: Option<u32>,
+                     height: Option<u32>| {
             path.to_str()
                 .map_or(TrailerAnswer::None, |path| TrailerAnswer::Ready {
                     path: path.to_owned(),
                     complete,
                     progress,
                     length_ms,
+                    quality: height.map(|h| h.to_string()),
                 })
         };
         match answer {
-            Answer::Complete(path) => Some(ready(&path, true, None, None)),
+            Answer::Complete { path, height } => Some(ready(&path, true, None, None, height)),
             Answer::Partial {
                 path,
                 progress,
                 length,
+                height,
             } => Some(ready(
                 &path,
                 false,
                 Some(percent(progress)),
                 length.map(millis),
+                height,
             )),
             Answer::Pending { progress } => Some(TrailerAnswer::Pending {
                 progress: progress.map(percent),
@@ -489,29 +535,37 @@ impl Trailers {
     /// The trailer of `appid` from the cache only (the network switch is
     /// off): a complete entry, or a download of this run that still has its
     /// views; nothing goes out, nothing starts.
-    fn cached_trailer(&self, appid: &str) -> TrailerAnswer {
+    fn cached_trailer(&self, appid: &str, quality: Quality) -> TrailerAnswer {
         let Some(Some(source)) = self.store.cached_only(appid) else {
             return TrailerAnswer::None;
         };
         let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
             return TrailerAnswer::None;
         };
-        self.shown(media.answer(appid, &source, false))
+        self.shown(media.answer(appid, &source, quality, false))
             .unwrap_or(TrailerAnswer::None)
     }
 
-    fn start(&self, appid: u32, movie: Option<u32>, url: HttpsUrl, media: Arc<MediaCache>) {
+    fn start(
+        &self,
+        appid: u32,
+        movie: Option<u32>,
+        quality: Quality,
+        key: String,
+        url: HttpsUrl,
+        media: Arc<MediaCache>,
+    ) {
         let fetch = Arc::clone(&self.fetch);
         let jobs = Arc::clone(&self.jobs);
         let log = Arc::clone(&self.log);
         let done = Arc::clone(&self.jobs);
-        let key = url.as_str().to_owned();
         let failed_key = key.clone();
         let spawned = std::thread::Builder::new()
             .name("trailer download".into())
             .spawn(move || {
                 let started = Instant::now();
-                let result = media.download_movie(fetch.as_ref(), appid, movie, &url, VIDEO_HOSTS);
+                let result =
+                    media.download_movie(fetch.as_ref(), appid, movie, quality, &url, VIDEO_HOSTS);
                 let mut jobs = jobs.lock().unwrap_or_else(|p| p.into_inner());
                 match result {
                     Ok(_) => {
@@ -646,7 +700,7 @@ mod tests {
         let mut path = None;
         until(|| {
             path = trailers
-                .of_steam_app(appid, false, &|| false)
+                .of_steam_app(appid, None, false, &|| false)
                 .ok()
                 .as_ref()
                 .and_then(complete_path);
@@ -664,7 +718,7 @@ mod tests {
         let log = Arc::new(Log::open(dir.path(), false));
         let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
         assert_eq!(
-            trailers.of_steam_app("10", false, &|| false).unwrap(),
+            trailers.of_steam_app("10", None, false, &|| false).unwrap(),
             TrailerAnswer::Pending { progress: None }
         );
         let path = wait_complete(&trailers, "10").expect("no trailer");
@@ -678,7 +732,7 @@ mod tests {
             "from the cache"
         );
         assert_eq!(
-            trailers.of_steam_app("11", false, &|| false).unwrap(),
+            trailers.of_steam_app("11", None, false, &|| false).unwrap(),
             TrailerAnswer::None
         );
         let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
@@ -698,7 +752,7 @@ mod tests {
         let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
         trailers.set_downloads(false);
         assert_eq!(
-            trailers.of_steam_app("10", false, &|| false).unwrap(),
+            trailers.of_steam_app("10", None, false, &|| false).unwrap(),
             TrailerAnswer::None
         );
         assert_eq!(fake.cdn.asked.load(Ordering::Acquire), 0);
@@ -708,11 +762,11 @@ mod tests {
         trailers.set_downloads(false);
         let asked = fake.cdn.asked.load(Ordering::Acquire);
         assert_eq!(
-            complete_path(&trailers.of_steam_app("10", false, &|| false).unwrap()),
+            complete_path(&trailers.of_steam_app("10", None, false, &|| false).unwrap()),
             Some(path.clone())
         );
         assert_eq!(
-            trailers.of_steam_app("11", false, &|| false).unwrap(),
+            trailers.of_steam_app("11", None, false, &|| false).unwrap(),
             TrailerAnswer::None
         );
         assert_eq!(fake.cdn.asked.load(Ordering::Acquire), asked);
@@ -743,7 +797,7 @@ mod tests {
         });
         let log = Arc::new(Log::open(dir.path(), false));
         let trailers = Trailers::new(fake.clone(), Some(dir.path()), log);
-        let ask = || trailers.of_steam_app("10", false, &|| false).unwrap();
+        let ask = || trailers.of_steam_app("10", None, false, &|| false).unwrap();
         assert_eq!(ask(), TrailerAnswer::Pending { progress: None });
         // The playlists are read: pending at 0 %.
         assert!(until(
@@ -757,6 +811,7 @@ mod tests {
                 complete: false,
                 progress: Some(p),
                 length_ms,
+                ..
             } = ask()
             {
                 partial = Some((path, p, length_ms));
@@ -786,7 +841,7 @@ mod tests {
         let trailers = Trailers::new(fake, Some(dir.path()), log);
         let mut err = None;
         assert!(until(|| {
-            err = trailers.of_steam_app("10", false, &|| false).err();
+            err = trailers.of_steam_app("10", None, false, &|| false).err();
             err.is_some()
         }));
         assert_eq!(err.unwrap().kind, "net.unavailable");
@@ -858,7 +913,7 @@ mod tests {
     }
 
     fn movie(trailers: &Trailers, id: &str) -> Result<TrailerAnswer, RpcError> {
-        trailers.movie_of_steam_app("20", None, id, false, &|| false)
+        trailers.movie_of_steam_app("20", None, id, None, false, &|| false)
     }
 
     fn movie_complete(trailers: &Trailers, id: &str) -> Option<String> {
@@ -943,7 +998,7 @@ mod tests {
         // An app id that is not a number is no app.
         assert_eq!(
             trailers
-                .movie_of_steam_app("x", None, "m1", false, &|| false)
+                .movie_of_steam_app("x", None, "m1", None, false, &|| false)
                 .unwrap_err()
                 .kind,
             "rpc.invalid_params"
@@ -1035,7 +1090,7 @@ mod tests {
         let log = Arc::new(Log::open(dir.path(), false));
         let trailers = Trailers::new(fake, Some(dir.path()), log);
         assert!(until(|| trailers
-            .of_steam_app("10", false, &|| false)
+            .of_steam_app("10", None, false, &|| false)
             .is_err()));
         let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
         assert!(log.contains("trailer: download failed: media.io"), "{log}");

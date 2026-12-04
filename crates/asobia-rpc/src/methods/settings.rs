@@ -20,6 +20,7 @@
 //! | `trailers.play` | bool | `true` | the window |
 //! | `trailers.sound` | bool | `false` | the window (trailers are silent for now) |
 //! | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` asks the network for nothing |
+//! | `trailers.quality` | `"480"`, `"720"`, `"1080"` | `"720"` | the daemon (1.10): the tallest trailer picture taken, for the hero, the cards and the mosaic, and where the media viewer starts |
 //! | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode |
 //!
 //! A value an older version stored under a name a key no longer has is read
@@ -91,6 +92,7 @@ pub mod keys {
     pub const TRAILERS_PLAY: &str = "trailers.play";
     pub const TRAILERS_SOUND: &str = "trailers.sound";
     pub const TRAILERS_DOWNLOAD: &str = "trailers.download";
+    pub const TRAILERS_QUALITY: &str = "trailers.quality";
     pub const PLAY_QUIET_STEAM: &str = "play.quiet_steam";
 }
 
@@ -184,6 +186,14 @@ pub const SETTINGS: &[Spec] = &[
     Spec {
         key: keys::TRAILERS_DOWNLOAD,
         kind: Kind::Bool { default: true },
+    },
+    Spec {
+        key: keys::TRAILERS_QUALITY,
+        kind: Kind::Choice {
+            values: &["480", "720", "1080"],
+            default: "720",
+            legacy: &[],
+        },
     },
     Spec {
         key: keys::PLAY_QUIET_STEAM,
@@ -320,6 +330,36 @@ mod tests {
                 assert!(values.contains(&default), "{}", s.key);
             }
         }
+    }
+
+    #[test]
+    fn the_trailer_quality_takes_three_values_and_agrees_with_the_param() {
+        use crate::methods::library::TrailerQuality;
+        let Kind::Choice {
+            values, default, ..
+        } = spec(keys::TRAILERS_QUALITY).unwrap().kind
+        else {
+            panic!("a choice");
+        };
+        assert_eq!(values, TrailerQuality::TAGS);
+        assert_eq!(default, TrailerQuality::DEFAULT.tag());
+        for ok in ["480", "720", "1080"] {
+            assert_eq!(check("trailers.quality", &json!(ok)).unwrap(), json!(ok));
+        }
+        for bad in [
+            json!("4k"),
+            json!("1440"),
+            json!(720),
+            json!(true),
+            json!(""),
+        ] {
+            let err = check("trailers.quality", &bad).unwrap_err();
+            assert_eq!(err.kind, "settings.invalid_value", "{bad}");
+        }
+        // A broken stored value reads as the default.
+        let spec = spec(keys::TRAILERS_QUALITY).unwrap();
+        assert_eq!(spec.read(Some(&json!("2160"))), json!("720"));
+        assert_eq!(spec.read(None), json!("720"));
     }
 
     #[test]
