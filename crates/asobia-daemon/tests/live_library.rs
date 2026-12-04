@@ -295,11 +295,12 @@ fn while_a_launch_is_live_nothing_is_looked_at_and_one_scan_follows_it() {
 }
 
 #[test]
-fn a_link_where_a_library_folder_should_be_is_not_followed() {
+fn a_link_where_a_library_folder_should_be_is_followed_exactly_as_far_as_the_scan_follows_it() {
     let f = Fixture::new();
     let outside = f._root.path().join("Elsewhere");
     install(&outside, 40, "Forty");
-    // Steam lists a library folder that is a link to the folder with the game.
+    // Steam lists a library folder that is a link to the folder with the game. On Windows the
+    // host refuses a link on the way; on Linux it follows it.
     let link = f._root.path().join("Linked");
     asobia_platform::links::make_dir_link(&outside, &link).unwrap();
     write(
@@ -309,6 +310,15 @@ fn a_link_where_a_library_folder_should_be_is_not_followed() {
     let (mut watch, start, mut clock) = (f.watch(), Instant::now(), 0);
     poll(&mut watch, &f, start, &mut clock, 60);
     assert_eq!(f.rescans(), 1, "the list of libraries changed");
+    if asobia_platform::host_os() != asobia_api::HostOs::Windows {
+        // Linux's host follows links as the scan does (`~/.steam/steam` is one): the watch
+        // sees exactly what the scan sees.
+        assert_eq!(f.titles(), ["Ten", "Forty"]);
+        install(&outside, 30, "Thirty");
+        poll(&mut watch, &f, start, &mut clock, 120);
+        assert_eq!(f.titles(), ["Ten", "Thirty", "Forty"], "by game id");
+        return;
+    }
     assert_eq!(
         f.titles(),
         ["Ten"],

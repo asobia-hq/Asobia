@@ -409,10 +409,12 @@ change time, never file contents):
 - each account's `userdata/<id>/config/localconfig.vdf` (the play time).
 
 It leaves out `appinfo` and the pictures: Steam rewrites them while it runs and
-the scan does not need them at once. The rules of a scan hold: a library folder
-the scan refuses is not looked at, a link where a folder or file should be is not
-followed (the host refuses it; it counts as missing), and a folder that is not
-there is the same as one that is empty. The stamp compares only with stamps of
+the scan does not need them at once. The rules of a scan hold, because the stamp
+goes through the same host and the same library reading: a library folder the scan
+refuses is not looked at; a link where a folder or file should be is treated as
+the scan treats it (Windows: refused, it counts as missing; Linux: followed, as
+Steam's own folder is a link there; a link among a folder's entries is never a
+manifest); and a folder that is not there is the same as one that is empty. The stamp compares only with stamps of
 the same run. Cost: a listing per library and a `stat` per manifest, plus the
 read of `libraryfolders.vdf`. Not seen: a rewrite that keeps a file's size and
 its change time to the second.

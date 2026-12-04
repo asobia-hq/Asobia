@@ -15,9 +15,11 @@
 //! - each library's `appmanifest_<id>.acf` names, sizes and change times;
 //! - each account's `userdata/<id>/config/localconfig.vdf` (the play time).
 //!
-//! The same host rules as a scan apply: a link where a folder or file should be
-//! is not followed (the host refuses it and it counts as missing), and a
-//! library path the scan refuses is not looked at. A change that keeps a file's
+//! The same host rules as a scan apply, since it goes through the same host and
+//! library reading: a link where a folder or file should be is treated as the scan
+//! treats it (Windows: refused, it counts as missing; Linux: followed), a link
+//! among a folder's entries is never a manifest, and a library path the scan
+//! refuses is not looked at. A change that keeps a file's
 //! size and its change time (to the second) is not seen; the next change is.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
