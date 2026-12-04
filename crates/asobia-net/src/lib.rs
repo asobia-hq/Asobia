@@ -64,6 +64,10 @@ pub enum NetError {
     /// Anything else on the way (a broken connection, a malformed answer).
     #[error("net.failed")]
     Failed,
+    /// The caller's own `sink` failed to take the body (a full disk, a closed
+    /// file): the fault is this computer's, not the source's.
+    #[error("net.sink")]
+    Sink,
 }
 
 impl NetError {
@@ -76,6 +80,7 @@ impl NetError {
             Self::TooLarge => "net.too_large",
             Self::Tls => "net.tls",
             Self::Failed => "net.failed",
+            Self::Sink => "net.sink",
         }
     }
 }
@@ -186,8 +191,8 @@ pub trait Fetch: Send + Sync {
     /// in memory whole. More than `max_bytes` ends it with
     /// [`NetError::TooLarge`] (what came before is in `sink`; the caller
     /// throws it away). A `sink` that fails ends it with
-    /// [`NetError::Failed`]: the caller knows its own sink and tells the two
-    /// apart. Returns the number of bytes written.
+    /// [`NetError::Sink`]: the fault is the caller's computer, not the
+    /// source (a full disk must not be remembered as a bad source). Returns the number of bytes written.
     ///
     /// The default goes through [`Fetch::get`] (fakes in tests).
     fn get_into(
@@ -201,7 +206,7 @@ pub trait Fetch: Send + Sync {
             return Err(NetError::TooLarge);
         }
         for chunk in body.chunks(CHUNK_BYTES) {
-            sink.write_all(chunk).map_err(|_| NetError::Failed)?;
+            sink.write_all(chunk).map_err(|_| NetError::Sink)?;
         }
         Ok(body.len() as u64)
     }
@@ -307,7 +312,7 @@ fn copy_capped(
             return Err(NetError::TooLarge);
         }
         let chunk = buffer.get(..n).ok_or(NetError::Failed)?;
-        sink.write_all(chunk).map_err(|_| NetError::Failed)?;
+        sink.write_all(chunk).map_err(|_| NetError::Sink)?;
         let time = elapsed();
         if time > BODY_RATE_GRACE && (total as f64) < MIN_BODY_RATE as f64 * time.as_secs_f64() {
             return Err(NetError::Timeout);
@@ -650,7 +655,7 @@ mod tests {
         };
         assert_eq!(
             copy_capped(&mut body.as_slice(), n, &mut broken, &now),
-            Err(NetError::Failed)
+            Err(NetError::Sink)
         );
     }
 
