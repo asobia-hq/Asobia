@@ -429,6 +429,37 @@ fn accounts_merge_folders_and_logins() {
     );
 }
 
+/// An account with a `userdata` folder that `loginusers.vdf` does not name is gone (the
+/// user deleted it from this computer); a list that cannot be read, or names nobody,
+/// condemns nobody.
+#[test]
+fn an_account_the_login_list_does_not_name_is_marked_gone() {
+    let mut host = windows_host();
+    host.add_dir(&format!(r"{STEAM}\userdata\1004"));
+    let listed = |host: &FakeHost| -> Vec<(String, Option<bool>)> {
+        SteamProvider::default()
+            .accounts(host)
+            .unwrap()
+            .accounts
+            .iter()
+            .map(|a| (a.id.0.clone(), a.in_login_list))
+            .collect()
+    };
+    let want = vec![
+        ("1001".to_owned(), Some(true)),
+        ("1002".to_owned(), Some(true)),
+        ("1003".to_owned(), Some(true)),
+        ("1004".to_owned(), Some(false)),
+    ];
+    assert_eq!(listed(&host), want);
+    // Something that is no list, a list without an account: unknown for everyone.
+    for text in ["not a vdf {{{", "\"users\" { }"] {
+        host.add_file(&format!(r"{STEAM}\config\loginusers.vdf"), text);
+        let got = listed(&host);
+        assert!(got.iter().all(|(_, v)| v.is_none()), "{text}: {got:?}");
+    }
+}
+
 #[test]
 fn accounts_are_capped_keeping_those_with_folders() {
     let mut host = windows_host();

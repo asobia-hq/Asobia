@@ -32,7 +32,8 @@ pub(crate) fn check_provider(provider: &ProviderId) -> Result<()> {
 
 impl Writer<'_> {
     /// Records an account a scan reported. A known account gets its fields
-    /// replaced and `last_seen_at` moved; `first_seen_at` stays.
+    /// replaced and `last_seen_at` moved; `first_seen_at` stays. Only
+    /// `in_login_list` is kept when the scan does not know it (`None`).
     pub fn put_account(
         &self,
         provider: &ProviderId,
@@ -46,13 +47,16 @@ impl Writer<'_> {
         let seen = time_to_db(seen_at)?;
         self.conn().execute(
             "INSERT INTO account (provider, external_id, display_name, most_recent,
-                 has_local_data, avatar, store_user_ids_json, first_seen_at, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+                 has_local_data, avatar, store_user_ids_json, first_seen_at, last_seen_at,
+                 in_login_list)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)
              ON CONFLICT (provider, external_id) DO UPDATE SET
                  display_name = excluded.display_name, most_recent = excluded.most_recent,
                  has_local_data = excluded.has_local_data, avatar = excluded.avatar,
                  store_user_ids_json = excluded.store_user_ids_json,
-                 last_seen_at = excluded.last_seen_at",
+                 last_seen_at = excluded.last_seen_at,
+                 -- A scan that could not read the list (NULL) keeps what was known.
+                 in_login_list = COALESCE(excluded.in_login_list, in_login_list)",
             params![
                 provider.0,
                 account.id.0,
@@ -62,6 +66,7 @@ impl Writer<'_> {
                 account.avatar.as_ref().map(HostPath::as_str),
                 json_to_db("store user ids", &account.store_user_ids)?,
                 seen,
+                account.in_login_list,
             ],
         )?;
         Ok(())
@@ -99,10 +104,12 @@ struct RawAccount {
     store_user_ids_json: String,
     first_seen_at: i64,
     last_seen_at: i64,
+    in_login_list: Option<bool>,
 }
 
 const COLUMNS: &str = "provider, external_id, display_name, most_recent, has_local_data,
-                       avatar, store_user_ids_json, first_seen_at, last_seen_at";
+                       avatar, store_user_ids_json, first_seen_at, last_seen_at,
+                       in_login_list";
 
 impl RawAccount {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<RawAccount> {
@@ -116,6 +123,7 @@ impl RawAccount {
             store_user_ids_json: row.get(6)?,
             first_seen_at: row.get(7)?,
             last_seen_at: row.get(8)?,
+            in_login_list: row.get(9)?,
         })
     }
 
@@ -128,6 +136,7 @@ impl RawAccount {
                 display_name: self.display_name,
                 most_recent: self.most_recent,
                 has_local_data: self.has_local_data,
+                in_login_list: self.in_login_list,
                 avatar: self.avatar.map(HostPath::new),
                 store_user_ids,
             },
