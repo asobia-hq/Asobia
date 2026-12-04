@@ -8,6 +8,10 @@ import Asobia.App
 // done with them, CopyList.qml for the rows), so Put back asks first here too, with what would
 // change. Asked when the tab is first shown for a game.
 //
+// Where the saves are (SavePlaces.qml, as on the Saves page) stands above the copies, both
+// across the tab; divided into two columns (extra-large, `divided`), where they are on the left
+// and the copies on the right.
+//
 // Said calmly instead: a game whose saves Asobia was told not to copy, an online game, a game
 // whose saves are not known yet, a game without copies yet, and a daemon that cannot show
 // copies.
@@ -20,6 +24,11 @@ Item {
     // The game's protection state as the listing has it (Format.protection).
     property string protection: ""
     signal asked()
+    // Two columns `gap` apart (GameTabs), or one.
+    property bool divided: false
+    property real gap: Theme.paneSpacer
+    readonly property real columnWidth: divided ? Math.floor((width - gap) / 2) : width
+    readonly property alias placesItem: places
 
     readonly property alias copies: copiesOf
     readonly property alias list: copyList
@@ -100,7 +109,7 @@ Item {
     // ---- nothing to list
     TabNote {
         id: note
-        width: Math.min(tab.width, 640)
+        width: Math.min(tab.width, Theme.readingWidth)
         visible: tab.phase !== "copies" && tab.phase !== "none" && tab.phase !== "loading"
         icon: {
             switch (tab.phase) {
@@ -138,26 +147,47 @@ Item {
         onActionTriggered: tab.load()
     }
 
-    // ---- the copies (or none yet, with Make a copy now)
-    Column {
+    // ---- where the saves are, and the copies (or none yet, with Make a copy now)
+    Item {
         id: content
+        readonly property real spacing: Theme.space400
         width: tab.width
+        height: tab.divided ? Math.max(places.height, copiesColumn.height)
+                            : places.height + spacing + copiesColumn.height
         visible: tab.phase === "copies" || tab.phase === "none"
-        spacing: 20
 
-        TabNote {
-            width: Math.min(parent.width, 640)
-            visible: tab.phase === "none"
-            icon: "inventory_2"
-            shape: "pentagon"
-            title: qsTrId("saves.empty.title")
-            //% "I'll make one before you play. You can make one now too."
-            body: qsTrId("game.saves.none_body")
+        SavePlaces {
+            id: places
+            width: tab.columnWidth
+            places: copiesOf.places
         }
-        CopyList {
-            id: copyList
-            width: Math.min(parent.width, 760)
-            copies: copiesOf
+
+        Column {
+            id: copiesColumn
+            x: tab.divided ? tab.width - tab.columnWidth : 0
+            y: tab.divided ? 0 : places.height + content.spacing
+            width: tab.columnWidth
+            spacing: Theme.space250
+
+            SectionHeader {
+                width: parent.width
+                icon: "history"
+                title: qsTrId("saves.copies_title")
+            }
+            TabNote {
+                width: Math.min(parent.width, Theme.readingWidth)
+                visible: tab.phase === "none"
+                icon: "inventory_2"
+                shape: "pentagon"
+                title: qsTrId("saves.empty.title")
+                //% "I'll make one before you play. You can make one now too."
+                body: qsTrId("game.saves.none_body")
+            }
+            CopyList {
+                id: copyList
+                width: parent.width
+                copies: copiesOf
+            }
         }
     }
 }

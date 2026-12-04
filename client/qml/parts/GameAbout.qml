@@ -10,6 +10,9 @@ import Asobia.App
 // side by side when there is room). Everything is the daemon's plain text and is shown as
 // plain text.
 //
+// Every block spans the tab; only the description stops at the reading width. Divided into two
+// columns (extra-large, `divided`): the words on the left, the screenshots on the right.
+//
 // Asked when the tab is first shown for a game, and again when the window's language changes.
 // Nothing known (a game the store does not know, or one not from a store): said calmly. A
 // failure: said in words, with Try again. An answer for another game is not ours.
@@ -26,6 +29,11 @@ Item {
     signal asked()
     // An item of this tab to scroll into view (the page's scroller does it, Game.qml).
     signal reveal(Item item)
+    // Two columns `gap` apart (GameTabs), or one.
+    property bool divided: false
+    property real gap: Theme.paneSpacer
+    readonly property real columnWidth: divided ? Math.floor((width - gap) / 2) : width
+    readonly property real readingWidth: Math.min(columnWidth, Theme.readingWidth)
 
     // "loading", "ready", "empty" or "error" (errorKind says why).
     property string phase: "loading"
@@ -197,7 +205,7 @@ Item {
     // ---- nothing known, or it could not be had
     TabNote {
         id: note
-        width: Math.min(about.width, 640)
+        width: about.readingWidth
         visible: about.phase === "empty" || about.phase === "error"
         icon: about.phase === "error" ? "info" : "search"
         title: about.phase === "error"
@@ -219,45 +227,168 @@ Item {
     }
 
     // ---- what the store says
-    Column {
+    Item {
         id: content
         width: about.width
+        height: about.divided ? Math.max(words.height, media.visible ? media.height : 0) : words.height
         visible: about.phase === "ready"
-        spacing: 28
 
         Column {
-            width: parent.width
-            spacing: 8
-            visible: description.text !== ""
-            M3Text {
-                id: description
-                // A comfortable line length on wide windows.
-                width: Math.min(parent.width, 760)
-                role: "bodyLarge"
-                text: about.info && about.info.description ? about.info.description : ""
-                wrapMode: Text.Wrap
-                maximumLineCount: about.expanded ? 1000 : 6
-                elide: Text.ElideRight
-                Accessible.role: Accessible.StaticText
-                Accessible.name: text
+            id: words
+            width: about.columnWidth
+            spacing: Theme.space400
+
+            Column {
+                width: parent.width
+                spacing: 8
+                visible: description.text !== ""
+                M3Text {
+                    id: description
+                    // A comfortable line length (about 60 characters) on any window.
+                    width: about.readingWidth
+                    role: "bodyLarge"
+                    text: about.info && about.info.description ? about.info.description : ""
+                    wrapMode: Text.Wrap
+                    maximumLineCount: about.expanded ? 1000 : 6
+                    elide: Text.ElideRight
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+                Button {
+                    visible: description.truncated || about.expanded
+                    variant: "text"
+                    label: about.expanded
+                           //% "Show less"
+                           ? qsTrId("game.about.less")
+                           //% "Show more"
+                           : qsTrId("game.about.more")
+                    Accessible.name: label
+                    onClicked: about.expanded = !about.expanded
+                }
             }
-            Button {
-                visible: description.truncated || about.expanded
-                variant: "text"
-                label: about.expanded
-                       //% "Show less"
-                       ? qsTrId("game.about.less")
-                       //% "Show more"
-                       : qsTrId("game.about.more")
-                Accessible.name: label
-                onClicked: about.expanded = !about.expanded
+
+            // In one column, the screenshots stand here, under the description (`media` below).
+            Item {
+                id: mediaSlot
+                width: 1
+                height: media.height
+                visible: !about.divided && media.visible
+            }
+
+
+            // Genres, as chips.
+            Flow {
+                id: genres
+                width: parent.width
+                spacing: 8
+                visible: about.info !== null && (about.info.genres || []).length > 0
+                Accessible.role: Accessible.List
+                //% "Genres"
+                Accessible.name: qsTrId("game.about.genres")
+                Repeater {
+                    model: about.info ? (about.info.genres || []).slice(0, 20) : []
+                    delegate: InfoChip {
+                        required property string modelData
+                        label: modelData
+                        width: Math.min(implicitWidth, genres.width)
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: modelData
+                    }
+                }
+            }
+
+            // Who made it, who published it, when it came out: each as wide as its own text (a long
+            // one wraps at Theme.aboutFactMaxWidth), all the same gap apart (the author, 02.12.2026:
+            // equal thirds left a hole after a short name and none after a long one); a fact that
+            // does not fit beside the others goes to the next line.
+            Flow {
+                id: factsFlow
+                width: parent.width
+                spacing: Theme.aboutFactGap
+                visible: about.facts.length > 0
+                Repeater {
+                    model: about.facts
+                    delegate: Column {
+                        id: fact
+                        required property var modelData
+                        width: Math.ceil(Math.min(Math.max(factLabel.implicitWidth, factValue.implicitWidth),
+                                                  Theme.aboutFactMaxWidth, factsFlow.width))
+                        spacing: 4
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: modelData.label + ": " + modelData.value
+                        M3Text {
+                            id: factLabel
+                            width: parent.width
+                            role: "labelMedium"
+                            color: Theme.contentSurfaceVariant
+                            text: fact.modelData.label
+                            elide: Text.ElideRight
+                            Accessible.ignored: true
+                        }
+                        M3Text {
+                            id: factValue
+                            width: parent.width
+                            role: "bodyLarge"
+                            text: fact.modelData.value
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 4
+                            elide: Text.ElideRight
+                            Accessible.ignored: true
+                        }
+                    }
+                }
+            }
+
+            // The PC it needs: minimum and recommended, side by side when both fit.
+            Column {
+                id: requirements
+                width: parent.width
+                spacing: 12
+                visible: about.minLines.length > 0 || about.recLines.length > 0
+                readonly property bool both: about.minLines.length > 0 && about.recLines.length > 0
+                readonly property bool sideBySide: both && width >= 2 * 260 + 16
+                readonly property real blockWidth: sideBySide ? Math.floor((width - 16) / 2) : width
+
+                M3Text {
+                    role: "titleMedium"
+                    //% "System requirements"
+                    text: qsTrId("game.about.requirements")
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 16
+                    RequirementBlock {
+                        id: minBlock
+                        visible: about.minLines.length > 0
+                        width: requirements.blockWidth
+                        lines: about.minLines
+                        //% "Minimum"
+                        title: qsTrId("game.about.minimum")
+                        // Side by side, the two are as tall as the taller one.
+                        height: requirements.sideBySide ? Math.max(implicitHeight, recBlock.implicitHeight) : implicitHeight
+                    }
+                    RequirementBlock {
+                        id: recBlock
+                        visible: about.recLines.length > 0
+                        width: requirements.blockWidth
+                        lines: about.recLines
+                        //% "Recommended"
+                        title: qsTrId("game.about.recommended")
+                        height: requirements.sideBySide ? Math.max(implicitHeight, minBlock.implicitHeight) : implicitHeight
+                    }
+                }
             }
         }
 
-        // The screenshots: a mosaic as wide as the description's lines.
+        // The screenshots: a mosaic across the column, under the description; divided, the
+        // whole right column.
         GameShots {
             id: media
-            width: Math.min(parent.width, 760)
+            x: about.divided ? about.width - about.columnWidth : 0
+            y: about.divided ? 0 : mediaSlot.y
+            width: about.columnWidth
             visible: about.shots.length > 0
             backend: about.backend
             gameId: about.gameId
@@ -265,111 +396,6 @@ Item {
             list: about.shots
             onOpenShot: index => about.openViewer(index)
             onReveal: item => about.reveal(item)
-        }
-
-        // Genres, as chips.
-        Flow {
-            id: genres
-            width: parent.width
-            spacing: 8
-            visible: about.info !== null && (about.info.genres || []).length > 0
-            Accessible.role: Accessible.List
-            //% "Genres"
-            Accessible.name: qsTrId("game.about.genres")
-            Repeater {
-                model: about.info ? (about.info.genres || []).slice(0, 20) : []
-                delegate: InfoChip {
-                    required property string modelData
-                    label: modelData
-                    width: Math.min(implicitWidth, genres.width)
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: modelData
-                }
-            }
-        }
-
-        // Who made it, who published it, when it came out: each as wide as its own text (a long
-        // one wraps at Theme.aboutFactMaxWidth), all the same gap apart (the author, 02.12.2026:
-        // equal thirds left a hole after a short name and none after a long one); a fact that
-        // does not fit beside the others goes to the next line.
-        Flow {
-            id: factsFlow
-            width: parent.width
-            spacing: Theme.aboutFactGap
-            visible: about.facts.length > 0
-            Repeater {
-                model: about.facts
-                delegate: Column {
-                    id: fact
-                    required property var modelData
-                    width: Math.ceil(Math.min(Math.max(factLabel.implicitWidth, factValue.implicitWidth),
-                                              Theme.aboutFactMaxWidth, factsFlow.width))
-                    spacing: 4
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: modelData.label + ": " + modelData.value
-                    M3Text {
-                        id: factLabel
-                        width: parent.width
-                        role: "labelMedium"
-                        color: Theme.contentSurfaceVariant
-                        text: fact.modelData.label
-                        elide: Text.ElideRight
-                        Accessible.ignored: true
-                    }
-                    M3Text {
-                        id: factValue
-                        width: parent.width
-                        role: "bodyLarge"
-                        text: fact.modelData.value
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 4
-                        elide: Text.ElideRight
-                        Accessible.ignored: true
-                    }
-                }
-            }
-        }
-
-        // The PC it needs: minimum and recommended, side by side when both fit.
-        Column {
-            id: requirements
-            width: parent.width
-            spacing: 12
-            visible: about.minLines.length > 0 || about.recLines.length > 0
-            readonly property bool both: about.minLines.length > 0 && about.recLines.length > 0
-            readonly property bool sideBySide: both && width >= 2 * 260 + 16
-            readonly property real blockWidth: sideBySide ? Math.floor((width - 16) / 2) : Math.min(width, 560)
-
-            M3Text {
-                role: "titleMedium"
-                //% "System requirements"
-                text: qsTrId("game.about.requirements")
-                Accessible.role: Accessible.Heading
-                Accessible.name: text
-            }
-            Flow {
-                width: parent.width
-                spacing: 16
-                RequirementBlock {
-                    id: minBlock
-                    visible: about.minLines.length > 0
-                    width: requirements.blockWidth
-                    lines: about.minLines
-                    //% "Minimum"
-                    title: qsTrId("game.about.minimum")
-                    // Side by side, the two are as tall as the taller one.
-                    height: requirements.sideBySide ? Math.max(implicitHeight, recBlock.implicitHeight) : implicitHeight
-                }
-                RequirementBlock {
-                    id: recBlock
-                    visible: about.recLines.length > 0
-                    width: requirements.blockWidth
-                    lines: about.recLines
-                    //% "Recommended"
-                    title: qsTrId("game.about.recommended")
-                    height: requirements.sideBySide ? Math.max(implicitHeight, minBlock.implicitHeight) : implicitHeight
-                }
-            }
         }
     }
 

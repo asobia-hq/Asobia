@@ -26,8 +26,11 @@ Window {
     minimumWidth: 960
     minimumHeight: 600
     // ASOBIA_PROBE (smoke test only, see Smoke.qml) keeps the window hidden: grabbing a hidden
-    // window renders it offscreen with the GPU renderers too.
+    // window renders it offscreen with the GPU renderers too. The layout probe on the offscreen
+    // platform is the exception: it grabs the scene, which needs the window shown (there, on no
+    // screen), at its true size whatever the monitor.
     visible: !(smoke && appBackend.env("ASOBIA_PROBE") !== "")
+             || (appBackend.env("ASOBIA_PROBE") === "layout" && appBackend.env("QT_QPA_PLATFORM") === "offscreen")
     color: Theme.surfaceContainer
     title: "Asobia"
 
@@ -916,7 +919,9 @@ Window {
             // it, so the rail growing or shrinking reflows the grid once, at its start, and the
             // spring's last fractions of a pixel cannot flip the column count at the end.
             readonly property real restWidth: app.width - (rail.expanded ? rail.expandedWidth : rail.collapsedWidth) - 12
-            readonly property real side: Math.round(Math.max(28, Math.min(56, restWidth * 0.028)))
+            // The side margin of every page (Theme.paneMargin; the pages' own layouts come from
+            // the kit's PaneLayout).
+            readonly property real side: Theme.paneMargin
 
             // ------------------------------------------------ library page
             Library {
@@ -1028,6 +1033,7 @@ Window {
                 open: app.detailOpen
                 covered: mediaViewer.open
                 shell: app
+                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
                 backend: appBackend
                 onClosed: app.flyingId = ""
             }

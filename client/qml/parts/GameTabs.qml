@@ -36,6 +36,10 @@ FocusScope {
     signal historyPeriodChosen(string key)
     // An item of a tab to scroll into view (the page's scroller does it).
     signal reveal(Item item)
+    // The page divides each tab into two columns `gap` apart (extra-large, the page's
+    // PaneLayout); otherwise every block spans the tabs' width.
+    property bool divided: false
+    property real gap: Theme.paneSpacer
     // Each ask of the daemon (the smoke test counts them).
     property int asks: 0
 
@@ -230,7 +234,7 @@ FocusScope {
     // ---- the chosen tab's content
     Item {
         id: body
-        y: bar.height + 28
+        y: bar.height + Theme.space400
         width: tabs.width
         height: tabs.currentPane.implicitHeight
 
@@ -241,6 +245,8 @@ FocusScope {
             content: Component {
                 GameAbout {
                     backend: tabs.backend
+                    divided: tabs.divided
+                    gap: tabs.gap
                     shell: tabs.shell
                     gameId: aboutPane.forGame
                     lang: tabs.lang
@@ -256,6 +262,8 @@ FocusScope {
             content: Component {
                 GameHistory {
                     backend: tabs.backend
+                    divided: tabs.divided
+                    gap: tabs.gap
                     gameId: historyPane.forGame
                     playState: tabs.playState
                     period: tabs.historyPeriod
@@ -272,6 +280,8 @@ FocusScope {
             content: Component {
                 GameSaves {
                     backend: tabs.backend
+                    divided: tabs.divided
+                    gap: tabs.gap
                     shell: tabs.shell
                     gameId: savesPane.forGame
                     protection: tabs.game ? tabs.game.protection || "" : ""
