@@ -36,6 +36,89 @@ pub(super) fn starts_with_box(head: &[u8], types: &[&[u8; 4]]) -> bool {
     (size == 1 || size >= 8) && types.iter().any(|t| t.as_slice() == kind)
 }
 
+/// Walks the boxes of a piece as its bytes arrive and says whether they end exactly where a
+/// box ends: a piece cut short (a connection that closed early, a disk that took less) stops
+/// inside a box, or in the middle of a box header, and is not whole. A cut exactly between
+/// two boxes cannot be told from a complete piece (a real fragment is a `moof` and a big
+/// `mdat`, so a cut lands inside the `mdat` all but always).
+#[derive(Debug, Default)]
+pub(super) struct BoxWalk {
+    /// The bytes of a box header read so far.
+    header: Vec<u8>,
+    /// Bytes of the current box's body still to come.
+    left: u64,
+    /// The boxes seen, whole or begun.
+    seen: u32,
+    /// A box that says it goes to the end of the file: whatever follows is its body.
+    open_ended: bool,
+    /// A box header that cannot be one (a size under its own header).
+    bad: bool,
+}
+
+impl BoxWalk {
+    pub(super) fn feed(&mut self, mut data: &[u8]) {
+        while !data.is_empty() && !self.bad && !self.open_ended {
+            if self.left > 0 {
+                let n = data
+                    .len()
+                    .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+                self.left -= n as u64;
+                data = &data[n..];
+                continue;
+            }
+            let need = if self.header.starts_with(&[0, 0, 0, 1]) {
+                16
+            } else {
+                8
+            };
+            let take = data.len().min(need - self.header.len());
+            self.header.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            self.header_read();
+        }
+    }
+
+    /// A header that is complete (8 bytes, or 16 for a 64-bit size) sets what comes next.
+    fn header_read(&mut self) {
+        let Some(size) = self.header.get(..4) else {
+            return;
+        };
+        let size = u32::from_be_bytes([size[0], size[1], size[2], size[3]]);
+        let (header_len, total) = match size {
+            1 => {
+                let Some(big) = self.header.get(8..16) else {
+                    return;
+                };
+                let mut bytes = [0u8; 8];
+                bytes.copy_from_slice(big);
+                (16u64, u64::from_be_bytes(bytes))
+            }
+            n => {
+                if self.header.len() < 8 {
+                    return;
+                }
+                (8, u64::from(n))
+            }
+        };
+        self.header.clear();
+        self.seen = self.seen.saturating_add(1);
+        if size == 0 {
+            self.open_ended = true;
+        } else if total < header_len {
+            self.bad = true;
+        } else {
+            self.left = total - header_len;
+        }
+    }
+
+    /// The bytes fed ended at the end of a box (and there was at least one).
+    pub(super) fn is_whole(&self) -> bool {
+        !self.bad
+            && self.seen > 0
+            && (self.open_ended || (self.header.is_empty() && self.left == 0))
+    }
+}
+
 /// The boxes of `data`, one after the other: (type, body). A box that does
 /// not fit is the end (`None` from the caller's view: malformed).
 fn boxes(mut data: &[u8]) -> Option<Vec<([u8; 4], &[u8])>> {
@@ -157,5 +240,40 @@ mod tests {
             &[0, 0, 0, 4, b'm', b'o', b'o', b'f'],
             &PIECE_BOXES
         ));
+    }
+
+    #[test]
+    fn a_piece_that_is_cut_inside_a_box_is_not_whole() {
+        let whole = [
+            mp4_box_of(b"styp", b"msdh"),
+            mp4_box_of(b"moof", &[1; 40]),
+            mp4_box_of(b"mdat", &[2; 300]),
+        ]
+        .concat();
+        let walk = |bytes: &[u8], step: usize| {
+            let mut w = BoxWalk::default();
+            for chunk in bytes.chunks(step) {
+                w.feed(chunk);
+            }
+            w.is_whole()
+        };
+        // Fed in any piece sizes, the whole is whole.
+        for step in [1, 3, 7, 64, 1000] {
+            assert!(walk(&whole, step), "step {step}");
+        }
+        // Cut anywhere but at a box end: not whole.
+        let ends = [12usize, 12 + 48, 12 + 48 + 308];
+        for cut in 1..whole.len() {
+            assert_eq!(walk(&whole[..cut], 5), ends.contains(&cut), "cut {cut}");
+        }
+        // Nothing, a size under its own header, a 64-bit size cut and whole, a box to the end.
+        assert!(!walk(b"", 1));
+        assert!(!walk(&[0, 0, 0, 4, b'm', b'o', b'o', b'f'], 8));
+        let mut big = vec![0, 0, 0, 1, b'm', b'd', b'a', b't'];
+        big.extend_from_slice(&20u64.to_be_bytes());
+        big.extend_from_slice(&[9; 4]);
+        assert!(walk(&big, 3));
+        assert!(!walk(&big[..big.len() - 1], 3));
+        assert!(walk(&[0, 0, 0, 0, b'm', b'd', b'a', b't', 1, 2, 3], 2));
     }
 }

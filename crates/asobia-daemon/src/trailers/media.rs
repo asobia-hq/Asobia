@@ -236,6 +236,9 @@ pub enum MediaError {
     /// A piece that does not start like a piece of fragmented MP4.
     #[error("media.not_a_piece")]
     NotAPiece,
+    /// A piece whose last box is cut short (its bytes stop inside a box).
+    #[error("media.cut_short")]
+    CutShort,
     /// An init piece whose tracks are not H.264 video or AAC audio.
     #[error("media.codec")]
     Codec,
@@ -258,6 +261,7 @@ impl MediaError {
             Self::TooLarge => "media.too_large",
             Self::TooSlow => "media.too_slow",
             Self::NotAPiece => "media.not_a_piece",
+            Self::CutShort => "media.cut_short",
             Self::Codec => "media.codec",
             Self::Io => "media.io",
             Self::RootLink => "media.root_link",
@@ -1214,11 +1218,17 @@ impl Download<'_> {
         let mut sink = PieceSink {
             file: std::io::BufWriter::new(file),
             head: Vec::with_capacity(8),
+            walk: mp4::BoxWalk::default(),
             failed: false,
         };
         let fetched = self.fetch.get_into(url, limit, &mut sink);
         let flushed = sink.file.flush().is_ok();
-        let PieceSink { head, failed, file } = sink;
+        let PieceSink {
+            head,
+            walk,
+            failed,
+            file,
+        } = sink;
         drop(file);
         let outcome = match fetched {
             Err(_) if failed || !flushed => Err(MediaError::Io),
@@ -1234,6 +1244,9 @@ impl Download<'_> {
                 };
                 if !mp4::starts_with_box(&head, allowed) {
                     Err(MediaError::NotAPiece)
+                } else if !walk.is_whole() {
+                    // Its bytes stop inside a box: cut short, never kept as a whole piece.
+                    Err(MediaError::CutShort)
                 } else if let Some(codecs) = init
                     && !read_small(folder, &draft, mp4::MAX_INIT_BYTES)
                         .is_some_and(|bytes| mp4::init_plays(&bytes, codecs))
@@ -1283,6 +1296,8 @@ impl Download<'_> {
 struct PieceSink {
     file: std::io::BufWriter<std::fs::File>,
     head: Vec<u8>,
+    /// Where the boxes of the bytes written so far end.
+    walk: mp4::BoxWalk,
     failed: bool,
 }
 
@@ -1290,7 +1305,9 @@ impl Write for PieceSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let room = 8usize.saturating_sub(self.head.len());
         self.head.extend(buf.iter().take(room));
-        self.file.write(buf).inspect_err(|_| self.failed = true)
+        let n = self.file.write(buf).inspect_err(|_| self.failed = true)?;
+        self.walk.feed(&buf[..n]);
+        Ok(n)
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.file.flush().inspect_err(|_| self.failed = true)
@@ -2176,6 +2193,37 @@ pub(crate) mod tests {
                 .download(&cdn, 10, &master(), HOSTS)
                 .unwrap_err();
             assert_eq!(err, MediaError::Codec, "{path} {codec:?}");
+            assert!(names(&root(dir.path())).is_empty());
+        }
+    }
+
+    /// A piece whose bytes stop inside a box (the connection closed early, or the server sent
+    /// less) is refused and leaves nothing in the cache, also a piece cut inside its header.
+    #[test]
+    fn a_piece_cut_short_is_refused_and_never_kept() {
+        for (path, body) in [
+            // A box that says 100 bytes and has 60; the same cut inside the header.
+            (
+                "dash_h264/chunk-stream0-00002.m4s",
+                mp4_box(b"styp", 100)[..60].to_vec(),
+            ),
+            (
+                "dash_h264/chunk-stream3-00001.m4s",
+                mp4_box(b"styp", 100)[..11].to_vec(),
+            ),
+            // An init piece cut inside its `moov`.
+            (
+                "dash_h264/init-stream0.m4s",
+                super::mp4::make::init_of(b"avc1")[..40].to_vec(),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let cdn = FakeCdn::steam_like();
+            cdn.put(path, body.clone());
+            let err = cache(dir.path())
+                .download(&cdn, 10, &master(), HOSTS)
+                .unwrap_err();
+            assert_eq!(err, MediaError::CutShort, "{path} {}", body.len());
             assert!(names(&root(dir.path())).is_empty());
         }
     }
