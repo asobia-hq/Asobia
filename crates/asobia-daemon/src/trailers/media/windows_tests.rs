@@ -8,8 +8,8 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::tests::{FakeCdn, HOSTS, master, until};
-use super::{Answer, Caps, MediaCache, MediaError, draft_of, write_whole};
+use super::tests::{FakeCdn, HOSTS, master, open_dir, until};
+use super::{Answer, Caps, MediaCache, MediaError, write_whole};
 
 /// As FFmpeg opens a file: shared for reading and writing, not for delete.
 fn open_like_ffmpeg(path: &std::path::Path) -> std::fs::File {
@@ -84,16 +84,27 @@ fn a_playlist_the_window_reads_is_rewritten_once_it_lets_go() {
         drop(held);
     });
     // (A patience well over the hold, for a slow test machine.)
-    write_whole(&path, b"new", Duration::from_secs(5)).unwrap();
+    write_whole(
+        &open_dir(dir.path()),
+        "view-0-v.m3u8",
+        b"new",
+        Duration::from_secs(5),
+    )
+    .unwrap();
     release.join().unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
     // Held for longer than the patience: refused, the old text whole, no draft left.
     let held = open();
     assert_eq!(
-        write_whole(&path, b"newer", Duration::from_millis(50)),
+        write_whole(
+            &open_dir(dir.path()),
+            "view-0-v.m3u8",
+            b"newer",
+            Duration::from_millis(50)
+        ),
         Err(MediaError::Io)
     );
     drop(held);
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
-    assert!(!draft_of(&path).exists());
+    assert!(!dir.path().join("view-0-v.m3u8.draft").exists());
 }

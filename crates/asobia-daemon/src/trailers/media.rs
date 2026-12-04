@@ -90,7 +90,7 @@ use std::time::{Duration, Instant, SystemTime};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use serde::{Deserialize, Serialize};
 
-use asobia_platform::plain_dir::{PlainDir, PlainDirError};
+use asobia_platform::plain_dir::{EntryKind, PlainDir, PlainDirError};
 
 use super::cache_files::{self, Rule};
 use super::hls::{self, HlsError};
@@ -470,8 +470,11 @@ impl MediaCache {
     }
 
     /// An entry folder of the format's other version (another daemon's): never touched.
-    pub(super) fn foreign_version(&self, name: &str) -> bool {
-        entry_version(&self.root.join(name)).is_some_and(|v| v != u64::from(ENTRY_VERSION))
+    pub(super) fn foreign_version(&self, root: &PlainDir, name: &str) -> bool {
+        root.open_child(name)
+            .ok()
+            .and_then(|dir| entry_version(&dir))
+            .is_some_and(|v| v != u64::from(ENTRY_VERSION))
     }
 
     /// The cache folder is there and no link (`Ok(None)`: not there yet).
@@ -535,49 +538,67 @@ impl MediaCache {
 
     /// The master playlist of a complete entry of `source` for `appid` in `quality`
     /// that passes every check, and the height of its picture; marks it played now.
+    /// Looked at by handle: the folder that passed the checks is the folder marked.
     fn complete(
         &self,
         appid: u32,
         source: &str,
         quality: hls::Quality,
     ) -> Option<(PathBuf, Option<u32>)> {
+        let root = self.open_root().ok()??;
         let prefix = format!("{appid}-{LAYOUT}-");
-        let mut best: Option<(SystemTime, PathBuf, Option<u32>)> = None;
-        for item in std::fs::read_dir(&self.root).ok()?.flatten() {
-            let name = item.file_name().to_string_lossy().into_owned();
-            if !name.starts_with(&prefix) || !matches!(classify(&name), Folder::Entry(_)) {
+        let mut best: Option<(SystemTime, String, PlainDir, Option<u32>)> = None;
+        for item in root.entries().ok()? {
+            if item.kind != EntryKind::Dir
+                || !item.name.starts_with(&prefix)
+                || !matches!(classify(&item.name), Folder::Entry(_))
+            {
                 continue;
             }
-            let dir = item.path();
-            if let Some(entry) = self.whole(&dir, source, quality) {
-                let made = modified(&dir.join(ENTRY_FILE));
-                if best.as_ref().is_none_or(|(t, _, _)| made > *t) {
-                    best = Some((made, dir, entry.resolution.map(|r| r.1)));
-                }
+            let Ok(dir) = root.open_child(&item.name) else {
+                continue;
+            };
+            if let Some((entry, made)) = self.whole(&dir, source, quality)
+                && best.as_ref().is_none_or(|(t, _, _, _)| made > *t)
+            {
+                best = Some((made, item.name, dir, entry.resolution.map(|r| r.1)));
             }
         }
-        let (_, dir, height) = best?;
+        let (_, name, dir, height) = best?;
         mark_played(&dir);
-        Some((dir.join(hls::MASTER_NAME), height))
+        Some((self.root.join(name).join(hls::MASTER_NAME), height))
     }
 
     /// The folder holds a complete entry of `source` for `quality`: every file there with
-    /// its recorded size, the playlists exactly what the daemon writes. The entry.
-    fn whole(&self, dir: &Path, source: &str, quality: hls::Quality) -> Option<Entry> {
+    /// its recorded size, the playlists exactly what the daemon writes. The entry, and when
+    /// its `entry.json` was written.
+    fn whole(
+        &self,
+        dir: &PlainDir,
+        source: &str,
+        quality: hls::Quality,
+    ) -> Option<(Entry, SystemTime)> {
         let entry = read_entry(dir)?;
         if entry.source != source || entry.asked() != quality || !entry.sane(&self.caps) {
             return None;
         }
+        let listed = dir.entries().ok()?;
         let files_ok = entry.files().iter().all(|(name, bytes)| {
-            std::fs::symlink_metadata(dir.join(name))
-                .is_ok_and(|m| m.is_file() && m.len() == *bytes)
+            listed
+                .iter()
+                .any(|e| e.kind == EntryKind::File && e.name == *name && e.len == *bytes)
         });
         let whole = files_ok
             && entry.playlists().iter().all(|(name, text)| {
-                read_small(&dir.join(name), hls::MAX_PLAYLIST_BYTES)
+                read_small(dir, name, hls::MAX_PLAYLIST_BYTES)
                     .is_some_and(|on_disk| on_disk == text.as_bytes())
             });
-        whole.then_some(entry)
+        let made = listed
+            .iter()
+            .find(|e| e.name == ENTRY_FILE)
+            .and_then(|e| e.modified)
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        whole.then_some((entry, made))
     }
 
     /// Downloads `source` (an HLS master playlist on one of `hosts`) for
@@ -612,8 +633,10 @@ impl MediaCache {
         })?;
         let name = format!("{appid}-{LAYOUT}-{:016x}", nonce());
         let dir = self.root.join(&name);
-        std::fs::create_dir(&dir).map_err(|_| MediaError::Io)?;
-        let live = Arc::new(Live::new(dir.clone(), self.caps.view_hold));
+        // Made and opened relative to the cache folder that was checked: every file of the
+        // download goes through this handle.
+        let folder = root.create_child(&name).map_err(|_| MediaError::Io)?;
+        let live = Arc::new(Live::new(dir.clone(), folder, self.caps.view_hold));
         let live_key = (source.as_str().to_owned(), quality);
         self.live().insert(live_key.clone(), Arc::clone(&live));
         // A link that was slow last time starts with a variant it keeps up
@@ -634,7 +657,7 @@ impl MediaCache {
         };
         let result = download
             .run(source)
-            .and_then(|entry| commit(&dir, &Entry { movie, ..entry }));
+            .and_then(|entry| commit(&live.folder, &Entry { movie, ..entry }));
         let fetched = download.total;
         live.lock().ended = true;
         // Every view gets its end: a window playing one plays to the end of
@@ -646,7 +669,7 @@ impl MediaCache {
         }
         if result.is_ok() && live.handed_out() {
             // A window plays it now.
-            mark_played(&dir);
+            mark_played(&live.folder);
         }
         let abandoned = matches!(result, Err(MediaError::Abandoned));
         if result.is_err() && (!live.handed_out() || abandoned) {
@@ -704,13 +727,23 @@ impl MediaCache {
                 Folder::Entry(appid) => {
                     let bytes = folder_bytes(&path);
                     total = total.saturating_add(bytes);
+                    // Looked at by handle (a link here is not an entry); sizes and times are
+                    // only what the decision is made on, every delete goes by handle too.
+                    let handle = root.open_child(&name).ok();
                     if running.contains(&path)
-                        || entry_version(&path).is_some_and(|v| v != u64::from(ENTRY_VERSION))
+                        || handle
+                            .as_ref()
+                            .and_then(entry_version)
+                            .is_some_and(|v| v != u64::from(ENTRY_VERSION))
                     {
                         // Ours downloading, or another daemon's version: left alone.
                         continue;
                     }
-                    match read_entry(&path).filter(|e| e.sane(&self.caps)) {
+                    match handle
+                        .as_ref()
+                        .and_then(read_entry)
+                        .filter(|e| e.sane(&self.caps))
+                    {
                         Some(entry) => {
                             let played = played_at(&path);
                             let made = modified(&path.join(ENTRY_FILE));
@@ -903,15 +936,16 @@ pub(super) fn in_use(dir: &Path, now: SystemTime) -> bool {
     played_at(dir).is_some_and(|t| now.duration_since(t).map_or(true, |age| age <= IN_USE))
 }
 
-/// Marks an entry handed out to a window now.
-fn mark_played(dir: &Path) {
+/// Marks an entry handed out to a window now: a new mark made exclusively next to the old
+/// one and renamed over it, inside the folder that was opened (the mark never goes missing
+/// for a moment, and is never written through a link).
+fn mark_played(dir: &PlainDir) {
+    let draft = format!("{PLAYED_FILE}.draft");
     // A mark that cannot be set only makes the entry evictable sooner.
-    let _ = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(PLAYED_FILE))
-        .and_then(|file| file.set_modified(SystemTime::now()));
+    let _ = dir.remove_file(&draft);
+    if dir.create_new_file(&draft).is_ok() && dir.rename_file(&draft, PLAYED_FILE).is_err() {
+        let _ = dir.remove_file(&draft);
+    }
 }
 
 /// When an entry was last handed out to a window, if ever.
@@ -960,12 +994,12 @@ pub(super) fn classify(name: &str) -> Folder {
 
 /// Writes the whole entry's playlists, then `entry.json`: from then on it
 /// is complete.
-fn commit(dir: &Path, entry: &Entry) -> Result<(), MediaError> {
+fn commit(dir: &PlainDir, entry: &Entry) -> Result<(), MediaError> {
     for (name, text) in entry.playlists() {
-        write_whole(&dir.join(name), text.as_bytes(), FINAL_PATIENCE)?;
+        write_whole(dir, &name, text.as_bytes(), FINAL_PATIENCE)?;
     }
     let json = serde_json::to_vec(entry).map_err(|_| MediaError::Io)?;
-    write_whole(&dir.join(ENTRY_FILE), &json, FINAL_PATIENCE)
+    write_whole(dir, ENTRY_FILE, &json, FINAL_PATIENCE)
 }
 
 struct Download<'a> {
@@ -1174,9 +1208,9 @@ impl Download<'_> {
             .trailer_limit(self.quality)
             .saturating_sub(self.total);
         let limit = self.caps.segment_bytes.min(left);
-        let path = self.live.dir.join(name);
-        let draft = draft_of(&path);
-        let file = std::fs::File::create_new(&draft).map_err(|_| MediaError::Io)?;
+        let folder = &self.live.folder;
+        let draft = draft_of(name);
+        let file = folder.create_new_file(&draft).map_err(|_| MediaError::Io)?;
         let mut sink = PieceSink {
             file: std::io::BufWriter::new(file),
             head: Vec::with_capacity(8),
@@ -1201,7 +1235,7 @@ impl Download<'_> {
                 if !mp4::starts_with_box(&head, allowed) {
                     Err(MediaError::NotAPiece)
                 } else if let Some(codecs) = init
-                    && !read_small(&draft, mp4::MAX_INIT_BYTES)
+                    && !read_small(folder, &draft, mp4::MAX_INIT_BYTES)
                         .is_some_and(|bytes| mp4::init_plays(&bytes, codecs))
                 {
                     Err(MediaError::Codec)
@@ -1213,11 +1247,11 @@ impl Download<'_> {
         let n = match outcome {
             Ok(n) => n,
             Err(e) => {
-                let _ = std::fs::remove_file(&draft);
+                let _ = folder.remove_file(&draft);
                 return Err(e);
             }
         };
-        replace(&draft, &path, REWRITE_PATIENCE)?;
+        replace(folder, &draft, name, REWRITE_PATIENCE)?;
         self.total += n;
         Ok(n)
     }
@@ -1263,14 +1297,11 @@ impl Write for PieceSink {
     }
 }
 
-fn read_small(path: &Path, max: u64) -> Option<Vec<u8>> {
+/// The plain file `name` of `dir`, when it is at most `max` bytes.
+fn read_small(dir: &PlainDir, name: &str, max: u64) -> Option<Vec<u8>> {
     use std::io::Read;
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
+    dir.open_file(name)
         .ok()?
         .take(max + 1)
         .read_to_end(&mut bytes)
@@ -1278,51 +1309,60 @@ fn read_small(path: &Path, max: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= max).then_some(bytes)
 }
 
-fn read_entry(dir: &Path) -> Option<Entry> {
-    let meta = std::fs::symlink_metadata(dir).ok()?;
-    if !meta.is_dir() {
-        return None;
-    }
-    serde_json::from_slice(&read_small(&dir.join(ENTRY_FILE), MAX_ENTRY_BYTES)?).ok()
+fn read_entry(dir: &PlainDir) -> Option<Entry> {
+    serde_json::from_slice(&read_small(dir, ENTRY_FILE, MAX_ENTRY_BYTES)?).ok()
 }
 
 /// The `v` of a folder's `entry.json`, when it has one that says.
-fn entry_version(dir: &Path) -> Option<u64> {
-    let bytes = read_small(&dir.join(ENTRY_FILE), MAX_ENTRY_BYTES)?;
+fn entry_version(dir: &PlainDir) -> Option<u64> {
+    let bytes = read_small(dir, ENTRY_FILE, MAX_ENTRY_BYTES)?;
     serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()?
         .get("v")?
         .as_u64()
 }
 
-fn draft_of(path: &Path) -> PathBuf {
-    let mut draft = path.as_os_str().to_owned();
-    draft.push(".draft");
-    PathBuf::from(draft)
+/// The draft of the file `name`.
+fn draft_of(name: &str) -> String {
+    format!("{name}.draft")
 }
 
-/// Writes a file whole: a draft next to it, renamed over it.
-fn write_whole(path: &Path, bytes: &[u8], patience: Duration) -> Result<(), MediaError> {
-    let draft = draft_of(path);
-    if std::fs::write(&draft, bytes).is_err() {
-        let _ = std::fs::remove_file(&draft);
-        return Err(MediaError::Io);
+/// Writes a file whole: a draft made new next to it (a leftover one, even a link, is taken
+/// away first and never written through), renamed over it, all inside `dir`.
+fn write_whole(
+    dir: &PlainDir,
+    name: &str,
+    bytes: &[u8],
+    patience: Duration,
+) -> Result<(), MediaError> {
+    let draft = draft_of(name);
+    match dir.remove_file(&draft) {
+        Ok(_) | Err(PlainDirError::NotFound) => {}
+        Err(_) => return Err(MediaError::Io),
     }
-    replace(&draft, path, patience)
+    let written = dir
+        .create_new_file(&draft)
+        .map_err(|_| MediaError::Io)
+        .and_then(|mut file| file.write_all(bytes).map_err(|_| MediaError::Io));
+    if let Err(e) = written {
+        let _ = dir.remove_file(&draft);
+        return Err(e);
+    }
+    replace(dir, &draft, name, patience)
 }
 
-/// Renames `draft` over `path`, trying again for up to `patience` while
-/// another program reads `path` (on Windows a file open for reading cannot
+/// Renames `draft` over `name` in `dir`, trying again for up to `patience` while
+/// another program reads `name` (on Windows a file open for reading cannot
 /// be renamed over; the window's FFmpeg reads its playlists again and
 /// again). The draft is removed when it does not land.
-fn replace(draft: &Path, path: &Path, patience: Duration) -> Result<(), MediaError> {
+fn replace(dir: &PlainDir, draft: &str, name: &str, patience: Duration) -> Result<(), MediaError> {
     let started = Instant::now();
     loop {
-        if std::fs::rename(draft, path).is_ok() {
+        if dir.rename_file(draft, name).is_ok() {
             return Ok(());
         }
         if started.elapsed() >= patience {
-            let _ = std::fs::remove_file(draft);
+            let _ = dir.remove_file(draft);
             return Err(MediaError::Io);
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -1376,6 +1416,11 @@ pub(crate) mod tests {
     use std::sync::{Condvar, Mutex};
 
     use super::*;
+
+    /// A cache folder opened by handle, as the code under test sees it.
+    pub(super) fn open_dir(path: &Path) -> PlainDir {
+        PlainDir::open_beneath(path, &[]).unwrap()
+    }
 
     pub(crate) const HOSTS: &[&str] = &["video.akamai.steamstatic.com"];
     pub(crate) const BASE: &str = "https://video.akamai.steamstatic.com/store_trailers/10/1/abc/1";
@@ -1500,6 +1545,100 @@ pub(crate) mod tests {
 
     pub(crate) fn master() -> HttpsUrl {
         HttpsUrl::new(&format!("{BASE}/hls_264_master.m3u8?t=1"), HOSTS).unwrap()
+    }
+
+    /// A leftover draft that is a hard link to another file is taken away and never written
+    /// through: the other file is what it was, and the playlist is whole.
+    #[test]
+    fn a_leftover_playlist_draft_that_is_a_link_is_not_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"keep me").unwrap();
+        std::fs::hard_link(&victim, dir.path().join("view-0-v.m3u8.draft")).unwrap();
+        write_whole(
+            &open_dir(dir.path()),
+            "view-0-v.m3u8",
+            b"playlist",
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+        assert_eq!(
+            std::fs::read(dir.path().join("view-0-v.m3u8")).unwrap(),
+            b"playlist"
+        );
+        assert!(!dir.path().join("view-0-v.m3u8.draft").exists());
+    }
+
+    /// A folder that is a link where a draft goes (made by a program that watched the cache) is
+    /// refused: nothing is written behind it.
+    #[test]
+    fn a_playlist_draft_that_is_a_folder_link_writes_nothing_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        asobia_platform::links::make_dir_link(
+            outside.path(),
+            &dir.path().join("master.m3u8.draft"),
+        )
+        .unwrap();
+        let wrote = write_whole(
+            &open_dir(dir.path()),
+            "master.m3u8",
+            b"playlist",
+            Duration::from_millis(50),
+        );
+        assert_eq!(wrote, Err(MediaError::Io));
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    /// Serves from a fake CDN and, at the `at`th request for a piece, runs `swap` once.
+    struct Swapping {
+        cdn: FakeCdn,
+        at: usize,
+        pieces: AtomicUsize,
+        swap: Box<dyn Fn() + Send + Sync>,
+    }
+
+    impl Fetch for Swapping {
+        fn get(&self, url: &HttpsUrl, max_bytes: u64) -> Result<Vec<u8>, NetError> {
+            if url.as_str().contains("chunk-")
+                && self.pieces.fetch_add(1, Ordering::AcqRel) + 1 == self.at
+            {
+                (self.swap)();
+            }
+            self.cdn.get(url, max_bytes)
+        }
+    }
+
+    /// The cache folder swapped for a link in the middle of a download: the pieces that come
+    /// after go on into the folder that was opened and nothing reaches what the link points to.
+    /// (Staged on Unix: Windows does not let a folder holding an open file be renamed.)
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_folder_swapped_for_a_link_mid_download_gets_nothing_written_through_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let (data, target) = (dir.path().to_path_buf(), outside.path().to_path_buf());
+        let fetch = Swapping {
+            cdn: FakeCdn::steam_like(),
+            at: 3,
+            pieces: AtomicUsize::new(0),
+            swap: Box::new(move || {
+                let trailers = root(&data);
+                std::fs::rename(&trailers, data.join("media").join("aside")).unwrap();
+                asobia_platform::links::make_dir_link(&target, &trailers).unwrap();
+            }),
+        };
+        let cache = cache(dir.path());
+        let _ = cache.download(&fetch, 1, &master(), HOSTS);
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        // The pieces went into the folder that was opened (now under another name).
+        assert!(
+            std::fs::read_dir(dir.path().join("media").join("aside"))
+                .unwrap()
+                .count()
+                >= 1
+        );
     }
 
     fn cache(dir: &Path) -> MediaCache {
@@ -2056,7 +2195,7 @@ pub(crate) mod tests {
             },
         );
         cache.download(&cdn, 10, &master(), HOSTS).unwrap();
-        let entry = read_entry(&the_entry(dir.path())).unwrap();
+        let entry = read_entry(&open_dir(&the_entry(dir.path()))).unwrap();
         assert_eq!(entry.bandwidth, 1_000_000);
         // Neither fits: refused after the playlists, no piece fetched.
         let cdn = FakeCdn::steam_like();
@@ -2156,7 +2295,7 @@ pub(crate) mod tests {
             let time = SystemTime::now() - Duration::from_secs(ago);
             set_time(&entry, time);
             if played {
-                mark_played(entry.parent().unwrap());
+                mark_played(&open_dir(entry.parent().unwrap()));
                 set_time(&entry.parent().unwrap().join(PLAYED_FILE), time);
             }
         };
@@ -2886,7 +3025,7 @@ dash_h264/chunk-stream0-00002.m4s
         let entries = the_entries(dir.path());
         assert_eq!(entries.len(), 2);
         let played = |entry: &Path, ago: Duration| {
-            mark_played(entry);
+            mark_played(&open_dir(entry));
             set_time(&entry.join(PLAYED_FILE), SystemTime::now() - ago);
             set_time(&entry.join(ENTRY_FILE), SystemTime::now() - ago);
         };
