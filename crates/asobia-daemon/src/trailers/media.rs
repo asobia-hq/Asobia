@@ -3007,26 +3007,42 @@ dash_h264/chunk-stream0-00002.m4s
 
     /// A page that keeps asking keeps its download going, as does one whose asks stop
     /// only after a long follow (the window's own limit, not a closed page).
+    ///
+    /// The first half used to ask every 50 ms against a 200 ms patience and failed once under
+    /// the load of the whole workspace's tests (a sleeping thread woke late). Now no sleep
+    /// stands between an ask and the piece that is checked against it: the page asks, and only
+    /// then is the next pair of pieces let through, and the download counts its pieces
+    /// before it goes on. The patience is seconds, so the one assumption left is that the
+    /// download thread takes less than that to wake up and check, with nothing to wait for.
     #[test]
     fn a_followed_download_goes_on() {
         let dir = tempfile::tempdir().unwrap();
         let cdn = Arc::new(FakeCdn::gated(8));
-        let cache = Arc::new(MediaCache::new(dir.path(), quick_abandon()));
+        let cache = Arc::new(MediaCache::new(
+            dir.path(),
+            Caps {
+                abandon_after: Duration::from_secs(5),
+                ..quick_abandon()
+            },
+        ));
         let thread = {
             let (cdn, cache) = (Arc::clone(&cdn), Arc::clone(&cache));
             std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
         };
         for allowed in (2..=16).step_by(2) {
+            let _ = cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false,
+            );
             cdn.allow(allowed);
-            for _ in 0..4 {
-                let _ = cache.answer(
-                    10,
-                    master().as_str(),
-                    crate::trailers::hls::Quality::DEFAULT,
-                    false,
-                );
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            // Both pieces were taken (the download checked its patience at each): the next ask
+            // comes after them, never while they are still in flight.
+            assert!(
+                until(|| cdn.pieces_served.load(Ordering::Acquire) >= allowed),
+                "{allowed} pieces were not served"
+            );
         }
         cdn.allow(usize::MAX);
         assert!(thread.join().unwrap().is_ok());
