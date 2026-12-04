@@ -246,7 +246,8 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `media`) and the media lists of `game.about`; 1.9 `game.trailer`'s
   `movie` and `lang` and `game.media`'s `retry` (feature `movies`); 1.10
   `game.trailer`'s `quality` (in the params and in the answer) and the
-  `trailers.quality` setting (feature `trailer_quality`).
+  `trailers.quality` setting (feature `trailer_quality`); 1.11 the
+  `library.changed` event (feature `live_library`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -455,6 +456,14 @@ event's name; its params are the event's fields plus `seq`:
 - **The client's rule:** while a state call is pending, hold the events
   that arrive. When the answer comes, apply only the held and later events
   with `seq > state_seq`.
+- **The library changes by itself** (1.11, feature `live_library`): the
+  daemon follows Steam while it runs (see "The library follows Steam"
+  below) and tells every window with `library.changed`. It has no fields but
+  `seq`. The client's rule is the one for any missed event: list again
+  (`library.list` from the start), keeping what the user is looking at (scroll
+  position, the open game) by game id. A cursor in use is expired by then
+  (`library.cursor_expired`), which is the same answer: list again. A daemon
+  before 1.11 never sends it.
 - There is no subscription in v1: a greeted connection gets every event.
   (`events.subscribe` with topics may come later as an addition.)
 
@@ -1326,6 +1335,42 @@ card menu asks for three things:
   Taken back, the game returns to the daemon's own judgement, and the next
   listing says so.
 
+**The library follows Steam** (1.11, feature `live_library`). While the
+daemon runs, a game installed, uninstalled or moved in Steam, a changed list
+of library folders and an account that signs in show up without a restart:
+
+1. **What is watched, and how.** The daemon asks the Steam provider for a
+   change stamp (`SteamProvider::change_stamp`, `docs/spec/providers.md`,
+   "Noticing changes") every 5 s: one number from listings and `stat`s of the
+   few files a scan reads, no file contents. The same number as last time
+   means nothing is read or scanned. A poll rather than the system's folder
+   watch, because the folders are not known in advance (Steam's library
+   folders come from `libraryfolders.vdf` and drives come and go), a watch
+   needs unsafe OS code of its own, and the poll goes through the host that
+   already refuses links.
+2. **When it scans.** A stamp that differs from the one the library was last
+   scanned at must hold, unchanged, for 10 s (Steam writes files in bursts:
+   an install rewrites its manifest again and again), and a scan starts at
+   least 30 s after the last one. A change that never holds (a long download)
+   is scanned anyway after 120 s, then at most every 30 s. The stamp is taken
+   before a scan, so a change during it starts the next wait.
+3. **While a game runs** (any launch of the daemon is live, from the first
+   copy to the last) nothing is looked at; the daemon asks every 20 s whether
+   it still is. The first look after it, if Steam changed meanwhile, scans after
+   the usual 10 s wait: one catch-up. A game started outside Asobia is not known
+   to the daemon and does not pause the watch (its cost is one poll per 5 s).
+   Nothing is watched before the first scan is in.
+4. **What a scan does.** The Steam scan and the library's rebuild of the
+   start-up. When the games the window gets differ from before, the library
+   version moves (open cursors expire as above) and the daemon sends
+   `library.changed` once. A scan that changes nothing the window shows (a new
+   account without games, a file touched) sends nothing.
+5. **Not covered.** A change that keeps a file's size and its change time (to
+   the second) is not seen until the next one. The games added by hand are not
+   scanned again (the games file is read at start and when a game is added). A
+   Steam folder that appears while the daemon runs is found (the stamp of
+   "no Steam" differs).
+
 **Paging.** `library.list` answers one page of at most 2000 games.
 `limit` asks for fewer: 1 to 2000; more is cut to 2000, and 0 is
 `rpc.invalid_params`. `next_cursor` is opaque (the daemon's cursor carries a library version
@@ -1372,6 +1417,7 @@ version is newer.
 | Event | Payload |
 |---|---|
 | `job.progress` | `JobProgress` |
+| `library.changed` (1.11, feature `live_library`) | `{}` (only `seq`): the library's games changed without a request, list again |
 | `game.state` | `{game: GameId, state: PlayState, session?: string, since: Time, playtime_s?: u64, last_played?: Time, copy?: bool}` (1.4: `playtime_s` and `last_played` with `idle` after a session; 1.6: `copy` with the states of a launch, see "Launching") |
 
 ```ts
@@ -1442,14 +1488,15 @@ which is always correct, only less live.
   `game.remove` and `game.set_no_saves`, and (1.7) `game.sessions`,
   `game.about` and `game.open_folder`, and (1.8) `game.media`, and (1.9)
   `game.trailer`'s `movie` and `game.media`'s `retry`, and (1.10)
-  `game.trailer`'s `quality` so far; its hello names the features
+  `game.trailer`'s `quality`, and (1.11) the `library.changed` event so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies` and `trailer_quality`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies`, `trailer_quality` and `live_library`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6, the 1.7
   ones only from minor 7, the 1.8 ones only from minor 8, the 1.9 ones
-  only from minor 9, the 1.10 ones only from minor 10.
+  only from minor 9, the 1.10 ones only from minor 10, the 1.11 ones only
+  from minor 11.
   `saves.snapshot` too (1.6). The in-process fake daemon of the window
   answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
   `library.inspect`, `library.add`, `library.identify`, the 1.6
