@@ -153,6 +153,22 @@ impl Live {
         !self.lock().views.is_empty()
     }
 
+    /// A finished download with one view whose end never lands (tests of the cache's
+    /// patience for it).
+    #[cfg(test)]
+    pub(super) fn stuck_view_for_test(&self) {
+        let now = Instant::now();
+        let mut state = self.lock();
+        state.ended = true;
+        state.views.push(View {
+            n: 0,
+            made: now,
+            listed: Some(Vec::new()),
+            ended: false,
+            written: now,
+        });
+    }
+
     /// Every view has its end written (or the download has not ended).
     pub(super) fn settled(&self) -> bool {
         let state = self.lock();

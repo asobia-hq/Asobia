@@ -156,6 +156,10 @@ const LEGACY_STALE: Duration = Duration::from_secs(3600);
 /// (Windows refuses to rename over a file another program has open).
 const REWRITE_PATIENCE: Duration = Duration::from_millis(250);
 
+/// How long a finished download keeps trying to write the end of its views (while a window
+/// holds a playlist open) before it lets go of the folder.
+const CLOSING_PATIENCE: Duration = Duration::from_secs(10 * 60);
+
 /// The same for the last write of a download, which must land.
 const FINAL_PATIENCE: Duration = Duration::from_secs(3);
 
@@ -432,10 +436,14 @@ pub struct MediaCache {
     /// Downloads that ended with a view whose end did not land yet (the
     /// window held the file): tried again on later answers and trims (red
     /// team M2), so no view stays live for ever.
-    closing: Mutex<Vec<Arc<Live>>>,
+    closing: Mutex<Vec<(Instant, Arc<Live>)>>,
     /// The last download's rate (bytes a second): the next one picks a
     /// variant this link keeps up with.
     rate: Mutex<Option<f64>>,
+    /// Entry folders whose pieces were read through to their ends this run (or were checked
+    /// while they downloaded): an entry from an earlier run is read once before it is served,
+    /// so a piece cut short whose size `entry.json` recorded is not played.
+    verified: Mutex<std::collections::HashSet<String>>,
 }
 
 impl MediaCache {
@@ -448,6 +456,7 @@ impl MediaCache {
             live: Mutex::new(HashMap::new()),
             closing: Mutex::new(Vec::new()),
             rate: Mutex::new(None),
+            verified: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -467,7 +476,7 @@ impl MediaCache {
     /// for their end: their views are being written.
     pub(super) fn busy_folders(&self) -> Vec<String> {
         let mut dirs: Vec<PathBuf> = self.live().values().map(|l| l.dir.clone()).collect();
-        dirs.extend(self.closing().iter().map(|l| l.dir.clone()));
+        dirs.extend(self.closing().iter().map(|(_, l)| l.dir.clone()));
         dirs.iter()
             .filter_map(|d| d.file_name()?.to_str().map(str::to_owned))
             .collect()
@@ -490,17 +499,28 @@ impl MediaCache {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn closing(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Live>>> {
+    fn closing(&self) -> std::sync::MutexGuard<'_, Vec<(Instant, Arc<Live>)>> {
         self.closing.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Writes the ends that did not land before; forgets those that did.
     fn retry_ends(&self) {
-        let waiting: Vec<Arc<Live>> = self.closing().clone();
+        self.retry_ends_at(Instant::now());
+    }
+
+    /// [`MediaCache::retry_ends`] as if it were `now` (tests look ahead in time). A download
+    /// whose end still did not land [`CLOSING_PATIENCE`] after it closed is let go: its folder
+    /// handle is released and housekeeping looks at the entry like any other (a playlist that
+    /// stays locked for that long is not going to be rewritten; the window that holds it
+    /// plays what it has).
+    fn retry_ends_at(&self, now: Instant) {
+        let waiting: Vec<Arc<Live>> = self.closing().iter().map(|(_, l)| Arc::clone(l)).collect();
         for live in &waiting {
-            live.refresh(Instant::now(), REWRITE_PATIENCE);
+            live.refresh(now, REWRITE_PATIENCE);
         }
-        self.closing().retain(|live| !live.settled());
+        self.closing().retain(|(since, live)| {
+            !live.settled() && now.saturating_duration_since(*since) < CLOSING_PATIENCE
+        });
     }
 
     /// What there is of `source`, the trailer of `appid`, in `quality`; see [`Answer`].
@@ -590,6 +610,7 @@ impl MediaCache {
             };
             if let Some((entry, made)) = self.whole(&dir, wanted)
                 && best.as_ref().is_none_or(|(t, _, _, _)| made > *t)
+                && self.pieces_whole(&item.name, &dir, &entry)
             {
                 best = Some((made, item.name, dir, entry.resolution.map(|r| r.1)));
             }
@@ -597,6 +618,34 @@ impl MediaCache {
         let (_, name, dir, height) = best?;
         mark_played(&dir);
         Some((self.root.join(name).join(hls::MASTER_NAME), height))
+    }
+
+    /// Every piece of the entry ends where its last box ends and has the data of every
+    /// fragment (read through once per run per entry; a download of this run was checked
+    /// piece by piece as it came).
+    fn pieces_whole(&self, name: &str, dir: &PlainDir, entry: &Entry) -> bool {
+        let verified = || self.verified.lock().unwrap_or_else(|p| p.into_inner());
+        if verified().contains(name) {
+            return true;
+        }
+        let whole = entry.files().iter().all(|(file, _)| {
+            let Ok(mut file) = dir.open_file(file) else {
+                return false;
+            };
+            let mut walk = mp4::BoxWalk::default();
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                match std::io::Read::read(&mut file, &mut buffer) {
+                    Ok(0) => break walk.is_whole(),
+                    Ok(n) => walk.feed(&buffer[..n]),
+                    Err(_) => break false,
+                }
+            }
+        });
+        if whole {
+            verified().insert(name.to_owned());
+        }
+        whole
     }
 
     /// The folder holds a complete entry that `wanted` accepts: every file there with its
@@ -694,7 +743,14 @@ impl MediaCache {
         live.refresh(Instant::now(), FINAL_PATIENCE);
         self.live().remove(&live_key);
         if !live.settled() {
-            self.closing().push(Arc::clone(&live));
+            self.closing().push((Instant::now(), Arc::clone(&live)));
+        }
+        if result.is_ok() {
+            // Its pieces were checked as they came.
+            self.verified
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(name.clone());
         }
         if result.is_ok() && live.handed_out() {
             // A window plays it now.
@@ -742,7 +798,7 @@ impl MediaCache {
             return Ok(());
         };
         let mut running: Vec<PathBuf> = self.live().values().map(|l| l.dir.clone()).collect();
-        running.extend(self.closing().iter().map(|l| l.dir.clone()));
+        running.extend(self.closing().iter().map(|(_, l)| l.dir.clone()));
         let older = |t: SystemTime, age: Duration| now.duration_since(t).is_ok_and(|d| d > age);
         let mut entries: Vec<Kept> = Vec::new();
         let mut total = 0u64;
@@ -768,10 +824,13 @@ impl MediaCache {
                         // Ours downloading, or another daemon's version: left alone.
                         continue;
                     }
+                    // Only a whole entry (every file there as recorded, the playlists as the
+                    // daemon writes them) counts: one with a missing piece must not push out
+                    // an older one that still plays.
                     match handle
                         .as_ref()
-                        .and_then(read_entry)
-                        .filter(|e| e.sane(&self.caps))
+                        .and_then(|h| self.whole(h, &|_| true))
+                        .map(|(entry, _)| entry)
                     {
                         Some(entry) => {
                             let played = played_at(&path);
@@ -2188,6 +2247,107 @@ pub(crate) mod tests {
             assert_eq!(err, MediaError::Codec, "{path} {codec:?}");
             assert!(names(&root(dir.path())).is_empty());
         }
+    }
+
+    /// An entry from an earlier run whose piece was cut short but whose recorded size was
+    /// kept (the size and the file agree) is not served; nor is a piece that stops right
+    /// after its `moof`.
+    #[test]
+    fn an_old_entry_with_a_cut_piece_of_the_recorded_size_is_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        let q = crate::trailers::hls::Quality::DEFAULT;
+        let first = cache(dir.path());
+        let path = first.download(&cdn, 10, &master(), HOSTS).unwrap();
+        let entry_dir = path.parent().unwrap().to_path_buf();
+        // A new run: nothing verified yet. The piece is cut inside its box, and
+        // `entry.json` is rewritten to the size that is left.
+        let piece = entry_dir.join("v-00001.mp4");
+        let cut = std::fs::read(&piece).unwrap()[..60].to_vec();
+        std::fs::write(&piece, &cut).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(entry_dir.join(ENTRY_FILE)).unwrap()).unwrap();
+        json["video"]["segments"][0][1] = serde_json::json!(60);
+        json["total_bytes"] = serde_json::json!(json["total_bytes"].as_u64().unwrap() - 40);
+        std::fs::write(
+            entry_dir.join(ENTRY_FILE),
+            serde_json::to_vec(&json).unwrap(),
+        )
+        .unwrap();
+        let second = cache(dir.path());
+        assert_eq!(
+            second.answer(10, master().as_str(), q, false),
+            Answer::Missing
+        );
+    }
+
+    /// A newer download of the same file whose `entry.json` is whole but one piece is gone
+    /// does not push out the older entry that still plays.
+    #[test]
+    fn a_newer_entry_with_a_missing_piece_does_not_evict_a_working_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        let cache = cache(dir.path());
+        let first = cache.download(&cdn, 10, &master(), HOSTS).unwrap();
+        let old_dir = first.parent().unwrap().to_path_buf();
+        set_time(
+            &old_dir.join(ENTRY_FILE),
+            SystemTime::now() - Duration::from_secs(3600),
+        );
+        // A newer copy of it (another folder of the same file) with a piece gone.
+        let newer = old_dir.with_file_name("10-v2-fedcba9876543210");
+        std::fs::create_dir(&newer).unwrap();
+        for item in std::fs::read_dir(&old_dir).unwrap() {
+            let item = item.unwrap();
+            std::fs::copy(item.path(), newer.join(item.file_name())).unwrap();
+        }
+        set_time(&newer.join(ENTRY_FILE), SystemTime::now());
+        std::fs::remove_file(newer.join("v-00001.mp4")).unwrap();
+        cache.trim(None).unwrap();
+        assert!(first.exists(), "the working entry was evicted");
+        assert!(matches!(
+            cache.answer(10, master().as_str(), crate::trailers::hls::Quality::DEFAULT, false),
+            Answer::Complete { path, .. } if path == first
+        ));
+    }
+
+    #[test]
+    fn a_finished_download_whose_end_never_lands_is_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache(dir.path());
+        let root = cache_files::make_root(dir.path()).unwrap();
+        let folder = root.create_child("10-v2-0123456789abcdef").unwrap();
+        let live = Arc::new(Live::new(
+            root_path_of(dir.path()).join("10-v2-0123456789abcdef"),
+            folder,
+            Duration::from_millis(50),
+        ));
+        live.stuck_view_for_test();
+        let since = Instant::now();
+        cache.closing().push((since, live));
+        cache.retry_ends_at(since + Duration::from_secs(60));
+        assert_eq!(cache.busy_folders().len(), 1);
+        cache.retry_ends_at(since + CLOSING_PATIENCE + Duration::from_secs(1));
+        assert!(cache.busy_folders().is_empty());
+    }
+
+    fn root_path_of(data: &Path) -> PathBuf {
+        root(data)
+    }
+
+    #[test]
+    fn a_piece_that_stops_right_after_its_moof_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        cdn.put(
+            "dash_h264/chunk-stream0-00002.m4s",
+            super::mp4::make::mp4_box_of(b"moof", &[1; 30]),
+        );
+        let err = cache(dir.path())
+            .download(&cdn, 10, &master(), HOSTS)
+            .unwrap_err();
+        assert_eq!(err, MediaError::CutShort);
+        assert!(names(&root(dir.path())).is_empty());
     }
 
     /// A piece whose bytes stop inside a box (the connection closed early, or the server sent

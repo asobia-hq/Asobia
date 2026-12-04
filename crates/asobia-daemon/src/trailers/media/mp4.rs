@@ -53,6 +53,9 @@ pub(super) struct BoxWalk {
     open_ended: bool,
     /// A box header that cannot be one (a size under its own header).
     bad: bool,
+    /// A `moof` came and its `mdat` (the fragment's data) has not begun: a piece that stops
+    /// here has the description of its samples and none of them.
+    moof_open: bool,
 }
 
 impl BoxWalk {
@@ -84,6 +87,11 @@ impl BoxWalk {
             return;
         };
         let size = u32::from_be_bytes([size[0], size[1], size[2], size[3]]);
+        match self.header.get(4..8) {
+            Some(b"moof") => self.moof_open = true,
+            Some(b"mdat") => self.moof_open = false,
+            _ => {}
+        }
         let (header_len, total) = match size {
             1 => {
                 let Some(big) = self.header.get(8..16) else {
@@ -111,9 +119,11 @@ impl BoxWalk {
         }
     }
 
-    /// The bytes fed ended at the end of a box (and there was at least one).
+    /// The bytes fed ended at the end of a box (and there was at least one), and no `moof`
+    /// is left without the `mdat` that holds its data.
     pub(super) fn is_whole(&self) -> bool {
         !self.bad
+            && !self.moof_open
             && self.seen > 0
             && (self.open_ended || (self.header.is_empty() && self.left == 0))
     }
@@ -262,10 +272,19 @@ mod tests {
             assert!(walk(&whole, step), "step {step}");
         }
         // Cut anywhere but at a box end: not whole.
-        let ends = [12usize, 12 + 48, 12 + 48 + 308];
+        // (After the `moof` alone the data is missing: not an end.)
+        let ends = [12usize, 12 + 48 + 308];
         for cut in 1..whole.len() {
             assert_eq!(walk(&whole[..cut], 5), ends.contains(&cut), "cut {cut}");
         }
+        // A `moof` whose `mdat` is missing, or has begun and is cut, is not whole.
+        let moof = mp4_box_of(b"moof", &[1; 40]);
+        assert!(!walk(&moof, 5));
+        assert!(!walk(
+            &[moof.clone(), mp4_box_of(b"mdat", &[2; 9])[..10].to_vec()].concat(),
+            5
+        ));
+        assert!(walk(&[moof, mp4_box_of(b"mdat", &[2; 9])].concat(), 5));
         // Nothing, a size under its own header, a 64-bit size cut and whole, a box to the end.
         assert!(!walk(b"", 1));
         assert!(!walk(&[0, 0, 0, 4, b'm', b'o', b'o', b'f'], 8));
