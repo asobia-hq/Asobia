@@ -78,7 +78,6 @@ client/
     qml/Spring.qml          the only way anything moves
     qml/Surface.qml         every pane and container
     qml/PaneLayout.qml      a page's breakpoint, margins and panes (Material 3's layout of May 2026)
-    qml/TopBar.qml          a page's top bar: back, title, actions; a surface once content scrolls under it
     qml/VideoSurface.qml    muted looping video clipped to a rounded shape (trailers)
     qml/VideoLayer.qml      its player, loaded on demand (the kit's only Qt Multimedia import)
     shaders/roundclip.frag  the clip, compiled with Qt's qsb by kit/build.rs

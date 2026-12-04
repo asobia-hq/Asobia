@@ -769,24 +769,22 @@ Item {
         }
         return bad
     }
-    // What of the page stands under a floating control at this scroll position, with the top
-    // bar's surface not over it.
+    // What of the page stands under a floating control at this scroll position and shows
+    // there: not hidden by the page's top edge (shown while the page is scrolled, solid down
+    // to just below the back button; the content fades out under it).
     function overlapsAt(key) {
-        const bar = detail.topBar
-        if (bar.raised)
-            return []
-        const controls = [["back", bar.backButton]]
+        const edge = detail.topEdge
+        const controls = [["back", detail.backButton]]
         if (shell.windowControls.visible)
             controls.push(["window buttons", shell.windowControls])
-        if (detail.barPlay.visible)
-            controls.push(["bar Play", detail.barPlay])
         const items = [["logo", detail.logoBoxItem], ["Play", detail.playButton], ["tab row", tabs.bar],
                        ["ledger", detail.ledgerItem], [key, tabs.currentPane]]
         const found = []
         for (const [cn, ci] of controls) {
             const cr = rectIn(ci)
+            const hidden = edge.visible && cr.y + cr.height <= edge.mapToItem(detail, 0, edge.solid).y + 0.5
             for (const [n, it] of items) {
-                if (it && it.visible && it.opacity > 0.01 && overlaps(cr, rectIn(it)))
+                if (!hidden && it && it.visible && it.opacity > 0.01 && overlaps(cr, rectIn(it)))
                     found.push(n + " under " + cn)
             }
         }
@@ -822,10 +820,10 @@ Item {
                                                 && Math.abs(lg.width - pn.fixedWidth) < 0.5
                                               : lg.y >= tl.y + tl.height && Math.abs(lg.x - pn.contentX) < 0.5
                                                 && Math.abs(lg.width - pn.contentWidth) < 0.5)
-                    // Every scroll position from the top to the end, and both sides of where the
-                    // bar comes in.
+                    // Every scroll position from the top to the end, and the first pixels of a
+                    // scroll (where the top edge comes in).
                     const end = Math.max(0, detail.scroller.contentHeight - detail.scroller.height)
-                    const ys = [Math.max(0, detail.barFrom - 1), Math.min(end, detail.barFrom + 1)]
+                    const ys = [Math.min(end, 1), Math.min(end, 2)]
                     for (let i = 0; i <= 24; ++i)
                         ys.push(end * i / 24)
                     let under = []
@@ -836,7 +834,7 @@ Item {
                             under = [o[0] + " at " + Math.round(y)]
                     }
                     detail.scroller.contentY = 0
-                    smoke.check("layout " + tag + ": nothing scrolls under the back button, Play or the window's buttons"
+                    smoke.check("layout " + tag + ": nothing shows under the back button or the window's buttons"
                                 + (under.length ? " (" + under[0] + ")" : ""), under.length === 0)
                 })
             }

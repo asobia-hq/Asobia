@@ -1033,7 +1033,6 @@ Window {
                 open: app.detailOpen
                 covered: mediaViewer.open
                 shell: app
-                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
                 backend: appBackend
                 onClosed: app.flyingId = ""
             }

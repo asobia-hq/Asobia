@@ -33,8 +33,6 @@ FocusScope {
     property var game: null
     property bool open: false
     property var shell
-    // Room kept free at the right end of the top bar: the window's own buttons stand there.
-    property real trailingInset: 0
     // The window's Backend: the art's left fade asks it how strong to be (heroShade).
     required property var backend
     // The trailer the daemon found online for this game ("" for none, or not yet): set by the
@@ -128,14 +126,14 @@ FocusScope {
     // The page's side margin (the smoke test samples the header's edges beside it).
     readonly property real side: page.side
     // The page's panes (kit PaneLayout): the tabs are the primary pane, the ledger the
-    // supporting one; and the top bar that comes in when the page scrolls.
+    // supporting one.
     readonly property alias panes: panes
-    readonly property alias topBar: topBar
-    readonly property alias barPlay: barPlay
+    // The floating back button, and the page's top edge, under which the content fades out
+    // while the page is scrolled.
+    readonly property alias backButton: back
+    readonly property alias topEdge: topEdge
     // What follows the keyboard focus to scroll it into view (the smoke test feeds it).
     readonly property alias focusReveal: focusReveal
-    // Where the top bar's surface comes in (the page's scroll, see page.barFrom).
-    readonly property real barFrom: page.barFrom
     // For the smoke test: the header's stand-ins and the ledger's groups on show.
     readonly property bool coverFieldShown: coverField.wanted && coverField.status === Image.Ready
     readonly property bool accountsShown: accountsGroup.visible
@@ -442,11 +440,6 @@ FocusScope {
                     reflowY.from(dy + reflowY.value)
                 }
             }
-            // The top bar's surface comes in just before the logo (the first of the page's
-            // content) reaches it: until then only the art goes under the bar.
-            readonly property real barFrom: info.y - Theme.topBarHeight - Theme.space300
-            // The hero's Play has gone under the top bar: the bar's own Play comes in.
-            readonly property bool playGone: info.y + actions.y + playButton.height - scroller.contentY < Theme.topBarHeight
 
             // The colours of what stands on the art: the dark theme's (in either theme, the
             // light island is dark art too); on the island over light art (snow, a yellow
@@ -1282,40 +1275,82 @@ FocusScope {
                     glideTo(top + item.height + 24 - scroller.height)
             }
 
-            // ---- the top bar (kit TopBar): at rest only the back button, over the art (no
-            // fade at the top: it washed the art out, the author 03.12.2026; the button reads on
-            // any art on its own tonal tile). Once the page's content would scroll under it,
-            // the bar takes a surface of its own and the game's name, so nothing passes under
-            // the back button or the window's buttons; once the hero's Play has gone under it,
-            // the bar has Play too.
-            TopBar {
-                id: topBar
+            // ---- the top edge while the page is scrolled: no bar (the author, 04.12.2026: the
+            // art goes up to the top, as before), but what scrolls fades out under the back
+            // button and the window's buttons instead of passing under them. Only the page's
+            // content fades, never the art (a fade over everything washed the art out, a white
+            // fog in the light theme, 03.12.2026): the art's own strip under the edge is drawn
+            // again over the content, from a copy of the hero, on the page's colour where the
+            // art has gone. Solid down to just below the back button, then a short fade.
+            // Nothing while the page is at its top (nothing stands under the buttons then), so
+            // at rest it costs nothing; the copy is the strip only. It takes the hover from
+            // what fades under it, and it is no control: its empty parts still drag the window.
+            Item {
+                id: topEdge
+                readonly property real solid: back.y + back.height + Theme.space50
+                readonly property real reach: solid + Theme.space300
+                readonly property bool shown: scroller.contentY > 0.5
                 width: page.width
-                raised: scroller.contentY > page.barFrom
-                title: detail.game ? detail.game.name : ""
-                //% "Back to the library"
-                backTip: qsTrId("game.back")
-                trailingInset: page.side - Theme.space100 + detail.trailingInset
-                onBack: detail.shell.closeDetail()
-                actions: [
-                    Button {
-                        id: barPlay
-                        readonly property real shown: barPlayIn.value
-                        variant: "filled"
-                        icon: playButton.icon
-                        label: playButton.label
-                        opacity: shown
-                        visible: shown > 0.01
-                        onClicked: playButton.clicked()
-                        Spring {
-                            id: barPlayIn
-                            motion: "effectsDefault"
-                            epsilon: 0.005
-                            target: topBar.raised && page.playGone ? 1 : 0
-                            onTargetChanged: if (Theme.reducedMotion) snap()
+                height: reach
+                visible: shown
+                HoverHandler {
+                    blocking: true
+                }
+                Item {
+                    id: edgeStrip
+                    width: parent.width
+                    // Without shaders (the software renderer) there is no fade: a hard edge
+                    // halfway down the fade.
+                    height: fades.shaders ? topEdge.reach : Math.round((topEdge.solid + topEdge.reach) / 2)
+                    layer.enabled: fades.shaders
+                    layer.effect: MultiEffect {
+                        maskEnabled: true
+                        maskSource: edgeMask
+                        // The mask's alpha as it is, softened: from clear at 0 to whole at 1.
+                        maskThresholdMin: 0.5
+                        maskSpreadAtMin: 1
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        color: detail.containerColor
+                    }
+                    ShaderEffectSource {
+                        anchors.fill: parent
+                        sourceItem: hero
+                        sourceRect: Qt.rect(0, scroller.contentY, page.width, edgeStrip.height)
+                        live: topEdge.shown
+                    }
+                }
+                // Opaque down to `solid`, then clear by `reach`.
+                Item {
+                    id: edgeMask
+                    width: edgeStrip.width
+                    height: edgeStrip.height
+                    visible: false
+                    layer.enabled: fades.shaders
+                    Rectangle {
+                        anchors.fill: parent
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: "black" }
+                            GradientStop { position: topEdge.solid / topEdge.reach; color: "black" }
+                            GradientStop { position: 1; color: "transparent" }
                         }
                     }
-                ]
+                }
+            }
+
+            // The back button floats over the art at the top left, its centre on the window
+            // buttons' line, on its own tonal tile (it reads on any art).
+            IconButton {
+                id: back
+                x: 20
+                y: 20
+                size: 48
+                variant: "tonal"
+                icon: "arrow_back"
+                //% "Back to the library"
+                tip: qsTrId("game.back")
+                onClicked: detail.shell.closeDetail()
             }
         }
 

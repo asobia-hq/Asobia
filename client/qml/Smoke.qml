@@ -487,7 +487,7 @@ Item {
                         + (pn.sideBySide ? ", supporting " + pn.supportingX + "+" + pn.supportingWidth : ", supporting below")
                         + (pn.divided ? ", divided " + pn.columnWidth + " + " + pn.columnWidth : "")
                         + ", hero " + Math.round(d.heroItem.height) + ", scrolled " + Math.round(d.scroller.contentY)
-                        + ", bar " + (d.topBar.raised ? "raised" : "clear")
+                        + ", top edge " + (d.topEdge.visible ? "shown" : "clear")
                 const tabs = d.tabsLoader.item
                 const a = tabs ? tabs.aboutPane.item : null
                 if (d.shownTab === "about" && a && a.descriptionItem.text !== "") {
@@ -526,7 +526,7 @@ Item {
             // knows its height before it is scrolled.
             tabsShots.layoutAll(d.tabsLoader.item)
             const end = Math.max(0, d.scroller.contentHeight - d.scroller.height)
-            d.scroller.contentY = Math.min(end, Math.max(d.barFrom + 160, end / 2))
+            d.scroller.contentY = Math.min(end, Math.max(d.heroItem.height * 0.8, end / 2))
         }
         function gameTab(key) {
             return [
