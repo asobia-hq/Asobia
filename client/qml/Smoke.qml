@@ -270,7 +270,8 @@ Item {
     // and in the smallest window "-tabs-media-small-dark" and "-viewer-small-dark". Trailers
     // (protocol 1.9; the mosaic's first two tiles are trailers): a trailer's muted preview under
     // the pointer "-tabs-media-hover-dark", one playing in the viewer with its controls
-    // "-viewer-trailer-dark", one that could not be had "-viewer-trailer-error-dark", and in the
+    // "-viewer-trailer-dark" and with its chrome hidden under a resting pointer
+    // "-viewer-trailer-hidden-dark", one that could not be had "-viewer-trailer-error-dark", and in the
     // smallest window "-viewer-trailer-small-dark". The probe is muted (ASOBIA_SMOKE).
     // ASOBIA_PROBE_ONLY=<name>: that picture only, one per run (see `page`). Trailers are off,
     // so the art shows.
@@ -356,7 +357,11 @@ Item {
                 4000, () => grab("-tabs-media-hover-dark"),
                 () => { smoke.backend.smokePointer(0, 2, 2); Theme.trailersOn = false },
                 600, () => aboutOf().openViewer(0),
-                4000, () => grab("-viewer-trailer-dark"),
+                // Its chrome shown (as just after a move of the pointer), then hidden once the
+                // pointer has rested.
+                3700, () => smoke.shell.mediaViewer.stage.wake(),
+                300, () => grab("-viewer-trailer-dark"),
+                Theme.viewerChromeIdle + 1200, () => grab("-viewer-trailer-hidden-dark"),
                 () => smoke.shell.mediaViewer.stage.go(1),
                 2000, () => grab("-viewer-trailer-error-dark"),
                 () => smoke.shell.mediaViewer.close(),
@@ -433,7 +438,8 @@ Item {
                 () => aboutOf().openViewer(4),
                 2500, () => grab("-viewer-small-dark"),
                 () => smoke.shell.mediaViewer.stage.go(0),
-                3000, () => grab("-viewer-trailer-small-dark"),
+                2700, () => smoke.shell.mediaViewer.stage.wake(),
+                300, () => grab("-viewer-trailer-small-dark"),
                 () => smoke.shell.mediaViewer.close(),
                 800, () => smoke.finish()
             ]

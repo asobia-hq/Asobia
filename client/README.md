@@ -282,7 +282,14 @@ its trailer plays in the tile, muted, but only while trailers play by themselves
 no less motion). Opened, it plays in the viewer with its sound, shown plainly (square corners:
 `Theme.viewerVideoCorner`), with play and pause (also Space), a seek bar and the sound; only
 the item shown plays, anything else lets its player go. It plays even with `trailers.play` off
-(the user asked for it); with `trailers.download` off one not downloaded yet says so. The
+(the user asked for it); with `trailers.download` off one not downloaded yet says so. A trailer
+takes the whole window but a thin margin; while it plays and the pointer rests, its controls,
+the arrows, the top row, the strip and the window's own buttons fade out and the pointer hides
+over it (any move, wheel turn, press or key brings them back; paused or with the keyboard in
+them they stay). One still downloading plays from a growing file: its length is the daemon's
+(`length_ms`), and once it is downloaded the player moves over to the whole file where it was,
+the last frame held meanwhile. The top row (close, "All at once") is the window buttons' family,
+on their line. The
 viewer also pages by dragging the picture with the left button, by a sideways or tilted wheel,
 and the mouse's back button is Esc there. The smoke test and the probes are muted
 (`ASOBIA_SMOKE`), and check it.

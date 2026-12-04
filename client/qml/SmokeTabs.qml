@@ -75,6 +75,9 @@ Item {
     property int mediaAsks: 0
     property int retriesBefore: 0
     property bool trailersWere: true
+    // The viewer's trailer: it began on a growing file, and the length it showed then.
+    property bool sawGrowing: false
+    property real lengthSeen: 0
     Connections {
         target: s.shell
         function onFrameSwapped() {
@@ -1120,6 +1123,15 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                             && tv.seekBar.Accessible.role === Accessible.Slider)
                 smoke.check("trailer: one follower, the viewer's (" + backend.moviesFollowed() + ")",
                             backend.moviesFollowed() <= 1)
+                // The fake daemon's growing stream (Lantern Tide m1): a live stream to the player,
+                // which knows no length; the daemon's length shows from the first frame.
+                s.sawGrowing = tv.growing
+                s.lengthSeen = tv.duration
+                smoke.check("trailer: while it downloads, its length is the daemon's from the first frame ("
+                            + Math.round(tv.duration) + " ms, the player says " + Math.round(pl.duration)
+                            + ", " + tv.timeText + ")",
+                            tv.growing && tv.duration > 0 && tv.duration === tv.follower.lengthMs
+                            && tv.timeText.indexOf(" / ") > 0 && tv.timeText.indexOf(" / 0:00") < 0)
                 backend.smokeKey(Qt.Key_Space, 0)
                 return waitUntil(() => !pl.playing, 2000)
             },
@@ -1128,6 +1140,86 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 smoke.check("trailer: Space pauses it", !pl.playing && tv.userPaused)
                 backend.smokeKey(Qt.Key_Space, 0)
                 return waitUntil(() => pl.playing, 2000)
+            },
+            // The download completes: the player moves over to the whole file where it was,
+            // still playing, and it can be seeked.
+            () => {
+                const tv = viewer.stage.trailer
+                return waitUntil(() => tv.useWhole && tv.player && !tv.player.holding && tv.player.seekable
+                                 && tv.player.playing, 12000)
+            },
+            () => {
+                const tv = viewer.stage.trailer, pl = tv.player
+                smoke.check("trailer: once downloaded, the player moves over to the whole file where it was ("
+                            + Math.round(pl.carriedFrom) + " to " + Math.round(pl.position) + " of "
+                            + Math.round(pl.duration) + " ms, " + tv.timeText + ")",
+                            // A seek lands on the key frame before the place (the fake's pieces are 1 s).
+                            s.sawGrowing && tv.useWhole && pl.carriedFrom > 0 && pl.position >= pl.carriedFrom - 1100
+                            && pl.playing && pl.shown && pl.error === "")
+                smoke.check("trailer: the whole file can be seeked and its length agrees with the daemon's ("
+                            + Math.round(pl.duration) + " against " + Math.round(s.lengthSeen) + " ms)",
+                            pl.seekable && tv.seekBar.usable && Math.abs(pl.duration - s.lengthSeen) < 1000)
+                // The chrome over a playing trailer: the pointer rests on the video.
+                const b = viewer.stage.fitOf(viewer.stage.index)
+                const p = viewer.stage.mapToItem(null, b.x + b.width * 0.5, b.y + b.height * 0.4)
+                backend.smokePointer(0, p.x, p.y)
+                return waitUntil(() => viewer.stage.chromeHidden && viewer.stage.chromeValue < 0.01, Theme.viewerChromeIdle + 3000)
+            },
+            () => {
+                const v = viewer.stage, tv = v.trailer
+                backend.log("viewer chrome: stage " + v.width + "x" + v.height + ", viewer " + viewer.width + "x" + viewer.height
+                              + ", open " + viewer.open + ", pointer " + v.lastPointer + ", index " + v.index)
+                smoke.check("viewer chrome: a playing trailer under a resting pointer hides its controls, the top row, "
+                            + "the arrows, the strip and the window's buttons, and the pointer ("
+                            + v.chrome.opacity.toFixed(2) + ", " + shell.windowControls.opacity.toFixed(2) + ")",
+                            v.chromeHidden && !v.chrome.visible && !tv.controls.visible && shell.windowControls.opacity < 0.01
+                            && v.pointerOnVideo)
+                smoke.check("viewer chrome: a trailer takes nearly the whole window ("
+                            + Math.round(v.slotOf(v.index).box.width) + " of " + Math.round(v.width) + " wide, "
+                            + Math.round(v.slotOf(v.index).box.height) + " of " + Math.round(v.height) + " high)",
+                            Math.abs(v.slotOf(v.index).box.width - (v.width - 2 * Theme.viewerVideoMargin)) <= 1
+                            || Math.abs(v.slotOf(v.index).box.height - (v.height - 2 * Theme.viewerVideoMargin)) <= 1)
+                // Any move brings it back at once.
+                const b = v.fitOf(v.index)
+                const p = v.mapToItem(null, b.x + b.width * 0.5 + 30, b.y + b.height * 0.4)
+                backend.smokePointer(0, p.x, p.y)
+                return waitUntil(() => !v.chromeHidden && v.chromeValue > 0.99 && shell.windowControls.opacity > 0.99, 2000)
+            },
+            () => {
+                const v = viewer.stage
+                smoke.check("viewer chrome: a move of the pointer brings it back", !v.chromeHidden && v.chrome.visible
+                            && v.trailer.controls.visible)
+                // Paused, it stays.
+                backend.smokeKey(Qt.Key_Space, 0)
+            },
+            Theme.viewerChromeIdle + 800,
+            () => {
+                const v = viewer.stage
+                smoke.check("viewer chrome: paused, it stays", !v.trailer.playing && !v.chromeHidden && v.chrome.visible)
+                backend.smokeKey(Qt.Key_Space, 0)
+                // The keyboard in the chrome keeps it.
+                Theme.keyboard = true
+                v.closeButton.forceActiveFocus(Qt.TabFocusReason)
+            },
+            Theme.viewerChromeIdle + 800,
+            () => {
+                const v = viewer.stage
+                smoke.check("viewer chrome: the keyboard in it keeps it", v.trailer.playing && v.closeButton.activeFocus
+                            && !v.chromeHidden)
+                v.forceActiveFocus(Qt.OtherFocusReason)
+                Theme.keyboard = false
+                // The window's close button (its row has no size while hidden: the offscreen
+                // smoke test has the system frame).
+                const wc = shell.windowControls.closeButton
+                const wcMid = wc.mapToItem(null, 0, wc.height / 2).y
+                const wcRight = shell.width - wc.mapToItem(null, wc.width, 0).x
+                const vc = v.closeButton.mapToItem(null, 0, 0)
+                smoke.check("viewer: its top row is the window buttons' family, on their line ("
+                            + Math.round(vc.y + v.closeButton.height / 2) + " against " + Math.round(wcMid) + ", "
+                            + Math.round(vc.x) + " from the left against " + Math.round(wcRight) + " from the right)",
+                            v.closeButton.height === wc.height && v.allButton.height === wc.height
+                            && Math.abs(vc.y + v.closeButton.height / 2 - wcMid) < 0.5 && Math.abs(vc.x - wcRight) < 0.5)
+                return waitUntil(() => v.trailer.playing, 2000)
             },
             () => {
                 const v = viewer.stage

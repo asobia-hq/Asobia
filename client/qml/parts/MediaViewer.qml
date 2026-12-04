@@ -23,6 +23,17 @@ import Asobia.App
 // the user opened it, with play and pause (also Space), a seek bar and the sound. It plays
 // only while it is the one shown and the viewer is at rest; any other item, the grid or closing
 // stops it and lets its player go. The page's own trailer stays paused meanwhile (Game.covered).
+// A trailer takes the whole window but a thin margin (Theme.viewerVideoMargin): the controls,
+// the arrows, the top row and the strip stand over it, and while it plays and the pointer
+// rests (Theme.viewerChromeIdle) all of them fade out, the window's own buttons too
+// (chromeValue, Main.qml), and the pointer hides over the video. Any move of the pointer, a
+// wheel turn, a press or a key brings them back; paused, with the pointer on them, or with the
+// keyboard in them they stay. Pictures keep their room beside and under the controls, and the
+// chrome never hides over a picture (nothing moves there to watch).
+//
+// The top row (close and "All at once") is the window buttons' family (kit WindowButton, and
+// Button's "window" variant): their size, their colours, their centre line (`chromeTop`), as
+// far from the left edge as they stand from the right (`chromeInset`).
 //
 // Opening: the picture grows out of its tile into place on a spring while the scrim fades in,
 // and on closing it flies back into the tile of the picture shown, when that tile is on screen
@@ -49,6 +60,12 @@ FocusScope {
     // The trailers' sound, kept from one trailer to the next while the window runs.
     property bool muted: false
     property real volume: 1
+    // Where the window's own buttons stand (Main.qml): the top of their row, and their distance
+    // from the window's right edge; the viewer's top row mirrors them on the left.
+    property real chromeTop: 36
+    property real chromeInset: 44
+    // The chrome shown (1) or hidden (0) over a playing trailer; the window's buttons follow it.
+    readonly property real chromeValue: stage ? stage.chromeValue : 1
     // The mosaic it was opened from (null once that is gone).
     readonly property Item mosaic: args && args.mosaic ? args.mosaic : null
     // Open, or opening; false while it closes and once closed.
@@ -167,6 +184,7 @@ FocusScope {
             readonly property alias gridSet: gridSet
             readonly property alias gridView: gridView
             readonly property alias strip: strip
+            readonly property alias chrome: chrome
             readonly property real gridValue: gridShown.value
 
             anchors.fill: parent
@@ -278,6 +296,54 @@ FocusScope {
                 return Qt.point(width / 2, area.y + area.height + 10)
             }
 
+            // ---- the chrome over a playing trailer: it hides while the pointer rests
+            //
+            // `awake` goes false once nothing moved for Theme.viewerChromeIdle; the chrome hides
+            // then unless something keeps it (`chromeKept`). Moves are compared with the last
+            // place: the scene changing under a resting pointer sends it hover events at the same
+            // place, which must not count.
+            property bool awake: true
+            property point lastPointer: Qt.point(-1, -1)
+            readonly property bool chromeHovered: closeButton.hovered || allButton.hovered || prevButton.hovered
+                                                  || nextButton.hovered || stripHover.hovered
+                                                  || (trailer !== null && trailer.controlsHovered)
+            readonly property bool chromeFocused: closeButton.activeFocus || allButton.activeFocus || prevButton.activeFocus
+                                                  || nextButton.activeFocus || (trailer !== null && trailer.controlsFocused)
+            readonly property bool chromeKept: trailer === null || !trailer.playing || mode !== "picture" || dragging
+                                               || !viewer.settled || chromeHovered || (Theme.keyboard && chromeFocused)
+            readonly property bool chromeHidden: !awake && !chromeKept
+            readonly property real chromeValue: chromeIn.value
+            // The pointer rests on the trailer shown (it hides there with the chrome).
+            readonly property bool pointerOnVideo: {
+                const b = fitOf(index), p = lastPointer
+                return trailer !== null && p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height
+            }
+            function wake() {
+                awake = true
+                idle.restart()
+            }
+            function pointerMoved(x, y) {
+                if (Math.abs(x - lastPointer.x) + Math.abs(y - lastPointer.y) < 2)
+                    return
+                lastPointer = Qt.point(x, y)
+                wake()
+            }
+            // Something stops keeping the chrome (the trailer plays, the pointer left a control):
+            // the rest is counted from then.
+            onChromeKeptChanged: if (!chromeKept) wake()
+            Timer {
+                id: idle
+                interval: Theme.viewerChromeIdle
+                onTriggered: stage.awake = false
+            }
+            Spring {
+                id: chromeIn
+                motion: "effectsDefault"
+                epsilon: 0.005
+                target: stage.chromeHidden ? 0 : 1
+                onTargetChanged: if (Theme.reducedMotion) snap()
+            }
+
             // ---- moving between pictures
             Spring {
                 id: pos
@@ -335,6 +401,7 @@ FocusScope {
                 }
             }
             function wheel(e) {
+                wake()
                 if (mode !== "picture")
                     return
                 const pixels = e.pixelDelta.x !== 0 || e.pixelDelta.y !== 0
@@ -364,6 +431,7 @@ FocusScope {
                 event.accepted = true
             }
             Keys.onPressed: event => {
+                wake()
                 if (mode !== "picture")
                     return
                 switch (event.key) {
@@ -384,16 +452,24 @@ FocusScope {
 
             // ---- layout
             readonly property real side: width >= 1100 ? 96 : 80
-            readonly property real areaTop: 88
+            // Below the top row (its buttons are 40 high).
+            readonly property real areaTop: viewer.chromeTop + 40 + Theme.space150
             readonly property real stripH: Math.round(Theme.viewerThumbWidth * 9 / 16)
             readonly property real areaBottom: stripH + 56
-            // Where a picture may stand.
+            // Where a picture may stand: clear of the arrows, the top row and the strip.
             readonly property rect area: Qt.rect(side, areaTop, Math.max(1, width - 2 * side), Math.max(1, height - areaTop - areaBottom))
-            // Picture `i` fitted inside the area, whole pixels.
+            // Where a trailer may stand: the whole stage but a thin margin (its chrome hides).
+            readonly property rect videoArea: Qt.rect(Theme.viewerVideoMargin, Theme.viewerVideoMargin,
+                                                      Math.max(1, width - 2 * Theme.viewerVideoMargin),
+                                                      Math.max(1, height - 2 * Theme.viewerVideoMargin))
+            // The lowest a trailer's controls may come: over the strip (its place, also while it is
+            // hidden), or the margin.
+            readonly property real controlsBottom: mode === "picture" && count > 1 ? strip.y - Theme.space150 : height - Theme.space300
+            // Item `i` fitted inside its area, whole pixels.
             function fitOf(i) {
                 const s = i >= 0 && i < count ? shots[i] : null
                 const aspect = s && s.w > 0 && s.h > 0 ? s.w / s.h : 16 / 9
-                const a = area
+                const a = s && s.kind === "movie" ? videoArea : area
                 let w = a.width, h = w / aspect
                 if (h > a.height) {
                     h = a.height
@@ -415,6 +491,9 @@ FocusScope {
                 anchors.fill: parent
                 hoverEnabled: true
                 acceptedButtons: Qt.NoButton
+                // The pointer hides over a playing trailer while its chrome is hidden.
+                cursorShape: stage.chromeHidden && stage.pointerOnVideo ? Qt.BlankCursor : Qt.ArrowCursor
+                onPositionChanged: mouse => stage.pointerMoved(mouse.x, mouse.y)
                 onWheel: wheel => {
                     wheel.accepted = true
                     stage.wheel(wheel)
@@ -441,6 +520,7 @@ FocusScope {
                 property real speed: 0
                 property bool moved: false
                 onPressed: mouse => {
+                    stage.wake()
                     startX = mouse.x
                     lastX = mouse.x
                     lastT = Date.now()
@@ -613,6 +693,8 @@ FocusScope {
                                     forceMute: viewer.forceMute
                                     muted: viewer.muted
                                     volume: viewer.volume
+                                    chrome: slot.current ? stage.chromeValue : 1
+                                    controlsInset: Math.max(12, slot.box.y + slot.box.height - stage.controlsBottom)
                                     onMutedChanged: viewer.muted = muted
                                     onVolumeChanged: viewer.volume = volume
                                 }
@@ -806,31 +888,33 @@ FocusScope {
                 }
             }
 
-            // ---- the controls: close and "All at once" at the top left (the window's own buttons
-            // stand at the top right), the count in the middle, the arrows at the sides, the strip
-            // at the bottom.
+            // ---- the controls: close and "All at once" at the top left, the window's own buttons'
+            // family and line (those stand at the top right), the count in the middle, the arrows
+            // at the sides, the strip at the bottom. Over a playing trailer they fade out while
+            // the pointer rests (see `chromeHidden`).
             Item {
                 id: chrome
                 anchors.fill: parent
-                opacity: Math.max(0, Math.min(1, fade.value))
+                opacity: Math.max(0, Math.min(1, fade.value)) * stage.chromeValue
                 visible: opacity > 0.01
 
-                IconButton {
+                WindowButton {
                     id: closeButton
-                    x: 20
-                    y: 20
-                    size: 48
-                    variant: "tonal"
-                    icon: "close"
+                    x: viewer.chromeInset
+                    y: viewer.chromeTop
+                    kind: "close"
+                    // It closes the viewer, not the window: no error colour.
+                    danger: false
                     //% "Close"
                     tip: qsTrId("game.viewer.close")
                     onClicked: viewer.close()
                 }
                 Button {
                     id: allButton
-                    x: closeButton.x + closeButton.width + 12
+                    // As the window's buttons stand apart (WindowControls).
+                    x: closeButton.x + closeButton.width + Theme.space100
                     y: closeButton.y + (closeButton.height - height) / 2
-                    variant: stage.mode === "grid" ? "filled" : "tonal"
+                    variant: stage.mode === "grid" ? "filled" : "window"
                     icon: "grid_view"
                     //% "All at once"
                     label: qsTrId("game.viewer.all")
@@ -857,7 +941,7 @@ FocusScope {
 
                 IconButton {
                     id: prevButton
-                    x: 20
+                    x: viewer.chromeInset
                     y: Math.round(stage.area.y + stage.area.height / 2 - height / 2)
                     size: 56
                     variant: "tonal"
@@ -869,7 +953,7 @@ FocusScope {
                 }
                 IconButton {
                     id: nextButton
-                    x: stage.width - 20 - width
+                    x: stage.width - viewer.chromeInset - width
                     y: prevButton.y
                     size: 56
                     variant: "tonal"
@@ -900,6 +984,9 @@ FocusScope {
                     visible: stage.mode === "picture" && stage.count > 1
                     function itemAt(i) {
                         return stripTiles.itemAt(i)
+                    }
+                    HoverHandler {
+                        id: stripHover
                     }
                     Spring {
                         id: stripShift

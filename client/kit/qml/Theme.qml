@@ -422,7 +422,12 @@ QtObject {
     // A trailer in the viewer: shown plainly, with square corners (the author, 04.12.2026); this
     // one token is its corner radius. Its controls' pill lets a little of the video through.
     readonly property real viewerVideoCorner: 0
+    // A trailer in the viewer takes the whole window but this margin: its controls, the
+    // arrows, the top row and the strip stand over it and hide while it plays.
+    readonly property real viewerVideoMargin: 16
     readonly property real viewerControlsOpacity: 0.92
+    // How much of `primary` marks the part of a downloading trailer that is there, on its bar.
+    readonly property real trailerLoadedOpacity: 0.38
     // How much of `scrim` darkens a trailer's still while it says in words why it cannot play.
     readonly property real viewerVideoDim: 0.62
     // Paging the viewer by dragging the picture: a drag over this share of the window's width,
@@ -454,6 +459,8 @@ QtObject {
     readonly property int historyLitHold: 1400         // a day picked on the calendar stays lit in the list
     readonly property int mediaStagger: 35             // screenshot tiles unfolding one after another
     readonly property int viewerSwipeRest: 220         // a touchpad swipe in the viewer ends after this quiet
+    readonly property int viewerChromeIdle: 2200       // a playing trailer's controls hide after the pointer rests this long
+    readonly property int trailerHoldMost: 3000        // the last frame stays at most this long while the whole file opens
     // The window re-tints to a card's game once the pointer (or the keyboard's current card)
     // has stayed on it this long; another card or a scroll starts the wait again.
     readonly property int tintDwell: 300

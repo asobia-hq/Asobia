@@ -13,7 +13,15 @@ import Asobia.App
 // player: only one video ever plays, and a closed viewer holds none.
 //
 // Shown plainly: the frame's corners are Theme.viewerVideoCorner (0, the author's call), the
-// video is fitted inside it on the scrim. A trailer the user opened plays even when trailers
+// video is fitted inside it on the scrim. The controls stand over the video, `controlsInset`
+// above the frame's bottom (clear of the viewer's strip), and fade with the viewer's chrome
+// (`chrome`: hidden while the trailer plays and the pointer rests, parts/MediaViewer.qml).
+//
+// A trailer still downloading plays from a growing file, which its player takes for a live
+// stream: no length, no seeking. The length is the daemon's (protocol 1.9, `length_ms`, read
+// from the trailer's playlists), so the time and the bar are right from the first frame; the
+// part downloaded shows on the bar. Once the daemon has it all, the player moves over to the
+// whole file where it is, without a gap (TrailerPlayer.carryOn), and it can be seeked. A trailer the user opened plays even when trailers
 // do not play by themselves (`trailers.play`); with trailer downloads off (`trailers.download`)
 // one that is not downloaded yet cannot come, and it says so.
 Item {
@@ -36,18 +44,33 @@ Item {
     // The user's sound, kept by the viewer between trailers.
     property bool muted: false
     property real volume: 1
+    // The viewer's chrome: 1 shown, 0 hidden (the controls fade with it).
+    property real chrome: 1
+    // How far above the frame's bottom the controls stand.
+    property real controlsInset: 12
 
     readonly property alias follower: follower
     readonly property Item player: playerLoader.item
     readonly property alias controls: controls
+    readonly property string timeText: time.text
     readonly property alias seekBar: seekBar
     readonly property alias playButton: playButton
     readonly property alias muteButton: muteButton
     readonly property alias errorItem: errorColumn
     readonly property bool playing: player !== null && player.playing
+    // The pointer is on the controls, or the keyboard is in them (the viewer keeps its chrome).
+    readonly property bool controlsHovered: controlsHover.hovered
+    readonly property bool controlsFocused: playButton.activeFocus || seekBar.activeFocus || muteButton.activeFocus
+                                            || volumeBar.activeFocus
+    // The trailer's length (ms): the player's, else the daemon's while a growing file plays;
+    // 0 when neither knows it.
+    readonly property real duration: player !== null && player.duration > 0 ? player.duration
+                                     : follower.lengthMs > 0 ? follower.lengthMs : 0
+    // A growing file plays: the whole one will replace it.
+    readonly property bool growing: !useWhole && follower.url !== "" && follower.url !== follower.wholeUrl
     // Paused by the user (Space, the button); a new trailer starts playing.
     property bool userPaused: false
-    // The growing file ran out: the whole one plays instead (see onEndedChanged).
+    // The player has moved over to the whole file (see moveToWhole).
     property bool useWhole: false
     // Why it does not play, in words ("" while it does or may).
     readonly property string problem: {
@@ -87,6 +110,23 @@ Item {
         userPaused = false
         follower.start()
     }
+    // The whole trailer is there while a growing file plays: the player moves over to it where
+    // it is (from the start, paused, when the growing file had run out).
+    function moveToWhole() {
+        const whole = follower.wholeUrl
+        if (useWhole || whole === "" || whole === follower.url)
+            return
+        const p = player
+        if (p) {
+            if (p.ended) {
+                userPaused = true
+                p.carryOn(0)
+            } else {
+                p.carryOn(p.position)
+            }
+        }
+        useWhole = true
+    }
     onItemChanged: {
         userPaused = false
         useWhole = false
@@ -106,6 +146,7 @@ Item {
         lang: view.lang
         movieId: view.item ? String(view.item.id) : ""
         active: view.live
+        onWholeUrlChanged: view.moveToWhole()
     }
 
     // The trailer's still (the tile's picture) until a frame of the video is there.
@@ -149,6 +190,12 @@ Item {
         Binding {
             target: playerLoader.item
             when: playerLoader.item !== null
+            property: "growing"
+            value: view.growing
+        }
+        Binding {
+            target: playerLoader.item
+            when: playerLoader.item !== null
             property: "muted"
             value: view.muted
         }
@@ -169,20 +216,6 @@ Item {
             when: playerLoader.item !== null
             property: "radius"
             value: view.radius
-        }
-    }
-    // A growing file ran out at its end: the whole trailer, once the daemon has it, from
-    // the start, paused (it is seekable then).
-    Connections {
-        target: view.player
-        enabled: view.player !== null
-        function onEndedChanged() {
-            const p = view.player
-            if (p && p.ended && !view.useWhole && view.follower.wholeUrl !== ""
-                    && view.follower.wholeUrl !== view.follower.url) {
-                view.userPaused = true
-                view.useWhole = true
-            }
         }
     }
 
@@ -262,7 +295,7 @@ Item {
         }
     }
 
-    // The controls: on a pill under the middle of the video, over its bottom edge.
+    // The controls: on a pill under the middle of the video, over it, fading with the chrome.
     Item {
         id: controls
         readonly property bool shown: view.player !== null && view.player.shown && view.problem === ""
@@ -270,9 +303,14 @@ Item {
         height: 56
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 12
-        visible: shown
-        enabled: shown
+        anchors.bottomMargin: view.controlsInset
+        opacity: view.chrome
+        visible: shown && opacity > 0.01
+        enabled: shown && opacity > 0.5
+
+        HoverHandler {
+            id: controlsHover
+        }
 
         Surface {
             anchors.fill: parent
@@ -296,16 +334,21 @@ Item {
             x: playButton.x + playButton.width + 8
             anchors.verticalCenter: parent.verticalCenter
             role: "labelLarge"
-            text: view.player ? Format.clock(seekBar.shownPosition) + " / " + Format.clock(view.player.duration) : ""
+            // Without a length (a daemon before 1.9 with a growing file) only the time played.
+            text: !view.player ? ""
+                  : Format.clock(seekBar.shownPosition) + (view.duration > 0 ? " / " + Format.clock(view.duration) : "")
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
         // The seek bar: click or drag to a time; Left and Right step 5 s when it holds the
-        // keyboard. A trailer still downloading cannot be moved in (it shows where it is).
+        // keyboard. A trailer still downloading cannot be moved in: it shows where it is, by
+        // the daemon's length, and how much is downloaded.
         Item {
             id: seekBar
-            readonly property real duration: view.player ? view.player.duration : 0
-            readonly property bool usable: view.player !== null && view.player.seekable && duration > 0
+            readonly property real duration: view.duration
+            readonly property bool usable: view.player !== null && view.player.seekable && view.player.duration > 0
+            // Downloaded so far (0 to 1) while a growing file plays.
+            readonly property real loaded: view.growing && view.follower.progress >= 0 ? Math.min(1, view.follower.progress / 100) : 0
             // Where the handle stands: under the pointer while dragged, else the player's.
             property real dragPosition: -1
             readonly property real shownPosition: dragPosition >= 0 ? dragPosition : (view.player ? view.player.position : 0)
@@ -337,6 +380,13 @@ Item {
                 radius: Theme.cornerHairline
                 anchors.verticalCenter: parent.verticalCenter
                 color: Theme.outlineVariant
+                Rectangle {
+                    width: parent.width * Math.max(seekBar.loaded, seekBar.fraction)
+                    height: parent.height
+                    radius: parent.radius
+                    color: Theme.alpha(Theme.primary, Theme.trailerLoadedOpacity)
+                    visible: seekBar.loaded > 0
+                }
                 Rectangle {
                     width: parent.width * seekBar.fraction
                     height: parent.height

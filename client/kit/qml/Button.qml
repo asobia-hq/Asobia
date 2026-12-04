@@ -1,7 +1,9 @@
 import QtQuick
 import QtQuick.Shapes
 
-// M3 common button: `variant` "filled", "tonal" or "text"; `size` "small" (40 px, the
+// M3 common button: `variant` "filled", "tonal" or "text", or "window" (the window buttons'
+// family, kit WindowButton: surfaceContainerHigh at rest, secondaryContainer when hot; for a
+// button that stands in their row, as the viewer's "All at once"); `size` "small" (40 px, the
 // default) or "medium" (56 px, the Expressive medium button: the game page's Play). Full-round
 // at rest; the corners spring towards a rounded square while pressed (the Expressive shape
 // morph). `badge`
@@ -42,6 +44,8 @@ Item {
             return Theme.primary
         if (variant === "tonal")
             return Theme.secondaryContainer
+        if (variant === "window")
+            return Theme.over(Theme.surfaceContainerHigh, Theme.secondaryContainer, heat.value)
         return "transparent"
     }
     readonly property color contentColor: {
@@ -51,7 +55,16 @@ Item {
             return Theme.contentPrimary
         if (variant === "tonal")
             return Theme.contentSecondaryContainer
+        if (variant === "window")
+            return Theme.over(Theme.contentSurfaceVariant, Theme.contentSecondaryContainer, heat.value)
         return Theme.primary
+    }
+    // The window family's heat: hovered, pressed or focused from the keyboard, as WindowButton.
+    Spring {
+        id: heat
+        motion: "effectsFast"
+        target: btn.variant === "window" && btn.enabled
+                && (hover.hovered || tap.pressed || (btn.activeFocus && Theme.keyboard)) ? 1 : 0
     }
 
     Spring {

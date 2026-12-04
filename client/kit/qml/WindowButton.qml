@@ -4,7 +4,9 @@ import QtQuick.Shapes
 // A window button drawn in place of the system title bar: minimise, maximise, restore or
 // close. A tonal circle at rest; on hover it springs into a nine-sided cookie (like the quick
 // play button of a game card) and into a "sunny" shape while pressed. Close takes the error
-// colour when hot. With Theme.reducedMotion the shape stays round and only the colours change.
+// colour when hot (`danger`), unless it closes something smaller than the window (the viewer's
+// close, which wears the same family). With Theme.reducedMotion the shape stays round and only
+// the colours change.
 // The glyphs are drawn as lines, not font icons, so they stay crisp at this small size.
 Item {
     id: btn
@@ -20,7 +22,7 @@ Item {
     readonly property bool pressed: tap.pressed || systemPressed
     // Shape: 0 circle (rest), 1 cookie (hover), 2 sunny (pressed).
     readonly property real morphTarget: Theme.reducedMotion ? 0 : (pressed ? 2 : (hovered ? 1 : 0))
-    readonly property bool danger: kind === "close"
+    property bool danger: kind === "close"
 
     signal clicked()
 

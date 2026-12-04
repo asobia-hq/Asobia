@@ -1053,6 +1053,10 @@ Window {
             z: 64
             backend: appBackend
             downloadsOn: prefs.values["trailers.download"] !== false
+            // Its top row stands on the window buttons' line, mirrored on the left.
+            chromeTop: windowControls.y
+            // (Worked out as WindowControls stands, not read from it: hidden, it has no width.)
+            chromeInset: app.width - (pane.x + pane.width) + (pane.side - 8)
         }
 
         // The library's filters: a modal sheet over the whole window but the window buttons.
@@ -1118,6 +1122,8 @@ Window {
             x: pane.x + pane.width - (pane.side - 8) - width
             y: pane.y + 24
             z: 70
+            // They fade with the viewer's chrome over a playing trailer (parts/MediaViewer.qml).
+            opacity: mediaViewer.chromeValue
         }
     }
 
