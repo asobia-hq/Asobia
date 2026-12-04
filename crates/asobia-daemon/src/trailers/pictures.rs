@@ -651,7 +651,7 @@ mod tests {
     use super::*;
 
     /// A JPEG that is long enough and ends as one.
-    fn jpeg(len: usize) -> Vec<u8> {
+    pub(super) fn jpeg(len: usize) -> Vec<u8> {
         let mut v = vec![
             0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1,
         ];
@@ -699,7 +699,7 @@ mod tests {
         }
     }
 
-    const U1: &str = "https://shared.akamai.steamstatic.com/a/1.jpg";
+    pub(super) const U1: &str = "https://shared.akamai.steamstatic.com/a/1.jpg";
 
     fn setup(caps: PictureCaps) -> (tempfile::TempDir, Arc<Cdn>, Pictures) {
         let dir = tempfile::tempdir().unwrap();
@@ -713,11 +713,11 @@ mod tests {
         HttpsUrl::new(raw, &["shared.akamai.steamstatic.com"]).unwrap()
     }
 
-    fn get(p: &Pictures, role: MediaSize, raw: &str) -> Result<PathBuf, RpcError> {
+    pub(super) fn get(p: &Pictures, role: MediaSize, raw: &str) -> Result<PathBuf, RpcError> {
         p.get(7, &url(raw), role, false, &|| true, &|| false)
     }
 
-    fn numbered(n: u32) -> String {
+    pub(super) fn numbered(n: u32) -> String {
         format!("https://shared.akamai.steamstatic.com/a/{n}.jpg")
     }
 
@@ -1242,11 +1242,11 @@ mod tests {
 
     /// A fake whose streamed answer runs `on_stream` first (it may swap things on disk) and
     /// then fails or writes `body`.
-    struct Streaming {
-        body: Vec<u8>,
-        fail: Option<NetError>,
-        on_stream: Box<dyn Fn() + Send + Sync>,
-        asked: AtomicUsize,
+    pub(super) struct Streaming {
+        pub(super) body: Vec<u8>,
+        pub(super) fail: Option<NetError>,
+        pub(super) on_stream: Box<dyn Fn() + Send + Sync>,
+        pub(super) asked: AtomicUsize,
     }
 
     impl Fetch for Streaming {
@@ -1265,7 +1265,7 @@ mod tests {
         }
     }
 
-    fn streaming(data: &Path, fake: Arc<Streaming>) -> Pictures {
+    pub(super) fn streaming(data: &Path, fake: Arc<Streaming>) -> Pictures {
         let log = Arc::new(Log::open(data, false));
         Pictures::new(fake, data, PictureCaps::default(), log)
     }
@@ -1320,37 +1320,6 @@ mod tests {
         // The draft did not stay behind.
         let folder = dir.path().join("cache").join("steam-media");
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
-    }
-
-    /// The cache folder swapped for a link while a picture downloads: the picture lands in the
-    /// folder that was checked and nothing reaches the folder the link points to. (Windows does
-    /// not let a folder with an open file in it be renamed at all, so the swap can only be
-    /// staged on Unix.)
-    #[cfg(unix)]
-    #[test]
-    fn a_folder_swapped_for_a_link_mid_download_gets_nothing_written_through_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let data = dir.path().to_path_buf();
-        let target = elsewhere.path().to_path_buf();
-        let fake = Arc::new(Streaming {
-            body: jpeg(60),
-            fail: None,
-            on_stream: Box::new(move || {
-                let folder = data.join("cache").join("steam-media");
-                std::fs::rename(&folder, data.join("cache").join("aside")).unwrap();
-                asobia_platform::links::make_dir_link(&target, &folder).unwrap();
-            }),
-            asked: AtomicUsize::new(0),
-        });
-        let p = streaming(dir.path(), fake);
-        assert!(get(&p, MediaSize::Thumb, U1).is_ok());
-        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
-        let aside = dir.path().join("cache").join("aside");
-        assert_eq!(std::fs::read_dir(aside).unwrap().count(), 1);
-        // And what is asked for next is refused, as a link is.
-        assert!(get(&p, MediaSize::Thumb, &numbered(3)).is_err());
-        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -1418,3 +1387,6 @@ mod tests {
         assert!(!is_draft_name(&format!("007-{H1}.draft")));
     }
 }
+
+#[cfg(test)]
+mod unix_tests;

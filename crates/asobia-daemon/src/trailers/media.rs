@@ -540,21 +540,47 @@ impl MediaCache {
         }
     }
 
-    /// The master playlist of a complete entry of `source` for `appid` in `quality`
-    /// that passes every check, and the height of its picture; marks it played now.
-    /// Looked at by handle: the folder that passed the checks is the folder marked.
+    /// The master playlist of a complete entry of `source` in `quality` that passes every
+    /// check, and the height of its picture; marks it played now. The game's own entries are
+    /// looked at first, then anyone's: the same trailer of another game (a demo, a DLC) is
+    /// one file, not two downloads.
     fn complete(
         &self,
         appid: u32,
         source: &str,
         quality: hls::Quality,
     ) -> Option<(PathBuf, Option<u32>)> {
+        let wanted = |e: &Entry| e.source == source && e.asked() == quality;
+        self.find_complete(Some(appid), &wanted)
+            .or_else(|| self.find_complete(None, &wanted))
+    }
+
+    /// The game's complete entry of its store movie `movie` (`None`: its own trailer) in
+    /// `quality`, whatever URL it came from: with the network off the store's answer may
+    /// have expired, and what is whole on disk still plays. Marks it played now.
+    pub fn complete_offline(
+        &self,
+        appid: u32,
+        movie: Option<u32>,
+        quality: hls::Quality,
+    ) -> Option<(PathBuf, Option<u32>)> {
+        self.find_complete(Some(appid), &|e| e.movie == movie && e.asked() == quality)
+    }
+
+    /// The newest complete entry that passes every check and that `wanted` accepts (of the
+    /// game `appid`, or of any game with `None`). Looked at by handle: the folder that passed
+    /// the checks is the folder marked.
+    fn find_complete(
+        &self,
+        appid: Option<u32>,
+        wanted: &dyn Fn(&Entry) -> bool,
+    ) -> Option<(PathBuf, Option<u32>)> {
         let root = self.open_root().ok()??;
-        let prefix = format!("{appid}-{LAYOUT}-");
+        let prefix = appid.map(|a| format!("{a}-{LAYOUT}-"));
         let mut best: Option<(SystemTime, String, PlainDir, Option<u32>)> = None;
         for item in root.entries().ok()? {
             if item.kind != EntryKind::Dir
-                || !item.name.starts_with(&prefix)
+                || prefix.as_ref().is_some_and(|p| !item.name.starts_with(p))
                 || !matches!(classify(&item.name), Folder::Entry(_))
             {
                 continue;
@@ -562,7 +588,7 @@ impl MediaCache {
             let Ok(dir) = root.open_child(&item.name) else {
                 continue;
             };
-            if let Some((entry, made)) = self.whole(&dir, source, quality)
+            if let Some((entry, made)) = self.whole(&dir, wanted)
                 && best.as_ref().is_none_or(|(t, _, _, _)| made > *t)
             {
                 best = Some((made, item.name, dir, entry.resolution.map(|r| r.1)));
@@ -573,17 +599,16 @@ impl MediaCache {
         Some((self.root.join(name).join(hls::MASTER_NAME), height))
     }
 
-    /// The folder holds a complete entry of `source` for `quality`: every file there with
-    /// its recorded size, the playlists exactly what the daemon writes. The entry, and when
-    /// its `entry.json` was written.
+    /// The folder holds a complete entry that `wanted` accepts: every file there with its
+    /// recorded size, the playlists exactly what the daemon writes. The entry, and when its
+    /// `entry.json` was written.
     fn whole(
         &self,
         dir: &PlainDir,
-        source: &str,
-        quality: hls::Quality,
+        wanted: &dyn Fn(&Entry) -> bool,
     ) -> Option<(Entry, SystemTime)> {
         let entry = read_entry(dir)?;
-        if entry.source != source || entry.asked() != quality || !entry.sane(&self.caps) {
+        if !wanted(&entry) || !entry.sane(&self.caps) {
             return None;
         }
         let listed = dir.entries().ok()?;
@@ -755,6 +780,7 @@ impl MediaCache {
                                 appid,
                                 movie: entry.movie,
                                 quality: entry.asked(),
+                                variant: variant_of(&entry.source),
                                 name: name.clone(),
                                 // The order: when last played, else when made.
                                 used: played.unwrap_or(made),
@@ -798,14 +824,15 @@ impl MediaCache {
         // Newest first per game, movie and quality: the older ones were replaced.
         // (By when they were made: a window playing the old one again changes nothing.)
         entries.sort_by(|a, b| {
-            (a.appid, a.movie, a.quality.height())
-                .cmp(&(b.appid, b.movie, b.quality.height()))
+            (a.appid, a.movie, a.quality.height(), &a.variant)
+                .cmp(&(b.appid, b.movie, b.quality.height(), &b.variant))
                 .then(b.made.cmp(&a.made))
         });
         let mut kept: Vec<Kept> = Vec::new();
         for entry in entries {
             let replaced = kept.last().is_some_and(|k| {
-                (k.appid, k.movie, k.quality) == (entry.appid, entry.movie, entry.quality)
+                (k.appid, k.movie, k.quality, &k.variant)
+                    == (entry.appid, entry.movie, entry.quality, &entry.variant)
             });
             if replaced {
                 if !in_use(&entry.path, total) {
@@ -838,6 +865,10 @@ struct Kept {
     movie: Option<u32>,
     /// The quality it was downloaded for.
     quality: hls::Quality,
+    /// Which file of the movie it is: the source's URL without its query. A newer download
+    /// of the same file replaces the older; another file of the same movie (the store's
+    /// version in another language) is a trailer of its own and stays.
+    variant: String,
     /// Its folder's name in the cache.
     name: String,
     /// Last played, else made.
@@ -847,6 +878,12 @@ struct Kept {
     /// Last handed out to a window, if ever.
     played: Option<SystemTime>,
     path: PathBuf,
+}
+
+/// The part of a source URL that says which file it is: all but the query (Steam's `?t=`
+/// changes when the same file is published again).
+fn variant_of(source: &str) -> String {
+    source.split('?').next().unwrap_or(source).to_owned()
 }
 
 /// Removes an entry: `entry.json` first, so that from then on it is no
@@ -1424,6 +1461,8 @@ fn nonce() -> u64 {
 }
 
 #[cfg(test)]
+mod unix_tests;
+#[cfg(test)]
 mod windows_tests;
 
 #[cfg(test)]
@@ -1608,57 +1647,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 
-    /// Serves from a fake CDN and, at the `at`th request for a piece, runs `swap` once.
-    struct Swapping {
-        cdn: FakeCdn,
-        at: usize,
-        pieces: AtomicUsize,
-        swap: Box<dyn Fn() + Send + Sync>,
-    }
-
-    impl Fetch for Swapping {
-        fn get(&self, url: &HttpsUrl, max_bytes: u64) -> Result<Vec<u8>, NetError> {
-            if url.as_str().contains("chunk-")
-                && self.pieces.fetch_add(1, Ordering::AcqRel) + 1 == self.at
-            {
-                (self.swap)();
-            }
-            self.cdn.get(url, max_bytes)
-        }
-    }
-
-    /// The cache folder swapped for a link in the middle of a download: the pieces that come
-    /// after go on into the folder that was opened and nothing reaches what the link points to.
-    /// (Staged on Unix: Windows does not let a folder holding an open file be renamed.)
-    #[cfg(unix)]
-    #[test]
-    fn a_cache_folder_swapped_for_a_link_mid_download_gets_nothing_written_through_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let (data, target) = (dir.path().to_path_buf(), outside.path().to_path_buf());
-        let fetch = Swapping {
-            cdn: FakeCdn::steam_like(),
-            at: 3,
-            pieces: AtomicUsize::new(0),
-            swap: Box::new(move || {
-                let trailers = root(&data);
-                std::fs::rename(&trailers, data.join("media").join("aside")).unwrap();
-                asobia_platform::links::make_dir_link(&target, &trailers).unwrap();
-            }),
-        };
-        let cache = cache(dir.path());
-        let _ = cache.download(&fetch, 1, &master(), HOSTS);
-        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
-        // The pieces went into the folder that was opened (now under another name).
-        assert!(
-            std::fs::read_dir(dir.path().join("media").join("aside"))
-                .unwrap()
-                .count()
-                >= 1
-        );
-    }
-
-    fn cache(dir: &Path) -> MediaCache {
+    pub(super) fn cache(dir: &Path) -> MediaCache {
         MediaCache::new(dir, Caps::default())
     }
 
@@ -1772,7 +1761,7 @@ pub(crate) mod tests {
                 false
             ),
             Answer::Complete {
-                path,
+                path: path.clone(),
                 height: Some(528)
             }
         );
@@ -1785,6 +1774,7 @@ pub(crate) mod tests {
             ),
             Answer::Missing
         );
+        // The same trailer of another game is the same file (a demo, a DLC): not downloaded twice.
         assert_eq!(
             cache.answer(
                 11,
@@ -1792,7 +1782,10 @@ pub(crate) mod tests {
                 crate::trailers::hls::Quality::DEFAULT,
                 false
             ),
-            Answer::Missing
+            Answer::Complete {
+                path,
+                height: Some(528)
+            }
         );
     }
 
@@ -2560,6 +2553,91 @@ pub(crate) mod tests {
                 height: Some(528)
             }
         );
+    }
+
+    /// A master playlist of the fake CDN under another name (another file of the same movie).
+    fn put_master_as(cdn: &FakeCdn, name: &str) -> HttpsUrl {
+        let text = cdn
+            .files
+            .lock()
+            .unwrap()
+            .get(master().as_str())
+            .cloned()
+            .unwrap();
+        cdn.put(name, text);
+        HttpsUrl::new(&format!("{BASE}/{name}"), HOSTS).unwrap()
+    }
+
+    /// Two files of one movie (the store's versions in two languages) are two trailers: one does
+    /// not push the other out; a newer download of the same file does replace the older one.
+    #[test]
+    fn two_files_of_one_movie_do_not_replace_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        let german = put_master_as(&cdn, "hls_264_master_de.m3u8?t=1");
+        let cache = cache(dir.path());
+        let q = crate::trailers::hls::Quality::DEFAULT;
+        let english = cache
+            .download_movie(&cdn, 10, Some(1), q, &master(), HOSTS)
+            .unwrap();
+        let german = cache
+            .download_movie(&cdn, 10, Some(1), q, &german, HOSTS)
+            .unwrap();
+        for path in [&english, &german] {
+            set_time(
+                &path.parent().unwrap().join(ENTRY_FILE),
+                SystemTime::now() - Duration::from_secs(3600),
+            );
+        }
+        cache.trim(None).unwrap();
+        assert!(english.exists() && german.exists());
+        // The English file published again (a new `t=`): the older English goes, the German stays.
+        let again = put_master_as(&cdn, "hls_264_master.m3u8?t=2");
+        let newer = cache
+            .download_movie(&cdn, 10, Some(1), q, &again, HOSTS)
+            .unwrap();
+        cache
+            .trim(Some(
+                newer
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+            ))
+            .unwrap();
+        assert!(!english.exists() && german.exists() && newer.exists());
+    }
+
+    /// The same HLS of two games is one download: the second game finds the first's entry.
+    #[test]
+    fn the_same_trailer_of_two_games_is_downloaded_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = FakeCdn::steam_like();
+        let cache = cache(dir.path());
+        let q = crate::trailers::hls::Quality::DEFAULT;
+        let first = cache.download(&cdn, 10, &master(), HOSTS).unwrap();
+        let asked = cdn.asked.load(Ordering::Acquire);
+        // A demo of the game that uses the same trailer.
+        assert_eq!(
+            cache.answer(11, master().as_str(), q, false),
+            Answer::Complete {
+                path: first,
+                height: Some(528)
+            }
+        );
+        // Another quality, or another file, is not it.
+        assert_eq!(
+            cache.answer(
+                11,
+                master().as_str(),
+                crate::trailers::hls::Quality::from_tag("480").unwrap(),
+                false
+            ),
+            Answer::Missing
+        );
+        assert_eq!(cdn.asked.load(Ordering::Acquire), asked);
     }
 
     // ---- quality (protocol 1.10) ----
