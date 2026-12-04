@@ -185,6 +185,49 @@ impl Kind {
     }
 }
 
+/// Whether a JPEG's outer structure is sound: after the start marker come marker segments
+/// (each `FF xx` and a length that covers itself) until the first start of scan, and every
+/// segment ends inside the file. A cut right after the end of an EXIF thumbnail (which is a
+/// JPEG of its own inside an APP1 segment, with its own `FF D9`) stops inside that
+/// segment, or before any scan, and fails here; the last two bytes alone could not tell.
+/// At most [`MAX_JPEG_SEGMENTS`] segments are walked.
+fn jpeg_structure_ok<R: Read + Seek>(file: &mut R, len: u64) -> bool {
+    let mut at = 2u64;
+    for _ in 0..MAX_JPEG_SEGMENTS {
+        let mut marker = [0u8; 2];
+        if at + 2 > len
+            || file.seek(SeekFrom::Start(at)).is_err()
+            || file.read_exact(&mut marker).is_err()
+            || marker[0] != 0xFF
+        {
+            return false;
+        }
+        match marker[1] {
+            // The start of the scan: the picture's data follows (its end is the tail's).
+            0xDA => return at + 2 < len,
+            // The end before any scan, a stray start or a marker without a length.
+            0xD8 | 0xD9 | 0x01 | 0xD0..=0xD7 | 0xFF | 0x00 => return false,
+            _ => {}
+        }
+        let mut size = [0u8; 2];
+        if file.read_exact(&mut size).is_err() {
+            return false;
+        }
+        let size = u64::from(u16::from_be_bytes(size));
+        if size < 2 {
+            return false;
+        }
+        at += 2 + size;
+        if at > len {
+            return false;
+        }
+    }
+    false
+}
+
+/// The most marker segments walked before a picture's first scan.
+const MAX_JPEG_SEGMENTS: usize = 256;
+
 /// The first and the last bytes written through it are kept to look at.
 struct Sniff<W: Write> {
     inner: W,
@@ -334,8 +377,13 @@ impl Pictures {
             file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
             let mut tail = vec![0u8; tail_len as usize];
             file.read_exact(&mut tail).ok()?;
-            kind.complete(&head[..read], &tail, len)
-                .then(|| self.dir.join(&name))
+            if !kind.complete(&head[..read], &tail, len) {
+                return None;
+            }
+            if *kind == Kind::Jpeg && !jpeg_structure_ok(&mut file, len) {
+                return None;
+            }
+            Some(self.dir.join(&name))
         })
     }
 
@@ -497,6 +545,15 @@ impl Pictures {
                 return Err(why);
             }
         };
+        // A JPEG's segments must add up too (see `jpeg_structure_ok`).
+        if kind == Kind::Jpeg
+            && !dir
+                .open_file(&draft)
+                .is_ok_and(|mut f| jpeg_structure_ok(&mut f, written))
+        {
+            let _ = dir.remove_file(&draft);
+            return Err(NotKept::source("media.cut_short"));
+        }
         let name = format!("{key}.{}", kind.extension());
         if dir.rename_file(&draft, &name).is_err() {
             let _ = dir.remove_file(&draft);
@@ -653,7 +710,8 @@ mod tests {
     /// A JPEG that is long enough and ends as one.
     pub(super) fn jpeg(len: usize) -> Vec<u8> {
         let mut v = vec![
-            0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1,
+            0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+            0xFF, 0xDA, 0, 4, 0, 0,
         ];
         v.resize(len.max(32) - 2, 7);
         v.extend_from_slice(&[0xFF, 0xD9]);
@@ -1272,6 +1330,33 @@ mod tests {
 
     /// A file cut short in the cache (a crash, a full disk, a copy) is not served, and the
     /// next ask puts a whole one in its place.
+    /// A JPEG with an EXIF thumbnail (a JPEG inside the APP1 segment, with its own `FF D8` and
+    /// `FF D9`) that is cut right after the thumbnail: its last bytes look like an end, but the
+    /// segment is not over and no scan came. Neither a download nor the cache takes it.
+    #[test]
+    fn a_jpeg_cut_after_its_embedded_thumbnail_is_not_a_picture() {
+        let mut cut = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x01, 0x00];
+        cut.extend_from_slice(b"Exif\0\0");
+        cut.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9]);
+        cut.extend_from_slice(&[0xFF, 0xD9]);
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        put(&cdn, U1, &cut);
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        // The same planted in the cache is not served either.
+        let stem = Pictures::stem(7, &url(U1));
+        let folder = p.dir.clone();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("{stem}.jpg")), &cut).unwrap();
+        assert_eq!(p.cached(7, &url(U1), MediaSize::Thumb), None);
+        // A whole one with the same thumbnail inside is fine.
+        let mut whole = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x18];
+        whole.extend_from_slice(b"Exif\0\0");
+        whole.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xD9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]);
+        whole.extend_from_slice(&[0xFF, 0xDA, 0, 4, 0, 0, 7, 7, 0xFF, 0xD9]);
+        std::fs::write(folder.join(format!("{stem}.jpg")), &whole).unwrap();
+        assert!(p.cached(7, &url(U1), MediaSize::Thumb).is_some());
+    }
+
     #[test]
     fn a_cached_picture_that_is_cut_short_is_not_served() {
         let (_dir, cdn, p) = setup(PictureCaps::default());
