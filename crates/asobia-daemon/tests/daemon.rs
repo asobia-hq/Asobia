@@ -1193,6 +1193,167 @@ fn accounts_without_a_name_and_their_games_are_not_shown() {
     store.close().unwrap();
 }
 
+/// One more account folder (`userdata/<id>`) with 500 minutes on app 10.
+fn add_account_folder(steam: &Path, id: u32) {
+    write(
+        &steam.join(format!("userdata/{id}/config/localconfig.vdf")),
+        "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"Apps\"\n{\n\
+         \"10\"\n{\n\"LastPlayed\"\t\"1700000100\"\n\"Playtime\"\t\"500\"\n}\n}\n}\n}\n}\n}\n",
+    );
+}
+
+/// The login list of the fake Steam with a third entry, for account 1003.
+fn login_list_with_third() -> &'static str {
+    "\"users\"\n{\n\t\"76561197960266729\"\n\t{\n\t\t\"PersonaName\"\t\t\"Player\"\n\
+     \t\t\"MostRecent\"\t\t\"1\"\n\t\t\"Timestamp\"\t\t\"1700000500\"\n\t}\n\
+     \t\"76561197960266730\"\n\t{\n\t\t\"PersonaName\"\t\t\"Second\"\n\t}\n\
+     \t\"76561197960266731\"\n\t{\n\t\t\"PersonaName\"\t\t\"Third\"\n\t}\n}\n"
+}
+
+/// Opens a store in the setup and scans into it.
+fn scanned(s: &Setup) -> (Store, Library) {
+    std::fs::create_dir_all(&s.data).unwrap();
+    let store = Store::open(&s.data.join("asobia.db")).unwrap();
+    let library = Library::new(store.clone(), Arc::new(LocalHost::new()));
+    rescan(s, &store, &library);
+    (store, library)
+}
+
+fn rescan(s: &Setup, store: &Store, library: &Library) {
+    sync_steam(store, &steam_provider(&s.steam), &LocalHost::new()).unwrap();
+    library.refresh().unwrap();
+}
+
+fn ten_of(library: &Library) -> asobia_rpc::methods::library::GameSummary {
+    library
+        .view()
+        .games
+        .iter()
+        .find(|g| g.id.0 == "steam-10")
+        .cloned()
+        .unwrap()
+}
+
+fn names_of(game: &asobia_rpc::methods::library::GameSummary) -> Vec<Option<&str>> {
+    game.accounts.iter().map(|a| a.name.as_deref()).collect()
+}
+
+/// An account that is not in `loginusers.vdf` is gone (the user deleted it from this
+/// computer) although its `userdata` folder is left: its hours are not in the game's
+/// total and it is not in the ledger. Its data stays in the store, and it counts again
+/// when the login list names it again.
+#[test]
+fn an_account_missing_from_the_login_list_does_not_count_in_the_total() {
+    let s = setup("ghost");
+    add_account_folder(&s.steam, 1003);
+    let (store, library) = scanned(&s);
+    let ten = ten_of(&library);
+    assert_eq!(
+        ten.playtime_s,
+        (97 + 5) * 60,
+        "1003's 500 minutes are not counted"
+    );
+    assert_eq!(names_of(&ten), [Some("Player"), Some("Second One")]);
+    // Kept: the store still has all three counts.
+    let counts = store
+        .read(|r| r.imported_playtimes_of_game(&asobia_saves::GameKey::new("steam-10").unwrap()))
+        .unwrap();
+    assert_eq!(counts.len(), 3);
+    // The account signs in again: the list names it, its hours are back.
+    write(
+        &s.steam.join("config/loginusers.vdf"),
+        login_list_with_third(),
+    );
+    rescan(&s, &store, &library);
+    let ten = ten_of(&library);
+    assert_eq!(ten.playtime_s, (97 + 5 + 500) * 60);
+    assert_eq!(
+        names_of(&ten),
+        [Some("Third"), Some("Player"), Some("Second")]
+    );
+    store.close().unwrap();
+}
+
+/// A login list that cannot be read says nothing about who is gone: nobody is marked, the
+/// total counts every account as before. A mark made earlier stays.
+#[test]
+fn an_unreadable_login_list_marks_nobody_gone() {
+    let s = setup("nolist");
+    add_account_folder(&s.steam, 1003);
+    let list = s.steam.join("config/loginusers.vdf");
+    let good = std::fs::read(&list).unwrap();
+    std::fs::remove_file(&list).unwrap();
+    let (store, library) = scanned(&s);
+    let all = (97 + 5 + 500) * 60;
+    assert_eq!(ten_of(&library).playtime_s, all);
+    // A file that is not a login list at all is the same.
+    write(&list, "not a vdf {{{");
+    rescan(&s, &store, &library);
+    assert_eq!(ten_of(&library).playtime_s, all);
+    // A list with no account in it is not believed either.
+    write(&list, "\"users\"\n{\n}\n");
+    rescan(&s, &store, &library);
+    assert_eq!(ten_of(&library).playtime_s, all);
+    // The list is read: 1003 is gone. Then the file breaks: it stays gone.
+    write(&list, good);
+    rescan(&s, &store, &library);
+    assert_eq!(ten_of(&library).playtime_s, (97 + 5) * 60);
+    std::fs::remove_file(&list).unwrap();
+    rescan(&s, &store, &library);
+    assert_eq!(ten_of(&library).playtime_s, (97 + 5) * 60);
+    store.close().unwrap();
+}
+
+/// Accounts the user hid (`library.hidden_accounts`) are not in the total either, but
+/// stay in the ledger so the user can see what is hidden.
+#[test]
+fn hidden_accounts_do_not_count_in_the_total() {
+    let s = setup("hidden-total");
+    let (store, library) = scanned(&s);
+    let ten = ten_of(&library);
+    assert_eq!(ten.playtime_s, (97 + 5) * 60);
+    let second = ten.accounts[1].key.clone();
+    store
+        .write(move |w| {
+            w.set_setting(
+                "library.hidden_accounts",
+                &serde_json::json!([second]),
+                jiff::Timestamp::now(),
+            )
+        })
+        .unwrap();
+    library.refresh().unwrap();
+    let ten = ten_of(&library);
+    assert_eq!(ten.playtime_s, 97 * 60);
+    assert_eq!(names_of(&ten), [Some("Player"), Some("Second One")]);
+    store.close().unwrap();
+}
+
+/// Setting the hidden accounts over the protocol builds the listing again, so the next
+/// `library.list` has the new total.
+#[test]
+fn hiding_an_account_over_the_protocol_changes_the_next_listing() {
+    let s = setup("hidden-call");
+    let (stop, daemon) = start_in_process(&s.config);
+    let client = client(&s.config.channel, Duration::from_secs(10));
+    let games = list(&client);
+    let ten = games.iter().find(|g| g.id.0 == "steam-10").unwrap();
+    assert_eq!(ten.playtime_s, (97 + 5) * 60);
+    let key = ten.accounts[1].key.clone();
+    client
+        .call::<SettingsSet>(&SettingsSetParams {
+            key: "library.hidden_accounts".into(),
+            value: serde_json::json!([key]),
+        })
+        .unwrap();
+    let games = list(&client);
+    let ten = games.iter().find(|g| g.id.0 == "steam-10").unwrap();
+    assert_eq!(ten.playtime_s, 97 * 60);
+    drop(client);
+    stop.store(true, Ordering::Release);
+    assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
+}
+
 #[test]
 fn the_daemon_serves_the_library_over_the_channel_and_stops_cleanly() {
     let s = setup("serve");
