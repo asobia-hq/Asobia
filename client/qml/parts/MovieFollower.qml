@@ -1,0 +1,84 @@
+import QtQuick
+import Asobia.App
+
+// One of the About tab's trailers as the daemon gives it (protocol 1.9, `game.trailer` with
+// `movie`, asked through `backend.requestMovie`), followed while `active`: a muted preview on
+// a tile under the pointer, or the viewer's trailer. The window gets a local file to play,
+// never a URL of the network: the daemon downloads the trailer and hands it out while it
+// grows.
+//
+// Active: one follower of the daemon's answers, by its ticket (two followers of one trailer
+// never take each other's news). Not active: it stops asking, so a download nobody follows
+// stops in the daemon; what it learnt stays until it is active again.
+QtObject {
+    id: follower
+
+    required property var backend
+    property string gameId: ""
+    property string movieId: ""
+    property string lang: "en"
+    property bool active: false
+
+    // "" (not asked), "pending", "partial", "complete", "none", "stalled" or "error".
+    property string state: ""
+    // What to play ("" until there is something): a local file URL.
+    property string url: ""
+    // The whole trailer, once the daemon has it all ("" before): a trailer that began as a
+    // growing file is seekable only from this one.
+    property string wholeUrl: ""
+    property int progress: -1
+    // Why there is nothing ("" unless `state` is "error"): the daemon's machine key.
+    property string errorKind: ""
+    // The ticket of the ask under way (0: none), and the backend it was asked of: kept here,
+    // because while the follower is destroyed its `backend` binding may already be gone, and
+    // the ask must still be stopped.
+    property int ticket: 0
+    property var _asked: null
+    // Something can play.
+    readonly property bool playable: url !== "" && (state === "partial" || state === "complete" || state === "stalled")
+    // Nothing will play: said in words by the owner.
+    readonly property bool failed: state === "error" || state === "none"
+
+    function start() {
+        stop()
+        if (!active || gameId === "" || movieId === "")
+            return
+        state = "pending"
+        url = ""
+        wholeUrl = ""
+        progress = -1
+        errorKind = ""
+        _asked = backend
+        ticket = backend.requestMovie(gameId, movieId, lang)
+    }
+    function stop() {
+        if (ticket > 0 && _asked)
+            _asked.stopMovie(ticket)
+        ticket = 0
+    }
+    onActiveChanged: active ? start() : stop()
+    onGameIdChanged: if (active) start()
+    onMovieIdChanged: if (active) start()
+    Component.onCompleted: if (active) start()
+    Component.onDestruction: stop()
+
+    readonly property Connections _news: Connections {
+        target: follower.backend
+        function onMovieState(ticket, url, state, progress, errorKind) {
+            if (ticket !== follower.ticket || ticket <= 0)
+                return
+            // A file once given is kept: a later partial answer names the daemon's newest
+            // view, and the player keeps the one it opened (as the hero's trailer).
+            if (url !== "" && follower.url === "")
+                follower.url = url
+            if (url !== "" && state === "complete")
+                follower.wholeUrl = url
+            follower.progress = progress
+            follower.errorKind = errorKind
+            // "stalled" with a file keeps it playing; without one there is nothing.
+            follower.state = state === "stalled" && follower.url === "" ? "none" : state
+            if (state === "complete" || state === "none" || state === "error" || state === "stalled")
+                follower.ticket = 0
+        }
+    }
+}

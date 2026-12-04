@@ -23,8 +23,10 @@ QtObject {
     readonly property int most: 6
     // Bumped on every change: bindings that read path(), error() or state() follow it.
     property int revision: 0
-    // Every ask sent to the daemon (the smoke test counts them).
+    // Every ask sent to the daemon (the smoke test counts them), and those that were the
+    // user's own "try again".
     property int asks: 0
+    property int retries: 0
     // How long the last answer of each key took, in ms (the smoke test reads it).
     property var took: ({})
 
@@ -34,6 +36,8 @@ QtObject {
     property var _open: ({})
     // Waiting to be asked, in order.
     property var _line: []
+    // Keys the user asked for again (sent with `retry`: the daemon forgets their failure).
+    property var _retry: ({})
     property int _out: 0
 
     function key(id, size) {
@@ -86,6 +90,7 @@ QtObject {
         if (_errors[k] === undefined)
             return
         delete _errors[k]
+        _retry[k] = true
         want(id, size, true)
     }
     // A picture known already, asked for again (the smoke test watches a slow one wait).
@@ -110,6 +115,7 @@ QtObject {
         _errors = {}
         _open = {}
         _line = []
+        _retry = {}
         _out = 0
         took = {}
         revision += 1
@@ -123,7 +129,11 @@ QtObject {
             _open[k] = Date.now()
             _out += 1
             asks += 1
-            backend.requestMedia(gameId, k.substring(0, bar), k.substring(bar + 1), lang)
+            const again = _retry[k] === true
+            delete _retry[k]
+            if (again)
+                retries += 1
+            backend.requestMedia(gameId, k.substring(0, bar), k.substring(bar + 1), lang, again)
         }
     }
 

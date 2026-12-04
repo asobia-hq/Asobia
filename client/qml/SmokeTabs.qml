@@ -21,20 +21,27 @@ import Asobia.App
 // History; with less motion a switch is instant; the page scrolls when History is long; and
 // a closed page keeps no tabs and asks nothing while the window is resized.
 //
-// About's screenshots (parts/GameShots.qml, parts/MediaViewer.qml): Lantern Tide's mosaic of
-// five tiles with "All 6" on the fifth, a slow picture waiting on a quiet tile, answers for
+// About's trailers and screenshots (parts/GameShots.qml, parts/MediaViewer.qml): Lantern Tide's
+// mosaic of five tiles, its two trailers first, with "All 8" on the fifth, a slow picture
+// waiting on a quiet tile, answers for
 // another game, id or size ignored; unfolding shows all six (one after another, at once with
 // less motion) and folding brings the mosaic back into view; the viewer opened from the
 // keyboard, moved by the arrows and the wheel with "N of 6" right, the full picture asked for
 // only around the one shown, "All at once" and its grid, Esc from a picture of the grid back
 // to the grid and then closed, the keyboard back on its tile; a click on a tile and one on the
-// scrim; twenty openings leave memory flat and the open viewer renders nothing at rest. Paper
-// Comet's failing pictures say so in words and are asked again on a click; a game without
-// screenshots shows none.
+// scrim; the mouse's back button as Esc; a tilted wheel and a drag of the picture paging, a
+// short drag springing back; the first trailer playing in the viewer (muted here) with its
+// controls, Space pausing it, the page's trailer paused under it, its player let go when the
+// viewer leaves it; the second one's failure in words (and "downloads are off" with the setting
+// off); a trailer's muted preview under a resting pointer and none with trailers off; ten
+// openings of a playing trailer and twenty of the viewer leave memory flat and no follower, and
+// the open viewer renders nothing at rest. Paper Comet's failing pictures say so in words and
+// are asked again on a click, as the user's own try again; a game without screenshots shows
+// none.
 //
 // The hostile library checks that the markup game's odd sessions and text stay plain text and
-// inside the page's width, and that its thirty screenshots unfold inside it and fill the
-// viewer's strip and grid.
+// inside the page's width, and that its ten trailers and thirty screenshots unfold inside it
+// and fill the viewer's strip and grid, and that a trailer location it must not play is none.
 //
 // Screenshots: ASOBIA_SMOKE_SHOT adds "-tabs-about", "-tabs-history", "-tabs-saves".
 // A stress run: ASOBIA_TABS_REPEAT=25 walks the ordinary steps 25 times; ASOBIA_TABS_TRACE=1
@@ -66,6 +73,7 @@ Item {
     property int cycles: 0
     property int frames: 0
     property int mediaAsks: 0
+    property int retriesBefore: 0
     property bool trailersWere: true
     Connections {
         target: s.shell
@@ -624,15 +632,17 @@ Item {
                             && t1.Accessible.name.indexOf(t1.failedText) > 0 && t1.tipItem.text === t1.failedText
                             && !t1.pictureShown && t1.placeholderShown)
                 s.mediaAsks = m.pictures.asks
+                s.retriesBefore = m.pictures.retries
                 bringIntoView(m)
                 click(t1)
                 return waitUntil(() => m.pictures.asks > s.mediaAsks && m.tileAt(1).failed, 3000)
             },
             () => {
                 const m = media()
-                smoke.check("media: a click on a failed picture asks for it again, nothing opens ("
+                smoke.check("media: a click on a failed picture asks for it again as the user's try again, nothing opens ("
                             + (m.pictures.asks - s.mediaAsks) + " ask)",
-                            m.pictures.asks === s.mediaAsks + 1 && m.tileAt(1).failed && !viewer.open)
+                            m.pictures.asks === s.mediaAsks + 1 && m.pictures.retries === s.retriesBefore + 1
+                            && m.tileAt(1).failed && !viewer.open)
                 backend.smokePointer(0, 2, 2)
                 detail.scroller.contentY = 0
                 // The walk goes on with History remembered.
@@ -704,7 +714,9 @@ Item {
         ])
     }
 
-    // Lantern Tide's screenshots: the mosaic, unfolding, the viewer (About is shown).
+    // Lantern Tide's trailers and screenshots: the mosaic, unfolding, the viewer (About is
+    // shown). Its two trailers (protocol 1.9) come first: m1 plays the fake daemon's growing
+    // stream, m2 cannot be had; then its six screenshots.
     function mediaSteps() {
         return [
             () => {
@@ -715,25 +727,33 @@ Item {
                     laid += t(i).visible ? 1 : 0
                 smoke.check("media: Lantern Tide's About shows a mosaic of five tiles under the description ("
                             + laid + " of " + m.count + ")",
-                            m.visible && m.count === 6 && laid === 5 && m.y > a.descriptionItem.y && m.width <= 760.5)
+                            m.visible && m.count === 8 && laid === 5 && m.y > a.descriptionItem.y && m.width <= 760.5)
                 const big = t(0), small = t(1), g = Theme.mediaGap
                 smoke.check("media: the big tile spans two by two cells, the cells are 16:9, the big one is rounder",
                             Math.abs(big.width - (2 * small.width + g)) <= 1.5 && Math.abs(big.height - (2 * small.height + g)) <= 1.5
                             && Math.abs(small.width / small.height - 16 / 9) < 0.06 && big.radius > small.radius
                             && t(4).x + t(4).width <= m.width + 0.5)
+                smoke.check("media: the trailers come first, the first on the big tile, each with a play badge and its name ("
+                            + big.Accessible.name + ")",
+                            big.isMovie && t(1).isMovie && !t(2).isMovie && big.badge.visible && !t(2).badge.visible
+                            && big.Accessible.name === Format.trailerName("Launch trailer")
+                            && t(1).Accessible.name === Format.trailerName("Gameplay: the lantern festival"))
                 smoke.check("media: the fifth tile says " + (m.allPill ? m.allPill.label : "nothing"),
-                            m.allPill !== null && m.allPill.visible && m.allPill.label === qsTrId("game.media.all").arg(6)
-                            && m.allPill.Accessible.name === qsTrId("game.media.all_name").arg(6))
-                smoke.check("media: the tiles are one tab stop, each named",
+                            m.allPill !== null && m.allPill.visible && m.allPill.label === qsTrId("game.media.all").arg(8)
+                            && m.allPill.Accessible.name === qsTrId("game.media.all_items_name").arg(8))
+                smoke.check("media: the tiles are one tab stop, each named, the screenshots counted apart",
                             m.tileSet.activeFocusOnTab && !t(2).activeFocusOnTab
-                            && t(2).Accessible.name === qsTrId("game.media.shot").arg(3).arg(6))
-                smoke.check("media: only the five laid out asked for their thumbnails",
-                            m.pictures.state("s5", "thumb") === ""
-                            && [0, 1, 2, 3, 4].every(i => m.pictures.state("s" + i, "thumb") === "ready")
+                            && t(2).Accessible.name === qsTrId("game.media.shot").arg(1).arg(6)
+                            && m.tileSet.Accessible.name.indexOf(qsTrId("game.media.shots_trailers")) === 0)
+                smoke.check("media: only the five laid out asked for their pictures (the trailers' stills)",
+                            m.pictures.state("s3", "thumb") === "" && m.pictures.state("s5", "thumb") === ""
+                            && ["t1", "t2", "s0", "s1", "s2"].every(id => m.pictures.state(id, "thumb") === "ready")
                             && m.pictures.state("s0", "full") === "")
                 smoke.check("media: the slow picture waited on a quiet tile, then showed ("
-                            + m.pictures.took["s4|thumb"] + " ms)",
-                            s.slowSeen && m.pictures.took["s4|thumb"] >= 1400 && t(4).pictureShown)
+                            + m.pictures.took["s2|thumb"] + " ms)",
+                            s.slowSeen && m.pictures.took["s2|thumb"] >= 1400 && t(4).pictureShown)
+                smoke.check("media: nothing plays in a tile that nobody points at",
+                            !big.preview.loaded && backend.moviesFollowed() === 0)
                 // Answers for another game, a picture not asked for, a size not asked for.
                 const revision = m.pictures.revision
                 backend.mediaReady("steam-900005", "s0", "thumb", "C:/elsewhere.png", "")
@@ -743,7 +763,7 @@ Item {
                             m.pictures.revision === revision && m.pictures.path("s5", "thumb") === ""
                             && m.pictures.path("s0", "full") === "")
                 // The slow one asked again: it waits on a quiet tile.
-                m.pictures.reload("s4", "thumb")
+                m.pictures.reload("s2", "thumb")
             },
             150,
             () => {
@@ -759,14 +779,15 @@ Item {
                 click(m.allPill)
                 // Right after the click the sixth is still on its way in.
                 smoke.check("media: All unfolds the mosaic, the new tile comes in after the others",
-                            m.unfolded && m.laidOut === 6 && m.tileAt(5).opacity < 0.5)
-                return waitUntil(() => tilesShown(m) === 6 && !m.growing && m.tileAt(5).pictureShown, 4000)
+                            m.unfolded && m.laidOut === 8 && m.tileAt(5).opacity < 0.5)
+                return waitUntil(() => tilesShown(m) === 8 && !m.growing && m.tileAt(7).pictureShown, 4000)
             },
             () => {
                 const m = media(), t5 = m.tileAt(5)
-                smoke.check("media: unfolded, all six show, the sixth under the mosaic, Show fewer after them",
-                            tilesShown(m) === 6 && t5.y >= m.mosaicH + Theme.mediaGap - 1 && m.foldButton.visible
-                            && m.foldButton.y >= t5.y + t5.height && m.height >= m.foldButton.y + m.foldButton.height - 0.5
+                smoke.check("media: unfolded, all eight show, the sixth under the mosaic, Show fewer after them",
+                            tilesShown(m) === 8 && t5.y >= m.mosaicH + Theme.mediaGap - 1 && m.foldButton.visible
+                            && m.foldButton.y >= m.tileAt(7).y + m.tileAt(7).height
+                            && m.height >= m.foldButton.y + m.foldButton.height - 0.5
                             && m.allPill.opacity < 0.5)
                 smoke.shot("-tabs-media-unfolded")
                 // Scrolled down to "Show fewer", then folded: the mosaic comes back into view.
@@ -784,23 +805,23 @@ Item {
                 // Less motion: all at once.
                 Theme.reducedMotion = true
                 m.unfold()
-                const atOnce = tilesShown(m) === 6 && !m.growing
+                const atOnce = tilesShown(m) === 8 && !m.growing
                 m.fold()
                 Theme.reducedMotion = false
                 smoke.check("media: with less motion the tiles unfold at once", atOnce && tilesShown(m) === 5)
-                // The viewer, from the keyboard: the second tile.
+                // The viewer, from the keyboard: the second screenshot (the fourth tile).
                 bringIntoView(m)
-                m.tileSet.focusIndex = 0
+                m.tileSet.focusIndex = 2
                 m.tileSet.forceActiveFocus()
                 backend.smokeKey(Qt.Key_Right, 0)
                 smoke.check("media: Right moves the keyboard to the next tile, ringed",
-                            m.tileSet.focusIndex === 1 && m.tileAt(1).focused && Theme.keyboard
+                            m.tileSet.focusIndex === 3 && m.tileAt(3).focused && Theme.keyboard
                             && m.tileSet.Accessible.name.indexOf(qsTrId("game.media.shot").arg(2).arg(6)) > 0)
                 backend.smokeKey(Qt.Key_Return, 0)
                 smoke.check("viewer: Enter on a tile opens it, the page stays", viewer.open && detail.open)
                 s.thumbFirst = false
                 return waitUntil(() => {
-                    const slot = viewer.stage ? viewer.stage.slotOf(1) : null
+                    const slot = viewer.stage ? viewer.stage.slotOf(3) : null
                     if (slot && slot.thumbShown && !slot.fullShown)
                         s.thumbFirst = true
                     return viewerOpen() && slot !== null && slot.fullShown
@@ -809,13 +830,13 @@ Item {
             () => {
                 const v = viewer.stage
                 backend.log("viewer: the thumbnail showed before the full picture: " + s.thumbFirst)
-                smoke.check("viewer: a dialog over the window on the second picture (" + v.counter.text + ")",
-                            v.index === 1 && v.counter.text === qsTrId("game.viewer.counter").arg(2).arg(6)
+                smoke.check("viewer: a dialog over the window on the second screenshot (" + v.counter.text + ")",
+                            v.index === 3 && v.counter.text === qsTrId("game.viewer.counter").arg(4).arg(8)
                             && v.Accessible.role === Accessible.Dialog && Modals.top === viewer && hasFocus(v)
                             && v.closeButton.Accessible.name === qsTrId("game.viewer.close")
                             && v.prevButton.Accessible.name !== "" && v.allButton.Accessible.name === qsTrId("game.viewer.all"))
-                const slot = v.slotOf(1)
-                smoke.check("viewer: its full picture is in, laid inside the window",
+                const slot = v.slotOf(3)
+smoke.check("viewer: its full picture is in, laid inside the window",
                             slot.fullShown && slot.box.x >= 0 && slot.box.y >= 0
                             && slot.box.x + slot.box.width <= v.width && slot.box.y + slot.box.height <= v.strip.y)
                 backend.smokeKey(Qt.Key_Right, 0)
@@ -824,28 +845,42 @@ Item {
                 const left = v.index
                 const c = v.mapToItem(null, v.width / 2, v.height / 2)
                 backend.smokeWheel(c.x, c.y, -120, 0, 0)
-                smoke.check("viewer: Right, Left and a wheel notch move between pictures (" + right + ", " + left + ", "
-                            + v.index + ")", right === 2 && left === 1 && v.index === 2
-                            && v.counter.text === qsTrId("game.viewer.counter").arg(3).arg(6))
-                smoke.check("viewer: the full picture is asked for only around the one shown",
-                            ["s1", "s2", "s3"].every(id => v.pictures.state(id, "full") !== "")
-                            && v.pictures.state("s4", "full") === "" && v.pictures.state("s5", "full") === "")
-                v.go(5)
+                const wheel = v.index
+                // A wheel tilted (or a sideways wheel): one step each, then it waits for it to rest.
+                v.wheel({ angleDelta: Qt.point(-120, 0), pixelDelta: Qt.point(0, 0) })
+                smoke.check("viewer: Right, Left, a wheel notch and a tilted wheel move between pictures ("
+                            + right + ", " + left + ", " + wheel + ", " + v.index + ")",
+                            right === 4 && left === 3 && wheel === 4 && v.index === 5
+                            && v.counter.text === qsTrId("game.viewer.counter").arg(6).arg(8))
+                smoke.check("viewer: the full picture is asked for only around the ones shown",
+                            ["s0", "s1", "s2", "s3", "s4"].every(id => v.pictures.state(id, "full") !== "")
+                            && v.pictures.state("s5", "full") === "")
+                v.go(7)
                 smoke.check("viewer: at the last picture the next arrow is gone", !v.nextButton.visible && v.prevButton.visible)
-                v.go(2)
+                v.go(4)
                 click(v.allButton)
-                return waitUntil(() => v.gridValue > 0.99 && v.gridTileAt(5) !== null, 4000)
+                return waitUntil(() => v.gridValue > 0.99 && v.gridTileAt(7) !== null, 4000)
             },
             () => {
                 const v = viewer.stage
-                smoke.check("viewer: All at once shows the grid of six, the keyboard on the picture shown",
-                            v.mode === "grid" && v.gridTileAt(5) !== null && v.gridSet.activeFocus
-                            && v.gridSet.focusIndex === 2 && !v.strip.visible
-                            && v.counter.text === qsTrId("game.viewer.count", 6))
+                const counted = qsTrId("game.viewer.count_trailers", 2) + " · " + qsTrId("game.viewer.count", 6)
+                smoke.check("viewer: All at once shows the grid of eight, the keyboard on the picture shown ("
+                            + v.counter.text + ")",
+                            v.mode === "grid" && v.gridTileAt(7) !== null && v.gridSet.activeFocus
+                            && v.gridSet.focusIndex === 4 && !v.strip.visible && v.counter.text === counted
+                            && v.gridTileAt(0).isMovie && v.gridTileAt(0).badge.visible)
                 backend.smokeKey(Qt.Key_Right, 0)
                 backend.smokeKey(Qt.Key_Return, 0)
                 smoke.check("viewer: Enter in the grid shows that picture large",
-                            v.mode === "picture" && v.index === 3 && v.fromGrid)
+                            v.mode === "picture" && v.index === 5 && v.fromGrid)
+                // The mouse's back button: from a picture of the grid back to the grid.
+                const p = v.mapToItem(null, v.scrimPoint().x, v.scrimPoint().y)
+                backend.smokePointer(0, p.x, p.y)
+                backend.smokePointer(7, p.x, p.y)
+                backend.smokePointer(8, p.x, p.y)
+                smoke.check("viewer: the mouse's back button goes from a picture of the grid back to the grid",
+                            viewer.open && v.mode === "grid" && detail.open)
+                v.showPicture(5, true)
                 backend.smokeKey(Qt.Key_Escape, 0)
                 smoke.check("viewer: Esc from a picture of the grid goes back to the grid",
                             viewer.open && v.mode === "grid" && detail.open)
@@ -858,31 +893,167 @@ Item {
                 const m = media()
                 smoke.check("viewer: closed, it keeps nothing and the keyboard is back on its tile ("
                             + shell.activeFocusItem + ", " + m.tileSet.focusIndex + ")",
-                            viewer.stage === null && viewer.args === null && m.tileSet.activeFocus && m.tileSet.focusIndex === 1)
+                            viewer.stage === null && viewer.args === null && m.tileSet.activeFocus && m.tileSet.focusIndex === 3)
                 Theme.keyboard = false
-                click(m.tileAt(0))
+                content("about").openViewer(4)
                 return waitUntil(viewerOpen, 4000)
             },
             () => {
+                // The back button on a picture that was not opened from the grid closes the viewer;
+                // the page under it stays (it used to take the button and go back).
                 const v = viewer.stage
-                smoke.check("viewer: a click on the big tile opens the first picture, no previous arrow",
-                            v.index === 0 && !v.prevButton.visible && v.nextButton.visible)
-                const p = v.mapToItem(null, v.scrimPoint().x, v.scrimPoint().y)
-                backend.smokePointer(0, p.x, p.y)
-                backend.smokePointer(1, p.x, p.y)
-                backend.smokePointer(2, p.x, p.y)
-                smoke.check("viewer: a click on the scrim closes it", !viewer.open && detail.open)
+                const c = v.mapToItem(null, v.width / 2, v.height / 2)
+                backend.smokePointer(0, c.x, c.y)
+                backend.smokePointer(7, c.x, c.y)
+                backend.smokePointer(8, c.x, c.y)
+                smoke.check("viewer: the mouse's back button closes the viewer, the page stays",
+                            !viewer.open && detail.open && detail.settledOpen)
                 return waitUntil(viewerGone, 4000)
             },
-            // Twenty openings and closings: memory stays where it was. Trailers off meanwhile: the
-            // page's trailer stops under the viewer and starts again after it, and its own cycles
-            // are measured elsewhere (Smoke.qml, "trailers").
             () => {
+                const m = media()
+                click(m.tileAt(0))
+                return waitUntil(viewerOpen, 4000)
+            },
+            // The first trailer: it plays in the viewer, muted in this test, with its controls.
+            () => {
+                const v = viewer.stage
+                smoke.check("viewer: a click on the big tile opens the first trailer, no previous arrow ("
+                            + v.counter.text + ")",
+                            v.index === 0 && !v.prevButton.visible && v.nextButton.visible && v.trailer !== null
+                            && v.counter.text === qsTrId("game.viewer.counter").arg(1).arg(8))
+                return waitUntil(() => v.trailer && v.trailer.player && v.trailer.player.playing && v.trailer.player.shown, 8000)
+            },
+            () => {
+                const v = viewer.stage, tv = v.trailer, pl = tv ? tv.player : null
+                smoke.check("trailer: it plays in the viewer, the page's own trailer paused under it",
+                            pl !== null && pl.playing && pl.shown && detail.covered && !detail.heroVideo.wanted)
+                smoke.check("trailer: the test hears nothing (forced mute, " + (pl ? pl.silent : "-") + ")",
+                            viewer.forceMute && pl !== null && pl.silent && pl.forceMute)
+                smoke.check("trailer: shown plainly, its corners Theme.viewerVideoCorner (" + v.slotOf(0).frame.radius + ")",
+                            Math.abs(v.slotOf(0).frame.radius - Theme.viewerVideoCorner) < 0.01)
+                smoke.check("trailer: its controls show, each named",
+                            tv.controls.visible && tv.playButton.Accessible.name !== "" && tv.muteButton.Accessible.name !== ""
+                            && tv.seekBar.Accessible.role === Accessible.Slider)
+                smoke.check("trailer: one follower, the viewer's (" + backend.moviesFollowed() + ")",
+                            backend.moviesFollowed() <= 1)
+                backend.smokeKey(Qt.Key_Space, 0)
+                return waitUntil(() => !pl.playing, 2000)
+            },
+            () => {
+                const tv = viewer.stage.trailer, pl = tv.player
+                smoke.check("trailer: Space pauses it", !pl.playing && tv.userPaused)
+                backend.smokeKey(Qt.Key_Space, 0)
+                return waitUntil(() => pl.playing, 2000)
+            },
+            () => {
+                const v = viewer.stage
+                smoke.check("trailer: Space plays it again", v.trailer.player.playing)
+                s.mediaAsks = v.drags
+                // Dragged to the left with the left button, past the share that goes on.
+                const y = v.height / 2, x0 = v.width * 0.7
+                const at = x => v.mapToItem(null, x, y)
+                backend.smokePointer(0, at(x0).x, at(x0).y)
+                backend.smokePointer(1, at(x0).x, at(x0).y)
+                for (let k = 1; k <= 8; ++k)
+                    backend.smokePointer(3, at(x0 - k * v.width * 0.05).x, at(x0).y)
+                s.dragFollowed = v.dragging && v.dragX < -v.width * 0.3
+                backend.smokePointer(2, at(x0 - v.width * 0.4).x, at(x0).y)
+                return waitUntil(() => v.index === 1 && !v.dragging, 2000)
+            },
+            () => {
+                const v = viewer.stage
+                smoke.check("viewer: a drag to the left follows the pointer and goes on to the next item ("
+                            + v.index + ")", s.dragFollowed && v.index === 1 && v.drags === s.mediaAsks + 1)
+                return waitUntil(() => v.trailer !== null && v.trailer.problem !== "" && v.slotOf(0) !== null
+                                 && (v.slotOf(0).trailerItem === null || v.slotOf(0).trailerItem.player === null), 4000)
+            },
+            () => {
+                const v = viewer.stage, tv = v.trailer
+                const old = v.slotOf(0)
+                smoke.check("trailer: leaving it lets its player go (one video at a time)",
+                            old === null || old.trailerItem === null || old.trailerItem.player === null)
+                smoke.check("trailer: one that could not be had says so in words, with Try again (" + tv.problem + ")",
+                            tv.problem === qsTrId("game.trailer.failed") && tv.errorItem.visible && tv.canRetry
+                            && tv.player === null && backend.moviesFollowed() === 0)
+                viewer.downloadsOn = false
+                smoke.check("trailer: with trailer downloads off it says they are off in Settings",
+                            tv.problem === qsTrId("game.trailer.downloads_off") && !tv.canRetry)
+                viewer.downloadsOn = true
+                // A short slow drag springs back.
+                const y = v.height / 2, x0 = v.width * 0.5
+                const at = x => v.mapToItem(null, x, y)
+                backend.smokePointer(0, at(x0).x, at(x0).y)
+                backend.smokePointer(1, at(x0).x, at(x0).y)
+                backend.smokePointer(3, at(x0 - 20).x, at(x0).y)
+                backend.smokePointer(3, at(x0 - 40).x, at(x0).y)
+            },
+            300,
+            () => {
+                const v = viewer.stage
+                const at = x => v.mapToItem(null, x, v.height / 2)
+                backend.smokePointer(2, at(v.width * 0.5 - 40).x, at(0).y)
+                return waitUntil(() => !v.dragging && Math.abs(v.shownPos - v.index) < 0.002, 3000)
+            },
+            () => {
+                const v = viewer.stage
+                smoke.check("viewer: a short slow drag springs back (" + v.index + ")", v.index === 1)
+                viewer.close()
+                return waitUntil(viewerGone, 4000)
+            },
+            () => {
+                smoke.check("trailer: a closed viewer follows no trailer (" + backend.moviesFollowed() + ")",
+                            backend.moviesFollowed() === 0)
+                // The trailer's muted preview under a resting pointer, while trailers play by themselves.
                 s.trailersWere = Theme.trailersOn
-                Theme.trailersOn = false
+                Theme.trailersOn = true
+                const m = media(), t = m.tileAt(0)
+                bringIntoView(m)
+                const p = t.mapToItem(null, t.width * 0.6, t.height * 0.6)
+                backend.smokePointer(0, p.x, p.y)
+                return waitUntil(() => t.preview.playing, 8000)
+            },
+            () => {
+                const t = media().tileAt(0)
+                smoke.check("media: a trailer's tile under a resting pointer plays its preview, silent",
+                            t.previewing && t.preview.playing && t.preview.silent && !viewer.open)
                 backend.smokePointer(0, 2, 2)
+                return waitUntil(() => !t.preview.loaded, 4000)
+            },
+            () => {
+                const t = media().tileAt(0)
+                smoke.check("media: the pointer gone, the preview stops and its player goes (" + backend.moviesFollowed() + ")",
+                            !t.previewing && !t.preview.loaded && backend.moviesFollowed() === 0)
+                // Trailers off: no preview, the still stays.
+                Theme.trailersOn = false
+                const p = t.mapToItem(null, t.width * 0.6, t.height * 0.6)
+                backend.smokePointer(0, p.x, p.y)
+            },
+            1200,
+            () => {
+                const t = media().tileAt(0)
+                smoke.check("media: with trailers off, no preview under the pointer",
+                            t.hovered && !t.previewing && !t.preview.loaded && backend.moviesFollowed() === 0)
+                backend.smokePointer(0, 2, 2)
+                Theme.trailersOn = s.trailersWere
+            },
+            // Ten openings of the playing trailer: memory stays where it was, and a closed
+            // viewer keeps no player.
+            () => {
+                s.cycles = 0
+                Theme.trailersOn = false
+                trailerCycle()
+                return "wait"
+            },
+            () => {
+                gc()
+                const after = backend.smokeMemoryMb()
+                smoke.check("memory: ten openings of a playing trailer, " + s.memBefore.toFixed(1) + " to "
+                            + after.toFixed(1) + " MB, no follower left (" + backend.moviesFollowed() + ")",
+                            after - s.memBefore < 16 && backend.moviesFollowed() === 0)
                 // One opening to warm up (the stage's first making), then the trailer's player is gone.
-                content("about").openViewer(0)
+                backend.smokePointer(0, 2, 2)
+                content("about").openViewer(2)
             },
             600,
             () => {
@@ -899,7 +1070,7 @@ Item {
             () => {
                 gc()
                 const after = backend.smokeMemoryMb()
-                smoke.check("memory: twenty openings of the viewer, " + s.memBefore.toFixed(1) + " to "
+                smoke.check("memory: twenty openings of the viewer, trailers among them, " + s.memBefore.toFixed(1) + " to "
                             + after.toFixed(1) + " MB", after - s.memBefore < 12)
                 Theme.trailersOn = s.trailersWere
                 content("about").openViewer(2)
@@ -916,9 +1087,52 @@ Item {
             }
         ]
     }
-    // Forty openings and closings of the viewer, one every few frames: memory is read after the
-    // first twenty (by then what the page let go of under the viewer, its trailer's player, is
-    // gone) and after the last twenty.
+    property bool dragFollowed: false
+    // One opening of the playing trailer: open on it, wait until it plays, close, wait until
+    // the viewer is gone; memory is read after the first and the tenth.
+    function trailerCycle() {
+        content("about").openViewer(0)
+        cyclePoll.phase = "playing"
+        cyclePoll.deadline = Date.now() + 8000
+        cyclePoll.start()
+    }
+    Timer {
+        id: cyclePoll
+        property string phase: ""
+        property real deadline: 0
+        interval: 50
+        repeat: true
+        onTriggered: {
+            const v = s.viewer
+            if (phase === "playing") {
+                const tv = v.stage ? v.stage.trailer : null
+                const playing = tv !== null && tv.player !== null && tv.player.playing
+                if (playing || Date.now() > deadline) {
+                    if (!playing)
+                        s.backend.log("tabs: a trailer did not play in time")
+                    v.close()
+                    phase = "gone"
+                    deadline = Date.now() + 4000
+                }
+                return
+            }
+            if (v.loader.active && Date.now() < deadline)
+                return
+            stop()
+            s.cycles += 1
+            if (s.cycles === 1) {
+                gc()
+                s.memBefore = s.backend.smokeMemoryMb()
+            }
+            if (s.cycles >= 10)
+                Qt.callLater(s.next)
+            else
+                s.trailerCycle()
+        }
+    }
+    // Forty openings and closings of the viewer, one every few frames, on each of the eight
+    // items, trailers too: memory is read after the first twenty (by then what the page let go
+    // of under the viewer, its trailer's player, is gone) and after the last twenty.
     Timer {
         id: viewerCycler
         interval: 160
@@ -936,7 +1150,7 @@ Item {
                     Qt.callLater(s.next)
                 }
             } else {
-                s.content("about").openViewer(s.cycles % 6)
+                s.content("about").openViewer(s.cycles % 8)
             }
         }
     }
@@ -981,10 +1195,10 @@ Item {
                             && detail.scroller.contentWidth === detail.scroller.width)
                 smoke.shot("-tabs-hostile")
                 const m = a.mediaItem
-                smoke.check("hostile media: thirty screenshots, five laid out (" + m.count + ")",
-                            m.count === 30 && m.laidOut === 5 && m.allPill !== null)
+                smoke.check("hostile media: ten trailers and thirty screenshots, five laid out (" + m.count + ")",
+                            m.count === 40 && m.movieCount === 10 && m.laidOut === 5 && m.allPill !== null)
                 m.unfold()
-                return waitUntil(() => tilesShown(m) === 30 && !m.growing, 8000)
+                return waitUntil(() => tilesShown(m) === 40 && !m.growing, 8000)
             },
             () => {
                 const a = content("about"), m = a.mediaItem
@@ -995,27 +1209,38 @@ Item {
                         inside = false
                 }
                 const bad = textsBehave(a)
-                smoke.check("hostile media: thirty tiles unfold inside the tabs" + (bad.length ? " (" + bad[0] + ")" : ""),
-                            tilesShown(m) === 30 && inside && bad.length === 0 && m.foldButton.visible
+                smoke.check("hostile media: forty tiles unfold inside the tabs" + (bad.length ? " (" + bad[0] + ")" : ""),
+                            tilesShown(m) === 40 && inside && bad.length === 0 && m.foldButton.visible
                             && m.height >= m.foldButton.y + m.foldButton.height - 0.5)
-                a.openViewer(29)
+                a.openViewer(0)
+                return waitUntil(() => viewerOpen() && viewer.stage.trailer !== null && viewer.stage.trailer.problem !== "", 6000)
+            },
+            () => {
+                const tv = viewer.stage.trailer
+                smoke.check("hostile trailer: a location the window must not play is no trailer, said in words ("
+                            + tv.problem + ")", tv.player === null && tv.problem === qsTrId("game.trailer.failed"))
+                viewer.close()
+                return waitUntil(viewerGone, 4000)
+            },
+            () => {
+                content("about").openViewer(39)
                 return waitUntil(viewerOpen, 4000)
             },
             () => {
                 const v = viewer.stage
                 const strip = v.strip
-                const last = strip.itemAt(29)
-                smoke.check("hostile viewer: the last of thirty, its small picture in the strip's view ("
+                const last = strip.itemAt(39)
+                smoke.check("hostile viewer: the last of forty, its small picture in the strip's view ("
                             + v.counter.text + ")",
-                            v.index === 29 && v.counter.text === qsTrId("game.viewer.counter").arg(30).arg(30)
+                            v.index === 39 && v.counter.text === qsTrId("game.viewer.counter").arg(40).arg(40)
                             && strip.overflows && last.x >= 0 && last.x + last.width <= strip.width + 0.5)
                 v.showGrid()
-                return waitUntil(() => v.gridValue > 0.99 && v.gridTileAt(29) !== null, 4000)
+                return waitUntil(() => v.gridValue > 0.99 && v.gridTileAt(39) !== null, 4000)
             },
             () => {
                 const v = viewer.stage
-                smoke.check("hostile viewer: the grid holds all thirty, the last in view",
-                            v.mode === "grid" && v.gridTileAt(29) !== null && v.gridSet.focusIndex === 29
+                smoke.check("hostile viewer: the grid holds all forty, the last in view",
+                            v.mode === "grid" && v.gridTileAt(39) !== null && v.gridSet.focusIndex === 39
                             && v.gridView.contentY > 0)
                 viewer.close()
                 return waitUntil(viewerGone, 4000)

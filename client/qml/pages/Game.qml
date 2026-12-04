@@ -290,7 +290,8 @@ FocusScope {
             page.wheel(wheel)
         }
         onClicked: mouse => {
-            if (mouse.button === Qt.BackButton)
+            // Under the viewer the back button is the viewer's (it never reaches here then).
+            if (mouse.button === Qt.BackButton && !detail.covered)
                 detail.shell.closeDetail()
         }
     }

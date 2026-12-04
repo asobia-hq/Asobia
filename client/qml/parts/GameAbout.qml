@@ -31,8 +31,11 @@ Item {
     property string phase: "loading"
     property string errorKind: ""
     property var info: null
-    // The store's screenshots: [{ id, w, h }] (w and h 0 when unknown), at most 30.
+    // The store's trailers (protocol 1.9, when the daemon plays them), then its screenshots:
+    // [{ kind: "movie" | "shot", id, pic, w, h, name }] (w and h 0 when unknown); at most 10
+    // trailers and 30 screenshots. A trailer's `pic` is its still ("" for none).
     property var shots: []
+    readonly property int movieCount: shots.filter(x => x.kind === "movie").length
     // The description shows its first lines until "Show more".
     property bool expanded: false
     readonly property alias descriptionItem: description
@@ -91,7 +94,8 @@ Item {
                 return
             }
             const a = answer.about || {}
-            const pictures = about.shotsOf(answer.screenshots)
+            const movies = about.backend.canMovies ? about.moviesOf(answer.movies) : []
+            const pictures = movies.concat(about.shotsOf(answer.screenshots))
             const known = pictures.length > 0 || a.description || a.release || a.requirements_min || a.requirements_rec
                           || (a.developers || []).length > 0 || (a.publishers || []).length > 0
                           || (a.genres || []).length > 0
@@ -107,7 +111,18 @@ Item {
         if (!Array.isArray(list))
             return []
         return list.filter(x => x && typeof x.id === "string" && x.id !== "" && x.id.length <= 16).slice(0, 30)
-                   .map(x => ({ id: x.id, w: Number(x.w) > 0 ? Number(x.w) : 0, h: Number(x.h) > 0 ? Number(x.h) : 0 }))
+                   .map(x => ({ kind: "shot", id: x.id, pic: x.id, name: "",
+                                w: Number(x.w) > 0 ? Number(x.w) : 0, h: Number(x.h) > 0 ? Number(x.h) : 0 }))
+    }
+    // The daemon's list of trailers, the same way: an id, its still's id when it has one, and
+    // its name as plain text of at most 100 characters (shown as plain text).
+    function moviesOf(list) {
+        if (!Array.isArray(list))
+            return []
+        const plainId = v => typeof v === "string" && v !== "" && v.length <= 16
+        return list.filter(x => x && plainId(x.id)).slice(0, 10)
+                   .map(x => ({ kind: "movie", id: x.id, pic: plainId(x.thumb_id) ? x.thumb_id : "",
+                                name: typeof x.name === "string" ? x.name.substring(0, 100) : "", w: 0, h: 0 }))
     }
     // A tile was clicked: the viewer over the window, from that tile.
     function openViewer(index) {
@@ -263,6 +278,9 @@ Item {
             gameId: about.gameId
             lang: about.lang
             list: about.shots
+            // Muted previews under the pointer: only while trailers play by themselves (the
+            // setting, no less motion) and the viewer is closed (one video at a time).
+            previews: Theme.videoAllowed && about.shell !== null && !about.shell.mediaViewer.open
             onOpenShot: index => about.openViewer(index)
             onReveal: item => about.reveal(item)
         }

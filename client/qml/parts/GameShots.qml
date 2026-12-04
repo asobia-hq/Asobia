@@ -4,7 +4,9 @@ import Asobia.Kit
 import Asobia.App
 
 // The About tab's screenshots, under the description (protocol 1.8: `game.about` lists them,
-// `game.media` gives each picture as a local file; parts/MediaPictures.qml asks for them). A
+// `game.media` gives each picture as a local file; parts/MediaPictures.qml asks for them), with
+// the store's trailers first (protocol 1.9): the first trailer is the big tile, a trailer's tile
+// shows its still with a play badge and plays muted under a resting pointer (ShotTile.qml). A
 // mosaic of a 4-column grid of 16:9 cells: one big tile over 2 x 2 cells on the left and four
 // small ones beside it. Fewer pictures never leave a hole: one is a single wide tile, two stand
 // side by side, three are a big one on a 3-column grid with two stacked beside it, four a big
@@ -31,8 +33,13 @@ Item {
     required property var backend
     property string gameId: ""
     property string lang: "en"
-    // [{ id, w?, h? }] as `game.about` lists them.
+    // [{ kind, id, pic, w?, h?, name? }]: the trailers, then the screenshots (GameAbout.qml).
     property var list: []
+    // A trailer's tile may play its muted preview (trailers play by themselves, no less motion,
+    // the viewer is closed).
+    property bool previews: false
+    readonly property int movieCount: list.filter(x => x.kind === "movie").length
+    readonly property int shotCount: count - movieCount
     // A tile was clicked (or Enter on it): the About tab opens the viewer.
     signal openShot(int index, Item tile)
     // An item to scroll into view (the page's scroller does it).
@@ -219,8 +226,11 @@ Item {
         tileSet.forceActiveFocus(Qt.OtherFocusReason)
     }
     function nameOf(i) {
+        const item = list[i]
+        if (item && item.kind === "movie")
+            return Format.trailerName(item.name)
         //% "Screenshot %1 of %2"
-        return qsTrId("game.media.shot").arg(i + 1).arg(count)
+        return qsTrId("game.media.shot").arg(i + 1 - movieCount).arg(shotCount)
     }
     // The nearest laid-out tile above (`dir` -1) or below (1) tile `i`, or -1.
     function beside(i, dir) {
@@ -249,8 +259,11 @@ Item {
         activeFocusOnTab: shots.count > 0
         property int focusIndex: 0
         Accessible.role: Accessible.List
-        //% "Screenshots"
-        Accessible.name: qsTrId("game.media.shots")
+        Accessible.name: (shots.movieCount > 0
+                          //% "Screenshots and trailers"
+                          ? qsTrId("game.media.shots_trailers")
+                          //% "Screenshots"
+                          : qsTrId("game.media.shots"))
                          + (activeFocus && shots.count > 0 ? ": " + shots.nameOf(focusIndex) : "")
 
         Keys.onPressed: event => {
@@ -302,6 +315,10 @@ Item {
                 height: r.h
                 pictures: shots.pictures
                 shot: shots.list[index] || null
+                backend: shots.backend
+                gameId: shots.gameId
+                lang: shots.lang
+                previews: shots.previews && laid && entered > 0.99
                 radius: shots.radiusOf(index)
                 wanted: laid
                 // Decoded at about the tile's size on screen, in steps (a resize does not decode
@@ -341,8 +358,11 @@ Item {
                     visible: tile.index === 4 && shots.count > 5 && shown > 0.01
                     activeFocusOnTab: visible && wanted
                     Accessible.role: Accessible.Button
-                    //% "Show all %1 screenshots"
-                    Accessible.name: qsTrId("game.media.all_name").arg(shots.count)
+                    Accessible.name: shots.movieCount > 0
+                                     //% "Show all %1 screenshots and trailers"
+                                     ? qsTrId("game.media.all_items_name").arg(shots.count)
+                                     //% "Show all %1 screenshots"
+                                     : qsTrId("game.media.all_name").arg(shots.count)
                     Accessible.onPressAction: shots.unfold()
 
                     Spring {

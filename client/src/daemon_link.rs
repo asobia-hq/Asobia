@@ -80,6 +80,11 @@ pub const TABS_MINOR: u32 = 7;
 pub const FEATURE_MEDIA: &str = "media";
 /// The minor version of `game.media` (1.8).
 pub const MEDIA_MINOR: u32 = 8;
+/// The hello feature of a daemon that plays a store movie by id (`game.trailer`'s `movie`)
+/// and takes `game.media`'s `retry` (protocol 1.9).
+pub const FEATURE_MOVIES: &str = "movies";
+/// The minor version of the movies by id (1.9).
+pub const MOVIES_MINOR: u32 = 9;
 
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
@@ -182,20 +187,29 @@ pub fn can_media(link: &Link) -> bool {
     supports_since(link, MEDIA_MINOR, FEATURE_MEDIA)
 }
 
+/// Whether the daemon plays the About tab's trailers by id (protocol 1.9, feature `movies`).
+pub fn can_movies(link: &Link) -> bool {
+    supports_since(link, MOVIES_MINOR, FEATURE_MOVIES)
+}
+
 /// `game.media`: a picture `game.about` listed (`s<n>` or `t<n>`), as a local file. `lang` is
-/// the tag `game.about` was asked with ("" for none). The window sends no URL.
+/// the tag `game.about` was asked with ("" for none). `retry`: the user asked for it again
+/// (sent only to a daemon of 1.9, which then forgets a failure it remembered of it). The
+/// window sends no URL.
 pub fn media(
     link: &Link,
     id: &str,
     media_id: &str,
     size: MediaSize,
     lang: &str,
+    retry: bool,
 ) -> Result<GameMediaResult, LinkError> {
     let params = GameMediaParams {
         game: GameId(id.to_owned()),
         id: media_id.to_owned(),
         size,
         lang: Some(lang.to_owned()).filter(|l| !l.is_empty()),
+        retry: retry && can_movies(link),
     };
     link.client
         .call::<GameMedia>(&params)
@@ -346,10 +360,44 @@ pub fn follow_trailer(
     stop: &dyn Fn() -> bool,
     report: &mut dyn FnMut(&TrailerState),
 ) -> Result<TrailerState, LinkError> {
-    let mut params = GameTrailerParams {
+    let params = GameTrailerParams {
         game: GameId(id.to_owned()),
         playing: false,
+        movie: None,
+        lang: None,
     };
+    follow(link, params, wait, stop, report)
+}
+
+/// [`follow_trailer`] of one of the store's movies of the game (`m<n>` from `game.about`'s
+/// list, protocol 1.9), the one the user opened or points at. `lang` is the tag `game.about`
+/// was asked with ("" for none). An error says why there is none (`net.unavailable` also
+/// while the network is switched off and the movie is not in the cache).
+pub fn follow_movie(
+    link: &Link,
+    id: &str,
+    movie: &str,
+    lang: &str,
+    wait: Duration,
+    stop: &dyn Fn() -> bool,
+    report: &mut dyn FnMut(&TrailerState),
+) -> Result<TrailerState, LinkError> {
+    let params = GameTrailerParams {
+        game: GameId(id.to_owned()),
+        playing: false,
+        movie: Some(movie.to_owned()),
+        lang: Some(lang.to_owned()).filter(|l| !l.is_empty()),
+    };
+    follow(link, params, wait, stop, report)
+}
+
+fn follow(
+    link: &Link,
+    mut params: GameTrailerParams,
+    wait: Duration,
+    stop: &dyn Fn() -> bool,
+    report: &mut dyn FnMut(&TrailerState),
+) -> Result<TrailerState, LinkError> {
     let deadline = Instant::now() + wait;
     let mut last: Option<TrailerState> = None;
     loop {
@@ -883,12 +931,12 @@ mod tests {
         // The list holds ids only, never a URL or a path.
         let wire = about_json(Ok(a));
         assert!(!wire.contains("http") && !wire.contains(".png"), "{wire}");
-        let shot = media(&link, "steam-900001", "s0", MediaSize::Thumb, "").unwrap();
+        let shot = media(&link, "steam-900001", "s0", MediaSize::Thumb, "", false).unwrap();
         let bytes = std::fs::read(&shot.path).unwrap();
         assert_eq!(&bytes[1..4], b"PNG");
-        let full = media(&link, "steam-900001", "s0", MediaSize::Full, "ru").unwrap();
+        let full = media(&link, "steam-900001", "s0", MediaSize::Full, "ru", false).unwrap();
         assert!(std::fs::metadata(&full.path).unwrap().len() > bytes.len() as u64);
-        assert!(media(&link, "steam-900001", "t1", MediaSize::Thumb, "").is_ok());
+        assert!(media(&link, "steam-900001", "t1", MediaSize::Thumb, "", true).is_ok());
         // An id the game does not list, another game, a game with no pictures: errors.
         for (game, id) in [
             ("steam-900001", "s6"),
@@ -897,22 +945,62 @@ mod tests {
             ("steam-900001", "https://example.test/a.png"),
             ("steam-900003", "s0"),
         ] {
-            let e = media(&link, game, id, MediaSize::Thumb, "").unwrap_err();
+            let e = media(&link, game, id, MediaSize::Thumb, "", false).unwrap_err();
             assert_eq!(e.kind(), "rpc.invalid_params", "{game} {id}");
         }
-        let e = media(&link, "nope", "s0", MediaSize::Thumb, "").unwrap_err();
+        let e = media(&link, "nope", "s0", MediaSize::Thumb, "", false).unwrap_err();
         assert_eq!(e.kind(), "library.unknown_game");
         // The game whose pictures fail on purpose.
-        assert!(media(&link, "steam-900002", "s0", MediaSize::Thumb, "").is_ok());
-        let e = media(&link, "steam-900002", "s1", MediaSize::Thumb, "").unwrap_err();
+        assert!(media(&link, "steam-900002", "s0", MediaSize::Thumb, "", false).is_ok());
+        let e = media(&link, "steam-900002", "s1", MediaSize::Thumb, "", false).unwrap_err();
         assert_eq!(e.kind(), "net.unavailable");
-        let e = media(&link, "steam-900002", "s2", MediaSize::Full, "").unwrap_err();
+        let e = media(&link, "steam-900002", "s2", MediaSize::Full, "", false).unwrap_err();
         assert_eq!(e.kind(), "net.rate_limited");
         link.hello.protocol.minor = 7;
         assert!(!can_media(&link));
         link.hello.protocol.minor = 8;
         link.hello.features.clear();
         assert!(!can_media(&link));
+    }
+
+    #[test]
+    fn a_trailer_by_id_is_followed_only_from_protocol_1_9() {
+        let mut link = fake();
+        assert!(can_movies(&link));
+        let follow = |game: &str, movie: &str| {
+            follow_movie(
+                &link,
+                game,
+                movie,
+                "en",
+                TRAILER_WAIT,
+                &|| false,
+                &mut |_| {},
+            )
+        };
+        // The second of Lantern Tide's trailers cannot be had; an id the game does not list
+        // and a game without trailers are refused.
+        assert_eq!(
+            follow("steam-900001", "m2").unwrap_err().kind(),
+            "net.unavailable"
+        );
+        for (game, movie) in [
+            ("steam-900001", "m3"),
+            ("steam-900001", "s0"),
+            ("steam-900001", "https://example.test/a.m3u8"),
+            ("steam-900002", "m1"),
+        ] {
+            let e = follow(game, movie).unwrap_err();
+            assert_eq!(e.kind(), "rpc.invalid_params", "{game} {movie}");
+        }
+        // The first one: the dusk clip when the test has the clips, else none, never an error.
+        let first = follow("steam-900001", "m1").unwrap();
+        assert!(first.is_final(), "{first:?}");
+        link.hello.protocol.minor = 8;
+        assert!(!can_movies(&link));
+        link.hello.protocol.minor = 9;
+        link.hello.features.retain(|f| f != FEATURE_MOVIES);
+        assert!(!can_movies(&link));
     }
 
     #[test]

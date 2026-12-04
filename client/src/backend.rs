@@ -102,6 +102,9 @@ pub mod qobject {
         // The daemon gives the About tab's screenshots and trailers' stills as local files
         // (`game.media`; protocol 1.8, feature `media`).
         #[qproperty(bool, can_media, cxx_name = "canMedia")]
+        // The daemon plays the About tab's trailers by id (`game.trailer`'s `movie`; protocol
+        // 1.9, feature `movies`).
+        #[qproperty(bool, can_movies, cxx_name = "canMovies")]
         // Counts the times the library was loaded again (a scan may change which games are
         // installed): QML reads it so what depends on `isInstalled` is worked out again.
         #[qproperty(i32, library_revision, cxx_name = "libraryRevision")]
@@ -177,6 +180,22 @@ pub mod qobject {
             media_id: QString,
             size: QString,
             path: QString,
+            error_kind: QString,
+        );
+
+        /// What `requestMovie` learnt of the trailer it follows (its `ticket`), each time it
+        /// changes: `state` as `trailerState`'s ("pending", "partial", "complete", "none",
+        /// "stalled") or "error", when `error_kind` says why there is none (the machine key
+        /// the window translates: `net.unavailable`, `net.rate_limited`, ...). `url` is a URL
+        /// the player may open, "" otherwise; `progress` 0 to 100, -1 when unknown.
+        #[qsignal]
+        #[cxx_name = "movieState"]
+        fn movie_state(
+            self: Pin<&mut Backend>,
+            ticket: i32,
+            url: QString,
+            state: QString,
+            progress: i32,
             error_kind: QString,
         );
 
@@ -496,7 +515,8 @@ pub mod qobject {
         /// `size` "thumb" or "full", `lang` the tag `requestAbout` was asked with. The window
         /// sends no URL and opens no connection; answers with `mediaReady`, also when it
         /// cannot ask. It may take seconds (the daemon downloads the picture) and many asks
-        /// may be open at once.
+        /// may be open at once. `retry`: the user asked for it again (a daemon of 1.9 then
+        /// forgets a failure it remembered of it).
         #[qinvokable]
         #[cxx_name = "requestMedia"]
         fn request_media(
@@ -505,7 +525,34 @@ pub mod qobject {
             media_id: &QString,
             size: &QString,
             lang: &QString,
+            retry: bool,
         );
+
+        /// Follows one of the About tab's trailers (`game.trailer` with `movie`, protocol 1.9):
+        /// `movie_id` is an id from `aboutReady`'s `movies` (`m<n>`), `lang` the tag
+        /// `requestAbout` was asked with. Returns a ticket (more than 0) that `movieState`
+        /// names, until a final state ("complete", "none", "error") or "stalled", or until
+        /// `stopMovie`. A daemon without the feature: "error" with `link.unsupported`.
+        #[qinvokable]
+        #[cxx_name = "requestMovie"]
+        fn request_movie(
+            self: Pin<&mut Backend>,
+            id: &QString,
+            movie_id: &QString,
+            lang: &QString,
+        ) -> i32;
+
+        /// Stops following the trailer of `ticket`: no more `movieState` for it, no more
+        /// asks (the daemon stops a download nobody follows).
+        #[qinvokable]
+        #[cxx_name = "stopMovie"]
+        fn stop_movie(self: Pin<&mut Backend>, ticket: i32);
+
+        /// How many of the About tab's trailers are being followed now (the smoke test: none
+        /// once the viewer closed and the pointer left the tiles).
+        #[qinvokable]
+        #[cxx_name = "moviesFollowed"]
+        fn movies_followed(self: &Backend) -> i32;
 
         /// Asks the daemon for the game's trailer (`game.trailer`, each time the game page
         /// opens); follows it with `trailerState` until it is complete or none, or ends with
@@ -748,7 +795,8 @@ pub mod qobject {
         /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): one mouse event at
         /// `x`, `y` in window coordinates; `kind` 0 moves (no button held), 1 presses the left
         /// button, 2 releases it, 3 moves with the left button held, 4 is the second press of
-        /// a double click, 5 presses the right button, 6 releases it.
+        /// a double click, 5 presses the right button, 6 releases it, 7 presses the side button
+        /// "back", 8 releases it.
         #[qinvokable]
         #[cxx_name = "smokePointer"]
         fn smoke_pointer(self: &Backend, kind: i32, x: f64, y: f64);
@@ -974,6 +1022,7 @@ pub struct BackendRust {
     can_about: bool,
     can_open_folder: bool,
     can_media: bool,
+    can_movies: bool,
     library_revision: i32,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
@@ -995,6 +1044,11 @@ pub struct BackendRust {
     /// Games whose trailer is being followed now, each with its flag: set, that follower
     /// stops (the page opened again and asks anew).
     trailers_asked: HashMap<String, Arc<AtomicBool>>,
+    /// The About tab's trailers being followed now (`requestMovie`), by ticket, each with
+    /// its flag: set, that follower stops.
+    movies_asked: HashMap<i32, Arc<AtomicBool>>,
+    /// The last ticket handed out.
+    movie_ticket: i32,
     /// Games whose launch now takes no copy of the saves (the daemon said `copy: false`,
     /// protocol 1.6): the window then never says a copy is being made, and words the
     /// launch's failures without one.
@@ -1054,6 +1108,7 @@ impl Default for BackendRust {
             can_about: false,
             can_open_folder: false,
             can_media: false,
+            can_movies: false,
             library_revision: 0,
             setting_queue: None,
             hide_not_installed: false,
@@ -1065,6 +1120,8 @@ impl Default for BackendRust {
             sort: SORT_BY_NAME,
             link: None,
             trailers_asked: HashMap::new(),
+            movies_asked: HashMap::new(),
+            movie_ticket: 0,
             launches_without_copy: std::collections::HashSet::new(),
             cover_seeds: HashMap::new(),
             seed_worker: None,
@@ -1080,6 +1137,25 @@ impl Default for BackendRust {
 /// be opened, kept even if the listing failed, so Try again reuses it) and the rows with
 /// the listing's `state_seq`, or the error kind.
 type LoadResult = (Option<Link>, Result<(Vec<Row>, u64), String>);
+
+/// A trailer's state as a page gets it: (URL, state, progress). Only a location the window
+/// plays (`trailer_url`); anything else is none.
+fn shown_trailer(state: &TrailerState) -> (String, &'static str, i32) {
+    let percent = |p: &Option<u8>| p.map_or(-1, i32::from);
+    let url = |path: &str| library_rows::trailer_url(path).unwrap_or_default();
+    match state {
+        TrailerState::Pending(p) => (String::new(), "pending", percent(p)),
+        TrailerState::Partial { path, progress } => match url(path) {
+            u if u.is_empty() => (u, "none", -1),
+            u => (u, "partial", percent(progress)),
+        },
+        TrailerState::Complete(path) => match url(path) {
+            u if u.is_empty() => (u, "none", -1),
+            u => (u, "complete", -1),
+        },
+        TrailerState::None => (String::new(), "none", -1),
+    }
+}
 
 fn to_i32(n: usize) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
@@ -1552,6 +1628,10 @@ impl qobject::Backend {
             .link
             .as_ref()
             .is_some_and(|link| !link.client.is_closed() && daemon_link::can_media(link));
+        let can_movies = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && daemon_link::can_movies(link));
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -1587,6 +1667,7 @@ impl qobject::Backend {
         self.as_mut().set_can_about(can_about);
         self.as_mut().set_can_open_folder(can_open_folder);
         self.as_mut().set_can_media(can_media);
+        self.as_mut().set_can_movies(can_movies);
         let revision = self.library_revision.saturating_add(1);
         self.as_mut().set_library_revision(revision);
         let count = to_i32(self.visible.len());
@@ -2548,6 +2629,7 @@ impl qobject::Backend {
         media_id: &QString,
         size: &QString,
         lang: &QString,
+        retry: bool,
     ) {
         let (qid, qmedia, qsize) = (id.clone(), media_id.clone(), size.clone());
         let (id, media_id, lang) = (id.to_string(), media_id.to_string(), lang.to_string());
@@ -2575,7 +2657,8 @@ impl qobject::Backend {
         let spawned = std::thread::Builder::new()
             .name("game media".into())
             .spawn(move || {
-                let (path, error) = match daemon_link::media(&link, &id, &media_id, size, &lang) {
+                let answer = daemon_link::media(&link, &id, &media_id, size, &lang, retry);
+                let (path, error) = match answer {
                     Ok(answer) => (answer.path, String::new()),
                     Err(e) => {
                         crate::log(&format!("game media failed: {}", e.kind()));
@@ -2614,24 +2697,6 @@ impl qobject::Backend {
         {
             earlier.store(true, Ordering::Release);
         }
-        /// A state as the page gets it: (URL, state, progress). Only a location the
-        /// window plays (`trailer_url`); anything else is none.
-        fn shown(state: &TrailerState) -> (String, &'static str, i32) {
-            let percent = |p: &Option<u8>| p.map_or(-1, i32::from);
-            let url = |path: &str| library_rows::trailer_url(path).unwrap_or_default();
-            match state {
-                TrailerState::Pending(p) => (String::new(), "pending", percent(p)),
-                TrailerState::Partial { path, progress } => match url(path) {
-                    u if u.is_empty() => (u, "none", -1),
-                    u => (u, "partial", percent(progress)),
-                },
-                TrailerState::Complete(path) => match url(path) {
-                    u if u.is_empty() => (u, "none", -1),
-                    u => (u, "complete", -1),
-                },
-                TrailerState::None => (String::new(), "none", -1),
-            }
-        }
         let qt = self.qt_thread();
         let asked = id.clone();
         let spawned = std::thread::Builder::new()
@@ -2658,7 +2723,7 @@ impl qobject::Backend {
                 };
                 let mut report = |state: &TrailerState| {
                     if !stop.load(Ordering::Acquire) {
-                        send(shown(state), false);
+                        send(shown_trailer(state), false);
                     }
                 };
                 let stopped = || stop.load(Ordering::Acquire);
@@ -2669,7 +2734,7 @@ impl qobject::Backend {
                     &stopped,
                     &mut report,
                 ) {
-                    Ok(last) if last.is_final() => shown(&last),
+                    Ok(last) if last.is_final() => shown_trailer(&last),
                     // The wait ran out (or the page was closed): no more news. The page
                     // keeps what plays and hides its indicator (red team I4).
                     Ok(_) => (String::new(), "stalled", -1),
@@ -2690,6 +2755,113 @@ impl qobject::Backend {
                 -1,
             );
         }
+    }
+
+    pub fn request_movie(
+        mut self: Pin<&mut Self>,
+        id: &QString,
+        movie_id: &QString,
+        lang: &QString,
+    ) -> i32 {
+        let ticket = self.movie_ticket.checked_add(1).unwrap_or(1).max(1);
+        self.as_mut().rust_mut().movie_ticket = ticket;
+        let link = self
+            .link
+            .clone()
+            .filter(|link| !link.client.is_closed() && self.can_movies);
+        let Some(link) = link else {
+            // Answered once the caller has its ticket.
+            let qt = self.qt_thread();
+            let _ = qt.queue(move |this| {
+                this.movie_state(
+                    ticket,
+                    QString::default(),
+                    QString::from("error"),
+                    -1,
+                    QString::from("link.unsupported"),
+                );
+            });
+            return ticket;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        self.as_mut()
+            .rust_mut()
+            .movies_asked
+            .insert(ticket, Arc::clone(&stop));
+        let (id, movie, lang) = (id.to_string(), movie_id.to_string(), lang.to_string());
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game movie".into())
+            .spawn(move || {
+                // Sends one state, unless this follower was stopped; `last` also ends it.
+                let send = |state: (String, &'static str, i32), error: String, last: bool| {
+                    let stop = Arc::clone(&stop);
+                    let (url, kind, progress) = state;
+                    let _ = qt.queue(move |mut this| {
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if last {
+                            this.as_mut().rust_mut().movies_asked.remove(&ticket);
+                        }
+                        this.movie_state(
+                            ticket,
+                            QString::from(&url),
+                            QString::from(kind),
+                            progress,
+                            QString::from(&error),
+                        );
+                    });
+                };
+                let mut report = |state: &TrailerState| {
+                    if !stop.load(Ordering::Acquire) {
+                        send(shown_trailer(state), String::new(), false);
+                    }
+                };
+                let stopped = || stop.load(Ordering::Acquire);
+                let followed = daemon_link::follow_movie(
+                    &link,
+                    &id,
+                    &movie,
+                    &lang,
+                    daemon_link::TRAILER_WAIT,
+                    &stopped,
+                    &mut report,
+                );
+                match followed {
+                    Ok(last) if last.is_final() => send(shown_trailer(&last), String::new(), true),
+                    Ok(_) => send((String::new(), "stalled", -1), String::new(), true),
+                    Err(e) => {
+                        // The machine key only: no game id, no URL.
+                        crate::log(&format!("movie lookup failed: {}", e.kind()));
+                        send((String::new(), "error", -1), e.kind(), true);
+                    }
+                }
+            });
+        if spawned.is_err() {
+            self.as_mut().rust_mut().movies_asked.remove(&ticket);
+            let qt = self.qt_thread();
+            let _ = qt.queue(move |this| {
+                this.movie_state(
+                    ticket,
+                    QString::default(),
+                    QString::from("error"),
+                    -1,
+                    QString::from("rpc.internal"),
+                );
+            });
+        }
+        ticket
+    }
+
+    pub fn stop_movie(mut self: Pin<&mut Self>, ticket: i32) {
+        if let Some(stop) = self.as_mut().rust_mut().movies_asked.remove(&ticket) {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn movies_followed(&self) -> i32 {
+        to_i32(self.movies_asked.len())
     }
 
     pub fn stop_trailers(mut self: Pin<&mut Self>) {

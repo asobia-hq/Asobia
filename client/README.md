@@ -65,8 +65,11 @@ client/
     parts/WindowControls.qml minimise, maximise or restore, close
     parts/GameTabs.qml      the game page's tabs: About, History, Saves (GameAbout, GameHistory, GameSaves)
     parts/GameShots.qml     About's screenshots: a mosaic (ShotTile), "All N" unfolds it in place
-    parts/MediaViewer.qml   the screenshot viewer over the window: one large, or all at once
+    parts/MediaViewer.qml   the screenshot and trailer viewer over the window: one large, or all at once
     parts/MediaPictures.qml a game's pictures asked from the daemon by id (game.media), a few at a time
+    parts/MovieFollower.qml one of About's trailers followed by id (game.trailer's movie)
+    parts/TrailerView.qml   a trailer in the viewer: its still, then the video with sound and controls
+    parts/TrailerPlayer.qml its player (Qt Multimedia, loaded only while a trailer plays there)
     parts/SaveCopies.qml    one game's save copies and their actions (the Saves page and the Saves tab)
     parts/CopyList.qml      those copies as rows, with Pin and Put back (asked first)
   kit/                      crate asobia-ui-kit: QML module Asobia.Kit, the design system
@@ -270,6 +273,17 @@ neighbours), arrows, keys, the wheel and a swipe to move, a strip of small pictu
 once" for a grid of all. Esc goes back from a picture of the grid to the grid, then closes;
 the keyboard goes back to the tile. Closed, the viewer keeps nothing (a Loader), and the
 page's trailer stops while it covers the page.
+
+The store's trailers come first in the mosaic (protocol 1.9, `game.trailer` with `movie`): the
+first one on the big tile, each with its still and a play badge. While the pointer rests on one,
+its trailer plays in the tile, muted, but only while trailers play by themselves (`trailers.play`,
+no less motion). Opened, it plays in the viewer with its sound, shown plainly (square corners:
+`Theme.viewerVideoCorner`), with play and pause (also Space), a seek bar and the sound; only
+the item shown plays, anything else lets its player go. It plays even with `trailers.play` off
+(the user asked for it); with `trailers.download` off one not downloaded yet says so. The
+viewer also pages by dragging the picture with the left button, by a sideways or tilted wheel,
+and the mouse's back button is Esc there. The smoke test and the probes are muted
+(`ASOBIA_SMOKE`), and check it.
 
 ### The smoke test
 

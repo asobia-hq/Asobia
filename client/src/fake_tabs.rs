@@ -11,12 +11,12 @@
 //! | Saltwind Harbor (`steam-900005`) | three short sessions | `net.unavailable` |
 //! | the other games | three short sessions | Steam games: text; others: none |
 //!
-//! | Game | `game.about` media | `game.media` |
-//! |---|---|---|
-//! | Lantern Tide | 6 screenshots (one ultrawide) and 2 trailers | all answer; `s4` after 1.5 s |
-//! | Paper Comet | 3 screenshots, no trailer | `s1` is `net.unavailable`, `s2` `net.rate_limited` |
-//! | the hostile mode's markup game | 30 screenshots and 10 trailers with odd names | all answer |
-//! | the other games | none | `rpc.invalid_params` |
+//! | Game | `game.about` media | `game.media` | `game.trailer` with `movie` (1.9) |
+//! |---|---|---|---|
+//! | Lantern Tide | 6 screenshots (one ultrawide) and 2 trailers | all answer; `s2` after 1.5 s | `m1` plays (a growing stream of its own, else the dusk clip), `m2` is `net.unavailable` |
+//! | Paper Comet | 3 screenshots, no trailer | `s1` is `net.unavailable`, `s2` `net.rate_limited` | `rpc.invalid_params` |
+//! | the hostile mode's markup game | 30 screenshots and 10 trailers with odd names | all answer | a URL the window must not play |
+//! | the other games | none | `rpc.invalid_params` | `rpc.invalid_params` |
 //!
 //! `game.open_folder` records the game it is asked about and opens nothing. An installed game
 //! answers `{}`; a game that is not installed `library.not_installed`; in the `hostile` mode
@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use asobia_rpc::error::codes;
 use asobia_rpc::method::NoResult;
 use asobia_rpc::methods::GameRef;
-use asobia_rpc::methods::library::{GameOpenFolder, GameSummary};
+use asobia_rpc::methods::library::{GameOpenFolder, GameSummary, GameTrailerResult};
 use asobia_rpc::methods::tabs::{
     AboutText, GameAbout, GameAboutParams, GameAboutResult, GameMedia, GameMediaParams,
     GameMediaResult, GameSessions, GameSessionsParams, GameSessionsResult, MediaSize, MovieRef,
@@ -239,7 +239,7 @@ fn about(game: &GameSummary, mode: Mode, lang: Option<&str>) -> Result<GameAbout
 /// The game with three screenshots, one of which fails and one is rate limited.
 const MEDIA_ERRORS: &str = "steam-900002";
 /// The picture that answers late (to see the window wait).
-const SLOW_PICTURE: (&str, u32) = ("steam-900001", 4);
+const SLOW_PICTURE: (&str, u32) = ("steam-900001", 2);
 
 /// How the made-up screenshot `n` of a game is shaped: (w, h) of the full picture.
 fn shot_shape(n: u32) -> (u32, u32) {
@@ -286,6 +286,37 @@ fn media_list(id: &str, mode: Mode) -> (Vec<ScreenshotRef>, Vec<MovieRef>) {
         ),
         MEDIA_ERRORS => (shots(3), Vec::new()),
         _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// `game.trailer` of one of a game's trailers by id (protocol 1.9): Lantern Tide's first
+/// plays `stream` (a growing download of its own, else the dusk clip), its second fails as a
+/// download does; the hostile game's answer a location the window must refuse.
+pub fn movie(
+    game: &GameSummary,
+    mode: Mode,
+    movie: &str,
+    stream: Option<&Arc<crate::fake_stream::FakeStream>>,
+) -> Result<GameTrailerResult, RpcError> {
+    let (_, movies) = media_list(&game.id.0, mode);
+    if !movies.iter().any(|m| m.id == movie) {
+        return Err(RpcError::new(codes::INVALID_PARAMS));
+    }
+    if mode == Mode::Hostile && game.id.0 == HOSTILE_MARKUP_ID {
+        return Ok(GameTrailerResult {
+            trailer: Some("https://video.akamai.steamstatic.com/t/movie.m3u8".into()),
+            ..GameTrailerResult::default()
+        });
+    }
+    match movie {
+        "m1" => match stream {
+            Some(stream) => Ok(stream.answer()),
+            None => Ok(GameTrailerResult {
+                trailer: crate::fake_daemon::trailer_clip("dusk.mp4"),
+                ..GameTrailerResult::default()
+            }),
+        },
+        _ => Err(RpcError::new(codes::NET_UNAVAILABLE)),
     }
 }
 

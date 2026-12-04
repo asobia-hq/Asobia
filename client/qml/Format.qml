@@ -200,6 +200,23 @@ QtObject {
         return time !== "" ? who + " · " + time : who
     }
 
+    // A trailer's time in milliseconds as "1:05" (minutes and seconds; "1:02:05" past an hour).
+    function clock(ms) {
+        const all = Math.max(0, Math.floor((Number(ms) || 0) / 1000))
+        const h = Math.floor(all / 3600), m = Math.floor(all / 60) % 60, sec = all % 60
+        const two = n => (n < 10 ? "0" : "") + n
+        return h > 0 ? h + ":" + two(m) + ":" + two(sec) : m + ":" + two(sec)
+    }
+
+    // One of the store's trailers of a game by its name ("Trailer: Launch trailer"), or just
+    // "Trailer" when the store gives none. The name is the daemon's plain text, joined, never
+    // passed through arg().
+    function trailerName(name) {
+        //% "Trailer"
+        const word = qsTrId("game.media.trailer")
+        return name ? word + ": " + name : word
+    }
+
     // A local file's path as the daemon gives it (with backslashes on Windows) as a file URL
     // an Image reads: each part of the path escaped, a drive letter kept.
     function fileUrl(path) {

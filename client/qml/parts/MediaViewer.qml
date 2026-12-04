@@ -3,17 +3,26 @@ import QtQuick
 import Asobia.Kit
 import Asobia.App
 
-// The screenshot viewer over the whole window (Main.qml; opened by the About tab's mosaic,
-// parts/GameShots.qml): a dark scrim, the picture large in the middle (fitted inside, with
+// The screenshot and trailer viewer over the whole window (Main.qml; opened by the About tab's
+// mosaic, parts/GameShots.qml): a dark scrim, the picture large in the middle (fitted inside, with
 // room for the controls), arrows at the sides, "3 of 12" at the top, a strip of small pictures
 // at the bottom with the one shown marked, and a close button. "All at once" turns it into a
 // grid of every picture; a click on one shows it large, and Esc goes back to the grid. Esc
 // otherwise closes, as does a click on the scrim (not on the picture). The keyboard goes back
 // to the tile it opened from.
 //
-// Moving: the arrows (buttons and keys, Home and End), a mouse wheel notch, a touchpad swipe
-// (sideways or up and down: one picture per swipe), a click in the strip. The pictures slide
-// on a spring; with less motion they change at once.
+// Moving: the arrows (buttons and keys, Home and End), a mouse wheel notch, a sideways wheel or
+// a tilted one, a touchpad swipe (sideways or up and down: one picture per swipe), a click in
+// the strip, and dragging the picture sideways with the left button held: it follows the
+// pointer, and a drag long or fast enough goes on to the next one, any other springs back.
+// The pictures slide on a spring; with less motion they change at once. The mouse's side
+// button "back" is Esc: from a picture of the grid back to the grid, else closed (the page
+// under it never gets it).
+//
+// Trailers (protocol 1.9, parts/TrailerView.qml): one plays in its place with its sound, after
+// the user opened it, with play and pause (also Space), a seek bar and the sound. It plays
+// only while it is the one shown and the viewer is at rest; any other item, the grid or closing
+// stops it and lets its player go. The page's own trailer stays paused meanwhile (Game.covered).
 //
 // Opening: the picture grows out of its tile into place on a spring while the scrim fades in,
 // and on closing it flies back into the tile of the picture shown, when that tile is on screen
@@ -30,9 +39,16 @@ FocusScope {
     id: viewer
 
     required property var backend
-    // What show() was given: { gameId, lang, shots: [{ id, w?, h? }], index, mosaic (the
-    // About tab's parts/GameShots.qml: its pictures, tileRect(i) and focusTile(i)) }.
+    // What show() was given: { gameId, lang, shots: [{ kind, id, pic, w?, h?, name? }], index,
+    // mosaic (the About tab's parts/GameShots.qml: its pictures, tileRect(i) and focusTile(i)) }.
     property var args: null
+    // The setting `trailers.download` (Main.qml): a trailer not downloaded yet cannot come.
+    property bool downloadsOn: true
+    // The smoke test and the probes make no sound, ever.
+    readonly property bool forceMute: backend.env("ASOBIA_SMOKE") !== ""
+    // The trailers' sound, kept from one trailer to the next while the window runs.
+    property bool muted: false
+    property real volume: 1
     // The mosaic it was opened from (null once that is gone).
     readonly property Item mosaic: args && args.mosaic ? args.mosaic : null
     // Open, or opening; false while it closes and once closed.
@@ -131,6 +147,7 @@ FocusScope {
 
             readonly property var shots: viewer.args ? viewer.args.shots : []
             readonly property int count: shots.length
+            readonly property int movieCount: shots.filter(x => x.kind === "movie").length
             // The picture shown.
             property int index: 0
             // "picture" (one large) or "grid" (all at once).
@@ -139,6 +156,8 @@ FocusScope {
             property bool fromGrid: false
             // The grid was shown once (it is made then, not before).
             property bool gridMade: false
+            // begin() has placed it on the item it opened on: until then no trailer starts.
+            property bool begun: false
             readonly property alias pictures: pictures
             readonly property alias closeButton: closeButton
             readonly property alias allButton: allButton
@@ -152,7 +171,7 @@ FocusScope {
 
             anchors.fill: parent
             Accessible.role: Accessible.Dialog
-            Accessible.name: qsTrId("game.media.shots")
+            Accessible.name: movieCount > 0 ? qsTrId("game.media.shots_trailers") : qsTrId("game.media.shots")
 
             MediaPictures {
                 id: pictures
@@ -174,9 +193,23 @@ FocusScope {
                 if (viewer.mosaic)
                     pictures.adopt(viewer.mosaic.pictures)
                 forceActiveFocus(Qt.OtherFocusReason)
+                begun = true
             }
             function nameOf(i) {
-                return qsTrId("game.media.shot").arg(i + 1).arg(count)
+                const item = shots[i]
+                if (item && item.kind === "movie")
+                    return Format.trailerName(item.name)
+                return qsTrId("game.media.shot").arg(i + 1 - movieCount).arg(count - movieCount)
+            }
+            // The picture of item `i`: a screenshot itself, a trailer's still ("" for none).
+            function picOf(i) {
+                const item = i >= 0 && i < count ? shots[i] : null
+                return item ? String(item.pic !== undefined ? item.pic : item.id) : ""
+            }
+            // The trailer shown now (its TrailerView), or null.
+            readonly property Item trailer: {
+                const s = slotOf(index)
+                return s && s.isMovie ? s.trailerItem : null
             }
             // The slot holding picture `i`, and the grid's tile of it (null when not made).
             function slotOf(i) {
@@ -231,7 +264,8 @@ FocusScope {
                 fromGrid = back
                 stage.forceActiveFocus(Qt.OtherFocusReason)
             }
-            // Esc: from a picture opened in the grid back to the grid, otherwise closed.
+            // Esc (and the mouse's back button): from a picture opened in the grid back to the
+            // grid, otherwise closed.
             function back() {
                 if (mode === "picture" && fromGrid) {
                     showGrid()
@@ -251,6 +285,43 @@ FocusScope {
                 epsilon: 0.002
                 target: stage.index
                 onTargetChanged: if (Theme.reducedMotion) snap()
+            }
+            // Where the pictures stand, in items: the spring's place less a drag under way.
+            readonly property real shownPos: pos.value - dragX / Math.max(1, width)
+            // A drag of the picture with the left button: it follows the pointer (`dragX`, px),
+            // and when it is let go, the spring takes over from there.
+            property real dragX: 0
+            property bool dragging: false
+            // The last drags, for the smoke test: how far and whether it went on.
+            property int drags: 0
+            function dragMove(tx) {
+                if (mode !== "picture")
+                    return
+                dragging = true
+                const beyond = (index === 0 && tx > 0) || (index === count - 1 && tx < 0)
+                dragX = beyond ? tx * Theme.viewerEdgeResist : tx
+            }
+            function dragEnd(tx, vx) {
+                if (!dragging)
+                    return
+                const w = Math.max(1, width)
+                // The spring goes on from where the picture is, as fast as the pointer went.
+                pos.value = shownPos
+                pos.velocity = -vx / w
+                dragX = 0
+                dragging = false
+                drags += 1
+                const far = Math.abs(tx) > w * Theme.viewerDragCommit
+                const fast = Math.abs(vx) > Theme.viewerDragFling && Math.sign(vx) === Math.sign(tx) && Math.abs(tx) > 8
+                let to = index
+                if (far || fast)
+                    to = Math.max(0, Math.min(count - 1, index + (tx < 0 ? 1 : -1)))
+                if (to !== index)
+                    go(to)
+                if (Theme.reducedMotion)
+                    pos.snap()
+                else
+                    pos.kick()
             }
             // A touchpad swipe: its travel adds up to one step, then it waits for the swipe to end.
             property real swipe: 0
@@ -300,6 +371,12 @@ FocusScope {
                 case Qt.Key_Right: go(index + 1); break
                 case Qt.Key_Home: go(0); break
                 case Qt.Key_End: go(count - 1); break
+                // A trailer: play and pause.
+                case Qt.Key_Space:
+                    if (!trailer)
+                        return
+                    trailer.toggle()
+                    break
                 default: return
                 }
                 event.accepted = true
@@ -327,10 +404,12 @@ FocusScope {
             }
 
             // ---- the scrim: takes every press, wheel turn and hover from what lies under it
+            // The mouse's back button is Esc, wherever it is pressed in the viewer (no control
+            // takes that button, so it comes here).
             TapHandler {
-                acceptedButtons: Qt.AllButtons
+                acceptedButtons: Qt.BackButton
                 gesturePolicy: TapHandler.WithinBounds
-                onTapped: viewer.close()
+                onTapped: stage.back()
             }
             MouseArea {
                 anchors.fill: parent
@@ -343,6 +422,64 @@ FocusScope {
                 Rectangle {
                     anchors.fill: parent
                     color: Theme.alpha(Theme.scrim, Theme.viewerScrim * Math.max(0, Math.min(1, fade.value)))
+                }
+            }
+            // Under the pictures and the controls, over the scrim: a press on the picture or the
+            // scrim lands here (the pictures take none themselves, the controls take theirs).
+            // A drag with the left button pages; a click on the scrim closes, one on the picture
+            // shown stays on it. A MouseArea and not a DragHandler: a DragHandler here took
+            // the presses meant for the controls over it (the smoke test, 04.12.2026).
+            MouseArea {
+                id: dragLayer
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                // Where the left press began, and the pointer's last two places in time (for
+                // how fast it went when it is let go).
+                property real startX: 0
+                property real lastX: 0
+                property real lastT: 0
+                property real speed: 0
+                property bool moved: false
+                onPressed: mouse => {
+                    startX = mouse.x
+                    lastX = mouse.x
+                    lastT = Date.now()
+                    speed = 0
+                    moved = false
+                }
+                onPositionChanged: mouse => {
+                    if (!(mouse.buttons & Qt.LeftButton) || stage.mode !== "picture")
+                        return
+                    const tx = mouse.x - startX
+                    if (!moved && Math.abs(tx) < Qt.styleHints.startDragDistance)
+                        return
+                    moved = true
+                    const now = Date.now()
+                    if (now > lastT)
+                        speed = (mouse.x - lastX) * 1000 / (now - lastT)
+                    lastX = mouse.x
+                    lastT = now
+                    stage.dragMove(tx)
+                }
+                onReleased: mouse => {
+                    if (moved) {
+                        // A pointer that rested before it was let go has no speed left.
+                        const still = Date.now() - lastT > 100
+                        stage.dragEnd(mouse.x - startX, still ? 0 : speed)
+                    }
+                }
+                onCanceled: {
+                    if (moved)
+                        stage.dragEnd(0, 0)
+                }
+                onClicked: mouse => {
+                    if (moved)
+                        return
+                    const box = stage.fitOf(stage.index)
+                    const onPicture = stage.mode === "picture" && mouse.x >= box.x && mouse.x < box.x + box.width
+                                      && mouse.y >= box.y && mouse.y < box.y + box.height
+                    if (!onPicture)
+                        viewer.close()
                 }
             }
 
@@ -370,30 +507,41 @@ FocusScope {
                         required property int index
                         readonly property int at: stage.index - 1 + ((index - stage.index + 1) % 3 + 3) % 3
                         readonly property var shot: at >= 0 && at < stage.count ? stage.shots[at] : null
-                        readonly property string shotId: shot ? String(shot.id) : ""
+                        readonly property bool isMovie: shot !== null && shot.kind === "movie"
+                        // The picture it shows: a screenshot, or a trailer's still (its poster).
+                        readonly property string shotId: shot ? stage.picOf(at) : ""
                         readonly property bool current: at === stage.index
+                        readonly property Item trailerItem: trailerLoader.item
                         readonly property rect box: stage.fitOf(at)
                         readonly property string thumbPath: shot ? pictures.path(shotId, "thumb") : ""
-                        readonly property string fullPath: shot ? pictures.path(shotId, "full") : ""
-                        readonly property string fullState: shot ? pictures.state(shotId, "full") : ""
-                        readonly property string thumbState: shot ? pictures.state(shotId, "thumb") : ""
+                        readonly property string fullPath: shot && !isMovie ? pictures.path(shotId, "full") : ""
+                        readonly property string fullState: shot && !isMovie ? pictures.state(shotId, "full") : ""
+                        readonly property string thumbState: shot && shotId !== "" ? pictures.state(shotId, "thumb") : ""
                         readonly property bool fullShown: full.status === Image.Ready && fullIn.value > 0.99
                         readonly property bool thumbShown: thumb.status === Image.Ready
-                        readonly property bool failed: fullState === "failed" && thumbState !== "ready"
+                        readonly property bool failed: !isMovie && fullState === "failed" && thumbState !== "ready"
                         readonly property alias frame: frame
+                        // At rest: the trailer's corners are the token's, a picture's cornerLarge.
+                        readonly property real restRadius: isMovie ? Theme.viewerVideoCorner : Theme.cornerLarge
 
                         width: stage.width
                         height: stage.height
-                        x: Math.round((at - pos.value) * stage.width)
-                        visible: shot !== null && Math.abs(at - pos.value) < 1
+                        x: Math.round((at - stage.shownPos) * stage.width)
+                        visible: shot !== null && Math.abs(at - stage.shownPos) < 1
 
+                        // Worked out afresh here: when the slot takes another item, its bindings
+                        // (the kind, the picture) change one after another, in no set order.
                         function ask() {
-                            if (!shot)
+                            const item = slot.at >= 0 && slot.at < stage.count ? stage.shots[slot.at] : null
+                            const id = stage.picOf(slot.at)
+                            if (!item || id === "")
                                 return
-                            pictures.want(shotId, "thumb", true)
-                            pictures.want(shotId, "full", current)
+                            pictures.want(id, "thumb", true)
+                            if (item.kind !== "movie")
+                                pictures.want(id, "full", slot.at === stage.index)
                         }
                         onShotIdChanged: ask()
+                        onAtChanged: ask()
                         onCurrentChanged: ask()
                         Component.onCompleted: ask()
 
@@ -427,29 +575,47 @@ FocusScope {
                             Accessible.name: slot.current ? stage.nameOf(slot.at) : ""
                             // The corner on screen: the tile's while it flies, the viewer's at rest.
                             readonly property real radius: {
-                                const r = slot.from ? slot.from.radius + (Theme.cornerLarge - slot.from.radius) * Math.min(1, slot.k)
-                                                    : Theme.cornerLarge
+                                const r = slot.from ? slot.from.radius + (slot.restRadius - slot.from.radius) * Math.min(1, slot.k)
+                                                    : slot.restRadius
                                 return Math.max(0, r / Math.max(0.05, slot.s))
                             }
 
-                            // A press on the picture stays on it (a press on the scrim closes).
-                            TapHandler {
-                                acceptedButtons: Qt.AllButtons
-                                gesturePolicy: TapHandler.WithinBounds
-                            }
+                            // Presses go through to the drag layer under it (a drag pages, a
+                            // click on the picture stays on it); a trailer's controls take theirs.
                             Surface {
                                 anchors.fill: parent
                                 role: "surfaceContainerHigh"
                                 radius: frame.radius
-                                visible: !slot.thumbShown && !slot.fullShown
+                                visible: !slot.isMovie && !slot.thumbShown && !slot.fullShown
                             }
                             RoundedImage {
                                 id: thumb
                                 anchors.fill: parent
                                 radius: frame.radius
                                 fade: false
-                                source: slot.thumbPath
+                                source: slot.isMovie ? "" : slot.thumbPath
                                 visible: !slot.fullShown && status === Image.Ready
+                            }
+                            // A trailer: its still, then the trailer with its sound and controls.
+                            Loader {
+                                id: trailerLoader
+                                anchors.fill: parent
+                                active: slot.isMovie
+                                sourceComponent: TrailerView {
+                                    backend: viewer.backend
+                                    gameId: viewer.args ? viewer.args.gameId : ""
+                                    lang: viewer.args ? viewer.args.lang : "en"
+                                    item: slot.shot
+                                    live: slot.current && stage.begun && viewer.open && viewer.settled && stage.mode === "picture"
+                                    radius: frame.radius
+                                    stillPath: slot.thumbPath
+                                    downloadsOn: viewer.downloadsOn
+                                    forceMute: viewer.forceMute
+                                    muted: viewer.muted
+                                    volume: viewer.volume
+                                    onMutedChanged: viewer.muted = muted
+                                    onVolumeChanged: viewer.volume = volume
+                                }
                             }
                             RoundedImage {
                                 id: full
@@ -477,7 +643,7 @@ FocusScope {
                             LoadingIndicator {
                                 anchors.centerIn: parent
                                 size: 48
-                                visible: slot.current && !slot.thumbShown && !slot.fullShown && !slot.failed && loadingGrace.passed
+                                visible: slot.current && !slot.isMovie && !slot.thumbShown && !slot.fullShown && !slot.failed && loadingGrace.passed
                                 running: visible
                                 label: ""
                                 Timer {
@@ -517,7 +683,7 @@ FocusScope {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 anchors.bottom: parent.bottom
                                 anchors.bottomMargin: 16
-                                visible: slot.current && slot.fullState === "failed"
+                                visible: slot.current && !slot.isMovie && slot.fullState === "failed"
                                 variant: "tonal"
                                 icon: "history"
                                 label: qsTrId("game.tab.retry")
@@ -621,6 +787,9 @@ FocusScope {
                             height: gridView.cellH
                             pictures: stage.pictures
                             shot: stage.shots[index] || null
+                            backend: viewer.backend
+                            gameId: viewer.args ? viewer.args.gameId : ""
+                            lang: viewer.args ? viewer.args.lang : "en"
                             radius: Theme.cornerLarge
                             // Asked for once it is near the part of the grid in view.
                             wanted: stage.mode === "grid" && gridSet.y + y + height > gridView.contentY - height
@@ -675,8 +844,11 @@ FocusScope {
                     // On the dark scrim in either theme.
                     color: Theme.darkContentSurface
                     text: stage.mode === "grid"
-                          //% "%n screenshot(s)"
-                          ? qsTrId("game.viewer.count", stage.count)
+                          ? (stage.movieCount > 0
+                             //% "%n trailer(s)"
+                             ? qsTrId("game.viewer.count_trailers", stage.movieCount) + " · " : "")
+                            //% "%n screenshot(s)"
+                            + qsTrId("game.viewer.count", stage.count - stage.movieCount)
                           //% "%1 of %2"
                           : qsTrId("game.viewer.counter").arg(stage.index + 1).arg(stage.count)
                     Accessible.role: Accessible.StaticText
@@ -744,7 +916,7 @@ FocusScope {
                             id: small
                             required property int index
                             readonly property var shot: stage.shots[index] || null
-                            readonly property string shotId: shot ? String(shot.id) : ""
+                            readonly property string shotId: stage.picOf(index)
                             readonly property bool current: index === stage.index
                             readonly property bool inView: x + width > -strip.pitch && x < strip.width + strip.pitch
                             x: strip.pad + Math.round(index * strip.pitch + stripShift.value)
@@ -752,8 +924,8 @@ FocusScope {
                             width: strip.thumbW
                             height: stage.stripH
                             opacity: dim.value
-                            onInViewChanged: if (inView) pictures.want(shotId, "thumb", false)
-                            Component.onCompleted: if (inView) pictures.want(shotId, "thumb", false)
+                            onInViewChanged: if (inView && shotId !== "") pictures.want(shotId, "thumb", false)
+                            Component.onCompleted: if (inView && shotId !== "") pictures.want(shotId, "thumb", false)
                             Spring {
                                 id: dim
                                 motion: "effectsDefault"
@@ -770,8 +942,17 @@ FocusScope {
                                 id: smallPicture
                                 anchors.fill: parent
                                 radius: Theme.cornerSmall
-                                source: small.inView ? pictures.path(small.shotId, "thumb") : ""
+                                source: small.inView && small.shotId !== "" ? pictures.path(small.shotId, "thumb") : ""
                                 decodeWidth: Math.ceil(strip.thumbW * Screen.devicePixelRatio / 64) * 64
+                            }
+                            // A trailer: a small play mark.
+                            Icon {
+                                anchors.centerIn: parent
+                                visible: small.shot !== null && small.shot.kind === "movie"
+                                name: "play_arrow"
+                                filled: true
+                                size: Theme.iconSmall
+                                color: Theme.darkContentSurface
                             }
                             // The one shown: a ring in the light primary (the dark scheme's on the
                             // scrim in either theme).

@@ -262,7 +262,11 @@ Item {
     // "-tabs-media-dark" and "-light" (the mosaic in view), "-tabs-media-unfolded-dark", the
     // viewer over the window "-viewer-dark", "-viewer-light" and its grid "-viewer-grid-dark",
     // Paper Comet's pictures that could not be had "-tabs-media-errors-dark",
-    // and in the smallest window "-tabs-media-small-dark" and "-viewer-small-dark".
+    // and in the smallest window "-tabs-media-small-dark" and "-viewer-small-dark". Trailers
+    // (protocol 1.9; the mosaic's first two tiles are trailers): a trailer's muted preview under
+    // the pointer "-tabs-media-hover-dark", one playing in the viewer with its controls
+    // "-viewer-trailer-dark", one that could not be had "-viewer-trailer-error-dark", and in the
+    // smallest window "-viewer-trailer-small-dark". The probe is muted (ASOBIA_SMOKE).
     // ASOBIA_PROBE_ONLY=<name>: that picture only, one per run (see `page`). Trailers are off,
     // so the art shows.
     Item {
@@ -336,6 +340,21 @@ Item {
                 () => smoke.shell.mediaViewer.stage.showGrid(),
                 1200, () => grab("-viewer-grid-dark"),
                 () => smoke.shell.mediaViewer.close(),
+                // Trailers: a preview under the pointer (only while trailers play by themselves),
+                // then the viewer's trailer, which plays because the user opened it.
+                800, () => { Theme.trailersOn = true; showMedia(false) },
+                900, () => {
+                    const t = mediaOf().tileAt(0)
+                    const p = t.mapToItem(null, t.width * 0.62, t.height * 0.62)
+                    smoke.backend.smokePointer(0, p.x, p.y)
+                },
+                4000, () => grab("-tabs-media-hover-dark"),
+                () => { smoke.backend.smokePointer(0, 2, 2); Theme.trailersOn = false },
+                600, () => aboutOf().openViewer(0),
+                4000, () => grab("-viewer-trailer-dark"),
+                () => smoke.shell.mediaViewer.stage.go(1),
+                2000, () => grab("-viewer-trailer-error-dark"),
+                () => smoke.shell.mediaViewer.close(),
                 800, () => show("about", true),
                 600, () => grab("-tabs-about-dark-scrolled"),
                 () => show("history", false),
@@ -408,6 +427,9 @@ Item {
                 1200, () => grab("-tabs-media-small-dark"),
                 () => aboutOf().openViewer(4),
                 2500, () => grab("-viewer-small-dark"),
+                () => smoke.shell.mediaViewer.stage.go(0),
+                3000, () => grab("-viewer-trailer-small-dark"),
+                () => smoke.shell.mediaViewer.close(),
                 800, () => smoke.finish()
             ]
             next()

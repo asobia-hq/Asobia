@@ -135,13 +135,26 @@ pub fn start() -> std::io::Result<MemoryTransport> {
 
 /// Starts the fake daemon in `mode`; also returns its event bus, so tests can emit events.
 pub fn start_in(mode: Mode) -> std::io::Result<(MemoryTransport, EventBus)> {
-    start_with(mode, FakeStream::from_env())
+    // A stream of its own for the About tab's first trailer (protocol 1.9), so playing it
+    // never moves the online trailer's download along.
+    start_full(mode, FakeStream::from_env(), FakeStream::from_env())
 }
 
 /// [`start_in`] with the growing online trailer given (`None`: the plain clip).
+#[cfg(test)]
 pub fn start_with(
     mode: Mode,
     stream: Option<Arc<FakeStream>>,
+) -> std::io::Result<(MemoryTransport, EventBus)> {
+    start_full(mode, stream, None)
+}
+
+/// [`start_with`] with the About tab's first trailer's own stream too (`None`: the plain
+/// clip).
+fn start_full(
+    mode: Mode,
+    stream: Option<Arc<FakeStream>>,
+    movie_stream: Option<Arc<FakeStream>>,
 ) -> std::io::Result<(MemoryTransport, EventBus)> {
     let (daemon_side, window_side) = loopback(Limits::default());
     let info = ServerInfo {
@@ -168,9 +181,11 @@ pub fn start_with(
             crate::daemon_link::FEATURE_OPEN_FOLDER.into(),
             // Screenshots and trailers' stills (protocol 1.8): pictures it draws, `fake_media.rs`.
             crate::daemon_link::FEATURE_MEDIA.into(),
+            // The About tab's trailers by id (protocol 1.9): `fake_tabs.rs`.
+            crate::daemon_link::FEATURE_MOVIES.into(),
         ],
     };
-    let server = Server::new(router(mode, stream), info);
+    let server = Server::new(router(mode, stream, movie_stream), info);
     let events = server.events();
     let connection = server.connection(daemon_side);
     std::thread::Builder::new()
@@ -364,7 +379,11 @@ fn downloading() -> bool {
     FIRST_ASKED.get_or_init(Instant::now).elapsed() < FAKE_DOWNLOAD
 }
 
-fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
+fn router(
+    mode: Mode,
+    stream: Option<Arc<FakeStream>>,
+    movie_stream: Option<Arc<FakeStream>>,
+) -> Router {
     let library = Arc::new(games(mode, Timestamp::now()));
     // The card menu's answers of this daemon (protocol 1.6), one set per start.
     let actions = Arc::new(Mutex::new(Actions::default()));
@@ -497,6 +516,10 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>) -> Router {
                 &with_actions(&crate::fake_add::with_added(&trailer), &trailer_actions),
                 &params.game,
             )?;
+            // One of the About tab's trailers (protocol 1.9).
+            if let Some(movie) = params.movie.as_deref() {
+                return crate::fake_tabs::movie(&game, mode, movie, movie_stream.as_ref());
+            }
             let own = std::env::var("ASOBIA_FAKE_ONLINE_TRAILER")
                 .ok()
                 .filter(|u| !u.is_empty());
@@ -712,7 +735,7 @@ fn trailer_for(id: &str) -> Option<String> {
 }
 
 /// A clip in the `ASOBIA_FAKE_TRAILERS` folder, if set.
-fn trailer_clip(clip: &str) -> Option<String> {
+pub(crate) fn trailer_clip(clip: &str) -> Option<String> {
     let folder = std::env::var_os("ASOBIA_FAKE_TRAILERS").filter(|f| !f.is_empty())?;
     Some(
         std::path::Path::new(&folder)

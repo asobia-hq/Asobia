@@ -1047,6 +1047,7 @@ Window {
             anchors.fill: parent
             z: 64
             backend: appBackend
+            downloadsOn: prefs.values["trailers.download"] !== false
         }
 
         // The library's filters: a modal sheet over the whole window but the window buttons.

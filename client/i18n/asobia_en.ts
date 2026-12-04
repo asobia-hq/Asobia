@@ -1770,5 +1770,68 @@
                 <numerusform>%n screenshots</numerusform>
             </translation>
         </message>
+        <message id="game.trailer.unplayable">
+            <source>I couldn&apos;t play this trailer</source>
+            <translation>I couldn&apos;t play this trailer</translation>
+        </message>
+        <message id="game.trailer.downloads_off">
+            <source>Trailer downloads are off in Settings</source>
+            <translation>Trailer downloads are off in Settings</translation>
+        </message>
+        <message id="game.trailer.downloads_off_body">
+            <source>Turn on downloading trailers in Settings to watch it here.</source>
+            <translation>Turn on downloading trailers in Settings to watch it here.</translation>
+        </message>
+        <message id="game.trailer.failed">
+            <source>I couldn&apos;t load this trailer</source>
+            <translation>I couldn&apos;t load this trailer</translation>
+        </message>
+        <message id="game.trailer.unsupported">
+            <source>This Asobia service can&apos;t play trailers yet. Update Asobia.</source>
+            <translation>This Asobia service can&apos;t play trailers yet. Update Asobia.</translation>
+        </message>
+        <message id="game.trailer.pause">
+            <source>Pause</source>
+            <translation>Pause</translation>
+        </message>
+        <message id="game.trailer.play">
+            <source>Play</source>
+            <translation>Play</translation>
+        </message>
+        <message id="game.trailer.position">
+            <source>Trailer position</source>
+            <translation>Trailer position</translation>
+        </message>
+        <message id="game.trailer.unmute">
+            <source>Sound on</source>
+            <translation>Sound on</translation>
+        </message>
+        <message id="game.trailer.mute">
+            <source>Sound off</source>
+            <translation>Sound off</translation>
+        </message>
+        <message id="game.trailer.volume">
+            <source>Volume</source>
+            <translation>Volume</translation>
+        </message>
+        <message id="game.media.trailer">
+            <source>Trailer</source>
+            <translation>Trailer</translation>
+        </message>
+        <message id="game.media.shots_trailers">
+            <source>Screenshots and trailers</source>
+            <translation>Screenshots and trailers</translation>
+        </message>
+        <message id="game.media.all_items_name">
+            <source>Show all %1 screenshots and trailers</source>
+            <translation>Show all %1 screenshots and trailers</translation>
+        </message>
+        <message id="game.viewer.count_trailers" numerus="yes">
+            <source>%n trailer(s)</source>
+            <translation>
+                <numerusform>%n trailer</numerusform>
+                <numerusform>%n trailers</numerusform>
+            </translation>
+        </message>
     </context>
 </TS>
