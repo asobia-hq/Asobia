@@ -220,8 +220,18 @@ function Invoke-Smoke([string]$lang, [string]$fake) {
         Select-Object -First 60
     "--- log ---"
     Get-Content $log -ErrorAction SilentlyContinue
-    "exit code: $($p.ExitCode)"
-    return $p.ExitCode
+    # QML's binding loops are warnings only, so the window runs on; the smoke run fails on any
+    # (the game page's logo halo filled the author's log with one, 04.12.2026).
+    $code = $p.ExitCode
+    $loops = @(Get-Content "$log.stderr" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'Binding loop detected' })
+    if ($loops.Count -gt 0) {
+        "FAIL qml: $($loops.Count) binding loop warning(s), the first: $($loops[0])"
+        if ($code -eq 0) { $code = 1 }
+    } else {
+        "PASS qml: no binding loop warnings"
+    }
+    "exit code: $code"
+    return $code
 }
 
 $covers = New-SmokeCovers

@@ -150,7 +150,8 @@ Item {
     // "-page-dark", "-page-light", "-page-fallback-cover" (Quiet Orbit: a cover, no hero, no
     // logo), "-page-fallback-colour" (Hollow Bell Station: none of them), "-page-logo-no-hero"
     // (Saltwind Harbor), "-page-not-installed" (Moss and Iron), "-page-trailer-loading" (Saltwind Harbor while its
-    // online trailer is pending: the loading pill), and "-less-motion-1", "-2" and
+    // online trailer is pending: the loading pill; "-page-trailer-loading-light" on the light
+    // theme's island), and "-less-motion-1", "-2" and
     // "-open" (the crossfade). Trailers are off meanwhile, so the art shows. The run checks
     // only that each picture was saved.
     Item {
@@ -204,6 +205,10 @@ Item {
                 () => smoke.shell.closeDetail(),
                 1200, () => { Theme.trailersOn = true; open("steam-900005") },
                 1100, () => grab("-page-trailer-loading"),
+                // The same pill on the light theme's island: inside its rounded edge.
+                () => Theme.setDark(false, false),
+                500, () => grab("-page-trailer-loading-light"),
+                () => Theme.setDark(true, false),
                 () => { smoke.shell.closeDetail(); Theme.trailersOn = false },
                 1200, () => { Theme.reducedMotion = true; open("steam-900002") },
                 40, () => grab("-less-motion-1"),
@@ -448,6 +453,144 @@ Item {
         Timer {
             id: tabsShotPause
             onTriggered: tabsShots.next()
+        }
+    }
+
+    // ---- ASOBIA_PROBE=layout: every page at the window's size (ASOBIA_WINDOW), for the layout
+    //
+    // Library, Saves (a game open), Settings and the game page's About, History and Saves
+    // (Lantern Tide), each at the top and scrolled to the middle, trailers off. Saves
+    // ASOBIA_SMOKE_SHOT with "-layout-<page>" and "-layout-<page>-scrolled" (pages "library",
+    // "saves", "settings", "game-about", "game-history", "game-saves"). Each picture logs
+    // the page's breakpoint and panes (and About's characters per line of the description).
+    //
+    // With QT_QPA_PLATFORM=offscreen the window is "shown" on the offscreen platform and each
+    // picture is a grab of the scene (software renderer: no shaders, so no spot under the
+    // logo), at exactly ASOBIA_WINDOW's size whatever the monitor; all pictures in one run.
+    // On the GPU the window stays hidden and is grabbed by the graphics API, but the system
+    // keeps a window within the screen, so sizes larger than the monitor come out smaller
+    // (04.12.2026): there, one picture per run (ASOBIA_PROBE_ONLY), as for `page`.
+    Item {
+        id: layoutProbe
+        property var steps: []
+        readonly property bool soft: smoke.backend.env("QT_QPA_PLATFORM") === "offscreen"
+        readonly property var detail: smoke.shell.gamePage
+        TextMetrics {
+            id: probeMetrics
+        }
+        function describe(name) {
+            const d = detail, pn = d.panes
+            let line = "layout probe: " + name + " at " + smoke.shell.width + "x" + smoke.shell.height
+                       + ", margin " + Theme.paneMargin
+            if (d.open) {
+                line += ", " + pn.breakpoint + ", primary " + pn.primaryX + "+" + pn.primaryWidth
+                        + (pn.sideBySide ? ", supporting " + pn.supportingX + "+" + pn.supportingWidth : ", supporting below")
+                        + (pn.divided ? ", divided " + pn.columnWidth + " + " + pn.columnWidth : "")
+                        + ", hero " + Math.round(d.heroItem.height) + ", scrolled " + Math.round(d.scroller.contentY)
+                        + ", bar " + (d.topBar.raised ? "raised" : "clear")
+                const tabs = d.tabsLoader.item
+                const a = tabs ? tabs.aboutPane.item : null
+                if (d.shownTab === "about" && a && a.descriptionItem.text !== "") {
+                    probeMetrics.font = a.descriptionItem.font
+                    probeMetrics.text = a.descriptionItem.text.substring(0, 400)
+                    const per = probeMetrics.advanceWidth / Math.max(1, probeMetrics.text.length)
+                    line += ", description " + Math.round(a.descriptionItem.width) + " px, about "
+                            + Math.round(a.descriptionItem.width / per) + " characters a line"
+                }
+            }
+            smoke.backend.log(line)
+        }
+        function grab(name) {
+            if (pageProbe.only !== "" && pageProbe.only !== name)
+                return
+            describe(name)
+            const base = smoke.backend.env("ASOBIA_SMOKE_SHOT").replace(/\.png$/, "")
+            if (soft) {
+                const path = base + name + ".png"
+                smoke.shell.contentItem.grabToImage(r => smoke.check("layout probe: " + name + " saved", r.saveToFile(path)))
+            } else {
+                smoke.check("layout probe: " + name + " saved",
+                            smoke.backend.smokeGrab(base + name + ".png", 0, 0, smoke.shell.width, smoke.shell.height, 1))
+            }
+            if (pageProbe.only !== "")
+                layoutEnd.start()
+        }
+        Timer {
+            id: layoutEnd
+            interval: 500
+            onTriggered: smoke.finish()
+        }
+        function scrollGame() {
+            const d = detail
+            // A hidden window lays its columns out only when it is drawn: now, so the page
+            // knows its height before it is scrolled.
+            tabsShots.layoutAll(d.tabsLoader.item)
+            const end = Math.max(0, d.scroller.contentHeight - d.scroller.height)
+            d.scroller.contentY = Math.min(end, Math.max(d.barFrom + 160, end / 2))
+        }
+        function gameTab(key) {
+            return [
+                () => { detail.scroller.contentY = 0; detail.tab = key },
+                1500, () => grab("-layout-game-" + key),
+                () => scrollGame(),
+                700, () => grab("-layout-game-" + key + "-scrolled")
+            ]
+        }
+        function begin() {
+            Theme.trailersOn = false
+            Theme.reducedMotion = false
+            const shell = smoke.shell
+            steps = [
+                800, () => grab("-layout-library"),
+                () => { smoke.page.grid.contentY = smoke.page.scrollTop + 560 },
+                700, () => grab("-layout-library-scrolled"),
+                () => { smoke.page.scrollToTop(); shell.navRail.navigate(1) },
+                1200, () => {
+                    const sp = shell.savesPage
+                    if (sp.games.length > 0)
+                        sp.toggle(sp.games[0].game)
+                },
+                1500, () => grab("-layout-saves"),
+                () => {
+                    const v = shell.savesPage.view
+                    v.contentY = Math.max(0, Math.min(v.contentHeight - v.height, 360))
+                },
+                700, () => grab("-layout-saves-scrolled"),
+                () => shell.openSettings(),
+                1200, () => grab("-layout-settings"),
+                () => {
+                    const v = shell.settingsPage.view
+                    v.contentY = Math.max(0, Math.min(v.contentHeight - v.height, 700))
+                },
+                700, () => grab("-layout-settings-scrolled"),
+                () => { shell.closeSettings(); shell.navRail.navigate(0) },
+                900, () => {
+                    detail.tab = "about"
+                    const card = shell.cardOf("steam-900001")
+                    smoke.check("layout probe: Lantern Tide on screen", card !== null)
+                    if (card)
+                        shell.openDetail(card)
+                },
+                1500
+            ].concat(gameTab("about")).concat(gameTab("history")).concat(gameTab("saves")).concat([
+                1000, () => smoke.finish()
+            ])
+            next()
+        }
+        function next() {
+            while (steps.length > 0) {
+                const step = steps.shift()
+                if (typeof step === "number") {
+                    layoutPause.interval = step
+                    layoutPause.restart()
+                    return
+                }
+                step()
+            }
+        }
+        Timer {
+            id: layoutPause
+            onTriggered: layoutProbe.next()
         }
     }
 
@@ -755,6 +898,8 @@ Item {
                 pageProbe.begin()
             if (smoke.probe === "tabs")
                 tabsShots.begin()
+            if (smoke.probe === "layout")
+                layoutProbe.begin()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
             if (smoke.probe === "picker")
@@ -1052,11 +1197,27 @@ Item {
                             onRail(railMiddle, 210) === "caption" && onRail(railMiddle, (500 + rail.height - 124) / 2) === "caption"
                             && onRail(railMiddle, 6) === "caption")
                 smoke.check("hit test: the rail's brand mark drags the window", onRail(48, 40) === "caption")
-                // [name, y of its middle] in the collapsed rail (kit/qml/NavRail.qml).
-                const railButtons = [["menu", 100], ["continue", 164], ["first destination", 260],
-                                     ["second destination", 328], ["theme", rail.height - 100],
-                                     ["settings", rail.height - 44]]
-                const lost = railButtons.filter(b => onRail(48, b[1]) !== "client").map(b => b[0])
+                // [name, y of its middle] in the collapsed rail (kit/qml/NavRail.qml). The theme
+                // button stands where the rail has it: above the settings when collapsed, beside
+                // them when expanded (a window 1800 wide or wider, 2560x1440 say).
+                const themeAt = (() => {
+                    const find = item => {
+                        if (item.icon === "light_mode" || item.icon === "dark_mode")
+                            return item
+                        for (let i = 0; i < item.children.length; ++i) {
+                            const f = find(item.children[i])
+                            if (f)
+                                return f
+                        }
+                        return null
+                    }
+                    const t = find(rail)
+                    return t ? t.mapToItem(rail, t.width / 2, t.height / 2) : Qt.point(48, rail.height - 100)
+                })()
+                const railButtons = [["menu", 48, 100], ["continue", 48, 164], ["first destination", 48, 260],
+                                     ["second destination", 48, 328], ["theme", themeAt.x, themeAt.y],
+                                     ["settings", 48, rail.height - 44]]
+                const lost = railButtons.filter(b => onRail(b[1], b[2]) !== "client").map(b => b[0])
                 smoke.check("hit test: the rail's buttons stay the app's" + (lost.length ? " (not: " + lost.join(", ") + ")" : ""),
                             lost.length === 0)
                 smoke.shot("-chrome")
@@ -2351,6 +2512,7 @@ Item {
                             smoke.check("online trailer: the loading pill stands in the art's bottom-right corner, above the ledger ("
                                         + Math.round(pill.x) + ", " + Math.round(pill.y) + ")",
                                         pill.x > detail.width / 2 && pill.y + pill.height <= ledger.y
+                                        && pill.y + pill.height <= detail.heroItem.height - detail.side + 0.5
                                         && Math.abs(pill.x + pill.width - (ledger.x + ledger.width)) <= 1
                                         && Math.abs(pill.width - (pill.children.find(c => c.spacing !== undefined).implicitWidth + pill.padStart + pill.padEnd)) <= 1
                                         && pill.text.indexOf("%") < 0)
@@ -3168,6 +3330,13 @@ Item {
                                 + Math.round(grid.contentY) + " of " + Math.round(page.scrollEnd) + ")",
                                 !bar.dragging && Math.abs(grid.contentY - page.scrollEnd) < 1 && grid.atYEnd
                                 && Math.abs(bar.thumbY - bar.travel) < 0.5)
+                    // At the end the thumb stops before the pane's rounded corners (the pane
+                    // clips as a rectangle, so a thumb there drew over the corner, 04.12.2026).
+                    const thumbEnd = bar.thumb.mapToItem(page, 0, bar.thumb.height).y
+                    const thumbTop = bar.mapToItem(page, 0, 0).y
+                    smoke.check("scrollbar: the thumb stays clear of the pane's corners (from " + Math.round(thumbTop)
+                                + " to " + Math.round(thumbEnd) + " of " + Math.round(page.height) + ")",
+                                thumbEnd <= page.height - Theme.cornerExtraLarge + 0.5 && thumbTop >= Theme.cornerExtraLarge)
                     scrollFrom = grid.contentY
                     thumbFrom = bar.contentYFor(10 - bar.thumbLength / 2)
                     const p = bar.mapToItem(null, bar.width / 2, 10)

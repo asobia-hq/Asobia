@@ -22,6 +22,9 @@ import Asobia.App
 // sessions: said calmly. A failure: said in words, with Try again. An answer for another game
 // is not ours.
 //
+// Every block spans the tab. Divided into two columns (extra-large, `divided`): the numbers and
+// the calendar on the left, the sessions on the right.
+//
 // Keyboard: the calendar is one tab stop; the arrows move between days (Left and Right a week,
 // Up and Down a day; Home, End), Enter or Space acts as a click; the period chips follow it.
 Item {
@@ -40,6 +43,10 @@ Item {
     signal periodChosen(string key)
     // An item of this tab to scroll into view (the page's scroller does it, Game.qml).
     signal reveal(Item item)
+    // Two columns `gap` apart (GameTabs), or one.
+    property bool divided: false
+    property real gap: Theme.paneSpacer
+    readonly property real columnWidth: divided ? Math.floor((width - gap) / 2) : width
 
     // "loading", "ready", "empty" or "error" (errorKind says why).
     property string phase: "loading"
@@ -55,6 +62,9 @@ Item {
     readonly property alias calendarItem: calendar
     readonly property alias chipRepeater: chipRepeater
     readonly property alias tipItem: tip
+    // The numbers and the calendar, and the list of sessions: the tab's two blocks.
+    readonly property alias overviewItem: overview
+    readonly property alias sessionsItem: sessionList
     // The day lit in the list after a pick on the calendar (its key, "" for none).
     property string litKey: ""
 
@@ -489,7 +499,7 @@ Item {
     // ---- no sessions, or they could not be had
     TabNote {
         id: note
-        width: Math.min(history.width, 640)
+        width: Math.min(history.columnWidth, Theme.readingWidth)
         visible: history.phase === "empty" || history.phase === "error"
         icon: history.phase === "error" ? "info" : "history"
         shape: "sunny"
@@ -511,359 +521,382 @@ Item {
     }
 
     // ---- the sessions
-    Column {
+    Item {
         id: content
+        readonly property real spacing: Theme.space400
         width: history.width
+        height: history.divided ? Math.max(overview.height, sessionList.height)
+                                : overview.height + spacing + sessionList.height
         visible: history.phase === "ready"
-        spacing: 28
 
+        // The numbers and the calendar.
         Column {
-            width: Math.min(parent.width, 760)
-            spacing: 12
+            id: overview
+            width: history.columnWidth
+            spacing: content.spacing
 
-            // What is counted, once, in the window's voice (the tiles' words stay short).
-            M3Text {
-                width: parent.width
-                role: "bodyMedium"
-                color: Theme.contentSurfaceVariant
-                //% "I count only the games you start through me"
-                text: qsTrId("game.history.note")
-                wrapMode: Text.Wrap
-            }
-
-            // How many, how long in all, the longest: within the calendar's period.
-            Flow {
-                id: stats
-                readonly property real cell: width >= 3 * 150 + 2 * spacing ? Math.floor((width - 2 * spacing) / 3) : width
+            Column {
                 width: parent.width
                 spacing: 12
-                Stat {
-                    width: stats.cell
-                    value: Number(history.periodStats.count).toLocaleString(Qt.locale(), "f", 0)
-                    //% "launch(es)"
-                    label: qsTrId("game.history.launches", history.periodStats.count)
-                }
-                Stat {
-                    width: stats.cell
-                    value: history.shortTime(history.periodStats.total)
-                    //% "in total"
-                    label: qsTrId("game.history.total")
-                }
-                Stat {
-                    width: stats.cell
-                    value: history.shortTime(history.periodStats.longest)
-                    //% "longest"
-                    label: qsTrId("game.history.longest")
-                }
-            }
-        }
 
-        // The period's chips in a row over the calendar, at its right edge, and the calendar as
-        // wide as the tiles above it. Chips beside the grid made a year's 53 weeks dots lower
-        // than the chips, or stood far from 3 months' narrow grid (the author, 03.12.2026); over
-        // it, they stay put whatever the period.
-        Item {
-            id: calendarBlock
-            width: Math.min(parent.width, 760)
-            height: calendar.y + calendar.height
+                // What is counted, once, in the window's voice (the tiles' words stay short).
+                M3Text {
+                    width: parent.width
+                    role: "bodyMedium"
+                    color: Theme.contentSurfaceVariant
+                    //% "I count only the games you start through me"
+                    text: qsTrId("game.history.note")
+                    wrapMode: Text.Wrap
+                }
 
-            // The period: a row of chips at the right edge (first: the
-            // keyboard reaches it before the calendar, as the eye does).
-            Row {
-                id: chips
-                x: calendarBlock.width - width
-                spacing: 8
-                Repeater {
-                    id: chipRepeater
-                    model: history.periods
-                    delegate: FilterChip {
-                        required property string modelData
-                        label: history.periodTitle(modelData)
-                        selected: history.shownPeriod === modelData
-                        Accessible.role: Accessible.RadioButton
-                        onToggled: history.choosePeriod(modelData)
+                // How many, how long in all, the longest: within the calendar's period.
+                Flow {
+                    id: stats
+                    readonly property real cell: width >= 3 * 150 + 2 * spacing ? Math.floor((width - 2 * spacing) / 3) : width
+                    width: parent.width
+                    spacing: 12
+                    Stat {
+                        width: stats.cell
+                        value: Number(history.periodStats.count).toLocaleString(Qt.locale(), "f", 0)
+                        //% "launch(es)"
+                        label: qsTrId("game.history.launches", history.periodStats.count)
+                    }
+                    Stat {
+                        width: stats.cell
+                        value: history.shortTime(history.periodStats.total)
+                        //% "in total"
+                        label: qsTrId("game.history.total")
+                    }
+                    Stat {
+                        width: stats.cell
+                        value: history.shortTime(history.periodStats.longest)
+                        //% "longest"
+                        label: qsTrId("game.history.longest")
                     }
                 }
             }
 
+            // The period's chips in a row over the calendar, at its right edge, and the calendar as
+            // wide as the tiles above it. Chips beside the grid made a year's 53 weeks dots lower
+            // than the chips, or stood far from 3 months' narrow grid (the author, 03.12.2026); over
+            // it, they stay put whatever the period.
             Item {
-                id: calendar
-                readonly property int cols: history.cal.cols
-                readonly property var calDays: history.cal.days
-                readonly property int lastIndex: calDays.length - 1
-                readonly property real labelW: dayLabels.width + 8
-                readonly property real pitch: Math.max(Theme.historyPitchMin,
-                                                       Math.min(Theme.historyPitchMax, Math.floor((width - labelW) / cols)))
-                readonly property real gap: pitch >= 14 ? 4 : (pitch >= 9 ? 3 : 2)
-                readonly property real cell: pitch - gap
-                readonly property real cellRadius: Math.min(Theme.cornerExtraSmall, cell / 3)
-                readonly property real monthsH: 20
-                // The day under the pointer, and the day the keyboard is on.
-                readonly property int hoverIndex: hover.hovered ? indexAt(hover.point.position) : -1
-                property int focusIndex: lastIndex
-                property string focusKey: ""
-                property point pressAt: Qt.point(0, 0)
-                readonly property var focusDay: focusIndex >= 0 && focusIndex <= lastIndex ? calDays[focusIndex] : null
+                id: calendarBlock
+                width: parent.width
+                height: calendar.y + calendar.height
 
-                y: chips.height + 8
-                width: calendarBlock.width
-                height: monthsH + 7 * pitch - gap
-                // Its tooltip stands over the chips.
-                z: 1
-                activeFocusOnTab: true
-                Accessible.role: Accessible.Table
-                //% "Days of play"
-                Accessible.name: qsTrId("game.history.calendar") + ", " + history.periodTitle(history.shownPeriod)
-                                 + (activeFocus && focusDay ? ": " + history.dayText(focusDay) : "")
-
-                function indexAt(p) {
-                    const col = Math.floor((p.x - labelW) / pitch)
-                    const row = Math.floor((p.y - monthsH) / pitch)
-                    if (col < 0 || col >= cols || row < 0 || row > 6)
-                        return -1
-                    // The first column's days before the period are not drawn.
-                    const i = col * 7 + row - history.cal.offset
-                    return i >= 0 && i <= lastIndex ? i : -1
-                }
-                // The centre of day `i`, in the calendar's coordinates (the smoke test points there).
-                function centreOf(i) {
-                    const d = calDays[i]
-                    return Qt.point(labelW + d.col * pitch + cell / 2, monthsH + d.row * pitch + cell / 2)
-                }
-                // A day with play shows its sessions: those started on it, or the night's before.
-                function act(i) {
-                    if (i >= 0 && i <= lastIndex && calDays[i].level > 0)
-                        history.showDay(calDays[i].jump)
-                }
-                function moveTo(i) {
-                    focusIndex = Math.max(0, Math.min(lastIndex, i))
-                    focusKey = calDays[focusIndex].key
-                }
-                // Another period: the keyboard stays on its day when the new one shows it.
-                onCalDaysChanged: {
-                    // lastIndex may not follow yet: the new days' own length.
-                    let at = calDays.length - 1
-                    for (let i = 0; i < calDays.length; ++i) {
-                        if (calDays[i].key === focusKey)
-                            at = i
-                    }
-                    focusIndex = at
-                }
-
-                Keys.onPressed: event => {
-                    let to = focusIndex
-                    switch (event.key) {
-                    case Qt.Key_Left: to -= 7; break
-                    case Qt.Key_Right: to += 7; break
-                    case Qt.Key_Up: to -= 1; break
-                    case Qt.Key_Down: to += 1; break
-                    case Qt.Key_Home: to = 0; break
-                    case Qt.Key_End: to = lastIndex; break
-                    case Qt.Key_Return:
-                    case Qt.Key_Enter:
-                    case Qt.Key_Space:
-                        act(focusIndex)
-                        event.accepted = true
-                        return
-                    default:
-                        return
-                    }
-                    Theme.keyboard = true
-                    // A week back from the first column stays put; a week on past today lands on today.
-                    if (to >= 0)
-                        moveTo(to)
-                    // The list may have been scrolled away to a picked day: the calendar comes back.
-                    history.reveal(calendar)
-                    event.accepted = true
-                }
-
-                // The months, over the column where each begins (one that would crowd the next
-                // is left out).
-                Repeater {
-                    model: history.cal.months
-                    delegate: M3Text {
-                        required property var modelData
-                        readonly property real end: modelData.nextCol >= 0 ? calendar.labelW + modelData.nextCol * calendar.pitch
-                                                                           : calendar.width
-                        x: calendar.labelW + modelData.col * calendar.pitch
-                        role: "labelSmall"
-                        color: Theme.contentSurfaceVariant
-                        text: modelData.name
-                        visible: x + implicitWidth + 4 <= end
-                        Accessible.ignored: true
-                    }
-                }
-                // The weekdays, on the left: every one when there is room, else every other.
-                Column {
-                    id: dayLabels
-                    y: calendar.monthsH
+                // The period: a row of chips at the right edge (first: the
+                // keyboard reaches it before the calendar, as the eye does).
+                Row {
+                    id: chips
+                    // At the right edge of the days as drawn: a day's cell stops growing
+                    // (Theme.historyPitchMax), so on a wide pane the grid ends well before the
+                    // block does, and chips at the block's edge stood far from it. Wider than the
+                    // grid, they start on its left edge.
+                    x: Math.max(0, Math.min(calendarBlock.width, calendar.drawnWidth) - width)
+                    spacing: 8
                     Repeater {
-                        model: 7
+                        id: chipRepeater
+                        model: history.periods
+                        delegate: FilterChip {
+                            required property string modelData
+                            label: history.periodTitle(modelData)
+                            selected: history.shownPeriod === modelData
+                            Accessible.role: Accessible.RadioButton
+                            onToggled: history.choosePeriod(modelData)
+                        }
+                    }
+                }
+
+                Item {
+                    id: calendar
+                    readonly property int cols: history.cal.cols
+                    readonly property var calDays: history.cal.days
+                    readonly property int lastIndex: calDays.length - 1
+                    readonly property real labelW: dayLabels.width + 8
+                    readonly property real pitch: Math.max(Theme.historyPitchMin,
+                                                           Math.min(Theme.historyPitchMax, Math.floor((width - labelW) / cols)))
+                    readonly property real gap: pitch >= 14 ? 4 : (pitch >= 9 ? 3 : 2)
+                    readonly property real cell: pitch - gap
+                    readonly property real cellRadius: Math.min(Theme.cornerExtraSmall, cell / 3)
+                // Where the last column of days ends.
+                readonly property real drawnWidth: labelW + cols * pitch - gap
+                    readonly property real monthsH: 20
+                    // The day under the pointer, and the day the keyboard is on.
+                    readonly property int hoverIndex: hover.hovered ? indexAt(hover.point.position) : -1
+                    property int focusIndex: lastIndex
+                    property string focusKey: ""
+                    property point pressAt: Qt.point(0, 0)
+                    readonly property var focusDay: focusIndex >= 0 && focusIndex <= lastIndex ? calDays[focusIndex] : null
+
+                    y: chips.height + 8
+                    width: calendarBlock.width
+                    height: monthsH + 7 * pitch - gap
+                    // Its tooltip stands over the chips.
+                    z: 1
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Table
+                    //% "Days of play"
+                    Accessible.name: qsTrId("game.history.calendar") + ", " + history.periodTitle(history.shownPeriod)
+                                     + (activeFocus && focusDay ? ": " + history.dayText(focusDay) : "")
+
+                    function indexAt(p) {
+                        const col = Math.floor((p.x - labelW) / pitch)
+                        const row = Math.floor((p.y - monthsH) / pitch)
+                        if (col < 0 || col >= cols || row < 0 || row > 6)
+                            return -1
+                        // The first column's days before the period are not drawn.
+                        const i = col * 7 + row - history.cal.offset
+                        return i >= 0 && i <= lastIndex ? i : -1
+                    }
+                    // The centre of day `i`, in the calendar's coordinates (the smoke test points there).
+                    function centreOf(i) {
+                        const d = calDays[i]
+                        return Qt.point(labelW + d.col * pitch + cell / 2, monthsH + d.row * pitch + cell / 2)
+                    }
+                    // A day with play shows its sessions: those started on it, or the night's before.
+                    function act(i) {
+                        if (i >= 0 && i <= lastIndex && calDays[i].level > 0)
+                            history.showDay(calDays[i].jump)
+                    }
+                    function moveTo(i) {
+                        focusIndex = Math.max(0, Math.min(lastIndex, i))
+                        focusKey = calDays[focusIndex].key
+                    }
+                    // Another period: the keyboard stays on its day when the new one shows it.
+                    onCalDaysChanged: {
+                        // lastIndex may not follow yet: the new days' own length.
+                        let at = calDays.length - 1
+                        for (let i = 0; i < calDays.length; ++i) {
+                            if (calDays[i].key === focusKey)
+                                at = i
+                        }
+                        focusIndex = at
+                    }
+
+                    Keys.onPressed: event => {
+                        let to = focusIndex
+                        switch (event.key) {
+                        case Qt.Key_Left: to -= 7; break
+                        case Qt.Key_Right: to += 7; break
+                        case Qt.Key_Up: to -= 1; break
+                        case Qt.Key_Down: to += 1; break
+                        case Qt.Key_Home: to = 0; break
+                        case Qt.Key_End: to = lastIndex; break
+                        case Qt.Key_Return:
+                        case Qt.Key_Enter:
+                        case Qt.Key_Space:
+                            act(focusIndex)
+                            event.accepted = true
+                            return
+                        default:
+                            return
+                        }
+                        Theme.keyboard = true
+                        // A week back from the first column stays put; a week on past today lands on today.
+                        if (to >= 0)
+                            moveTo(to)
+                        // The list may have been scrolled away to a picked day: the calendar comes back.
+                        history.reveal(calendar)
+                        event.accepted = true
+                    }
+
+                    // The months, over the column where each begins (one that would crowd the next
+                    // is left out).
+                    Repeater {
+                        model: history.cal.months
                         delegate: M3Text {
-                            required property int index
-                            height: calendar.pitch
-                            verticalAlignment: Text.AlignVCenter
+                            required property var modelData
+                            readonly property real end: modelData.nextCol >= 0 ? calendar.labelW + modelData.nextCol * calendar.pitch
+                                                                               : calendar.width
+                            x: calendar.labelW + modelData.col * calendar.pitch
                             role: "labelSmall"
                             color: Theme.contentSurfaceVariant
-                            text: Qt.locale().dayName((Qt.locale().firstDayOfWeek + index) % 7, Locale.ShortFormat)
-                            opacity: calendar.pitch >= 16 || index % 2 === 1 ? 1 : 0
+                            text: modelData.name
+                            visible: x + implicitWidth + 4 <= end
                             Accessible.ignored: true
                         }
                     }
-                }
-                // The days.
-                Repeater {
-                    id: cells
-                    model: calendar.calDays
-                    delegate: Rectangle {
-                        required property var modelData
-                        x: calendar.labelW + modelData.col * calendar.pitch
-                        y: calendar.monthsH + modelData.row * calendar.pitch
+                    // The weekdays, on the left: every one when there is room, else every other.
+                    Column {
+                        id: dayLabels
+                        y: calendar.monthsH
+                        Repeater {
+                            model: 7
+                            delegate: M3Text {
+                                required property int index
+                                height: calendar.pitch
+                                verticalAlignment: Text.AlignVCenter
+                                role: "labelSmall"
+                                color: Theme.contentSurfaceVariant
+                                text: Qt.locale().dayName((Qt.locale().firstDayOfWeek + index) % 7, Locale.ShortFormat)
+                                opacity: calendar.pitch >= 16 || index % 2 === 1 ? 1 : 0
+                                Accessible.ignored: true
+                            }
+                        }
+                    }
+                    // The days.
+                    Repeater {
+                        id: cells
+                        model: calendar.calDays
+                        delegate: Rectangle {
+                            required property var modelData
+                            x: calendar.labelW + modelData.col * calendar.pitch
+                            y: calendar.monthsH + modelData.row * calendar.pitch
+                            width: calendar.cell
+                            height: calendar.cell
+                            radius: calendar.cellRadius
+                            color: modelData.level === 0 ? Theme.surfaceContainerHighest
+                                                         : Theme.over(Theme.surfaceContainerHighest, Theme.primary,
+                                                                      Theme.historyLevels[modelData.level - 1])
+                            // Today, outlined.
+                            border.width: modelData.today ? Math.max(1, Math.round(calendar.cell / 8)) : 0
+                            border.color: Theme.contentSurface
+                        }
+                    }
+                    // The keyboard's day: the focus ring, and its name for a screen reader.
+                    Item {
+                        id: focusCell
+                        x: calendar.focusDay ? calendar.labelW + calendar.focusDay.col * calendar.pitch : 0
+                        y: calendar.focusDay ? calendar.monthsH + calendar.focusDay.row * calendar.pitch : 0
                         width: calendar.cell
                         height: calendar.cell
-                        radius: calendar.cellRadius
-                        color: modelData.level === 0 ? Theme.surfaceContainerHighest
-                                                     : Theme.over(Theme.surfaceContainerHighest, Theme.primary,
-                                                                  Theme.historyLevels[modelData.level - 1])
-                        // Today, outlined.
-                        border.width: modelData.today ? Math.max(1, Math.round(calendar.cell / 8)) : 0
-                        border.color: Theme.contentSurface
+                        Accessible.role: Accessible.Cell
+                        Accessible.name: history.dayText(calendar.focusDay)
+                        Accessible.focusable: true
+                        Accessible.focused: calendar.activeFocus
+                        FocusRing {
+                            targetRadius: calendar.cellRadius
+                            shown: calendar.activeFocus && Theme.keyboard
+                        }
                     }
-                }
-                // The keyboard's day: the focus ring, and its name for a screen reader.
-                Item {
-                    id: focusCell
-                    x: calendar.focusDay ? calendar.labelW + calendar.focusDay.col * calendar.pitch : 0
-                    y: calendar.focusDay ? calendar.monthsH + calendar.focusDay.row * calendar.pitch : 0
-                    width: calendar.cell
-                    height: calendar.cell
-                    Accessible.role: Accessible.Cell
-                    Accessible.name: history.dayText(calendar.focusDay)
-                    Accessible.focusable: true
-                    Accessible.focused: calendar.activeFocus
-                    FocusRing {
-                        targetRadius: calendar.cellRadius
-                        shown: calendar.activeFocus && Theme.keyboard
+                    // The day under the pointer (else the keyboard's) says what was played.
+                    Item {
+                        id: tipAnchor
+                        readonly property int index: calendar.hoverIndex >= 0 ? calendar.hoverIndex
+                                                                             : (calendar.activeFocus && Theme.keyboard ? calendar.focusIndex : -1)
+                        readonly property var day: index >= 0 && index <= calendar.lastIndex ? calendar.calDays[index] : null
+                        property string text: ""
+                        onDayChanged: if (day) text = history.dayText(day)
+                        x: day ? calendar.labelW + day.col * calendar.pitch : 0
+                        y: day ? calendar.monthsH + day.row * calendar.pitch : 0
+                        width: calendar.cell
+                        height: calendar.cell
+                        Tooltip {
+                            id: tip
+                            text: tipAnchor.text
+                            shown: tipAnchor.day !== null
+                            above: true
+                            // Kept within the calendar's block.
+                            x: Math.max(-tipAnchor.x, Math.min(calendarBlock.width - tipAnchor.x - width,
+                                                               Math.round((tipAnchor.width - width) / 2)))
+                        }
                     }
-                }
-                // The day under the pointer (else the keyboard's) says what was played.
-                Item {
-                    id: tipAnchor
-                    readonly property int index: calendar.hoverIndex >= 0 ? calendar.hoverIndex
-                                                                         : (calendar.activeFocus && Theme.keyboard ? calendar.focusIndex : -1)
-                    readonly property var day: index >= 0 && index <= calendar.lastIndex ? calendar.calDays[index] : null
-                    property string text: ""
-                    onDayChanged: if (day) text = history.dayText(day)
-                    x: day ? calendar.labelW + day.col * calendar.pitch : 0
-                    y: day ? calendar.monthsH + day.row * calendar.pitch : 0
-                    width: calendar.cell
-                    height: calendar.cell
-                    Tooltip {
-                        id: tip
-                        text: tipAnchor.text
-                        shown: tipAnchor.day !== null
-                        above: true
-                        // Kept within the calendar's block.
-                        x: Math.max(-tipAnchor.x, Math.min(calendarBlock.width - tipAnchor.x - width,
-                                                           Math.round((tipAnchor.width - width) / 2)))
+                    HoverHandler {
+                        id: hover
+                        cursorShape: calendar.hoverIndex >= 0 && calendar.calDays[calendar.hoverIndex].level > 0
+                                     ? Qt.PointingHandCursor : Qt.ArrowCursor
                     }
-                }
-                HoverHandler {
-                    id: hover
-                    cursorShape: calendar.hoverIndex >= 0 && calendar.calDays[calendar.hoverIndex].level > 0
-                                 ? Qt.PointingHandCursor : Qt.ArrowCursor
-                }
-                TapHandler {
-                    gesturePolicy: TapHandler.ReleaseWithinBounds
-                    onPressedChanged: if (pressed) calendar.pressAt = point.position
-                    onTapped: {
-                        const i = calendar.indexAt(calendar.pressAt)
-                        if (i < 0)
-                            return
-                        calendar.focusIndex = i
-                        calendar.focusKey = calendar.calDays[i].key
-                        calendar.act(i)
+                    TapHandler {
+                        gesturePolicy: TapHandler.ReleaseWithinBounds
+                        onPressedChanged: if (pressed) calendar.pressAt = point.position
+                        onTapped: {
+                            const i = calendar.indexAt(calendar.pressAt)
+                            if (i < 0)
+                                return
+                            calendar.focusIndex = i
+                            calendar.focusKey = calendar.calDays[i].key
+                            calendar.act(i)
+                        }
                     }
                 }
             }
         }
 
-        // The sessions by day, newest first.
+        // The sessions by day, newest first; divided, the whole right column.
         Column {
-            width: Math.min(parent.width, 760)
-            spacing: 20
-            Repeater {
-                id: days
-                model: history.byDay
-                delegate: Column {
-                    id: dayGroup
-                    required property var modelData
-                    readonly property alias heading: heading
-                    readonly property bool lit: history.litKey === modelData.key
-                    width: parent.width
-                    spacing: 8
-                    Item {
-                        id: heading
+            id: sessionList
+            x: history.divided ? history.width - history.columnWidth : 0
+            y: history.divided ? 0 : overview.height + content.spacing
+            width: history.columnWidth
+            spacing: content.spacing
+
+            Column {
+                width: parent.width
+                spacing: 20
+                Repeater {
+                    id: days
+                    model: history.byDay
+                    delegate: Column {
+                        id: dayGroup
+                        required property var modelData
+                        readonly property alias heading: heading
+                        readonly property bool lit: history.litKey === modelData.key
                         width: parent.width
-                        height: headingText.height
-                        Spring {
-                            id: litUp
-                            motion: "effectsDefault"
-                            target: dayGroup.lit ? 1 : 0
-                            onTargetChanged: if (Theme.reducedMotion) snap()
-                        }
-                        // Lit for a moment after a pick on the calendar.
-                        Surface {
-                            x: -12
-                            y: -4
-                            width: Math.min(headingText.contentWidth, heading.width) + 24
-                            height: parent.height + 8
-                            role: "secondaryContainer"
-                            radius: Theme.cornerLarge
-                            opacity: litUp.value
-                            visible: opacity > 0.01
-                        }
-                        M3Text {
-                            id: headingText
+                        spacing: 8
+                        Item {
+                            id: heading
                             width: parent.width
-                            role: "titleSmall"
-                            color: Theme.over(Theme.contentSurfaceVariant, Theme.contentSecondaryContainer, litUp.value)
-                            text: dayGroup.modelData.title
-                            elide: Text.ElideRight
-                            Accessible.role: Accessible.Heading
-                            Accessible.name: text
-                        }
-                    }
-                    Column {
-                        width: parent.width
-                        spacing: 2
-                        Repeater {
-                            model: dayGroup.modelData.items
-                            delegate: SessionRow {
-                                required property var modelData
-                                required property int index
+                            height: headingText.height
+                            Spring {
+                                id: litUp
+                                motion: "effectsDefault"
+                                target: dayGroup.lit ? 1 : 0
+                                onTargetChanged: if (Theme.reducedMotion) snap()
+                            }
+                            // Lit for a moment after a pick on the calendar.
+                            Surface {
+                                x: -12
+                                y: -4
+                                width: Math.min(headingText.contentWidth, heading.width) + 24
+                                height: parent.height + 8
+                                role: "secondaryContainer"
+                                radius: Theme.cornerLarge
+                                opacity: litUp.value
+                                visible: opacity > 0.01
+                            }
+                            M3Text {
+                                id: headingText
                                 width: parent.width
-                                running: !modelData.ended_at
-                                spanLine: history.span(modelData)
-                                //% "Playing now"
-                                lengthLine: running ? qsTrId("game.history.running") : history.duration(modelData.played_s || 0)
-                                first: index === 0
-                                last: index === dayGroup.modelData.items.length - 1
+                                role: "titleSmall"
+                                color: Theme.over(Theme.contentSurfaceVariant, Theme.contentSecondaryContainer, litUp.value)
+                                text: dayGroup.modelData.title
+                                elide: Text.ElideRight
+                                Accessible.role: Accessible.Heading
+                                Accessible.name: text
+                            }
+                        }
+                        Column {
+                            width: parent.width
+                            spacing: 2
+                            Repeater {
+                                model: dayGroup.modelData.items
+                                delegate: SessionRow {
+                                    required property var modelData
+                                    required property int index
+                                    width: parent.width
+                                    running: !modelData.ended_at
+                                    spanLine: history.span(modelData)
+                                    //% "Playing now"
+                                    lengthLine: running ? qsTrId("game.history.running") : history.duration(modelData.played_s || 0)
+                                    first: index === 0
+                                    last: index === dayGroup.modelData.items.length - 1
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        Button {
-            visible: history.shownCount < history.valid.length
-            variant: "tonal"
-            icon: "expand_more"
-            //% "Show earlier sessions"
-            label: qsTrId("game.history.more")
-            Accessible.name: label
-            onClicked: history.shownCount += history.pageSize
+            Button {
+                visible: history.shownCount < history.valid.length
+                variant: "tonal"
+                icon: "expand_more"
+                //% "Show earlier sessions"
+                label: qsTrId("game.history.more")
+                Accessible.name: label
+                onClicked: history.shownCount += history.pageSize
+            }
         }
     }
 

@@ -33,6 +33,8 @@ FocusScope {
     property var game: null
     property bool open: false
     property var shell
+    // Room kept free at the right end of the top bar: the window's own buttons stand there.
+    property real trailingInset: 0
     // The window's Backend: the art's left fade asks it how strong to be (heroShade).
     required property var backend
     // The trailer the daemon found online for this game ("" for none, or not yet): set by the
@@ -125,6 +127,15 @@ FocusScope {
     readonly property alias clipWindow: clipWindow
     // The page's side margin (the smoke test samples the header's edges beside it).
     readonly property real side: page.side
+    // The page's panes (kit PaneLayout): the tabs are the primary pane, the ledger the
+    // supporting one; and the top bar that comes in when the page scrolls.
+    readonly property alias panes: panes
+    readonly property alias topBar: topBar
+    readonly property alias barPlay: barPlay
+    // What follows the keyboard focus to scroll it into view (the smoke test feeds it).
+    readonly property alias focusReveal: focusReveal
+    // Where the top bar's surface comes in (the page's scroll, see page.barFrom).
+    readonly property real barFrom: page.barFrom
     // For the smoke test: the header's stand-ins and the ledger's groups on show.
     readonly property bool coverFieldShown: coverField.wanted && coverField.status === Image.Ready
     readonly property bool accountsShown: accountsGroup.visible
@@ -363,13 +374,25 @@ FocusScope {
             // A reading is asked only while the page shows and its size rests.
             readonly property bool reads: detail.visible && !sizing
 
-            // Page layout (px)
-            readonly property real side: Math.round(Math.max(32, Math.min(64, width * 0.035)))
-            readonly property real heroH: Math.round(Math.max(300, height * 0.70))
+            // Page layout (px). The margins and the panes are the shared ones (kit PaneLayout):
+            // the tabs are the flexible primary pane, the ledger the fixed supporting pane
+            // beside it (below the tabs when the primary pane would get too narrow), and at
+            // extra-large each tab divides into two columns (GameTabs).
+            PaneLayout {
+                id: panes
+                windowWidth: detail.shell ? detail.shell.width : 0
+                pageWidth: page.width
+                supporting: true
+                divisible: true
+            }
+            readonly property real side: panes.margin
+            // 70 % of the height, but never so tall that the tabs fall to the bottom of a tall
+            // window's first screen.
+            readonly property real heroH: Math.round(Math.max(300, Math.min(height * 0.70, Theme.heroMaxHeight)))
             readonly property real infoW: Math.round(Math.min(560, width * 0.42))
             readonly property real logoW: Math.round(Math.min(440, width * 0.32))
             readonly property real logoH: Math.round(Math.max(96, Math.min(180, height * 0.19)))
-            readonly property real ledgerW: Math.round(Math.max(240, Math.min(320, width * 0.2)))
+            readonly property real ledgerW: panes.supportingWidth
             // The light theme's art is a dark island: it ends in its own rounded edge instead of
             // fading into the light page, and what stands on it is light, as in the dark theme
             // (the author, 25.11.2026: store logos are drawn for dark art, and a fade into white
@@ -390,6 +413,40 @@ FocusScope {
             readonly property real ledgerTop: Math.round(detail.lerp(heroH * 0.95, heroH + 28, islandT))
             // The tabs: clear of the meta line and of the art's end, beside the ledger.
             readonly property real tabsTop: Math.round(Math.max(heroH * 0.92 + 36, ledgerTop - 10))
+            // The ledger reflowed: under the tabs' content, one spacer below it.
+            readonly property real ledgerBelowY: Math.round(tabsTop + tabsLoader.height + panes.spacer)
+            // A reflow moves the ledger to its new place on a spring (at once with less
+            // motion); any other change of the layout (the window's width) it simply follows.
+            Spring {
+                id: reflowX
+                motion: "spatialDefault"
+                epsilon: 0.5
+            }
+            Spring {
+                id: reflowY
+                motion: "spatialDefault"
+                epsilon: 0.5
+            }
+            Connections {
+                target: panes
+                function onSideBySideChanged() {
+                    if (Theme.reducedMotion || !detail.open) {
+                        reflowX.snap()
+                        reflowY.snap()
+                        return
+                    }
+                    const besideX = panes.contentRight - panes.fixedWidth, belowX = panes.contentX
+                    const dx = panes.sideBySide ? belowX - besideX : besideX - belowX
+                    const dy = panes.sideBySide ? page.ledgerBelowY - page.ledgerTop : page.ledgerTop - page.ledgerBelowY
+                    reflowX.from(dx + reflowX.value)
+                    reflowY.from(dy + reflowY.value)
+                }
+            }
+            // The top bar's surface comes in just before the logo (the first of the page's
+            // content) reaches it: until then only the art goes under the bar.
+            readonly property real barFrom: info.y - Theme.topBarHeight - Theme.space300
+            // The hero's Play has gone under the top bar: the bar's own Play comes in.
+            readonly property bool playGone: info.y + actions.y + playButton.height - scroller.contentY < Theme.topBarHeight
 
             // The colours of what stands on the art: the dark theme's (in either theme, the
             // light island is dark art too); on the island over light art (snow, a yellow
@@ -473,7 +530,15 @@ FocusScope {
             onVeilLightInkChanged: heldLightInk = detail.visible ? veilLightInk : 0
             onVeilDarkInkChanged: heldDarkInk = detail.visible ? veilDarkInk : 0
             onBlurNeedChanged: heldBlur = detail.visible ? blurNeed : 0
-            onLogoHaloChanged: heldHalo = detail.visible ? logoHalo : [0, 0]
+            // Only a fresh reading is held: while `reads` is off the halo *is* the held one, and
+            // holding it again would set off its own binding once more (a new array every time,
+            // so "changed" every time: the binding loop the author's log was full of).
+            onLogoHaloChanged: {
+                if (!detail.visible)
+                    heldHalo = [0, 0]
+                else if (reads)
+                    heldHalo = logoHalo
+            }
             function shadeFor(text, veilColour) {
                 const g = detail.game
                 if (!g)
@@ -781,8 +846,13 @@ FocusScope {
                                 //% "Turn trailers off"
                                 ? qsTrId("game.trailers_turn_off")
                                 : qsTrId("game.trailer_loading")
-                            x: Math.round(page.width - page.side - width)
-                            y: Math.round(page.ledgerTop - height - 20)
+                            // In the art's bottom trailing corner, one page margin in from its
+                            // right and bottom edges, in either theme: inside the light theme's
+                            // island (a place under the ledger's top let it hang over the island's
+                            // rounded edge, the author 04.12.2026) and above the ledger beside it.
+                            // It scrolls away with the art.
+                            x: Math.round(panes.contentRight - width)
+                            y: Math.round(page.heroH - panes.margin - height)
                             // As wide as what it says, nothing to spare: pointed at, it grows (or
                             // shrinks) to the new words on a spring, towards the left.
                             width: Math.round(pillWidth.value)
@@ -880,7 +950,7 @@ FocusScope {
                     // lower part of the header.
                     Column {
                         id: info
-                        x: page.side + 4
+                        x: panes.contentX
                         y: Math.round(page.heroH * 0.92) - height
                         width: page.infoW
                         spacing: 0
@@ -1023,17 +1093,27 @@ FocusScope {
                     // between the groups. Groups without data are left out.
                     Column {
                         id: ledger
-                        x: page.width - page.side - page.ledgerW
-                        y: page.ledgerTop
+                        x: panes.supportingX
+                        y: panes.sideBySide ? page.ledgerTop : page.ledgerBelowY
                         width: page.ledgerW
                         spacing: 0
                         opacity: riseLedger.value
-                        transform: Translate { y: (detail.plain ? 0 : Theme.openRiseLedger) * (1 - riseLedger.value) }
+                        transform: [
+                            Translate { y: (detail.plain ? 0 : Theme.openRiseLedger) * (1 - riseLedger.value) },
+                            Translate { x: reflowX.value; y: reflowY.value }
+                        ]
                         readonly property real rowH: 30
-                        // Accounts that fit above the page's bottom margin (the rest as "+N").
-                        readonly property int accountRoom: Math.max(1, Math.floor((page.height - page.side - y
-                                                                                  - (savesGroup.visible ? savesGroup.height : 0)
-                                                                                  - 2 * rowH - 40) / rowH) - 1)
+                        // Beside the tabs: the accounts that fit above the page's bottom margin
+                        // (the rest as "+N"). Below them, the page scrolls to all of them.
+                        readonly property int accountRoom: !panes.sideBySide ? Math.max(1, detail.accounts.length)
+                                                           : Math.max(1, Math.floor((page.height - page.side - y
+                                                                                     - (savesGroup.visible ? savesGroup.height : 0)
+                                                                                     - 2 * rowH - 40) / rowH) - 1)
+
+                        // Below the tabs, a rule sets the ledger apart from their content.
+                        LedgerRule {
+                            visible: !panes.sideBySide
+                        }
 
                         LedgerRow {
                             //% "From"
@@ -1113,9 +1193,9 @@ FocusScope {
                     // they rise with the ledger.
                     Loader {
                         id: tabsLoader
-                        x: info.x
+                        x: panes.primaryX
                         y: page.tabsTop
-                        width: Math.max(0, ledger.x - 48 - x)
+                        width: panes.primaryWidth
                         active: detail.visible
                         asynchronous: true
                         opacity: riseLedger.value
@@ -1127,6 +1207,8 @@ FocusScope {
                             playState: detail.playState
                             current: detail.shownTab
                             lang: detail.tabLang
+                            divided: panes.divided
+                            gap: panes.spacer
                             onChosen: key => detail.tab = key
                             historyPeriod: detail.historyPeriod
                             onHistoryPeriodChosen: key => detail.historyPeriod = key
@@ -1171,16 +1253,18 @@ FocusScope {
                 onSettled: scroller.contentY = page.clampScroll(target)
             }
             // A control under the hero that takes the keyboard focus scrolls into view.
-            readonly property Item focusedItem: detail.open ? Window.activeFocusItem : null
-            onFocusedItemChanged: {
-                const item = focusedItem
-                if (!item)
-                    return
-                let inside = false
-                for (let p = item; p && !inside; p = p.parent)
-                    inside = p === scroller.contentItem
-                if (inside)
-                    reveal(item)
+            // Only the keyboard's moves, never a click's focus or the focus coming back after
+            // Alt+Tab (kit FocusReveal).
+            FocusReveal {
+                id: focusReveal
+                active: detail.open
+                onMoved: item => {
+                    let inside = false
+                    for (let p = item; p && !inside; p = p.parent)
+                        inside = p === scroller.contentItem
+                    if (inside)
+                        page.reveal(item)
+                }
             }
             // Glides the least that shows `item` (a part of what scrolls) with a margin; one
             // taller than the page shows its top. Also asked by a tab (History's picked day).
@@ -1188,25 +1272,50 @@ FocusScope {
                 if (!item || !scroller.interactive)
                     return
                 const top = item.mapToItem(scroller.contentItem, 0, 0).y
-                if (top - 24 < scroller.contentY || item.height + 48 > scroller.height)
+                // Judged where the page is going, not where a glide has got to: an item in view
+                // half way through a glide elsewhere was left there (History's day picked by
+                // Enter right after the calendar was brought back, on a tall window).
+                const at = glide.running ? glide.target : scroller.contentY
+                if (top - 24 < at || item.height + 48 > scroller.height)
                     glideTo(top - 24)
-                else if (top + item.height + 24 > scroller.contentY + scroller.height)
+                else if (top + item.height + 24 > at + scroller.height)
                     glideTo(top + item.height + 24 - scroller.height)
             }
 
-            // No fade at the top when scrolled (the author, 03.12.2026): it washed the art out (a
-            // white fog in the light theme), and the back button reads on any art on its own
-            // tonal tile.
-            IconButton {
-                id: back
-                x: 20
-                y: 20
-                size: 48
-                variant: "tonal"
-                icon: "arrow_back"
+            // ---- the top bar (kit TopBar): at rest only the back button, over the art (no
+            // fade at the top: it washed the art out, the author 03.12.2026; the button reads on
+            // any art on its own tonal tile). Once the page's content would scroll under it,
+            // the bar takes a surface of its own and the game's name, so nothing passes under
+            // the back button or the window's buttons; once the hero's Play has gone under it,
+            // the bar has Play too.
+            TopBar {
+                id: topBar
+                width: page.width
+                raised: scroller.contentY > page.barFrom
+                title: detail.game ? detail.game.name : ""
                 //% "Back to the library"
-                tip: qsTrId("game.back")
-                onClicked: detail.shell.closeDetail()
+                backTip: qsTrId("game.back")
+                trailingInset: page.side - Theme.space100 + detail.trailingInset
+                onBack: detail.shell.closeDetail()
+                actions: [
+                    Button {
+                        id: barPlay
+                        readonly property real shown: barPlayIn.value
+                        variant: "filled"
+                        icon: playButton.icon
+                        label: playButton.label
+                        opacity: shown
+                        visible: shown > 0.01
+                        onClicked: playButton.clicked()
+                        Spring {
+                            id: barPlayIn
+                            motion: "effectsDefault"
+                            epsilon: 0.005
+                            target: topBar.raised && page.playGone ? 1 : 0
+                            onTargetChanged: if (Theme.reducedMotion) snap()
+                        }
+                    }
+                ]
             }
         }
 
