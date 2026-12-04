@@ -399,6 +399,33 @@ Rules for the data:
   so (spike S9). Asobia shows `max(own count, Steam's)` and never adds
   them up; it never writes Steam's number back.
 
+### Noticing changes
+
+`SteamProvider::change_stamp(host)` (`crates/asobia-provider-steam/src/watch.rs`)
+is one number that stays the same while nothing a scan reads changes. It is not
+part of the provider contract (`LibraryProvider`): the daemon asks it of the
+Steam provider alone, to know when to scan again (`docs/spec/ipc.md`, "The
+library follows Steam"). It hashes, from listings and `stat` only (size and
+change time, never file contents):
+
+- which Steam folder was found, and each library folder with whether it is
+  reachable (a drive plugged in or out moves it);
+- `steamapps/libraryfolders.vdf` and `config/loginusers.vdf`;
+- the names, sizes and change times of each reachable library's
+  `appmanifest_<id>.acf` files;
+- each account's `userdata/<id>/config/localconfig.vdf` (the play time).
+
+It leaves out `appinfo` and the pictures: Steam rewrites them while it runs and
+the scan does not need them at once. The rules of a scan hold, because the stamp
+goes through the same host and the same library reading: a library folder the scan
+refuses is not looked at; a link where a folder or file should be is treated as
+the scan treats it (Windows: refused, it counts as missing; Linux: followed, as
+Steam's own folder is a link there; a link among a folder's entries is never a
+manifest); and a folder that is not there is the same as one that is empty. The stamp compares only with stamps of
+the same run. Cost: a listing per library and a `stat` per manifest, plus the
+read of `libraryfolders.vdf`. Not seen: a rewrite that keeps a file's size and
+its change time to the second.
+
 ### Hostile files
 
 All of Steam's files are user-writable and may be garbage. The provider:

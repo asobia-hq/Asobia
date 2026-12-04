@@ -94,6 +94,8 @@ pub const FEATURES: &[&str] = &[
     // 1.10: `game.trailer`'s `quality` and `quality` in its answer, the `trailers.quality`
     // setting (trailers/hls.rs, trailers/mod.rs, settings.rs).
     "trailer_quality",
+    // 1.11: the `library.changed` event (live.rs).
+    "live_library",
 ];
 
 /// What the methods reach outside the library: the system's handler of

@@ -164,7 +164,7 @@ fn pick_most_recent(found: &BTreeMap<u32, Found>) -> Option<u32> {
 
 /// Account ids from the folder names in `userdata/`. Other names (`0`,
 /// `ac`, anything not a plain number) are not accounts.
-fn userdata_ids(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Vec<u32> {
+pub(crate) fn userdata_ids(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Vec<u32> {
     match host.list_dir(&steam.join("userdata"), MAX_DIR_ENTRIES) {
         Ok(entries) => entries
             .iter()

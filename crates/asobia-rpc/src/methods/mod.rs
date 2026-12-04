@@ -47,6 +47,7 @@
 //! |---|---|
 //! | `job.progress` | [`events::JobProgress`] |
 //! | `game.state` | [`events::GameStateChanged`] |
+//! | `library.changed` (1.11) | [`events::LibraryChanged`] |
 
 use serde::{Deserialize, Serialize};
 
@@ -64,7 +65,7 @@ pub mod tabs;
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion = handshake::ProtocolVersion {
     major: 1,
-    minor: 10,
+    minor: 11,
 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`

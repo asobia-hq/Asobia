@@ -30,6 +30,7 @@ use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_red
 use asobia_platform::opener::{Opener, SystemOpener};
 use asobia_platform::processes::{QuietOs, SystemQuiet};
 use asobia_provider_steam::{SteamConfig, SteamProvider};
+use asobia_rpc::methods::events::{LibraryChanged, LibraryChangedEvent};
 use asobia_rpc::methods::library::Protection;
 use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
 use asobia_store::Store;
@@ -37,6 +38,7 @@ use asobia_store::Store;
 use crate::config::Config;
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
 use crate::library::{Library, sync_steam};
+use crate::live::{Live, LiveTiming, SteamWorld};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
@@ -177,6 +179,9 @@ pub fn run_with_launch(
     // Once the first scan is in (it brings the Steam account ids the placeholders need):
     // restores a crash cut off are settled, so no game stays refused.
     let recovering = Arc::clone(&launcher);
+    // Taken before the first scan, so a change that lands during it is seen afterwards.
+    let first_stamp = steam.change_stamp(&host);
+    let watched_steam = steam.clone();
     spawn_scan(
         store.clone(),
         steam,
@@ -237,6 +242,30 @@ pub fn run_with_launch(
         )
         .with_log(log.for_rpc()),
     );
+    // The library follows Steam from now on (`live.rs`); a change reaches the windows as
+    // `library.changed`.
+    let events = server.events();
+    let busy_launcher = Arc::clone(&launcher);
+    let mut live = Live::start(
+        Arc::new(SteamWorld {
+            steam: watched_steam,
+            host,
+            store: store.clone(),
+            library: Arc::clone(&library),
+            sources: Arc::clone(&sources),
+            log: Arc::clone(&log),
+            data_dir: config.data_dir.clone(),
+            playing: Box::new(move || busy_launcher.busy()),
+            announce: Box::new(move || {
+                let _ = events.emit::<LibraryChangedEvent>(LibraryChanged {});
+            }),
+        }),
+        LiveTiming::default(),
+        first_stamp,
+    );
+    if live.is_none() {
+        log.line("cannot start the library watch; the library changes at the next start");
+    }
     let connections = Arc::new(Connections::default());
     let stopper = listener.stopper();
     let accepting = {
@@ -250,6 +279,9 @@ pub fn run_with_launch(
     let Ok(accepting) = accepting else {
         log.line("cannot start the accept thread");
         quiet.shutdown();
+        if let Some(live) = live.as_mut() {
+            live.shutdown();
+        }
         let _ = store.close();
         return Outcome::Failed("daemon.thread");
     };
@@ -257,6 +289,9 @@ pub fn run_with_launch(
     watch(config, &connections, &log, stop, &|| launcher.busy());
 
     stopper.stop();
+    if let Some(live) = live.as_mut() {
+        live.shutdown();
+    }
     if !launcher.stop_all(CLOSE_WAIT) {
         log.line("stopping while a launch did not let go of its game in time");
     }
@@ -318,7 +353,12 @@ fn steam_provider(dir: Option<&Path>) -> Option<SteamProvider> {
 
 /// Tells the library what the save layers say of each game (`launch::locate`), so a game
 /// without a copy yet says `known` or `online` instead of `unknown_paths`.
-fn note_known_saves(store: &Store, data_dir: &Path, sources: &SaveSources, library: &Library) {
+pub(crate) fn note_known_saves(
+    store: &Store,
+    data_dir: &Path,
+    sources: &SaveSources,
+    library: &Library,
+) {
     let keys = store
         .read(|r| Ok(r.games()?.into_iter().map(|g| g.key).collect::<Vec<_>>()))
         .unwrap_or_default();
@@ -372,6 +412,38 @@ fn spawn_ludusavi(
     }
 }
 
+/// One Steam scan into the store, read-only towards Steam; what Steam Cloud and the
+/// accounts say goes to the save sources. Logs one line without paths or titles. Used by
+/// the first scan and by every rescan (`live.rs`).
+pub(crate) fn scan_steam(
+    store: &Store,
+    steam: &SteamProvider,
+    host: &LocalHost,
+    sources: &SaveSources,
+    log: &Log,
+) {
+    let started = Instant::now();
+    match sync_steam(store, steam, host) {
+        Ok(s) => {
+            log.line(&format!(
+                "steam scan: {} games, {} accounts, {} play time counts, {} skipped,                  {} removed, {} issues, health {:?}, {} with Steam Cloud, {} ms",
+                s.games,
+                s.accounts,
+                s.playtimes,
+                s.skipped,
+                s.removed,
+                s.issues,
+                s.health,
+                s.cloud.len(),
+                started.elapsed().as_millis()
+            ));
+            sources.set_steam_cloud(s.cloud);
+            sources.set_steam_user_ids(s.store_user_ids);
+        }
+        Err(e) => log.line(&format!("steam scan failed: {}", e.key())),
+    }
+}
+
 /// The first scan, on its own thread: listings wait for it (up to
 /// `methods::FIRST_SCAN_WAIT`) while the channel already answers. `after` runs on the
 /// same thread once the library is ready (the start-up recovery of restores).
@@ -395,27 +467,7 @@ fn spawn_scan(
     let spawned = thread::Builder::new()
         .name("steam scan".into())
         .spawn(move || {
-            let started = Instant::now();
-            match sync_steam(&store, &steam, &host) {
-                Ok(s) => {
-                    scan_log.line(&format!(
-                        "steam scan: {} games, {} accounts, {} play time counts, {} skipped, \
-                         {} removed, {} issues, health {:?}, {} with Steam Cloud, {} ms",
-                        s.games,
-                        s.accounts,
-                        s.playtimes,
-                        s.skipped,
-                        s.removed,
-                        s.issues,
-                        s.health,
-                        s.cloud.len(),
-                        started.elapsed().as_millis()
-                    ));
-                    sources.set_steam_cloud(s.cloud);
-                    sources.set_steam_user_ids(s.store_user_ids);
-                }
-                Err(e) => scan_log.line(&format!("steam scan failed: {}", e.key())),
-            }
+            scan_steam(&store, &steam, &host, &sources, &scan_log);
             // The games added by hand (the games file), and their old icons.
             match manual.sync(&scan_library) {
                 Ok(s) => scan_log.line(&format!(
