@@ -246,7 +246,8 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `media`) and the media lists of `game.about`; 1.9 `game.trailer`'s
   `movie` and `lang` and `game.media`'s `retry` (feature `movies`); 1.10
   `game.trailer`'s `quality` (in the params and in the answer) and the
-  `trailers.quality` setting (feature `trailer_quality`).
+  `trailers.quality` setting (feature `trailer_quality`); 1.11 the
+  `library.changed` event (feature `live_library`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -455,6 +456,14 @@ event's name; its params are the event's fields plus `seq`:
 - **The client's rule:** while a state call is pending, hold the events
   that arrive. When the answer comes, apply only the held and later events
   with `seq > state_seq`.
+- **The library changes by itself** (1.11, feature `live_library`): the
+  daemon follows Steam while it runs (see "The library follows Steam"
+  below) and tells every window with `library.changed`. It has no fields but
+  `seq`. The client's rule is the one for any missed event: list again
+  (`library.list` from the start), keeping what the user is looking at (scroll
+  position, the open game) by game id. A cursor in use is expired by then
+  (`library.cursor_expired`), which is the same answer: list again. A daemon
+  before 1.11 never sends it.
 - There is no subscription in v1: a greeted connection gets every event.
   (`events.subscribe` with topics may come later as an addition.)
 
@@ -1005,11 +1014,18 @@ turns an id into a local file the window only reads.
    the stored answer that names its URL is still fresh (anything else is then
    `net.unavailable`, nothing asked); it is looked at again each time (a
    plain file, opened only then, at least 24 bytes, at most the size cap, the
-   first bytes right). The daemon reads, writes and deletes there only when
-   `cache` and `steam-media` are plain folders, never through a link or
-   junction, and deletes only files with its own names. A folder swapped for a
-   link between the check and the rename is not guarded against (the same
-   level as the store text cache). `trailers.cache.clear` does not empty it,
+   first bytes right and the last ones the format's own end, and for a JPEG its
+   marker segments add up to the first scan, so a file cut short, also right
+   after an EXIF thumbnail's own end, is not served and is downloaded again). The daemon reads, writes and
+   deletes there only when `cache` and `steam-media` are plain folders, never
+   through a link or junction, and deletes only files with its own names. Both
+   folders are opened by handle, one by one, and every read, new draft (made
+   exclusively, a leftover one taken away first), rename and delete goes
+   relative to that open folder, so a folder swapped for a link after the check
+   is still the folder that was checked and nothing is written behind the link
+   (`asobia_platform::plain_dir`). A full disk during a download is this
+   computer's trouble, like the cache folder: the picture is not remembered
+   as a bad source, and the next ask tries again. `trailers.cache.clear` does not empty it,
    like the other store caches.
 5. **The log** gets no game, no id and no URL, only words such as
    `media.not_a_picture`.
@@ -1033,11 +1049,17 @@ viewer's own switch asks for its own. Any other value is `rpc.invalid_params`
    1080p, under half of the 512 MiB cache.
 2. **The cache is per quality.** An entry remembers the quality it was
    asked for (`quality` in `entry.json`; missing in entries before 1.10:
-   `"720"`), and a download is told apart by its URL and quality. A movie in
+   `"720"`), and a download is told apart by its URL and quality, also across
+   games: a complete entry of the same file and quality is found whichever game
+   it was downloaded for (a demo or DLC that uses the same trailer is not
+   downloaded twice). A movie in
    two qualities is two entries side by side: switching quality in the
    viewer downloads the other while the first plays, and neither replaces
    the other. A newer entry replaces an older one of the same game, movie
-   and quality only; the trim by size and by last play, and sparing only the
+   and quality only (and of the same file: its source URL without the query, so
+   the store's versions of one movie in other languages, which are other files,
+   do not push each other out; a newer download of the same file replaces the
+   older); the trim by size and by last play, and sparing only the
    entry that just finished, are as before. (A movie that lacks the quality
    asked for is cached under that quality, as the lower picture it got; asking
    for the lower quality itself downloads once more.)
@@ -1097,11 +1119,11 @@ table in code with each key's type, default and allowed values):
 | `ui.reduce_motion` | bool | `false` | the window, on top of the system's own setting |
 | `ui.language` | `"system"`, `"en"`, `"ru"` | `"system"` | the window (live, no restart) |
 | `library.show_not_installed` | bool | `true` | the window's library |
-| `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown |
+| `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown; the daemon also leaves their hours out of a game's `playtime_s` (and drops them from `accounts`), and builds the listing again on `settings.set` of this key |
 | `trailers.play` | bool | `true` | the window |
 | `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
 | `trailers.quality` | `"480"`, `"720"`, `"1080"` (1.10) | `"720"` | the daemon: the tallest trailer picture it takes, for the hero, the cards and the mosaic's previews, and where the media viewer starts; `game.trailer`'s own `quality` wins for that request (the viewer's switch) |
-| `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded before still plays, anything else is `{}`) without asking the network, and a download under way stops at its next request (its views get their end); the window stops following downloads, as when a page closes |
+| `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded whole before still plays, found by the URL a fresh store answer names or, once the answer has expired, by the file the request (game, movie, language, quality) was last bound to; anything else is `{}`, and a download under way is never handed out, neither as a partial file nor as `pending`; with a `movie`, anything else is `net.unavailable`) without asking the network, and a download under way stops at its next request (its views get their end); the window stops following downloads, as when a page closes |
 | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode and are put back afterwards (`docs/spec/launch.md`, "Keeping Steam quiet"); off puts them back at once |
 
 `settings.get` without `keys` answers every key. A value is always
@@ -1129,8 +1151,33 @@ the folders left empty, nothing else.
 - No way out of the cache: `media` and `trailers` are opened one by one
   beneath the data folder and refused when either is a link or junction;
   every folder of the cache is opened by handle relative to the open cache
-  folder (refused when it is a link or any other reparse point), and its
-  files are deleted relative to that handle (Windows: `NtCreateFile` with
+  folder (refused when it is a link or any other reparse point). A download
+  is made the same way: its folder is created relative to the open cache
+  folder, and every piece, playlist, view and mark is made new (never over a
+  name that is taken, a leftover draft is taken away first), renamed and read
+  relative to the entry's open folder, and a complete entry is looked at
+  (its files, sizes and playlists) through the same handle that marks it
+  played. A piece whose bytes stop inside an MP4 box, or after a `moof`
+  before its `mdat` has all come, is refused (`media.cut_short`) and never
+  lands in the cache; a cut exactly between a whole fragment and the next
+  cannot be told from a whole piece. An entry from an earlier run has every
+  piece read through once before it is served (a cut piece whose size
+  `entry.json` recorded is not played), and housekeeping counts an entry as
+  one that replaces another only when it is whole (a missing piece does not
+  push out the older entry that plays). A finished download whose last
+  playlist writes keep failing (a window holds the file) is let go ten
+  minutes after it closed.
+  **Bindings:** `bindings.json` in the cache folder maps (game, movie or own
+  trailer, language, quality) to the source URL it was last asked for, so a
+  demo that uses another game's trailer, the game's own trailer that is one
+  of its movies, and a movie asked in another language each find their file
+  offline after the store's answer has expired, and never another one.
+  The window opens the path it is given again when it plays it, after the
+  daemon's check: the cache is the user's own folder under the user's own
+  account, so a program that already runs as the user could swap a file in
+  that gap; this is accepted (the threat model of the daemon does not
+  include the user's own account). Files are deleted relative to that
+  handle (Windows: `NtCreateFile` with
   `FILE_OPEN_REPARSE_POINT`, delete by the file's own handle; Unix:
   `openat` with `O_NOFOLLOW`, `unlinkat`). A folder swapped for a link
   between a look and a delete is refused when it is opened; one swapped
@@ -1326,6 +1373,42 @@ card menu asks for three things:
   Taken back, the game returns to the daemon's own judgement, and the next
   listing says so.
 
+**The library follows Steam** (1.11, feature `live_library`). While the
+daemon runs, a game installed, uninstalled or moved in Steam, a changed list
+of library folders and an account that signs in show up without a restart:
+
+1. **What is watched, and how.** The daemon asks the Steam provider for a
+   change stamp (`SteamProvider::change_stamp`, `docs/spec/providers.md`,
+   "Noticing changes") every 5 s: one number from listings and `stat`s of the
+   few files a scan reads, no file contents. The same number as last time
+   means nothing is read or scanned. A poll rather than the system's folder
+   watch, because the folders are not known in advance (Steam's library
+   folders come from `libraryfolders.vdf` and drives come and go), a watch
+   needs unsafe OS code of its own, and the poll goes through the host that
+   already refuses links.
+2. **When it scans.** A stamp that differs from the one the library was last
+   scanned at must hold, unchanged, for 10 s (Steam writes files in bursts:
+   an install rewrites its manifest again and again), and a scan starts at
+   least 30 s after the last one. A change that never holds (a long download)
+   is scanned anyway after 120 s, then at most every 30 s. The stamp is taken
+   before a scan, so a change during it starts the next wait.
+3. **While a game runs** (any launch of the daemon is live, from the first
+   copy to the last) nothing is looked at; the daemon asks every 20 s whether
+   it still is. The first look after it, if Steam changed meanwhile, scans after
+   the usual 10 s wait: one catch-up. A game started outside Asobia is not known
+   to the daemon and does not pause the watch (its cost is one poll per 5 s).
+   Nothing is watched before the first scan is in.
+4. **What a scan does.** The Steam scan and the library's rebuild of the
+   start-up. When the games the window gets differ from before, the library
+   version moves (open cursors expire as above) and the daemon sends
+   `library.changed` once. A scan that changes nothing the window shows (a new
+   account without games, a file touched) sends nothing.
+5. **Not covered.** A change that keeps a file's size and its change time (to
+   the second) is not seen until the next one. The games added by hand are not
+   scanned again (the games file is read at start and when a game is added). A
+   Steam folder that appears while the daemon runs is found (the stamp of
+   "no Steam" differs).
+
 **Paging.** `library.list` answers one page of at most 2000 games.
 `limit` asks for fewer: 1 to 2000; more is cut to 2000, and 0 is
 `rpc.invalid_params`. `next_cursor` is opaque (the daemon's cursor carries a library version
@@ -1372,6 +1455,7 @@ version is newer.
 | Event | Payload |
 |---|---|
 | `job.progress` | `JobProgress` |
+| `library.changed` (1.11, feature `live_library`) | `{}` (only `seq`): the library's games changed without a request, list again |
 | `game.state` | `{game: GameId, state: PlayState, session?: string, since: Time, playtime_s?: u64, last_played?: Time, copy?: bool}` (1.4: `playtime_s` and `last_played` with `idle` after a session; 1.6: `copy` with the states of a launch, see "Launching") |
 
 ```ts
@@ -1442,14 +1526,15 @@ which is always correct, only less live.
   `game.remove` and `game.set_no_saves`, and (1.7) `game.sessions`,
   `game.about` and `game.open_folder`, and (1.8) `game.media`, and (1.9)
   `game.trailer`'s `movie` and `game.media`'s `retry`, and (1.10)
-  `game.trailer`'s `quality` so far; its hello names the features
+  `game.trailer`'s `quality`, and (1.11) the `library.changed` event so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies` and `trailer_quality`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies`, `trailer_quality` and `live_library`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6, the 1.7
   ones only from minor 7, the 1.8 ones only from minor 8, the 1.9 ones
-  only from minor 9, the 1.10 ones only from minor 10.
+  only from minor 9, the 1.10 ones only from minor 10, the 1.11 ones only
+  from minor 11.
   `saves.snapshot` too (1.6). The in-process fake daemon of the window
   answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
   `library.inspect`, `library.add`, `library.identify`, the 1.6

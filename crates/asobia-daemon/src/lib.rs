@@ -34,6 +34,7 @@
 //! | `config` | options and variables: channel, data folder, Steam folder |
 //! | `serve` | one run: the channel, the threads, the hello deadline, the idle stop |
 //! | `library` | Steam scan into the store, and the store into the served list |
+//! | `live` | the library kept up to date: a cheap poll of what Steam's files say, a rescan once it settles, `library.changed` |
 //! | `accounts` | the store accounts of each game, with their names cleaned |
 //! | `manual` | the games added by hand: the games file into the store, `library.inspect`, `library.add` |
 //! | `identify` | `library.identify` (a prototype): what a game added by hand may be, from the ludusavi manifest or the Steam store |
@@ -56,6 +57,7 @@ pub mod identify;
 pub mod install;
 pub mod launch;
 pub mod library;
+pub mod live;
 pub mod log;
 pub mod ludusavi;
 pub mod manual;

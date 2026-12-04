@@ -140,8 +140,19 @@ fn game_folder(name: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let game_dir = root.path().join("Game");
     std::fs::create_dir(&game_dir).unwrap_or_else(|e| panic!("no game dir: {e}"));
     let game_exe = game_dir.join(name);
-    std::fs::copy(this_exe(), &game_exe).unwrap_or_else(|e| panic!("no copy: {e}"));
+    copy_this_exe(&game_exe);
     (root, game_dir, game_exe)
+}
+
+/// Copies this test binary to `to` and waits until the copy can be run.
+///
+/// On Linux a process forked by another test while the copy was still open
+/// for writing holds that handle until it runs its own program, and until
+/// then starting the copy fails with "Text file busy". A short wait clears it.
+fn copy_this_exe(to: &Path) {
+    std::fs::copy(this_exe(), to).unwrap_or_else(|e| panic!("no copy: {e}"));
+    let runs = || helper(to, "0").status().is_ok_and(|s| s.success());
+    assert!(eventually(runs), "the copy at {} never ran", to.display());
 }
 
 fn this_exe_name() -> String {
@@ -282,7 +293,7 @@ fn exe_named(stem: &str) -> String {
 fn an_excluded_helper_does_not_keep_the_session_alive() {
     let (root, game_dir, game_exe) = game_folder(&this_exe_name());
     let store_client = root.path().join(exe_named("storeclient"));
-    std::fs::copy(this_exe(), &store_client).unwrap_or_else(|e| panic!("no copy: {e}"));
+    copy_this_exe(&store_client);
     let plan = format!("also:{}|60000|{CHILD_SLEEP_MS}", store_client.display());
     let mut tree = TrackedTree::spawn(&helper_spec(&game_exe, &plan))
         .unwrap_or_else(|e| panic!("could not start the helper: {e}"));
@@ -544,16 +555,31 @@ mod linux_only {
         std::fs::create_dir(&game_dir).unwrap_or_else(|e| panic!("no game dir: {e}"));
         let game_bin = game_dir.join("VeryLongGameName.x86_64");
         std::fs::copy("/bin/sleep", &game_bin).unwrap_or_else(|e| panic!("no copy: {e}"));
+        // "Text file busy" while another test's fork still holds the copy
+        // open (see `copy_this_exe`).
+        let runs = || {
+            Command::new(&game_bin)
+                .arg("0")
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        assert!(eventually(runs), "the copy of sleep never ran");
         let script = root.path().join("VeryLongGameName.sh");
         let text = format!("#!/bin/sh\nsleep 1\nexec '{}' 3\n", game_bin.display());
         std::fs::write(&script, text).unwrap_or_else(|e| panic!("no script: {e}"));
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .unwrap_or_else(|e| panic!("no permissions: {e}"));
 
-        let mut child = Command::new(&script)
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap_or_else(|e| panic!("could not start the script: {e}"));
+        // The script was just written: retried like `copy_this_exe`.
+        let mut started = None;
+        let spawned = eventually(|| {
+            started = Command::new(&script).stdin(Stdio::null()).spawn().ok();
+            started.is_some()
+        });
+        let mut child = match (spawned, started) {
+            (true, Some(child)) => child,
+            _ => panic!("could not start the script"),
+        };
         let pid = child.id();
         let game = InstallDirMatcher::new([&game_dir]);
         let mut poller = ProcessPoller::new();

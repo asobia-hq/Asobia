@@ -10,6 +10,11 @@
 //! Each account also names its avatar when Steam keeps one:
 //! `config/avatarcache/<SteamID64>.png` (see [`avatars`]).
 //!
+//! An account that `loginusers.vdf` does not list is one the user deleted from this
+//! computer, although Steam leaves its `userdata/<id>` folder: `Account::in_login_list`
+//! says so. A list that cannot be read, or names no account at all, says nothing: then
+//! the field is `None` for everyone and nobody is taken for gone.
+//!
 //! The login name (`AccountName`) is not read: Asobia does not need it,
 //! and it is half of a login.
 
@@ -51,6 +56,8 @@ pub(crate) fn account_id_of(id64: u64) -> Option<u32> {
 #[derive(Debug, Default)]
 struct Found {
     has_folder: bool,
+    /// `loginusers.vdf` names the account.
+    listed: bool,
     persona: Option<String>,
     most_recent_flag: bool,
     timestamp: Option<u64>,
@@ -68,7 +75,7 @@ pub(crate) fn read_accounts(
     for id in userdata_ids(host, steam, issues) {
         found.entry(id).or_default().has_folder = true;
     }
-    read_login_users(host, steam, issues, &mut found);
+    let list_known = read_login_users(host, steam, issues, &mut found);
 
     if found.len() > MAX_ACCOUNTS {
         issues.add(IssueKind::TooLarge, "accounts");
@@ -83,6 +90,7 @@ pub(crate) fn read_accounts(
             display_name: f.persona,
             most_recent: Some(id) == most_recent,
             has_local_data: f.has_folder,
+            in_login_list: list_known.then_some(f.listed),
             avatar: avatars.get(&id).cloned(),
             store_user_ids: store_user_ids(id),
         })
@@ -156,7 +164,7 @@ fn pick_most_recent(found: &BTreeMap<u32, Found>) -> Option<u32> {
 
 /// Account ids from the folder names in `userdata/`. Other names (`0`,
 /// `ac`, anything not a plain number) are not accounts.
-fn userdata_ids(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Vec<u32> {
+pub(crate) fn userdata_ids(host: &dyn HostApi, steam: &HostPath, issues: &mut Issues) -> Vec<u32> {
     match host.list_dir(&steam.join("userdata"), MAX_DIR_ENTRIES) {
         Ok(entries) => entries
             .iter()
@@ -212,12 +220,16 @@ struct Login {
     timestamp: Option<u64>,
 }
 
+/// Reads the login list into `found`. True when the list was read and names at least one
+/// account: only then does an account missing from it count as gone. A file that is
+/// missing, broken or empty may be Steam's format moving on, not the user's wish, so it
+/// condemns nobody.
 fn read_login_users(
     host: &dyn HostApi,
     steam: &HostPath,
     issues: &mut Issues,
     found: &mut BTreeMap<u32, Found>,
-) {
+) -> bool {
     let path = steam.join(LOGIN_USERS_FILE);
     let logins = with_vdf_or_report(
         host,
@@ -233,16 +245,20 @@ fn read_login_users(
                 .collect::<Vec<_>>()
         },
     );
+    let mut any_listed = false;
     for login in logins.unwrap_or_default() {
         let Some(id) = login.account else {
             issues.add(IssueKind::EntrySkipped, LOGIN_USERS_FILE);
             continue;
         };
+        any_listed = true;
         let entry = found.entry(id).or_default();
+        entry.listed = true;
         entry.persona = login.persona;
         entry.most_recent_flag = login.most_recent;
         entry.timestamp = login.timestamp;
     }
+    any_listed
 }
 
 fn login(key: &str, user: &Kv<'_>) -> Login {
@@ -279,6 +295,7 @@ mod tests {
             display_name: None,
             most_recent: recent,
             has_local_data: local,
+            in_login_list: None,
             avatar: None,
             store_user_ids: store_user_ids(id),
         }

@@ -21,6 +21,7 @@
 //! | `launch` | the launch plan: `steam -silent steam://rungameid/<id>`, followed by install folder |
 //! | `client_log` | what Steam says about a launch, from its console log |
 //! | `scan` | puts it all together into copy records |
+//! | `watch` | `SteamProvider::change_stamp`: one cheap number that moves when what a scan reads has changed |
 //! | `vdf_text` | the text KeyValues parser |
 //! | `kv` | the tree a text VDF file is read into |
 //! | `issues` | collects what went wrong; reads files into issues |
@@ -56,6 +57,7 @@ mod paths;
 mod playtime;
 mod scan;
 mod vdf_text;
+mod watch;
 
 #[cfg(test)]
 mod tests;

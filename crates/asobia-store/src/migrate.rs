@@ -48,10 +48,15 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0003_game_no_save.sql"),
         rebuilds_tables: false,
     },
+    Migration {
+        version: 4,
+        sql: include_str!("../migrations/0004_account_in_login_list.sql"),
+        rebuilds_tables: false,
+    },
 ];
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// `PRAGMA application_id` of an Asobia database: "ASOB".
 pub(crate) const APPLICATION_ID: i64 = 0x4153_4F42;
@@ -106,13 +111,14 @@ fn migrate_from(
     } else {
         None
     };
-    let mut applied_any = false;
+    // Each step has its own write lock, so openers racing on one file may
+    // share the steps between them. The one that applies the last step
+    // reports the migration; the others saw another process migrate it.
+    let mut applied_last = false;
     for migration in migrations.iter().filter(|m| m.version > from) {
-        applied_any |= apply(conn, migration)?;
+        applied_last = apply(conn, migration)?;
     }
-    if !applied_any {
-        // Another process migrated the file between our check and our
-        // write lock.
+    if !applied_last {
         return Ok(None);
     }
     if from == 0 {

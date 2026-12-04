@@ -1,4 +1,4 @@
-//! Events the daemon pushes: `job.progress` and `game.state`.
+//! Events the daemon pushes: `job.progress`, `game.state` and `library.changed`.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,15 @@ pub struct GameStateEvent;
 impl Event for GameStateEvent {
     const NAME: &'static str = "game.state";
     type Payload = GameStateChanged;
+}
+
+/// The library's games changed without the window asking (protocol 1.11, feature
+/// `live_library`): a scan found a game installed, removed or moved, or a new account.
+pub struct LibraryChangedEvent;
+
+impl Event for LibraryChangedEvent {
+    const NAME: &'static str = "library.changed";
+    type Payload = LibraryChanged;
 }
 
 /// Where a job is. Sent when it starts, now and then while it runs (at most
@@ -81,6 +90,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_changed_is_an_object_with_the_seq_beside_nothing_else() {
+        let line = serde_json::to_string(&crate::method::EventEnvelope {
+            seq: 7,
+            payload: LibraryChanged {},
+        })
+        .unwrap();
+        assert_eq!(line, r#"{"seq":7}"#);
+    }
+
+    #[test]
     fn an_unknown_state_is_final() {
         let state: JobState = serde_json::from_str(r#""paused""#).unwrap();
         assert_eq!(state, JobState::Unknown);
@@ -97,6 +116,11 @@ mod tests {
         assert_eq!(at.since.to_string(), "2026-11-17T14:04:11Z");
     }
 }
+
+/// What `library.changed` says: nothing but that it happened. A window lists again
+/// (`library.list`), which is the one way to the new state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryChanged {}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameStateChanged {

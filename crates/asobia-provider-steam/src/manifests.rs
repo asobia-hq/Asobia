@@ -80,7 +80,7 @@ pub(crate) fn read_manifests(
 /// `(appid, file name)` of the manifest files in a listing, by app id.
 /// The id must be written exactly one way (`appmanifest_+7.acf` and
 /// `appmanifest_07.acf` are not app 7).
-fn manifest_files(entries: &[DirEntry]) -> Vec<(u32, &str)> {
+pub(crate) fn manifest_files(entries: &[DirEntry]) -> Vec<(u32, &str)> {
     let mut files: Vec<(u32, &str)> = entries
         .iter()
         .filter(|e| e.kind == EntryKind::File)

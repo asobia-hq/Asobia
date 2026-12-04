@@ -137,6 +137,14 @@ Window {
             if (app.sortChanging)
                 app.playEntrance()
         }
+        // The daemon's games changed (a game installed, removed): the grid starts over and
+        // keeps where it was scrolled to.
+        property real keptTop: 0
+        onLibraryRestarting: keptTop = grid.contentY
+        onLibraryRestarted: Qt.callLater(() => {
+            grid.contentY = Math.max(grid.originY - grid.topMargin,
+                                     Math.min(keptTop, grid.originY + grid.contentHeight + grid.bottomMargin - grid.height))
+        })
         onLoaded: {
             if (appBackend.status === "ready") {
                 // The window opens wearing the colours of the last game played.

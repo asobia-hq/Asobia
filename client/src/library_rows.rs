@@ -673,6 +673,46 @@ fn hue_of(id: &str) -> f64 {
     ((hash % 1_000_003) as f64 * 0.618_033_988_75).fract()
 }
 
+/// Whether a notification is the daemon's `library.changed` (protocol 1.11): the games
+/// changed without a request, so the window lists again.
+pub fn is_library_changed(event: &asobia_rpc::Notification) -> bool {
+    event
+        .event::<asobia_rpc::methods::events::LibraryChangedEvent>()
+        .is_some_and(|parsed| parsed.is_ok())
+}
+
+/// What a listing taken after `library.changed` does to the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refresh {
+    /// The same games in the same places (only their fields moved, say the play time): the
+    /// cards stay and only their data is read again, so the scroll position holds.
+    InPlace,
+    /// Games came or went, or changed their places: the grid starts over (the window keeps
+    /// the scroll position across it).
+    Restart,
+}
+
+/// How to show `new_visible` (of `new_rows`) in place of `old_visible` (of `old_rows`).
+pub fn refresh_kind(
+    old_rows: &[Row],
+    old_visible: &[usize],
+    new_rows: &[Row],
+    new_visible: &[usize],
+) -> Refresh {
+    let same = old_visible.len() == new_visible.len()
+        && old_visible.iter().zip(new_visible).all(|(&a, &b)| {
+            match (old_rows.get(a), new_rows.get(b)) {
+                (Some(old), Some(new)) => old.id == new.id,
+                _ => false,
+            }
+        });
+    if same {
+        Refresh::InPlace
+    } else {
+        Refresh::Restart
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -717,6 +757,87 @@ mod tests {
             game("c", "Charlie Bravo", "steam", false, 0, None),
         ])
         .0
+    }
+
+    fn shown(rows: &[Row]) -> Vec<usize> {
+        view(rows, "", &Filter::default(), SORT_BY_NAME, NOW).visible
+    }
+
+    #[test]
+    fn a_listing_with_the_same_games_in_the_same_places_is_read_in_place() {
+        let old = sample();
+        let mut changed = vec![
+            game("a", "Bravo", "steam", true, 6, Some(NOW)),
+            game("b", "Alpha", "manual", false, 50, Some(NOW - 90 * 86400)),
+            game("c", "Charlie Bravo", "steam", false, 0, None),
+        ];
+        let new = rows(&changed).0;
+        assert_eq!(
+            refresh_kind(&old, &shown(&old), &new, &shown(&new)),
+            Refresh::InPlace,
+            "a new play time moves no card"
+        );
+        changed.push(game("d", "Delta", "steam", true, 0, None));
+        let more = rows(&changed).0;
+        assert_eq!(
+            refresh_kind(&old, &shown(&old), &more, &shown(&more)),
+            Refresh::Restart,
+            "a game came"
+        );
+        let fewer = rows(&changed[1..]).0;
+        assert_eq!(
+            refresh_kind(&old, &shown(&old), &fewer, &shown(&fewer)),
+            Refresh::Restart,
+            "a game went"
+        );
+        // The same games, another order (sorted by last play, the one just played first).
+        let by_play = |r: &[Row]| view(r, "", &Filter::default(), SORT_RECENT, NOW).visible;
+        let played = rows(&[
+            game("a", "Bravo", "steam", true, 5, Some(NOW - 3600)),
+            game("b", "Alpha", "manual", false, 50, Some(NOW)),
+            game("c", "Charlie Bravo", "steam", false, 0, None),
+        ])
+        .0;
+        assert_eq!(
+            refresh_kind(&old, &by_play(&old), &played, &by_play(&played)),
+            Refresh::Restart
+        );
+    }
+
+    #[test]
+    fn library_changed_is_known_by_its_name_and_nothing_else_is() {
+        use asobia_rpc::Notification;
+        let note = |method: &str, params: serde_json::Value| Notification {
+            method: method.into(),
+            params: params.as_object().cloned().unwrap_or_default(),
+        };
+        assert!(is_library_changed(&note(
+            "library.changed",
+            serde_json::json!({"seq": 9})
+        )));
+        assert!(!is_library_changed(&note(
+            "game.state",
+            serde_json::json!({"seq": 9})
+        )));
+        // No seq: not an event of the protocol.
+        assert!(!is_library_changed(&note(
+            "library.changed",
+            serde_json::json!({})
+        )));
+    }
+
+    #[test]
+    fn the_event_the_fake_daemon_sends_reaches_the_window_as_library_changed() {
+        use asobia_rpc::methods::events::{LibraryChanged, LibraryChangedEvent};
+        let (transport, bus) =
+            crate::fake_daemon::start_in(crate::fake_daemon::Mode::Normal).unwrap();
+        let link = crate::daemon_link::connect_over(transport).unwrap();
+        let events = crate::daemon_link::take_events(&link).unwrap();
+        bus.emit::<LibraryChangedEvent>(LibraryChanged {}).unwrap();
+        let event = events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(is_library_changed(&event));
     }
 
     #[test]

@@ -227,6 +227,24 @@ the game's saves that must also hold for games the games file never names
 (Steam's), and scans rewrite the games file, not the database. It is the
 same place the `hidden` flag lives. Everything else is as in version 2.
 
+## Schema version 4
+
+One change: `account` grows `in_login_list` (0, 1 or NULL): whether the
+store's own list of accounts that signed in on this computer (Steam:
+`config/loginusers.vdf`) names the account. NULL is "not known": the list
+could not be read, or the row is from before this version until the next
+scan. A scan that does not know it keeps the stored value instead of
+overwriting it. Everything else is as in version 3.
+
+**Gone accounts.** An account with `in_login_list = 0` was deleted from
+the computer, although Steam leaves its `userdata/<id>` folder. The
+library does not count what it played: `Reader::playtime_counting` adds
+the store counts of the accounts it is told to, and the daemon leaves out
+the gone accounts and the ones the user hid (`library.hidden_accounts`).
+Nothing is deleted: the account row, its `playtime_import` rows, its
+saves and copies stay, and the account counts again when a scan finds it
+in the list. (`Reader::playtime` still counts every account.)
+
 ## Sessions and playtime
 
 - A session is opened once per id (`store.duplicate` for an id that was

@@ -21,6 +21,13 @@ pub struct Account {
     /// Whether the account has its own data folder here (Steam:
     /// `userdata/<id>`). Saves under `<storeUserId>` exist only then.
     pub has_local_data: bool,
+    /// Whether the store's own list of accounts that signed in on this computer (Steam:
+    /// `config/loginusers.vdf`) names the account. `Some(false)` is an account the user
+    /// deleted from this computer: its data folder may be left, but it is gone, and what
+    /// it played is not counted. `None`: the list could not be read, so nothing is known
+    /// (and a store without such a list never says).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_login_list: Option<bool>,
     /// The account's avatar picture the store keeps on disk (Steam:
     /// `config/avatarcache/<SteamID64>.png`), or `None`: the store has
     /// none, the file is missing, or it is too big. A path the window
@@ -66,6 +73,7 @@ impl fmt::Debug for Account {
             )
             .field("most_recent", &self.most_recent)
             .field("has_local_data", &self.has_local_data)
+            .field("in_login_list", &self.in_login_list)
             .field("avatar", &self.avatar)
             .field("store_user_ids", &self.store_user_ids)
             .finish()
@@ -92,6 +100,7 @@ mod tests {
             display_name: Some("Somebody".into()),
             most_recent: true,
             has_local_data: true,
+            in_login_list: Some(true),
             avatar: Some(HostPath::new(
                 r"C:\Steam\config\avatarcache\76561198083722517.png",
             )),

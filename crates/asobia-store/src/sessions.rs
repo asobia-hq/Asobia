@@ -410,6 +410,19 @@ impl Reader<'_> {
     /// The playtime of a game: its own sessions and what the stores count
     /// for the game's copies (each store count belongs to one copy).
     pub fn playtime(&self, game: &GameKey) -> Result<Playtime> {
+        self.playtime_counting(game, |_, _| true)
+    }
+
+    /// [`Reader::playtime`], but a store count belonging to an account for which
+    /// `include` says no is left out of the imported time and the last play time. The
+    /// rows stay in the database: only what the library adds up changes (an account
+    /// the user deleted or hid; see `docs/spec/store.md`, "Gone accounts"). The game's
+    /// own sessions always count.
+    pub fn playtime_counting(
+        &self,
+        game: &GameKey,
+        include: impl Fn(&ProviderId, &AccountId) -> bool,
+    ) -> Result<Playtime> {
         // Summed here with saturation rather than by SQLite, whose sum()
         // fails with "integer overflow" and would make the game's playtime
         // unreadable.
@@ -417,15 +430,17 @@ impl Reader<'_> {
             "SELECT played_s, last_seen_at FROM play_session WHERE game_key = ?1",
             game,
         )?;
-        let imported = self.counts(
-            "SELECT seconds, last_played_at FROM playtime_import
-             WHERE copy_id IN (SELECT id FROM game_copy WHERE game_key = ?1)",
-            game,
-        )?;
+        let (mut imported_seconds, mut last_played_at) = (0u64, own.1);
+        for count in self.imported_playtimes_of_game(game)? {
+            if include(&count.provider, &count.account) {
+                imported_seconds = imported_seconds.saturating_add(count.seconds);
+                last_played_at = last_played_at.max(count.last_played_at);
+            }
+        }
         Ok(Playtime {
             own_seconds: own.0,
-            imported_seconds: imported.0,
-            last_played_at: own.1.max(imported.1),
+            imported_seconds,
+            last_played_at,
         })
     }
 

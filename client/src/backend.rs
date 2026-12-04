@@ -122,6 +122,16 @@ pub mod qobject {
         #[qsignal]
         fn loaded(self: Pin<&mut Backend>);
 
+        /// The games changed on the daemon's side (`library.changed`) and the grid is about to
+        /// start over (cards came or went), then has: the window keeps its scroll position
+        /// across the two.
+        #[qsignal]
+        #[cxx_name = "libraryRestarting"]
+        fn library_restarting(self: Pin<&mut Backend>);
+        #[qsignal]
+        #[cxx_name = "libraryRestarted"]
+        fn library_restarted(self: Pin<&mut Backend>);
+
         /// What `requestTrailer` learnt, each time it changes: `state` "pending" (nothing to
         /// play yet), "partial" (`url` plays while the rest downloads), "complete" (`url` is
         /// the whole trailer), "none" (no trailer, or the download failed: the window shows
@@ -2386,6 +2396,13 @@ impl qobject::Backend {
                 loop {
                     match events.recv_timeout(std::time::Duration::from_secs(1)) {
                         Ok(event) => {
+                            // The daemon's scan found the games changed (1.11): list again.
+                            if library_rows::is_library_changed(&event) {
+                                if qt.queue(|this| this.refresh_library()).is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
                             let news =
                                 launch_link::news(&event).or_else(|| saves_link::news(&event));
                             if let Some(news) = news {
@@ -2406,6 +2423,108 @@ impl qobject::Backend {
         if spawned.is_err() {
             crate::log("daemon events: the thread could not start");
         }
+    }
+
+    /// `library.changed`: lists the library again in the background and shows what differs,
+    /// without the loading state, the page that is open or the colours of the window.
+    fn refresh_library(self: Pin<&mut Self>) {
+        // A load in progress lists the new state anyway.
+        if self.status.to_string() != "ready" {
+            return;
+        }
+        let Some(link) = self.link.clone().filter(|link| !link.client.is_closed()) else {
+            return;
+        };
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("library refresh".into())
+            .spawn(move || match daemon_link::library(&link) {
+                Ok(list) => {
+                    let (rows, _) = library_rows::rows(&list.games);
+                    let seq = list.state_seq;
+                    let _ = qt.queue(move |this| this.apply_refresh(rows, seq));
+                }
+                Err(e) => crate::log(&format!("library refresh failed: {}", e.kind())),
+            });
+        if spawned.is_err() {
+            crate::log("library refresh: the thread could not start");
+        }
+    }
+
+    /// A listing taken after `library.changed`, on the Qt thread. Cards that stay stay: when
+    /// the same games are in the same places only their data is read again; otherwise the
+    /// grid starts over and the window puts its scroll position back.
+    fn apply_refresh(mut self: Pin<&mut Self>, mut rows: Vec<Row>, listing_seq: u64) {
+        // Older than what is shown (two listings raced), or the window is not showing one.
+        if self.status.to_string() != "ready" || listing_seq < self.listing_seq {
+            return;
+        }
+        if rows == self.rows {
+            self.as_mut().rust_mut().listing_seq = listing_seq;
+            return;
+        }
+        // A launch the window knows takes no copy ends without one (see apply_news).
+        let without_copy = self.launches_without_copy.clone();
+        for row in rows.iter_mut() {
+            if row.play_state == "exiting" && without_copy.contains(&row.id) {
+                row.play_state = "finishing";
+            }
+        }
+        let view = library_rows::view(
+            &rows,
+            &self.query,
+            &self.effective(&self.filter),
+            self.sort,
+            unix_now(),
+        );
+        let kind = library_rows::refresh_kind(&self.rows, &self.visible, &rows, &view.visible);
+        let n = rows.iter().filter(|r| !r.hidden).count();
+        let stores: QStringList = library_rows::stores(&rows)
+            .into_iter()
+            .map(|(id, _)| QString::from(&id))
+            .collect();
+        let accounts: QStringList = library_rows::accounts(&rows)
+            .into_iter()
+            .map(|(key, _)| QString::from(&key))
+            .collect();
+        match kind {
+            library_rows::Refresh::InPlace => {
+                {
+                    let mut r = self.as_mut().rust_mut();
+                    r.rows = rows;
+                    r.visible = view.visible;
+                    r.listing_seq = listing_seq;
+                }
+                if !self.visible.is_empty() {
+                    let top = self.index(0, 0, &QModelIndex::default());
+                    let bottom =
+                        self.index(to_i32(self.visible.len()) - 1, 0, &QModelIndex::default());
+                    self.as_mut().data_changed(&top, &bottom, &QList::default());
+                }
+            }
+            library_rows::Refresh::Restart => {
+                crate::log(&format!("library: changed, {} games now", rows.len()));
+                self.as_mut().library_restarting();
+                // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
+                unsafe { self.as_mut().begin_reset_model() };
+                {
+                    let mut r = self.as_mut().rust_mut();
+                    r.rows = rows;
+                    r.visible = view.visible;
+                    r.listing_seq = listing_seq;
+                }
+                // SAFETY: see begin_reset_model above.
+                unsafe { self.as_mut().end_reset_model() };
+                self.as_mut().library_restarted();
+            }
+        }
+        self.as_mut().set_total(to_i32(n));
+        self.as_mut().set_stores(stores);
+        self.as_mut().set_accounts(accounts);
+        let revision = self.library_revision.saturating_add(1);
+        self.as_mut().set_library_revision(revision);
+        let count = to_i32(self.visible.len());
+        self.as_mut().set_count(count);
     }
 
     /// One piece of news on the Qt thread: the row's state (and time) and the signals.

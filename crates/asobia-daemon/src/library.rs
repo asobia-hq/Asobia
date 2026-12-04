@@ -569,7 +569,13 @@ fn build_games(
     save_states: &HashMap<String, Protection>,
 ) -> Result<Vec<GameSummary>, StoreError> {
     let mut out = Vec::new();
-    let mut accounts = AccountBook::new(secret, host);
+    // The setting is an array of account keys; one that is not (never stored) hides nobody.
+    let hidden = r
+        .setting::<Vec<String>>(asobia_rpc::methods::settings::keys::HIDDEN_ACCOUNTS)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut accounts = AccountBook::new(secret, host).with_hidden(hidden);
     for game in r.games()? {
         let copies = r.copies_of_game(&game.key)?;
         let mut live: Vec<&StoredCopy> = copies
@@ -599,7 +605,13 @@ fn build_games(
         if !installed && game_accounts.only_unnamed && !has_snapshots {
             continue;
         }
-        let playtime = r.playtime(&game.key)?;
+        // What gone and hidden accounts played is not added in (`accounts.rs`).
+        let playtime = r.playtime_counting(&game.key, |provider, account| {
+            !game_accounts
+                .uncounted
+                .iter()
+                .any(|(p, a)| p == provider && a == account)
+        })?;
         out.push(GameSummary {
             id: GameId(game.key.as_str().to_owned()),
             sort_title: sort_title(&game.title),
