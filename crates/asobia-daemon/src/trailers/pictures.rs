@@ -22,9 +22,18 @@
 //! cache counts as waiting from the start, also one that only waits for
 //! another ask of the same picture: past [`MAX_WAITING`] the answer is
 //! `net.rate_limited`, so a slow download cannot take all of a connection's
-//! request slots. Two asks for one picture make one download. A failure is
+//! request slots. Two asks for one picture make one download. A failure of the
+//! source (the network, a status, not a picture, cut short, too large) is
 //! remembered for [`FAILED_FOR`], so a broken picture is not asked again at
-//! once, also by asks that were already waiting.
+//! once, also by asks that were already waiting. A failure of this computer
+//! (the cache folder, the disk) is not: nothing was asked of the store, and the
+//! next ask tries again. A user's own "try again" (`game.media`'s `retry`,
+//! protocol 1.9) forgets the failure of that picture first ([`Pictures::forget_failure`]).
+//!
+//! **The folders are made by whoever comes first** (the author's run of
+//! 04.12.2026: four downloads at once into a cache folder not there yet, and the
+//! three that lost the race to make it failed). A folder another ask made
+//! meanwhile is looked at again and taken when it is a plain folder.
 //!
 //! **No way out of the folder.** `cache` and `steam-media` are looked at as
 //! themselves, and nothing is read, written or deleted when either is a
@@ -69,6 +78,29 @@ const MAX_FAILED: usize = 1024;
 const MIN_BYTES: u64 = 24;
 /// The hex digits of the URL's hash in a file name.
 const HASH_CHARS: usize = 16;
+
+/// Why a download did not keep its picture: a machine word for the log, and
+/// whether the fault was this computer's (not remembered as the picture's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NotKept {
+    key: &'static str,
+    local: bool,
+}
+
+impl NotKept {
+    const LINK: Self = Self {
+        key: "media.root_link",
+        local: true,
+    };
+    const IO: Self = Self {
+        key: "media.io",
+        local: true,
+    };
+
+    fn source(key: &'static str) -> Self {
+        Self { key, local: false }
+    }
+}
 
 /// The sizes of the pictures and of their cache.
 #[derive(Debug, Clone, Copy)]
@@ -232,22 +264,47 @@ impl Pictures {
     }
 
     /// `cache` and `steam-media` as plain folders (made when `create`), a
-    /// step at a time and never through a link.
-    fn plain_folder(&self, create: bool) -> std::io::Result<()> {
+    /// step at a time and never through a link. A folder that another ask made
+    /// between the look and the make (they race the first time) is looked at
+    /// again and taken when it is plain.
+    fn plain_folder(&self, create: bool) -> Result<(), NotKept> {
+        let plain = |path: &Path| match std::fs::symlink_metadata(path) {
+            Ok(meta) if asobia_platform::links::is_plain_dir(&meta) => Ok(true),
+            Ok(_) => Err(NotKept::LINK),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(NotKept::IO),
+        };
         let mut path = self.data_dir.clone();
         for part in FOLDER {
             path.push(part);
-            match std::fs::symlink_metadata(&path) {
-                Ok(meta) if asobia_platform::links::is_plain_dir(&meta) => {}
-                Ok(_) => return Err(std::io::Error::other("the cache folder is not plain")),
-                Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
-                    // Not followed if a link appears meanwhile: create_dir fails on any name there.
-                    std::fs::create_dir(&path)?;
+            if plain(&path)? {
+                continue;
+            }
+            if !create {
+                return Err(NotKept::IO);
+            }
+            // Not followed if a link appears meanwhile: create_dir fails on any name there,
+            // and what is there then is looked at as itself.
+            match std::fs::create_dir(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !plain(&path)? {
+                        return Err(NotKept::IO);
+                    }
                 }
-                Err(e) => return Err(e),
+                Err(_) => return Err(NotKept::IO),
             }
         }
         Ok(())
+    }
+
+    /// Forgets that the picture at `url` failed (the user asked for it again).
+    pub fn forget_failure(&self, appid: u32, url: &HttpsUrl) {
+        let key = Self::stem(appid, url);
+        self.failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
     }
 
     /// The file of the picture at `url` when it is in the cache, looked at
@@ -310,8 +367,9 @@ impl Pictures {
             ticket.start(cancelled)?;
             let result = self.download(&key, role, url);
             if let Err(why) = &result {
-                self.log.line(&format!("picture: not kept: {why}"));
-                if online() {
+                self.log.line(&format!("picture: not kept: {}", why.key));
+                // The switch's refusal and this computer's own trouble are not the picture's.
+                if online() && !why.local {
                     self.remember_failure(&key);
                 }
             }
@@ -363,38 +421,36 @@ impl Pictures {
 
     /// Streams `url` into a draft, checks it and renames it into place.
     /// The error is a machine word for the log.
-    fn download(
-        &self,
-        key: &str,
-        role: MediaSize,
-        url: &HttpsUrl,
-    ) -> Result<PathBuf, &'static str> {
-        self.plain_folder(true).map_err(|_| "media.root_link")?;
+    fn download(&self, key: &str, role: MediaSize, url: &HttpsUrl) -> Result<PathBuf, NotKept> {
+        self.plain_folder(true)?;
         let draft = self.dir.join(format!("{key}.draft"));
         // A leftover draft, even a hard link to another file, is taken away
         // first and never written through.
         match std::fs::remove_file(&draft) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err("media.io"),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(NotKept::IO),
             _ => {}
         }
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&draft)
-            .map_err(|_| "media.io")?;
+            .map_err(|_| NotKept::IO)?;
         let mut sink = Sniff::new(file);
         let fetched = self.fetch.get_into(url, self.cap_of(role), &mut sink);
         let finished = fetched
             .map_err(|e| match e {
-                NetError::TooLarge => "media.too_large",
-                other => other.key(),
+                NetError::TooLarge => NotKept::source("media.too_large"),
+                other => NotKept::source(other.key()),
             })
             .and_then(|written| {
-                let kind = Kind::of(&sink.head).ok_or("media.not_a_picture")?;
+                let kind = Kind::of(&sink.head).ok_or(NotKept::source("media.not_a_picture"))?;
                 if !kind.complete(&sink.head, &sink.tail, written) {
-                    return Err("media.cut_short");
+                    return Err(NotKept::source("media.cut_short"));
                 }
-                sink.inner.sync_all().map(|()| kind).map_err(|_| "media.io")
+                sink.inner
+                    .sync_all()
+                    .map(|()| kind)
+                    .map_err(|_| NotKept::IO)
             });
         drop(sink);
         let kind = match finished {
@@ -407,7 +463,7 @@ impl Pictures {
         let path = self.dir.join(format!("{key}.{}", kind.extension()));
         if std::fs::rename(&draft, &path).is_err() {
             let _ = std::fs::remove_file(&draft);
-            return Err("media.io");
+            return Err(NotKept::IO);
         }
         self.trim(Some(&path));
         Ok(path)
@@ -785,6 +841,68 @@ mod tests {
         assert!(ask(&other, false).is_err());
         assert!(ask(&other, false).is_err());
         assert_eq!(cdn.asked.load(Ordering::Acquire), 3);
+    }
+
+    /// The author's run of 04.12.2026: the first four thumbnails of a page
+    /// raced to make the cache folder; the three that lost failed as
+    /// `media.root_link` and were remembered as broken pictures.
+    #[test]
+    fn asks_that_race_to_make_the_cache_folder_all_keep_their_pictures() {
+        for round in 0..20 {
+            let (dir, cdn, p) = setup(PictureCaps::default());
+            let p = Arc::new(p);
+            for n in 0..8 {
+                put(&cdn, &numbered(n), &jpeg(40 + n as usize));
+            }
+            let start = Arc::new(std::sync::Barrier::new(8));
+            let handles: Vec<_> = (0..8)
+                .map(|n| {
+                    let (p, start) = (Arc::clone(&p), Arc::clone(&start));
+                    std::thread::spawn(move || {
+                        start.wait();
+                        // The folders straight away, as many downloads do at once.
+                        let made = p.plain_folder(true);
+                        (made, get(&p, MediaSize::Thumb, &numbered(n)))
+                    })
+                })
+                .collect();
+            for h in handles {
+                let (made, got) = h.join().unwrap();
+                assert_eq!(made, Ok(()), "round {round}");
+                assert!(got.is_ok(), "round {round}: {got:?}");
+            }
+            assert_eq!(names(dir.path()).len(), 8, "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_failure_of_this_computer_is_not_remembered_as_the_pictures() {
+        let (dir, cdn, p) = setup(PictureCaps::default());
+        put(&cdn, U1, &jpeg(40));
+        // A file where the cache folder goes: this computer's trouble, nothing is fetched.
+        std::fs::write(dir.path().join("cache"), b"in the way").unwrap();
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 0);
+        // Out of the way: the very next ask downloads it, no minute's wait.
+        std::fs::remove_file(dir.path().join("cache")).unwrap();
+        assert!(get(&p, MediaSize::Thumb, U1).is_ok());
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        // Not a plain folder: refused as a link would be, and not the picture's fault.
+        assert!(log.contains("picture: not kept: media.root_link"), "{log}");
+    }
+
+    #[test]
+    fn a_users_try_again_forgets_the_failure() {
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        // 404 first: remembered, so a plain ask does not go out again.
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        put(&cdn, U1, &jpeg(40));
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
+        // The user pressed the tile: forgotten, asked, kept.
+        p.forget_failure(7, &url(U1));
+        assert!(get(&p, MediaSize::Thumb, U1).is_ok());
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 2);
     }
 
     #[test]
