@@ -126,6 +126,10 @@ private:
     // ASOBIA_RESIZE_TRACE=1: connected to QQuickWindow::frameSwapped, runs queued on this
     // (GUI) thread; one line per presented frame while a live resize runs.
     void traceFrame();
+    // A line for the log (through `settled`) when the window's placement changed: why (`why`),
+    // the system's show state and normal rectangle, and the rectangle now. One line per real
+    // change; nothing while a live resize runs (its end is told by settle()).
+    void logPlacement(const char *why);
 
     bool m_custom = false;
     bool m_reducedMotion = false;
@@ -133,6 +137,8 @@ private:
     QList<QPointer<QQuickItem>> m_dragAreas;
     QList<QPointer<QQuickItem>> m_doubleClickAreas;
     bool m_zoomed = false;   // maximised at the last WM_SIZE
+    bool m_minimized = false; // minimised at the last WM_SIZE
+    QString m_lastPlacement;  // the last line logPlacement() told
     QPointer<QQuickItem> m_maximizeButton;
     bool m_maximizeHovered = false;
     bool m_maximizePressed = false;

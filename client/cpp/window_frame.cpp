@@ -327,6 +327,37 @@ void WindowFrame::settle(bool restored)
 #endif
 }
 
+void WindowFrame::logPlacement(const char *why)
+{
+#ifdef Q_OS_WIN
+    if (!m_hwnd || m_liveResize)
+        return;
+    const HWND hwnd = static_cast<HWND>(m_hwnd);
+    WINDOWPLACEMENT place{};
+    place.length = sizeof(place);
+    RECT now{};
+    if (!GetWindowPlacement(hwnd, &place) || !GetWindowRect(hwnd, &now))
+        return;
+    const RECT &normal = place.rcNormalPosition;
+    const QString state = QStringLiteral("show %1, normal %2,%3 %4x%5, now %6,%7 %8x%9")
+                              .arg(place.showCmd)
+                              .arg(normal.left)
+                              .arg(normal.top)
+                              .arg(normal.right - normal.left)
+                              .arg(normal.bottom - normal.top)
+                              .arg(now.left)
+                              .arg(now.top)
+                              .arg(now.right - now.left)
+                              .arg(now.bottom - now.top);
+    if (state == m_lastPlacement)
+        return;
+    m_lastPlacement = state;
+    emit settled(QStringLiteral("%1: %2").arg(QLatin1String(why), state));
+#else
+    Q_UNUSED(why);
+#endif
+}
+
 void WindowFrame::setMaximizeButton(QQuickItem *item)
 {
     if (m_maximizeButton == item)
@@ -492,6 +523,41 @@ bool WindowFrame::nativeEventFilter(const QByteArray &eventType, void *message, 
             *result = value;
         return true;
     };
+
+    // Where the window is and why it moved, for the log (the author saw it come back from
+    // Alt+Tab in another shape, 04.12.2026, not reproduced yet); and a fresh frame once it is
+    // shown again, so the compositor's picture of it (Alt+Tab) is not an old one.
+    switch (msg->message) {
+    case WM_ACTIVATE:
+        if (LOWORD(msg->wParam) == WA_INACTIVE) {
+            logPlacement("deactivated");
+        } else {
+            logPlacement("activated");
+            m_window->requestUpdate();
+        }
+        break;
+    case WM_DISPLAYCHANGE:
+        logPlacement("display changed");
+        break;
+    case WM_DPICHANGED:
+        logPlacement("dpi changed");
+        break;
+    case WM_WINDOWPOSCHANGED:
+        logPlacement("placed");
+        break;
+    case WM_SIZE:
+        if (msg->wParam == SIZE_MINIMIZED) {
+            m_minimized = true;
+            logPlacement("minimised");
+        } else if (m_minimized) {
+            m_minimized = false;
+            logPlacement("back from minimised");
+            m_window->requestUpdate();
+        }
+        break;
+    default:
+        break;
+    }
 
     if (msg->message == WM_ERASEBKGND) {
         if (!m_background.isValid())
