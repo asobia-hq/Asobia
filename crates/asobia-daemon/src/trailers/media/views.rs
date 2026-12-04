@@ -225,6 +225,18 @@ impl Live {
 }
 
 impl LiveState {
+    /// The whole trailer's play time in seconds (its longest track), once its playlists were
+    /// read: a view, without its end, does not say it.
+    pub(super) fn length(&self) -> Option<f64> {
+        let shape = self.shape.as_ref()?;
+        let length = shape
+            .tracks
+            .iter()
+            .map(TrackShape::total)
+            .fold(0.0, f64::max);
+        (length > 0.0).then_some(length)
+    }
+
     pub(super) fn progress(&self) -> Option<f32> {
         let shape = self.shape.as_ref()?;
         let total: f64 = shape.tracks.iter().map(TrackShape::total).sum();

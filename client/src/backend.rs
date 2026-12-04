@@ -199,6 +199,13 @@ pub mod qobject {
             error_kind: QString,
         );
 
+        /// The whole play time (ms) of the trailer `requestMovie` follows (its `ticket`), while
+        /// a growing file of it plays (its player cannot tell it; protocol 1.9 `length_ms`).
+        /// Sent just before the `movieState` it came with, only when the daemon says it.
+        #[qsignal]
+        #[cxx_name = "movieLength"]
+        fn movie_length(self: Pin<&mut Backend>, ticket: i32, length_ms: i32);
+
         /// The answer to `install`: `error_kind` is "" when the store's download was opened,
         /// else the machine key the window translates.
         #[qsignal]
@@ -1145,7 +1152,7 @@ fn shown_trailer(state: &TrailerState) -> (String, &'static str, i32) {
     let url = |path: &str| library_rows::trailer_url(path).unwrap_or_default();
     match state {
         TrailerState::Pending(p) => (String::new(), "pending", percent(p)),
-        TrailerState::Partial { path, progress } => match url(path) {
+        TrailerState::Partial { path, progress, .. } => match url(path) {
             u if u.is_empty() => (u, "none", -1),
             u => (u, "partial", percent(progress)),
         },
@@ -1154,6 +1161,17 @@ fn shown_trailer(state: &TrailerState) -> (String, &'static str, i32) {
             u => (u, "complete", -1),
         },
         TrailerState::None => (String::new(), "none", -1),
+    }
+}
+
+/// The whole trailer's play time in ms while a growing file plays, -1 when not known.
+fn trailer_length(state: &TrailerState) -> i32 {
+    match state {
+        TrailerState::Partial {
+            length_ms: Some(ms),
+            ..
+        } => i32::try_from(*ms).unwrap_or(i32::MAX),
+        _ => -1,
     }
 }
 
@@ -2794,28 +2812,37 @@ impl qobject::Backend {
             .name("game movie".into())
             .spawn(move || {
                 // Sends one state, unless this follower was stopped; `last` also ends it.
-                let send = |state: (String, &'static str, i32), error: String, last: bool| {
-                    let stop = Arc::clone(&stop);
-                    let (url, kind, progress) = state;
-                    let _ = qt.queue(move |mut this| {
-                        if stop.load(Ordering::Acquire) {
-                            return;
-                        }
-                        if last {
-                            this.as_mut().rust_mut().movies_asked.remove(&ticket);
-                        }
-                        this.movie_state(
-                            ticket,
-                            QString::from(&url),
-                            QString::from(kind),
-                            progress,
-                            QString::from(&error),
-                        );
-                    });
-                };
+                let send =
+                    |state: (String, &'static str, i32), length: i32, error: String, last: bool| {
+                        let stop = Arc::clone(&stop);
+                        let (url, kind, progress) = state;
+                        let _ = qt.queue(move |mut this| {
+                            if stop.load(Ordering::Acquire) {
+                                return;
+                            }
+                            if last {
+                                this.as_mut().rust_mut().movies_asked.remove(&ticket);
+                            }
+                            if length > 0 {
+                                this.as_mut().movie_length(ticket, length);
+                            }
+                            this.movie_state(
+                                ticket,
+                                QString::from(&url),
+                                QString::from(kind),
+                                progress,
+                                QString::from(&error),
+                            );
+                        });
+                    };
                 let mut report = |state: &TrailerState| {
                     if !stop.load(Ordering::Acquire) {
-                        send(shown_trailer(state), String::new(), false);
+                        send(
+                            shown_trailer(state),
+                            trailer_length(state),
+                            String::new(),
+                            false,
+                        );
                     }
                 };
                 let stopped = || stop.load(Ordering::Acquire);
@@ -2829,12 +2856,17 @@ impl qobject::Backend {
                     &mut report,
                 );
                 match followed {
-                    Ok(last) if last.is_final() => send(shown_trailer(&last), String::new(), true),
-                    Ok(_) => send((String::new(), "stalled", -1), String::new(), true),
+                    Ok(last) if last.is_final() => send(
+                        shown_trailer(&last),
+                        trailer_length(&last),
+                        String::new(),
+                        true,
+                    ),
+                    Ok(_) => send((String::new(), "stalled", -1), -1, String::new(), true),
                     Err(e) => {
                         // The machine key only: no game id, no URL.
                         crate::log(&format!("movie lookup failed: {}", e.kind()));
-                        send((String::new(), "error", -1), e.kind(), true);
+                        send((String::new(), "error", -1), -1, e.kind(), true);
                     }
                 }
             });

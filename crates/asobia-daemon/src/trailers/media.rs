@@ -259,9 +259,14 @@ impl MediaError {
 pub enum Answer {
     /// The whole trailer: the master playlist the window plays.
     Complete(PathBuf),
-    /// Playable while the rest downloads: a view's master playlist, and how
-    /// much is there (0 to 1, by play time).
-    Partial { path: PathBuf, progress: f32 },
+    /// Playable while the rest downloads: a view's master playlist, how
+    /// much is there (0 to 1, by play time), and the whole trailer's play
+    /// time in seconds (the view, without its end, does not say it).
+    Partial {
+        path: PathBuf,
+        progress: f32,
+        length: Option<f64>,
+    },
     /// Downloading, not enough there to play yet; how much, once known.
     Pending { progress: Option<f32> },
     /// Neither a download of this run nor a complete entry.
@@ -476,11 +481,15 @@ impl MediaCache {
             let now = Instant::now();
             live.asked(now, self.caps.abandon_after);
             live.refresh(now, REWRITE_PATIENCE);
-            let progress = live.lock().progress();
+            let (progress, length) = {
+                let state = live.lock();
+                (state.progress(), state.length())
+            };
             return match live.view_for_answer(now, playing) {
                 Some(n) => Answer::Partial {
                     path: live.dir.join(hls::view_master_name(n)),
                     progress: progress.unwrap_or(0.0),
+                    length,
                 },
                 None => Answer::Pending { progress },
             };
@@ -1615,7 +1624,7 @@ pub(crate) mod tests {
 
     fn partial(answer: Answer) -> Option<(PathBuf, f32)> {
         match answer {
-            Answer::Partial { path, progress } => Some((path, progress)),
+            Answer::Partial { path, progress, .. } => Some((path, progress)),
             _ => None,
         }
     }
@@ -1659,6 +1668,15 @@ pub(crate) mod tests {
         }));
         let (view, progress) = first.unwrap();
         assert!(progress > 0.5 && progress < 1.0, "{progress}");
+        // The whole trailer's length comes with the view: 7 pieces of 3 s and one of 1.5 s.
+        let length = match answer() {
+            Answer::Partial { length, .. } => length,
+            _ => None,
+        };
+        assert!(
+            length.is_some_and(|l| (l - 22.5).abs() < 1e-9),
+            "{length:?}"
+        );
         let folder = view.parent().unwrap().to_path_buf();
         assert!(
             view.file_name()

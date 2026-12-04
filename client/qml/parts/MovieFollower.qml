@@ -27,6 +27,10 @@ QtObject {
     // growing file is seekable only from this one.
     property string wholeUrl: ""
     property int progress: -1
+    // The whole trailer's play time in ms while a growing file plays (the daemon reads it from
+    // the trailer's playlists; the player of a growing file cannot tell it), -1 when unknown.
+    // Kept once known: the whole file says it itself.
+    property real lengthMs: -1
     // Why there is nothing ("" unless `state` is "error"): the daemon's machine key.
     property string errorKind: ""
     // The ticket of the ask under way (0: none), and the backend it was asked of: kept here,
@@ -47,6 +51,7 @@ QtObject {
         url = ""
         wholeUrl = ""
         progress = -1
+        lengthMs = -1
         errorKind = ""
         _asked = backend
         ticket = backend.requestMovie(gameId, movieId, lang)
@@ -64,6 +69,10 @@ QtObject {
 
     readonly property Connections _news: Connections {
         target: follower.backend
+        function onMovieLength(ticket, lengthMs) {
+            if (ticket === follower.ticket && ticket > 0 && lengthMs > 0)
+                follower.lengthMs = lengthMs
+        }
         function onMovieState(ticket, url, state, progress, errorKind) {
             if (ticket !== follower.ticket || ticket <= 0)
                 return

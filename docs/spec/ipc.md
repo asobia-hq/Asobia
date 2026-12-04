@@ -473,7 +473,7 @@ client does not know read as `unknown`.
 | `game.remove` (1.6, feature `game_actions`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_manual`, `add.not_saved`, `library.not_saved` |
 | `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
-| `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string}` (1.9: `movie`, `lang`, feature `movies`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8}` | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
+| `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string}` (1.9: `movie`, `lang`, feature `movies`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32}` (1.9: `length_ms`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
@@ -792,7 +792,12 @@ and hands the window a local file:
    still holds back); `{pending: true, progress?}` before that (or while it
    waits for a place); `{}` for a game without a trailer. `progress` is
    how much of the trailer's play time is downloaded, in percent, once the
-   daemon has read its playlists. `playing: true` in the params says the
+   daemon has read its playlists. With `complete: false` the answer also
+   has `length_ms` (1.9): the whole trailer's play time in milliseconds
+   (its longest track, from its playlists). A view has no end, so a player
+   takes it for a live stream and knows no length; the window shows this
+   one until the whole trailer is there, then moves its player over to it
+   where it was. A daemon before it leaves it out. `playing: true` in the params says the
    window already plays a view and only asks how the download stands: no
    new view is made, the newest is named. A missing `complete` (a daemon
    before it, which answered only whole trailers) means complete; a daemon

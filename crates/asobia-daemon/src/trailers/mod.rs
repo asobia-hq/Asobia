@@ -94,11 +94,14 @@ pub enum TrailerAnswer {
     None,
     /// The local file the window plays (an absolute path in the media
     /// cache). `complete: false`: it plays while the rest downloads, and the
-    /// window asks again until it is complete; `progress` in percent.
+    /// window asks again until it is complete; `progress` in percent, and
+    /// `length_ms` the whole trailer's play time (the growing file does not
+    /// say it).
     Ready {
         path: String,
         complete: bool,
         progress: Option<u8>,
+        length_ms: Option<u32>,
     },
     /// Being downloaded (or waiting for a place): ask again. `progress` in
     /// percent, once the daemon knows the trailer's length.
@@ -115,6 +118,11 @@ enum Job {
 /// The downloads of this run and the failures remembered, by the URL of the
 /// trailer (a game may have several), each with its app.
 type Jobs = HashMap<String, (u32, Job)>;
+
+/// Seconds of play time in whole milliseconds (at most `u32::MAX`, about 49 days).
+fn millis(seconds: f64) -> u32 {
+    (seconds.max(0.0) * 1000.0).round().min(f64::from(u32::MAX)) as u32
+}
 
 fn percent(progress: f32) -> u8 {
     (progress.clamp(0.0, 1.0) * 100.0).floor() as u8
@@ -445,19 +453,27 @@ impl Trailers {
     /// nothing yet and a download may start.
     fn shown(&self, answer: Answer) -> Option<TrailerAnswer> {
         // A data folder whose path is not text: no trailer.
-        let ready = |path: &Path, complete: bool, progress: Option<u8>| {
+        let ready = |path: &Path, complete: bool, progress: Option<u8>, length_ms: Option<u32>| {
             path.to_str()
                 .map_or(TrailerAnswer::None, |path| TrailerAnswer::Ready {
                     path: path.to_owned(),
                     complete,
                     progress,
+                    length_ms,
                 })
         };
         match answer {
-            Answer::Complete(path) => Some(ready(&path, true, None)),
-            Answer::Partial { path, progress } => {
-                Some(ready(&path, false, Some(percent(progress))))
-            }
+            Answer::Complete(path) => Some(ready(&path, true, None, None)),
+            Answer::Partial {
+                path,
+                progress,
+                length,
+            } => Some(ready(
+                &path,
+                false,
+                Some(percent(progress)),
+                length.map(millis),
+            )),
             Answer::Pending { progress } => Some(TrailerAnswer::Pending {
                 progress: progress.map(percent),
             }),
@@ -740,15 +756,18 @@ mod tests {
                 path,
                 complete: false,
                 progress: Some(p),
+                length_ms,
             } = ask()
             {
-                partial = Some((path, p));
+                partial = Some((path, p, length_ms));
             }
             partial.is_some()
         }));
-        let (path, progress) = partial.unwrap();
+        let (path, progress, length_ms) = partial.unwrap();
         assert!(path.contains("view-") && Path::new(&path).is_absolute());
         assert!(progress > 0 && progress < 100, "{progress}");
+        // The whole trailer's play time: 7 pieces of 3 s and one of 1.5 s.
+        assert_eq!(length_ms, Some(22_500));
         fake.cdn.allow(usize::MAX);
         let whole = wait_complete(&trailers, "10").unwrap();
         assert!(whole.ends_with("master.m3u8"));

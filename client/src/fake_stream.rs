@@ -13,8 +13,10 @@
 //! window's FFmpeg holds it open).
 //!
 //! `game.trailer` answers `pending` (with the progress) until [`READY_PIECES`] of each track
-//! are there, then the stream's master playlist with `complete: false`, and `complete: true`
-//! at the end.
+//! are there, then the stream's master playlist with `complete: false` and the whole
+//! trailer's length (`length_ms`, as the daemon reads it from the source's playlists), and at
+//! the end `complete: true` with playlists of the whole trailer of their own (`whole.m3u8`), as
+//! the daemon hands out its entry's master after a view: the window moves over to them.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,6 +38,9 @@ pub const HOLD: Duration = Duration::from_millis(1500);
 pub const EVERY: Duration = Duration::from_millis(400);
 
 const MASTER: &str = "stream.m3u8";
+
+/// The whole trailer's master playlist, written once every piece is there.
+const WHOLE: &str = "whole.m3u8";
 
 /// One track of the source: its letter (the file names' first letter) and its pieces.
 struct Track {
@@ -128,18 +133,26 @@ impl FakeStream {
         let total: usize = self.tracks.iter().map(|t| t.pieces.len()).sum();
         let have: usize = state.done.iter().sum();
         let progress = u8::try_from(have * 100 / total.max(1)).ok();
+        if state.finished {
+            return GameTrailerResult {
+                trailer: Some(self.dir.join(WHOLE).to_string_lossy().into_owned()),
+                complete: Some(true),
+                ..GameTrailerResult::default()
+            };
+        }
         let ready = self
             .tracks
             .iter()
             .zip(&state.done)
             .all(|(t, &n)| n >= READY_PIECES.min(t.pieces.len()));
-        if state.finished || ready {
+        if ready {
             state.handed_out.get_or_insert_with(Instant::now);
             return GameTrailerResult {
                 trailer: Some(self.dir.join(MASTER).to_string_lossy().into_owned()),
                 pending: false,
-                complete: Some(state.finished),
-                progress: (!state.finished).then_some(progress).flatten(),
+                complete: Some(false),
+                progress,
+                length_ms: Some(self.length_ms()),
             };
         }
         GameTrailerResult {
@@ -147,7 +160,23 @@ impl FakeStream {
             pending: true,
             complete: None,
             progress,
+            length_ms: None,
         }
+    }
+
+    /// The whole trailer's play time: its longest track's pieces added up.
+    fn length_ms(&self) -> u32 {
+        let seconds = self
+            .tracks
+            .iter()
+            .map(|t| {
+                t.pieces
+                    .iter()
+                    .filter_map(|(d, _)| d.parse::<f64>().ok())
+                    .sum::<f64>()
+            })
+            .fold(0.0, f64::max);
+        (seconds * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
     }
 
     /// The fake download: the init pieces, then a piece of each track every `every`.
@@ -164,6 +193,7 @@ impl FakeStream {
             let _ = std::fs::remove_file(self.dir.join(playlist(t.letter)));
         }
         let _ = std::fs::remove_file(self.dir.join(MASTER));
+        let _ = std::fs::remove_file(self.dir.join(WHOLE));
         for t in &self.tracks {
             if self.copy(&format!("{}-init.mp4", t.letter)).is_err() {
                 return fail(self);
@@ -188,7 +218,9 @@ impl FakeStream {
                 }
             }
             let ended = k == most;
-            if self.write_playlists(ended).is_err() {
+            if self.write_playlists(ended).is_err()
+                || (ended && self.write_whole_playlists().is_err())
+            {
                 return fail(self);
             }
             if ended {
@@ -206,43 +238,48 @@ impl FakeStream {
         };
         for (t, &n) in self.tracks.iter().zip(&done) {
             let count = if held { n.min(LEAD) } else { n };
-            let mut text = format!(
-                "#EXTM3U\n#EXT-X-VERSION:7\n{}#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-TARGETDURATION:{}\n\
-                 #EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"{}-init.mp4\"\n",
-                if ended {
-                    "#EXT-X-PLAYLIST-TYPE:VOD\n"
-                } else {
-                    ""
-                },
-                t.target,
-                t.letter
-            );
-            for (d, name) in t.pieces.iter().take(count) {
-                text.push_str(&format!("#EXTINF:{d},\n{name}\n"));
-            }
-            if ended {
-                text.push_str("#EXT-X-ENDLIST\n");
-            }
-            write_whole(&self.dir.join(playlist(t.letter)), text.as_bytes())?;
+            write_whole(
+                &self.dir.join(playlist(t.letter)),
+                track_text(t, count, ended).as_bytes(),
+            )?;
         }
         let master = self.dir.join(MASTER);
         if !master.exists() {
-            let audio = self.tracks.iter().any(|t| t.letter == 'a');
-            let mut text = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
-            if audio {
-                text.push_str(&format!(
-                    "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",AUTOSELECT=YES,DEFAULT=YES,URI=\"{}\"\n",
-                    playlist('a')
-                ));
-            }
-            text.push_str("#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=640x360");
-            if audio {
-                text.push_str(",AUDIO=\"audio\"");
-            }
-            text.push_str(&format!("\n{}\n", playlist('v')));
-            write_whole(&master, text.as_bytes())?;
+            write_whole(&master, self.master_text(playlist).as_bytes())?;
         }
         Ok(())
+    }
+
+    /// The whole trailer's own playlists, every piece and the end, once all are there.
+    fn write_whole_playlists(&self) -> std::io::Result<()> {
+        for t in &self.tracks {
+            write_whole(
+                &self.dir.join(whole_playlist(t.letter)),
+                track_text(t, t.pieces.len(), true).as_bytes(),
+            )?;
+        }
+        write_whole(
+            &self.dir.join(WHOLE),
+            self.master_text(whole_playlist).as_bytes(),
+        )
+    }
+
+    /// A master playlist naming the tracks' playlists by `name`.
+    fn master_text(&self, name: fn(char) -> String) -> String {
+        let audio = self.tracks.iter().any(|t| t.letter == 'a');
+        let mut text = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+        if audio {
+            text.push_str(&format!(
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Default\",AUTOSELECT=YES,DEFAULT=YES,URI=\"{}\"\n",
+                name('a')
+            ));
+        }
+        text.push_str("#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=640x360");
+        if audio {
+            text.push_str(",AUDIO=\"audio\"");
+        }
+        text.push_str(&format!("\n{}\n", name('v')));
+        text
     }
 
     fn copy(&self, name: &str) -> std::io::Result<()> {
@@ -287,6 +324,32 @@ fn is_number(s: &str) -> bool {
 
 fn playlist(letter: char) -> String {
     format!("stream-{letter}.m3u8")
+}
+
+fn whole_playlist(letter: char) -> String {
+    format!("whole-{letter}.m3u8")
+}
+
+/// A track's playlist of its first `count` pieces; `ended`: with its end (then a VOD).
+fn track_text(t: &Track, count: usize, ended: bool) -> String {
+    let mut text = format!(
+        "#EXTM3U\n#EXT-X-VERSION:7\n{}#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-TARGETDURATION:{}\n\
+         #EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"{}-init.mp4\"\n",
+        if ended {
+            "#EXT-X-PLAYLIST-TYPE:VOD\n"
+        } else {
+            ""
+        },
+        t.target,
+        t.letter
+    );
+    for (d, name) in t.pieces.iter().take(count) {
+        text.push_str(&format!("#EXTINF:{d},\n{name}\n"));
+    }
+    if ended {
+        text.push_str("#EXT-X-ENDLIST\n");
+    }
+    text
 }
 
 /// A track of FFmpeg's playlist: its pieces named `<letter>-NNNNN.mp4` and their durations.
@@ -414,6 +477,25 @@ mod tests {
         };
         assert_eq!(partial.complete, Some(false), "{partial:?}");
         assert!(partial.progress.is_some_and(|p| p < 100));
+        // The whole trailer's length comes with the growing file: its longest track's pieces
+        // added up.
+        let seconds = ["video", "audio"]
+            .iter()
+            .map(|t| {
+                let track = read_track(&source().join(format!("{t}.m3u8"))).unwrap();
+                track
+                    .pieces
+                    .iter()
+                    .map(|(d, _)| d.parse::<f64>().unwrap())
+                    .sum::<f64>()
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            partial
+                .length_ms
+                .is_some_and(|ms| (f64::from(ms) - seconds * 1000.0).abs() <= 1.0),
+            "{partial:?} against {seconds} s"
+        );
         let video = std::fs::read_to_string(dir.path().join(playlist('v'))).unwrap();
         assert!(!video.contains("ENDLIST"), "{video}");
         // Handed out: at most LEAD pieces for a while, whatever arrives.
@@ -428,13 +510,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(done.complete, Some(true));
+        assert_eq!(done.length_ms, None);
         let video = std::fs::read_to_string(dir.path().join(playlist('v'))).unwrap();
         assert!(
             video.ends_with("#EXT-X-ENDLIST\n") && pieces(&video) == 8,
             "{video}"
         );
+        // The whole trailer has playlists of its own, as the daemon's entry after a view.
+        let whole = done.trailer.unwrap();
+        assert!(whole.ends_with(WHOLE), "{whole}");
+        let whole_video = std::fs::read_to_string(dir.path().join(whole_playlist('v'))).unwrap();
+        assert!(
+            whole_video.contains("PLAYLIST-TYPE:VOD") && pieces(&whole_video) == 8,
+            "{whole_video}"
+        );
         // Only plain names of its own folder.
-        for name in [MASTER.to_owned(), playlist('v'), playlist('a')] {
+        for name in [
+            MASTER.to_owned(),
+            playlist('v'),
+            playlist('a'),
+            WHOLE.to_owned(),
+            whole_playlist('v'),
+            whole_playlist('a'),
+        ] {
             let text = std::fs::read_to_string(dir.path().join(&name)).unwrap();
             for line in text.lines().filter(|l| !l.starts_with('#')) {
                 assert!(dir.path().join(line).is_file(), "{name}: {line}");

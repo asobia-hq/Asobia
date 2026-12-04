@@ -431,17 +431,20 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                     path,
                     complete,
                     progress,
+                    length_ms,
                 } => GameTrailerResult {
                     trailer: Some(path),
                     pending: false,
                     complete: Some(complete),
                     progress: if complete { None } else { progress },
+                    length_ms: if complete { None } else { length_ms },
                 },
                 TrailerAnswer::Pending { progress } => GameTrailerResult {
                     trailer: None,
                     pending: true,
                     complete: None,
                     progress,
+                    length_ms: None,
                 },
             })
         })

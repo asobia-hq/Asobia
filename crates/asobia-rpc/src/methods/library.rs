@@ -315,6 +315,11 @@ pub struct GameTrailerResult {
     /// downloads, once the daemon knows its length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<u8>,
+    /// 1.9: with `complete: false`, the whole trailer's play time in
+    /// milliseconds, read from its playlists (the growing file is a live
+    /// stream to the player and does not say it). Missing otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_ms: Option<u32>,
 }
 
 impl GameTrailerResult {

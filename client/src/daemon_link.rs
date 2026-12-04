@@ -322,8 +322,13 @@ pub const TRAILER_POLL_PENDING: Duration = Duration::from_millis(250);
 pub enum TrailerState {
     /// Being downloaded, nothing to play yet; how much in percent, once the daemon knows.
     Pending(Option<u8>),
-    /// A local file that plays while the rest downloads (it grows).
-    Partial { path: String, progress: Option<u8> },
+    /// A local file that plays while the rest downloads (it grows), and the whole trailer's
+    /// play time in ms when the daemon says it (protocol 1.9; the growing file does not).
+    Partial {
+        path: String,
+        progress: Option<u8>,
+        length_ms: Option<u32>,
+    },
     /// The whole trailer.
     Complete(String),
     /// No trailer.
@@ -335,7 +340,11 @@ impl TrailerState {
         let progress = answer.progress.map(|p| p.min(100));
         match answer.trailer {
             Some(path) if answer.is_complete() => Self::Complete(path),
-            Some(path) => Self::Partial { path, progress },
+            Some(path) => Self::Partial {
+                path,
+                progress,
+                length_ms: answer.length_ms.filter(|&ms| ms > 0),
+            },
             None if answer.pending => Self::Pending(progress),
             None => Self::None,
         }
@@ -1059,6 +1068,7 @@ mod tests {
                 pending,
                 complete,
                 progress,
+                length_ms: None,
             })
         };
         // A daemon before streaming answered only whole trailers, without `complete`.
@@ -1069,9 +1079,33 @@ mod tests {
             answer(Some("C:\\v.m3u8"), false, Some(false), Some(250)),
             TrailerState::Partial {
                 path: "C:\\v.m3u8".into(),
-                progress: Some(100)
+                progress: Some(100),
+                length_ms: None
             }
         );
+        // The whole trailer's length with a growing file (1.9); a zero is no length.
+        let growing = |length_ms| {
+            TrailerState::of(GameTrailerResult {
+                trailer: Some("C:\\v.m3u8".into()),
+                complete: Some(false),
+                length_ms,
+                ..GameTrailerResult::default()
+            })
+        };
+        assert!(matches!(
+            growing(Some(95_000)),
+            TrailerState::Partial {
+                length_ms: Some(95_000),
+                ..
+            }
+        ));
+        assert!(matches!(
+            growing(Some(0)),
+            TrailerState::Partial {
+                length_ms: None,
+                ..
+            }
+        ));
         assert_eq!(answer(None, true, None, None), TrailerState::Pending(None));
         assert_eq!(
             answer(None, true, None, Some(40)),

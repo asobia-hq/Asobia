@@ -531,10 +531,8 @@ fn router(
                 // Pending for a moment, as while a daemon downloads it.
                 ONLINE_TRAILER_ID if downloading() => {
                     return Ok(GameTrailerResult {
-                        trailer: None,
                         pending: true,
-                        complete: None,
-                        progress: None,
+                        ..GameTrailerResult::default()
                     });
                 }
                 // ASOBIA_FAKE_ONLINE_TRAILER: a local file of your own (a trailer a real
