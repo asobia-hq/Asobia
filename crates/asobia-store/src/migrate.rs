@@ -111,13 +111,14 @@ fn migrate_from(
     } else {
         None
     };
-    let mut applied_any = false;
+    // Each step has its own write lock, so openers racing on one file may
+    // share the steps between them. The one that applies the last step
+    // reports the migration; the others saw another process migrate it.
+    let mut applied_last = false;
     for migration in migrations.iter().filter(|m| m.version > from) {
-        applied_any |= apply(conn, migration)?;
+        applied_last = apply(conn, migration)?;
     }
-    if !applied_any {
-        // Another process migrated the file between our check and our
-        // write lock.
+    if !applied_last {
         return Ok(None);
     }
     if from == 0 {
