@@ -160,9 +160,17 @@ const REWRITE_PATIENCE: Duration = Duration::from_millis(250);
 const FINAL_PATIENCE: Duration = Duration::from_secs(3);
 
 /// The limits of the cache.
+/// How many times `trailer_bytes` one 1080p trailer may take. Steam's 1080p variant is
+/// 5.8 Mbit/s against 2.6 for 720p (2.2 times), and trailers run 2 to 3 minutes: 80 MiB
+/// would give 1080p only to trailers under about 110 s. 3 times 80 MiB is 240 MiB, enough
+/// for about 5.5 minutes, and under half of the default 512 MiB cache (two such trailers
+/// do not fit with anything else, so the trim then evicts the least recently played).
+pub const HIGH_QUALITY_CAP_FACTOR: u64 = 3;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Caps {
-    /// All files of one trailer.
+    /// All files of one trailer at 480 or 720 lines; 1080 gets
+    /// [`HIGH_QUALITY_CAP_FACTOR`] times as much (see [`Caps::trailer_limit`]).
     pub trailer_bytes: u64,
     /// One piece.
     pub segment_bytes: u64,
@@ -183,6 +191,16 @@ pub struct Caps {
     pub follow_limit: Duration,
     /// An entry not played for this long goes at the next trim.
     pub unwatched_for: Duration,
+}
+
+impl Caps {
+    /// The most bytes one trailer asked for in `quality` may take.
+    pub fn trailer_limit(&self, quality: hls::Quality) -> u64 {
+        match quality {
+            hls::Quality::P1080 => self.trailer_bytes.saturating_mul(HIGH_QUALITY_CAP_FACTOR),
+            _ => self.trailer_bytes,
+        }
+    }
 }
 
 impl Default for Caps {
@@ -376,7 +394,7 @@ impl Entry {
             && self.audio.as_ref().is_none_or(track_ok)
             && codecs_ok
             && sum == self.total_bytes
-            && sum <= caps.trailer_bytes
+            && sum <= caps.trailer_limit(self.asked())
     }
 }
 
@@ -998,7 +1016,7 @@ impl Download<'_> {
         for choice in ranked.into_iter().take(MAX_VARIANT_TRIES) {
             let video = self.plan('v', &self.resolve(source, &choice.video.uri)?)?;
             let estimate = video.seconds() * choice.video.bandwidth as f64 / 8.0;
-            if estimate > self.caps.trailer_bytes as f64 {
+            if estimate > self.caps.trailer_limit(self.quality) as f64 {
                 continue;
             }
             let mut plans = vec![video];
@@ -1147,7 +1165,10 @@ impl Download<'_> {
         init: Option<&[&[u8; 4]]>,
     ) -> Result<u64, MediaError> {
         self.in_time()?;
-        let left = self.caps.trailer_bytes.saturating_sub(self.total);
+        let left = self
+            .caps
+            .trailer_limit(self.quality)
+            .saturating_sub(self.total);
         let limit = self.caps.segment_bytes.min(left);
         let path = self.live.dir.join(name);
         let draft = draft_of(&path);
@@ -2396,6 +2417,73 @@ pub(crate) mod tests {
         }
     }
 
+    /// A 3-minute trailer is 130 MB at 1080p: over the 80 MiB of the other qualities, so
+    /// the cap of 1080 is its own. Sizes here are the playlist's estimate (length times the
+    /// variant's bandwidth), the pieces themselves are tiny.
+    #[test]
+    fn a_three_minute_1080_trailer_stays_1080() {
+        let cdn = steam_with_four_variants();
+        // 60 pieces of 3 s: 180 s.
+        let mut text = String::from(
+            "#EXTM3U
+#EXT-X-TARGETDURATION:3
+#EXT-X-MAP:URI=\"dash_h264/init-stream0.m4s\"
+",
+        );
+        for n in 1..=60 {
+            text.push_str(&format!(
+                "#EXTINF:3
+dash_h264/chunk-stream0-{:05}.m4s
+",
+                n.min(2)
+            ));
+        }
+        text.push_str(
+            "#EXT-X-ENDLIST
+",
+        );
+        for name in ["v1080", "v720", "v480", "v360"] {
+            cdn.put(&format!("{name}.m3u8"), text.clone());
+        }
+        // The audio track is as long, the same pieces.
+        let audio = text.replace("stream0", "stream3");
+        cdn.put("hls_264_3_audio.m3u8", audio);
+        assert!(180.0 * 5_800_000.0 / 8.0 > Caps::default().trailer_bytes as f64);
+        assert!(
+            180.0 * 5_800_000.0 / 8.0 < Caps::default().trailer_limit(hls::Quality::P1080) as f64
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache(dir.path());
+        cache
+            .download_movie(&cdn, 10, None, hls::Quality::P1080, &master(), HOSTS)
+            .unwrap();
+        assert_eq!(height_of(&at(&cache, hls::Quality::P1080)), Some(1080));
+        // 720 keeps the old cap, and a 3-minute 720p (58 MB) fits it.
+        let dir = tempfile::tempdir().unwrap();
+        let cache = self::cache(dir.path());
+        cache
+            .download_movie(&cdn, 10, None, hls::Quality::P720, &master(), HOSTS)
+            .unwrap();
+        assert_eq!(height_of(&at(&cache, hls::Quality::P720)), Some(720));
+        // Too long even for 1080's cap (7 minutes: 305 MB): the lighter variant, as before.
+        let long = text.replace(
+            "#EXT-X-ENDLIST
+",
+            &"#EXTINF:3
+dash_h264/chunk-stream0-00002.m4s
+"
+            .repeat(80),
+        ) + "#EXT-X-ENDLIST
+";
+        cdn.put("v1080.m3u8", long);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = self::cache(dir.path());
+        cache
+            .download_movie(&cdn, 10, None, hls::Quality::P1080, &master(), HOSTS)
+            .unwrap();
+        assert_eq!(height_of(&at(&cache, hls::Quality::P1080)), Some(720));
+    }
+
     #[test]
     fn a_missing_top_variant_gives_the_nearest_lower_one_and_says_so() {
         let cdn = steam_with_four_variants();
@@ -2442,7 +2530,8 @@ pub(crate) mod tests {
         let cache = MediaCache::new(
             dir.path(),
             Caps {
-                trailer_bytes: 2 * 1024 * 1024,
+                // 1080 asked: three times as much, 1.5 MiB.
+                trailer_bytes: 512 * 1024,
                 ..Caps::default()
             },
         );

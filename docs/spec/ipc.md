@@ -1021,8 +1021,11 @@ viewer's own switch asks for its own. Any other value is `rpc.invalid_params`
    is at most the quality's ceiling (above) and, on a slow link, at most four
    fifths of the last download's rate. A movie without the variant gives the
    nearest lower one; when none is that low, the lightest. One that would not
-   fit the trailer's cap (80 MiB) gives way to the next lighter one, as
-   before (three tried at most).
+   fit the trailer's cap gives way to the next lighter one, as before
+   (three tried at most). The cap is 80 MiB for 480 and 720 and 240 MiB for
+   1080 (`HIGH_QUALITY_CAP_FACTOR`, 3 times: 1080p is 5.8 Mbit/s, and a
+   2 to 3 minute trailer is 85 to 130 MB, over 80 MiB), about 5.5 minutes of
+   1080p, under half of the 512 MiB cache.
 2. **The cache is per quality.** An entry remembers the quality it was
    asked for (`quality` in `entry.json`; missing in entries before 1.10:
    `"720"`), and a download is told apart by its URL and quality. A movie in
