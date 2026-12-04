@@ -37,24 +37,23 @@
 //! three that lost the race to make it failed). A folder another ask made
 //! meanwhile is looked at again and taken when it is a plain folder.
 //!
-//! **No way out of the folder.** `cache` and `steam-media` are looked at as
-//! themselves, and nothing is read, written or deleted when either is a
-//! link or junction. Files are deleted by handle ([`PlainDir`]), only those
-//! with the daemon's own names; anything else in the folder is left alone
-//! and not counted. Writing is as careful as `write_whole` of the store
-//! cache: the folders are checked, the draft is made new (a leftover one,
-//! even a hard link, is taken away first) and renamed; a folder swapped for
-//! a link between the check and the rename is not guarded against (that
-//! needs handle-based creates, which `PlainDir` does not have).
+//! **No way out of the folder.** `cache` and `steam-media` are opened one by one by handle
+//! ([`PlainDir`]), each refused when it is a link or junction, and every read, write, rename
+//! and delete goes relative to that open folder: a folder swapped for a link after it was
+//! opened is still the folder that was checked. A draft is made exclusively (a leftover one,
+//! even a hard link, is taken away first) and renamed within the folder. Files are deleted
+//! only with the daemon's own names; anything else in the folder is left alone and not
+//! counted. A file in the cache is trusted only when it is a plain file of a sane size that
+//! begins and ends as its format does.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use asobia_net::{Fetch, HttpsUrl, NetError};
-use asobia_platform::plain_dir::{EntryKind, PlainDir};
+use asobia_platform::plain_dir::{EntryKind, PlainDir, PlainDirError};
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::tabs::MediaSize;
@@ -275,39 +274,21 @@ impl Pictures {
         format!("{appid}-{}", &hash.as_str()[..HASH_CHARS])
     }
 
-    /// `cache` and `steam-media` as plain folders (made when `create`), a
-    /// step at a time and never through a link. A folder that another ask made
-    /// between the look and the make (they race the first time) is looked at
-    /// again and taken when it is plain.
-    fn plain_folder(&self, create: bool) -> Result<(), NotKept> {
-        let plain = |path: &Path| match std::fs::symlink_metadata(path) {
-            Ok(meta) if asobia_platform::links::is_plain_dir(&meta) => Ok(true),
-            Ok(_) => Err(NotKept::LINK),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(_) => Err(NotKept::IO),
+    /// `cache` and `steam-media` as plain folders (made when `create`), opened a step at a
+    /// time by handle and never through a link. Everything that reads or writes in the cache
+    /// goes through the handle returned, so the files are in the folder that was checked, also
+    /// when its path is swapped for a link meanwhile. A folder that another ask made between
+    /// the look and the make (they race the first time) is taken when it is plain.
+    fn folder(&self, create: bool) -> Result<PlainDir, NotKept> {
+        let opened = if create {
+            PlainDir::create_beneath(&self.data_dir, &FOLDER)
+        } else {
+            PlainDir::open_beneath(&self.data_dir, &FOLDER)
         };
-        let mut path = self.data_dir.clone();
-        for part in FOLDER {
-            path.push(part);
-            if plain(&path)? {
-                continue;
-            }
-            if !create {
-                return Err(NotKept::IO);
-            }
-            // Not followed if a link appears meanwhile: create_dir fails on any name there,
-            // and what is there then is looked at as itself.
-            match std::fs::create_dir(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if !plain(&path)? {
-                        return Err(NotKept::IO);
-                    }
-                }
-                Err(_) => return Err(NotKept::IO),
-            }
-        }
-        Ok(())
+        opened.map_err(|e| match e {
+            PlainDirError::Link | PlainDirError::WrongKind => NotKept::LINK,
+            _ => NotKept::IO,
+        })
     }
 
     /// Whether a "try again" of the picture `key` may go to the network now: the first one,
@@ -332,23 +313,29 @@ impl Pictures {
     /// then) of a sane size whose first bytes are what its extension says.
     /// `role` is the size the URL is for (it sets the size cap).
     pub fn cached(&self, appid: u32, url: &HttpsUrl, role: MediaSize) -> Option<PathBuf> {
-        self.plain_folder(false).ok()?;
+        let dir = self.folder(false).ok()?;
         let stem = Self::stem(appid, url);
         KINDS.iter().find_map(|kind| {
-            let path = self.dir.join(format!("{stem}.{}", kind.extension()));
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            let sane = asobia_platform::links::is_plain_file(&meta)
-                && meta.len() >= MIN_BYTES
-                && meta.len() <= self.cap_of(role);
-            // Not opened unless it is a plain file: a link would reach outside, a pipe
-            // would block.
-            if !sane {
+            let name = format!("{stem}.{}", kind.extension());
+            // Opened by handle, and only when it is a plain file: a link would reach
+            // outside, a pipe would block.
+            let mut file = dir.open_file(&name).ok()?;
+            let len = file.metadata().ok()?.len();
+            if len < MIN_BYTES || len > self.cap_of(role) {
                 return None;
             }
-            let mut head = [0u8; 16];
-            let read =
-                std::io::Read::read(&mut std::fs::File::open(&path).ok()?, &mut head).ok()?;
-            (Kind::of(&head[..read]) == Some(*kind)).then_some(path)
+            let mut head = [0u8; Sniff::<Vec<u8>>::HEAD];
+            let read = file.read(&mut head).ok()?;
+            if Kind::of(&head[..read]) != Some(*kind) {
+                return None;
+            }
+            // The end too: a file cut short (a crash, a full disk, a copy) is not a picture.
+            let tail_len = len.min(Sniff::<Vec<u8>>::TAIL as u64);
+            file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
+            let mut tail = vec![0u8; tail_len as usize];
+            file.read_exact(&mut tail).ok()?;
+            kind.complete(&head[..read], &tail, len)
+                .then(|| self.dir.join(&name))
         })
     }
 
@@ -473,24 +460,23 @@ impl Pictures {
         role: MediaSize,
         url: &HttpsUrl,
     ) -> Result<(PathBuf, u64), NotKept> {
-        self.plain_folder(true)?;
-        let draft = self.dir.join(format!("{key}.draft"));
-        // A leftover draft, even a hard link to another file, is taken away
-        // first and never written through.
-        match std::fs::remove_file(&draft) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(NotKept::IO),
-            _ => {}
+        let dir = self.folder(true)?;
+        let draft = format!("{key}.draft");
+        // A leftover draft, even a hard link to another file, is taken away first, and the
+        // new one is made exclusively, relative to the folder that was checked: never written
+        // through a link, never into another folder than this one.
+        match dir.remove_file(&draft) {
+            Ok(_) | Err(PlainDirError::NotFound) => {}
+            Err(_) => return Err(NotKept::IO),
         }
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&draft)
-            .map_err(|_| NotKept::IO)?;
+        let file = dir.create_new_file(&draft).map_err(|_| NotKept::IO)?;
         let mut sink = Sniff::new(file);
         let fetched = self.fetch.get_into(url, self.cap_of(role), &mut sink);
         let finished = fetched
             .map_err(|e| match e {
                 NetError::TooLarge => NotKept::source("media.too_large"),
+                // The disk said no: this computer's trouble, not the source's.
+                NetError::Sink => NotKept::IO,
                 other => NotKept::source(other.key()),
             })
             .and_then(|written| {
@@ -507,15 +493,16 @@ impl Pictures {
         let (kind, written) = match finished {
             Ok(done) => done,
             Err(why) => {
-                let _ = std::fs::remove_file(&draft);
+                let _ = dir.remove_file(&draft);
                 return Err(why);
             }
         };
-        let path = self.dir.join(format!("{key}.{}", kind.extension()));
-        if std::fs::rename(&draft, &path).is_err() {
-            let _ = std::fs::remove_file(&draft);
+        let name = format!("{key}.{}", kind.extension());
+        if dir.rename_file(&draft, &name).is_err() {
+            let _ = dir.remove_file(&draft);
             return Err(NotKept::IO);
         }
+        let path = self.dir.join(&name);
         self.trim(Some(&path));
         Ok((path, written))
     }
@@ -526,10 +513,7 @@ impl Pictures {
     /// link.
     pub fn trim(&self, keep: Option<&Path>) {
         let _alone = self.trimming.lock().unwrap_or_else(|p| p.into_inner());
-        if self.plain_folder(false).is_err() {
-            return;
-        }
-        let Ok(dir) = PlainDir::open_beneath(&self.data_dir, &FOLDER) else {
+        let Ok(dir) = self.folder(false) else {
             return;
         };
         let Ok(entries) = dir.entries() else {
@@ -919,7 +903,7 @@ mod tests {
                     std::thread::spawn(move || {
                         start.wait();
                         // The folders straight away, as many downloads do at once.
-                        let made = p.plain_folder(true);
+                        let made = p.folder(true).map(|_| ());
                         (made, get(&p, MediaSize::Thumb, &numbered(n)))
                     })
                 })
@@ -1254,6 +1238,119 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.cached(7, &other, MediaSize::Thumb), None);
+    }
+
+    /// A fake whose streamed answer runs `on_stream` first (it may swap things on disk) and
+    /// then fails or writes `body`.
+    struct Streaming {
+        body: Vec<u8>,
+        fail: Option<NetError>,
+        on_stream: Box<dyn Fn() + Send + Sync>,
+        asked: AtomicUsize,
+    }
+
+    impl Fetch for Streaming {
+        fn get(&self, _: &HttpsUrl, _: u64) -> Result<Vec<u8>, NetError> {
+            Err(NetError::Status(404))
+        }
+
+        fn get_into(&self, _: &HttpsUrl, _: u64, sink: &mut dyn Write) -> Result<u64, NetError> {
+            self.asked.fetch_add(1, Ordering::AcqRel);
+            (self.on_stream)();
+            if let Some(e) = self.fail {
+                return Err(e);
+            }
+            sink.write_all(&self.body).map_err(|_| NetError::Sink)?;
+            Ok(self.body.len() as u64)
+        }
+    }
+
+    fn streaming(data: &Path, fake: Arc<Streaming>) -> Pictures {
+        let log = Arc::new(Log::open(data, false));
+        Pictures::new(fake, data, PictureCaps::default(), log)
+    }
+
+    /// A file cut short in the cache (a crash, a full disk, a copy) is not served, and the
+    /// next ask puts a whole one in its place.
+    #[test]
+    fn a_cached_picture_that_is_cut_short_is_not_served() {
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        put(&cdn, U1, &jpeg(60));
+        let path = get(&p, MediaSize::Thumb, U1).unwrap();
+        let whole = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &whole[..whole.len() - 10]).unwrap();
+        assert_eq!(p.cached(7, &url(U1), MediaSize::Thumb), None);
+        assert_eq!(get(&p, MediaSize::Thumb, U1).unwrap(), path);
+        assert_eq!(std::fs::read(&path).unwrap(), whole);
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 2);
+        // The other formats too: a PNG without its end, a WebP of the wrong size.
+        let other = url(&numbered(4));
+        let stem = Pictures::stem(7, &other);
+        let folder = path.parent().unwrap().to_path_buf();
+        let cut_png = folder.join(format!("{stem}.png"));
+        std::fs::write(&cut_png, &png()[..20]).unwrap();
+        assert_eq!(p.cached(7, &other, MediaSize::Thumb), None);
+        std::fs::remove_file(&cut_png).unwrap();
+        let mut long_webp = webp();
+        long_webp.extend_from_slice(&[0; 8]);
+        std::fs::write(folder.join(format!("{stem}.webp")), &long_webp).unwrap();
+        assert_eq!(p.cached(7, &other, MediaSize::Thumb), None);
+        std::fs::write(folder.join(format!("{stem}.webp")), webp()).unwrap();
+        assert!(p.cached(7, &other, MediaSize::Thumb).is_some());
+    }
+
+    /// A full disk is this computer's trouble: the next ask goes out again at once instead of
+    /// the picture being remembered as a bad source for a minute.
+    #[test]
+    fn a_full_disk_is_not_remembered_as_a_bad_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Streaming {
+            body: jpeg(60),
+            fail: Some(NetError::Sink),
+            on_stream: Box::new(|| {}),
+            asked: AtomicUsize::new(0),
+        });
+        let p = streaming(dir.path(), Arc::clone(&fake));
+        for _ in 0..2 {
+            assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        }
+        assert_eq!(fake.asked.load(Ordering::Acquire), 2);
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        assert!(log.contains("picture: not kept: media.io"), "{log}");
+        // The draft did not stay behind.
+        let folder = dir.path().join("cache").join("steam-media");
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+    }
+
+    /// The cache folder swapped for a link while a picture downloads: the picture lands in the
+    /// folder that was checked and nothing reaches the folder the link points to. (Windows does
+    /// not let a folder with an open file in it be renamed at all, so the swap can only be
+    /// staged on Unix.)
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_mid_download_gets_nothing_written_through_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let target = elsewhere.path().to_path_buf();
+        let fake = Arc::new(Streaming {
+            body: jpeg(60),
+            fail: None,
+            on_stream: Box::new(move || {
+                let folder = data.join("cache").join("steam-media");
+                std::fs::rename(&folder, data.join("cache").join("aside")).unwrap();
+                asobia_platform::links::make_dir_link(&target, &folder).unwrap();
+            }),
+            asked: AtomicUsize::new(0),
+        });
+        let p = streaming(dir.path(), fake);
+        assert!(get(&p, MediaSize::Thumb, U1).is_ok());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+        let aside = dir.path().join("cache").join("aside");
+        assert_eq!(std::fs::read_dir(aside).unwrap().count(), 1);
+        // And what is asked for next is refused, as a link is.
+        assert!(get(&p, MediaSize::Thumb, &numbered(3)).is_err());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
     #[test]
