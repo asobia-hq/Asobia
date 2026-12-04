@@ -406,6 +406,28 @@ QtObject {
     readonly property real mediaPressScale: 0.98
     readonly property real mediaEnterScale: 0.92
     readonly property real mediaEnterRise: 16
+    // About's carousel of screenshots and trailers (M3 Expressive multi-browse, the app's
+    // parts/GameShots.qml): the large item takes this share of the ribbon's width, 16:9, and
+    // its height is at most this share of the page's height (between the two limits); the
+    // medium item is this share of the large one, and the small ones at least this share
+    // (they grow so that the last one is cut in half by the page's edge). A small item is
+    // cornerLarge, the large one cornerExtraLarge. The picture inside moves this many px
+    // against the item per step (parallax), and a veil of `surface` dims the items away from
+    // the large one, at most this much (less on the light theme: a light veil washes out).
+    readonly property real carouselLarge: 0.62
+    readonly property real carouselMedium: 0.4
+    readonly property real carouselMediumMost: 0.7
+    readonly property real carouselSmall: 0.14
+    readonly property real carouselHeightShare: 0.42
+    readonly property real carouselMinHeight: 180
+    readonly property real carouselMaxHeight: 560
+    readonly property real carouselParallax: 24
+    readonly property real carouselVeil: 0.55
+    readonly property real carouselVeilLight: 0.4
+    // A throw: the ribbon goes on this many seconds of the pointer's speed when let go.
+    readonly property real carouselThrow: 0.16
+    // How far past the first and the last item a drag still follows the pointer.
+    readonly property real carouselEdgeResist: 0.3
     // The picture viewer over the window (parts/MediaViewer.qml): how dark its backdrop is (of
     // `scrim`), its strip of small pictures (16:9) and how faint the ones not shown are, and
     // the widest cell of its grid of all pictures.
@@ -428,6 +450,8 @@ QtObject {
     readonly property real viewerControlsOpacity: 0.92
     // How much of `primary` marks the part of a downloading trailer that is there, on its bar.
     readonly property real trailerLoadedOpacity: 0.38
+    // A control that cannot be used now (M3's disabled content).
+    readonly property real disabledOpacity: 0.38
     // How much of `scrim` darkens a trailer's still while it says in words why it cannot play.
     readonly property real viewerVideoDim: 0.62
     // Paging the viewer by dragging the picture: a drag over this share of the window's width,
@@ -459,6 +483,7 @@ QtObject {
     readonly property int historyLitHold: 1400         // a day picked on the calendar stays lit in the list
     readonly property int mediaStagger: 35             // screenshot tiles unfolding one after another
     readonly property int viewerSwipeRest: 220         // a touchpad swipe in the viewer ends after this quiet
+    readonly property int carouselSwipeRest: 140       // a touchpad swipe on the carousel settles on an item after this quiet
     readonly property int viewerChromeIdle: 2200       // a playing trailer's controls hide after the pointer rests this long
     readonly property int trailerHoldMost: 3000        // the last frame stays at most this long while the whole file opens
     // The window re-tints to a card's game once the pointer (or the keyboard's current card)

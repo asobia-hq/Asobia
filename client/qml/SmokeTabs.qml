@@ -22,26 +22,34 @@ import Asobia.App
 // a closed page keeps no tabs and asks nothing while the window is resized.
 //
 // About's trailers and screenshots (parts/GameShots.qml, parts/MediaViewer.qml): Lantern Tide's
-// mosaic of five tiles, its two trailers first, with "All 8" on the fifth, a slow picture
-// waiting on a quiet tile, answers for
-// another game, id or size ignored; unfolding shows all six (one after another, at once with
-// less motion) and folding brings the mosaic back into view; the viewer opened from the
-// keyboard, moved by the arrows and the wheel with "N of 6" right, the full picture asked for
-// only around the one shown, "All at once" and its grid, Esc from a picture of the grid back
-// to the grid and then closed, the keyboard back on its tile; a click on a tile and one on the
-// scrim; the mouse's back button as Esc; a tilted wheel and a drag of the picture paging, a
-// short drag springing back; the first trailer playing in the viewer (muted here) with its
-// controls, Space pausing it, the page's trailer paused under it, its player let go when the
-// viewer leaves it; the second one's failure in words (and "downloads are off" with the setting
-// off); a trailer's muted preview under a resting pointer and none with trailers off; ten
-// openings of a playing trailer and twenty of the viewer leave memory flat and no follower, and
-// the open viewer renders nothing at rest. Paper Comet's failing pictures say so in words and
-// are asked again on a click, as the user's own try again; a game without screenshots shows
-// none.
+// carousel under the words and the ledger, across the content, its ribbon to the page's edge,
+// with its keylines (large 16:9 and rounder, medium, small ones, the last cut by the edge), its
+// two trailers first with play badges, "1 of 8" and previous and next, a slow picture waiting
+// on a quiet tile, answers for another game, id or size ignored; a wheel up or down over the
+// ribbon scrolling the page and never the ribbon, Shift with the wheel, a tilted wheel and a
+// touchpad's swipe paging it; the arrows paging it only while it holds the keyboard; a click
+// on another item bringing it to the large slot (and the full picture asked for there), a drag
+// paging it, less motion jumping without parallax; the viewer opened from the keyboard on the
+// large item, moved by the arrows and the wheel with "N of 8" right, the full picture asked
+// for only around the one shown, "All at once" and its grid, Esc from a picture of the grid
+// back to the grid and then closed, the carousel resting where the viewer was and holding the
+// keyboard, and the picture flying back into its large slot; the mouse's back button as Esc; a
+// tilted wheel and a drag of the picture paging, a short drag springing back; the first
+// trailer playing in the viewer (muted here) with its controls, Space pausing it, the page's
+// trailer paused under it, its player let go when the viewer leaves it; its quality button
+// saying the file's quality and a pick of 1080p fetched while it plays on, then played from
+// where it was (protocol 1.10); the second one's failure in words (and "downloads are off"
+// with the setting off); the first trailer's muted preview in the large slot once the ribbon
+// rests there (none while it moves, with trailers off or off screen); ten openings of a playing
+// trailer and twenty of the viewer leave memory flat and no follower, and the open viewer
+// renders nothing at rest. Paper Comet's failing pictures say so in words and are asked again
+// on a click, as the user's own try again; a game without screenshots shows none.
 //
 // The hostile library checks that the markup game's odd sessions and text stay plain text and
-// inside the page's width, and that its ten trailers and thirty screenshots unfold inside it
-// and fill the viewer's strip and grid, and that a trailer location it must not play is none.
+// inside the page's width, that of its ten trailers and thirty screenshots only those near the
+// view are made, that 1, 2 and 35 items and none lay out (the counter, the buttons, the ends),
+// that they fill the viewer's strip and grid, and that a trailer location it must not play is
+// none.
 //
 // Screenshots: ASOBIA_SMOKE_SHOT adds "-tabs-about", "-tabs-history", "-tabs-saves".
 // A stress run: ASOBIA_TABS_REPEAT=25 walks the ordinary steps 25 times; ASOBIA_TABS_TRACE=1
@@ -128,29 +136,36 @@ Item {
     }
     // Every text under `root` is plain text and, where it wraps or elides, inside its own width
     // and inside the tabs' width.
+    // (About's carousel spans the ledger's pane too: its text stays inside the carousel; its
+    // ribbon runs on to the page's edge and clips what it holds there, a cut item's badge too.)
     function textsBehave(root) {
         const bad = []
-        const walk = item => {
+        const walk = (item, bound) => {
             if (!item || !item.visible)
                 return
+            if (root.mediaItem !== undefined && item === root.mediaItem)
+                bound = item
+            if (root.mediaItem !== undefined && item === root.mediaItem.ribbon)
+                bound = null
             if (item.textFormat !== undefined && item.text !== undefined && item.text !== "") {
                 if (item.textFormat !== Text.PlainText)
                     bad.push("rich: " + item.text.substring(0, 20))
                 const bounded = item.wrapMode !== Text.NoWrap || item.elide !== Text.ElideNone
                 if (bounded && item.contentWidth > item.width + 1)
                     bad.push("wider than itself: " + Math.round(item.contentWidth) + " > " + Math.round(item.width))
-                const right = item.mapToItem(tabs, Math.min(item.width, item.contentWidth), 0).x
-                if (right > tabs.width + 1)
-                    bad.push("past the tabs: " + Math.round(right) + " > " + Math.round(tabs.width))
+                const right = bound ? item.mapToItem(bound, Math.min(item.width, item.contentWidth), 0).x : 0
+                if (bound && right > bound.width + 1)
+                    bad.push("past the " + (bound === tabs ? "tabs" : "carousel") + ": " + Math.round(right) + " > "
+                             + Math.round(bound.width) + " (" + item.text.substring(0, 20) + ")")
             }
             for (let i = 0; i < item.children.length; i++)
-                walk(item.children[i])
+                walk(item.children[i], bound)
         }
-        walk(root)
+        walk(root, tabs)
         return bad
     }
 
-    // The About tab's mosaic.
+    // The About tab's carousel.
     function media() {
         const a = content("about")
         return a ? a.mediaItem : null
@@ -160,15 +175,19 @@ Item {
         const y = item.mapToItem(detail.scroller.contentItem, 0, 0).y - 120
         detail.scroller.contentY = Math.max(0, Math.min(detail.scroller.contentHeight - detail.scroller.height, y))
     }
-    // The mosaic's tiles on screen (laid out and fully in).
-    function tilesShown(m) {
+    // The carousel's items in view (made, and in the ribbon).
+    function itemsShown(m) {
         let n = 0
         for (let i = 0; i < m.count; ++i) {
-            const t = m.tileAt(i)
-            if (t && t.visible && t.opacity > 0.99)
+            const t = m.itemAt(i)
+            if (t && t.visible && t.x < m.ribbon.width)
                 n += 1
         }
         return n
+    }
+    // The middle of the ribbon, in window coordinates.
+    function ribbonMiddle(m) {
+        return m.ribbon.mapToItem(null, m.ribbon.width * 0.3, m.ribbon.height / 2)
     }
     // The viewer is open and at rest.
     function viewerOpen() {
@@ -372,12 +391,16 @@ Item {
                             a.phase === "ready" && a.info !== null)
                 s.slowSeen = false
                 const m = a.mediaItem
-                // The slow picture (s4, 1.5 s) waits on a quiet tile: seen while the tiles come in.
+                // The previews are checked on their own below: none meanwhile.
+                s.trailersWere = Theme.trailersOn
+                Theme.trailersOn = false
+                // The slow picture (s2, the fifth item, 1.5 s) waits on a quiet tile: seen while
+                // the items come in.
                 return waitUntil(() => {
-                    const slow = m.tileAt(4)
+                    const slow = m.itemAt(4)
                     if (slow && slow.phase === "waiting" && slow.placeholderShown && !slow.pictureShown)
                         s.slowSeen = true
-                    return m.tileAt(0) !== null && m.tileAt(0).pictureShown && slow !== null && slow.pictureShown
+                    return m.itemAt(0) !== null && m.itemAt(0).pictureShown && slow !== null && slow.pictureShown
                 }, 6000)
             },
         ].concat(mediaSteps()).concat([
@@ -630,31 +653,41 @@ Item {
             // Paper Comet's pictures: one answers, one cannot be had, one is turned away.
             () => {
                 const m = media()
-                return waitUntil(() => m.tileAt(2) !== null && m.tileAt(1).failed && m.tileAt(2).failed
-                                 && m.tileAt(0).pictureShown, 5000)
+                return waitUntil(() => m.itemAt(2) !== null && m.itemAt(1).failed && m.itemAt(2).failed
+                                 && m.itemAt(0).pictureShown, 5000)
             },
             () => {
-                const m = media(), t1 = m.tileAt(1), t2 = m.tileAt(2)
-                smoke.check("media: three pictures are a big one and two stacked beside it, no All pill",
-                            m.count === 3 && m.allPill === null && tilesShown(m) === 3 && Math.abs(t1.x - t2.x) < 0.5
-                            && t2.y > t1.y && m.tileAt(0).height > t1.height && t1.x + t1.width <= m.width + 0.5)
+                const m = media(), t0 = m.itemAt(0), t1 = m.itemAt(1), t2 = m.itemAt(2)
+                smoke.check("media: three pictures are a large one, a medium one and a small one, no trailer title",
+                            m.count === 3 && itemsShown(m) === 3 && t0.width > t1.width && t1.width > t2.width
+                            && m.header.visible && m.counter.text === qsTrId("game.viewer.counter").arg(1).arg(3)
+                            && m.ribbon.Accessible.name.indexOf(qsTrId("game.media.shots")) === 0)
                 smoke.check("media: a picture that could not be had says so in words (" + t1.Accessible.name + ")",
                             t1.failed && t2.failed && m.pictures.error("s1", "thumb") === "net.unavailable"
                             && m.pictures.error("s2", "thumb") === "net.rate_limited"
-                            && t1.Accessible.name.indexOf(t1.failedText) > 0 && t1.tipItem.text === t1.failedText
+                            && t1.Accessible.name.indexOf(t1.failedText) > 0
                             && !t1.pictureShown && t1.placeholderShown)
                 s.mediaAsks = m.pictures.asks
                 s.retriesBefore = m.pictures.retries
                 bringIntoView(m)
                 click(t1)
-                return waitUntil(() => m.pictures.asks > s.mediaAsks && m.tileAt(1).failed, 3000)
+                return waitUntil(() => m.pictures.asks > s.mediaAsks && m.itemAt(1).failed && m.settled, 3000)
             },
             () => {
                 const m = media()
-                smoke.check("media: a click on a failed picture asks for it again as the user's try again, nothing opens ("
-                            + (m.pictures.asks - s.mediaAsks) + " ask)",
+                smoke.check("media: a click on a failed picture asks for it again as the user's try again and brings it "
+                            + "to the large slot, nothing opens (" + (m.pictures.asks - s.mediaAsks) + " ask)",
                             m.pictures.asks === s.mediaAsks + 1 && m.pictures.retries === s.retriesBefore + 1
-                            && m.tileAt(1).failed && !viewer.open)
+                            && m.itemAt(1).failed && m.current === 1 && !viewer.open)
+                // The large one, failed: asked again, still nothing opens.
+                s.mediaAsks = m.pictures.asks
+                click(m.itemAt(1))
+                return waitUntil(() => m.pictures.asks > s.mediaAsks, 3000)
+            },
+            () => {
+                const m = media()
+                smoke.check("media: a click on the large item that could not be had asks again and opens nothing",
+                            m.pictures.asks === s.mediaAsks + 1 && !viewer.open && m.current === 1)
                 backend.smokePointer(0, 2, 2)
                 detail.scroller.contentY = 0
                 // The walk goes on with History remembered.
@@ -689,7 +722,7 @@ Item {
             },
             () => {
                 const a = content("about")
-                smoke.check("media: a game the store has no screenshots of shows no mosaic",
+                smoke.check("media: a game the store has no screenshots of shows no carousel",
                             a.phase === "ready" && a.shots.length === 0 && !a.mediaItem.visible)
                 return close()
             },
@@ -750,7 +783,7 @@ Item {
     // The tab's blocks: [item, prose].
     function blocksOf(key, c) {
         if (key === "about")
-            return [[c.descriptionItem, true], [c.factsItem, false], [c.requirementsItem, false], [c.mediaItem, false]]
+            return [[c.descriptionItem, true], [c.factsItem, false], [c.requirementsItem, false]]
         if (key === "history")
             return [[c.overviewItem, false], [c.calendarItem, false], [c.sessionsItem, false]]
         return [[c.placesItem, false], [c.list, false]]
@@ -815,6 +848,12 @@ Item {
                     smoke.check("layout " + tag + ": the blocks of the primary pane share its edges"
                                 + (content(key).divided ? " (two columns)" : "") + (bad.length ? " (" + bad.join(", ") + ")" : ""),
                                 bad.length === 0)
+                    if (key === "about") {
+                        const bad = carouselBad()
+                        smoke.check("layout " + tag + ": the carousel stands under the words and the ledger, across the "
+                                    + "content, its ribbon to the page's edge, at most " + Theme.carouselHeightShare
+                                    + " of the page high" + (bad.length ? " (" + bad.join(", ") + ")" : ""), bad.length === 0)
+                    }
                     smoke.check("layout " + tag + ": the ledger is the supporting pane, "
                                 + (pn.sideBySide ? "one spacer beside the tabs" : "below them") + " ("
                                 + Math.round(lg.x) + "+" + Math.round(lg.width) + ")",
@@ -882,6 +921,29 @@ Item {
         })
         return steps
     }
+    // What is wrong with the carousel's place: across the content from the primary pane's left
+    // edge to the content's right edge, its ribbon to the page's right edge, below the facts
+    // and, beside the tabs, below the ledger; its large item 16:9 and no taller than its share
+    // of the page; the requirements under it.
+    function carouselBad() {
+        const a = content("about"), m = a ? a.mediaItem : null, pn = detail.panes, bad = []
+        if (!m || !m.visible)
+            return ["no carousel"]
+        const r = rectIn(m), rr = rectIn(m.ribbon), f = rectIn(a.factsItem), lg = rectIn(detail.ledgerItem)
+        if (Math.abs(r.x - pn.primaryX) > 0.5 || Math.abs(r.x + r.width - pn.contentRight) > 0.5)
+            bad.push("across " + Math.round(r.x) + ".." + Math.round(r.x + r.width))
+        if (Math.abs(rr.x + rr.width - detail.width) > 1)
+            bad.push("ribbon to " + Math.round(rr.x + rr.width) + " of " + Math.round(detail.width))
+        if (r.y < f.y + f.height)
+            bad.push("over the facts")
+        if (pn.sideBySide && r.y < lg.y + lg.height)
+            bad.push("over the ledger")
+        if (Math.abs(m.itemH - m.largeW * 9 / 16) > 1 || m.itemH > Math.max(Theme.carouselMinHeight, detail.height * Theme.carouselHeightShare) + 1)
+            bad.push("large " + Math.round(m.largeW) + "x" + Math.round(m.itemH))
+        if (a.requirementsItem.visible && rectIn(a.requirementsItem).y < r.y + r.height)
+            bad.push("requirements over it")
+        return bad
+    }
     property var sizeWas: [1600, 900]
     property string tabWas: ""
     property real scrollWas: 0
@@ -896,49 +958,54 @@ Item {
             item.forceLayout()
     }
 
-    // Lantern Tide's trailers and screenshots: the mosaic, unfolding, the viewer (About is
+    // Lantern Tide's trailers and screenshots: the carousel, paging it, the viewer (About is
     // shown). Its two trailers (protocol 1.9) come first: m1 plays the fake daemon's growing
     // stream, m2 cannot be had; then its six screenshots.
     function mediaSteps() {
         return [
             () => {
                 const a = content("about"), m = a.mediaItem
-                const t = i => m.tileAt(i)
-                let laid = 0
-                for (let i = 0; i < m.count; ++i)
-                    laid += t(i).visible ? 1 : 0
-                // Under the description, across the tab; divided (extra-large), the right column.
-                const mp = m.mapToItem(a, 0, 0), dp = a.descriptionItem.mapToItem(a, 0, 0)
-                const placed = a.divided ? mp.x >= dp.x + a.descriptionItem.width && Math.abs(mp.x + m.width - a.width) < 0.5
-                                         : mp.y > dp.y && Math.abs(m.width - a.width) < 0.5
-                smoke.check("media: Lantern Tide's About shows a mosaic of five tiles "
-                            + (a.divided ? "beside" : "under") + " the description (" + laid + " of " + m.count + ")",
-                            m.visible && m.count === 8 && laid === 5 && placed && Math.abs(m.width - a.columnWidth) < 0.5)
-                const big = t(0), small = t(1), g = Theme.mediaGap
-                smoke.check("media: the big tile spans two by two cells, the cells are 16:9, the big one is rounder",
-                            Math.abs(big.width - (2 * small.width + g)) <= 1.5 && Math.abs(big.height - (2 * small.height + g)) <= 1.5
-                            && Math.abs(small.width / small.height - 16 / 9) < 0.06 && big.radius > small.radius
-                            && t(4).x + t(4).width <= m.width + 0.5)
-                smoke.check("media: the trailers come first, the first on the big tile, each with a play badge and its name ("
+                const t = i => m.itemAt(i)
+                const bad = carouselBad()
+                smoke.check("media: Lantern Tide's carousel stands under the words and the ledger, across the content, "
+                            + "its ribbon to the page's edge (" + itemsShown(m) + " of " + m.count + " in view"
+                            + (bad.length ? ", " + bad.join(", ") : "") + ")",
+                            m.visible && m.count === 8 && bad.length === 0 && itemsShown(m) >= 4)
+                const big = t(0), mid = t(1), small = t(2)
+                // The last item in view is cut by the ribbon's edge.
+                let cut = false
+                for (let i = 0; i < m.count; ++i) {
+                    const it = t(i)
+                    if (it && it.visible && it.x < m.ribbon.width && it.x + it.width > m.ribbon.width + 1)
+                        cut = true
+                }
+                smoke.check("media: keylines: a large 16:9 item, rounder, a medium one, small ones, the last in view cut "
+                            + "by the edge (" + Math.round(big.width) + ", " + Math.round(mid.width) + ", "
+                            + Math.round(small.width) + ")",
+                            Math.abs(big.width - m.largeW) < 0.5 && Math.abs(big.height - big.width * 9 / 16) <= 1
+                            && mid.width < big.width && small.width < mid.width && big.radius === Theme.cornerExtraLarge
+                            && small.radius === Theme.cornerLarge && cut)
+                smoke.check("media: the trailers come first, the first in the large slot, each with a play badge and its name ("
                             + big.Accessible.name + ")",
-                            big.isMovie && t(1).isMovie && !t(2).isMovie && big.badge.visible && !t(2).badge.visible
+                            big.isMovie && mid.isMovie && !small.isMovie && big.badge.visible && !small.badge.visible
                             && big.Accessible.name === Format.trailerName("Launch trailer")
-                            && t(1).Accessible.name === Format.trailerName("Gameplay: the lantern festival"))
-                smoke.check("media: the fifth tile says " + (m.allPill ? m.allPill.label : "nothing"),
-                            m.allPill !== null && m.allPill.visible && m.allPill.label === qsTrId("game.media.all").arg(8)
-                            && m.allPill.Accessible.name === qsTrId("game.media.all_items_name").arg(8))
-                smoke.check("media: the tiles are one tab stop, each named, the screenshots counted apart",
-                            m.tileSet.activeFocusOnTab && !t(2).activeFocusOnTab
-                            && t(2).Accessible.name === qsTrId("game.media.shot").arg(1).arg(6)
-                            && m.tileSet.Accessible.name.indexOf(qsTrId("game.media.shots_trailers")) === 0)
-                smoke.check("media: only the five laid out asked for their pictures (the trailers' stills)",
-                            m.pictures.state("s3", "thumb") === "" && m.pictures.state("s5", "thumb") === ""
-                            && ["t1", "t2", "s0", "s1", "s2"].every(id => m.pictures.state(id, "thumb") === "ready")
+                            && mid.Accessible.name === Format.trailerName("Gameplay: the lantern festival"))
+                smoke.check("media: its heading says where it is, previous off at the start (" + m.counter.text + ")",
+                            m.counter.text === qsTrId("game.viewer.counter").arg(1).arg(8) && !m.prevButton.enabled
+                            && m.nextButton.enabled && m.prevButton.Accessible.name === qsTrId("game.viewer.previous")
+                            && m.nextButton.Accessible.name === qsTrId("game.viewer.next"))
+                smoke.check("media: the ribbon is one tab stop, a list named by the item in the large slot, the screenshots counted apart",
+                            m.ribbon.activeFocusOnTab && !small.activeFocusOnTab && m.ribbon.Accessible.role === Accessible.List
+                            && small.Accessible.name === qsTrId("game.media.shot").arg(1).arg(6)
+                            && m.ribbon.Accessible.name.indexOf(qsTrId("game.media.shots_trailers")) === 0
+                            && m.ribbon.Accessible.name.indexOf(Format.trailerName("Launch trailer")) > 0)
+                smoke.check("media: the items made asked for their thumbnails, the full picture only in the large slot",
+                            ["t1", "t2", "s0", "s1", "s2"].every(id => m.pictures.state(id, "thumb") === "ready")
                             && m.pictures.state("s0", "full") === "")
                 smoke.check("media: the slow picture waited on a quiet tile, then showed ("
                             + m.pictures.took["s2|thumb"] + " ms)",
                             s.slowSeen && m.pictures.took["s2|thumb"] >= 1400 && t(4).pictureShown)
-                smoke.check("media: nothing plays in a tile that nobody points at",
+                smoke.check("media: nothing plays with trailers off",
                             !big.preview.loaded && backend.moviesFollowed() === 0)
                 // Answers for another game, a picture not asked for, a size not asked for.
                 const revision = m.pictures.revision
@@ -946,65 +1013,154 @@ Item {
                 backend.mediaReady(m.gameId, "s5", "thumb", "C:/elsewhere.png", "")
                 backend.mediaReady(m.gameId, "s0", "full", "C:/elsewhere.png", "")
                 smoke.check("media: answers for another game, id or size are ignored",
-                            m.pictures.revision === revision && m.pictures.path("s5", "thumb") === ""
-                            && m.pictures.path("s0", "full") === "")
+                            m.pictures.revision === revision && m.pictures.path("s0", "full") === "")
                 // The slow one asked again: it waits on a quiet tile.
                 m.pictures.reload("s2", "thumb")
             },
             150,
             () => {
-                const m = media(), slow = m.tileAt(4)
+                const m = media(), slow = m.itemAt(4)
                 smoke.check("media: asked again, the slow picture waits on a quiet tile",
                             slow.phase === "waiting" && slow.placeholderShown)
-                return waitUntil(() => m.tileAt(4).pictureShown, 4000)
+                return waitUntil(() => m.itemAt(4).pictureShown, 4000)
+            },
+            // The wheel: up and down over the ribbon is the page's.
+            () => {
+                const m = media()
+                smoke.check("media: then its picture shows", m.itemAt(4).pictureShown)
+                bringIntoView(m)
+                s.scrollWas = detail.scroller.contentY
+                s.movesWas = m.moves
+                const c = ribbonMiddle(m)
+                backend.smokeWheel(c.x, c.y, -120, 0, 0)
+            },
+            500,
+            () => {
+                const m = media()
+                smoke.check("media: a wheel down over the ribbon scrolls the page, never the ribbon ("
+                            + Math.round(s.scrollWas) + " to " + Math.round(detail.scroller.contentY) + ")",
+                            detail.scroller.contentY > s.scrollWas + 1 && m.current === 0 && m.moves === s.movesWas
+                            && m.settled)
+                s.scrollWas = detail.scroller.contentY
+                const c = ribbonMiddle(m)
+                backend.smokeWheel(c.x, c.y, -120, 0, Qt.ShiftModifier)
+            },
+            500,
+            () => {
+                const m = media()
+                smoke.check("media: Shift with the wheel pages the ribbon, the page stays (" + m.current + ")",
+                            m.current === 1 && Math.abs(detail.scroller.contentY - s.scrollWas) < 0.5)
+                const tilt = m.wheel({ angleDelta: Qt.point(-120, 0), pixelDelta: Qt.point(0, 0), modifiers: 0 })
+                const tilted = m.current
+                const up = m.wheel({ angleDelta: Qt.point(0, 120), pixelDelta: Qt.point(0, 0), modifiers: 0 })
+                smoke.check("media: a tilted wheel pages the ribbon, a wheel up is left to the page (" + tilted + ")",
+                            tilt && tilted === 2 && !up)
+                return waitUntil(() => m.settled, 3000)
+            },
+            300,
+            () => {
+                // A touchpad's swipe: the ribbon follows the fingers, then settles on the nearest item.
+                const m = media()
+                const swipe = m.wheel({ angleDelta: Qt.point(0, 0), pixelDelta: Qt.point(-m.unit * 0.7, 0), modifiers: 0 })
+                s.swipeFollowed = swipe && m.dragging && Math.abs(m.position - 2.7) < 0.01
+                return waitUntil(() => m.settled && m.pictures.state("s1", "full") !== "", 3000)
             },
             () => {
                 const m = media()
-                smoke.check("media: then its picture shows", m.tileAt(4).pictureShown)
-                bringIntoView(m)
-                click(m.allPill)
-                // Right after the click the sixth is still on its way in.
-                smoke.check("media: All unfolds the mosaic, the new tile comes in after the others",
-                            m.unfolded && m.laidOut === 8 && m.tileAt(5).opacity < 0.5)
-                return waitUntil(() => tilesShown(m) === 8 && !m.growing && m.tileAt(7).pictureShown, 4000)
-            },
-            () => {
-                const m = media(), t5 = m.tileAt(5)
-                smoke.check("media: unfolded, all eight show, the sixth under the mosaic, Show fewer after them",
-                            tilesShown(m) === 8 && t5.y >= m.mosaicH + Theme.mediaGap - 1 && m.foldButton.visible
-                            && m.foldButton.y >= m.tileAt(7).y + m.tileAt(7).height
-                            && m.height >= m.foldButton.y + m.foldButton.height - 0.5
-                            && m.allPill.opacity < 0.5)
-                smoke.shot("-tabs-media-unfolded")
-                // Scrolled down to "Show fewer", then folded: the mosaic comes back into view.
-                detail.scroller.contentY = Math.max(0, Math.min(detail.scroller.contentHeight - detail.scroller.height,
-                                                                m.foldButton.mapToItem(detail.scroller.contentItem, 0, 0).y
-                                                                - detail.scroller.height + 80))
-                click(m.foldButton)
-                return waitUntil(() => !m.unfolded && !m.growing && tilesShown(m) === 5 && shown(m.tileSet), 4000)
-            },
-            () => {
-                const m = media()
-                smoke.check("media: Show fewer folds back to five, the pill back, the mosaic in view",
-                            !m.unfolded && tilesShown(m) === 5 && m.allPill.visible && Math.abs(m.height - m.mosaicH) < 0.5
-                            && shown(m.tileSet))
-                // Less motion: all at once.
-                Theme.reducedMotion = true
-                m.unfold()
-                const atOnce = tilesShown(m) === 8 && !m.growing
-                m.fold()
-                Theme.reducedMotion = false
-                smoke.check("media: with less motion the tiles unfold at once", atOnce && tilesShown(m) === 5)
-                // The viewer, from the keyboard: the second screenshot (the fourth tile).
-                bringIntoView(m)
-                m.tileSet.focusIndex = 2
-                m.tileSet.forceActiveFocus()
+                smoke.check("media: a touchpad's swipe follows the fingers, then settles on the nearest item (" + m.current + ")",
+                            s.swipeFollowed && m.current === 3 && Math.abs(m.position - 3) < 0.001)
+                smoke.check("media: settled on a screenshot, its full picture is asked for",
+                            m.pictures.state("s1", "full") !== "" && m.counter.text === qsTrId("game.viewer.counter").arg(4).arg(8))
+                // The arrows: only while the ribbon holds the keyboard.
+                Theme.keyboard = true
+                m.prevButton.forceActiveFocus(Qt.TabFocusReason)
                 backend.smokeKey(Qt.Key_Right, 0)
-                smoke.check("media: Right moves the keyboard to the next tile, ringed",
-                            m.tileSet.focusIndex === 3 && m.tileAt(3).focused && Theme.keyboard
-                            && m.tileSet.Accessible.name.indexOf(qsTrId("game.media.shot").arg(2).arg(6)) > 0)
+                s.keyWas = m.current
+                m.ribbon.forceActiveFocus(Qt.TabFocusReason)
+                backend.smokeKey(Qt.Key_Right, 0)
+                const right = m.current
+                backend.smokeKey(Qt.Key_End, 0)
+                const end = m.current
+                backend.smokeKey(Qt.Key_Home, 0)
+                const home = m.current
+                backend.smokeKey(Qt.Key_Left, 0)
+                smoke.check("media: the arrows page the ribbon only while it holds the keyboard (" + [s.keyWas, right, end, home, m.current]
+                            + ")", s.keyWas === 3 && right === 4 && end === 7 && home === 0 && m.current === 0
+                            && !m.prevButton.enabled)
+                // At rest on the last item (at once here; the walk takes its picture of it).
+                m.follow(m.maxIndex)
+                const atEnd = endBad(m)
+                m.follow(0)
+                smoke.check("media: at the last item the keylines turn around: it is large against the content's right edge, "
+                            + "the ones before it fill the ribbon from its left edge (" + atEnd + ")", atEnd === "")
+                // A click on another item brings it to the large slot.
+                Theme.keyboard = false
+                return waitUntil(() => m.settled, 3000)
+            },
+            () => {
+                const m = media()
+                click(m.itemAt(2))
+                smoke.check("media: a click on another item glides it to the large slot, nothing opens",
+                            m.current === 2 && !viewer.open && !m.settled)
+                return waitUntil(() => m.settled, 3000)
+            },
+            () => {
+                const m = media()
+                smoke.check("media: there it is the large one (" + Math.round(m.itemAt(2).width) + ")",
+                            Math.abs(m.itemAt(2).width - m.largeW) < 0.5 && m.itemAt(2).radius === Theme.cornerExtraLarge
+                            && !m.itemAt(1).visible)
+                // A drag to the left by most of a step pages on to the next.
+                const c = ribbonMiddle(m)
+                backend.smokePointer(0, c.x, c.y)
+                backend.smokePointer(1, c.x, c.y)
+                for (let k = 1; k <= 8; ++k)
+                    backend.smokePointer(3, c.x - k * m.unit * 0.08, c.y)
+                s.dragFollowed = m.dragging && Math.abs(m.position - 2.64) < 0.02
+            },
+            // Held still a moment before it is let go: no throw.
+            200,
+            () => {
+                const m = media(), c = ribbonMiddle(m)
+                backend.smokePointer(2, c.x - m.unit * 0.64, c.y)
+                return waitUntil(() => m.settled, 3000)
+            },
+            () => {
+                const m = media()
+                smoke.check("media: a drag follows the pointer and pages the ribbon (" + m.current + ")",
+                            s.dragFollowed && m.current === 3 && !viewer.open)
+                // Dragged past the first item, it holds back and springs back.
+                m.follow(0)
+                const c = ribbonMiddle(m)
+                backend.smokePointer(0, c.x, c.y)
+                backend.smokePointer(1, c.x, c.y)
+                for (let k = 1; k <= 8; ++k)
+                    backend.smokePointer(3, c.x + k * m.unit * 0.05, c.y)
+                s.dragFollowed = m.dragging && m.position < 0 && m.position > -0.4 * Theme.carouselEdgeResist - 0.01
+            },
+            200,
+            () => {
+                const m = media(), c = ribbonMiddle(m)
+                backend.smokePointer(2, c.x + m.unit * 0.4, c.y)
+                return waitUntil(() => m.settled, 3000)
+            },
+            () => {
+                const m = media()
+                smoke.check("media: past the first item a drag holds back and springs back",
+                            s.dragFollowed && m.current === 0 && m.position === 0)
+                // Less motion: the ribbon jumps, and the pictures do not move against the items.
+                Theme.reducedMotion = true
+                m.go(4)
+                const it = m.itemAt(5)
+                const jumped = m.position === 4 && m.settled
+                const still = it !== null && Math.abs(it.picture.frameX - (m.largeW - it.width) / 2) < 0.01
+                Theme.reducedMotion = false
+                smoke.check("media: with less motion the ribbon jumps and nothing moves inside the items", jumped && still)
+                // The viewer, from the keyboard: Enter on the large item (the second screenshot).
+                m.follow(3)
+                bringIntoView(m)
+                m.ribbon.forceActiveFocus()
                 backend.smokeKey(Qt.Key_Return, 0)
-                smoke.check("viewer: Enter on a tile opens it, the page stays", viewer.open && detail.open)
+                smoke.check("viewer: Enter on the large item opens it, the page stays", viewer.open && detail.open)
                 s.thumbFirst = false
                 return waitUntil(() => {
                     const slot = viewer.stage ? viewer.stage.slotOf(3) : null
@@ -1070,6 +1226,7 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 backend.smokeKey(Qt.Key_Escape, 0)
                 smoke.check("viewer: Esc from a picture of the grid goes back to the grid",
                             viewer.open && v.mode === "grid" && detail.open)
+                s.keyWas = v.index
                 backend.smokeKey(Qt.Key_Escape, 0)
                 smoke.check("viewer: Esc in the grid closes the viewer, the page stays (" + viewer.open + ", " + detail.open + ", "
                             + shell.activeFocusItem + ")", !viewer.open && detail.open)
@@ -1077,9 +1234,10 @@ smoke.check("viewer: its full picture is in, laid inside the window",
             },
             () => {
                 const m = media()
-                smoke.check("viewer: closed, it keeps nothing and the keyboard is back on its tile ("
-                            + shell.activeFocusItem + ", " + m.tileSet.focusIndex + ")",
-                            viewer.stage === null && viewer.args === null && m.tileSet.activeFocus && m.tileSet.focusIndex === 3)
+                smoke.check("viewer: closed, it keeps nothing, the carousel rests where it was and holds the keyboard ("
+                            + shell.activeFocusItem + ", " + m.current + " for " + s.keyWas + ")",
+                            viewer.stage === null && viewer.args === null && m.ribbon.activeFocus && m.current === s.keyWas
+                            && m.settled)
                 Theme.keyboard = false
                 content("about").openViewer(4)
                 return waitUntil(viewerOpen, 4000)
@@ -1092,19 +1250,25 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 backend.smokePointer(0, c.x, c.y)
                 backend.smokePointer(7, c.x, c.y)
                 backend.smokePointer(8, c.x, c.y)
-                smoke.check("viewer: the mouse's back button closes the viewer, the page stays",
-                            !viewer.open && detail.open && detail.settledOpen)
+                const m = media(), large = m.tileRect(4), l = viewer.landing
+                smoke.check("viewer: the mouse's back button closes the viewer, the page stays, and the picture flies back "
+                            + "into the large slot (" + m.current + ", " + (l ? Math.round(l.x) + "+" + Math.round(l.w) : "none")
+                            + " against " + (large ? Math.round(large.x) + "+" + Math.round(large.w) : "none") + ")",
+                            !viewer.open && detail.open && detail.settledOpen && m.current === 4 && viewer.landing !== null
+                            && large !== null && Math.abs(viewer.landing.w - m.largeW) < 0.5 && Math.abs(viewer.landing.x - large.x) < 0.5)
                 return waitUntil(viewerGone, 4000)
             },
             () => {
                 const m = media()
-                click(m.tileAt(0))
+                m.follow(0)
+                bringIntoView(m)
+                click(m.itemAt(0))
                 return waitUntil(viewerOpen, 4000)
             },
             // The first trailer: it plays in the viewer, muted in this test, with its controls.
             () => {
                 const v = viewer.stage
-                smoke.check("viewer: a click on the big tile opens the first trailer, no previous arrow ("
+                smoke.check("viewer: a click on the large item opens the first trailer, no previous arrow ("
                             + v.counter.text + ")",
                             v.index === 0 && !v.prevButton.visible && v.nextButton.visible && v.trailer !== null
                             && v.counter.text === qsTrId("game.viewer.counter").arg(1).arg(8))
@@ -1325,37 +1489,42 @@ smoke.check("viewer: its full picture is in, laid inside the window",
             () => {
                 smoke.check("trailer: a closed viewer follows no trailer (" + backend.moviesFollowed() + ")",
                             backend.moviesFollowed() === 0)
-                // The trailer's muted preview under a resting pointer, while trailers play by themselves.
-                s.trailersWere = Theme.trailersOn
+                // The first trailer's muted preview in the large slot, while trailers play by
+                // themselves: none while the ribbon is off screen.
+                const m = media()
                 Theme.trailersOn = true
-                const m = media(), t = m.tileAt(0)
-                bringIntoView(m)
-                const p = t.mapToItem(null, t.width * 0.6, t.height * 0.6)
-                backend.smokePointer(0, p.x, p.y)
-                return waitUntil(() => t.preview.playing, 8000)
-            },
-            () => {
-                const t = media().tileAt(0)
-                smoke.check("media: a trailer's tile under a resting pointer plays its preview, silent",
-                            t.previewing && t.preview.playing && t.preview.silent && !viewer.open)
-                backend.smokePointer(0, 2, 2)
-                return waitUntil(() => !t.preview.loaded, 4000)
-            },
-            () => {
-                const t = media().tileAt(0)
-                smoke.check("media: the pointer gone, the preview stops and its player goes (" + backend.moviesFollowed() + ")",
-                            !t.previewing && !t.preview.loaded && backend.moviesFollowed() === 0)
-                // Trailers off: no preview, the still stays.
-                Theme.trailersOn = false
-                const p = t.mapToItem(null, t.width * 0.6, t.height * 0.6)
-                backend.smokePointer(0, p.x, p.y)
+                m.follow(0)
+                detail.scroller.contentY = 0
+                s.offScreen = !m.onScreen()
             },
             1200,
             () => {
-                const t = media().tileAt(0)
-                smoke.check("media: with trailers off, no preview under the pointer",
-                            t.hovered && !t.previewing && !t.preview.loaded && backend.moviesFollowed() === 0)
-                backend.smokePointer(0, 2, 2)
+                const m = media(), t = m.itemAt(0)
+                smoke.check("media: no preview while the ribbon is off screen (" + s.offScreen + ")",
+                            !s.offScreen || (!t.previewing && backend.moviesFollowed() === 0))
+                bringIntoView(m)
+                return waitUntil(() => t.preview.playing, 8000)
+            },
+            () => {
+                const m = media(), t = m.itemAt(0)
+                smoke.check("media: the trailer in the large slot plays its preview once the ribbon rests there, silent",
+                            t.previewing && t.preview.playing && t.preview.silent && !viewer.open && m.settled)
+                m.go(1)
+                return waitUntil(() => !t.preview.loaded && m.settled, 4000)
+            },
+            () => {
+                const m = media(), t = m.itemAt(0)
+                smoke.check("media: the ribbon moving stops the preview and lets its player go (" + backend.moviesFollowed() + ")",
+                            !t.previewing && !t.preview.loaded && backend.moviesFollowed() <= 1)
+                // The second trailer cannot be had: its preview never plays.
+                m.follow(0)
+                Theme.trailersOn = false
+            },
+            1200,
+            () => {
+                const m = media(), t = m.itemAt(0)
+                smoke.check("media: with trailers off, no preview in the large slot",
+                            !t.previewing && !t.preview.loaded && backend.moviesFollowed() === 0)
                 Theme.trailersOn = s.trailersWere
             },
             // Ten openings of the playing trailer: memory stays where it was, and a closed
@@ -1409,8 +1578,34 @@ smoke.check("viewer: its full picture is in, laid inside the window",
         ]
     }
     property bool dragFollowed: false
+    property bool swipeFollowed: false
+    // What is wrong with the carousel at rest on its last item ("" nothing): the last one
+    // large, its right edge on the content's; the medium one and whole small ones before it,
+    // the leftmost one on the ribbon's left edge, nothing past the content's right edge.
+    function endBad(m) {
+        const last = m.itemAt(m.maxIndex), mid = m.itemAt(m.maxIndex - 1)
+        if (!last || !mid)
+            return "not made"
+        if (Math.abs(last.width - m.largeW) > 0.5 || Math.abs(last.x + last.width - m.width) > 0.5)
+            return "last at " + Math.round(last.x) + "+" + Math.round(last.width)
+        if (!mid.visible || mid.width >= last.width || mid.x + mid.width > last.x)
+            return "medium at " + Math.round(mid.x) + "+" + Math.round(mid.width)
+        let leftmost = null
+        for (let i = 0; i < m.maxIndex; ++i) {
+            const it = m.itemAt(i)
+            if (it && it.visible && (leftmost === null || it.x < leftmost.x))
+                leftmost = it
+        }
+        if (leftmost === null || Math.abs(leftmost.x) > 0.5)
+            return "leftmost at " + (leftmost ? Math.round(leftmost.x) : "none")
+        return ""
+    }
+    property bool offScreen: false
+    property int movesWas: 0
+    property int keyWas: 0
     property real positionWas: 0
     property var playerWas: null
+    property var shotsWere: []
     // One opening of the playing trailer: open on it, wait until it plays, close, wait until
     // the viewer is gone; memory is read after the first and the tenth.
     function trailerCycle() {
@@ -1518,23 +1713,57 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                             && detail.scroller.contentWidth === detail.scroller.width)
                 smoke.shot("-tabs-hostile")
                 const m = a.mediaItem
-                smoke.check("hostile media: ten trailers and thirty screenshots, five laid out (" + m.count + ")",
-                            m.count === 40 && m.movieCount === 10 && m.laidOut === 5 && m.allPill !== null)
-                m.unfold()
-                return waitUntil(() => tilesShown(m) === 40 && !m.growing, 8000)
+                // Of forty, only those near the view are made, and asked for.
+                const far = m.last + 2
+                smoke.check("hostile media: ten trailers and thirty screenshots, only those near the view made (" + m.count
+                            + ", made up to " + m.last + ")",
+                            m.count === 40 && m.movieCount === 10 && m.itemAt(far) === null && m.itemAt(0) !== null
+                            && m.pictures.state(m.picOf(far), "thumb") === "")
+                s.shotsWere = a.shots
+                // Hostile counts: one, two, thirty-five, none.
+                a.shots = s.shotsWere.slice(0, 1)
+                const one = m.count === 1 && !m.prevButton.visible && !m.counter.visible && m.itemAt(0) !== null
+                            && Math.abs(m.itemAt(0).width - m.largeW) < 0.5 && m.header.visible
+                a.shots = s.shotsWere.slice(0, 2)
+                const twoStart = m.count === 2 && m.nextButton.enabled && !m.prevButton.enabled && m.itemAt(1).width < m.largeW
+                m.go(1)
+                Theme.reducedMotion = true
+                m.go(1)
+                Theme.reducedMotion = false
+                // At the end the keylines turn around: the second large against the content's
+                // right edge, the first beside it.
+                const i0 = m.itemAt(0), i1 = m.itemAt(1)
+                const two = twoStart && m.current === 1 && !m.nextButton.enabled
+                            && m.counter.text === qsTrId("game.viewer.counter").arg(2).arg(2)
+                            && Math.abs(i1.width - m.largeW) < 0.5 && Math.abs(i1.x + i1.width - m.width) < 0.5
+                            && i0.visible && i0.x + i0.width < i1.x && i0.width < i1.width
+                a.shots = s.shotsWere.slice(0, 35)
+                m.follow(0)
+                m.follow(34)
+                const many = m.count === 35 && m.current === 34 && m.itemAt(0) === null && m.itemAt(34) !== null
+                             && m.counter.text === qsTrId("game.viewer.counter").arg(35).arg(35) && !m.nextButton.enabled
+                const texts = textsBehave(a)
+                a.shots = []
+                const none = !m.visible && m.implicitHeight === 0
+                a.shots = s.shotsWere
+                m.follow(0)
+                smoke.check("hostile media: 1, 2, 35 and no items lay out (" + [one, two, many, none] + ")"
+                            + (texts.length ? " (" + texts[0] + ")" : ""),
+                            one && two && many && none && texts.length === 0)
             },
+            100,
             () => {
                 const a = content("about"), m = a.mediaItem
                 let inside = true
                 for (let i = 0; i < m.count; ++i) {
-                    const t = m.tileAt(i)
-                    if (t.mapToItem(tabs, t.width, 0).x > tabs.width + 0.5 || t.x < -0.5)
+                    const t = m.itemAt(i)
+                    if (t && t.visible && (t.x + t.width < 0 || t.mapToItem(detail, 0, 0).x > detail.width))
                         inside = false
                 }
                 const bad = textsBehave(a)
-                smoke.check("hostile media: forty tiles unfold inside the tabs" + (bad.length ? " (" + bad[0] + ")" : ""),
-                            tilesShown(m) === 40 && inside && bad.length === 0 && m.foldButton.visible
-                            && m.height >= m.foldButton.y + m.foldButton.height - 0.5)
+                smoke.check("hostile media: the items in view stand in the ribbon, the text inside the tabs"
+                            + (bad.length ? " (" + bad[0] + ")" : ""),
+                            inside && bad.length === 0 && m.count === 40)
                 a.openViewer(0)
                 return waitUntil(() => viewerOpen() && viewer.stage.trailer !== null && viewer.stage.trailer.problem !== "", 6000)
             },
@@ -1568,10 +1797,7 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 viewer.close()
                 return waitUntil(viewerGone, 4000)
             },
-            () => {
-                content("about").mediaItem.fold()
-                return close()
-            },
+            () => close(),
             () => s.walked()
         ]
     }

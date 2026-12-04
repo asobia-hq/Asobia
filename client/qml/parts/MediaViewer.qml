@@ -4,7 +4,7 @@ import Asobia.Kit
 import Asobia.App
 
 // The screenshot and trailer viewer over the whole window (Main.qml; opened by the About tab's
-// mosaic, parts/GameShots.qml): a dark scrim, the picture large in the middle (fitted inside, with
+// carousel, parts/GameShots.qml, its `mosaic` here): a dark scrim, the picture large in the middle (fitted inside, with
 // room for the controls), arrows at the sides, "3 of 12" at the top, a strip of small pictures
 // at the bottom with the one shown marked, and a close button. "All at once" turns it into a
 // grid of every picture; a click on one shows it large, and Esc goes back to the grid. Esc
@@ -51,7 +51,7 @@ FocusScope {
 
     required property var backend
     // What show() was given: { gameId, lang, shots: [{ kind, id, pic, w?, h?, name? }], index,
-    // mosaic (the About tab's parts/GameShots.qml: its pictures, tileRect(i) and focusTile(i)) }.
+    // mosaic (the About tab's carousel, parts/GameShots.qml: its pictures, tileRect(i) and focusTile(i)) }.
     property var args: null
     // The setting `trailers.download` (Main.qml): a trailer not downloaded yet cannot come.
     property bool downloadsOn: true
@@ -129,7 +129,11 @@ FocusScope {
     Loader {
         id: loader
         anchors.fill: parent
-        active: viewer.open || appear.running || fade.running
+        // Also while either spring is still away from 0: `open` turning false reaches this
+        // binding before the springs start, and the stage (and where it flies back to) went
+        // at once, so a closing picture never flew back into its item (the carousel's smoke
+        // test, 04.12.2026).
+        active: viewer.open || appear.running || fade.running || appear.value > 0.002 || fade.value > 0.002
         sourceComponent: stageComponent
         onLoaded: item.begin()
         // Closed: nothing of the last opening is kept.

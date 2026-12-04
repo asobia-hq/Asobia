@@ -2,7 +2,7 @@ import QtQuick
 import Asobia.Kit
 import Asobia.App
 
-// One screenshot or trailer as a tile: the about tab's mosaic and the viewer's grid of all. The
+// One screenshot or trailer as a tile: the viewer's grid of all (MediaViewer.qml). The
 // picture (a screenshot's thumbnail, a trailer's still) fills it, cropped (PreserveAspectCrop: an
 // ultrawide picture too), and fades in when it is decoded; until then a quiet tile of the
 // surface's tone. Under the pointer it grows a little on a spring and sinks while pressed, with
@@ -33,7 +33,7 @@ Item {
     property bool focused: false
     // Its name for a screen reader ("Screenshot 3 of 12", "Trailer: Launch trailer").
     property string name: ""
-    // Scaled on top of the pointer's grow (the mosaic's tiles unfold from smaller).
+    // Scaled on top of the pointer's grow (an owner may let its tiles come in from smaller).
     property real extraScale: 1
     // A trailer may play its muted preview under the pointer (the owner's say).
     property bool previews: false

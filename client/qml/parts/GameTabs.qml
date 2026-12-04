@@ -40,6 +40,13 @@ FocusScope {
     // PaneLayout); otherwise every block spans the tabs' width.
     property bool divided: false
     property real gap: Theme.paneSpacer
+    // About's carousel (GameAbout): its width from the tabs' left edge, how far its ribbon runs
+    // on past that, where the ledger beside the tabs ends (in the tabs' coordinates; 0 when it
+    // stands below them), and the page's height.
+    property real mediaSpan: width
+    property real mediaBleed: 0
+    property real asideBottom: 0
+    property real viewHeight: 800
     // Each ask of the daemon (the smoke test counts them).
     property int asks: 0
 
@@ -245,8 +252,10 @@ FocusScope {
             content: Component {
                 GameAbout {
                     backend: tabs.backend
-                    divided: tabs.divided
-                    gap: tabs.gap
+                    span: tabs.mediaSpan
+                    bleed: tabs.mediaBleed
+                    asideBottom: Math.max(0, tabs.asideBottom - body.y)
+                    viewHeight: tabs.viewHeight
                     shell: tabs.shell
                     gameId: aboutPane.forGame
                     lang: tabs.lang

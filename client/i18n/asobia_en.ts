@@ -1731,18 +1731,6 @@
             <source>Screenshot %1 of %2</source>
             <translation>Screenshot %1 of %2</translation>
         </message>
-        <message id="game.media.all">
-            <source>All %1</source>
-            <translation>All %1</translation>
-        </message>
-        <message id="game.media.all_name">
-            <source>Show all %1 screenshots</source>
-            <translation>Show all %1 screenshots</translation>
-        </message>
-        <message id="game.media.fold">
-            <source>Show fewer</source>
-            <translation>Show fewer</translation>
-        </message>
         <message id="game.media.failed">
             <source>I couldn&apos;t load it. Press to try again</source>
             <translation>I couldn&apos;t load it. Press to try again</translation>
@@ -1845,10 +1833,6 @@
         <message id="game.media.shots_trailers">
             <source>Screenshots and trailers</source>
             <translation>Screenshots and trailers</translation>
-        </message>
-        <message id="game.media.all_items_name">
-            <source>Show all %1 screenshots and trailers</source>
-            <translation>Show all %1 screenshots and trailers</translation>
         </message>
         <message id="game.viewer.count_trailers" numerus="yes">
             <source>%n trailer(s)</source>

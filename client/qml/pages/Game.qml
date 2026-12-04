@@ -1202,6 +1202,12 @@ FocusScope {
                             lang: detail.tabLang
                             divided: panes.divided
                             gap: panes.spacer
+                            // About's carousel: across the content (under the ledger, which
+                            // it must clear), its ribbon on to the page's right edge.
+                            mediaSpan: panes.contentRight - panes.primaryX
+                            mediaBleed: Math.max(0, page.width - panes.contentRight)
+                            asideBottom: panes.sideBySide ? page.ledgerTop + ledger.height - page.tabsTop : 0
+                            viewHeight: page.height
                             onChosen: key => detail.tab = key
                             historyPeriod: detail.historyPeriod
                             onHistoryPeriodChosen: key => detail.historyPeriod = key

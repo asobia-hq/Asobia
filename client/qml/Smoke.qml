@@ -264,15 +264,18 @@ Item {
     // "-tabs-calendar-dark" and "-light" (History's calendar with the keyboard on a day: its
     // ring and tooltip),
     // "-tabs-empty-dark", "-tabs-error-dark", "-tabs-small-dark"; About's screenshots:
-    // "-tabs-media-dark" and "-light" (the mosaic in view), "-tabs-media-unfolded-dark", the
+    // "-tabs-media-dark" and "-light" (the carousel in view), "-tabs-media-moving-dark" (a
+    // moment into a move by three items), "-tabs-media-end-dark" (at the last item), the
     // viewer over the window "-viewer-dark", "-viewer-light" and its grid "-viewer-grid-dark",
     // Paper Comet's pictures that could not be had "-tabs-media-errors-dark",
     // and in the smallest window "-tabs-media-small-dark" and "-viewer-small-dark". Trailers
-    // (protocol 1.9; the mosaic's first two tiles are trailers): a trailer's muted preview under
-    // the pointer "-tabs-media-hover-dark", one playing in the viewer with its controls
+    // (protocol 1.9; the carousel's first two items are trailers): the first one's muted preview
+    // in the large slot "-tabs-media-trailer-dark", one playing in the viewer with its controls
     // "-viewer-trailer-dark" and with its chrome hidden under a resting pointer
-    // "-viewer-trailer-hidden-dark", one that could not be had "-viewer-trailer-error-dark", and in the
-    // smallest window "-viewer-trailer-small-dark". The probe is muted (ASOBIA_SMOKE).
+    // "-viewer-trailer-hidden-dark", its quality menu "-viewer-quality-dark" (protocol 1.10),
+    // one that could not be had "-viewer-trailer-error-dark", and in the smallest window
+    // "-viewer-trailer-small-dark"; the settings' trailer section with the quality row
+    // "-settings-quality-dark". The probe is muted (ASOBIA_SMOKE).
     // ASOBIA_PROBE_ONLY=<name>: that picture only, one per run (see `page`). Trailers are off,
     // so the art shows.
     Item {
@@ -304,15 +307,15 @@ Item {
         function mediaOf() {
             return aboutOf().mediaItem
         }
-        // About with its mosaic in view (a few lines of the description over it), or with the
-        // end of the unfolded grid in view.
-        function showMedia(end) {
+        // About with its carousel in view (the facts over it), or its middle in the middle of
+        // the page.
+        function showMedia(middle) {
             detail.tab = "about"
             Qt.callLater(() => {
                 layoutAll(detail.tabsLoader.item)
                 const m = mediaOf()
                 const top = m.mapToItem(detail.scroller.contentItem, 0, 0).y
-                const y = end ? top + m.height - detail.scroller.height + 64 : top - 200
+                const y = middle ? top + (m.height - detail.scroller.height) / 2 : top - 200
                 detail.scroller.contentY = Math.max(0, Math.min(detail.scroller.contentHeight - detail.scroller.height, y))
             })
         }
@@ -334,34 +337,43 @@ Item {
                 400, open("steam-900001"),
                 2000, () => show("about", false),
                 600, () => grab("-tabs-about-dark"),
-                // The screenshots: the mosaic, unfolded, the viewer and its grid.
+                // The screenshots: the carousel at rest, a moment into a move, at its end, the
+                // viewer and its grid.
                 () => showMedia(false),
                 1500, () => grab("-tabs-media-dark"),
-                () => mediaOf().unfold(),
-                900, () => showMedia(true),
-                600, () => grab("-tabs-media-unfolded-dark"),
-                () => { mediaOf().fold(); showMedia(false) },
-                900, () => aboutOf().openViewer(2),
+                () => mediaOf().go(3),
+                70, () => grab("-tabs-media-moving-dark"),
+                1200, () => mediaOf().go(mediaOf().count - 1),
+                1500, () => grab("-tabs-media-end-dark"),
+                () => mediaOf().follow(0),
+                600, () => aboutOf().openViewer(2),
                 1500, () => grab("-viewer-dark"),
                 () => smoke.shell.mediaViewer.stage.showGrid(),
                 1200, () => grab("-viewer-grid-dark"),
                 () => smoke.shell.mediaViewer.close(),
-                // Trailers: a preview under the pointer (only while trailers play by themselves),
-                // then the viewer's trailer, which plays because the user opened it.
-                800, () => { Theme.trailersOn = true; showMedia(false) },
-                900, () => {
-                    const t = mediaOf().tileAt(0)
-                    const p = t.mapToItem(null, t.width * 0.62, t.height * 0.62)
-                    smoke.backend.smokePointer(0, p.x, p.y)
-                },
-                4000, () => grab("-tabs-media-hover-dark"),
-                () => { smoke.backend.smokePointer(0, 2, 2); Theme.trailersOn = false },
+                // Trailers: the first one's preview in the large slot (only while trailers play
+                // by themselves), then the viewer's trailer, which plays because the user opened it.
+                800, () => { Theme.trailersOn = true; mediaOf().follow(0); showMedia(false) },
+                4500, () => grab("-tabs-media-trailer-dark"),
+                () => { Theme.trailersOn = false },
                 600, () => aboutOf().openViewer(0),
                 // Its chrome shown (as just after a move of the pointer), then hidden once the
-                // pointer has rested.
+                // pointer has rested; then its quality menu.
                 3700, () => smoke.shell.mediaViewer.stage.wake(),
                 300, () => grab("-viewer-trailer-dark"),
                 Theme.viewerChromeIdle + 1200, () => grab("-viewer-trailer-hidden-dark"),
+                // The controls come back first (the menu grows out of its button).
+                () => smoke.shell.mediaViewer.stage.wake(),
+                // Back a little: the clip is short and would have ended.
+                400, () => {
+                    const tv = smoke.shell.mediaViewer.stage.trailer
+                    if (tv.player)
+                        tv.player.seek(2000)
+                    tv.openQualityMenu()
+                },
+                900, () => grab("-viewer-quality-dark"),
+                () => smoke.shell.mediaViewer.stage.trailer.qualityMenu.close(),
+                300,
                 () => smoke.shell.mediaViewer.stage.go(1),
                 2000, () => grab("-viewer-trailer-error-dark"),
                 () => smoke.shell.mediaViewer.close(),
@@ -419,8 +431,8 @@ Item {
                 1800, () => showMedia(false),
                 900, () => {
                     Theme.keyboard = true
-                    mediaOf().tileSet.focusIndex = 1
-                    mediaOf().tileSet.forceActiveFocus()
+                    mediaOf().go(1)
+                    mediaOf().ribbon.forceActiveFocus()
                 },
                 1200, () => grab("-tabs-media-errors-dark"),
                 () => { Theme.keyboard = false; close() },

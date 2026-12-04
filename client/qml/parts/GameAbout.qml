@@ -4,14 +4,18 @@ import Asobia.Kit
 import Asobia.App
 
 // The game page's About tab: what the store says about the game (protocol 1.7, `game.about`,
-// asked through `backend.requestAbout`): its description, its screenshots as a mosaic
-// (protocol 1.8; parts/GameShots.qml, which opens the viewer over the window), genres as chips,
-// who made and published it, when it came out, and the PC it needs (minimum and recommended,
-// side by side when there is room). Everything is the daemon's plain text and is shown as
-// plain text.
+// asked through `backend.requestAbout`): its description, genres as chips, who made and
+// published it, when it came out, then its trailers and screenshots as a carousel (protocol
+// 1.8 and 1.9; parts/GameShots.qml, which opens the viewer over the window), and the PC it
+// needs (minimum and recommended, side by side when there is room). Everything is the
+// daemon's plain text and is shown as plain text.
 //
-// Every block spans the tab; only the description stops at the reading width. Divided into two
-// columns (extra-large, `divided`): the words on the left, the screenshots on the right.
+// One column on every width (the author, 04.12.2026: pictures beside the words read as
+// blisters on the page); every block spans the tab, only the description stops at the reading
+// width. The carousel is the one block that does not: it stands below the words and below the
+// ledger beside them (`asideBottom`), across the whole content (`span`: the tab and the ledger's
+// pane), and its ribbon runs on to the page's right edge (`bleed`), as media may (M3: media
+// may take another margin than text).
 //
 // Asked when the tab is first shown for a game, and again when the window's language changes.
 // Nothing known (a game the store does not know, or one not from a store): said calmly. A
@@ -29,11 +33,16 @@ Item {
     signal asked()
     // An item of this tab to scroll into view (the page's scroller does it, Game.qml).
     signal reveal(Item item)
-    // Two columns `gap` apart (GameTabs), or one.
-    property bool divided: false
-    property real gap: Theme.paneSpacer
-    readonly property real columnWidth: divided ? Math.floor((width - gap) / 2) : width
+    readonly property real columnWidth: width
     readonly property real readingWidth: Math.min(columnWidth, Theme.readingWidth)
+    // The carousel's room (GameTabs, from the page's panes): its width from the tab's left edge
+    // (the content's, past the ledger's pane), how far its ribbon runs on past that (to the
+    // page's edge), where the ledger beside the tab ends (in the tab's coordinates; 0 when it
+    // stands below the tabs), and the page's height (the ribbon's height comes from it).
+    property real span: width
+    property real bleed: 0
+    property real asideBottom: 0
+    property real viewHeight: 800
 
     // "loading", "ready", "empty" or "error" (errorKind says why).
     property string phase: "loading"
@@ -53,6 +62,17 @@ Item {
     readonly property alias mediaItem: media
 
     implicitHeight: phase === "ready" ? content.height : (phase === "loading" ? loading.height : note.height)
+
+    // The viewer, opened from the carousel, pages: the carousel follows it unseen, so the
+    // picture flies back into its large slot on closing.
+    Connections {
+        target: about.shell && about.shell.mediaViewer.stage ? about.shell.mediaViewer.stage : null
+        function onIndexChanged() {
+            const v = about.shell.mediaViewer
+            if (v.mosaic === media && v.open && v.stage)
+                media.follow(v.stage.index)
+        }
+    }
 
     // The game and language last asked about: a change of either asks again, once.
     property string askedFor: ""
@@ -245,7 +265,8 @@ Item {
     Item {
         id: content
         width: about.width
-        height: about.divided ? Math.max(words.height, media.visible ? media.height : 0) : words.height
+        height: requirements.visible ? requirements.y + requirements.height
+                                     : (media.visible ? media.y + media.height : words.height)
         visible: about.phase === "ready"
 
         Column {
@@ -281,15 +302,6 @@ Item {
                     onClicked: about.expanded = !about.expanded
                 }
             }
-
-            // In one column, the screenshots stand here, under the description (`media` below).
-            Item {
-                id: mediaSlot
-                width: 1
-                height: media.height
-                visible: !about.divided && media.visible
-            }
-
 
             // Genres, as chips.
             Flow {
@@ -353,67 +365,69 @@ Item {
                     }
                 }
             }
-
-            // The PC it needs: minimum and recommended, side by side when both fit.
-            Column {
-                id: requirements
-                width: parent.width
-                spacing: 12
-                visible: about.minLines.length > 0 || about.recLines.length > 0
-                readonly property bool both: about.minLines.length > 0 && about.recLines.length > 0
-                readonly property bool sideBySide: both && width >= 2 * 260 + 16
-                readonly property real blockWidth: sideBySide ? Math.floor((width - 16) / 2) : width
-
-                M3Text {
-                    role: "titleMedium"
-                    //% "System requirements"
-                    text: qsTrId("game.about.requirements")
-                    Accessible.role: Accessible.Heading
-                    Accessible.name: text
-                }
-                Flow {
-                    width: parent.width
-                    spacing: 16
-                    RequirementBlock {
-                        id: minBlock
-                        visible: about.minLines.length > 0
-                        width: requirements.blockWidth
-                        lines: about.minLines
-                        //% "Minimum"
-                        title: qsTrId("game.about.minimum")
-                        // Side by side, the two are as tall as the taller one.
-                        height: requirements.sideBySide ? Math.max(implicitHeight, recBlock.implicitHeight) : implicitHeight
-                    }
-                    RequirementBlock {
-                        id: recBlock
-                        visible: about.recLines.length > 0
-                        width: requirements.blockWidth
-                        lines: about.recLines
-                        //% "Recommended"
-                        title: qsTrId("game.about.recommended")
-                        height: requirements.sideBySide ? Math.max(implicitHeight, minBlock.implicitHeight) : implicitHeight
-                    }
-                }
-            }
         }
 
-        // The screenshots: a mosaic across the column, under the description; divided, the
-        // whole right column.
+        // The trailers and screenshots: a carousel under the words and the ledger, across the
+        // content, its ribbon on to the page's edge.
         GameShots {
             id: media
-            x: about.divided ? about.width - about.columnWidth : 0
-            y: about.divided ? 0 : mediaSlot.y
-            width: about.columnWidth
+            y: Math.max(words.height, about.asideBottom) + Theme.space500
+            width: Math.max(about.width, about.span)
+            bleed: about.bleed
+            viewHeight: about.viewHeight
             visible: about.shots.length > 0
             backend: about.backend
             gameId: about.gameId
             lang: about.lang
             list: about.shots
-            // Muted previews under the pointer: only while trailers play by themselves (the
+            // A muted preview in the large slot: only while trailers play by themselves (the
             // setting, no less motion) and the viewer is closed (one video at a time).
             previews: Theme.videoAllowed && about.shell !== null && !about.shell.mediaViewer.open
             onOpenShot: index => about.openViewer(index)
             onReveal: item => about.reveal(item)
+        }
+
+        // The PC it needs: minimum and recommended, side by side when both fit.
+        Column {
+            id: requirements
+            y: (media.visible ? media.y + media.height : words.height) + Theme.space500
+            width: about.width
+            spacing: 12
+            visible: about.minLines.length > 0 || about.recLines.length > 0
+            readonly property bool both: about.minLines.length > 0 && about.recLines.length > 0
+            readonly property bool sideBySide: both && width >= 2 * 260 + 16
+            readonly property real blockWidth: sideBySide ? Math.floor((width - 16) / 2) : width
+
+            M3Text {
+                role: "titleMedium"
+                //% "System requirements"
+                text: qsTrId("game.about.requirements")
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            Flow {
+                width: parent.width
+                spacing: 16
+                RequirementBlock {
+                    id: minBlock
+                    visible: about.minLines.length > 0
+                    width: requirements.blockWidth
+                    lines: about.minLines
+                    //% "Minimum"
+                    title: qsTrId("game.about.minimum")
+                    // Side by side, the two are as tall as the taller one.
+                    height: requirements.sideBySide ? Math.max(implicitHeight, recBlock.implicitHeight) : implicitHeight
+                }
+                RequirementBlock {
+                    id: recBlock
+                    visible: about.recLines.length > 0
+                    width: requirements.blockWidth
+                    lines: about.recLines
+                    //% "Recommended"
+                    title: qsTrId("game.about.recommended")
+                    height: requirements.sideBySide ? Math.max(implicitHeight, minBlock.implicitHeight) : implicitHeight
+                }
+            }
         }
     }
 

@@ -64,7 +64,8 @@ client/
     parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the dialog
     parts/WindowControls.qml minimise, maximise or restore, close
     parts/GameTabs.qml      the game page's tabs: About, History, Saves (GameAbout, GameHistory, GameSaves)
-    parts/GameShots.qml     About's screenshots: a mosaic (ShotTile), "All N" unfolds it in place
+    parts/GameShots.qml     About's trailers and screenshots: an M3 Expressive multi-browse carousel
+    parts/ShotTile.qml      a picture as a tile (the viewer's grid of all)
     parts/MediaViewer.qml   the screenshot and trailer viewer over the window: one large, or all at once
     parts/MediaPictures.qml a game's pictures asked from the daemon by id (game.media), a few at a time
     parts/MovieFollower.qml one of About's trailers followed by id (game.trailer's movie)
@@ -79,6 +80,7 @@ client/
     qml/Surface.qml         every pane and container
     qml/PaneLayout.qml      a page's breakpoint, margins and panes (Material 3's layout of May 2026)
     qml/VideoSurface.qml    muted looping video clipped to a rounded shape (trailers)
+    qml/ImageWindow.qml     a picture at a fixed size seen through a rounded window that may morph
     qml/VideoLayer.qml      its player, loaded on demand (the kit's only Qt Multimedia import)
     shaders/roundclip.frag  the clip, compiled with Qt's qsb by kit/build.rs
     qml/Switch.qml          the M3 Expressive switch (icon on the thumb)
@@ -266,20 +268,39 @@ or a failure is said calmly, with Try again where it helps. The smoke test walks
 `-tabs-history-light`, `-tabs-calendar-dark`, `-tabs-media-dark`, `-viewer-dark`, ... see
 `qml/Smoke.qml`), and `ASOBIA_PROBE=tabswalk` runs only the tabs' walk.
 
-About shows the store's screenshots as a mosaic under the description (protocol 1.8): a big
-tile and four small ones, the fifth with "All N", which unfolds the rest in place. A tile asks
-the daemon for its thumbnail only once it is laid out (`game.media`, never a URL: the daemon
-answers with a local file). A click opens the viewer over the window: the picture large (the
-thumbnail at once, the full picture when it arrives, asked only for the picture shown and its
-neighbours), arrows, keys, the wheel and a swipe to move, a strip of small pictures, "All at
-once" for a grid of all. Esc goes back from a picture of the grid to the grid, then closes;
-the keyboard goes back to the tile. Closed, the viewer keeps nothing (a Loader), and the
-page's trailer stops while it covers the page.
+About is one column on every width (the author, 04.12.2026): the description, the genres, the
+facts (the ledger beside them), then the store's trailers and screenshots as an M3 Expressive
+multi-browse carousel (protocol 1.8), then the requirements. The carousel stands below the
+words and the ledger, across the whole content (the tab's pane and the ledger's), and its ribbon
+runs on to the page's right edge, where the last small item is cut in half, so it reads as going
+on (M3 lets media take another margin than text). A heading row: "Screenshots and trailers",
+"3 of 12", previous and next. Keylines: one large item (`Theme.carouselLarge` of the ribbon,
+16:9, as tall as `Theme.carouselHeightShare` of the page allows), one medium, small ones; the
+items morph between them as the position moves (width, corners 16 to 28 on the large one), the
+picture inside keeps the large size and is seen through the item (kit `ImageWindow`, a shader
+window on the decoded picture: no layer, no Shape resized per frame), with a little parallax,
+and a veil dims the items away from the large one. On the way to the last item the keylines turn
+around (M3's end keylines): the last one large against the content's right edge, the medium one
+and whole small ones before it, so the end has no hole. A spring drives the position; with less
+motion it jumps and nothing moves inside the items. It pages by previous and next, a drag with
+a throw, a sideways or tilted wheel, Shift with the wheel, a touchpad's swipe, and the arrows
+while the ribbon holds the keyboard; a wheel up or down over it always scrolls the page. A
+click on the large item opens the viewer there, on another one brings it to the large slot.
+Only the items in view and one beyond either side are made (a Loader each); an item asks the
+daemon for its thumbnail when it is made, and the large one for the full picture (`game.media`,
+never a URL: the daemon answers with a local file). A click opens the viewer over the window:
+the picture large (the thumbnail at once, the full picture when it arrives, asked only for the
+picture shown and its neighbours), arrows, keys, the wheel and a swipe to move, a strip of small
+pictures, "All at once" for a grid of all. While the viewer pages, the carousel follows it
+unseen, so on closing the picture flies back into the large slot. Esc goes back from a picture
+of the grid to the grid, then closes; the keyboard goes back to the ribbon. Closed, the viewer
+keeps nothing (a Loader), and the page's trailer stops while it covers the page.
 
-The store's trailers come first in the mosaic (protocol 1.9, `game.trailer` with `movie`): the
-first one on the big tile, each with its still and a play badge. While the pointer rests on one,
-its trailer plays in the tile, muted, but only while trailers play by themselves (`trailers.play`,
-no less motion). Opened, it plays in the viewer with its sound, shown plainly (square corners:
+The store's trailers come first in the carousel (protocol 1.9, `game.trailer` with `movie`),
+each with its still and a play badge. Once the ribbon rests with one in the large slot for
+`Theme.trailerDelay` and stands on screen, its trailer plays there, muted, but only while
+trailers play by themselves (`trailers.play`, no less motion) and the viewer is closed; the
+ribbon moving stops it. Opened, it plays in the viewer with its sound, shown plainly (square corners:
 `Theme.viewerVideoCorner`), with play and pause (also Space), a seek bar and the sound; only
 the item shown plays, anything else lets its player go. It plays even with `trailers.play` off
 (the user asked for it); with `trailers.download` off one not downloaded yet says so. A trailer
