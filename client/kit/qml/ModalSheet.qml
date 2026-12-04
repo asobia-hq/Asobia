@@ -87,14 +87,21 @@ FocusScope {
     Keys.onShortcutOverride: event => event.accepted = sheet.open && event.key === Qt.Key_Escape
     Keys.onEscapePressed: event => { sheet.dismissed(); event.accepted = true }
 
-    // A control that takes the focus scrolls into view.
-    readonly property Item focusedItem: Window.activeFocusItem
+    // A control that takes the focus scrolls into view. Followed through the window's signal,
+    // not a binding: the trap below moves the focus while the change is being told (see
+    // ModalDialog).
     // The last control inside that had the focus: the trap below starts from it.
     property Item _lastInside: null
     property bool _trapping: false
     Component.onDestruction: Modals.closed(sheet)
-    onFocusedItemChanged: {
-        const item = focusedItem
+    Connections {
+        target: sheet.Window.window
+        function onActiveFocusItemChanged() {
+            sheet._focusMoved()
+        }
+    }
+    function _focusMoved() {
+        const item = sheet.Window.window ? sheet.Window.window.activeFocusItem : null
         if (!open || !item)
             return
         // The trap: a control with activeFocusOnTab moves the focus along the window's own
@@ -120,7 +127,12 @@ FocusScope {
             _trapping = false
             return
         }
+        // The focus back on the control it was on before the window lost it (Alt+Tab away
+        // and back): no move, the body stays where it was read.
+        const back = item === _lastInside
         _lastInside = item
+        if (back)
+            return
         let inBody = false
         for (let p = item; p && !inBody; p = p.parent)
             inBody = p === column

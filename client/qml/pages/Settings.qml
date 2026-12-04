@@ -579,12 +579,13 @@ Item {
         Qt.callLater(followScroll)
     }
 
-    // A control that takes the keyboard focus scrolls into view.
-    readonly property Item focusedItem: Window.activeFocusItem
-    onFocusedItemChanged: {
-        const item = focusedItem
-        if (!item || !visible)
-            return
+    // A control that takes the keyboard focus scrolls into view: only the keyboard's moves,
+    // never a click's focus or the focus coming back after Alt+Tab (kit FocusReveal).
+    FocusReveal {
+        active: page.visible
+        onMoved: item => page.revealFocused(item)
+    }
+    function revealFocused(item) {
         let inside = false
         for (let p = item; p && !inside; p = p.parent)
             inside = p === column

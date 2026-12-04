@@ -132,6 +132,8 @@ FocusScope {
     readonly property alias panes: panes
     readonly property alias topBar: topBar
     readonly property alias barPlay: barPlay
+    // What follows the keyboard focus to scroll it into view (the smoke test feeds it).
+    readonly property alias focusReveal: focusReveal
     // Where the top bar's surface comes in (the page's scroll, see page.barFrom).
     readonly property real barFrom: page.barFrom
     // For the smoke test: the header's stand-ins and the ledger's groups on show.
@@ -1250,16 +1252,18 @@ FocusScope {
                 onSettled: scroller.contentY = page.clampScroll(target)
             }
             // A control under the hero that takes the keyboard focus scrolls into view.
-            readonly property Item focusedItem: detail.open ? Window.activeFocusItem : null
-            onFocusedItemChanged: {
-                const item = focusedItem
-                if (!item)
-                    return
-                let inside = false
-                for (let p = item; p && !inside; p = p.parent)
-                    inside = p === scroller.contentItem
-                if (inside)
-                    reveal(item)
+            // Only the keyboard's moves, never a click's focus or the focus coming back after
+            // Alt+Tab (kit FocusReveal).
+            FocusReveal {
+                id: focusReveal
+                active: detail.open
+                onMoved: item => {
+                    let inside = false
+                    for (let p = item; p && !inside; p = p.parent)
+                        inside = p === scroller.contentItem
+                    if (inside)
+                        page.reveal(item)
+                }
             }
             // Glides the least that shows `item` (a part of what scrolls) with a margin; one
             // taller than the page shows its top. Also asked by a tab (History's picked day).

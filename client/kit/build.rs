@@ -46,6 +46,7 @@ const COMPONENTS: &[&str] = &[
     "qml/RoundClip.qml",
     "qml/PaneLayout.qml",
     "qml/TopBar.qml",
+    "qml/FocusReveal.qml",
 ];
 
 /// Shaders compiled with Qt's `qsb` into `qrc:/qt/qml/Asobia/Kit/shaders/<name>.qsb`.

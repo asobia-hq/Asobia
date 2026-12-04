@@ -137,7 +137,12 @@ FocusScope {
             _trapping = false
             return
         }
+        // The focus back on the control it was on before the window lost it (Alt+Tab away
+        // and back): no move, the body stays where it was read.
+        const back = item === _lastInside
         _lastInside = item
+        if (back)
+            return
         let inBody = false
         for (let p = item; p && !inBody; p = p.parent)
             inBody = p === column
