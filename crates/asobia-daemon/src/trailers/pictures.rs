@@ -881,7 +881,14 @@ mod tests {
     fn a_failure_is_remembered_but_not_while_the_network_is_off() {
         let (_dir, cdn, p) = setup(PictureCaps::default());
         let ask = |raw: &str, online: bool| {
-            p.get(7, &url(raw), MediaSize::Thumb, false, &move || online, &|| false)
+            p.get(
+                7,
+                &url(raw),
+                MediaSize::Thumb,
+                false,
+                &move || online,
+                &|| false,
+            )
         };
         // Nothing is planted: 404.
         assert!(ask(U1, true).is_err());

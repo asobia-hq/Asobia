@@ -868,7 +868,8 @@ store text for the game page's About tab. Only for a game with a Steam copy
    `en` english, `ru` russian, `zh` schinese (`zh-TW`, `zh-HK`, `zh-Hant`
    tchinese), `es` spanish (`es-419` and the Latin American regions latam),
    `pt` brazilian (`pt-PT` portuguese), `de` german, `fr` french, `ja`
-   japanese, `ko` koreana. Missing or anything else: english. The tag
+   japanese, `ko` koreana. Missing or anything else: english, also a tag
+   longer than 35 bytes (it is not looked at). The tag
    itself never goes into the URL.
 2. **The text.** `short_description` (else `about_the_game`) is the
    `description`; `developers`, `publishers`, `release_date.date`,

@@ -112,18 +112,25 @@ impl Entry {
     }
 }
 
+/// The longest `lang` tag looked at (`zh-Hant-TW` is 10; room for extensions); a longer one
+/// reads as English.
+const MAX_LANG_TAG: usize = 35;
+
 /// The store's name for the language a window asks in (a BCP 47 tag: the
 /// primary part counts, with a few regions for the languages Steam splits).
 /// Anything the window does not offer reads as English.
 pub fn steam_language(tag: Option<&str>) -> &'static str {
-    let tag = tag
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .replace('_', "-");
-    let mut parts = tag.split('-');
+    let tag = tag.unwrap_or_default();
+    // A BCP 47 tag the window sends is a few bytes; a longer one is not one (and is not
+    // worked on: the frame limit lets a request carry megabytes).
+    if tag.len() > MAX_LANG_TAG {
+        return "english";
+    }
+    let tag = tag.to_ascii_lowercase();
+    let mut parts = tag.split(['-', '_']);
     let primary = parts.next().unwrap_or_default();
-    let rest: Vec<&str> = parts.collect();
-    let has = |names: &[&str]| rest.iter().any(|r| names.contains(r));
+    let rest = || tag.split(['-', '_']).skip(1);
+    let has = |names: &[&str]| rest().any(|r| names.contains(&r));
     match primary {
         "ru" => "russian",
         "zh" if has(&["tw", "hk", "mo", "hant"]) => "tchinese",
@@ -532,6 +539,21 @@ mod tests {
         ] {
             assert_eq!(steam_language(tag), name, "{tag:?}");
         }
+    }
+
+    #[test]
+    fn an_oversized_tag_reads_as_english_without_being_worked_on() {
+        // A separator-heavy tag of megabytes (the frame limit is 16 MiB) that starts like a
+        // known language: it is no tag, so English, and quickly.
+        let huge = format!("zh{}", "-_".repeat(2 * 1024 * 1024));
+        let started = std::time::Instant::now();
+        assert_eq!(steam_language(Some(&huge)), "english");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // At the limit it still counts; one over does not.
+        let at = format!("es-{}-419", "x".repeat(MAX_LANG_TAG - 7));
+        assert_eq!(at.len(), MAX_LANG_TAG);
+        assert_eq!(steam_language(Some(&at)), "latam");
+        assert_eq!(steam_language(Some(&format!("{at}x"))), "english");
     }
 
     #[test]
