@@ -16,7 +16,7 @@
 //! | `ui.reduce_motion` | bool | `false` | the window (on top of the system's setting) |
 //! | `ui.language` | `"system"`, `"en"`, `"ru"` | `"system"` | the window |
 //! | `library.show_not_installed` | bool | `true` | the window's library |
-//! | `library.hidden_accounts` | account keys | `[]` | the window's library: games only these accounts have are hidden |
+//! | `library.hidden_accounts` | account keys | `[]` | the window's library: games only these accounts have are hidden; they and their hours are left out of a game's total and ledger |
 //! | `trailers.play` | bool | `true` | the window |
 //! | `trailers.sound` | bool | `false` | the window (trailers are silent for now) |
 //! | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` asks the network for nothing |

@@ -263,6 +263,13 @@ way: `unavailable` and error 4002.
 | `appcache/librarycache/<id>/` and one level of subfolders | cover, hero, logo, header, icon, with language variants | 1 000 entries |
 | `userdata/<id>/config/localconfig.vdf` | `Playtime` (minutes), `LastPlayed` per app: the play time counts, and which games not installed are in the library | 16 MiB |
 
+An account that `loginusers.vdf` does not name was deleted from the computer
+(Steam leaves its `userdata/<id>` folder): `Account::in_login_list` is
+`Some(false)` and the daemon counts neither its hours nor shows it in the
+game's ledger (`docs/spec/store.md`, "Gone accounts"). A list that is
+missing, broken or names no account marks nobody (`None` for every
+account), so a failed read never turns the whole library into ghosts.
+
 Not read: `AccountName` (half of a login, not needed), passwords and
 tokens of any kind, `library_hero_blur.jpg` (the window blurs live).
 

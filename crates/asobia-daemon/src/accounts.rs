@@ -12,6 +12,15 @@
 //! [`account_name`], and its avatar (`avatarcache` picture the provider
 //! found) reaches the window under the cover's rules ([`avatar_of`]).
 //!
+//! **Gone accounts do not count** (04.12.2026): an account the store's login list
+//! (`loginusers.vdf`) no longer names was deleted from this computer, though Steam leaves
+//! its `userdata/<id>` folder (`Account::in_login_list == Some(false)`). Its hours are not
+//! in the game's total ([`GameAccounts::uncounted`]) and it is not in the ledger. Nothing
+//! is deleted: its rows, saves and copies stay, and it counts again the day the list names
+//! it again. A list that could not be read marks nobody (the provider says `None`).
+//! **Hidden accounts** (`library.hidden_accounts`, the user's own choice) are left out of
+//! the total and of the ledger the same way (author's decision, 04.12.2026).
+//!
 //! **Accounts without a name are not shown** (27.11.2026): Steam keeps the data folder of
 //! an account the user signed out of (`userdata/<id>`), but drops it from
 //! `loginusers.vdf`, so it has no name. Such an account is left out of a game's list,
@@ -25,9 +34,9 @@
 //! one (the database keeps them, see `docs/spec/store.md`). Avatar paths
 //! follow the cover's rule: sent to the window, into no log or error.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use asobia_api::{EntryKind, HostApi, HostPath, ProviderId};
+use asobia_api::{AccountId, EntryKind, HostApi, HostPath, ProviderId};
 use asobia_rpc::methods::library::{GameAccount, MAX_GAME_ACCOUNTS};
 use asobia_saves::GameKey;
 use asobia_store::{Reader, Store, StoreError};
@@ -112,6 +121,10 @@ struct Entry {
     name: Option<String>,
     /// The store gives no name at all (an account the user signed out of).
     unnamed: bool,
+    /// The store's login list does not name the account: deleted from this computer.
+    gone: bool,
+    /// The user hid the account (`library.hidden_accounts`).
+    hidden: bool,
     /// The avatar the window may load: only a path the host passes now
     /// as a plain file ([`avatar_of`]); `None` for none.
     avatar: Option<String>,
@@ -123,6 +136,9 @@ type Book = HashMap<String, Entry>;
 /// The accounts of one game, as `library.list` sends them.
 pub struct GameAccounts {
     pub accounts: Vec<GameAccount>,
+    /// The accounts whose store counts are not added into the game's total playtime: the
+    /// gone ones and the hidden ones; none of them is in `accounts`.
+    pub uncounted: Vec<(ProviderId, AccountId)>,
     /// The game has store counts, and no account with a name played it (only accounts
     /// without one did, or a named one only lists it unplayed): a game that is not
     /// installed is then not listed (see the module docs).
@@ -135,6 +151,8 @@ pub struct AccountBook<'a> {
     secret: [u8; 32],
     host: &'a dyn HostApi,
     providers: HashMap<String, Book>,
+    /// The keys of the accounts the user hid.
+    hidden: HashSet<String>,
 }
 
 impl<'a> AccountBook<'a> {
@@ -143,22 +161,36 @@ impl<'a> AccountBook<'a> {
             secret,
             host,
             providers: HashMap::new(),
+            hidden: HashSet::new(),
         }
+    }
+
+    /// The account keys the user hid (`library.hidden_accounts`): their hours are not
+    /// in a game's total.
+    #[must_use]
+    pub fn with_hidden(mut self, keys: impl IntoIterator<Item = String>) -> Self {
+        self.hidden = keys.into_iter().collect();
+        self
     }
 
     /// The accounts that have `game`: played ones first, then by play
     /// time, then by key; one entry per key (two counts under one key are
-    /// merged), at most [`MAX_GAME_ACCOUNTS`]. Accounts without a name are left out.
+    /// merged), at most [`MAX_GAME_ACCOUNTS`]. Accounts without a name, gone ones and hidden ones are
+    /// left out; they and the hidden ones are named in `uncounted` (see the module docs).
     pub fn of_game(&mut self, r: &Reader<'_>, game: &GameKey) -> Result<GameAccounts, StoreError> {
         let mut out: Vec<GameAccount> = Vec::new();
         let mut counted = false;
+        let mut uncounted = Vec::new();
         for count in r.imported_playtimes_of_game(game)? {
             // The account row exists (a foreign key); a missing one is skipped.
             let Some(entry) = self.book(r, &count.provider)?.get(&count.account.0) else {
                 continue;
             };
             counted = true;
-            if entry.unnamed {
+            if entry.gone || entry.hidden {
+                uncounted.push((count.provider.clone(), count.account.clone()));
+            }
+            if entry.unnamed || entry.gone || entry.hidden {
                 continue;
             }
             let (key, name) = (&entry.key, &entry.name);
@@ -193,6 +225,7 @@ impl<'a> AccountBook<'a> {
         });
         out.truncate(MAX_GAME_ACCOUNTS);
         Ok(GameAccounts {
+            uncounted,
             only_unnamed: counted && !out.iter().any(|a| a.played),
             accounts: out,
         })
@@ -208,9 +241,11 @@ impl<'a> AccountBook<'a> {
                     let key = account_key(&self.secret, &provider.0, &stored.account.id.0);
                     let raw = stored.account.display_name.as_deref();
                     let entry = Entry {
+                        hidden: self.hidden.contains(&key),
                         key,
                         name: raw.and_then(account_name),
                         unnamed: raw.is_none_or(|n| n.trim().is_empty()),
+                        gone: stored.account.in_login_list == Some(false),
                         avatar: stored
                             .account
                             .avatar

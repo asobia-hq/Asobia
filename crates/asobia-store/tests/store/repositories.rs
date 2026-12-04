@@ -692,6 +692,62 @@ fn playtime_is_the_larger_count_never_the_sum() {
     );
 }
 
+/// An account the login list no longer names is kept, and the library can leave its
+/// hours out: `playtime_counting` skips what `include` refuses, the rows stay.
+#[test]
+fn playtime_can_leave_out_accounts_without_deleting_their_counts() {
+    let s = TempStore::new();
+    add_game(&s, "steam-1");
+    s.write(|w| w.put_copy(&key("steam-1"), &steam(), &installed_copy("1"), now()));
+    for (acc, minutes, played) in [("111", 10, 1_763_000_000), ("222", 20, 1_764_000_000)] {
+        s.write(move |w| w.put_account(&steam(), &account(acc), now()));
+        let record = PlaytimeRecord {
+            account: AccountId(acc.into()),
+            external_id: ExternalId("1".into()),
+            minutes,
+            last_played_unix: Some(played),
+        };
+        s.write(move |w| w.put_playtime_import(&steam(), &record, now()));
+    }
+    let without_222 =
+        s.read(|r| r.playtime_counting(&key("steam-1"), |_, account| account.0 != "222"));
+    assert_eq!(without_222.imported_seconds, 600);
+    assert_eq!(
+        without_222.last_played_at.map(|t| t.as_second()),
+        Some(1_763_000_000),
+        "the left-out account's last play is left out too"
+    );
+    // Nothing is deleted, and counting everyone is `playtime`.
+    assert_eq!(
+        s.read(|r| r.playtime_counting(&key("steam-1"), |_, _| true)),
+        s.read(|r| r.playtime(&key("steam-1")))
+    );
+    assert_eq!(
+        s.read(|r| r.playtime(&key("steam-1"))).imported_seconds,
+        1800
+    );
+}
+
+/// `in_login_list` is stored as the scan said it; a scan that does not know it (`None`)
+/// keeps what was known, so one unreadable login list does not undo the marks.
+#[test]
+fn the_login_list_mark_of_an_account_is_kept_when_a_scan_does_not_know_it() {
+    let s = TempStore::new();
+    let mark = |s: &TempStore, value: Option<bool>| {
+        let mut a = account("111");
+        a.in_login_list = value;
+        s.write(move |w| w.put_account(&steam(), &a, now()));
+        s.read(|r| r.account(&steam(), &AccountId("111".into())))
+            .unwrap()
+            .account
+            .in_login_list
+    };
+    assert_eq!(mark(&s, None), None);
+    assert_eq!(mark(&s, Some(false)), Some(false));
+    assert_eq!(mark(&s, None), Some(false), "unknown keeps the mark");
+    assert_eq!(mark(&s, Some(true)), Some(true), "named again");
+}
+
 #[test]
 fn playtime_of_an_unknown_account_is_refused() {
     let s = TempStore::new();

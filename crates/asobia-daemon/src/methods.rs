@@ -36,7 +36,7 @@ use asobia_rpc::methods::saves::{
 };
 use asobia_rpc::methods::settings::{
     SettingsGet, SettingsGetParams, SettingsGetResult, SettingsSet, SettingsSetParams,
-    SettingsSetResult,
+    SettingsSetResult, keys,
 };
 use asobia_rpc::methods::tabs::{
     GameAbout, GameAboutParams, GameAboutResult, GameMedia, GameMediaParams, GameMediaResult,
@@ -319,6 +319,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
     let installer = Arc::clone(&library);
     let getter = Arc::clone(&library);
     let launch_library = Arc::clone(&library);
+    let settings_library = Arc::clone(&library);
     let looker = library;
     let get_log = Arc::clone(&services.log);
     let install_services = services.clone();
@@ -344,9 +345,16 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                 .map(|values| SettingsGetResult { values })
         })
         .method::<SettingsSet, _>(move |params: SettingsSetParams, _| {
-            writer
+            let stored = writer
                 .set(&params.key, &params.value)
-                .map(|value| SettingsSetResult { value })
+                .map(|value| SettingsSetResult { value })?;
+            // Hidden accounts are left out of a game's total (`accounts.rs`): the listing
+            // is built again so the next `library.list` shows the new totals. A failed
+            // rebuild leaves the old listing, and the next scan builds it again.
+            if params.key == keys::HIDDEN_ACCOUNTS {
+                let _ = settings_library.refresh();
+            }
+            Ok(stored)
         })
         .method::<TrailerCacheGet, _>(move |_: NoParams, _| {
             let usage = sizer.cache_usage();
