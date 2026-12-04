@@ -333,14 +333,31 @@ Item {
                         //% "Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers."
                         supporting: qsTrId("settings.trailers.download.body"),
                         keywords: "network internet online offline сеть интернет steam"
-                    },
+                    }
+                ].concat(page.backend.canTrailerQuality ? [
+                    // The quality the service takes (protocol 1.10): for the cards, the game
+                    // page and the previews, and where the viewer starts.
+                    {
+                        kind: "choice", key: "trailers.quality", icon: "tune",
+                        //% "Trailer quality"
+                        title: qsTrId("settings.trailers.quality"),
+                        //% "1080p is sharper, but takes more space on disk"
+                        supporting: qsTrId("settings.trailers.quality.body"),
+                        keywords: "quality resolution hd full 1080 720 480 качество разрешение чёткость",
+                        options: [
+                            { value: "480", icon: "", label: "480p" },
+                            { value: "720", icon: "", label: "720p" },
+                            { value: "1080", icon: "", label: "1080p" }
+                        ]
+                    }
+                ] : []).concat([
                     {
                         kind: "cache", icon: "hard_drive",
                         //% "Downloaded trailers"
                         title: qsTrId("settings.cache"),
                         keywords: "cache downloaded disk space clear delete кэш скачанные место очистить удалить"
                     }
-                ]
+                ])
             },
             {
                 id: "saves", icon: "cloud_sync", shape: "softBurst",

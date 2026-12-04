@@ -1221,6 +1221,52 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                             && Math.abs(vc.y + v.closeButton.height / 2 - wcMid) < 0.5 && Math.abs(vc.x - wcRight) < 0.5)
                 return waitUntil(() => v.trailer.playing, 2000)
             },
+            // The quality (protocol 1.10): the button says the file's, a pick of 1080p is fetched
+            // while the trailer plays on and then played from where it was.
+            () => {
+                viewer.stage.wake()
+                const tv = viewer.stage.trailer, b = tv.qualityButton
+                smoke.check("quality: the button says the file's quality, named (" + b.label + ")",
+                            backend.canTrailerQuality && b.visible && b.label === "720p" && b.activeFocusOnTab
+                            && b.Accessible.name === qsTrId("game.trailer.quality").arg("720p"))
+                // From its start: the fake's other qualities are clips of 4 s.
+                tv.player.seek(0)
+                Theme.keyboard = true
+                b.forceActiveFocus(Qt.TabFocusReason)
+                backend.smokeKey(Qt.Key_Return, 0)
+                return waitUntil(() => tv.qualityMenu.open && tv.qualityMenu.rowAt(0) !== null, 2000)
+            },
+            300,
+            () => {
+                const tv = viewer.stage.trailer, menu = tv.qualityMenu
+                smoke.check("quality: Enter opens its menu, 1080p, 720p and 480p, the file's checked, the keyboard in it",
+                            menu.open && menu.items.length === 3 && menu.items[1].checked === true && menu.items[0].checked === false
+                            && menu.rowAt(0).Accessible.name === "1080p" && menu.rowAt(1).Accessible.checked && hasFocus(menu))
+                s.positionWas = tv.player.position
+                s.playerWas = tv.player
+                backend.log("quality: picked at " + Math.round(s.positionWas) + " ms")
+                backend.smokeKey(Qt.Key_Home, 0)
+                backend.smokeKey(Qt.Key_Return, 0)
+                smoke.check("quality: a pick of 1080p is fetched while the trailer plays on, the button says so",
+                            !menu.open && viewer.trailerQuality === "1080" && tv.switching && tv.player === s.playerWas
+                            && tv.player.playing && tv.qualityButton.Accessible.description
+                               === qsTrId("game.trailer.quality_getting").arg("1080p"))
+                return waitUntil(() => !tv.switching && tv.shownQuality === "1080" && tv.player && tv.player.playing
+                                 && !tv.player.holding, 10000)
+            },
+            () => {
+                const tv = viewer.stage.trailer, pl = tv.player
+                smoke.check("quality: once whole, the player moves over to it where it was (" + Math.round(pl.carriedFrom)
+                            + " ms from " + Math.round(s.positionWas) + "), the button says 1080p",
+                            tv.switchedUrl !== "" && pl.source.toString() === tv.switchedUrl && pl === s.playerWas
+                            && pl.carriedFrom > 0 && pl.carriedFrom >= s.positionWas - 100 && tv.qualityButton.label === "1080p"
+                            && pl.error === "")
+                Theme.keyboard = false
+                // Later openings start from the setting again.
+                viewer.trailerQuality = ""
+                viewer.stage.forceActiveFocus(Qt.OtherFocusReason)
+                return waitUntil(() => viewer.stage.trailer.player.playing, 2000)
+            },
             () => {
                 const v = viewer.stage
                 smoke.check("trailer: Space plays it again", v.trailer.player.playing)
@@ -1363,6 +1409,8 @@ smoke.check("viewer: its full picture is in, laid inside the window",
         ]
     }
     property bool dragFollowed: false
+    property real positionWas: 0
+    property var playerWas: null
     // One opening of the playing trailer: open on it, wait until it plays, close, wait until
     // the viewer is gone; memory is read after the first and the tenth.
     function trailerCycle() {

@@ -105,6 +105,10 @@ pub mod qobject {
         // The daemon plays the About tab's trailers by id (`game.trailer`'s `movie`; protocol
         // 1.9, feature `movies`).
         #[qproperty(bool, can_movies, cxx_name = "canMovies")]
+        // The daemon takes a trailer quality: the setting `trailers.quality`, one asked for a
+        // trailer of the About tab, and it says the quality it gave (protocol 1.10, feature
+        // `trailer_quality`).
+        #[qproperty(bool, can_trailer_quality, cxx_name = "canTrailerQuality")]
         // Counts the times the library was loaded again (a scan may change which games are
         // installed): QML reads it so what depends on `isInstalled` is worked out again.
         #[qproperty(i32, library_revision, cxx_name = "libraryRevision")]
@@ -205,6 +209,13 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "movieLength"]
         fn movie_length(self: Pin<&mut Backend>, ticket: i32, length_ms: i32);
+
+        /// The quality the file of the trailer `requestMovie` follows (its `ticket`) really
+        /// has: its height in lines as digits ("720", "360"; protocol 1.10). Sent just before
+        /// the `movieState` it came with, only when the daemon says it.
+        #[qsignal]
+        #[cxx_name = "movieQuality"]
+        fn movie_quality(self: Pin<&mut Backend>, ticket: i32, quality: QString);
 
         /// The answer to `install`: `error_kind` is "" when the store's download was opened,
         /// else the machine key the window translates.
@@ -537,7 +548,9 @@ pub mod qobject {
 
         /// Follows one of the About tab's trailers (`game.trailer` with `movie`, protocol 1.9):
         /// `movie_id` is an id from `aboutReady`'s `movies` (`m<n>`), `lang` the tag
-        /// `requestAbout` was asked with. Returns a ticket (more than 0) that `movieState`
+        /// `requestAbout` was asked with. `quality` ("480", "720", "1080") asks for that
+        /// quality instead of the setting's (protocol 1.10; "" or anything else, or a daemon
+        /// without the feature: the setting's). Returns a ticket (more than 0) that `movieState`
         /// names, until a final state ("complete", "none", "error") or "stalled", or until
         /// `stopMovie`. A daemon without the feature: "error" with `link.unsupported`.
         #[qinvokable]
@@ -547,6 +560,7 @@ pub mod qobject {
             id: &QString,
             movie_id: &QString,
             lang: &QString,
+            quality: &QString,
         ) -> i32;
 
         /// Stops following the trailer of `ticket`: no more `movieState` for it, no more
@@ -922,6 +936,7 @@ use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QStringList, QVariant,
 };
 
+use asobia_rpc::methods::library::TrailerQuality;
 use asobia_rpc::methods::settings::{self, SETTINGS};
 use asobia_rpc::methods::tabs::MediaSize;
 use material_colors::color::Argb;
@@ -1030,6 +1045,7 @@ pub struct BackendRust {
     can_open_folder: bool,
     can_media: bool,
     can_movies: bool,
+    can_trailer_quality: bool,
     library_revision: i32,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
@@ -1116,6 +1132,7 @@ impl Default for BackendRust {
             can_open_folder: false,
             can_media: false,
             can_movies: false,
+            can_trailer_quality: false,
             library_revision: 0,
             setting_queue: None,
             hide_not_installed: false,
@@ -1650,6 +1667,10 @@ impl qobject::Backend {
             .link
             .as_ref()
             .is_some_and(|link| !link.client.is_closed() && daemon_link::can_movies(link));
+        let can_trailer_quality = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && daemon_link::can_trailer_quality(link));
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -1686,6 +1707,7 @@ impl qobject::Backend {
         self.as_mut().set_can_open_folder(can_open_folder);
         self.as_mut().set_can_media(can_media);
         self.as_mut().set_can_movies(can_movies);
+        self.as_mut().set_can_trailer_quality(can_trailer_quality);
         let revision = self.library_revision.saturating_add(1);
         self.as_mut().set_library_revision(revision);
         let count = to_i32(self.visible.len());
@@ -2780,7 +2802,11 @@ impl qobject::Backend {
         id: &QString,
         movie_id: &QString,
         lang: &QString,
+        quality: &QString,
     ) -> i32 {
+        // Only a quality the protocol knows, and only to a daemon that takes one.
+        let quality =
+            TrailerQuality::from_tag(&quality.to_string()).filter(|_| self.can_trailer_quality);
         let ticket = self.movie_ticket.checked_add(1).unwrap_or(1).max(1);
         self.as_mut().rust_mut().movie_ticket = ticket;
         let link = self
@@ -2812,34 +2838,41 @@ impl qobject::Backend {
             .name("game movie".into())
             .spawn(move || {
                 // Sends one state, unless this follower was stopped; `last` also ends it.
-                let send =
-                    |state: (String, &'static str, i32), length: i32, error: String, last: bool| {
-                        let stop = Arc::clone(&stop);
-                        let (url, kind, progress) = state;
-                        let _ = qt.queue(move |mut this| {
-                            if stop.load(Ordering::Acquire) {
-                                return;
-                            }
-                            if last {
-                                this.as_mut().rust_mut().movies_asked.remove(&ticket);
-                            }
-                            if length > 0 {
-                                this.as_mut().movie_length(ticket, length);
-                            }
-                            this.movie_state(
-                                ticket,
-                                QString::from(&url),
-                                QString::from(kind),
-                                progress,
-                                QString::from(&error),
-                            );
-                        });
-                    };
-                let mut report = |state: &TrailerState| {
+                let send = |state: (String, &'static str, i32),
+                            length: i32,
+                            quality: Option<String>,
+                            error: String,
+                            last: bool| {
+                    let stop = Arc::clone(&stop);
+                    let (url, kind, progress) = state;
+                    let _ = qt.queue(move |mut this| {
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if last {
+                            this.as_mut().rust_mut().movies_asked.remove(&ticket);
+                        }
+                        if length > 0 {
+                            this.as_mut().movie_length(ticket, length);
+                        }
+                        if let Some(quality) = quality {
+                            this.as_mut().movie_quality(ticket, QString::from(&quality));
+                        }
+                        this.movie_state(
+                            ticket,
+                            QString::from(&url),
+                            QString::from(kind),
+                            progress,
+                            QString::from(&error),
+                        );
+                    });
+                };
+                let mut report = |state: &TrailerState, quality: Option<&str>| {
                     if !stop.load(Ordering::Acquire) {
                         send(
                             shown_trailer(state),
                             trailer_length(state),
+                            quality.map(str::to_owned),
                             String::new(),
                             false,
                         );
@@ -2851,22 +2884,30 @@ impl qobject::Backend {
                     &id,
                     &movie,
                     &lang,
+                    quality,
                     daemon_link::TRAILER_WAIT,
                     &stopped,
                     &mut report,
                 );
                 match followed {
-                    Ok(last) if last.is_final() => send(
+                    Ok((last, quality)) if last.is_final() => send(
                         shown_trailer(&last),
                         trailer_length(&last),
+                        quality,
                         String::new(),
                         true,
                     ),
-                    Ok(_) => send((String::new(), "stalled", -1), -1, String::new(), true),
+                    Ok(_) => send(
+                        (String::new(), "stalled", -1),
+                        -1,
+                        None,
+                        String::new(),
+                        true,
+                    ),
                     Err(e) => {
                         // The machine key only: no game id, no URL.
                         crate::log(&format!("movie lookup failed: {}", e.kind()));
-                        send((String::new(), "error", -1), -1, e.kind(), true);
+                        send((String::new(), "error", -1), -1, None, e.kind(), true);
                     }
                 }
             });

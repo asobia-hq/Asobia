@@ -24,6 +24,14 @@ import Asobia.App
 // whole file where it is, without a gap (TrailerPlayer.carryOn), and it can be seeked. A trailer the user opened plays even when trailers
 // do not play by themselves (`trailers.play`); with trailer downloads off (`trailers.download`)
 // one that is not downloaded yet cannot come, and it says so.
+//
+// Quality (protocol 1.10, feature `trailer_quality`): a trailer starts in the quality of the
+// setting `trailers.quality` (or the one picked in this viewer before), and a button beside the
+// sound says the quality the file really has ("720p"; the daemon may give a lower one). Picking
+// another (a menu of 1080p, 720p, 480p) asks the daemon for it (`game.trailer`'s `quality`)
+// while the trailer goes on playing; once the new file is whole the player moves over to it
+// where it was, as for a finished download. A pick that cannot be had says so and leaves the
+// trailer as it was. The pick is kept by the viewer for the next trailers (`pickedQuality`).
 Item {
     id: view
 
@@ -48,6 +56,10 @@ Item {
     property real chrome: 1
     // How far above the frame's bottom the controls stand.
     property real controlsInset: 12
+    // The quality picked in this viewer ("" none: the setting's), kept by the viewer; `pick`
+    // asks the viewer to keep another.
+    property string pickedQuality: ""
+    signal pick(string quality)
 
     readonly property alias follower: follower
     readonly property Item player: playerLoader.item
@@ -56,18 +68,21 @@ Item {
     readonly property alias seekBar: seekBar
     readonly property alias playButton: playButton
     readonly property alias muteButton: muteButton
+    readonly property alias qualityButton: qualityButton
+    readonly property alias qualityMenu: qualityMenu
+    readonly property alias pickFollower: pickFollower
     readonly property alias errorItem: errorColumn
     readonly property bool playing: player !== null && player.playing
     // The pointer is on the controls, or the keyboard is in them (the viewer keeps its chrome).
     readonly property bool controlsHovered: controlsHover.hovered
     readonly property bool controlsFocused: playButton.activeFocus || seekBar.activeFocus || muteButton.activeFocus
-                                            || volumeBar.activeFocus
+                                            || volumeBar.activeFocus || qualityButton.activeFocus || qualityMenu.open
     // The trailer's length (ms): the player's, else the daemon's while a growing file plays;
     // 0 when neither knows it.
     readonly property real duration: player !== null && player.duration > 0 ? player.duration
                                      : follower.lengthMs > 0 ? follower.lengthMs : 0
     // A growing file plays: the whole one will replace it.
-    readonly property bool growing: !useWhole && follower.url !== "" && follower.url !== follower.wholeUrl
+    readonly property bool growing: switchedUrl === "" && !useWhole && follower.url !== "" && follower.url !== follower.wholeUrl
     // Paused by the user (Space, the button); a new trailer starts playing.
     property bool userPaused: false
     // The player has moved over to the whole file (see moveToWhole).
@@ -114,7 +129,7 @@ Item {
     // it is (from the start, paused, when the growing file had run out).
     function moveToWhole() {
         const whole = follower.wholeUrl
-        if (useWhole || whole === "" || whole === follower.url)
+        if (useWhole || whole === "" || whole === follower.url || switchedUrl !== "")
             return
         const p = player
         if (p) {
@@ -130,10 +145,75 @@ Item {
     onItemChanged: {
         userPaused = false
         useWhole = false
+        resetQuality()
     }
-    onLiveChanged: if (!live) {
-        userPaused = false
-        useWhole = false
+    onLiveChanged: {
+        if (!live) {
+            userPaused = false
+            useWhole = false
+        }
+        resetQuality()
+    }
+
+    // ---- the quality
+    readonly property bool qualityOn: backend.canTrailerQuality
+    // What the trailer was first asked in ("" the setting's), and what the file playing was
+    // asked in (that, then each pick it moved over to).
+    property string startQuality: ""
+    property string playingAsked: ""
+    // The file of a pick the player moved over to, and the quality the daemon said it has.
+    property string switchedUrl: ""
+    property string switchedQuality: ""
+    // The quality of what plays, as the daemon says it ("" unknown).
+    readonly property string shownQuality: switchedUrl !== "" ? switchedQuality : follower.fileQuality
+    // A pick is being fetched: the trailer plays on meanwhile.
+    readonly property bool picking: live && qualityOn && pickedQuality !== "" && pickedQuality !== playingAsked
+    readonly property bool switching: picking && !pickFollower.failed
+    // A pick that could not be had, in words, for a moment ("" none).
+    property string qualityProblem: ""
+    function resetQuality() {
+        startQuality = live && qualityOn ? pickedQuality : ""
+        playingAsked = startQuality
+        switchedUrl = ""
+        switchedQuality = ""
+        qualityProblem = ""
+    }
+    function chooseQuality(q) {
+        qualityProblem = ""
+        pick(q)
+    }
+    // The picked file is whole: the player moves over to it where it is.
+    function moveToPick() {
+        const whole = pickFollower.wholeUrl
+        if (!picking || whole === "")
+            return
+        const p = player
+        const now = p ? p.source.toString() : ""
+        if (p && whole !== now) {
+            if (p.ended) {
+                userPaused = true
+                p.carryOn(0)
+            } else {
+                p.carryOn(p.position)
+            }
+        }
+        switchedUrl = whole
+        switchedQuality = pickFollower.fileQuality !== "" ? pickFollower.fileQuality : pickedQuality
+        playingAsked = pickedQuality
+    }
+    readonly property bool pickFailed: picking && pickFollower.failed
+    onPickFailedChanged: {
+        if (!pickFailed)
+            return
+        //% "I couldn't get the trailer in %1"
+        qualityProblem = qsTrId("game.trailer.quality_failed").arg(pickedQuality + "p")
+        problemClear.restart()
+        pick(playingAsked)
+    }
+    Timer {
+        id: problemClear
+        interval: Theme.snackbarDuration
+        onTriggered: view.qualityProblem = ""
     }
 
     Accessible.role: Accessible.Animation
@@ -145,8 +225,20 @@ Item {
         gameId: view.gameId
         lang: view.lang
         movieId: view.item ? String(view.item.id) : ""
+        quality: view.startQuality
         active: view.live
         onWholeUrlChanged: view.moveToWhole()
+    }
+    // The picked quality, fetched while the trailer plays on.
+    MovieFollower {
+        id: pickFollower
+        backend: view.backend
+        gameId: view.gameId
+        lang: view.lang
+        movieId: view.item ? String(view.item.id) : ""
+        quality: view.picking ? view.pickedQuality : ""
+        active: view.picking
+        onWholeUrlChanged: view.moveToPick()
     }
 
     // The trailer's still (the tile's picture) until a frame of the video is there.
@@ -171,7 +263,7 @@ Item {
         id: playerLoader
         anchors.fill: parent
         // Only while it is the one shown and there is a file: Qt Multimedia loads with it.
-        active: view.live && view.follower.playable
+        active: view.live && (view.follower.playable || view.switchedUrl !== "")
         asynchronous: true
         source: active ? Qt.resolvedUrl("TrailerPlayer.qml") : ""
         onLoaded: view.userPaused = false
@@ -179,7 +271,7 @@ Item {
             target: playerLoader.item
             when: playerLoader.item !== null
             property: "source"
-            value: view.useWhole ? view.follower.wholeUrl : view.follower.url
+            value: view.switchedUrl !== "" ? view.switchedUrl : (view.useWhole ? view.follower.wholeUrl : view.follower.url)
         }
         Binding {
             target: playerLoader.item
@@ -354,7 +446,7 @@ Item {
             readonly property real shownPosition: dragPosition >= 0 ? dragPosition : (view.player ? view.player.position : 0)
             readonly property real fraction: duration > 0 ? Math.max(0, Math.min(1, shownPosition / duration)) : 0
             x: time.x + time.implicitWidth + 16
-            width: Math.max(40, muteButton.x - 16 - x)
+            width: Math.max(40, (qualityButton.visible ? qualityButton.x : muteButton.x) - 16 - x)
             height: 40
             anchors.verticalCenter: parent.verticalCenter
             activeFocusOnTab: usable
@@ -430,6 +522,76 @@ Item {
                 cursorShape: Qt.PointingHandCursor
             }
         }
+        // The quality: what the file has ("720p"), a menu of the others. While a pick is
+        // fetched, a small indicator stands beside it.
+        Item {
+            id: qualityButton
+            readonly property string label: view.shownQuality !== "" ? view.shownQuality + "p" : ""
+            x: muteButton.x - width - 4
+            width: qualityRow.implicitWidth + 24
+            height: 40
+            anchors.verticalCenter: parent.verticalCenter
+            visible: view.qualityOn && (label !== "" || view.switching)
+            activeFocusOnTab: visible
+            Accessible.role: Accessible.Button
+            //% "Trailer quality: %1"
+            Accessible.name: qsTrId("game.trailer.quality").arg(label)
+            //% "Getting %1…"
+            Accessible.description: view.switching ? qsTrId("game.trailer.quality_getting").arg(view.pickedQuality + "p")
+                                                   : view.qualityProblem
+            Accessible.onPressAction: view.openQualityMenu()
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    view.openQualityMenu()
+                    event.accepted = true
+                }
+            }
+            StateLayer {
+                radius: height / 2
+                color: Theme.contentSurface
+                hovered: qualityHover.hovered
+                pressed: qualityTap.pressed
+                pressX: qualityTap.point.pressPosition.x
+                pressY: qualityTap.point.pressPosition.y
+            }
+            Row {
+                id: qualityRow
+                anchors.centerIn: parent
+                spacing: 6
+                LoadingIndicator {
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: 20
+                    visible: view.switching
+                    running: visible
+                    label: qualityButton.Accessible.description
+                }
+                M3Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelLarge"
+                    text: view.switching ? view.pickedQuality + "p" : qualityButton.label
+                    color: Theme.contentSurface
+                    Accessible.ignored: true
+                }
+            }
+            FocusRing {
+                targetRadius: qualityButton.height / 2
+                shown: qualityButton.activeFocus && Theme.keyboard
+            }
+            Tooltip {
+                text: view.qualityProblem !== "" ? view.qualityProblem
+                                                 : (view.switching ? qualityButton.Accessible.description : qualityButton.Accessible.name)
+                shown: view.qualityProblem !== "" || qualityHover.hovered
+            }
+            HoverHandler {
+                id: qualityHover
+                cursorShape: Qt.PointingHandCursor
+            }
+            TapHandler {
+                id: qualityTap
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: view.openQualityMenu()
+            }
+        }
         IconButton {
             id: muteButton
             x: volumeBar.x - width - 4
@@ -493,6 +655,30 @@ Item {
             HoverHandler {
                 cursorShape: Qt.PointingHandCursor
             }
+        }
+    }
+
+    // The quality menu: over the trailer, growing from the quality button.
+    readonly property var qualities: ["1080", "720", "480"]
+    function openQualityMenu() {
+        if (!qualityButton.visible)
+            return
+        const at = qualityButton.mapToItem(qualityMenu, 0, 0)
+        qualityMenu.show(at.x, at.y)
+    }
+    Menu {
+        id: qualityMenu
+        anchors.fill: parent
+        z: 10
+        minWidth: 140
+        //% "Trailer quality"
+        name: qsTrId("game.trailer.quality_menu")
+        returnFocus: qualityButton
+        items: view.qualities.map(q => ({ label: q + "p", checked: q === (view.switching ? view.pickedQuality : view.shownQuality) }))
+        onTriggered: index => {
+            const q = view.qualities[index]
+            if (q !== view.shownQuality || view.switching)
+                view.chooseQuality(q)
         }
     }
 }

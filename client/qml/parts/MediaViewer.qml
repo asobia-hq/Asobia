@@ -57,9 +57,11 @@ FocusScope {
     property bool downloadsOn: true
     // The smoke test and the probes make no sound, ever.
     readonly property bool forceMute: backend.env("ASOBIA_SMOKE") !== ""
-    // The trailers' sound, kept from one trailer to the next while the window runs.
+    // The trailers' sound, kept from one trailer to the next while the window runs, and the
+    // trailer quality picked here ("" none yet: the setting's).
     property bool muted: false
     property real volume: 1
+    property string trailerQuality: ""
     // Where the window's own buttons stand (Main.qml): the top of their row, and their distance
     // from the window's right edge; the viewer's top row mirrors them on the left.
     property real chromeTop: 36
@@ -697,6 +699,8 @@ FocusScope {
                                     controlsInset: Math.max(12, slot.box.y + slot.box.height - stage.controlsBottom)
                                     onMutedChanged: viewer.muted = muted
                                     onVolumeChanged: viewer.volume = volume
+                                    pickedQuality: viewer.trailerQuality
+                                    onPick: quality => viewer.trailerQuality = quality
                                 }
                             }
                             RoundedImage {

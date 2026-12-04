@@ -259,6 +259,40 @@ Item {
             400,
             () => { prefs.set("ui.theme", "system") },
             700,
+            // ---- the trailer quality (protocol 1.10), in the trailers' section
+            () => page.goToSection(2),
+            900,
+            () => {
+                const row = entryOf("trailers.quality")
+                if (!backend.canTrailerQuality) {
+                    smoke.check("quality: no quality row without a daemon that takes one", row === null)
+                    return
+                }
+                smoke.check("quality: the trailers' section has its quality row, 480p, 720p and 1080p, 720p at first, "
+                            + "its words say 1080p takes more space",
+                            row !== null && row.kind === "choice" && row.choiceItem.options.length === 3
+                            && row.choiceItem.current === 1 && row.choiceItem.segmentAt(2).Accessible.name === "1080p"
+                            && row.supporting === qsTrId("settings.trailers.quality.body")
+                            && row.choiceItem.Accessible.name === qsTrId("settings.trailers.quality"))
+                smoke.shot("-settings-quality")
+                s.savedCount = 0
+                click(row.choiceItem.segmentAt(2))
+            },
+            500,
+            () => {
+                const row = entryOf("trailers.quality")
+                if (!backend.canTrailerQuality)
+                    return
+                smoke.check("quality: a click picks 1080p" + (daemonSettings ? ", and the daemon keeps it" : ""),
+                            prefs.values["trailers.quality"] === "1080" && row.choiceItem.current === 2
+                            && (!daemonSettings || (s.savedCount === 1 && s.lastSaved.key === "trailers.quality"
+                                                    && s.lastSaved.value === "1080")))
+                prefs.set("trailers.quality", "720")
+            },
+            300,
+            // Back to the top for what follows.
+            () => page.goToSection(0),
+            900,
             () => {
                 smoke.check("theme: back to the system's (dark)", Theme.dark)
                 // ---- the colour source: the game's, or a colour of one's own

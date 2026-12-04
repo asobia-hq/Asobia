@@ -17,6 +17,8 @@ QtObject {
     property string gameId: ""
     property string movieId: ""
     property string lang: "en"
+    // A quality asked for ("480", "720", "1080"; protocol 1.10), "" for the setting's.
+    property string quality: ""
     property bool active: false
 
     // "" (not asked), "pending", "partial", "complete", "none", "stalled" or "error".
@@ -31,6 +33,8 @@ QtObject {
     // the trailer's playlists; the player of a growing file cannot tell it), -1 when unknown.
     // Kept once known: the whole file says it itself.
     property real lengthMs: -1
+    // The quality the daemon says the file has ("720", "360"; "" while it does not say).
+    property string fileQuality: ""
     // Why there is nothing ("" unless `state` is "error"): the daemon's machine key.
     property string errorKind: ""
     // The ticket of the ask under way (0: none), and the backend it was asked of: kept here,
@@ -52,9 +56,10 @@ QtObject {
         wholeUrl = ""
         progress = -1
         lengthMs = -1
+        fileQuality = ""
         errorKind = ""
         _asked = backend
-        ticket = backend.requestMovie(gameId, movieId, lang)
+        ticket = backend.requestMovie(gameId, movieId, lang, quality)
     }
     function stop() {
         if (ticket > 0 && _asked)
@@ -64,11 +69,16 @@ QtObject {
     onActiveChanged: active ? start() : stop()
     onGameIdChanged: if (active) start()
     onMovieIdChanged: if (active) start()
+    onQualityChanged: if (active) start()
     Component.onCompleted: if (active) start()
     Component.onDestruction: stop()
 
     readonly property Connections _news: Connections {
         target: follower.backend
+        function onMovieQuality(ticket, quality) {
+            if (ticket === follower.ticket && ticket > 0)
+                follower.fileQuality = quality
+        }
         function onMovieLength(ticket, lengthMs) {
             if (ticket === follower.ticket && ticket > 0 && lengthMs > 0)
                 follower.lengthMs = lengthMs

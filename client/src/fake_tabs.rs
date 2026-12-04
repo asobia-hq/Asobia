@@ -13,7 +13,7 @@
 //!
 //! | Game | `game.about` media | `game.media` | `game.trailer` with `movie` (1.9) |
 //! |---|---|---|---|
-//! | Lantern Tide | 6 screenshots (one ultrawide) and 2 trailers | all answer; `s2` after 1.5 s | `m1` plays (a growing stream of its own, else the dusk clip), `m2` is `net.unavailable` |
+//! | Lantern Tide | 6 screenshots (one ultrawide) and 2 trailers | all answer; `s2` after 1.5 s | `m1` plays (a growing stream of its own, else the dusk clip) at 720p; at 480 (the ember clip) or 1080 (the pattern clip, pending for its first 1.2 s, as a download) when asked so (1.10, the param or the setting); `m2` is `net.unavailable` |
 //! | Paper Comet | 3 screenshots, no trailer | `s1` is `net.unavailable`, `s2` `net.rate_limited` | `rpc.invalid_params` |
 //! | the hostile mode's markup game | 30 screenshots and 10 trailers with odd names | all answer | a URL the window must not play |
 //! | the other games | none | `rpc.invalid_params` | `rpc.invalid_params` |
@@ -30,11 +30,14 @@
 //! (`crates/asobia-daemon/src/plain_text.rs`); the fake does not, on purpose.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use asobia_rpc::error::codes;
 use asobia_rpc::method::NoResult;
 use asobia_rpc::methods::GameRef;
-use asobia_rpc::methods::library::{GameOpenFolder, GameSummary, GameTrailerResult};
+use asobia_rpc::methods::library::{
+    GameOpenFolder, GameSummary, GameTrailerResult, TrailerQuality,
+};
 use asobia_rpc::methods::tabs::{
     AboutText, GameAbout, GameAboutParams, GameAboutResult, GameMedia, GameMediaParams,
     GameMediaResult, GameSessions, GameSessionsParams, GameSessionsResult, MediaSize, MovieRef,
@@ -296,6 +299,7 @@ pub fn movie(
     game: &GameSummary,
     mode: Mode,
     movie: &str,
+    quality: Option<TrailerQuality>,
     stream: Option<&Arc<crate::fake_stream::FakeStream>>,
 ) -> Result<GameTrailerResult, RpcError> {
     let (_, movies) = media_list(&game.id.0, mode);
@@ -308,16 +312,56 @@ pub fn movie(
             ..GameTrailerResult::default()
         });
     }
-    match movie {
-        "m1" => match stream {
-            Some(stream) => Ok(stream.answer()),
-            None => Ok(GameTrailerResult {
+    if movie != "m1" {
+        return Err(RpcError::new(codes::NET_UNAVAILABLE));
+    }
+    // The quality asked for, else the setting's (1.10): 720 is the trailer as before; the
+    // others are clips of their own, the 1080 one "downloading" for a moment first.
+    let wanted = quality
+        .map(|q| q.tag().to_owned())
+        .unwrap_or_else(crate::fake_daemon::trailer_quality_setting);
+    let answer = match wanted.as_str() {
+        "480" => GameTrailerResult {
+            trailer: crate::fake_daemon::trailer_clip("ember.mp4"),
+            ..GameTrailerResult::default()
+        },
+        "1080" if first_asked_within("1080", Duration::from_millis(1200)) => {
+            return Ok(GameTrailerResult {
+                pending: true,
+                progress: Some(40),
+                ..GameTrailerResult::default()
+            });
+        }
+        "1080" => GameTrailerResult {
+            trailer: crate::fake_daemon::trailer_clip("pattern.mp4"),
+            ..GameTrailerResult::default()
+        },
+        _ => match stream {
+            Some(stream) => stream.answer(),
+            None => GameTrailerResult {
                 trailer: crate::fake_daemon::trailer_clip("dusk.mp4"),
                 ..GameTrailerResult::default()
-            }),
+            },
         },
-        _ => Err(RpcError::new(codes::NET_UNAVAILABLE)),
-    }
+    };
+    let quality = answer.trailer.is_some().then_some(wanted);
+    Ok(GameTrailerResult { quality, ..answer })
+}
+
+/// Whether `key` was first asked for less than `wait` ago (the first ask starts the clock,
+/// once per process).
+fn first_asked_within(key: &str, wait: Duration) -> bool {
+    static ASKED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+    let mut asked = ASKED.lock().unwrap_or_else(|p| p.into_inner());
+    let at = match asked.iter().find(|(k, _)| k == key) {
+        Some((_, at)) => *at,
+        None => {
+            let now = Instant::now();
+            asked.push((key.to_owned(), now));
+            now
+        }
+    };
+    at.elapsed() < wait
 }
 
 /// `game.media`: a picture the fake daemon draws.

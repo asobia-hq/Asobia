@@ -10,9 +10,10 @@ import QtQuick.Effects
 // the items, Enter or Space triggers, Tab stays inside (as in the kit's ModalDialog), and
 // on closing the focus goes back to `returnFocus` (or to what had it when the menu opened).
 //
-// An item is { label, icon, danger, enabled, group }: `icon` a symbol name for the kit's
-// Icon, `danger` paints it in the error colours (a removal), and a divider stands between
-// two items whose `group` differs. A `header` (a Component) may sit above the items, with
+// An item is { label, icon, danger, enabled, group, checked }: `icon` a symbol name for the
+// kit's Icon, `danger` paints it in the error colours (a removal), and a divider stands
+// between two items whose `group` differs. An item with `checked` (true or false) is one
+// choice of several: a check marks the chosen one where the icon stands. A `header` (a Component) may sit above the items, with
 // a divider under it: what the menu is about.
 //
 // The panel grows out of the point it was asked for on a spatial spring while it fades in,
@@ -290,7 +291,8 @@ FocusScope {
                                                        && (menu.items[index - 1].group ?? "") !== (modelData.group ?? "")
                     readonly property real gapAbove: opensGroup ? menu.dividerRoom : 0
                     readonly property real pad: 12
-                    readonly property real iconRoom: modelData.icon ? Theme.iconSmall + 12 : 0
+                    readonly property bool choice: modelData.checked !== undefined
+                    readonly property real iconRoom: modelData.icon || choice ? Theme.iconSmall + 12 : 0
                     // The label's colour, and the icon's: the error colour on a danger item.
                     readonly property color contentColor: danger ? Theme.error : Theme.contentSurface
                     enabled: modelData.enabled === undefined || modelData.enabled
@@ -302,6 +304,8 @@ FocusScope {
                     height: gapAbove + menu.rowHeight
                     Accessible.role: Accessible.MenuItem
                     Accessible.name: modelData.label
+                    Accessible.checkable: choice
+                    Accessible.checked: modelData.checked === true
                     Accessible.focusable: true
                     Accessible.focused: row.activeFocus
                     Accessible.onPressAction: if (row.enabled) menu.trigger(row.index)
@@ -349,8 +353,8 @@ FocusScope {
                         Icon {
                             x: row.pad
                             anchors.verticalCenter: parent.verticalCenter
-                            visible: row.iconRoom > 0
-                            name: row.modelData.icon ?? ""
+                            visible: row.iconRoom > 0 && (!row.choice || row.modelData.checked === true)
+                            name: row.choice ? "check" : (row.modelData.icon ?? "")
                             size: Theme.iconSmall
                             color: row.danger ? Theme.error : Theme.contentSurfaceVariant
                         }

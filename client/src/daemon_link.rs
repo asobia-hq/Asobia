@@ -30,7 +30,7 @@ use asobia_rpc::method::NoParams;
 use asobia_rpc::methods::handshake::HelloResult;
 use asobia_rpc::methods::library::{
     GameDetails, GameGet, GameInstall, GameOpenFolder, GameSummary, GameTrailer, GameTrailerParams,
-    GameTrailerResult, LibraryList, LibraryListParams, LibraryListResult,
+    GameTrailerResult, LibraryList, LibraryListParams, LibraryListResult, TrailerQuality,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -85,6 +85,11 @@ pub const MEDIA_MINOR: u32 = 8;
 pub const FEATURE_MOVIES: &str = "movies";
 /// The minor version of the movies by id (1.9).
 pub const MOVIES_MINOR: u32 = 9;
+/// The hello feature of a daemon with the `trailers.quality` setting, `game.trailer`'s
+/// `quality` and the answer's `quality` (protocol 1.10).
+pub const FEATURE_TRAILER_QUALITY: &str = "trailer_quality";
+/// The minor version of the trailer quality (1.10).
+pub const TRAILER_QUALITY_MINOR: u32 = 10;
 
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
@@ -190,6 +195,23 @@ pub fn can_media(link: &Link) -> bool {
 /// Whether the daemon plays the About tab's trailers by id (protocol 1.9, feature `movies`).
 pub fn can_movies(link: &Link) -> bool {
     supports_since(link, MOVIES_MINOR, FEATURE_MOVIES)
+}
+
+/// Whether the daemon takes a trailer quality (the setting and `game.trailer`'s `quality`)
+/// and says the quality it gave (protocol 1.10, feature `trailer_quality`).
+pub fn can_trailer_quality(link: &Link) -> bool {
+    supports_since(link, TRAILER_QUALITY_MINOR, FEATURE_TRAILER_QUALITY)
+}
+
+/// The quality an answer says its file has, when it reads as one: the height in lines as
+/// digits (`"360"`, `"1080"`), at most 4 of them. Anything else is not known.
+pub fn trailer_quality_of(answer: &GameTrailerResult) -> Option<String> {
+    answer
+        .quality
+        .as_deref()
+        .filter(|q| !q.is_empty() && q.len() <= 4 && q.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|q| !q.starts_with('0'))
+        .map(str::to_owned)
 }
 
 /// `game.media`: a picture `game.about` listed (`s<n>` or `t<n>`), as a local file. `lang` is
@@ -376,28 +398,36 @@ pub fn follow_trailer(
         lang: None,
         quality: None,
     };
-    follow(link, params, wait, stop, report)
+    follow(link, params, wait, stop, &mut |state, _| report(state)).map(|(state, _)| state)
 }
 
 /// [`follow_trailer`] of one of the store's movies of the game (`m<n>` from `game.about`'s
 /// list, protocol 1.9), the one the user opened or points at. `lang` is the tag `game.about`
 /// was asked with ("" for none). An error says why there is none (`net.unavailable` also
-/// while the network is switched off and the movie is not in the cache).
+/// while the network is switched off and the movie is not in the cache). `quality` asks for
+/// one quality instead of the setting's (protocol 1.10; give it only to a daemon that
+/// [`can_trailer_quality`]). `report` also gets the quality the daemon says the file has
+/// ([`trailer_quality_of`]), and so does the result.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one part of the ask; a struct would only rename them"
+)]
 pub fn follow_movie(
     link: &Link,
     id: &str,
     movie: &str,
     lang: &str,
+    quality: Option<TrailerQuality>,
     wait: Duration,
     stop: &dyn Fn() -> bool,
-    report: &mut dyn FnMut(&TrailerState),
-) -> Result<TrailerState, LinkError> {
+    report: &mut dyn FnMut(&TrailerState, Option<&str>),
+) -> Result<(TrailerState, Option<String>), LinkError> {
     let params = GameTrailerParams {
         game: GameId(id.to_owned()),
         playing: false,
         movie: Some(movie.to_owned()),
         lang: Some(lang.to_owned()).filter(|l| !l.is_empty()),
-        quality: None,
+        quality,
     };
     follow(link, params, wait, stop, report)
 }
@@ -407,34 +437,37 @@ fn follow(
     mut params: GameTrailerParams,
     wait: Duration,
     stop: &dyn Fn() -> bool,
-    report: &mut dyn FnMut(&TrailerState),
-) -> Result<TrailerState, LinkError> {
+    report: &mut dyn FnMut(&TrailerState, Option<&str>),
+) -> Result<(TrailerState, Option<String>), LinkError> {
     let deadline = Instant::now() + wait;
     let mut last: Option<TrailerState> = None;
+    let mut last_quality: Option<String> = None;
     loop {
         let answer = link
             .client
             .call::<GameTrailer>(&params)
             .map_err(LinkError::Call)?;
+        let quality = trailer_quality_of(&answer);
         let state = TrailerState::of(answer);
         // Once a file plays, the window only asks how the download stands: the daemon makes
         // it no new file (a later partial answer names the daemon's newest; the window keeps
         // the one it opened).
         params.playing = matches!(state, TrailerState::Partial { .. });
-        if last.as_ref() != Some(&state) {
-            report(&state);
+        if last.as_ref() != Some(&state) || quality != last_quality {
+            report(&state, quality.as_deref());
         }
         if state.is_final() || Instant::now() >= deadline || link.client.is_closed() || stop() {
-            return Ok(state);
+            return Ok((state, quality));
         }
         let pause = match &state {
             TrailerState::Pending(_) => TRAILER_POLL_PENDING,
             _ => TRAILER_POLL,
         };
         last = Some(state);
+        last_quality = quality;
         std::thread::sleep(pause);
         if stop() {
-            return Ok(last.unwrap_or(TrailerState::None));
+            return Ok((last.unwrap_or(TrailerState::None), last_quality));
         }
     }
 }
@@ -975,6 +1008,46 @@ mod tests {
     }
 
     #[test]
+    fn a_trailer_quality_is_asked_and_said_only_from_protocol_1_10() {
+        let mut link = fake();
+        assert!(can_trailer_quality(&link));
+        // Asked at 480: the fake's clip of that quality, said so (with the clips; without
+        // them there is no file and no quality).
+        let (last, quality) = follow_movie(
+            &link,
+            "steam-900001",
+            "m1",
+            "en",
+            Some(TrailerQuality::P480),
+            TRAILER_WAIT,
+            &|| false,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        match last {
+            TrailerState::Complete(_) => assert_eq!(quality.as_deref(), Some("480")),
+            other => assert_eq!((other, quality), (TrailerState::None, None)),
+        }
+        // What the answer says is taken only as a height in digits.
+        let said = |q: &str| {
+            trailer_quality_of(&GameTrailerResult {
+                quality: Some(q.into()),
+                ..GameTrailerResult::default()
+            })
+        };
+        assert_eq!(said("360").as_deref(), Some("360"));
+        assert_eq!(said("1080").as_deref(), Some("1080"));
+        for odd in ["", "0", "720p", "12345", "<b>", "-1", "1e3"] {
+            assert_eq!(said(odd), None, "{odd:?}");
+        }
+        link.hello.protocol.minor = 9;
+        assert!(!can_trailer_quality(&link));
+        link.hello.protocol.minor = 10;
+        link.hello.features.retain(|f| f != FEATURE_TRAILER_QUALITY);
+        assert!(!can_trailer_quality(&link));
+    }
+
+    #[test]
     fn a_trailer_by_id_is_followed_only_from_protocol_1_9() {
         let mut link = fake();
         assert!(can_movies(&link));
@@ -984,9 +1057,10 @@ mod tests {
                 game,
                 movie,
                 "en",
+                None,
                 TRAILER_WAIT,
                 &|| false,
-                &mut |_| {},
+                &mut |_, _| {},
             )
         };
         // The second of Lantern Tide's trailers cannot be had; an id the game does not list
@@ -1005,7 +1079,7 @@ mod tests {
             assert_eq!(e.kind(), "rpc.invalid_params", "{game} {movie}");
         }
         // The first one: the dusk clip when the test has the clips, else none, never an error.
-        let first = follow("steam-900001", "m1").unwrap();
+        let (first, _) = follow("steam-900001", "m1").unwrap();
         assert!(first.is_final(), "{first:?}");
         link.hello.protocol.minor = 8;
         assert!(!can_movies(&link));

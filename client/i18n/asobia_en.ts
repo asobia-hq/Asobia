@@ -733,6 +733,14 @@
             <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
             <translation>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</translation>
         </message>
+        <message id="settings.trailers.quality">
+            <source>Trailer quality</source>
+            <translation>Trailer quality</translation>
+        </message>
+        <message id="settings.trailers.quality.body">
+            <source>1080p is sharper, but takes more space on disk</source>
+            <translation>1080p is sharper, but takes more space on disk</translation>
+        </message>
         <message id="settings.cache">
             <source>Downloaded trailers</source>
             <translation>Downloaded trailers</translation>
@@ -1813,6 +1821,22 @@
         <message id="game.trailer.volume">
             <source>Volume</source>
             <translation>Volume</translation>
+        </message>
+        <message id="game.trailer.quality">
+            <source>Trailer quality: %1</source>
+            <translation>Trailer quality: %1</translation>
+        </message>
+        <message id="game.trailer.quality_menu">
+            <source>Trailer quality</source>
+            <translation>Trailer quality</translation>
+        </message>
+        <message id="game.trailer.quality_getting">
+            <source>Getting %1…</source>
+            <translation>Getting %1…</translation>
+        </message>
+        <message id="game.trailer.quality_failed">
+            <source>I couldn&apos;t get the trailer in %1</source>
+            <translation>I couldn&apos;t get the trailer in %1</translation>
         </message>
         <message id="game.media.trailer">
             <source>Trailer</source>

@@ -183,6 +183,9 @@ fn start_full(
             crate::daemon_link::FEATURE_MEDIA.into(),
             // The About tab's trailers by id (protocol 1.9): `fake_tabs.rs`.
             crate::daemon_link::FEATURE_MOVIES.into(),
+            // The trailer quality (protocol 1.10): the setting, the param and the answer's
+            // `quality`, `fake_tabs.rs`.
+            crate::daemon_link::FEATURE_TRAILER_QUALITY.into(),
         ],
     };
     let server = Server::new(router(mode, stream, movie_stream), info);
@@ -314,6 +317,20 @@ fn set_no_saves(
 }
 
 /// The settings stored in this process: shared by every fake daemon and connection.
+/// The trailer quality the fake daemon's setting has now (`trailers.quality`).
+pub(crate) fn trailer_quality_setting() -> String {
+    let stored = stored_settings()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(settings::keys::TRAILERS_QUALITY)
+        .cloned();
+    settings::known(settings::keys::TRAILERS_QUALITY)
+        .ok()
+        .map(|spec| spec.read(stored.as_ref()))
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "720".into())
+}
+
 fn stored_settings() -> &'static Mutex<Map<String, Value>> {
     static STORED: std::sync::OnceLock<Mutex<Map<String, Value>>> = std::sync::OnceLock::new();
     STORED.get_or_init(|| Mutex::new(Map::new()))
@@ -518,7 +535,13 @@ fn router(
             )?;
             // One of the About tab's trailers (protocol 1.9).
             if let Some(movie) = params.movie.as_deref() {
-                return crate::fake_tabs::movie(&game, mode, movie, movie_stream.as_ref());
+                return crate::fake_tabs::movie(
+                    &game,
+                    mode,
+                    movie,
+                    params.quality,
+                    movie_stream.as_ref(),
+                );
             }
             let own = std::env::var("ASOBIA_FAKE_ONLINE_TRAILER")
                 .ok()

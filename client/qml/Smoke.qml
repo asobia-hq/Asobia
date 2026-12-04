@@ -441,6 +441,21 @@ Item {
                 2700, () => smoke.shell.mediaViewer.stage.wake(),
                 300, () => grab("-viewer-trailer-small-dark"),
                 () => smoke.shell.mediaViewer.close(),
+                // The settings' trailer section, its quality row in view.
+                800, () => { close(); smoke.shell.width = 1600; smoke.shell.height = 900 },
+                1200, () => smoke.shell.openSettings(),
+                // Straight there (the hidden window's springs need frames it does not draw).
+                900, () => {
+                    const sp = smoke.shell.settingsPage
+                    layoutAll(sp)
+                    const it = sp.sectionItem(2)
+                    if (it)
+                        sp.view.contentY = sp.clampScroll(it.y - 8)
+                    smoke.backend.log("settings probe: section at " + (it ? Math.round(it.y) : "none") + ", scrolled to "
+                                      + Math.round(sp.view.contentY) + " of " + Math.round(sp.view.contentHeight))
+                },
+                1500, () => grab("-settings-quality-dark"),
+                () => smoke.shell.closeSettings(),
                 800, () => smoke.finish()
             ]
             next()

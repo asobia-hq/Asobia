@@ -291,8 +291,13 @@ them they stay). One still downloading plays from a growing file: its length is 
 the last frame held meanwhile. The top row (close, "All at once") is the window buttons' family,
 on their line. The
 viewer also pages by dragging the picture with the left button, by a sideways or tilted wheel,
-and the mouse's back button is Esc there. The smoke test and the probes are muted
-(`ASOBIA_SMOKE`), and check it.
+and the mouse's back button is Esc there. The trailer's quality (protocol 1.10, feature
+`trailer_quality`): it starts in the setting's (`trailers.quality`, 720p by default) or the one
+picked in the viewer before; a button beside the sound says the quality the file really has
+("720p", maybe lower than asked), and its menu (1080p, 720p, 480p) asks the daemon for another
+(`game.trailer`'s `quality`) while the trailer plays on, then moves the player over to the new
+file where it was, once that file is whole; one that cannot be had says so and changes nothing.
+The smoke test and the probes are muted (`ASOBIA_SMOKE`), and check it.
 
 ### The smoke test
 
@@ -576,6 +581,7 @@ What each one does:
 | Trailers | `Theme.trailersOn` (`Theme.videoAllowed`) |
 | Trailer sound | shown as "later" and disabled: trailers have no audio output yet |
 | Download trailers from Steam | the daemon's network switch: off, `game.trailer` asks the network for nothing (trailers already downloaded still play) |
+| Trailer quality: 480p, 720p, 1080p | the daemon's (protocol 1.10): the tallest picture it takes for the cards, the game page and the previews, and where the viewer starts; shown only by a daemon that has it |
 | Trailer cache | its size (`trailers.cache.get`) and Clear (`trailers.cache.clear`), behind a confirmation inside the row; a trailer played in the last 10 minutes and a running download stay |
 
 Not yet: a second window learns a change at its next start (no `settings.changed` event); on the
