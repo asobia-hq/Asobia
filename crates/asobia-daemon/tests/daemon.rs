@@ -1304,8 +1304,8 @@ fn an_unreadable_login_list_marks_nobody_gone() {
     store.close().unwrap();
 }
 
-/// Accounts the user hid (`library.hidden_accounts`) are not in the total either, but
-/// stay in the ledger so the user can see what is hidden.
+/// Accounts the user hid (`library.hidden_accounts`) are not in the total, and not in the
+/// game page's ledger either.
 #[test]
 fn hidden_accounts_do_not_count_in_the_total() {
     let s = setup("hidden-total");
@@ -1325,7 +1325,7 @@ fn hidden_accounts_do_not_count_in_the_total() {
     library.refresh().unwrap();
     let ten = ten_of(&library);
     assert_eq!(ten.playtime_s, 97 * 60);
-    assert_eq!(names_of(&ten), [Some("Player"), Some("Second One")]);
+    assert_eq!(names_of(&ten), [Some("Player")]);
     store.close().unwrap();
 }
 
@@ -1349,6 +1349,7 @@ fn hiding_an_account_over_the_protocol_changes_the_next_listing() {
     let games = list(&client);
     let ten = games.iter().find(|g| g.id.0 == "steam-10").unwrap();
     assert_eq!(ten.playtime_s, 97 * 60);
+    assert_eq!(ten.accounts.len(), 1, "and it is not in the ledger");
     drop(client);
     stop.store(true, Ordering::Release);
     assert_eq!(daemon.join().unwrap(), Outcome::Stopped);

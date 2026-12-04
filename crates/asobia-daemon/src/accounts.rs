@@ -19,7 +19,7 @@
 //! is deleted: its rows, saves and copies stay, and it counts again the day the list names
 //! it again. A list that could not be read marks nobody (the provider says `None`).
 //! **Hidden accounts** (`library.hidden_accounts`, the user's own choice) are left out of
-//! the total the same way, but they stay in the ledger, so the user sees what is hidden.
+//! the total and of the ledger the same way (author's decision, 04.12.2026).
 //!
 //! **Accounts without a name are not shown** (27.11.2026): Steam keeps the data folder of
 //! an account the user signed out of (`userdata/<id>`), but drops it from
@@ -137,8 +137,7 @@ type Book = HashMap<String, Entry>;
 pub struct GameAccounts {
     pub accounts: Vec<GameAccount>,
     /// The accounts whose store counts are not added into the game's total playtime: the
-    /// gone ones and the hidden ones. A listed account can be in `accounts` too (a
-    /// hidden one is).
+    /// gone ones and the hidden ones; none of them is in `accounts`.
     pub uncounted: Vec<(ProviderId, AccountId)>,
     /// The game has store counts, and no account with a name played it (only accounts
     /// without one did, or a named one only lists it unplayed): a game that is not
@@ -176,7 +175,7 @@ impl<'a> AccountBook<'a> {
 
     /// The accounts that have `game`: played ones first, then by play
     /// time, then by key; one entry per key (two counts under one key are
-    /// merged), at most [`MAX_GAME_ACCOUNTS`]. Accounts without a name and gone ones are
+    /// merged), at most [`MAX_GAME_ACCOUNTS`]. Accounts without a name, gone ones and hidden ones are
     /// left out; they and the hidden ones are named in `uncounted` (see the module docs).
     pub fn of_game(&mut self, r: &Reader<'_>, game: &GameKey) -> Result<GameAccounts, StoreError> {
         let mut out: Vec<GameAccount> = Vec::new();
@@ -191,7 +190,7 @@ impl<'a> AccountBook<'a> {
             if entry.gone || entry.hidden {
                 uncounted.push((count.provider.clone(), count.account.clone()));
             }
-            if entry.unnamed || entry.gone {
+            if entry.unnamed || entry.gone || entry.hidden {
                 continue;
             }
             let (key, name) = (&entry.key, &entry.name);

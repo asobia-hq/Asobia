@@ -1097,7 +1097,7 @@ table in code with each key's type, default and allowed values):
 | `ui.reduce_motion` | bool | `false` | the window, on top of the system's own setting |
 | `ui.language` | `"system"`, `"en"`, `"ru"` | `"system"` | the window (live, no restart) |
 | `library.show_not_installed` | bool | `true` | the window's library |
-| `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown; the daemon also leaves their hours out of a game's `playtime_s` (they stay in `accounts`), and builds the listing again on `settings.set` of this key |
+| `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown; the daemon also leaves their hours out of a game's `playtime_s` (and drops them from `accounts`), and builds the listing again on `settings.set` of this key |
 | `trailers.play` | bool | `true` | the window |
 | `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
 | `trailers.quality` | `"480"`, `"720"`, `"1080"` (1.10) | `"720"` | the daemon: the tallest trailer picture it takes, for the hero, the cards and the mosaic's previews, and where the media viewer starts; `game.trailer`'s own `quality` wins for that request (the viewer's switch) |
