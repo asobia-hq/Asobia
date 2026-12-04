@@ -374,6 +374,7 @@ pub fn follow_trailer(
         playing: false,
         movie: None,
         lang: None,
+        quality: None,
     };
     follow(link, params, wait, stop, report)
 }
@@ -396,6 +397,7 @@ pub fn follow_movie(
         playing: false,
         movie: Some(movie.to_owned()),
         lang: Some(lang.to_owned()).filter(|l| !l.is_empty()),
+        quality: None,
     };
     follow(link, params, wait, stop, report)
 }
@@ -1068,7 +1070,7 @@ mod tests {
                 pending,
                 complete,
                 progress,
-                length_ms: None,
+                ..GameTrailerResult::default()
             })
         };
         // A daemon before streaming answered only whole trailers, without `complete`.

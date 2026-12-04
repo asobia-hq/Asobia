@@ -1165,6 +1165,7 @@ mod tests {
             playing: false,
             movie: None,
             lang: None,
+            quality: None,
         }
     }
 

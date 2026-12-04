@@ -153,6 +153,7 @@ impl FakeStream {
                 complete: Some(false),
                 progress,
                 length_ms: Some(self.length_ms()),
+                ..GameTrailerResult::default()
             };
         }
         GameTrailerResult {
@@ -160,7 +161,7 @@ impl FakeStream {
             pending: true,
             complete: None,
             progress,
-            length_ms: None,
+            ..GameTrailerResult::default()
         }
     }
 
