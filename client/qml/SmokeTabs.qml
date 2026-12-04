@@ -307,10 +307,14 @@ Item {
                 return open("steam-900001")
             },
             () => {
-                smoke.check("tabs: the row is under the hero, beside the ledger, with three tabs",
+                // The ledger is the supporting pane: one spacer beside the tabs, or below them.
+                const tl = detail.tabsLoader, lg = detail.ledgerItem, pn = detail.panes
+                smoke.check("tabs: the row is under the hero, " + (pn.sideBySide ? "beside" : "above")
+                            + " the ledger, with three tabs",
                             tabs.visible && tabs.tabAt(0) !== null && tabs.tabAt(2) !== null
-                            && detail.tabsLoader.y >= detail.heroItem.height * 0.9
-                            && detail.tabsLoader.x + detail.tabsLoader.width < detail.ledgerItem.x)
+                            && tl.y >= detail.heroItem.height * 0.9
+                            && (pn.sideBySide ? Math.abs(tl.x + tl.width + pn.spacer - lg.x) < 0.5
+                                              : lg.y >= tl.y + tl.height))
                 smoke.check("tabs: a store's game opens on About", tabs.current === "about")
                 smoke.check("tabs: the tab row is one tab stop with the tab list role",
                             tabs.bar.activeFocusOnTab && tabs.bar.Accessible.role === Accessible.PageTabList
@@ -503,7 +507,12 @@ Item {
             },
             () => {
                 const h = content("history")
-                smoke.check("calendar: Enter scrolled the list to that day", headingShown(h, s.pickKey))
+                const hd = h.headingOf(s.pickKey)
+                smoke.check("calendar: Enter scrolled the list to that day ("
+                            + (hd ? Math.round(hd.mapToItem(detail.scroller, 0, 0).y) + " in " + Math.round(detail.scroller.height)
+                                    + ", scrolled " + Math.round(detail.scroller.contentY) + " of "
+                                    + Math.round(detail.scroller.contentHeight - detail.scroller.height) : "not listed") + ")",
+                            headingShown(h, s.pickKey))
                 // The next arrow brings the calendar back into view.
                 backend.smokeKey(Qt.Key_Right, 0)
                 return waitUntil(() => shown(h.calendarItem), 5000)
@@ -639,6 +648,7 @@ Item {
                 tabs.go(1)
                 return close()
             },
+        ]).concat(layoutSteps()).concat([
             // Moss and Iron: nothing played, nothing known.
             () => open("steam-900003"),
             () => settle("history"),
@@ -691,6 +701,10 @@ Item {
             () => {
                 smoke.check("tabs: a closed page keeps no tabs", detail.tabsLoader.item === null)
                 s.asksBefore = detail.tabAsks
+                // Moved by hand, then resized: the window stays where it was put (its place is
+                // set once, at the start, never worked out from its size again).
+                shell.x = shell.x + 7
+                s.placeWas = [shell.x, shell.y]
                 shell.width = shell.width - 120
             },
             200,
@@ -699,9 +713,176 @@ Item {
             () => {
                 smoke.check("tabs: a closed page asks nothing on resize",
                             detail.tabAsks === s.asksBefore && detail.tabsLoader.item === null)
+                smoke.check("window: a resize leaves the window where it was (" + shell.x + ", " + shell.y + ")",
+                            shell.x === s.placeWas[0] && shell.y === s.placeWas[1])
+                shell.x = shell.x - 7
                 s.walked()
             }
         ])
+    }
+
+    // ---- the page's layout (kit PaneLayout, kit TopBar) at the window sizes the author uses:
+    // the blocks of one pane share its edges (only running text stops short, on the leading
+    // edge), the ledger stands one spacer beside the tabs (or below them), and at no scroll
+    // position does anything of the page show under the back button, the bar's Play or the
+    // window's buttons without the top bar's surface over it.
+    readonly property var layoutSizes: [[960, 600], [1280, 800], [1600, 900], [2560, 1440], [3440, 1440], [5120, 1440]]
+    function rectIn(item) {
+        return item.mapToItem(detail, 0, 0, item.width, item.height)
+    }
+    function overlaps(a, b) {
+        return a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0
+            && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+    }
+    // The tab's blocks: [item, prose].
+    function blocksOf(key, c) {
+        if (key === "about")
+            return [[c.descriptionItem, true], [c.factsItem, false], [c.requirementsItem, false], [c.mediaItem, false]]
+        if (key === "history")
+            return [[c.overviewItem, false], [c.calendarItem, false], [c.sessionsItem, false]]
+        return [[c.placesItem, false], [c.list, false]]
+    }
+    function edgesBad(key) {
+        const c = content(key), pn = detail.panes, bad = []
+        const x0 = pn.primaryX, x1 = pn.primaryX + pn.primaryWidth
+        const cols = c.divided ? [[x0, x0 + c.columnWidth], [x1 - c.columnWidth, x1]] : [[x0, x1]]
+        if (Math.abs(tabs.width - pn.primaryWidth) > 0.5 || Math.abs(detail.tabsLoader.x - x0) > 0.5)
+            bad.push("tabs " + Math.round(detail.tabsLoader.x) + "+" + Math.round(tabs.width))
+        for (const [item, prose] of blocksOf(key, c)) {
+            if (!item || !item.visible || item.width <= 0)
+                continue
+            const r = rectIn(item)
+            const fits = cols.some(col => Math.abs(r.x - col[0]) < 0.5
+                                   && (prose ? r.x + r.width <= col[1] + 0.5 : Math.abs(r.x + r.width - col[1]) < 0.5))
+            if (!fits)
+                bad.push(String(item).replace(/_QMLTYPE_\d+|\(0x[0-9a-f]+\)/g, "") + " " + Math.round(r.x) + ".." + Math.round(r.x + r.width))
+        }
+        return bad
+    }
+    // What of the page stands under a floating control at this scroll position, with the top
+    // bar's surface not over it.
+    function overlapsAt(key) {
+        const bar = detail.topBar
+        if (bar.raised)
+            return []
+        const controls = [["back", bar.backButton]]
+        if (shell.windowControls.visible)
+            controls.push(["window buttons", shell.windowControls])
+        if (detail.barPlay.visible)
+            controls.push(["bar Play", detail.barPlay])
+        const items = [["logo", detail.logoBoxItem], ["Play", detail.playButton], ["tab row", tabs.bar],
+                       ["ledger", detail.ledgerItem], [key, tabs.currentPane]]
+        const found = []
+        for (const [cn, ci] of controls) {
+            const cr = rectIn(ci)
+            for (const [n, it] of items) {
+                if (it && it.visible && it.opacity > 0.01 && overlaps(cr, rectIn(it)))
+                    found.push(n + " under " + cn)
+            }
+        }
+        return found
+    }
+    function layoutSteps() {
+        const steps = [
+            () => { s.tabWas = detail.tab; detail.tab = "about"; return open("steam-900001") },
+            () => settle("about"),
+            () => { s.sizeWas = [shell.width, shell.height] }
+        ]
+        for (const size of layoutSizes) {
+            for (const key of ["about", "history", "saves"]) {
+                steps.push(() => {
+                    shell.width = size[0]
+                    shell.height = size[1]
+                    detail.scroller.contentY = 0
+                    detail.tab = key
+                    return settle(key)
+                }, 500, () => {
+                    layoutAll(detail.tabsLoader.item)
+                    const pn = detail.panes, lg = detail.ledgerItem, tl = detail.tabsLoader
+                    const tag = size[0] + "x" + size[1] + " " + key
+                    const bad = edgesBad(key)
+                    smoke.check("layout " + tag + ": the blocks of the primary pane share its edges"
+                                + (content(key).divided ? " (two columns)" : "") + (bad.length ? " (" + bad.join(", ") + ")" : ""),
+                                bad.length === 0)
+                    smoke.check("layout " + tag + ": the ledger is the supporting pane, "
+                                + (pn.sideBySide ? "one spacer beside the tabs" : "below them") + " ("
+                                + Math.round(lg.x) + "+" + Math.round(lg.width) + ")",
+                                pn.sideBySide ? Math.abs(lg.x - (tl.x + tl.width) - pn.spacer) < 0.5
+                                                && Math.abs(lg.x + lg.width - pn.contentRight) < 0.5
+                                                && Math.abs(lg.width - pn.fixedWidth) < 0.5
+                                              : lg.y >= tl.y + tl.height && Math.abs(lg.x - pn.contentX) < 0.5
+                                                && Math.abs(lg.width - pn.contentWidth) < 0.5)
+                    // Every scroll position from the top to the end, and both sides of where the
+                    // bar comes in.
+                    const end = Math.max(0, detail.scroller.contentHeight - detail.scroller.height)
+                    const ys = [Math.max(0, detail.barFrom - 1), Math.min(end, detail.barFrom + 1)]
+                    for (let i = 0; i <= 24; ++i)
+                        ys.push(end * i / 24)
+                    let under = []
+                    for (const y of ys) {
+                        detail.scroller.contentY = y
+                        const o = overlapsAt(key)
+                        if (o.length > 0 && under.length === 0)
+                            under = [o[0] + " at " + Math.round(y)]
+                    }
+                    detail.scroller.contentY = 0
+                    smoke.check("layout " + tag + ": nothing scrolls under the back button, Play or the window's buttons"
+                                + (under.length ? " (" + under[0] + ")" : ""), under.length === 0)
+                })
+            }
+        }
+        steps.push(() => {
+            shell.width = s.sizeWas[0]
+            shell.height = s.sizeWas[1]
+            detail.tab = "history"
+            return settle("history")
+        }, 500, () => {
+            // The focus moving by a click, or coming back after Alt+Tab, never scrolls the
+            // page; the keyboard's move does (kit FocusReveal).
+            layoutAll(detail.tabsLoader.item)
+            const sc = detail.scroller, fr = detail.focusReveal
+            sc.contentY = Math.max(0, sc.contentHeight - sc.height)
+            s.scrollWas = sc.contentY
+            Theme.keyboard = false
+            shell.navRail.forceActiveFocus()
+            tabs.bar.forceActiveFocus()
+        }, 600, () => {
+            const sc = detail.scroller, fr = detail.focusReveal
+            smoke.check("focus: a click's focus does not scroll the page (" + Math.round(sc.contentY) + ")",
+                        s.scrollWas > 0 && sc.contentY === s.scrollWas)
+            Theme.keyboard = true
+            fr.consider(null)
+            fr.consider(tabs.bar)
+        }, 600, () => {
+            const sc = detail.scroller, fr = detail.focusReveal
+            smoke.check("focus: the focus coming back after Alt+Tab does not scroll the page (" + Math.round(sc.contentY) + ")",
+                        sc.contentY === s.scrollWas)
+            fr.consider(shell.navRail)
+            fr.consider(tabs.bar)
+        }, 900, () => {
+            const y = tabs.bar.mapToItem(detail.scroller, 0, 0).y
+            smoke.check("focus: the keyboard's move to the tabs scrolls them into view (" + Math.round(y) + ")",
+                        y >= 0 && y + tabs.bar.height <= detail.scroller.height)
+            Theme.keyboard = false
+            detail.scroller.contentY = 0
+            // The walk goes on with the tab it had chosen.
+            detail.tab = s.tabWas
+            return close()
+        })
+        return steps
+    }
+    property var sizeWas: [1600, 900]
+    property string tabWas: ""
+    property real scrollWas: 0
+    property var placeWas: [0, 0]
+    // Columns place their children only when they next lay out: now, deepest first.
+    function layoutAll(item) {
+        if (!item)
+            return
+        for (let i = 0; i < item.children.length; i++)
+            layoutAll(item.children[i])
+        if (typeof item.forceLayout === "function")
+            item.forceLayout()
     }
 
     // Lantern Tide's screenshots: the mosaic, unfolding, the viewer (About is shown).
@@ -713,9 +894,13 @@ Item {
                 let laid = 0
                 for (let i = 0; i < m.count; ++i)
                     laid += t(i).visible ? 1 : 0
-                smoke.check("media: Lantern Tide's About shows a mosaic of five tiles under the description ("
-                            + laid + " of " + m.count + ")",
-                            m.visible && m.count === 6 && laid === 5 && m.y > a.descriptionItem.y && m.width <= 760.5)
+                // Under the description, across the tab; divided (extra-large), the right column.
+                const mp = m.mapToItem(a, 0, 0), dp = a.descriptionItem.mapToItem(a, 0, 0)
+                const placed = a.divided ? mp.x >= dp.x + a.descriptionItem.width && Math.abs(mp.x + m.width - a.width) < 0.5
+                                         : mp.y > dp.y && Math.abs(m.width - a.width) < 0.5
+                smoke.check("media: Lantern Tide's About shows a mosaic of five tiles "
+                            + (a.divided ? "beside" : "under") + " the description (" + laid + " of " + m.count + ")",
+                            m.visible && m.count === 6 && laid === 5 && placed && Math.abs(m.width - a.columnWidth) < 0.5)
                 const big = t(0), small = t(1), g = Theme.mediaGap
                 smoke.check("media: the big tile spans two by two cells, the cells are 16:9, the big one is rounder",
                             Math.abs(big.width - (2 * small.width + g)) <= 1.5 && Math.abs(big.height - (2 * small.height + g)) <= 1.5
