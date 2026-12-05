@@ -68,7 +68,7 @@ jobs:
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'window build failed' }
           Pop-Location
-          cargo build --release --locked -p asobia-daemon -p asobia-cli
+          cargo build --release --locked -p asobia-daemon -p asobia-plugin-steam -p asobia-cli
           if ($LASTEXITCODE -ne 0) { throw 'daemon build failed' }
           .\packaging\bundle.ps1 -Zip
           if ($LASTEXITCODE -ne 0) { throw 'bundle failed' }

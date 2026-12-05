@@ -72,6 +72,29 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             // The games added by hand: the provider and the games file's
             // format, shared with the command line.
             "asobia-provider-manual",
+            // Providers in their own process: the daemon's side of the
+            // plugin protocol (the Steam plugin). The in-process Steam
+            // provider above stays as the switch back until parity is
+            // proven in daily use; then this dependency goes.
+            PLUGIN,
+        ]),
+        // The plugin protocol: both sides of it, on top of the provider
+        // contract and the line codec. No OS code (the daemon hands it a
+        // way to start programs), no storage, no provider.
+        "asobia-plugin" => Allowed::Only(&[API, "asobia-rpc"]),
+        // The Steam provider in its own process: the provider and the
+        // protocol. The daemon, the core, the platform, the store and the codec are
+        // for its parity tests only (dev-dependencies: the program uses
+        // none of them; it reaches the computer only through host calls).
+        "asobia-plugin-steam" => Allowed::Only(&[
+            API,
+            PLUGIN,
+            "asobia-provider-steam",
+            "asobia-daemon",
+            "asobia-core",
+            PLATFORM,
+            STORE,
+            "asobia-rpc",
         ]),
         // The network module is a leaf: HTTPS and nothing of Asobia's own,
         // so what it may do is all in one small crate.
@@ -83,6 +106,7 @@ fn rule_for(krate: &str) -> Option<Allowed> {
 }
 
 const NET: &str = "asobia-net";
+const PLUGIN: &str = "asobia-plugin";
 
 /// External crates that only one workspace crate may use.
 const RESTRICTED_EXTERNAL: &[(&str, &str)] = &[

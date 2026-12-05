@@ -19,7 +19,7 @@
 //! | [`health`] | [`ProviderHealth`]: `ok`, `degraded`, `needs_setup`, `unavailable`, with issues |
 //! | [`error`] | [`ProviderError`]: whole failures as stable codes |
 //! | [`ids`] | [`ProviderId`], [`ExternalId`], [`AccountId`] |
-//! | [`wire`] | every call and answer as a message, for plugins and the loop test |
+//! | [`wire`] | every call and answer as a message, for plugins (`asobia-plugin`) and the loop test |
 //! | [`loopback`] | runs a provider with every message sent through JSON |
 //! | `fake_host` | an in-memory host for tests (feature `fake-host`) |
 //!
@@ -66,6 +66,6 @@ pub use launch::{
 };
 pub use path::HostPath;
 pub use provider::{
-    AccountsReport, Capability, LibraryProvider, Permission, PlaytimeRecord, PlaytimeReport,
-    ProviderDescriptor, ScanReport, ScanRequest,
+    AccountsReport, Capability, FolderRoot, LibraryProvider, Permission, PlaytimeRecord,
+    PlaytimeReport, ProviderDescriptor, ScanReport, ScanRequest,
 };

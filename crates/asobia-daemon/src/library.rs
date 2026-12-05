@@ -2,7 +2,7 @@
 //! store, and the store becomes the list `library.list` pages through.
 //!
 //! ```text
-//! SteamProvider::scan (through LocalHost, read-only)
+//! the Steam provider's scan (in its own process or in the daemon; through LocalHost, read-only)
 //!   -> sync_steam: games, copies, accounts, Steam's play time -> asobia.db
 //!   -> Library::refresh: asobia.db -> View { version, games }
 //!   -> library.list pages over the View
@@ -28,7 +28,7 @@ use asobia_api::{
     AssetKind, CloudInfo, EntryKind, HealthState, HostApi, InstallState, LibraryProvider,
     LocalAsset, ProviderError, ProviderId, ScanRequest, StoreUserId,
 };
-use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamProvider};
+use asobia_provider_steam::STEAM_PROVIDER_ID;
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
@@ -472,7 +472,7 @@ impl SyncError {
 /// `host`.
 pub fn sync_steam(
     store: &Store,
-    steam: &SteamProvider,
+    steam: &dyn LibraryProvider,
     host: &dyn HostApi,
 ) -> Result<SyncSummary, SyncError> {
     let request = ScanRequest {
@@ -500,9 +500,10 @@ pub fn sync_steam(
             }
             for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
                 if copy.cloud != CloudInfo::default() {
-                    summary
-                        .cloud
-                        .insert(copy.external_id.0.clone(), copy.cloud.clone());
+                    summary.cloud.insert(
+                        copy.external_id.0.clone(),
+                        crate::trust::sane_cloud(&copy.cloud),
+                    );
                 }
                 let Ok(key) = GameKey::new(format!("steam-{}", copy.external_id.0)) else {
                     summary.skipped += 1;

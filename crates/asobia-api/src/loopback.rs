@@ -210,4 +210,11 @@ impl<P: LibraryProvider> LibraryProvider for LoopbackProvider<P> {
             _ => Err(ProviderError::Protocol),
         }
     }
+
+    fn change_stamp(&self, host: &dyn HostApi) -> Result<u64, ProviderError> {
+        match self.call(host, ProviderCall::ChangeStamp)? {
+            ProviderReply::ChangeStamp(stamp) => Ok(stamp),
+            _ => Err(ProviderError::Protocol),
+        }
+    }
 }

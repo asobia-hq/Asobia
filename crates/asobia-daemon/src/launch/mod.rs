@@ -44,13 +44,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_api::{HostApi, HostPath, InstallState, LibraryProvider};
+use asobia_api::{HostApi, HostPath, InstallState, LibraryProvider, ProviderId};
 use asobia_core::launch::{
     CancelFlag, Clock, EventKind, Events, GameId as CoreGameId, LaunchEvent, LaunchOptions,
     LaunchReport, LaunchRequest, Ports, PreSnapshot, Processes, SessionState, Timings, launch,
 };
 use asobia_launch_host::{
-    GameSaves, Gap, LockRefused, OsProcesses, StoreSessions, SystemClock, VaultSaves,
+    GameSaves, Gap, LockRefused, OsPlanGate, OsProcesses, StoreSessions, SystemClock, VaultSaves,
     take_game_lock,
 };
 use asobia_rpc::EventBus;
@@ -70,6 +70,7 @@ use uuid::Uuid;
 
 use crate::library::Library;
 use crate::log::Log;
+use crate::trust::TrustedRoots;
 
 pub use home::locate;
 pub use providers::Providers;
@@ -131,7 +132,16 @@ pub struct LaunchSetup {
     pub log: Arc<Log>,
     /// Where the saves of games without rules of the user's are (Steam Cloud, ludusavi).
     pub sources: Arc<SaveSources>,
+    /// What the plans of each provider may run (`plugins.rs`): the core asks before it
+    /// starts what a plan names.
+    pub plan_gates: PlanGates,
+    /// Which save roots of a copy the daemon takes (`trust.rs`).
+    pub save_roots: TrustedRoots,
 }
+
+/// The plan gate for the copies of one provider, made when a launch starts (the store
+/// client is looked up then, by the daemon itself).
+pub type PlanGates = Arc<dyn Fn(&ProviderId) -> OsPlanGate + Send + Sync>;
 
 /// The daemon's launches; see the module docs.
 pub struct Launcher {
@@ -455,11 +465,14 @@ impl Launcher {
     /// The launch thread: the pipeline to its end, then the news.
     fn run(self: Arc<Self>, launch_of: Prepared, bus: &EventBus) {
         let setup = &self.setup;
+        // The roots the daemon checked, not the ones the provider said.
+        let mut checked = launch_of.copy.record.clone();
+        checked.save_roots = (setup.save_roots)(&launch_of.copy.provider, &checked);
         let home = home::DaemonHome::new(
             setup.store.clone(),
             &setup.data_dir,
             &setup.vault_dir,
-            Some(&launch_of.copy.record),
+            Some(&checked),
             &launch_of.values,
         );
         let mut saves = VaultSaves::new(&home, launch_of.saves);
@@ -474,6 +487,7 @@ impl Launcher {
             game: launch_of.game.clone(),
             copies: launch_of.copies,
         };
+        let gate = (setup.plan_gates)(&launch_of.copy.provider);
         let ports = Ports {
             clock: setup.world.clock.as_ref(),
             processes: &mut *processes,
@@ -482,6 +496,7 @@ impl Launcher {
             events: &mut events,
             provider: launch_of.provider.as_ref(),
             host: setup.host.as_ref(),
+            plans: &gate,
         };
         let request = LaunchRequest {
             game: CoreGameId(launch_of.key.as_str().to_owned()),

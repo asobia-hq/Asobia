@@ -21,7 +21,7 @@
 //! | `launch` | the launch plan: `steam -silent steam://rungameid/<id>`, followed by install folder |
 //! | `client_log` | what Steam says about a launch, from its console log |
 //! | `scan` | puts it all together into copy records |
-//! | `watch` | `SteamProvider::change_stamp`: one cheap number that moves when what a scan reads has changed |
+//! | `watch` | the change stamp: one cheap number that moves when what a scan reads has changed |
 //! | `vdf_text` | the text KeyValues parser |
 //! | `kv` | the tree a text VDF file is read into |
 //! | `issues` | collects what went wrong; reads files into issues |
@@ -103,6 +103,64 @@ impl SteamProvider {
         Self { config }
     }
 
+    /// The Steam folder (`<root>` of the save rules), found through `host`.
+    /// The daemon asks this of the provider inside itself, with its own
+    /// host, to check what a Steam plugin says (`asobia-daemon`'s
+    /// `plugins.rs`).
+    pub fn steam_folder(&self, host: &dyn HostApi) -> Result<HostPath, ProviderError> {
+        self.find_steam(host)
+    }
+
+    /// The Steam client program its launch plans name, found through
+    /// `host`; see [`SteamProvider::steam_folder`].
+    pub fn client(&self, host: &dyn HostApi) -> Result<HostPath, ProviderError> {
+        let steam = self.find_steam(host)?;
+        launch::client_path(host, &steam)
+    }
+
+    /// The install folder of app `appid`, as Steam's own files say: the
+    /// library `libraryfolders.vdf` lists it in (any reachable library
+    /// after those), and the app's manifest's `installdir`. `None` when no
+    /// library holds a trusted manifest of it with its folder there. Like
+    /// [`SteamProvider::steam_folder`], for the daemon to check a plugin.
+    pub fn install_folder(
+        &self,
+        host: &dyn HostApi,
+        appid: &str,
+    ) -> Result<Option<HostPath>, ProviderError> {
+        use manifests::OneManifest;
+        let app = numbers::parse_id(appid).ok_or(ProviderError::NotLaunchable)?;
+        let steam = self.find_steam(host)?;
+        let mut issues = Issues::default();
+        let libraries = libraries::read_libraries(host, &steam, &mut issues);
+        // The manifest is chosen as the scan chooses it (`scan.rs`,
+        // `pick_installed_copy`), and only the chosen one's folder is looked
+        // at: a game moved to another drive, its old manifest and folder
+        // left behind, never resolves to the old place.
+        let mut good = Vec::new();
+        let mut broken_where_listed = false;
+        for library in libraries.iter().filter(|l| l.reachable) {
+            match manifests::one_manifest(host, library, app) {
+                OneManifest::Good(manifest) => good.push((library, manifest)),
+                OneManifest::Broken if library.listed_apps.contains(&app) => {
+                    broken_where_listed = true;
+                }
+                OneManifest::Broken | OneManifest::Absent => {}
+            }
+        }
+        let listed = good
+            .iter()
+            .position(|(library, _)| library.listed_apps.contains(&app));
+        let pick = match (listed, broken_where_listed) {
+            (Some(i), _) => Some(i),
+            (None, false) => Some(0),
+            (None, true) => None,
+        };
+        Ok(pick
+            .and_then(|i| good.get(i))
+            .and_then(|(library, manifest)| manifests::folder_of(host, library, manifest)))
+    }
+
     fn find_steam(&self, host: &dyn HostApi) -> Result<HostPath, ProviderError> {
         locate::find_steam(host, self.config.steam_dir.as_ref())
             .map_err(|found| not_found_error(&found))
@@ -113,7 +171,11 @@ impl LibraryProvider for SteamProvider {
     fn descriptor(&self) -> ProviderDescriptor {
         ProviderDescriptor {
             id: ProviderId(STEAM_PROVIDER_ID.to_owned()),
-            capabilities: vec![Capability::Playtime, Capability::Launch],
+            capabilities: vec![
+                Capability::Playtime,
+                Capability::Launch,
+                Capability::ChangeStamp,
+            ],
             permissions: vec![
                 Permission::ReadRegistry {
                     key: locate::steam_path_key(),
@@ -183,6 +245,12 @@ impl LibraryProvider for SteamProvider {
         let app = numbers::parse_id(&copy.external_id.0).ok_or(ProviderError::NotLaunchable)?;
         let steam = self.find_steam(host)?;
         client_log::launch_news(host, &steam, app, since)
+    }
+
+    /// Never fails: a Steam folder that is not there has a stamp too
+    /// (`watch.rs`).
+    fn change_stamp(&self, host: &dyn HostApi) -> Result<u64, ProviderError> {
+        Ok(self.stamp(host))
     }
 }
 

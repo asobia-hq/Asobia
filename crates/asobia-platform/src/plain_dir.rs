@@ -57,6 +57,9 @@ pub enum PlainDirError {
     BadName,
     #[error("plain_dir.io")]
     Io,
+    /// A listing has more entries than asked for; it stopped at the first one over.
+    #[error("plain_dir.too_many")]
+    TooMany,
 }
 
 impl PlainDirError {
@@ -70,6 +73,7 @@ impl PlainDirError {
             Self::Exists => "plain_dir.exists",
             Self::BadName => "plain_dir.bad_name",
             Self::Io => "plain_dir.io",
+            Self::TooMany => "plain_dir.too_many",
         }
     }
 }
@@ -124,7 +128,14 @@ impl PlainDir {
     /// Everything in the folder but `.` and `..`, looked at without
     /// following links.
     pub fn entries(&self) -> Result<Vec<DirEntry>, PlainDirError> {
-        self.inner.entries()
+        self.inner.entries(usize::MAX)
+    }
+
+    /// [`PlainDir::entries`], at most `max` of them: the listing stops at the first
+    /// entry over ([`PlainDirError::TooMany`]), so a huge folder costs no more than
+    /// `max` entries.
+    pub fn entries_up_to(&self, max: usize) -> Result<Vec<DirEntry>, PlainDirError> {
+        self.inner.entries(max)
     }
 
     /// Like [`PlainDir::open_beneath`], but makes each folder of `parts` that is not
@@ -481,7 +492,7 @@ mod imp {
             Err(PlainDirError::Io)
         }
 
-        pub fn entries(&self) -> Result<Vec<DirEntry>, PlainDirError> {
+        pub fn entries(&self, max: usize) -> Result<Vec<DirEntry>, PlainDirError> {
             // 64 KiB, 8-byte aligned (the records hold 64-bit fields).
             let mut buffer = vec![0u64; 8192];
             let mut out = Vec::new();
@@ -530,6 +541,9 @@ mod imp {
                         } else {
                             EntryKind::File
                         };
+                        if out.len() >= max {
+                            return Err(PlainDirError::TooMany);
+                        }
                         out.push(DirEntry {
                             name,
                             kind,
@@ -733,7 +747,7 @@ mod imp {
             }
         }
 
-        pub fn entries(&self) -> Result<Vec<DirEntry>, PlainDirError> {
+        pub fn entries(&self, max: usize) -> Result<Vec<DirEntry>, PlainDirError> {
             // SAFETY: duplicates a valid descriptor; fdopendir takes the copy.
             let copy = unsafe { libc::fcntl(self.fd.0, libc::F_DUPFD_CLOEXEC, 0) };
             if copy < 0 {
@@ -750,6 +764,7 @@ mod imp {
             // SAFETY: a valid stream.
             unsafe { libc::rewinddir(stream) };
             let mut out = Vec::new();
+            let mut too_many = false;
             loop {
                 // SAFETY: a valid stream; the entry lives until the next readdir.
                 let entry = unsafe { libc::readdir(stream) };
@@ -761,6 +776,10 @@ mod imp {
                 let Ok(text) = name.to_str() else { continue };
                 if text == "." || text == ".." {
                     continue;
+                }
+                if out.len() >= max {
+                    too_many = true;
+                    break;
                 }
                 let Ok(st) = stat_at(self.fd.0, name) else {
                     continue;
@@ -777,6 +796,9 @@ mod imp {
             }
             // SAFETY: closes the stream (and the copied descriptor) once.
             unsafe { libc::closedir(stream) };
+            if too_many {
+                return Err(PlainDirError::TooMany);
+            }
             Ok(out)
         }
 
@@ -1030,5 +1052,18 @@ mod tests {
             PlainDir::create_beneath(&root, &["file"]).err(),
             Some(PlainDirError::WrongKind)
         );
+    }
+
+    #[test]
+    fn a_listing_stops_at_the_first_entry_over_its_limit() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        for i in 0..10 {
+            std::fs::write(dir.path().join(format!("f{i}")), b"x")
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let plain = PlainDir::open_beneath(dir.path(), &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(plain.entries_up_to(3).err(), Some(PlainDirError::TooMany));
+        assert_eq!(plain.entries_up_to(10).map(|e| e.len()), Ok(10));
+        assert_eq!(plain.entries().map(|e| e.len()), Ok(10));
     }
 }

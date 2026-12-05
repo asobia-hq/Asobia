@@ -20,6 +20,7 @@ pub mod links;
 pub mod opener;
 pub mod plain_dir;
 pub mod processes;
+pub mod same_place;
 
 pub use host::LocalHost;
 pub use known_folders::{KnownFolders, asobia_data_dir, known_folders};

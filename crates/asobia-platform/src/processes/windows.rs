@@ -5,30 +5,31 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::ptr;
 use std::time::{Duration, SystemTime};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ELEVATION_REQUIRED, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA,
-    FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0,
+    FILETIME, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_FAILED,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
-#[cfg(test)]
-use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
-    JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
 use windows_sys::Win32::System::RemoteDesktop::{
@@ -38,10 +39,14 @@ use windows_sys::Win32::System::RemoteDesktop::{
 /// The most handles one `WaitForMultipleObjects` takes (`MAXIMUM_WAIT_OBJECTS`).
 const MAXIMUM_WAIT_OBJECTS: u32 = 64;
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_SUSPENDED, GetCurrentProcess, GetCurrentProcessId,
-    GetProcessTimes, OpenProcess, OpenThread, PROCESS_NAME_WIN32,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetCurrentProcessId, GetProcessTimes, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-    ResumeThread, THREAD_SUSPEND_RESUME, WaitForMultipleObjects,
+    ResumeThread, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    THREAD_SUSPEND_RESUME, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 use super::{LaunchSpec, ListedProcess, ProcessError, ProcessInfo};
@@ -418,6 +423,244 @@ impl Tree {
     }
 }
 
+// ----- plugins ----------------------------------------------------------------
+
+/// A plugin process (`processes::plugin`) and the job it was created in.
+pub(super) struct PluginChild {
+    process: OwnedHandle,
+    pid: u32,
+    job: OwnedHandle,
+}
+
+impl PluginChild {
+    pub(super) fn id(&self) -> u32 {
+        self.pid
+    }
+
+    /// Ends every process of the job (the plugin is the only one). Does not
+    /// wait: the job ends them on its own.
+    pub(super) fn kill(&mut self) {
+        // SAFETY: the job handle is open with all access; its only process
+        // is the plugin Asobia started.
+        unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
+    }
+
+    /// Waits up to `within` for the plugin to end; true if it has.
+    pub(super) fn wait(&mut self, within: Duration) -> bool {
+        let ms = u32::try_from(within.as_millis())
+            .unwrap_or(u32::MAX - 1)
+            .min(u32::MAX - 1);
+        // SAFETY: a valid process handle we own.
+        unsafe { WaitForSingleObject(self.process.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+    }
+}
+
+/// A list of process attributes for `CreateProcessW`, freed on drop.
+struct Attributes {
+    /// `usize` keeps the buffer aligned for the list.
+    buffer: Vec<usize>,
+}
+
+impl Attributes {
+    fn new(count: u32) -> io::Result<Self> {
+        let mut size = 0usize;
+        // SAFETY: asking for the size only (a null list); fails by design
+        // with "insufficient buffer" and fills `size`.
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size) };
+        let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>()).max(1)];
+        // SAFETY: `buffer` holds at least `size` writable bytes, aligned.
+        let ok = unsafe {
+            InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), count, 0, &mut size)
+        } != 0;
+        if !ok {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { buffer })
+    }
+
+    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.buffer.as_mut_ptr().cast()
+    }
+
+    /// Sets `attribute` to the handles in `value`. `value` must live until
+    /// the process is created: the list keeps a pointer to it.
+    fn set(&mut self, attribute: u32, value: &[HANDLE]) -> io::Result<()> {
+        // SAFETY: the list was initialised; `value` is a readable array of
+        // handles of exactly the size passed, and the caller keeps it alive
+        // while the list is used.
+        let ok = unsafe {
+            UpdateProcThreadAttribute(
+                self.list(),
+                0,
+                attribute as usize,
+                value.as_ptr().cast(),
+                size_of_val(value),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        } != 0;
+        if ok {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: the list was initialised by `new` and is freed once.
+        unsafe { DeleteProcThreadAttributeList(self.list()) };
+    }
+}
+
+fn inheritable(handle: HANDLE) -> io::Result<()> {
+    // SAFETY: a valid handle we own; only its inheritance flag changes.
+    let ok = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } != 0;
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Starts a plugin without a console window, **created inside** its job
+/// (`PROC_THREAD_ATTRIBUTE_JOB_LIST`): there is no moment in which it runs,
+/// or waits suspended, outside the job. It inherits exactly two handles
+/// (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`): the read end of its input and
+/// the write end of its output; its error output is none. No "app
+/// starting" cursor (`STARTF_FORCEOFFFEEDBACK`).
+///
+/// The two pipe ends are inheritable only between their making and this
+/// call. A program the daemon starts with `std::process::Command` in that
+/// moment (a game) could inherit them too; the plugin is still ended by
+/// its job, and every wait on it has a deadline.
+pub(super) fn spawn_plugin(
+    program: &Path,
+    args: &[OsString],
+    current_dir: Option<&Path>,
+    memory_limit: usize,
+) -> Result<(PluginChild, io::PipeWriter, io::PipeReader), ProcessError> {
+    let job = plugin_job(memory_limit).map_err(ProcessError::Job)?;
+    // From the first inheritable handle to the closing of the parent's
+    // copies: no other start may run (`processes::inherit_lock`).
+    let _inheriting = super::inherit_lock();
+    let (child_input, input) = io::pipe().map_err(ProcessError::Spawn)?;
+    let (output, child_output) = io::pipe().map_err(ProcessError::Spawn)?;
+    inheritable(child_input.as_raw_handle()).map_err(ProcessError::Spawn)?;
+    inheritable(child_output.as_raw_handle()).map_err(ProcessError::Spawn)?;
+    // Declared before the list: the list points at them until it is freed.
+    let handles = [child_input.as_raw_handle(), child_output.as_raw_handle()];
+    let jobs = [job.as_raw_handle()];
+    let mut attributes = Attributes::new(2).map_err(ProcessError::Spawn)?;
+    attributes
+        .set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)
+        .map_err(ProcessError::Spawn)?;
+    attributes
+        .set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)
+        .map_err(ProcessError::Job)?;
+
+    let application = wide(program.as_os_str());
+    let mut line: Vec<u16> = Vec::new();
+    line.push(u16::from(b'"'));
+    line.extend(program.as_os_str().encode_wide());
+    line.push(u16::from(b'"'));
+    for arg in args {
+        line.push(u16::from(b' '));
+        crate::background::push_windows_arg(&mut line, arg);
+    }
+    line.push(0);
+    let dir = current_dir.map(|d| wide(d.as_os_str()));
+    let startup = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES | STARTF_FORCEOFFFEEDBACK,
+            hStdInput: child_input.as_raw_handle(),
+            hStdOutput: child_output.as_raw_handle(),
+            hStdError: ptr::null_mut(),
+            ..STARTUPINFOW::default()
+        },
+        lpAttributeList: attributes.list(),
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: every string is NUL-terminated and lives for the call; the
+    // command line buffer is mutable as CreateProcessW wants; the startup
+    // structure is a STARTUPINFOEXW with an initialised attribute list whose
+    // values live until after the call; only the two listed handles are
+    // inherited; the two handles returned are ours.
+    let ok = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            line.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            1,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+            ptr::null(),
+            dir.as_ref().map_or(ptr::null(), |d| d.as_ptr()),
+            (&raw const startup).cast::<STARTUPINFOW>(),
+            &mut info,
+        )
+    } != 0;
+    if !ok {
+        return Err(spawn_error(io::Error::last_os_error()));
+    }
+    // SAFETY: both handles are fresh and ours; the thread handle is not
+    // needed and closes right here.
+    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    drop(unsafe { OwnedHandle::from_raw_handle(info.hThread) });
+    // The child's ends close here in the daemon: the plugin holds its own.
+    drop(attributes);
+    drop((child_input, child_output));
+    let child = PluginChild {
+        process,
+        pid: info.dwProcessId,
+        job,
+    };
+    Ok((child, input, output))
+}
+
+fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+    text.encode_wide().chain(Some(0)).collect()
+}
+
+fn plugin_job(memory_limit: usize) -> io::Result<OwnedHandle> {
+    // SAFETY: null attributes mean the default security and no
+    // inheritance; a null name makes an unnamed job.
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a non-null result is a fresh job handle that we own.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_JOB_MEMORY
+                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+            ActiveProcessLimit: 1,
+            ..JOBOBJECT_BASIC_LIMIT_INFORMATION::default()
+        },
+        JobMemoryLimit: memory_limit,
+        ..JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default()
+    };
+    // SAFETY: the job handle is open with all access, and `limits` is a
+    // readable struct of exactly the size passed.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    } != 0;
+    if !ok {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
+}
+
 /// A new job with one limit: children may break away on purpose.
 fn new_job() -> io::Result<OwnedHandle> {
     // SAFETY: null attributes mean the default security and no
@@ -540,6 +783,9 @@ pub(super) fn start_suspended(command: &mut Command, break_away: bool) -> io::Re
         0
     };
     command.creation_flags(CREATE_SUSPENDED | breakaway_flag);
+    // `Command` lets every inheritable handle through: not while a plugin's
+    // pipe ends are inheritable (`processes::inherit_lock`).
+    let _inheriting = super::inherit_lock();
     command.spawn()
 }
 

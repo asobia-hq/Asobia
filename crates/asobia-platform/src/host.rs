@@ -44,6 +44,8 @@ use asobia_api::{
     RegistryValue,
 };
 
+use crate::plain_dir::{EntryKind as PlainKind, PlainDir, PlainDirError};
+
 /// The host of this computer. Cheap; holds no handles.
 #[derive(Debug, Clone, Copy)]
 pub struct LocalHost {
@@ -83,6 +85,15 @@ impl LocalHost {
         Ok(path)
     }
 
+    /// Refuses names a walk beneath a root must not take: device names on
+    /// Windows (the rest `plain_dir` refuses itself).
+    fn plain_names(&self, rel: &[&str]) -> Result<(), HostError> {
+        if self.os == HostOs::Windows && rel.iter().any(|name| has_device_name(name)) {
+            return Err(HostError::InvalidPath);
+        }
+        Ok(())
+    }
+
     /// Opens a file under the same rules as [`HostApi::read_file`], for
     /// reading parts of it (a program can be gigabytes; `game_file` reads
     /// its headers and resources only).
@@ -117,6 +128,42 @@ fn io_error(error: &io::Error) -> HostError {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => HostError::NotFound,
         io::ErrorKind::PermissionDenied => HostError::AccessDenied,
         io::ErrorKind::InvalidInput => HostError::InvalidPath,
+        _ => HostError::Io,
+    }
+}
+
+/// The whole file, refused past `max_bytes` (counted while reading: one
+/// byte more than allowed tells a file that grew past the limit).
+fn read_bounded(file: fs::File, max_bytes: u64) -> Result<Vec<u8>, HostError> {
+    let meta = file.metadata().map_err(|e| io_error(&e))?;
+    if meta.len() > max_bytes {
+        return Err(HostError::TooLarge);
+    }
+    let mut out = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| io_error(&e))?;
+    if out.len() as u64 > max_bytes {
+        return Err(HostError::TooLarge);
+    }
+    Ok(out)
+}
+
+fn unix_secs(time: Option<std::time::SystemTime>) -> Option<i64> {
+    time.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+}
+
+/// A walk's failure in the host's words: a link or a name that is not
+/// plain is an invalid path, as the plain calls say for a link.
+fn plain_error(error: PlainDirError) -> HostError {
+    match error {
+        PlainDirError::NotFound => HostError::NotFound,
+        PlainDirError::Link | PlainDirError::BadName | PlainDirError::WrongKind => {
+            HostError::InvalidPath
+        }
+        PlainDirError::InUse => HostError::AccessDenied,
+        PlainDirError::TooMany => HostError::TooManyEntries,
         _ => HostError::Io,
     }
 }
@@ -182,19 +229,86 @@ impl HostApi for LocalHost {
     fn read_file(&self, path: &HostPath, max_bytes: u64) -> Result<Vec<u8>, HostError> {
         let path = self.on_disk(path)?;
         let file = os::open_regular(path)?;
-        let meta = file.metadata().map_err(|e| io_error(&e))?;
-        if meta.len() > max_bytes {
-            return Err(HostError::TooLarge);
+        read_bounded(file, max_bytes)
+    }
+
+    // The `*_within` calls walk from the root by handle (`plain_dir`): each
+    // name is opened relative to its parent's handle, any link or reparse
+    // point is refused, and the bytes come from the handle that was opened.
+    // Nothing a name spells can lead outside the root. Device names are
+    // refused as in every other call (`CON` is no file to the plugin).
+
+    fn stat_within(&self, root: &HostPath, rel: &[&str]) -> Result<FsStat, HostError> {
+        let root = self.on_disk(root)?;
+        self.plain_names(rel)?;
+        let Some((last, parents)) = rel.split_last() else {
+            PlainDir::open_beneath(root, &[]).map_err(plain_error)?;
+            return Ok(FsStat {
+                kind: EntryKind::Dir,
+                size: 0,
+                modified_unix: None,
+            });
+        };
+        let parent = PlainDir::open_beneath(root, parents).map_err(plain_error)?;
+        match parent.open_file(last) {
+            Ok(file) => {
+                let meta = file.metadata().map_err(|e| io_error(&e))?;
+                Ok(FsStat {
+                    kind: EntryKind::File,
+                    size: meta.len(),
+                    modified_unix: unix_secs(meta.modified().ok()),
+                })
+            }
+            Err(PlainDirError::WrongKind) => {
+                parent.open_child(last).map_err(plain_error)?;
+                Ok(FsStat {
+                    kind: EntryKind::Dir,
+                    size: 0,
+                    modified_unix: None,
+                })
+            }
+            Err(e) => Err(plain_error(e)),
         }
-        let mut out = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-        // One byte more than allowed tells a file that grew past the limit.
-        file.take(max_bytes.saturating_add(1))
-            .read_to_end(&mut out)
-            .map_err(|e| io_error(&e))?;
-        if out.len() as u64 > max_bytes {
-            return Err(HostError::TooLarge);
-        }
-        Ok(out)
+    }
+
+    fn list_dir_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_entries: u32,
+    ) -> Result<Vec<DirEntry>, HostError> {
+        let root = self.on_disk(root)?;
+        self.plain_names(rel)?;
+        let dir = PlainDir::open_beneath(root, rel).map_err(plain_error)?;
+        let entries = dir
+            .entries_up_to(max_entries as usize)
+            .map_err(plain_error)?;
+        Ok(entries
+            .into_iter()
+            .map(|e| DirEntry {
+                name: e.name,
+                kind: match e.kind {
+                    PlainKind::File => EntryKind::File,
+                    PlainKind::Dir => EntryKind::Dir,
+                    PlainKind::Link => EntryKind::Link,
+                    PlainKind::Other => EntryKind::Other,
+                },
+            })
+            .collect())
+    }
+
+    fn read_file_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        let root = self.on_disk(root)?;
+        self.plain_names(rel)?;
+        let (last, parents) = rel.split_last().ok_or(HostError::InvalidPath)?;
+        let parent = PlainDir::open_beneath(root, parents).map_err(plain_error)?;
+        let file = parent.open_file(last).map_err(plain_error)?;
+        read_bounded(file, max_bytes)
     }
 
     fn read_registry(&self, key: &RegistryKey) -> Result<Option<RegistryValue>, HostError> {

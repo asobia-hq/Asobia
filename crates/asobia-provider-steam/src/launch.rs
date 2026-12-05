@@ -32,6 +32,19 @@ fn client_program(os: HostOs) -> Option<&'static str> {
     }
 }
 
+/// The Steam client program in the Steam folder `steam`, if it is a file.
+pub(crate) fn client_path(host: &dyn HostApi, steam: &HostPath) -> Result<HostPath, ProviderError> {
+    let program = client_program(host.os()).ok_or(ProviderError::Unsupported)?;
+    let client = steam.join(program);
+    match host.stat(&client) {
+        Ok(stat) if stat.kind == EntryKind::File => Ok(client),
+        // Steam's folder is there but its program is not: a broken or
+        // half-removed install, the same as no Steam for a launch.
+        Ok(_) | Err(asobia_api::HostError::NotFound) => Err(ProviderError::StoreNotFound),
+        Err(cause) => Err(ProviderError::Host { cause }),
+    }
+}
+
 /// The plan for `copy`, with `steam` the Steam folder this provider found.
 pub(crate) fn launch_plan(
     host: &dyn HostApi,
@@ -48,15 +61,7 @@ pub(crate) fn launch_plan(
     if !installation.dir.is_local_absolute(os) {
         return Err(ProviderError::NotLaunchable);
     }
-    let program = client_program(os).ok_or(ProviderError::Unsupported)?;
-    let client = steam.join(program);
-    match host.stat(&client) {
-        Ok(stat) if stat.kind == EntryKind::File => {}
-        // Steam's folder is there but its program is not: a broken or
-        // half-removed install, the same as no Steam for a launch.
-        Ok(_) | Err(asobia_api::HostError::NotFound) => return Err(ProviderError::StoreNotFound),
-        Err(cause) => return Err(ProviderError::Host { cause }),
-    }
+    let client = client_path(host, steam)?;
     Ok(LaunchPlan {
         steps: vec![LaunchStep::ClientCommand {
             client,

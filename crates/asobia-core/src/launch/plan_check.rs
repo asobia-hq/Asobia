@@ -8,15 +8,17 @@
 //! matcher really uses (not a drive or file system root). Anything else is
 //! [`LaunchError::PlanInvalid`].
 //!
-//! Not checked yet (comes with the plugin host): that a `Spawn` program
-//! lies inside the copy's folder, and that a `ClientCommand` names a store
-//! client the provider is allowed to use.
+//! Then the caller's [`PlanGate`] admits the step, or not, and hands back
+//! the step that runs: a store client command it built itself (its own
+//! client program, arguments from the copy's checked id), or a `Spawn` of
+//! a provider it trusts with one (games added by hand). A plugin's plan
+//! can start nothing else.
 
 use asobia_api::{CopyRecord, HostOs, HostPath, LaunchPlan, LaunchStep, TrackingHint};
 
 use super::error::LaunchError;
 use super::journal::Tracking;
-use super::ports::Watch;
+use super::ports::{PlanGate, Watch};
 
 /// What a plan becomes once checked: the step, how to follow it, what to
 /// expect.
@@ -54,13 +56,14 @@ pub(super) fn check_plan(
     plan: &LaunchPlan,
     copy: &CopyRecord,
     os: HostOs,
+    gate: &dyn PlanGate,
 ) -> Result<Checked, LaunchError> {
     // v0.1 runs exactly one step of a kind it knows.
     let step = match plan.single_step() {
-        Some(step @ (LaunchStep::Spawn { .. } | LaunchStep::ClientCommand { .. })) => step.clone(),
+        Some(step @ (LaunchStep::Spawn { .. } | LaunchStep::ClientCommand { .. })) => step,
         _ => return Err(LaunchError::UnsupportedPlan),
     };
-    match &step {
+    match step {
         LaunchStep::Spawn { exe, cwd, .. } => {
             if !usable_program(exe, os) {
                 return Err(LaunchError::PlanInvalid { what: "exe" });
@@ -76,6 +79,10 @@ pub(super) fn check_plan(
         }
         _ => return Err(LaunchError::UnsupportedPlan),
     }
+    // From here on the step is the gate's, not the plan's.
+    let step = gate
+        .admit(step, copy)
+        .map_err(|what| LaunchError::PlanInvalid { what })?;
     let (tracking, watch) = match (&step, &plan.tracking) {
         // The tree is the game; the copy's folder is the fallback for a
         // stub that hands over, if it is one the matcher can watch (a

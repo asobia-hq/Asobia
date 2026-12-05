@@ -174,6 +174,188 @@ pub(super) fn spawn_tracked(spec: &LaunchSpec) -> Result<(Child, Tree), ProcessE
     Ok((child, Tree { group }))
 }
 
+/// A plugin process (`processes::plugin`): the leader of its own process
+/// group, so killing the group ends the plugin and anything it started that
+/// stayed in the group. No memory or process limits on Linux yet, and a
+/// child that calls `setsid` leaves the group (`docs/spec/plugins.md`).
+pub(super) struct PluginChild {
+    /// `None` once handed to the reaper (on drop).
+    child: Option<Child>,
+    /// The reaper thread, started before the plugin (see [`reaper`]).
+    reaper: std::sync::mpsc::Sender<Child>,
+    group: i32,
+    /// The leader was waited for: its pid, and with it the group id, may
+    /// belong to someone else now. Nothing is killed by id any more.
+    reaped: bool,
+}
+
+impl PluginChild {
+    pub(super) fn id(&self) -> u32 {
+        self.group.unsigned_abs()
+    }
+
+    /// Whether the leader has ended, **without** reaping it: a zombie leader
+    /// keeps the group id reserved, so a later kill of the group cannot hit
+    /// another program's group.
+    fn leader_ended(&self) -> bool {
+        if self.reaped {
+            return true;
+        }
+        // SAFETY: a plain system call on our own child; `info` is a
+        // writable siginfo; WNOWAIT leaves the child to be reaped later.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let pid = self.group as libc::id_t;
+        let done = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: `si_pid` is set by waitid for an exited child, 0 otherwise.
+        done == 0 && unsafe { info.si_pid() } != 0
+    }
+
+    /// Ends the group now. Does not wait (the process is reaped on drop).
+    pub(super) fn kill(&mut self) {
+        if self.reaped {
+            return;
+        }
+        // SAFETY: a plain system call; a negative pid names the group, which
+        // is ours while the leader is not reaped.
+        unsafe {
+            libc::kill(-self.group, libc::SIGKILL);
+        }
+    }
+
+    /// Waits up to `within` for the leader to end; true if it has.
+    pub(super) fn wait(&mut self, within: Duration) -> bool {
+        let until = std::time::Instant::now() + within;
+        loop {
+            if self.leader_ended() {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for PluginChild {
+    /// Kills what is left of the group, then hands the leader to the reaper,
+    /// so a drop never waits and never leaves a zombie behind.
+    fn drop(&mut self) {
+        self.kill();
+        self.reaped = true;
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let _ = self.reaper.send(child);
+    }
+}
+
+/// The one thread that reaps killed plugins, started with the first plugin
+/// (a plugin is not started without it, so a drop can always hand over).
+/// It looks at what it holds every 100 ms and forgets what has ended. Only
+/// a thread that started is kept: if the system refused one once, the next
+/// plugin start tries again.
+fn reaper() -> Option<std::sync::mpsc::Sender<Child>> {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::{Mutex, PoisonError};
+    static REAPER: Mutex<Option<mpsc::Sender<Child>>> = Mutex::new(None);
+    let mut kept = REAPER.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(sender) = kept.as_ref() {
+        return Some(sender.clone());
+    }
+    let (sender, children) = mpsc::channel::<Child>();
+    std::thread::Builder::new()
+        .name("plugin reaper".into())
+        .spawn(move || {
+            let mut waiting: Vec<Child> = Vec::new();
+            loop {
+                let wait = if waiting.is_empty() {
+                    Duration::from_secs(3600)
+                } else {
+                    Duration::from_millis(100)
+                };
+                match children.recv_timeout(wait) {
+                    Ok(child) => waiting.push(child),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) if waiting.is_empty() => return,
+                    Err(RecvTimeoutError::Disconnected) => {}
+                }
+                waiting.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+            }
+        })
+        .ok()?;
+    *kept = Some(sender.clone());
+    Some(sender)
+}
+
+/// Starts a plugin as the leader of a new process group, its input and
+/// output piped, its error output to nothing.
+pub(super) fn spawn_plugin(
+    program: &Path,
+    args: &[OsString],
+    current_dir: Option<&Path>,
+    _memory_limit: usize,
+) -> Result<
+    (
+        PluginChild,
+        std::process::ChildStdin,
+        std::process::ChildStdout,
+    ),
+    ProcessError,
+> {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    if let Some(dir) = current_dir {
+        command.current_dir(dir);
+    }
+    let reaper = reaper().ok_or_else(|| {
+        ProcessError::Spawn(io::Error::other(
+            "the thread that reaps plugins could not start",
+        ))
+    })?;
+    let mut child = {
+        let _inheriting = super::inherit_lock();
+        command.spawn().map_err(ProcessError::Spawn)?
+    };
+    let group = i32::try_from(child.id()).map_err(|_| {
+        ProcessError::Spawn(io::Error::other("a process id beyond the system's range"))
+    })?;
+    let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        // Dropping it kills the group and reaps the leader.
+        drop(PluginChild {
+            child: Some(child),
+            reaper,
+            group,
+            reaped: false,
+        });
+        return Err(ProcessError::Spawn(io::Error::other(
+            "the plugin's pipes were not made",
+        )));
+    };
+    let plugin = PluginChild {
+        child: Some(child),
+        reaper,
+        group,
+        reaped: false,
+    };
+    Ok((plugin, input, output))
+}
+
 /// Linux has no jobs that end their processes when the launcher exits.
 pub(super) fn outer_job_kills_games() -> bool {
     false

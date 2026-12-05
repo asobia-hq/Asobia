@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use asobia_api::{DirEntry, EntryKind, ExternalId, HostApi, Issue, IssueKind};
+use asobia_api::{DirEntry, EntryKind, ExternalId, HostApi, HostPath, Issue, IssueKind};
 
 use crate::issues::{Issues, with_vdf};
 use crate::kv::Kv;
@@ -75,6 +75,47 @@ pub(crate) fn read_manifests(
         }
     }
     out
+}
+
+/// What one library holds of one app's manifest.
+pub(crate) enum OneManifest {
+    Absent,
+    /// There, but not one to trust (the scan's issue for it).
+    Broken,
+    Good(AppManifest),
+}
+
+/// The manifest of `appid` in `library`, read alone.
+pub(crate) fn one_manifest(host: &dyn HostApi, library: &Library, appid: u32) -> OneManifest {
+    let file = library
+        .path
+        .join("steamapps")
+        .join(&format!("appmanifest_{appid}.acf"));
+    match with_vdf(host, &file, SMALL_VDF_MAX_BYTES, |tree| {
+        manifest_from(appid, tree.get("AppState"))
+    }) {
+        Ok(Some(manifest)) => OneManifest::Good(manifest),
+        Ok(None) => OneManifest::Broken,
+        Err(problem) if problem.is_not_found() => OneManifest::Absent,
+        Err(_) => OneManifest::Broken,
+    }
+}
+
+/// The folder `manifest` of `library` names, if it is there.
+pub(crate) fn folder_of(
+    host: &dyn HostApi,
+    library: &Library,
+    manifest: &AppManifest,
+) -> Option<HostPath> {
+    let folder = library
+        .path
+        .join("steamapps")
+        .join("common")
+        .join(&manifest.install_dir);
+    match host.stat(&folder) {
+        Ok(stat) if stat.kind == EntryKind::Dir => Some(folder),
+        _ => None,
+    }
 }
 
 /// `(appid, file name)` of the manifest files in a listing, by app id.

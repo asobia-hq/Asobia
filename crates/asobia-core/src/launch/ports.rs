@@ -10,13 +10,14 @@
 //! | [`Saves`] | compare with the last snapshot; take a snapshot; have the files settled | `asobia-saves` |
 //! | [`Sessions`] | the game's launch lock; session rows; play time totals | a lock file and `asobia-store` |
 //! | [`Events`] | where state changes go | the daemon's events to the window, the CLI's output |
+//! | [`PlanGate`] | which step a plan may run, built by the caller | `asobia-launch-host`'s plan gate |
 //!
 //! Adapters must keep paths out of every [`PortError`] message: messages
 //! end up in the journal, events and logs.
 
 use std::time::Duration;
 
-use asobia_api::{HostPath, LaunchStep};
+use asobia_api::{CopyRecord, HostPath, LaunchStep};
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -57,6 +58,21 @@ impl PortError {
     pub fn failed(message: impl Into<String>) -> Self {
         Self::new(PortErrorKind::Failed, message)
     }
+}
+
+/// Which step of a provider's plan may run, and in which form.
+///
+/// A plan is the provider's answer, and a provider may be a plugin in
+/// another process: its word is not enough to start a program with the
+/// user's rights. The caller decides, with the file system rather than the
+/// spelling of paths, and hands back the step to run: for a store client,
+/// one it builds itself (its own program path, its own arguments), so
+/// nothing of the plan's text reaches the command line but what it checked.
+pub trait PlanGate {
+    /// The step to run for `step` of a plan for `copy`, or the part that
+    /// is refused (`"exe"`, `"client"`), which becomes
+    /// [`LaunchError::PlanInvalid`](super::LaunchError::PlanInvalid).
+    fn admit(&self, step: &LaunchStep, copy: &CopyRecord) -> Result<LaunchStep, &'static str>;
 }
 
 /// Time, and waiting.

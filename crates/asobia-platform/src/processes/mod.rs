@@ -17,6 +17,9 @@
 //!   starts (on Windows a Job Object). This is how a game we start
 //!   ourselves is followed, including launcher stubs that start the real
 //!   game and exit.
+//! - [`PluginProcess`] starts one of Asobia's own plugin programs on a short
+//!   leash: pipes for its input and output, and on Windows a Job Object
+//!   that ends it with the daemon and lets it start nothing else.
 //! - [`ExitDetector`] turns "is something running now" answers into
 //!   "running", "exiting" and "exited", with a grace period so that a game
 //!   restarting itself does not end the session.
@@ -29,6 +32,7 @@
 mod exit;
 mod install_dir;
 mod launch;
+mod plugin;
 mod poller;
 mod quiet;
 mod tree;
@@ -60,6 +64,7 @@ use std::time::SystemTime;
 pub use exit::{ExitDetector, Presence};
 pub use install_dir::{InstallDirMatcher, MatchedBy, MatchedProcess};
 pub use launch::{LaunchArgs, LaunchEnv, LaunchSpec};
+pub use plugin::{PLUGIN_MEMORY_LIMIT, PluginPipes, PluginProcess};
 pub use poller::{FULL_LIST_AT_LEAST_EVERY, ProcessPoller, SESSIONS_RETRY_AFTER};
 pub use quiet::{QuietBackup, QuietError, QuietOs, QuietTarget, SystemQuiet, ThreadBackup};
 pub use tree::TrackedTree;
@@ -135,6 +140,20 @@ pub enum ProcessError {
 
     #[error("could not ask whether the started processes still run")]
     Query(#[source] io::Error),
+}
+
+/// Held by every start of a process that inherits handles (Windows), from the
+/// moment a handle is made inheritable until the start is over and the
+/// parent's copy is closed. A plugin's pipe ends are inheritable for that
+/// moment only; a game started at the same time (`std::process::Command`
+/// lets every inheritable handle of the daemon through) would otherwise
+/// take them along and keep the plugin's pipes open. Every start that
+/// inherits handles in Asobia goes through this crate and takes it; the
+/// background starts (`background.rs`) inherit nothing.
+pub(crate) fn inherit_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Whether a game started now would be ended by Windows when Asobia

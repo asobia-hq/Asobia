@@ -22,6 +22,7 @@ fn assert_same_answers(host: &FakeHost) {
         assert_eq!(direct.scan(host, &request), looped.scan(host, &request));
     }
     assert_eq!(direct.playtime(host), looped.playtime(host));
+    assert_eq!(direct.change_stamp(host), looped.change_stamp(host));
     if let Ok(report) = direct.scan(host, &ScanRequest::default()) {
         for copy in &report.copies {
             for since in [None, Some(ClientCursor(0)), Some(ClientCursor(u64::MAX))] {

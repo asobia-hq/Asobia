@@ -176,6 +176,17 @@ impl Store {
         Ok(())
     }
 
+    /// [`Store::close`], but waits at most `within` for the write in
+    /// progress (a disk that does not answer can hold a commit for ever).
+    /// No new work is taken either way. `Ok(false)`: the writer did not end
+    /// in time and is let go; it closes the file whenever its write ends.
+    pub fn close_within(self, within: Duration) -> Result<bool> {
+        if thread::current().id() == self.shared.writer_id {
+            return Err(StoreError::NestedWrite);
+        }
+        Ok(self.shared.shut_down_within(Some(within)))
+    }
+
     fn check_open(&self) -> Result<()> {
         if self.shared.closed.load(Ordering::Acquire) {
             Err(StoreError::Closed)
@@ -302,6 +313,12 @@ fn retry_while_busy<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
 impl Shared {
     /// Stops the writer and closes every connection. Safe to call twice.
     fn shut_down(&self) {
+        self.shut_down_within(None);
+    }
+
+    /// [`Shared::shut_down`], waiting for the writer at most `within` (all
+    /// the time it takes with `None`). False when the writer was let go.
+    fn shut_down_within(&self, within: Option<Duration>) -> bool {
         self.closed.store(true, Ordering::Release);
         // Closing the channel ends the writer's loop after the job in
         // progress; wait for it, so the file is closed when this returns.
@@ -316,15 +333,33 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        let mut ended = true;
         if let Some(writer) = writer
             && thread::current().id() != self.writer_id
         {
-            let _ = writer.join();
+            match within {
+                None => {
+                    let _ = writer.join();
+                }
+                Some(within) => {
+                    let until = std::time::Instant::now() + within;
+                    while !writer.is_finished() && std::time::Instant::now() < until {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    if writer.is_finished() {
+                        let _ = writer.join();
+                    } else {
+                        // Let go: it ends with its write, nobody waits for it.
+                        ended = false;
+                    }
+                }
+            }
         }
         self.readers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        ended
     }
 }
 

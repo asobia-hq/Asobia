@@ -163,3 +163,51 @@ fn close_stops_every_clone_and_releases_the_file() {
     let reopened = Store::open(&moved).unwrap();
     assert_eq!(reopened.read(|r| r.games()).unwrap().len(), 1);
 }
+
+/// A write held up (a disk that does not answer) never holds up a close
+/// with a time limit: the writer is let go, no new work is taken.
+#[test]
+fn a_close_with_a_limit_lets_a_stuck_write_go() {
+    let temp = TempStore::new();
+    let store = temp.store.clone();
+    let started = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&started);
+    let writer = store.clone();
+    let stuck = thread::spawn(move || {
+        writer.write(move |_| {
+            flag.store(true, Ordering::Release);
+            thread::sleep(std::time::Duration::from_secs(2));
+            Ok(())
+        })
+    });
+    while !started.load(Ordering::Acquire) {
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let asked = std::time::Instant::now();
+    let other = store.clone();
+    assert_eq!(
+        store
+            .close_within(std::time::Duration::from_millis(100))
+            .ok(),
+        Some(false)
+    );
+    assert!(asked.elapsed() < std::time::Duration::from_secs(1));
+    assert!(matches!(
+        put_game_with_ids(&other, "late".into()),
+        Err(StoreError::Closed)
+    ));
+    let _ = stuck.join();
+}
+
+#[test]
+fn a_close_with_a_limit_ends_cleanly_when_nothing_is_stuck() {
+    let temp = TempStore::new();
+    put_game_with_ids(&temp.store, "one".into()).unwrap();
+    assert_eq!(
+        temp.store
+            .clone()
+            .close_within(std::time::Duration::from_secs(5))
+            .ok(),
+        Some(true)
+    );
+}

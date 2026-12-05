@@ -7,6 +7,8 @@
 //! | `--steam-dir <folder>` | `ASOBIA_STEAM_DIR` | found by the Steam provider (registry, usual places) |
 //! | | `ASOBIA_VAULT` | `vault` in the data folder (as for the command line): where launches keep the copies of the saves |
 //! | `--linger-ms <n>` | | 30000: how long the daemon stays without any client |
+//! | | `ASOBIA_STEAM_PROVIDER` | `plugin`: the Steam provider runs in its own process (`asobia-plugin-steam`, `docs/spec/plugins.md`); `in-process`: inside the daemon, as before |
+//! | | `ASOBIA_PLUGIN_DIR` | the daemon's own folder: where plugin programs are |
 //!
 //! Options win over variables. The window passes `--channel` only when it
 //! was given a channel of its own; the variables reach the daemon because
@@ -39,6 +41,19 @@ pub struct Config {
     pub linger: Duration,
     pub hello_within: Duration,
     pub max_connections: usize,
+    /// Where the Steam provider runs.
+    pub steam_runs: SteamRuns,
+}
+
+/// Where the Steam provider runs (`ASOBIA_STEAM_PROVIDER`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SteamRuns {
+    /// Inside the daemon: the way before plugins, kept as the switch back.
+    InProcess,
+    /// In its own process, the program `asobia-plugin-steam` in `dir` (or
+    /// next to the daemon's own program). When the program is not there, the
+    /// daemon says so in its log and runs Steam inside itself.
+    Plugin { dir: Option<PathBuf> },
 }
 
 /// Why the options were refused. Never holds a value given (it may be a
@@ -51,6 +66,8 @@ pub enum ConfigError {
     NotAbsolute(&'static str),
     #[error("--linger-ms must be a number of milliseconds")]
     BadLinger,
+    #[error("ASOBIA_STEAM_PROVIDER must be `plugin` or `in-process`")]
+    BadSteamProvider,
     #[error("this computer does not say where the Asobia data folder is; use --data-dir")]
     NoDataDir,
     #[error("channel: {}", .0.kind())]
@@ -101,6 +118,19 @@ impl Config {
             .filter(|dir| !dir.is_empty())
             .map(|dir| absolute(dir, "ASOBIA_VAULT"))
             .transpose()?;
+        let steam_runs = match env("ASOBIA_STEAM_PROVIDER")
+            .as_ref()
+            .and_then(|v| v.to_str())
+        {
+            None | Some("") | Some("plugin") => SteamRuns::Plugin {
+                dir: env("ASOBIA_PLUGIN_DIR")
+                    .filter(|dir| !dir.is_empty())
+                    .map(|dir| absolute(dir, "ASOBIA_PLUGIN_DIR"))
+                    .transpose()?,
+            },
+            Some("in-process") => SteamRuns::InProcess,
+            Some(_) => return Err(ConfigError::BadSteamProvider),
+        };
         Ok(Config {
             channel,
             data_dir,
@@ -109,6 +139,7 @@ impl Config {
             linger,
             hello_within: HELLO_WITHIN,
             max_connections: MAX_CONNECTIONS,
+            steam_runs,
         })
     }
 }
@@ -155,10 +186,51 @@ mod tests {
         assert_eq!(config.data_dir, dir);
         assert_eq!(config.linger, Duration::from_millis(5));
         assert_eq!((config.steam_dir, config.vault_dir), (None, None));
+        assert_eq!(config.steam_runs, SteamRuns::Plugin { dir: None });
         // The variable's relative folder is refused, without echoing it.
         let err = Config::from_args(args(&[]), env).unwrap_err();
         assert!(matches!(err, ConfigError::NotAbsolute("--data-dir")));
         assert!(!err.to_string().contains("relative"));
+    }
+
+    #[test]
+    fn steam_runs_in_its_own_process_unless_told_otherwise() {
+        let dir = std::env::temp_dir();
+        let with = |provider: &'static str, plugins: Option<OsString>| {
+            let dir = dir.clone();
+            Config::from_args(
+                args(&["--data-dir", dir.to_str().unwrap()]),
+                move |name| match name {
+                    "ASOBIA_STEAM_PROVIDER" => Some(OsString::from(provider)),
+                    "ASOBIA_PLUGIN_DIR" => plugins.clone(),
+                    _ => None,
+                },
+            )
+        };
+        assert_eq!(
+            with("in-process", None).unwrap().steam_runs,
+            SteamRuns::InProcess
+        );
+        assert_eq!(
+            with("plugin", Some(dir.clone().into_os_string()))
+                .unwrap()
+                .steam_runs,
+            SteamRuns::Plugin {
+                dir: Some(dir.clone())
+            }
+        );
+        assert_eq!(
+            with("", None).unwrap().steam_runs,
+            SteamRuns::Plugin { dir: None }
+        );
+        assert!(matches!(
+            with("both", None),
+            Err(ConfigError::BadSteamProvider)
+        ));
+        assert!(matches!(
+            with("plugin", Some("relative".into())),
+            Err(ConfigError::NotAbsolute("ASOBIA_PLUGIN_DIR"))
+        ));
     }
 
     #[test]

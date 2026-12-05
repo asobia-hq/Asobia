@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use asobia_api::HostPath;
 use asobia_daemon::library::{Library, sync_steam};
-use asobia_daemon::{Config, NoQuiet, Outcome, Outside, run_with};
+use asobia_daemon::{Config, NoQuiet, Outcome, Outside, SteamRuns, run_with};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::LocalHost;
 use asobia_platform::background::{Background, spawn_background};
@@ -300,6 +300,7 @@ fn setup(tag: &str) -> Setup {
         linger: Duration::from_secs(60),
         hello_within: Duration::from_secs(5),
         max_connections: 16,
+        steam_runs: SteamRuns::InProcess,
     };
     Setup {
         _root: root,

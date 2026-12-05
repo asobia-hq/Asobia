@@ -2,7 +2,7 @@
 //! moved in Steam, or a new account, shows up without a restart.
 //!
 //! ```text
-//! every poll:  SteamProvider::change_stamp (listings and stats, no file contents)
+//! every poll:  the Steam provider's change_stamp (listings and stats, no file contents)
 //!   │ moved?  ── no ──> nothing (the common case, a few ms)
 //!   │ yes: wait until it stops moving (settle), at most one scan per gap
 //!   v
@@ -24,12 +24,12 @@
 //! once and, if Steam changed meanwhile, rescans after the usual settle wait.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use asobia_api::LibraryProvider;
 use asobia_platform::LocalHost;
-use asobia_provider_steam::SteamProvider;
 use asobia_store::Store;
 
 use crate::library::Library;
@@ -72,10 +72,13 @@ pub trait LiveWorld: Send + Sync {
     fn ready(&self) -> bool;
     /// A launch is live: the watch sleeps.
     fn playing(&self) -> bool;
-    /// The provider's change stamp (`SteamProvider::change_stamp`).
-    fn stamp(&self) -> u64;
-    /// Scans again and, when the library changed, says so (`library.changed`).
-    fn rescan(&self);
+    /// The provider's change stamp (`LibraryProvider::change_stamp`), `None` when the
+    /// provider gave none (its process is down or refused the call): nothing is judged
+    /// then, the next poll asks again.
+    fn stamp(&self) -> Option<u64>;
+    /// Scans again and, when the library changed, says so (`library.changed`). False when
+    /// the scan failed: the change is then still waiting, and is tried again later.
+    fn rescan(&self) -> bool;
 }
 
 /// When to scan: a stamp that differs from the last scanned one, once it has stopped
@@ -83,12 +86,14 @@ pub trait LiveWorld: Send + Sync {
 #[derive(Debug)]
 pub struct Settle {
     timing: LiveTiming,
-    /// The stamp the library was last scanned at.
-    known: u64,
+    /// The stamp of the last scan that worked, if any: with none, any stamp is a change.
+    known: Option<u64>,
     /// The stamp that differs from `known`: its value, when a change was first seen since
     /// the last scan, and when the stamp last moved.
     pending: Option<Pending>,
     last_scan: Option<Instant>,
+    /// Scans that failed in a row: each doubles the gap before the next try.
+    failures: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,19 +104,21 @@ struct Pending {
 }
 
 impl Settle {
-    /// `known`: the stamp taken before the scan the library came from.
-    pub fn new(timing: LiveTiming, known: u64) -> Self {
+    /// `known`: the stamp taken before the scan the library came from, if that scan
+    /// worked.
+    pub fn new(timing: LiveTiming, known: Option<u64>) -> Self {
         Self {
             timing,
             known,
             pending: None,
             last_scan: None,
+            failures: 0,
         }
     }
 
     /// Looks at a new stamp; true when the library should be scanned now.
     pub fn observe(&mut self, now: Instant, stamp: u64) -> bool {
-        if stamp == self.known {
+        if Some(stamp) == self.known {
             self.pending = None;
             return false;
         }
@@ -126,17 +133,29 @@ impl Settle {
         self.pending = Some(pending);
         let settled = now.saturating_duration_since(pending.stable_since) >= self.timing.settle;
         let overdue = now.saturating_duration_since(pending.first) >= self.timing.max_wait;
+        let gap = self
+            .timing
+            .min_gap
+            .saturating_mul(1 << self.failures.min(5));
         let gap_kept = self
             .last_scan
-            .is_none_or(|at| now.saturating_duration_since(at) >= self.timing.min_gap);
+            .is_none_or(|at| now.saturating_duration_since(at) >= gap);
         (settled || overdue) && gap_kept
     }
 
     /// The scan that `stamp` (taken **before** it) led to is done.
     pub fn scanned(&mut self, now: Instant, stamp: u64) {
-        self.known = stamp;
+        self.known = Some(stamp);
         self.pending = None;
         self.last_scan = Some(now);
+        self.failures = 0;
+    }
+
+    /// The scan failed: the stamp is not taken as seen, so the change stays and is
+    /// scanned again, after `min_gap`, then twice as long each time (up to 32 times).
+    pub fn failed(&mut self, now: Instant) {
+        self.last_scan = Some(now);
+        self.failures = self.failures.saturating_add(1);
     }
 
     /// A launch began: what was waiting is forgotten, the first look after it starts the
@@ -153,7 +172,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn new(timing: LiveTiming, known: u64) -> Self {
+    pub fn new(timing: LiveTiming, known: Option<u64>) -> Self {
         Self {
             settle: Settle::new(timing, known),
             timing,
@@ -169,10 +188,15 @@ impl Watch {
             self.settle.paused();
             return self.timing.poll_playing;
         }
-        let stamp = world.stamp();
+        let Some(stamp) = world.stamp() else {
+            return self.timing.poll;
+        };
         if self.settle.observe(now, stamp) {
-            world.rescan();
-            self.settle.scanned(now, stamp);
+            if world.rescan() {
+                self.settle.scanned(now, stamp);
+            } else {
+                self.settle.failed(now);
+            }
         }
         self.timing.poll
     }
@@ -180,7 +204,8 @@ impl Watch {
 
 /// The daemon's side of the watch: Steam's files, the library and what says "playing".
 pub struct SteamWorld {
-    pub steam: SteamProvider,
+    /// In its own process or in the daemon (`ASOBIA_STEAM_PROVIDER`, `config.rs`).
+    pub steam: Arc<dyn LibraryProvider>,
     pub host: LocalHost,
     pub store: Store,
     pub library: Arc<Library>,
@@ -202,31 +227,40 @@ impl LiveWorld for SteamWorld {
         (self.playing)()
     }
 
-    fn stamp(&self) -> u64 {
-        self.steam.change_stamp(&self.host)
+    fn stamp(&self) -> Option<u64> {
+        steam_stamp(self.steam.as_ref(), &self.host)
     }
 
-    fn rescan(&self) {
+    fn rescan(&self) -> bool {
         let before = self.library.view().version;
-        scan_steam(
+        let scanned = scan_steam(
             &self.store,
-            &self.steam,
+            self.steam.as_ref(),
             &self.host,
             &self.sources,
             &self.log,
         );
+        if !scanned {
+            return false;
+        }
         note_known_saves(&self.store, &self.data_dir, &self.sources, &self.library);
         if let Err(e) = self.library.refresh() {
             self.log
                 .line(&format!("cannot read the library: {}", e.key()));
-            return;
+            return false;
         }
         // The version moves only when the games differ: no change, no event.
         if self.library.view().version != before {
             self.log.line("the library changed: telling the windows");
             (self.announce)();
         }
+        true
     }
+}
+
+/// The Steam provider's stamp; `None` when it gave none.
+pub fn steam_stamp(steam: &dyn LibraryProvider, host: &LocalHost) -> Option<u64> {
+    steam.change_stamp(host).ok()
 }
 
 /// A flag the watch's thread sleeps on, so stopping does not wait for a poll.
@@ -260,17 +294,49 @@ impl Stop {
 pub struct Live {
     stop: Arc<Stop>,
     thread: Option<JoinHandle<()>>,
+    /// Set by the thread as it ends, however it ends.
+    ended: Arc<(Mutex<bool>, Condvar)>,
+}
+
+/// Tells [`Live::shutdown`] the thread is over, also when it returns early.
+struct Ending(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        if let Ok(mut ended) = self.0.0.lock() {
+            *ended = true;
+        }
+        self.0.1.notify_all();
+    }
 }
 
 impl Live {
-    /// Starts the thread. `known`: the stamp taken before the library's first scan.
-    /// `None` when the thread cannot start (the library then stays as scanned).
-    pub fn start(world: Arc<dyn LiveWorld>, timing: LiveTiming, known: u64) -> Option<Self> {
+    /// Starts the thread. `known`: the stamp taken before the library's first scan, set by
+    /// the scan's own thread (so asking a provider in its own process for it never holds up
+    /// the daemon's start) once that scan and the view's refresh worked; `None` in it, or
+    /// never set, means nothing was seen yet, and the first stamp the provider gives is a
+    /// change. The watch begins once the first scan is in. `None` when the thread cannot
+    /// start (the library then stays as scanned).
+    pub fn start(
+        world: Arc<dyn LiveWorld>,
+        timing: LiveTiming,
+        known: Arc<OnceLock<Option<u64>>>,
+    ) -> Option<Self> {
         let stop = Arc::new(Stop::default());
         let thread_stop = Arc::clone(&stop);
+        let ended = Arc::new((Mutex::new(false), Condvar::new()));
+        let ending = Ending(Arc::clone(&ended));
         let thread = thread::Builder::new()
             .name("library watch".into())
             .spawn(move || {
+                let _ending = ending;
+                // Until the first scan is in, `known` may not be set yet.
+                while !world.ready() {
+                    if thread_stop.sleep(timing.poll) {
+                        return;
+                    }
+                }
+                let known = known.get().copied().flatten();
                 let mut watch = Watch::new(timing, known);
                 loop {
                     let wait = watch.tick(Instant::now(), world.as_ref());
@@ -283,21 +349,39 @@ impl Live {
         Some(Self {
             stop,
             thread: Some(thread),
+            ended,
         })
     }
 
-    /// Ends the watch and waits for a scan in progress.
-    pub fn shutdown(&mut self) {
+    /// Ends the watch and waits up to `within` for a scan in progress. False when the
+    /// thread did not end in time (a scan stuck on a disk that does not answer): it is
+    /// then let go, never waited for again.
+    pub fn shutdown(&mut self, within: Duration) -> bool {
         self.stop.stop();
-        if let Some(thread) = self.thread.take() {
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        let ended = match self.ended.0.lock() {
+            Ok(ended) => self
+                .ended
+                .1
+                .wait_timeout_while(ended, within, |ended| !*ended)
+                .is_ok_and(|(ended, _)| *ended),
+            Err(_) => false,
+        };
+        if ended {
             let _ = thread.join();
         }
+        ended
     }
 }
 
+/// How long dropping a [`Live`] waits for its thread.
+const DROP_WAIT: Duration = Duration::from_secs(5);
+
 impl Drop for Live {
     fn drop(&mut self) {
-        self.shutdown();
+        self.shutdown(DROP_WAIT);
     }
 }
 
@@ -324,6 +408,8 @@ mod tests {
         not_ready: AtomicBool,
         scans: AtomicUsize,
         stamps_taken: AtomicUsize,
+        /// Every scan fails.
+        failing: AtomicBool,
     }
 
     impl LiveWorld for World {
@@ -333,12 +419,13 @@ mod tests {
         fn playing(&self) -> bool {
             self.playing.load(Ordering::Relaxed)
         }
-        fn stamp(&self) -> u64 {
+        fn stamp(&self) -> Option<u64> {
             self.stamps_taken.fetch_add(1, Ordering::Relaxed);
-            self.stamp.load(Ordering::Relaxed)
+            Some(self.stamp.load(Ordering::Relaxed))
         }
-        fn rescan(&self) {
+        fn rescan(&self) -> bool {
             self.scans.fetch_add(1, Ordering::Relaxed);
+            !self.failing.load(Ordering::Relaxed)
         }
     }
 
@@ -364,9 +451,31 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_scan_is_tried_again_later_and_less_often() {
+        let (world, start) = (World::default(), Instant::now());
+        world.failing.store(true, Ordering::Relaxed);
+        let mut watch = Watch::new(timing(), Some(0));
+        // A change at 0 s: settled at 10 s, then retried after 30, 60, 120, ... s.
+        run(&mut watch, &world, start, 300, |_| 1);
+        let failed = scans(&world);
+        assert!((3..=5).contains(&failed), "{failed} tries in 300 s");
+        // Once a scan works, the change is taken as seen and nothing more runs.
+        world.failing.store(false, Ordering::Relaxed);
+        run(
+            &mut watch,
+            &world,
+            start + Duration::from_secs(305),
+            1200,
+            |_| 1,
+        );
+        let after = scans(&world);
+        assert_eq!(after, failed + 1, "one good scan, then quiet");
+    }
+
+    #[test]
     fn nothing_changes_nothing_is_scanned() {
         let (world, start) = (World::default(), Instant::now());
-        let mut watch = Watch::new(timing(), 0);
+        let mut watch = Watch::new(timing(), Some(0));
         run(&mut watch, &world, start, 600, |_| 0);
         assert_eq!(scans(&world), 0);
     }
@@ -374,7 +483,7 @@ mod tests {
     #[test]
     fn a_change_is_scanned_once_it_has_held_for_the_settle_time() {
         let (world, start) = (World::default(), Instant::now());
-        let mut watch = Watch::new(timing(), 0);
+        let mut watch = Watch::new(timing(), Some(0));
         // The stamp moves at 20 s and holds.
         run(&mut watch, &world, start, 25, |t| u64::from(t >= 20));
         assert_eq!(scans(&world), 0, "5 s after the change: too early");
@@ -399,7 +508,7 @@ mod tests {
     #[test]
     fn a_burst_of_twenty_rewrites_is_one_scan() {
         let (world, start) = (World::default(), Instant::now());
-        let mut watch = Watch::new(timing(), 0);
+        let mut watch = Watch::new(timing(), Some(0));
         // A new stamp at every poll for 100 s: it never holds for the settle time, so
         // nothing is scanned until the rewrites stop.
         run(&mut watch, &world, start, 100, |t| t / 5 + 1);
@@ -417,7 +526,7 @@ mod tests {
     #[test]
     fn a_change_that_never_settles_is_scanned_at_most_every_gap() {
         let (world, start) = (World::default(), Instant::now());
-        let mut watch = Watch::new(timing(), 0);
+        let mut watch = Watch::new(timing(), Some(0));
         // A download: a new stamp at every poll, for ten minutes (120 polls). Overdue
         // after 120 s, then once per 30 s gap.
         run(&mut watch, &world, start, 600, |t| t + 1);
@@ -428,7 +537,7 @@ mod tests {
     #[test]
     fn a_second_change_right_after_a_scan_waits_for_the_gap() {
         let (world, start) = (World::default(), Instant::now());
-        let mut watch = Watch::new(timing(), 0);
+        let mut watch = Watch::new(timing(), Some(0));
         run(&mut watch, &world, start, 15, |_| 1);
         assert_eq!(scans(&world), 1, "scanned at 10 s");
         // Another change at 20 s, settled by 30 s, but the gap ends at 40 s.
@@ -453,7 +562,7 @@ mod tests {
     #[test]
     fn nothing_is_looked_at_while_a_launch_is_live_and_it_catches_up_after() {
         let (world, start) = (World::default(), Instant::now());
-        let mut watch = Watch::new(timing(), 0);
+        let mut watch = Watch::new(timing(), Some(0));
         world.playing.store(true, Ordering::Relaxed);
         run(&mut watch, &world, start, 300, |_| 7);
         assert_eq!(world.stamps_taken.load(Ordering::Relaxed), 0, "no look");
@@ -484,7 +593,7 @@ mod tests {
     fn nothing_is_looked_at_before_the_first_scan_is_in() {
         let (world, start) = (World::default(), Instant::now());
         world.not_ready.store(true, Ordering::Relaxed);
-        let mut watch = Watch::new(timing(), 0);
+        let mut watch = Watch::new(timing(), Some(0));
         run(&mut watch, &world, start, 100, |_| 5);
         assert_eq!(world.stamps_taken.load(Ordering::Relaxed), 0);
     }
@@ -493,7 +602,7 @@ mod tests {
     fn a_change_during_the_scan_is_seen_by_the_next_look() {
         // The stamp is taken before the scan and kept as the known one, so a change that
         // lands during the scan differs from it.
-        let mut settle = Settle::new(timing(), 0);
+        let mut settle = Settle::new(timing(), Some(0));
         let t0 = Instant::now();
         assert!(!settle.observe(t0, 1));
         assert!(settle.observe(t0 + Duration::from_secs(10), 1));
@@ -502,12 +611,57 @@ mod tests {
         assert!(settle.observe(t0 + Duration::from_secs(40), 2));
     }
 
+    /// A provider stuck in a call (a disk that does not answer) never holds up the
+    /// daemon's stop: the watch is let go after the wait.
+    #[test]
+    fn a_watch_stuck_in_a_call_is_let_go_at_shutdown() {
+        struct Stuck;
+        impl LiveWorld for Stuck {
+            fn ready(&self) -> bool {
+                true
+            }
+            fn playing(&self) -> bool {
+                false
+            }
+            fn stamp(&self) -> Option<u64> {
+                std::thread::sleep(Duration::from_secs(10));
+                None
+            }
+            fn rescan(&self) -> bool {
+                true
+            }
+        }
+        let mut live = Live::start(
+            Arc::new(Stuck),
+            LiveTiming::default(),
+            Arc::new(OnceLock::new()),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let asked = Instant::now();
+        assert!(!live.shutdown(Duration::from_millis(200)));
+        assert!(asked.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn nothing_seen_yet_makes_the_first_stamp_a_change_and_no_stamp_judges_nothing() {
+        let (world, start) = (World::default(), Instant::now());
+        let mut watch = Watch::new(timing(), None);
+        run(&mut watch, &world, start, 60, |_| 7);
+        assert_eq!(
+            scans(&world),
+            1,
+            "the first stamp after a failed first scan"
+        );
+    }
+
     #[test]
     fn the_thread_stops_at_once() {
         let world = Arc::new(World::default());
         let started = Instant::now();
-        let mut live = Live::start(world, LiveTiming::default(), 0).unwrap();
-        live.shutdown();
+        let mut live =
+            Live::start(world, LiveTiming::default(), Arc::new(OnceLock::new())).unwrap();
+        assert!(live.shutdown(Duration::from_secs(4)));
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 }

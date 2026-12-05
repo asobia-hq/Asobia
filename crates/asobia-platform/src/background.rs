@@ -17,6 +17,13 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+/// Appends one argument to a Windows command line, quoted as the C runtime
+/// reads it back. Shared with the plugin processes (`processes::plugin`).
+#[cfg(windows)]
+pub(crate) fn push_windows_arg(line: &mut Vec<u16>, arg: &std::ffi::OsStr) {
+    os::push_arg(line, arg);
+}
+
 /// A process started by [`spawn_background`].
 pub struct Background {
     inner: os::Child,

@@ -31,7 +31,8 @@
 //!
 //! | Module | What it does |
 //! |---|---|
-//! | `config` | options and variables: channel, data folder, Steam folder |
+//! | `config` | options and variables: channel, data folder, Steam folder, where Steam runs |
+//! | `plugins` | the Steam provider in its own process (`asobia-plugin-steam`) or inside the daemon; its manifest |
 //! | `serve` | one run: the channel, the threads, the hello deadline, the idle stop |
 //! | `library` | Steam scan into the store, and the store into the served list |
 //! | `live` | the library kept up to date: a cheap poll of what Steam's files say, a rescan once it settles, `library.changed` |
@@ -47,6 +48,7 @@
 //! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing; `game.about`: the store's text (`trailers/store/about.rs`) |
 //! | `plain_text` | the store's HTML as plain text, bounded (`game.about`) |
 //! | `settings` | `settings.get` / `settings.set`: the allowlist's keys in the database; the network switch of trailers |
+//! | `trust` | what the daemon takes of a provider's word about saves: `<root>`, `<base>`, Steam Cloud entries, account ids |
 //! | `log` | `logs/daemon.log`, lines without paths, titles or account names |
 
 #![forbid(unsafe_code)]
@@ -65,13 +67,15 @@ pub mod ludusavi_index;
 pub mod manual;
 pub mod methods;
 pub mod plain_text;
+pub mod plugins;
 pub mod quiet;
 pub mod save_sources;
 pub mod serve;
 pub mod settings;
 pub mod trailers;
+pub mod trust;
 
-pub use config::Config;
+pub use config::{Config, SteamRuns};
 pub use launch::LaunchWorld;
 pub use quiet::NoQuiet;
 pub use serve::{Outcome, Outside, run, run_until, run_with, run_with_launch};

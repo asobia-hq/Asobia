@@ -19,17 +19,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_api::HostPath;
+use asobia_api::LibraryProvider;
 use asobia_net::{Fetch, HttpsClient};
 use asobia_platform::LocalHost;
 use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_redirect};
 use asobia_platform::opener::{Opener, SystemOpener};
 use asobia_platform::processes::{QuietOs, SystemQuiet};
-use asobia_provider_steam::{SteamConfig, SteamProvider};
 use asobia_rpc::methods::events::{LibraryChanged, LibraryChangedEvent};
 use asobia_rpc::methods::library::Protection;
 use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
@@ -38,7 +37,7 @@ use asobia_store::Store;
 use crate::config::Config;
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
 use crate::library::{Library, sync_steam};
-use crate::live::{Live, LiveTiming, SteamWorld};
+use crate::live::{Live, LiveTiming, SteamWorld, steam_stamp};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
@@ -55,6 +54,13 @@ pub const SERVER_NAME: &str = "asobia-daemon";
 
 /// How long stopping waits for the connections to end.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
+
+/// The whole stop's budget: every wait of the stop comes out of it.
+const STOP_WITHIN: Duration = Duration::from_secs(10);
+
+/// The least a step of the stop is given when the budget is spent, so the
+/// last steps still get their chance to end cleanly.
+const LAST_WAIT: Duration = Duration::from_millis(500);
 
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,13 +150,11 @@ pub fn run_with_launch(
         Ok(n) => log.line(&format!("library from the last run: {n} games")),
         Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
     }
-    let steam = match steam_provider(config.steam_dir.as_deref()) {
-        Some(steam) => steam,
-        None => {
-            log.line("the Steam folder given is not usable text; Steam is searched instead");
-            SteamProvider::new(SteamConfig::default())
-        }
-    };
+    // In its own process unless the config says otherwise (`plugins.rs`).
+    let crate::plugins::Steam {
+        provider: steam,
+        plugin: steam_plugin,
+    } = crate::plugins::steam_parts(&config.steam_runs, config.steam_dir.as_deref(), &log);
     let manual = Arc::new(ManualGames::new(
         &config.data_dir,
         store.clone(),
@@ -158,7 +162,7 @@ pub fn run_with_launch(
     ));
     // The providers whose games the daemon launches: one line each.
     let providers = Providers::new(vec![
-        Arc::new(steam.clone()),
+        Arc::clone(&steam),
         // The games added by hand, as the games file says now.
         Arc::new(ManualLaunches::new(Arc::clone(&manual))),
     ]);
@@ -175,16 +179,20 @@ pub fn run_with_launch(
         world,
         sources: Arc::clone(&sources),
         log: Arc::clone(&log),
+        plan_gates: crate::plugins::plan_gates(config.steam_dir.as_deref(), host),
+        save_roots: crate::trust::trusted_roots(config.steam_dir.as_deref(), host),
     }));
     // Once the first scan is in (it brings the Steam account ids the placeholders need):
     // restores a crash cut off are settled, so no game stays refused.
     let recovering = Arc::clone(&launcher);
-    // Taken before the first scan, so a change that lands during it is seen afterwards.
-    let first_stamp = steam.change_stamp(&host);
-    let watched_steam = steam.clone();
+    // Taken before the first scan, so a change that lands during it is seen afterwards. The
+    // scan's thread takes it: Steam may be a plugin to start first, and the channel must
+    // not wait for that.
+    let first_stamp = Arc::new(OnceLock::new());
+    let watched_steam = Arc::clone(&steam);
     spawn_scan(
         store.clone(),
-        steam,
+        (steam, Arc::clone(&first_stamp)),
         host,
         Arc::clone(&manual),
         Arc::clone(&library),
@@ -279,8 +287,11 @@ pub fn run_with_launch(
     let Ok(accepting) = accepting else {
         log.line("cannot start the accept thread");
         quiet.shutdown();
+        if let Some(plugin) = &steam_plugin {
+            plugin.shutdown();
+        }
         if let Some(live) = live.as_mut() {
-            live.shutdown();
+            live.shutdown(CLOSE_WAIT);
         }
         let _ = store.close();
         return Outcome::Failed("daemon.thread");
@@ -289,21 +300,42 @@ pub fn run_with_launch(
     watch(config, &connections, &log, stop, &|| launcher.busy());
 
     stopper.stop();
-    if let Some(live) = live.as_mut() {
-        live.shutdown();
+    // Every wait of the stop comes out of one budget, so a disk that does not
+    // answer can hold the stop up only that long, whatever it holds.
+    let stop_by = Instant::now() + STOP_WITHIN;
+    let left = || {
+        stop_by
+            .saturating_duration_since(Instant::now())
+            .max(LAST_WAIT)
+    };
+    // The plugin first: a call stuck in it would hold the library watch, and
+    // the launches' plans, until its time ran out.
+    if let Some(plugin) = &steam_plugin {
+        plugin.shutdown();
     }
-    if !launcher.stop_all(CLOSE_WAIT) {
+    if let Some(live) = live.as_mut()
+        && !live.shutdown(CLOSE_WAIT.min(left()))
+    {
+        log.line(
+            "the library watch did not end in time (a scan held by a disk?); stopping without it",
+        );
+    }
+    if !launcher.stop_all(CLOSE_WAIT.min(left())) {
         log.line("stopping while a launch did not let go of its game in time");
     }
     // Steam's helpers are put back whatever the games did.
     quiet.shutdown();
     let _ = accepting.join();
     connections.close_all();
-    if !connections.wait_empty(CLOSE_WAIT) {
+    if !connections.wait_empty(CLOSE_WAIT.min(left())) {
         log.line("stopping with connections that did not end in time");
     }
-    if let Err(e) = store.close() {
-        log.line(&format!("closing the database failed: {}", e.key()));
+    // The database last, with what is left: a commit held by a disk that does
+    // not answer is let go (the file closes when it ends), never waited for.
+    match store.close_within(left()) {
+        Ok(true) => {}
+        Ok(false) => log.line("the database's last write did not end in time; stopping without it"),
+        Err(e) => log.line(&format!("closing the database failed: {}", e.key())),
     }
     log.line("stopped");
     Outcome::Stopped
@@ -341,14 +373,6 @@ fn take_channel(config: &Config) -> Result<(Listener, bool), Outcome> {
 
 fn data_dir(config: &Config) -> Result<(), Outcome> {
     std::fs::create_dir_all(&config.data_dir).map_err(|_| Outcome::Failed("daemon.data_dir"))
-}
-
-fn steam_provider(dir: Option<&Path>) -> Option<SteamProvider> {
-    let steam_dir = match dir {
-        Some(dir) => Some(HostPath::new(dir.to_str()?)),
-        None => None,
-    };
-    Some(SteamProvider::new(SteamConfig { steam_dir }))
 }
 
 /// Tells the library what the save layers say of each game (`launch::locate`), so a game
@@ -414,14 +438,14 @@ fn spawn_ludusavi(
 
 /// One Steam scan into the store, read-only towards Steam; what Steam Cloud and the
 /// accounts say goes to the save sources. Logs one line without paths or titles. Used by
-/// the first scan and by every rescan (`live.rs`).
+/// the first scan and by every rescan (`live.rs`). False when the scan failed.
 pub(crate) fn scan_steam(
     store: &Store,
-    steam: &SteamProvider,
+    steam: &dyn LibraryProvider,
     host: &LocalHost,
     sources: &SaveSources,
     log: &Log,
-) {
+) -> bool {
     let started = Instant::now();
     match sync_steam(store, steam, host) {
         Ok(s) => {
@@ -438,14 +462,25 @@ pub(crate) fn scan_steam(
                 started.elapsed().as_millis()
             ));
             sources.set_steam_cloud(s.cloud);
-            sources.set_steam_user_ids(s.store_user_ids);
+            // Values that are not plain account ids never reach a path.
+            sources.set_steam_user_ids(
+                s.store_user_ids
+                    .into_iter()
+                    .filter(|id| crate::trust::plain_id(&id.value))
+                    .collect(),
+            );
         }
-        Err(e) => log.line(&format!("steam scan failed: {}", e.key())),
+        Err(e) => {
+            log.line(&format!("steam scan failed: {}", e.key()));
+            return false;
+        }
     }
+    true
 }
 
 /// The first scan, on its own thread: listings wait for it (up to
-/// `methods::FIRST_SCAN_WAIT`) while the channel already answers. `after` runs on the
+/// `methods::FIRST_SCAN_WAIT`) while the channel already answers. Before the scan it takes
+/// the change stamp the library watch starts from (`first_stamp`). `after` runs on the
 /// same thread once the library is ready (the start-up recovery of restores).
 #[expect(
     clippy::too_many_arguments,
@@ -453,7 +488,7 @@ pub(crate) fn scan_steam(
 )]
 fn spawn_scan(
     store: Store,
-    steam: SteamProvider,
+    (steam, first_stamp): (Arc<dyn LibraryProvider>, Arc<OnceLock<Option<u64>>>),
     host: LocalHost,
     manual: Arc<ManualGames>,
     library: Arc<Library>,
@@ -467,7 +502,8 @@ fn spawn_scan(
     let spawned = thread::Builder::new()
         .name("steam scan".into())
         .spawn(move || {
-            scan_steam(&store, &steam, &host, &sources, &scan_log);
+            let stamp = steam_stamp(steam.as_ref(), &host);
+            let scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
             // The games added by hand (the games file), and their old icons.
             match manual.sync(&scan_library) {
                 Ok(s) => scan_log.line(&format!(
@@ -482,10 +518,19 @@ fn spawn_scan(
                 Err(e) => scan_log.line(&format!("games added by hand: not read: {}", e.key())),
             }
             note_known_saves(&store, &data_dir, &sources, &scan_library);
-            match scan_library.refresh() {
-                Ok(n) => scan_log.line(&format!("library: {n} games")),
-                Err(e) => scan_log.line(&format!("cannot read the library: {}", e.key())),
-            }
+            let refreshed = match scan_library.refresh() {
+                Ok(n) => {
+                    scan_log.line(&format!("library: {n} games"));
+                    true
+                }
+                Err(e) => {
+                    scan_log.line(&format!("cannot read the library: {}", e.key()));
+                    false
+                }
+            };
+            // The stamp counts as seen only once the scan is in the store and the view: a
+            // failed one leaves the watch nothing seen, so it scans again.
+            let _ = first_stamp.set(stamp.filter(|_| scanned && refreshed));
             scan_library.mark_ready();
             after();
         });

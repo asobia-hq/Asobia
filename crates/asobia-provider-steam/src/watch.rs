@@ -1,6 +1,7 @@
 //! A cheap look at whether anything a scan reads has changed.
 //!
-//! The daemon asks [`SteamProvider::change_stamp`] every few seconds and scans
+//! The daemon asks the provider's `change_stamp` (the contract's
+//! `LibraryProvider::change_stamp`, answered by `SteamProvider::stamp`) every few seconds and scans
 //! again only when the number moved (`docs/spec/providers.md`, "Noticing
 //! changes"). The stamp is a hash of what `stat` and listings say, never of file
 //! contents, so it costs a listing per library folder and a `stat` per manifest:
@@ -37,10 +38,12 @@ use crate::manifests::manifest_files;
 impl SteamProvider {
     /// A number that is the same while nothing a scan reads changes and
     /// (nearly always) differs after a change; see the module docs for what is
-    /// read. It only compares with other stamps of the same run: it is not
-    /// stable across versions or runs. A Steam folder that is not there gives a
-    /// stamp too, so Steam appearing later is a change.
-    pub fn change_stamp(&self, host: &dyn HostApi) -> u64 {
+    /// read. It only compares with other stamps of the same build: it is not
+    /// stable across versions (the same build gives the same stamp in another
+    /// process, so a provider process started again does not look like a
+    /// change). A Steam folder that is not there gives a stamp too, so Steam
+    /// appearing later is a change.
+    pub(crate) fn stamp(&self, host: &dyn HostApi) -> u64 {
         let mut hasher = DefaultHasher::new();
         let mut issues = Issues::default();
         let Ok(steam) = find_steam(host, self.config.steam_dir.as_ref()) else {
@@ -94,7 +97,7 @@ mod tests {
     use crate::{SteamConfig, SteamProvider};
 
     fn stamp(host: &FakeHost) -> u64 {
-        SteamProvider::new(SteamConfig::default()).change_stamp(host)
+        SteamProvider::new(SteamConfig::default()).stamp(host)
     }
 
     #[test]

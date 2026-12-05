@@ -1,14 +1,14 @@
 //! The provider contract as messages: every call and every answer as a
 //! serializable value.
 //!
-//! These are what will travel between the core and a plugin process
-//! (inside JSON-RPC, once `asobia-rpc` exists). Built-in providers use
-//! them in the loop test (see [`crate::loopback`]): if a call or an answer
+//! These travel between the core and a plugin process inside JSON-RPC
+//! (`asobia-plugin`, `docs/spec/plugins.md`). Built-in providers use them
+//! in the loop test too (see [`crate::loopback`]): if a call or an answer
 //! could not be written as JSON, that test fails, so whatever Steam can do
 //! a plugin can do too.
 //!
 //! File contents travel as a plain list of numbers here. That is fine for
-//! tests; the plugin protocol will carry them as base64.
+//! the loop test; the plugin protocol carries them as base64.
 
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +78,7 @@ pub enum ProviderCall {
         copy: Box<CopyRecord>,
         since: Option<ClientCursor>,
     },
+    ChangeStamp,
 }
 
 /// The provider's answer to a [`ProviderCall`], one variant per call.
@@ -91,6 +92,7 @@ pub enum ProviderReply {
     Playtime(PlaytimeReport),
     LaunchPlan(LaunchPlan),
     LaunchNews(ClientNews),
+    ChangeStamp(u64),
 }
 
 /// Answers one provider call with a real provider and host.
@@ -111,5 +113,6 @@ pub fn serve_provider_call(
         ProviderCall::LaunchNews { copy, since } => {
             ProviderReply::LaunchNews(provider.launch_news(host, copy, *since)?)
         }
+        ProviderCall::ChangeStamp => ProviderReply::ChangeStamp(provider.change_stamp(host)?),
     })
 }
