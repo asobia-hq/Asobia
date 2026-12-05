@@ -88,6 +88,17 @@ pub const DOWNLOAD_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// program held: `media.io`), not the network's or the trailer's.
 pub const LOCAL_RETRY_AFTER: Duration = Duration::from_secs(30);
 
+/// How `game.trailer` asks for a store movie: its quality (`None`: the setting's), whether
+/// the window plays a growing file of it already, where it wants to play from (1.12) and
+/// whether it lets the download go (1.12).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MovieAsk {
+    pub quality: Option<Quality>,
+    pub playing: bool,
+    pub from_ms: Option<u32>,
+    pub release: bool,
+}
+
 /// What `game.trailer` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrailerAnswer {
@@ -105,6 +116,9 @@ pub enum TrailerAnswer {
         length_ms: Option<u32>,
         /// The height in lines of the picture, as text, when known.
         quality: Option<String>,
+        /// A growing file that starts later in the trailer (1.12, asked with `from_ms`):
+        /// where it starts, in ms. `None`: at the start.
+        start_ms: Option<u32>,
     },
     /// Being downloaded (or waiting for a place): ask again. `progress` in
     /// percent, once the daemon knows the trailer's length.
@@ -395,10 +409,15 @@ impl Trailers {
         appid: &str,
         lang: Option<&str>,
         movie: &str,
-        quality: Option<Quality>,
-        playing: bool,
+        ask: MovieAsk,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TrailerAnswer, RpcError> {
+        let MovieAsk {
+            quality,
+            playing,
+            from_ms,
+            release,
+        } = ask;
         let quality = quality.unwrap_or_else(|| self.quality());
         let invalid = || RpcError::new(codes::INVALID_PARAMS);
         let (Some(n), Ok(app)) = (store::media_list::movie_number(movie), appid.parse::<u32>())
@@ -425,7 +444,22 @@ impl Trailers {
         let Some(media) = self.media.as_ref() else {
             return Ok(TrailerAnswer::None);
         };
-        self.serve(app, Some(n), language, &source, quality, playing, media)
+        if release {
+            // The window follows this download no more: nothing is looked up or started.
+            media.release(&source, quality);
+            return Ok(TrailerAnswer::None);
+        }
+        let from = from_ms.map(|ms| f64::from(ms) / 1000.0);
+        self.serve(
+            app,
+            Some(n),
+            language,
+            &source,
+            quality,
+            playing,
+            from,
+            media,
+        )
     }
 
     /// The trailer of a Steam app; see the module docs. `playing`: the window
@@ -450,12 +484,13 @@ impl Trailers {
         let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
             return Ok(TrailerAnswer::None);
         };
-        self.serve(appid, None, "", &source, quality, playing, media)
+        self.serve(appid, None, "", &source, quality, playing, None, media)
     }
 
     /// The answer for the trailer at `source` (the game's own, or its store
     /// movie `movie`) in `quality`: what the cache has, else a download started (at most
-    /// [`MAX_DOWNLOADS`] at once), or a failure remembered.
+    /// [`MAX_DOWNLOADS`] at once), or a failure remembered. `from` (seconds): the window wants
+    /// to play from there (1.12, see `MediaCache::answer_from`).
     #[expect(clippy::too_many_arguments, reason = "one request, as it came")]
     fn serve(
         &self,
@@ -465,10 +500,11 @@ impl Trailers {
         source: &str,
         quality: Quality,
         playing: bool,
+        from: Option<f64>,
         media: &Arc<MediaCache>,
     ) -> Result<TrailerAnswer, RpcError> {
         media.bind(appid, movie, lang, quality, source);
-        let answer = media.answer(appid, source, quality, playing);
+        let answer = media.answer_from(appid, source, quality, playing, from);
         // The switch is looked at when the answer is chosen, not only when the request came: a
         // wait for the store may have been long, and with downloads off nothing that is still
         // coming is handed out (no partial file, no `pending`).
@@ -517,7 +553,8 @@ impl Trailers {
                      complete: bool,
                      progress: Option<u8>,
                      length_ms: Option<u32>,
-                     height: Option<u32>| {
+                     height: Option<u32>,
+                     start_ms: Option<u32>| {
             path.to_str()
                 .map_or(TrailerAnswer::None, |path| TrailerAnswer::Ready {
                     path: path.to_owned(),
@@ -525,21 +562,24 @@ impl Trailers {
                     progress,
                     length_ms,
                     quality: height.map(|h| h.to_string()),
+                    start_ms,
                 })
         };
         match answer {
-            Answer::Complete { path, height } => Some(ready(&path, true, None, None, height)),
+            Answer::Complete { path, height } => Some(ready(&path, true, None, None, height, None)),
             Answer::Partial {
                 path,
                 progress,
                 length,
                 height,
+                start,
             } => Some(ready(
                 &path,
                 false,
                 Some(percent(progress)),
                 length.map(millis),
                 height,
+                Some(millis(start)).filter(|&ms| ms > 0),
             )),
             Answer::Pending { progress } => Some(TrailerAnswer::Pending {
                 progress: progress.map(percent),
@@ -919,7 +959,11 @@ mod tests {
 
     impl FakeMovies {
         fn new() -> Arc<Self> {
-            let cdn = FakeCdn::steam_like();
+            Self::with(FakeCdn::steam_like())
+        }
+
+        /// The same, with its pieces served only as [`FakeCdn::allow`] lets them.
+        fn with(cdn: FakeCdn) -> Arc<Self> {
             let copies: Vec<(String, Vec<u8>)> = cdn
                 .files
                 .lock()
@@ -971,13 +1015,121 @@ mod tests {
     }
 
     fn movie(trailers: &Trailers, id: &str) -> Result<TrailerAnswer, RpcError> {
-        trailers.movie_of_steam_app("20", None, id, None, false, &|| false)
+        trailers.movie_of_steam_app("20", None, id, MovieAsk::default(), &|| false)
     }
 
     fn movie_complete(trailers: &Trailers, id: &str) -> Option<String> {
         let mut path = None;
         until(|| {
             path = movie(trailers, id).ok().as_ref().and_then(complete_path);
+            path.is_some()
+        });
+        path
+    }
+
+    /// The viewer's quality switched back and forth (1.12): each switch lets the last
+    /// download go (`release`) and asks for the next. The downloads let go stop within the
+    /// grace, their folders go, and the last one gets a place (only two run at once) and is
+    /// the one entry left.
+    #[test]
+    fn quick_switches_between_qualities_leave_only_the_last_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeMovies::with(FakeCdn::gated(8));
+        let log = Arc::new(Log::open(dir.path(), false));
+        let caps = Caps {
+            view_hold: Duration::from_millis(50),
+            abandon_after: Duration::from_secs(30),
+            release_grace: Duration::from_millis(100),
+            ..Caps::default()
+        };
+        let trailers = Trailers::with_caps(fake.clone(), Some(dir.path()), log, caps);
+        let ask = |quality: Quality, release: bool| {
+            trailers.movie_of_steam_app(
+                "20",
+                None,
+                "m1",
+                MovieAsk {
+                    quality: Some(quality),
+                    release,
+                    ..MovieAsk::default()
+                },
+                &|| false,
+            )
+        };
+        let running = || {
+            trailers
+                .jobs
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|(_, j)| matches!(j, Job::Running))
+                .count()
+        };
+        // Each is under way (its playlists read) when the viewer moves on.
+        let under_way = |quality| {
+            until(|| {
+                matches!(
+                    ask(quality, false),
+                    Ok(TrailerAnswer::Pending { progress: Some(_) })
+                )
+            })
+        };
+        assert!(under_way(Quality::P720));
+        assert_eq!(ask(Quality::P720, true).unwrap(), TrailerAnswer::None);
+        assert!(under_way(Quality::P1080));
+        assert_eq!(running(), 2);
+        assert_eq!(ask(Quality::P1080, true).unwrap(), TrailerAnswer::None);
+        // Two run: the third waits for a place, which the ones let go soon give up.
+        let mut pieces = 0;
+        assert!(until(|| {
+            pieces += 1;
+            fake.cdn.allow(pieces);
+            let _ = ask(Quality::P480, false);
+            running() == 1
+                && trailers.jobs.lock().unwrap().contains_key(&job_key(
+                    &format!("{BASE}/hls_264_master.m3u8?t=1"),
+                    Quality::P480,
+                ))
+        }));
+        fake.cdn.allow(usize::MAX);
+        assert!(movie_complete_in(&trailers, Quality::P480).is_some());
+        let left: Vec<String> = media::tests::names(&media::tests::root(dir.path()))
+            .into_iter()
+            .filter(|n| n.starts_with("20-"))
+            .collect();
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        assert_eq!(
+            left.len(),
+            1,
+            "only the last quality is kept: {left:?} {log}"
+        );
+        // Both stopped (the log folds a repeated line).
+        assert!(
+            log.contains(
+                "media.abandoned)
+"
+            ) && log.contains("(the line before came 1 more times)"),
+            "{log}"
+        );
+    }
+
+    fn movie_complete_in(trailers: &Trailers, quality: Quality) -> Option<String> {
+        let mut path = None;
+        until(|| {
+            path = trailers
+                .movie_of_steam_app(
+                    "20",
+                    None,
+                    "m1",
+                    MovieAsk {
+                        quality: Some(quality),
+                        ..MovieAsk::default()
+                    },
+                    &|| false,
+                )
+                .ok()
+                .as_ref()
+                .and_then(complete_path);
             path.is_some()
         });
         path
@@ -1056,7 +1208,7 @@ mod tests {
         // An app id that is not a number is no app.
         assert_eq!(
             trailers
-                .movie_of_steam_app("x", None, "m1", None, false, &|| false)
+                .movie_of_steam_app("x", None, "m1", MovieAsk::default(), &|| false)
                 .unwrap_err()
                 .kind,
             "rpc.invalid_params"
@@ -1205,7 +1357,7 @@ mod tests {
         // Another language of the same movie was never asked: not this file by luck.
         assert_eq!(
             trailers
-                .movie_of_steam_app("20", Some("ru"), "m1", None, false, &|| false)
+                .movie_of_steam_app("20", Some("ru"), "m1", MovieAsk::default(), &|| false)
                 .unwrap_err()
                 .kind,
             "net.unavailable"

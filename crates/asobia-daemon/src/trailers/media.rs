@@ -127,6 +127,10 @@ pub const VIEW_HOLD: Duration = Duration::from_secs(5);
 /// to 107 s.
 pub const MAX_VIEWS: u32 = 8;
 
+/// How long a download a window let go of (`release`) waits for another ask before it
+/// stops: a window that follows it asks every second (every quarter second before it plays).
+pub const RELEASE_GRACE: Duration = Duration::from_millis(2500);
+
 /// How often a view that lists more than [`VIEW_LEAD`] pieces is written
 /// again at most while the download runs.
 pub const VIEW_REFRESH: Duration = Duration::from_secs(1);
@@ -206,6 +210,9 @@ pub struct Caps {
     /// Asks that went on this long are the window's own limit when they stop, not a
     /// closed page: such a download is never taken as abandoned.
     pub follow_limit: Duration,
+    /// A download a window let go of (`game.trailer`'s `release`, 1.12) stops when no ask
+    /// came for this long after it (another window may follow the same download).
+    pub release_grace: Duration,
     /// An entry not played for this long goes at the next trim.
     pub unwatched_for: Duration,
 }
@@ -232,6 +239,7 @@ impl Default for Caps {
             view_hold: VIEW_HOLD,
             abandon_after: Duration::from_secs(20),
             follow_limit: Duration::from_secs(120),
+            release_grace: RELEASE_GRACE,
             unwatched_for: Duration::from_secs(14 * 24 * 3600),
         }
     }
@@ -308,6 +316,9 @@ pub enum Answer {
         progress: f32,
         length: Option<f64>,
         height: Option<u32>,
+        /// Where the view starts on the trailer's timeline, in seconds (0: at its start; a
+        /// view asked to play from later starts at the piece that holds that time).
+        start: f64,
     },
     /// Downloading, not enough there to play yet; how much, once known.
     Pending { progress: Option<f32> },
@@ -547,6 +558,21 @@ impl MediaCache {
     /// a view of this download and only wants to know how it stands, so no new view is made
     /// (the newest is named; each view costs a rewrite per piece).
     pub fn answer(&self, appid: u32, source: &str, quality: hls::Quality, playing: bool) -> Answer {
+        self.answer_from(appid, source, quality, playing, None)
+    }
+
+    /// [`MediaCache::answer`] for a window that wants to play from `from` seconds on (1.12,
+    /// a quality switch in the viewer, `None`: from the start): a download under way fetches
+    /// from there first, and a view of it starts at the piece that holds that time (its
+    /// `start` says where). A complete entry is the whole file as ever (the window seeks).
+    pub fn answer_from(
+        &self,
+        appid: u32,
+        source: &str,
+        quality: hls::Quality,
+        playing: bool,
+        from: Option<f64>,
+    ) -> Answer {
         if matches!(self.open_root(), Err(PlainDirError::Link)) {
             return Answer::Refused;
         }
@@ -563,12 +589,13 @@ impl MediaCache {
                 let height = state.shape.as_ref().and_then(|s| s.resolution).map(|r| r.1);
                 (state.progress(), state.length(), height)
             };
-            return match live.view_for_answer(now, playing) {
-                Some(n) => Answer::Partial {
+            return match live.view_for_answer(now, playing, from) {
+                Some((n, start)) => Answer::Partial {
                     path: live.dir.join(hls::view_master_name(n)),
                     progress: progress.unwrap_or(0.0),
                     length,
                     height,
+                    start,
                 },
                 None => Answer::Pending { progress },
             };
@@ -576,6 +603,15 @@ impl MediaCache {
         match self.complete(appid, source, quality) {
             Some((path, height)) => Answer::Complete { path, height },
             None => Answer::Missing,
+        }
+    }
+
+    /// A window follows the download of `source` in `quality` no more (1.12, `release`): it
+    /// stops unless another ask comes within [`Caps::release_grace`] (see `Live::abandoned`).
+    /// Nothing happens when no such download runs.
+    pub fn release(&self, source: &str, quality: hls::Quality) {
+        if let Some(live) = self.live().get(&(source.to_owned(), quality)).cloned() {
+            live.release(Instant::now());
         }
     }
 
@@ -1261,7 +1297,7 @@ impl Download<'_> {
         };
         {
             let mut state = self.live.lock();
-            state.done = vec![0; plans.len()];
+            state.have = plans.iter().map(|p| vec![false; p.pieces.len()]).collect();
             state.shape = Some(shape.clone());
         }
         let mut inits = Vec::with_capacity(plans.len());
@@ -1277,33 +1313,35 @@ impl Download<'_> {
             });
         }
         self.live.lock().init_done = true;
-        // The pieces in the order they play: always the track that is
-        // behind in time (video first when even).
-        let mut sizes: Vec<Vec<u64>> = plans
-            .iter()
-            .map(|p| Vec::with_capacity(p.pieces.len()))
-            .collect();
+        // The pieces in the order they play: always the track that is behind in time (video
+        // first when even); from where a window wants to play first, when one said so (1.12).
+        let mut sizes: Vec<Vec<Option<u64>>> =
+            plans.iter().map(|p| vec![None; p.pieces.len()]).collect();
         loop {
-            let next = (0..plans.len())
-                .filter(|&t| sizes[t].len() < plans[t].pieces.len())
-                .min_by(|&a, &b| {
-                    let at = shape.tracks[a].seconds_of(sizes[a].len());
-                    let bt = shape.tracks[b].seconds_of(sizes[b].len());
-                    at.total_cmp(&bt).then(a.cmp(&b))
-                });
-            let Some(t) = next else { break };
-            let i = sizes[t].len();
-            let bytes = self.file(
-                &plans[t].pieces[i],
-                &hls::segment_name(plans[t].letter, i),
-                None,
-            )?;
-            sizes[t].push(bytes);
-            if let Some(done) = self.live.lock().done.get_mut(t) {
-                *done = i + 1;
+            let next = {
+                let state = self.live.lock();
+                views::next_piece(&shape, &state.have, state.from)
+            };
+            let Some((t, i)) = next else { break };
+            let (Some(plan), Some(slot)) =
+                (plans.get(t), sizes.get_mut(t).and_then(|s| s.get_mut(i)))
+            else {
+                break;
+            };
+            let Some(url) = plan.pieces.get(i) else { break };
+            let bytes = self.file(url, &hls::segment_name(plan.letter, i), None)?;
+            *slot = Some(bytes);
+            if let Some(there) = self.live.lock().have.get_mut(t).and_then(|h| h.get_mut(i)) {
+                *there = true;
             }
             self.live.refresh(Instant::now(), REWRITE_PATIENCE);
         }
+        // Every piece of every track is there (the order above leaves none out).
+        let sizes: Vec<Vec<u64>> = sizes
+            .into_iter()
+            .map(|track| track.into_iter().collect::<Option<Vec<u64>>>())
+            .collect::<Option<Vec<_>>>()
+            .ok_or(MediaError::Io)?;
         let track = |t: usize| Track {
             target_duration: plans[t].target_duration,
             init: inits[t],
@@ -1444,6 +1482,7 @@ impl Download<'_> {
             Instant::now(),
             self.caps.abandon_after,
             self.caps.follow_limit,
+            self.caps.release_grace,
         ) {
             return Err(MediaError::Abandoned);
         }
@@ -1626,6 +1665,8 @@ pub(crate) mod tests {
         pub(crate) asked: AtomicUsize,
         pub(crate) gate: Option<(Mutex<usize>, Condvar)>,
         pub(crate) pieces_served: AtomicUsize,
+        /// The pieces served, in order (their file names).
+        pub(crate) served: Mutex<Vec<String>>,
     }
 
     impl FakeCdn {
@@ -1713,6 +1754,15 @@ pub(crate) mod tests {
                     }
                 }
                 self.pieces_served.fetch_add(1, Ordering::AcqRel);
+            }
+            if url.as_str().contains("chunk-") {
+                let name = url
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                self.served.lock().unwrap().push(name);
             }
             let body = self
                 .files
@@ -3423,6 +3473,163 @@ dash_h264/chunk-stream0-00002.m4s
             thread.join().unwrap().is_ok(),
             "a long follow that stops still finishes"
         );
+    }
+
+    /// The viewer switches quality 13 s into the trailer (1.12, `from_ms`): the download of
+    /// the other quality fetches from there first, and long before it is whole a view plays
+    /// from the piece that holds that time, numbered from there; it ends as soon as it
+    /// reaches the end of every track, while what comes before is still being fetched. The
+    /// entry, once whole, is the same as ever.
+    #[test]
+    fn a_switch_plays_from_where_the_viewer_is_long_before_the_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // 8 pieces a track: 7 of 3 s and one of 1.5 s.
+        let cdn = Arc::new(FakeCdn::gated(8));
+        let cache = Arc::new(MediaCache::new(
+            dir.path(),
+            Caps {
+                view_hold: Duration::from_millis(50),
+                ..Caps::default()
+            },
+        ));
+        let thread = {
+            let (cdn, cache) = (Arc::clone(&cdn), Arc::clone(&cache));
+            std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
+        };
+        let q = crate::trailers::hls::Quality::DEFAULT;
+        let from = |at: f64| cache.answer_from(10, master().as_str(), q, false, Some(at));
+        // The window wants 13 s on: the piece that holds it starts at 12 s (the fifth).
+        assert!(until(|| matches!(
+            from(13.0),
+            Answer::Pending { progress: Some(_) }
+        )));
+        // The first piece was asked for before the window said so; then the fifth on.
+        cdn.allow(5);
+        assert!(until(|| cdn.pieces_served.load(Ordering::Acquire) == 5));
+        let mut answer = None;
+        assert!(until(|| {
+            answer = match from(13.0) {
+                Answer::Partial {
+                    path,
+                    start,
+                    progress,
+                    ..
+                } => Some((path, start, progress)),
+                _ => None,
+            };
+            answer.is_some()
+        }));
+        let (view, start, progress) = answer.unwrap();
+        assert!((start - 12.0).abs() < 1e-9, "{start}");
+        assert!(progress < 0.5, "{progress}");
+        // (The first piece may have been picked before the window said so.)
+        let served: Vec<String> = cdn
+            .served
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| !n.ends_with("-00001.m4s"))
+            .take(4)
+            .cloned()
+            .collect();
+        assert_eq!(
+            served,
+            [
+                "chunk-stream0-00005.m4s",
+                "chunk-stream3-00005.m4s",
+                "chunk-stream0-00006.m4s",
+                "chunk-stream3-00006.m4s",
+            ]
+        );
+        // From the start there is not enough yet: nothing to hand out.
+        assert!(matches!(
+            cache.answer(10, master().as_str(), q, false),
+            Answer::Pending { .. }
+        ));
+        let folder = view.parent().unwrap().to_path_buf();
+        let master_text = std::fs::read_to_string(&view).unwrap();
+        let video = folder.join(master_text.lines().last().unwrap());
+        let text = std::fs::read_to_string(&video).unwrap();
+        assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:4\n"), "{text}");
+        assert!(
+            text.contains("\nv-00005.mp4\n") && text.contains("\nv-00006.mp4\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("v-00001.mp4") && !text.contains("ENDLIST"),
+            "{text}"
+        );
+        playlists_name_only_local_files(&folder);
+        // The rest from there to the end: the view ends there, the download goes on with
+        // what comes before.
+        cdn.allow(9);
+        assert!(until(|| cdn.pieces_served.load(Ordering::Acquire) == 9));
+        assert!(until(|| {
+            let _ = from(13.0);
+            std::fs::read_to_string(&video).is_ok_and(|t| t.ends_with("#EXT-X-ENDLIST\n"))
+        }));
+        let text = std::fs::read_to_string(&video).unwrap();
+        assert_eq!(pieces_listed(&text), 4, "{text}");
+        assert!(!thread.is_finished(), "the first pieces are still missing");
+        cdn.allow(usize::MAX);
+        let path = thread.join().unwrap().unwrap();
+        assert_eq!(
+            cache.answer(10, master().as_str(), q, false),
+            Answer::Complete {
+                path,
+                height: Some(528)
+            }
+        );
+        let whole = std::fs::read_to_string(folder.join("video.m3u8")).unwrap();
+        assert_eq!(pieces_listed(&whole), 8, "{whole}");
+        assert!(whole.contains("#EXT-X-MEDIA-SEQUENCE:0\n"), "{whole}");
+    }
+
+    /// A window that lets a download go (1.12, `release`: the viewer switched to another
+    /// quality) stops it soon, and its folder goes; an ask that comes after the release (another
+    /// window that follows the same download) keeps it.
+    #[test]
+    fn a_released_download_stops_soon_unless_someone_asks_again() {
+        for asked_again in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let cdn = Arc::new(FakeCdn::gated(8));
+            let cache = Arc::new(MediaCache::new(
+                dir.path(),
+                Caps {
+                    abandon_after: Duration::from_secs(30),
+                    release_grace: Duration::from_millis(100),
+                    ..quick_abandon()
+                },
+            ));
+            let thread = {
+                let (cdn, cache) = (Arc::clone(&cdn), Arc::clone(&cache));
+                std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
+            };
+            let q = crate::trailers::hls::Quality::DEFAULT;
+            assert!(until(|| matches!(
+                cache.answer(10, master().as_str(), q, false),
+                Answer::Pending { progress: Some(_) }
+            )));
+            cdn.allow(2);
+            assert!(until(|| cdn.pieces_served.load(Ordering::Acquire) == 2));
+            cache.release(master().as_str(), q);
+            if asked_again {
+                let _ = cache.answer(10, master().as_str(), q, false);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            cdn.allow(usize::MAX);
+            let result = thread.join().unwrap();
+            if asked_again {
+                assert!(result.is_ok(), "{result:?}");
+            } else {
+                assert_eq!(result, Err(MediaError::Abandoned));
+                assert!(
+                    cdn.pieces_served.load(Ordering::Acquire) <= 3,
+                    "it stopped early"
+                );
+                assert!(names(&root(dir.path())).is_empty(), "nothing is left");
+            }
+        }
     }
 
     /// A game whose page is not opened again for two weeks keeps no trailer, whatever

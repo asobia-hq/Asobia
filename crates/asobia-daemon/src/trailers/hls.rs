@@ -373,19 +373,36 @@ pub fn render_media(
     durations: &[String],
     ended: bool,
 ) -> String {
+    render_media_from(track, target_duration, has_init, 0, durations, ended)
+}
+
+/// [`render_media`] of the pieces from `first` on (a view that starts later in the trailer,
+/// 1.12): `durations` are those pieces', and they are numbered from `first`
+/// (`#EXT-X-MEDIA-SEQUENCE`), so a player that reads the playlist again knows them.
+pub fn render_media_from(
+    track: char,
+    target_duration: u32,
+    has_init: bool,
+    first: usize,
+    durations: &[String],
+    ended: bool,
+) -> String {
     let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
     if ended {
         out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
     }
     out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
     out.push_str(&format!(
-        "#EXT-X-TARGETDURATION:{target_duration}\n#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXT-X-TARGETDURATION:{target_duration}\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
     ));
     if has_init {
         out.push_str(&format!("#EXT-X-MAP:URI=\"{}\"\n", init_name(track)));
     }
     for (i, d) in durations.iter().enumerate() {
-        out.push_str(&format!("#EXTINF:{d},\n{}\n", segment_name(track, i)));
+        out.push_str(&format!(
+            "#EXTINF:{d},\n{}\n",
+            segment_name(track, first + i)
+        ));
     }
     if ended {
         out.push_str("#EXT-X-ENDLIST\n");

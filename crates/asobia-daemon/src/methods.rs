@@ -50,7 +50,7 @@ use crate::library::{Library, View};
 use crate::log::Log;
 use crate::manual::ManualGames;
 use crate::settings::Settings;
-use crate::trailers::{TrailerAnswer, Trailers};
+use crate::trailers::{MovieAsk, TrailerAnswer, Trailers};
 
 /// How long a listing waits for the first scan of a fresh start. A real
 /// library scans in about a second; past this the listing answers what
@@ -96,6 +96,9 @@ pub const FEATURES: &[&str] = &[
     "trailer_quality",
     // 1.11: the `library.changed` event (live.rs).
     "live_library",
+    // 1.12: `game.trailer`'s `from_ms` and `release`, and `start_ms` in its answer (a quality
+    // switch in the media viewer where the trailer is; trailers/media/views.rs).
+    "trailer_switch",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -425,8 +428,12 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                     &app.appid,
                     params.lang.as_deref(),
                     movie,
-                    params.quality,
-                    params.playing,
+                    MovieAsk {
+                        quality: params.quality,
+                        playing: params.playing,
+                        from_ms: params.from_ms,
+                        release: params.release,
+                    },
                     &|| ctx.is_cancelled(),
                 )?,
                 (Ok(None), None) => TrailerAnswer::None,
@@ -448,6 +455,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                     progress,
                     length_ms,
                     quality,
+                    start_ms,
                 } => GameTrailerResult {
                     trailer: Some(path),
                     pending: false,
@@ -455,6 +463,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                     progress: if complete { None } else { progress },
                     length_ms: if complete { None } else { length_ms },
                     quality,
+                    start_ms: if complete { None } else { start_ms },
                 },
                 TrailerAnswer::Pending { progress } => GameTrailerResult {
                     trailer: None,
@@ -463,6 +472,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                     progress,
                     length_ms: None,
                     quality: None,
+                    start_ms: None,
                 },
             })
         })

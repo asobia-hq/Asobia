@@ -247,7 +247,9 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `movie` and `lang` and `game.media`'s `retry` (feature `movies`); 1.10
   `game.trailer`'s `quality` (in the params and in the answer) and the
   `trailers.quality` setting (feature `trailer_quality`); 1.11 the
-  `library.changed` event (feature `live_library`).
+  `library.changed` event (feature `live_library`); 1.12 `game.trailer`'s
+  `from_ms` and `release` and the answer's `start_ms` (feature
+  `trailer_switch`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -484,7 +486,7 @@ client does not know read as `unknown`.
 | `game.remove` (1.6, feature `game_actions`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_manual`, `add.not_saved`, `library.not_saved` |
 | `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
-| `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080"}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32, quality?: string}` (1.9: `length_ms`; 1.10: `quality`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
+| `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080", from_ms?: u32, release?: bool}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`; 1.12: `from_ms`, `release`, feature `trailer_switch`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32, quality?: string, start_ms?: u32}` (1.9: `length_ms`; 1.10: `quality`; 1.12: `start_ms`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
@@ -1070,6 +1072,50 @@ viewer's own switch asks for its own. Any other value is `rpc.invalid_params`
    when the daemon does not know it. It is there with `trailer`, for a file
    that still downloads as well as a whole one.
 
+**Switching quality where the trailer is** (1.12, feature `trailer_switch`).
+The media viewer's quality switch, as a video site does it: the trailer
+plays on, and the other quality takes over at the same place as soon as it
+can play there, not after its whole download (measured 05.12.2026 with Qt
+6.12.1's FFmpeg: a growing file is a live stream to the player and cannot be
+seeked, so before this a switch waited for the whole file).
+
+1. **`from_ms`.** With a movie's `game.trailer`, the window wants to play
+   from that time on (ms). A download under way, or the one it starts,
+   fetches the pieces from there first (the video's piece that holds that
+   time, and each other track's piece that holds that piece's start), then
+   what comes before; the same order as before otherwise (the track that is
+   behind in time first). The last `from_ms` asked is the download's; an
+   ask without it changes nothing. Once 6 s of both tracks are there from
+   that piece (or all the rest), the answer hands out a view that starts
+   there: its playlists number their pieces from it
+   (`#EXT-X-MEDIA-SEQUENCE`), they list at most 3 pieces for 5 s like any
+   view, and a view that reaches the last piece of every track gets its end
+   at once (the download may still be fetching what comes before its
+   start). `start_ms` in the answer says where the view starts: the
+   earliest of its tracks' first pieces. Qt's player counts the position of
+   such a file from its own start (measured), so the window adds
+   `start_ms`. With `playing`, the newest view of the same start is named;
+   when a download has its 8 views, the newest is handed out wherever it
+   starts, and `start_ms` says where. A whole trailer is answered as ever
+   (the window seeks in it). An older daemon ignores `from_ms` and answers
+   views from the start; a window then waits for the whole file.
+2. **`release`.** The window follows a download no more (it switched to
+   another quality, or left the trailer before it was whole). The answer is
+   `{}`; the request starts nothing. The download stops once no ask came for
+   2.5 s after the release (`RELEASE_GRACE`; another window, or the
+   carousel's preview of the same movie, may follow it and keeps it going
+   by asking), at its next piece, and its folder goes like any download
+   nobody follows (`media.abandoned`). Before, a download nobody asked
+   about stopped after 20 s, and one followed for 2 minutes never: quick
+   switches held both download places (two at most) and the next quality
+   waited. Not covered: a release that comes before the download has read
+   its playlists (a few hundred ms after the first ask) is not remembered,
+   and such a download then stops after the usual 20 s.
+
+What the window does with it: `client/README.md`, "Trailers" (the viewer
+opens the new file in a second player out of sight, at a place a little
+ahead of the trailer, and it takes over when the trailer gets there).
+
 **A movie by id** (1.9, feature `movies`). The About tab plays the
 store's movies that `game.about` lists (`m<n>`): `game.trailer {game,
 movie: "m<n>", lang?}` answers as for the game's own trailer (`pending`,
@@ -1526,15 +1572,16 @@ which is always correct, only less live.
   `game.remove` and `game.set_no_saves`, and (1.7) `game.sessions`,
   `game.about` and `game.open_folder`, and (1.8) `game.media`, and (1.9)
   `game.trailer`'s `movie` and `game.media`'s `retry`, and (1.10)
-  `game.trailer`'s `quality`, and (1.11) the `library.changed` event so far; its hello names the features
+  `game.trailer`'s `quality`, and (1.11) the `library.changed` event, and (1.12)
+  `game.trailer`'s `from_ms` and `release` so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
-  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies`, `trailer_quality` and `live_library`. A window calls the 1.1 methods only when the daemon's
+  `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies`, `trailer_quality`, `live_library` and `trailer_switch`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from
   minor 2, the 1.3 ones only from minor 3, the 1.4 ones only from minor 4,
   the 1.5 ones only from minor 5, the 1.6 ones only from minor 6, the 1.7
   ones only from minor 7, the 1.8 ones only from minor 8, the 1.9 ones
   only from minor 9, the 1.10 ones only from minor 10, the 1.11 ones only
-  from minor 11.
+  from minor 11, the 1.12 ones only from minor 12.
   `saves.snapshot` too (1.6). The in-process fake daemon of the window
   answers `library.list`, `game.get`, `game.launch`, `jobs.cancel`,
   `library.inspect`, `library.add`, `library.identify`, the 1.6

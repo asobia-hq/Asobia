@@ -385,6 +385,8 @@ fn trailer_of(id: &str) -> GameTrailerParams {
         movie: None,
         lang: None,
         quality: None,
+        from_ms: None,
+        release: false,
     }
 }
 
@@ -484,6 +486,8 @@ fn a_store_movie_comes_by_id_as_a_local_file() {
             movie: Some(id.into()),
             lang: Some("en".into()),
             quality: None,
+            from_ms: None,
+            release: false,
         })
     };
     let deadline = Instant::now() + Duration::from_secs(10);

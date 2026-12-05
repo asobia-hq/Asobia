@@ -8,6 +8,16 @@
 //! for the window to let go of the file (Windows refuses a rename over an
 //! open file), and that wait never holds `state`: the download thread marks
 //! its pieces and the answers read the progress meanwhile (red team M1).
+//!
+//! **Playing from a later place** (1.12, `game.trailer`'s `from_ms`: the
+//! viewer switching to another quality where the trailer is). A view may
+//! start at a later piece than the first: the piece of the video that holds
+//! the time asked, and the other tracks' pieces that hold that piece's start.
+//! Its playlists number their pieces from there (`#EXT-X-MEDIA-SEQUENCE`),
+//! and the download fetches from there first (then what comes before), so the
+//! new quality can play where the old one is long before the whole file is
+//! there. A player counts the position of such a view from its start; the
+//! answer says where that is (`start_ms`).
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -49,6 +59,55 @@ impl TrackShape {
     pub(super) fn total(&self) -> f64 {
         self.seconds.iter().sum()
     }
+    /// The piece whose start is nearest to `at` seconds (tracks are cut at about the same
+    /// times, not exactly: an audio piece of 3.008 s against a video piece of 3 s).
+    pub(super) fn piece_near(&self, at: f64) -> usize {
+        let k = self.piece_at(at);
+        let next = (k + 1).min(self.seconds.len().saturating_sub(1));
+        if (self.seconds_of(next) - at).abs() < (at - self.seconds_of(k)).abs() {
+            next
+        } else {
+            k
+        }
+    }
+    /// The piece that plays at `at` seconds (the last one at or past the end).
+    pub(super) fn piece_at(&self, at: f64) -> usize {
+        let mut start = 0.0;
+        for (i, s) in self.seconds.iter().enumerate() {
+            if at < start + s {
+                return i;
+            }
+            start += s;
+        }
+        self.seconds.len().saturating_sub(1)
+    }
+}
+
+/// The first piece of each track for playing from `from` seconds on (`None`, or not past the
+/// start: every track from its first piece): the video's piece that holds that time, and the
+/// other tracks' pieces that start nearest to that one's start, so a view starts its tracks
+/// together.
+pub(super) fn firsts(shape: &Shape, from: Option<f64>) -> Vec<usize> {
+    let Some(from) = from.filter(|f| *f > 0.0) else {
+        return vec![0; shape.tracks.len()];
+    };
+    let start = shape
+        .tracks
+        .first()
+        .map_or(0.0, |video| video.seconds_of(video.piece_at(from)));
+    shape.tracks.iter().map(|t| t.piece_near(start)).collect()
+}
+
+/// Where a view that starts at `first` starts on the trailer's timeline, in seconds: the
+/// earliest of its tracks' first pieces (a player counts its position from there).
+pub(super) fn start_of(shape: &Shape, first: &[usize]) -> f64 {
+    let start = shape
+        .tracks
+        .iter()
+        .zip(first)
+        .map(|(t, &k)| t.seconds_of(k))
+        .fold(f64::INFINITY, f64::min);
+    if start.is_finite() { start } else { 0.0 }
 }
 
 /// One view: playlists of a download in progress, handed out by one answer.
@@ -56,7 +115,9 @@ impl TrackShape {
 struct View {
     n: u32,
     made: Instant,
-    /// Pieces per track as last written (none yet: `None`).
+    /// Its first piece per track: all 0, or where a window wanted to play from.
+    first: Vec<usize>,
+    /// Pieces per track from `first` as last written (none yet: `None`).
     listed: Option<Vec<usize>>,
     ended: bool,
     /// When it was last written.
@@ -68,8 +129,12 @@ pub(super) struct LiveState {
     pub(super) shape: Option<Shape>,
     /// The init pieces are there.
     pub(super) init_done: bool,
-    /// Pieces there, per track.
-    pub(super) done: Vec<usize>,
+    /// Which pieces are there, per track. They come in the order they play: from the start,
+    /// or first from where a window wants to play (`from`), then what comes before.
+    pub(super) have: Vec<Vec<bool>>,
+    /// Where a window wants to play from, in seconds (`game.trailer`'s `from_ms`): the
+    /// download fetches from there first. `None`: from the start.
+    pub(super) from: Option<f64>,
     views: Vec<View>,
     next_view: u32,
     /// The download ended (completed or failed): views get their end.
@@ -79,6 +144,8 @@ pub(super) struct LiveState {
     /// The window's asks for this download: when the current run of them began and when
     /// the last came (`Live::asked`, `Live::abandoned`). `None`: none yet.
     asks: Option<(Instant, Instant)>,
+    /// When a window said it follows this download no more (`game.trailer`'s `release`).
+    released: Option<Instant>,
 }
 
 /// A download of this run, shared by its thread and the answers.
@@ -95,6 +162,7 @@ pub(super) struct Live {
 struct Write {
     index: usize,
     n: u32,
+    first: Vec<usize>,
     listing: Vec<usize>,
     ended: bool,
 }
@@ -125,19 +193,35 @@ impl Live {
         });
     }
 
+    /// A window follows this download no more (it switched to another quality, or left the
+    /// trailer). Unless another ask comes after it, the download stops (`abandoned`).
+    pub(super) fn release(&self, now: Instant) {
+        self.lock().released = Some(now);
+    }
+
     /// Nobody wants this download any more: no ask for `gap`, and the asks stopped
     /// before `follow_limit` into their run, so the page that asked was closed. (A window
     /// stops asking on its own after it followed a download for a while, `TRAILER_WAIT`
     /// in the window's code; a run that long may still be playing, so it is never taken as
-    /// gone.)
-    pub(super) fn abandoned(&self, now: Instant, gap: Duration, follow_limit: Duration) -> bool {
-        match self.lock().asks {
-            Some((first, last)) => {
-                now.saturating_duration_since(last) >= gap
-                    && last.saturating_duration_since(first) < follow_limit
-            }
-            None => false,
-        }
+    /// gone.) Or a window let it go (`release`) and no ask came for `grace` after that (another
+    /// window, or another part of the same one, may follow the same download).
+    pub(super) fn abandoned(
+        &self,
+        now: Instant,
+        gap: Duration,
+        follow_limit: Duration,
+        grace: Duration,
+    ) -> bool {
+        let state = self.lock();
+        let Some((first, last)) = state.asks else {
+            return false;
+        };
+        let let_go = state.released.is_some_and(|released| {
+            released >= last && now.saturating_duration_since(released) >= grace
+        });
+        let_go
+            || (now.saturating_duration_since(last) >= gap
+                && last.saturating_duration_since(first) < follow_limit)
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, LiveState> {
@@ -163,6 +247,7 @@ impl Live {
         state.views.push(View {
             n: 0,
             made: now,
+            first: Vec::new(),
             listed: Some(Vec::new()),
             ended: false,
             written: now,
@@ -189,8 +274,16 @@ impl Live {
         let landed: Vec<(Write, bool)> = writes
             .into_iter()
             .map(|w| {
-                let ok =
-                    write_view(&self.folder, &shape, w.n, &w.listing, w.ended, patience).is_ok();
+                let ok = write_view(
+                    &self.folder,
+                    &shape,
+                    w.n,
+                    &w.first,
+                    &w.listing,
+                    w.ended,
+                    patience,
+                )
+                .is_ok();
                 (w, ok)
             })
             .collect();
@@ -204,26 +297,47 @@ impl Live {
         }
     }
 
-    /// The view an answer hands out: the newest while it still holds back
-    /// (any window may open it), else a new one; `None` when there is not
-    /// enough to play yet. With `playing`, never a new one: the asker plays
-    /// a view already (each view costs a rewrite per piece).
-    pub(super) fn view_for_answer(&self, now: Instant, playing: bool) -> Option<u32> {
+    /// The view an answer hands out, and where it starts on the trailer's timeline (in
+    /// seconds): the newest of the same start while it still holds back (any window may open
+    /// it), else a new one; `None` when there is not enough to play yet. With `playing`,
+    /// never a new one: the asker plays a view already (each view costs a rewrite per
+    /// piece). `from` (seconds): the asker wants to play from there; the view starts at the
+    /// piece that holds it, and the download fetches from there first.
+    pub(super) fn view_for_answer(
+        &self,
+        now: Instant,
+        playing: bool,
+        from: Option<f64>,
+    ) -> Option<(u32, f64)> {
         let _writing = self.lock_writing();
         let (shape, mut view, ended) = {
             let mut state = self.lock();
-            if !state.playable() {
-                return None;
+            if from.is_some() {
+                state.from = from;
             }
-            if let Some(last) = state.views.last()
-                && last.listed.is_some()
-                && (playing
-                    || now.saturating_duration_since(last.made) < state.hold
-                    || state.next_view >= MAX_VIEWS)
+            let shape = state.shape.clone()?;
+            let first = firsts(&shape, from);
+            let same = state
+                .views
+                .iter()
+                .rev()
+                .find(|v| v.first == first && v.listed.is_some())
+                .map(|v| (v.n, v.made));
+            if let Some((n, made)) = same
+                && (playing || now.saturating_duration_since(made) < state.hold)
             {
-                return Some(last.n);
+                return Some((n, start_of(&shape, &first)));
             }
-            if playing {
+            if state.next_view >= MAX_VIEWS {
+                // No more views: the newest, wherever it starts (the answer says where).
+                return state
+                    .views
+                    .iter()
+                    .rev()
+                    .find(|v| v.listed.is_some())
+                    .map(|v| (v.n, start_of(&shape, &v.first)));
+            }
+            if playing || !state.playable_from(&first) {
                 return None;
             }
             let n = state.next_view;
@@ -231,27 +345,35 @@ impl Live {
             let view = View {
                 n,
                 made: now,
+                first,
                 listed: None,
                 ended: false,
                 written: now,
             };
-            (state.shape.clone()?, view, state.ended)
+            (shape, view, state.ended)
         };
-        let listing = self.lock().listing(&view, now);
+        let (listing, ended) = {
+            let state = self.lock();
+            let listing = state.listing(&view, now);
+            let ended = ended || state.reaches_end(&view.first, &listing);
+            (listing, ended)
+        };
         write_view(
             &self.folder,
             &shape,
             view.n,
+            &view.first,
             &listing,
             ended,
             REWRITE_PATIENCE,
         )
         .ok()?;
+        let start = start_of(&shape, &view.first);
         view.listed = Some(listing);
         view.ended = ended;
         let n = view.n;
         self.lock().views.push(view);
-        Some(n)
+        Some((n, start))
     }
 }
 
@@ -268,37 +390,65 @@ impl LiveState {
         (length > 0.0).then_some(length)
     }
 
+    /// How much of the trailer's play time is there (0 to 1), wherever the pieces are.
     pub(super) fn progress(&self) -> Option<f32> {
         let shape = self.shape.as_ref()?;
         let total: f64 = shape.tracks.iter().map(TrackShape::total).sum();
         let have: f64 = shape
             .tracks
             .iter()
-            .zip(&self.done)
-            .map(|(t, &n)| t.seconds_of(n))
+            .zip(&self.have)
+            .map(|(t, have)| {
+                t.seconds
+                    .iter()
+                    .zip(have)
+                    .filter(|(_, there)| **there)
+                    .map(|(s, _)| s)
+                    .sum::<f64>()
+            })
             .sum();
         (total > 0.0).then(|| (have / total).clamp(0.0, 1.0) as f32)
     }
 
-    /// Enough of every track to start: [`READY_AHEAD_S`], or all of it.
-    fn playable(&self) -> bool {
+    /// The pieces of track `t` there in a row from piece `first` on.
+    fn run_from(&self, t: usize, first: usize) -> usize {
+        self.have
+            .get(t)
+            .and_then(|have| have.get(first..))
+            .map_or(0, |rest| rest.iter().take_while(|there| **there).count())
+    }
+
+    /// Enough of every track from `first` on to start: [`READY_AHEAD_S`], or all the rest.
+    fn playable_from(&self, first: &[usize]) -> bool {
         let Some(shape) = self.shape.as_ref() else {
             return false;
         };
         self.init_done
-            && shape
-                .tracks
-                .iter()
-                .zip(&self.done)
-                .all(|(t, &n)| n > 0 && (n == t.seconds.len() || t.seconds_of(n) >= READY_AHEAD_S))
+            && shape.tracks.iter().enumerate().all(|(t, track)| {
+                let k = first.get(t).copied().unwrap_or(0);
+                let run = self.run_from(t, k);
+                let seconds: f64 = track.seconds.iter().skip(k).take(run).sum();
+                run > 0 && (k + run == track.seconds.len() || seconds >= READY_AHEAD_S)
+            })
     }
 
-    /// The pieces per track a view lists now.
+    /// A view that starts at `first` and lists `listing` reaches the end of every track.
+    fn reaches_end(&self, first: &[usize], listing: &[usize]) -> bool {
+        let Some(shape) = self.shape.as_ref() else {
+            return false;
+        };
+        shape.tracks.iter().enumerate().all(|(t, track)| {
+            first.get(t).copied().unwrap_or(0) + listing.get(t).copied().unwrap_or(0)
+                >= track.seconds.len()
+        })
+    }
+
+    /// The pieces per track a view lists now, from its first ones.
     fn listing(&self, view: &View, now: Instant) -> Vec<usize> {
         let held = now.saturating_duration_since(view.made) < self.hold;
-        self.done
-            .iter()
-            .map(|&n| {
+        (0..self.have.len())
+            .map(|t| {
+                let n = self.run_from(t, view.first.get(t).copied().unwrap_or(0));
                 if held && !self.ended {
                     n.min(VIEW_LEAD)
                 } else {
@@ -311,12 +461,15 @@ impl LiveState {
     /// The views to write now: those whose listing or end changed. A view
     /// well ahead of its start is written at most every [`VIEW_REFRESH`]
     /// (each write is a new file, and every view would be written for every
-    /// piece), but not before its first full listing after the hold.
+    /// piece), but not before its first full listing after the hold. A view that lists the
+    /// last pieces of every track gets its end then (a download that started further on may
+    /// still be fetching what comes before its start).
     fn due_writes(&self, now: Instant) -> Vec<Write> {
         let mut out = Vec::new();
         for (index, view) in self.views.iter().enumerate() {
             let listing = self.listing(view, now);
-            if view.listed.as_ref() == Some(&listing) && view.ended == self.ended {
+            let ended = self.ended || self.reaches_end(&view.first, &listing);
+            if view.listed.as_ref() == Some(&listing) && view.ended == ended {
                 continue;
             }
             let early = view.written.saturating_duration_since(view.made) < self.hold
@@ -325,12 +478,13 @@ impl LiveState {
                     .as_ref()
                     .is_none_or(|l| l.iter().any(|&n| n < VIEW_LEAD));
             let due = now.saturating_duration_since(view.written) >= VIEW_REFRESH;
-            if self.ended || early || due {
+            if ended || early || due {
                 out.push(Write {
                     index,
                     n: view.n,
+                    first: view.first.clone(),
                     listing,
-                    ended: self.ended,
+                    ended,
                 });
             }
         }
@@ -338,21 +492,56 @@ impl LiveState {
     }
 }
 
+/// The next piece to fetch, `(track, index)`, `None` when all are there: the pieces in the
+/// order they play, always the track that is behind in time (video first when even); from
+/// where a window wants to play (`from`) to the end first, then from the start.
+pub(super) fn next_piece(
+    shape: &Shape,
+    have: &[Vec<bool>],
+    from: Option<f64>,
+) -> Option<(usize, usize)> {
+    let first = firsts(shape, from);
+    shape
+        .tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(t, track)| {
+            let have = have.get(t)?;
+            let k = first.get(t).copied().unwrap_or(0);
+            let missing = |range: std::ops::Range<usize>| {
+                range
+                    .into_iter()
+                    .find(|&i| !have.get(i).copied().unwrap_or(true))
+            };
+            match missing(k..track.seconds.len()) {
+                Some(i) => Some((false, track.seconds_of(i), t, i)),
+                None => missing(0..k).map(|i| (true, track.seconds_of(i), t, i)),
+            }
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
+        .map(|(_, _, t, i)| (t, i))
+}
+
 /// A view's playlists: its media playlists first, then its master, so a
 /// master that exists names playlists that exist. `ended`: the download is
 /// over (complete, or failed: then the view ends where the pieces end, and
-/// a window playing it reaches its end instead of waiting).
+/// a window playing it reaches its end instead of waiting), or the view reaches the end of
+/// every track. `first`: each track's first piece in the view.
 fn write_view(
     dir: &PlainDir,
     shape: &Shape,
     n: u32,
+    first: &[usize],
     listing: &[usize],
     ended: bool,
     patience: Duration,
 ) -> Result<(), MediaError> {
-    for (t, &count) in shape.tracks.iter().zip(listing) {
-        let listed = t.durations.get(..count).unwrap_or(&t.durations);
-        let text = hls::render_media(t.letter, t.target_duration, t.has_init, listed, ended);
+    for (i, (t, &count)) in shape.tracks.iter().zip(listing).enumerate() {
+        let k = first.get(i).copied().unwrap_or(0).min(t.durations.len());
+        let rest = t.durations.get(k..).unwrap_or_default();
+        let listed = rest.get(..count).unwrap_or(rest);
+        let text =
+            hls::render_media_from(t.letter, t.target_duration, t.has_init, k, listed, ended);
         write_whole(
             dir,
             &hls::playlist_name(t.letter, Some(n)),

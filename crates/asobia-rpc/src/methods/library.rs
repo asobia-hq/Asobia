@@ -299,6 +299,19 @@ pub struct GameTrailerParams {
     /// value that is not one of [`TrailerQuality`]'s is `rpc.invalid_params`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<TrailerQuality>,
+    /// 1.12 (feature `trailer_switch`): the window wants to play from this time on, in
+    /// milliseconds (the media viewer switching to another quality where the trailer is). A
+    /// download under way fetches from there first, and a file of it that still grows starts
+    /// at the piece that holds this time (the answer's `start_ms`). A whole file is the
+    /// whole file (the window seeks in it). Missing: from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_ms: Option<u32>,
+    /// 1.12 (feature `trailer_switch`): the window follows this download no more (it
+    /// switched to another quality or left the trailer). Unless an ask comes again soon
+    /// (another window may follow it), the download stops and its pieces go. The answer is
+    /// `{}`; nothing is looked up or started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release: bool,
 }
 
 /// A trailer quality asked for: the tallest picture the daemon may take, in lines. The wire
@@ -378,6 +391,11 @@ pub struct GameTrailerResult {
     /// or the cache's size allowed); missing when the daemon does not know it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
+    /// 1.12: with `complete: false`, where the file starts on the trailer's timeline, in
+    /// milliseconds, when it does not start at its beginning (asked with `from_ms`): a player
+    /// counts its position from there. Missing: from the beginning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ms: Option<u32>,
 }
 
 impl GameTrailerResult {
@@ -490,6 +508,8 @@ mod tests {
             movie: None,
             lang: None,
             quality: None,
+            from_ms: None,
+            release: false,
         };
         assert_eq!(
             serde_json::to_string(&params).unwrap(),
@@ -507,6 +527,25 @@ mod tests {
             serde_json::to_string(&movie).unwrap(),
             r#"{"game":"steam-1","movie":"m256","lang":"ru"}"#
         );
+        // A switch where the trailer is (1.12): an older daemon ignores the fields, and an
+        // older window's answer reads without `start_ms`.
+        let switch = GameTrailerParams {
+            from_ms: Some(42_000),
+            release: true,
+            ..movie
+        };
+        assert_eq!(
+            serde_json::to_string(&switch).unwrap(),
+            r#"{"game":"steam-1","movie":"m256","lang":"ru","from_ms":42000,"release":true}"#
+        );
+        let read: GameTrailerParams =
+            serde_json::from_str(r#"{"game":"steam-1","movie":"m256"}"#).unwrap();
+        assert!(read.from_ms.is_none() && !read.release);
+        let later: GameTrailerResult =
+            serde_json::from_str(r#"{"trailer":"v.m3u8","complete":false,"start_ms":12000}"#)
+                .unwrap();
+        assert_eq!(later.start_ms, Some(12_000));
+        assert_eq!(partial.start_ms, None);
     }
 
     #[test]
@@ -536,6 +575,8 @@ mod tests {
             movie: None,
             lang: None,
             quality: Some(TrailerQuality::P720),
+            from_ms: None,
+            release: false,
         };
         assert_eq!(
             serde_json::to_string(&sent).unwrap(),
