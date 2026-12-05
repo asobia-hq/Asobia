@@ -31,7 +31,8 @@
 //!
 //! | Module | What it does |
 //! |---|---|
-//! | `config` | options and variables: channel, data folder, Steam folder |
+//! | `config` | options and variables: channel, data folder, Steam folder, where Steam runs |
+//! | `plugins` | the Steam provider in its own process (`asobia-plugin-steam`) or inside the daemon; its manifest |
 //! | `serve` | one run: the channel, the threads, the hello deadline, the idle stop |
 //! | `library` | Steam scan into the store, and the store into the served list |
 //! | `live` | the library kept up to date: a cheap poll of what Steam's files say, a rescan once it settles, `library.changed` |
@@ -63,13 +64,14 @@ pub mod ludusavi;
 pub mod manual;
 pub mod methods;
 pub mod plain_text;
+pub mod plugins;
 pub mod quiet;
 pub mod save_sources;
 pub mod serve;
 pub mod settings;
 pub mod trailers;
 
-pub use config::Config;
+pub use config::{Config, SteamRuns};
 pub use launch::LaunchWorld;
 pub use quiet::NoQuiet;
 pub use serve::{Outcome, Outside, run, run_until, run_with, run_with_launch};

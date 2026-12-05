@@ -14,6 +14,7 @@ members = [
     "crates/asobia-daemon",
     "crates/asobia-net",
     "crates/asobia-plugin",
+    "crates/asobia-plugin-steam",
     "xtask",
 ]
 
@@ -36,6 +37,7 @@ asobia-provider-manual = { path = "crates/asobia-provider-manual" }
 asobia-net = { path = "crates/asobia-net" }
 asobia-launch-host = { path = "crates/asobia-launch-host" }
 asobia-plugin = { path = "crates/asobia-plugin" }
+asobia-daemon = { path = "crates/asobia-daemon" }
 
 # External crates. Versions live here only; crates write `name.workspace = true`.
 # Licenses are checked by `cargo deny check` (allowlist in deny.toml).

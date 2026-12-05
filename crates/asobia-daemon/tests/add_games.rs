@@ -19,7 +19,9 @@ use asobia_api::LaunchStep;
 use asobia_core::launch::{
     Clock, PortError, Processes, Sample, Timings, Tracker, TreeSample, Watch,
 };
-use asobia_daemon::{Config, LaunchWorld, NoQuiet, Outcome, Outside, run_with, run_with_launch};
+use asobia_daemon::{
+    Config, LaunchWorld, NoQuiet, Outcome, Outside, SteamRuns, run_with, run_with_launch,
+};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::game_file::test_support::{LinkSpec, NO_LINK, link_bytes, red_game};
@@ -110,6 +112,7 @@ fn setup(tag: &str) -> Setup {
         linger: Duration::from_secs(60),
         hello_within: Duration::from_secs(5),
         max_connections: 16,
+        steam_runs: SteamRuns::InProcess,
     };
     Setup {
         root,

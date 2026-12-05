@@ -1,0 +1,33 @@
+[package]
+name = "asobia-plugin-steam"
+description = "The Steam provider in its own process: asobia-provider-steam served over the plugin protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "asobia-plugin-steam"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+asobia-api.workspace = true
+asobia-plugin.workspace = true
+asobia-provider-steam.workspace = true
+serde_json.workspace = true
+
+# The parity tests run the real program on fixture Steam folders, through
+# the daemon's real host and plugin process code, and the daemon itself in
+# both modes. Tests only: the program uses none of these.
+[dev-dependencies]
+asobia-api = { workspace = true, features = ["fake-host"] }
+asobia-daemon.workspace = true
+asobia-platform.workspace = true
+asobia-provider-steam = { workspace = true, features = ["test-support"] }
+asobia-rpc.workspace = true
+asobia-store.workspace = true
+tempfile.workspace = true

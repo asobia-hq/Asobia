@@ -84,6 +84,7 @@ dependencies = [
  "asobia-launch-host",
  "asobia-net",
  "asobia-platform",
+ "asobia-plugin",
  "asobia-provider-manual",
  "asobia-provider-steam",
  "asobia-rpc",
@@ -145,6 +146,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "asobia-plugin-steam"
+version = "0.1.0"
+dependencies = [
+ "asobia-api",
+ "asobia-daemon",
+ "asobia-platform",
+ "asobia-plugin",
+ "asobia-provider-steam",
+ "asobia-rpc",
+ "asobia-store",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

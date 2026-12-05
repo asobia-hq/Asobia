@@ -23,13 +23,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_api::{HostPath, LibraryProvider};
+use asobia_api::LibraryProvider;
 use asobia_net::{Fetch, HttpsClient};
 use asobia_platform::LocalHost;
 use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_redirect};
 use asobia_platform::opener::{Opener, SystemOpener};
 use asobia_platform::processes::{QuietOs, SystemQuiet};
-use asobia_provider_steam::{SteamConfig, SteamProvider};
 use asobia_rpc::methods::events::{LibraryChanged, LibraryChangedEvent};
 use asobia_rpc::methods::library::Protection;
 use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
@@ -144,13 +143,9 @@ pub fn run_with_launch(
         Ok(n) => log.line(&format!("library from the last run: {n} games")),
         Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
     }
-    let steam: Arc<dyn LibraryProvider> = match steam_provider(config.steam_dir.as_deref()) {
-        Some(steam) => Arc::new(steam),
-        None => {
-            log.line("the Steam folder given is not usable text; Steam is searched instead");
-            Arc::new(SteamProvider::new(SteamConfig::default()))
-        }
-    };
+    // In its own process unless the config says otherwise (`plugins.rs`).
+    let steam =
+        crate::plugins::steam_provider(&config.steam_runs, config.steam_dir.as_deref(), &log);
     let manual = Arc::new(ManualGames::new(
         &config.data_dir,
         store.clone(),
@@ -341,14 +336,6 @@ fn take_channel(config: &Config) -> Result<(Listener, bool), Outcome> {
 
 fn data_dir(config: &Config) -> Result<(), Outcome> {
     std::fs::create_dir_all(&config.data_dir).map_err(|_| Outcome::Failed("daemon.data_dir"))
-}
-
-fn steam_provider(dir: Option<&Path>) -> Option<SteamProvider> {
-    let steam_dir = match dir {
-        Some(dir) => Some(HostPath::new(dir.to_str()?)),
-        None => None,
-    };
-    Some(SteamProvider::new(SteamConfig { steam_dir }))
 }
 
 /// Tells the library what the save layers say of each game (`launch::locate`), so a game
