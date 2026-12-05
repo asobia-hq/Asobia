@@ -25,6 +25,9 @@
 //   swapchain without the flip model before it starts (QT_D3D_NO_FLIP=1, main.rs), which
 //   takes a new window size at once, so the strips that wait for a frame are rare - but a
 //   frame Qt has not drawn yet still shows this background.
+// - A new size at rest (either frame): the window's title is given to it again, which makes
+//   the compositor take the new shape for the pictures of the window that others keep (Alt+Tab,
+//   the taskbar's preview). See refreshPicture().
 // - WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE (either frame): the system's modal move/size loop
 //   begins and ends (a real drag of the caption or an edge). Between the two `liveResize` is
 //   true: QML keeps the cards from gliding through every step (Library.qml, GameCard.qml).
@@ -39,6 +42,7 @@
 #include <QtGui/QGuiApplication>
 
 #include <algorithm>
+#include <string>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -96,6 +100,7 @@ QQuickItem *topChildAt(const QQuickItem *parent, QPointF scenePos)
 constexpr DWORD kWindowCornerPreference = 33; // DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD kCornerRound = 2;             // DWMWCP_ROUND
 constexpr DWORD kImmersiveDarkMode = 20;      // DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 10 20H1+)
+constexpr DWORD kCloak = 13;                  // DWMWA_CLOAK (Windows 8+)
 // A self-hiding taskbar shows itself when the pointer touches its screen edge; a maximised
 // window covering that edge would block it, so the window leaves this many pixels free.
 constexpr int kAutoHideTaskbarGap = 2;
@@ -106,6 +111,9 @@ constexpr int kReachableGrip = 96;
 // syncFrame never waits longer than this for a frame: about one frame at 60 Hz, so a step of
 // the drag never blocks the window procedure for more than one.
 constexpr int kSyncFrameWaitMs = 16;
+// refreshPicture waits this long after the last size change: a window coming back from the
+// taskbar is still being shown when its WM_SIZE arrives, and a title set then did not help.
+constexpr int kPictureRefreshDelayMs = 150;
 
 // Thickness of the resize border at the window's DPI, in physical pixels.
 int resizeBorder(HWND hwnd)
@@ -183,6 +191,15 @@ void WindowFrame::setWindow(QQuickWindow *window)
     const QSize size = window->size();
     const HWND hwnd = reinterpret_cast<HWND>(window->winId()); // creates the native window
     m_hwnd = hwnd;
+    if (qEnvironmentVariable("ASOBIA_WINDOW_AWAY") == QLatin1String("1")) {
+        // The frame probe's window (Main.qml, `away`): shown without being activated (Qt's
+        // window property for that), and cloaked, so the compositor keeps drawing it (its
+        // picture in Alt+Tab, what the probe reads) while the screen never shows it, even
+        // maximised. Before the window is first shown.
+        window->setProperty("_q_showWithoutActivating", true);
+        const BOOL cloak = TRUE;
+        DwmSetWindowAttribute(hwnd, kCloak, &cloak, sizeof(cloak));
+    }
     QCoreApplication::instance()->installNativeEventFilter(this);
     // The resize trace: frameSwapped is emitted on Qt's render thread, so traceFrame runs
     // queued, on this (GUI) thread. Connected only while the trace is on, so a frame without
@@ -355,6 +372,57 @@ void WindowFrame::logPlacement(const char *why)
     emit settled(QStringLiteral("%1: %2").arg(QLatin1String(why), state));
 #else
     Q_UNUSED(why);
+#endif
+}
+
+// Asked for on every new size at rest: WM_SIZE outside a live drag (maximised, restored,
+// back from the taskbar, snapped, set by a program) and the end of a drag. The refresh runs
+// kPictureRefreshDelayMs after the last of them (ASOBIA_PICTURE_DELAY=<ms> overrides it, for
+// the frame probe: a delay longer than the probe's steps turns the refresh off, and the probe
+// then fails).
+void WindowFrame::queuePictureRefresh()
+{
+#ifdef Q_OS_WIN
+    if (!m_hwnd)
+        return;
+    if (!m_pictureTimer) {
+        m_pictureTimer = new QTimer(this);
+        m_pictureTimer->setSingleShot(true);
+        bool ok = false;
+        const int delay = qEnvironmentVariableIntValue("ASOBIA_PICTURE_DELAY", &ok);
+        m_pictureTimer->setInterval(ok ? delay : kPictureRefreshDelayMs);
+        connect(m_pictureTimer, &QTimer::timeout, this, &WindowFrame::refreshPicture);
+    }
+    m_pictureTimer->start(); // again from zero: once the size has rested
+#endif
+}
+
+// The Alt+Tab picture (27.11.2026, "squeezed into the window's old size"). Measured with
+// crates/asobia-platform/examples/window_probe.rs on 06.12.2026: a picture of the window that
+// someone registered before a size change (the shell keeps such pictures for Alt+Tab and the
+// taskbar) went on drawing the new content into the box of the old size after the window was
+// maximised (our frame; the system frame not) or came back from the taskbar at another size
+// (either frame), and stayed so: a freshly registered picture was right, and so were the sizes
+// the compositor reports (DWMWA_EXTENDED_FRAME_BOUNDS, the thumbnail's source size). A redraw
+// of the frame, SWP_FRAMECHANGED, WM_NCPAINT, a move, DwmFlush, extending the frame into the
+// client area or a top border of 1 px did not bring the old picture back in shape (a 1 px
+// resize did only after the taskbar); the window's title set again did, at once, for our frame
+// and the system's, with Direct3D and with plain GDI content alike (a test window of a few
+// lines with our WM_NCCALCSIZE showed the same). So the title, unchanged, is set again:
+// WM_SETTEXT goes through the system's default handling, which tells the compositor and the
+// shell that the window changed. Nothing shows: the text is the same, and our frame draws no
+// caption. Not seen by eye in the real Alt+Tab: the probe may not take the screen.
+void WindowFrame::refreshPicture()
+{
+#ifdef Q_OS_WIN
+    const HWND hwnd = static_cast<HWND>(m_hwnd);
+    if (!hwnd || IsIconic(hwnd))
+        return;
+    const int length = GetWindowTextLengthW(hwnd);
+    std::wstring title(static_cast<size_t>(length) + 1, L'\0');
+    const int copied = GetWindowTextW(hwnd, title.data(), length + 1);
+    title.resize(static_cast<size_t>(copied));
+    SetWindowTextW(hwnd, title.c_str());
 #endif
 }
 
@@ -575,12 +643,16 @@ bool WindowFrame::nativeEventFilter(const QByteArray &eventType, void *message, 
         // the same lag and the same strips.
         const bool live = msg->message == WM_ENTERSIZEMOVE;
         setLiveResize(live);
+        if (!live)
+            queuePictureRefresh(); // the size the drag ended at
         if (m_resizeTrace)
             m_traceLastMs = m_traceClock.elapsed(); // the first line counts from the drag's start
         if (!live && m_custom)
             QTimer::singleShot(0, this, [this] { settle(false); });
         return false;
     }
+    if (msg->message == WM_SIZE && msg->wParam != SIZE_MINIMIZED && !m_liveResize)
+        queuePictureRefresh();
     if (msg->message == WM_SIZE) {
         // One mouse step, one presented frame (ASOBIA_SYNC_RESIZE=1): a window going to the
         // taskbar shows no frame to wait for, and a step re-entered while the wait below

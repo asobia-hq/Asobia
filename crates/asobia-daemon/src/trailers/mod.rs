@@ -1033,13 +1033,16 @@ mod tests {
     /// the one entry left.
     #[test]
     fn quick_switches_between_qualities_leave_only_the_last_download() {
+        const GRACE: Duration = Duration::from_millis(400);
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeMovies::with(FakeCdn::gated(8));
         let log = Arc::new(Log::open(dir.path(), false));
         let caps = Caps {
             view_hold: Duration::from_millis(50),
             abandon_after: Duration::from_secs(30),
-            release_grace: Duration::from_millis(100),
+            // A released download is judged at its next piece. Too short a grace and a slow
+            // machine lets the first one lapse before the test looks (`running() == 2`).
+            release_grace: GRACE,
             ..Caps::default()
         };
         let trailers = Trailers::with_caps(fake.clone(), Some(dir.path()), log, caps);
@@ -1080,6 +1083,9 @@ mod tests {
         assert_eq!(running(), 2);
         assert_eq!(ask(Quality::P1080, true).unwrap(), TrailerAnswer::None);
         // Two run: the third waits for a place, which the ones let go soon give up.
+        // Let the grace pass first: the pieces below come every few ms, and a download that
+        // still had grace left would use them to finish (both ways it left two entries).
+        std::thread::sleep(GRACE + Duration::from_millis(50));
         let mut pieces = 0;
         assert!(until(|| {
             pieces += 1;
@@ -1093,6 +1099,14 @@ mod tests {
         }));
         fake.cdn.allow(usize::MAX);
         assert!(movie_complete_in(&trailers, Quality::P480).is_some());
+        // The finished file shows up a moment before the download thread logs "downloaded",
+        // and only that next line makes the log write the folded "came 1 more times" note
+        // for the two stops. Reading the log earlier is a race (it failed under load), so
+        // wait for the line that closes the fold.
+        assert!(until(|| {
+            std::fs::read_to_string(dir.path().join("logs/daemon.log"))
+                .is_ok_and(|log| log.contains("trailer: downloaded in"))
+        }));
         let left: Vec<String> = media::tests::names(&media::tests::root(dir.path()))
             .into_iter()
             .filter(|n| n.starts_with("20-"))

@@ -35,6 +35,9 @@ pub enum KnownDir {
     ProgramFilesX86,
     /// `Program Files` on Windows.
     ProgramFiles,
+    /// `ProgramData` on Windows: the machine-wide data folder where stores
+    /// such as Epic keep their install lists.
+    ProgramData,
 }
 
 /// What a directory entry is. A listing reports links as links; `stat`

@@ -211,7 +211,7 @@ with stamps of the same plugin version.
 
 | Method | Params | Result |
 |---|---|---|
-| `host.known_dir` | `{"which": "home" \| "program_files_x86" \| "program_files"}` | a path (text) |
+| `host.known_dir` | `{"which": "home" \| "program_files_x86" \| "program_files" \| "program_data"}` | a path (text) |
 | `host.stat` | `{"path": text}` | `FsStat` |
 | `host.list_dir` | `{"dir": text, "max_entries": u32}` | `[DirEntry]`, at most `max_entries` |
 | `host.read_file` | `{"path": text, "max_bytes": u64}` | the bytes as one base64 text (standard alphabet, padded), at most `max_bytes` |

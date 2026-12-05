@@ -12,6 +12,7 @@
 #include <QtCore/QList>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
+#include <QtCore/QTimer>
 #include <QtGui/QColor>
 #include <QtQml/qqmlregistration.h>
 #include <QtQuick/QQuickItem>
@@ -130,6 +131,12 @@ private:
     // the system's show state and normal rectangle, and the rectangle now. One line per real
     // change; nothing while a live resize runs (its end is told by settle()).
     void logPlacement(const char *why);
+    // After a new size at rest: the window's title set again, so the pictures of the window
+    // that the shell keeps (Alt+Tab, the taskbar's preview) take its new shape (see
+    // window_frame.cpp). Once the size has rested a moment (a timer, restarted by every
+    // change).
+    void queuePictureRefresh();
+    void refreshPicture();
 
     bool m_custom = false;
     bool m_reducedMotion = false;
@@ -139,6 +146,7 @@ private:
     bool m_zoomed = false;   // maximised at the last WM_SIZE
     bool m_minimized = false; // minimised at the last WM_SIZE
     QString m_lastPlacement;  // the last line logPlacement() told
+    QTimer *m_pictureTimer = nullptr; // refreshPicture() after the size has rested (made on first use)
     QPointer<QQuickItem> m_maximizeButton;
     bool m_maximizeHovered = false;
     bool m_maximizePressed = false;
