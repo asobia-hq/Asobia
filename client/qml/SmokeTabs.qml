@@ -386,9 +386,11 @@ Item {
                 let gapsEven = facts.length === 3
                 for (let i = 1; i < facts.length; ++i) {
                     const p = facts[i - 1], f = facts[i]
-                    if (f.width > a.factsItem.width + 0.5)
+                    // Each carries the gap after it as its padding.
+                    if (f.width - f.rightPadding > a.factsItem.width + 0.5)
                         gapsEven = false
-                    if (Math.abs(f.y - p.y) < 0.5 && Math.abs(f.x - (p.x + p.width) - Theme.aboutFactGap) > 0.5)
+                    if (Math.abs(f.y - p.y) < 0.5
+                            && Math.abs(f.x - (p.x + p.width - p.rightPadding) - Theme.aboutFactGap) > 0.5)
                         gapsEven = false
                 }
                 smoke.check("about: makers and release stand an even gap apart", gapsEven)
@@ -783,7 +785,10 @@ Item {
     // edge), the ledger stands one spacer beside the tabs (or below them), and at no scroll
     // position does anything of the page show under the back button, the bar's Play or the
     // window's buttons without the top bar's surface over it.
-    readonly property var layoutSizes: [[960, 600], [1280, 800], [1600, 900], [2560, 1440], [3440, 1440], [5120, 1440]]
+    readonly property var layoutSizes: [[960, 600], [1280, 800], [1600, 900], [1920, 1080], [2560, 1440], [3440, 1440], [5120, 1440]]
+    // How much of About's carousel's pictures shows on the first screen, at least, from 800 px
+    // of window up (the author, 05.12.2026; at 960 x 600 the hero's minimum leaves no room).
+    readonly property real carouselPeek: 60
     function rectIn(item) {
         return item.mapToItem(detail, 0, 0, item.width, item.height)
     }
@@ -860,6 +865,20 @@ Item {
                                 + (content(key).divided ? " (two columns)" : "") + (bad.length ? " (" + bad.join(", ") + ")" : ""),
                                 bad.length === 0)
                     if (key === "about") {
+                        const m = content("about").mediaItem, sc = detail.scroller
+                        const ribbonTop = m && m.visible ? m.ribbon.mapToItem(sc, 0, 0).y : -1
+                        backend.log("peek " + tag + ": page " + Math.round(detail.height) + ", scroller " + Math.round(sc.height)
+                                    + ", tabs at " + Math.round(detail.tabsLoader.y) + ", words "
+                                    + Math.round(content("about").factsItem.mapToItem(sc, 0, content("about").factsItem.height).y)
+                                    + ", ribbon at " + Math.round(ribbonTop) + ", shows " + Math.round(sc.height - ribbonTop) + " px")
+                        if (size[1] >= 800 && size[1] <= 1080) {
+                            const head = m && m.visible ? m.mapToItem(sc, 0, 0).y : -1
+                            smoke.check("layout " + tag + ": the carousel's heading and " + carouselPeek
+                                        + " px of its pictures show on the first screen (" + Math.round(sc.height - ribbonTop)
+                                        + " px, a long description of " + content("about").descriptionItem.lineCount + " lines)",
+                                        head >= 0 && ribbonTop >= 0 && sc.height - ribbonTop >= carouselPeek
+                                        && content("about").descriptionItem.truncated)
+                        }
                         const bad = carouselBad()
                         smoke.check("layout " + tag + ": the carousel stands under the words and the ledger, across the "
                                     + "content, its ribbon to the page's edge, at most " + Theme.carouselHeightShare
@@ -892,6 +911,27 @@ Item {
                 })
             }
         }
+        // A game whose store text has no description: the carousel shows more of itself, and
+        // the genres and facts still stand on their line.
+        steps.push(() => {
+            shell.width = 1600
+            shell.height = 900
+            detail.scroller.contentY = 0
+            detail.tab = "about"
+            return settle("about")
+        }, 300, () => {
+            const a = content("about")
+            s.infoWas = a.info
+            a.info = Object.assign({}, a.info, { description: "" })
+        }, 300, () => {
+            layoutAll(detail.tabsLoader.item)
+            const a = content("about"), m = a.mediaItem, sc = detail.scroller
+            const ribbonTop = m.ribbon.mapToItem(sc, 0, 0).y
+            smoke.check("layout 1600x900 about without a description: the carousel shows more, the facts on their line ("
+                        + Math.round(sc.height - ribbonTop) + " px)",
+                        !a.descriptionItem.parent.visible && a.factsItem.visible && sc.height - ribbonTop >= 2 * carouselPeek)
+            a.info = s.infoWas
+        })
         steps.push(() => {
             shell.width = s.sizeWas[0]
             shell.height = s.sizeWas[1]
@@ -956,6 +996,7 @@ Item {
         return bad
     }
     property var sizeWas: [1600, 900]
+    property var infoWas: null
     property string tabWas: ""
     property real scrollWas: 0
     property var placeWas: [0, 0]

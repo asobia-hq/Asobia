@@ -385,11 +385,17 @@ FocusScope {
             }
             readonly property real side: panes.margin
             // 70 % of the height, but never so tall that the tabs fall to the bottom of a tall
-            // window's first screen.
-            readonly property real heroH: Math.round(Math.max(300, Math.min(height * 0.70, Theme.heroMaxHeight)))
+            // window's first screen, and leaving Theme.heroBelowRoom under it for the tabs, the
+            // first words of About and the top of its carousel (the author, 05.12.2026).
+            readonly property real heroH: Math.round(Math.max(300, Math.min(height * 0.70, Theme.heroMaxHeight,
+                                                                            height - Theme.heroBelowRoom)))
             readonly property real infoW: Math.round(Math.min(560, width * 0.42))
             readonly property real logoW: Math.round(Math.min(440, width * 0.32))
-            readonly property real logoH: Math.round(Math.max(96, Math.min(180, height * 0.19)))
+            // A lower hero (a short window, Theme.heroBelowRoom) has a smaller logo: it stays clear
+            // of the back button above it (the buttons and the meta line stand under it, with
+            // their spacers of 28 and 22 px).
+            readonly property real logoH: Math.round(Math.max(64, Math.min(180, height * 0.19,
+                heroH * 0.92 - (28 + actions.height + 22 + meta.height) - (back.y + back.height + Theme.space100))))
             readonly property real ledgerW: panes.supportingWidth
             // The light theme's art is a dark island: it ends in its own rounded edge instead of
             // fading into the light page, and what stands on it is light, as in the dark theme
@@ -480,7 +486,9 @@ FocusScope {
                                      : (logoImage.implicitHeight > 0 ? logoImage.implicitWidth / logoImage.implicitHeight : 2)
                 const ratio = Math.max(0.05, fx * aspect / Math.max(0.001, fy))
                 let w = Math.sqrt(Theme.gameLogoArea * ratio), h = w / ratio
-                const k = Math.min(1, Math.min(Theme.gameLogoMaxWidth, width * 0.45) / w, Theme.gameLogoMaxHeight / h)
+                // No taller than the hero leaves room for (page.logoH: a low hero, a small logo).
+                const k = Math.min(1, Math.min(Theme.gameLogoMaxWidth, width * 0.45) / w,
+                                   Math.min(Theme.gameLogoMaxHeight, logoH) / h)
                 w *= k
                 h *= k
                 return { w: Math.round(w), h: Math.round(h), fx: fx, fy: fy, x0: known ? t[0] : 0, y0: known ? t[1] : 0 }

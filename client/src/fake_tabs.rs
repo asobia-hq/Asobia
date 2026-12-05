@@ -386,7 +386,11 @@ fn english_text(title: &str) -> AboutText {
     AboutText {
         description: Some(format!(
             "{title} is a made-up game the window shows while it is tested. Nothing here is \
-             from a store.\nA second line of the text, to see how lines break."
+             from a store.\nA second line of the text, to see how lines break. A store's \
+             description often runs on for a while: who you are, where the story takes you, \
+             what you build, trade and find along the way, and how the seasons change the \
+             harbour, its people and the sea around it. Then a few words about the modes, the \
+             music and the people who made it, long enough to fill five or six lines."
         )),
         developers: vec!["Paper Lantern Works".into()],
         publishers: vec!["Paper Lantern Works".into(), "Quiet Orbit Games".into()],
@@ -409,7 +413,11 @@ fn russian_text(title: &str) -> AboutText {
     AboutText {
         description: Some(format!(
             "{title} - выдуманная игра, которую окно показывает при проверке. Здесь нет ничего \
-             из магазина.\nВторая строка текста, чтобы увидеть переносы."
+             из магазина.\nВторая строка текста, чтобы увидеть переносы. Описание в магазине \
+             часто тянется долго: кто ты, куда тебя ведёт история, что ты строишь, чем \
+             торгуешь и что находишь по пути, и как времена года меняют гавань, её людей и \
+             море вокруг. Потом пара слов о режимах, музыке и тех, кто сделал игру, как раз \
+             на пять-шесть строк."
         )),
         developers: vec!["Бумажный Фонарь".into()],
         publishers: vec!["Бумажный Фонарь".into(), "Тихая Орбита".into()],

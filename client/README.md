@@ -270,31 +270,40 @@ or a failure is said calmly, with Try again where it helps. The smoke test walks
 
 About is one column on every width (the author, 04.12.2026): the description, the genres, the
 facts (the ledger beside them), then the store's trailers and screenshots as an M3 Expressive
-multi-browse carousel (protocol 1.8), then the requirements. The carousel stands below the
-words and the ledger, across the whole content (the tab's pane and the ledger's), and its ribbon
-runs on to the page's right edge, where the last small item is cut in half, so it reads as going
-on (M3 lets media take another margin than text). A heading row: "Screenshots and trailers",
-"3 of 12", previous and next. Keylines: one large item (`Theme.carouselLarge` of the ribbon,
-16:9, as tall as `Theme.carouselHeightShare` of the page allows), one medium, small ones; the
-items morph between them as the position moves (width, corners 16 to 28 on the large one), the
+multi-browse carousel (protocol 1.8), then the requirements. The top of the carousel (its
+heading and at least 60 px of its pictures) shows on the first screen from 800 px of window up
+(the author, 05.12.2026: with the carousel below the fold the page looked finished): the
+description shows three lines until "Show more" (two on a page under 850 px), the genres' chips
+stand on one line with the makers and the release (a wrapped line 16 px under the one above),
+the blocks are 24 px apart, the hero leaves `Theme.heroBelowRoom` (500 px) of the page under it
+and its logo is at most a third of it (the hero stays 300 px at least, so a 960 x 600 window
+still scrolls to the carousel). The smoke test measures it at 1280 x 800, 1600 x 900 and 1920 x
+1080, with a long description and without one. The carousel stands below the words and the
+ledger, across the whole content (the tab's pane and the ledger's), and its ribbon runs on to
+the page's right edge, where the last small item is cut in half, so it reads as going on (M3
+lets media take another margin than text). A heading row: "Screenshots and trailers", "3 of
+12", previous and next. Keylines: one large item (`Theme.carouselLarge` of the ribbon, 16:9, as
+tall as `Theme.carouselHeightShare` of the page allows), one medium, small ones; the items
+morph between them as the position moves (width, corners 16 to 28 on the large one), the
 picture inside keeps the large size and is seen through the item (kit `ImageWindow`, a shader
 window on the decoded picture: no layer, no Shape resized per frame), with a little parallax,
-and a veil dims the items away from the large one. On the way to the last item the keylines turn
-around (M3's end keylines): the last one large against the content's right edge, the medium one
-and whole small ones before it, so the end has no hole. A spring drives the position; with less
-motion it jumps and nothing moves inside the items. It pages by previous and next, a drag with
-a throw, a sideways or tilted wheel, Shift with the wheel, a touchpad's swipe, and the arrows
-while the ribbon holds the keyboard; a wheel up or down over it always scrolls the page. A
-click on the large item opens the viewer there, on another one brings it to the large slot.
-Only the items in view and one beyond either side are made (a Loader each); an item asks the
-daemon for its thumbnail when it is made, and the large one for the full picture (`game.media`,
-never a URL: the daemon answers with a local file). A click opens the viewer over the window:
-the picture large (the thumbnail at once, the full picture when it arrives, asked only for the
-picture shown and its neighbours), arrows, keys, the wheel and a swipe to move, a strip of small
-pictures, "All at once" for a grid of all. While the viewer pages, the carousel follows it
-unseen, so on closing the picture flies back into the large slot. Esc goes back from a picture
-of the grid to the grid, then closes; the keyboard goes back to the ribbon. Closed, the viewer
-keeps nothing (a Loader), and the page's trailer stops while it covers the page.
+and a veil dims the items away from the large one. On the way to the last item the keylines
+turn around (M3's end keylines): the last one large against the content's right edge, the
+medium one and whole small ones before it, so the end has no hole. A spring drives the
+position; with less motion it jumps and nothing moves inside the items. It pages by previous
+and next, a drag with a throw, a sideways or tilted wheel, Shift with the wheel, a touchpad's
+swipe, and the arrows while the ribbon holds the keyboard; a wheel up or down over it always
+scrolls the page. A click on the large item opens the viewer there, on another one brings it to
+the large slot. Only the items in view and one beyond either side are made (a Loader each); an
+item asks the daemon for its thumbnail when it is made, and the large one for the full picture
+(`game.media`, never a URL: the daemon answers with a local file). A click opens the viewer
+over the window: the picture large (the thumbnail at once, the full picture when it arrives,
+asked only for the picture shown and its neighbours), arrows, keys, the wheel and a swipe to
+move, a strip of small pictures, "All at once" for a grid of all. While the viewer pages, the
+carousel follows it unseen, so on closing the picture flies back into the large slot. Esc goes
+back from a picture of the grid to the grid, then closes; the keyboard goes back to the ribbon.
+Closed, the viewer keeps nothing (a Loader), and the page's trailer stops while it covers the
+page.
 
 The store's trailers come first in the carousel (protocol 1.9, `game.trailer` with `movie`),
 each with its still and a play badge. Once the ribbon rests with one in the large slot for

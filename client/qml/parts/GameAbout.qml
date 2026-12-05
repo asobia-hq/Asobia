@@ -12,7 +12,11 @@ import Asobia.App
 //
 // One column on every width (the author, 04.12.2026: pictures beside the words read as
 // blisters on the page); every block spans the tab, only the description stops at the reading
-// width. The carousel is the one block that does not: it stands below the words and below the
+// width. The top of the carousel shows on the first screen (the author, 05.12.2026: a page whose
+// words end at the window's edge looks finished): the description shows three lines until
+// "Show more", the genres stand on one line with the makers and the release, the blocks are
+// one smaller spacer apart, and the game page keeps room under its hero for them
+// (Theme.heroBelowRoom, pages/Game.qml). The carousel is the one block that does not: it stands below the words and below the
 // ledger beside them (`asideBottom`), across the whole content (`span`: the tab and the ledger's
 // pane), and its ribbon runs on to the page's right edge (`bleed`), as media may (M3: media
 // may take another margin than text).
@@ -272,7 +276,7 @@ Item {
         Column {
             id: words
             width: about.columnWidth
-            spacing: Theme.space400
+            spacing: Theme.space300
 
             Column {
                 width: parent.width
@@ -285,7 +289,8 @@ Item {
                     role: "bodyLarge"
                     text: about.info && about.info.description ? about.info.description : ""
                     wrapMode: Text.Wrap
-                    maximumLineCount: about.expanded ? 1000 : 6
+                    // Three lines, two on a short page (the carousel's top shows below).
+                    maximumLineCount: about.expanded ? 1000 : (about.viewHeight < 850 ? 2 : 3)
                     elide: Text.ElideRight
                     Accessible.role: Accessible.StaticText
                     Accessible.name: text
@@ -303,49 +308,72 @@ Item {
                 }
             }
 
-            // Genres, as chips.
-            Flow {
-                id: genres
-                width: parent.width
-                spacing: 8
-                visible: about.info !== null && (about.info.genres || []).length > 0
-                Accessible.role: Accessible.List
-                //% "Genres"
-                Accessible.name: qsTrId("game.about.genres")
-                Repeater {
-                    model: about.info ? (about.info.genres || []).slice(0, 20) : []
-                    delegate: InfoChip {
-                        required property string modelData
-                        label: modelData
-                        width: Math.min(implicitWidth, genres.width)
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: modelData
-                    }
-                }
-            }
-
             // Who made it, who published it, when it came out: each as wide as its own text (a long
             // one wraps at Theme.aboutFactMaxWidth), all the same gap apart (the author, 02.12.2026:
             // equal thirds left a hole after a short name and none after a long one); a fact that
             // does not fit beside the others goes to the next line.
+            // The genres as chips come first on that line, centred on it (they go on their own
+            // line when they do not fit beside the facts). Each item carries the gap after it
+            // (`factPad`): the lines of a wrapped row stand only a small spacer apart.
             Flow {
                 id: factsFlow
+                readonly property real factPad: Theme.aboutFactGap - spacing
                 width: parent.width
-                spacing: Theme.aboutFactGap
-                visible: about.facts.length > 0
+                spacing: Theme.space200
+                visible: about.facts.length > 0 || genresBox.visible
+                Item {
+                    id: genresBox
+                    readonly property var list: about.info ? (about.info.genres || []).slice(0, 20) : []
+                    // The chips side by side, as wide as the line at most.
+                    readonly property real chipsWidth: {
+                        let w = 0
+                        for (let i = 0; i < chips.count; ++i) {
+                            const c = chips.itemAt(i)
+                            if (c)
+                                w += c.implicitWidth + (i > 0 ? genres.spacing : 0)
+                        }
+                        return w
+                    }
+                    readonly property Item firstFact: factsRepeater.count > 0 ? factsRepeater.itemAt(0) : null
+                    visible: list.length > 0
+                    width: Math.min(factsFlow.width, Math.ceil(chipsWidth) + factsFlow.factPad)
+                    height: Math.max(genres.height, firstFact ? firstFact.height : 0)
+                    Flow {
+                        id: genres
+                        width: parent.width - factsFlow.factPad
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+                        Accessible.role: Accessible.List
+                        //% "Genres"
+                        Accessible.name: qsTrId("game.about.genres")
+                        Repeater {
+                            id: chips
+                            model: genresBox.list
+                            delegate: InfoChip {
+                                required property string modelData
+                                label: modelData
+                                width: Math.min(implicitWidth, genres.width)
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: modelData
+                            }
+                        }
+                    }
+                }
                 Repeater {
+                    id: factsRepeater
                     model: about.facts
                     delegate: Column {
                         id: fact
                         required property var modelData
+                        rightPadding: factsFlow.factPad
                         width: Math.ceil(Math.min(Math.max(factLabel.implicitWidth, factValue.implicitWidth),
-                                                  Theme.aboutFactMaxWidth, factsFlow.width))
+                                                  Theme.aboutFactMaxWidth, factsFlow.width - rightPadding)) + rightPadding
                         spacing: 4
                         Accessible.role: Accessible.StaticText
                         Accessible.name: modelData.label + ": " + modelData.value
                         M3Text {
                             id: factLabel
-                            width: parent.width
+                            width: fact.width - fact.rightPadding
                             role: "labelMedium"
                             color: Theme.contentSurfaceVariant
                             text: fact.modelData.label
@@ -354,7 +382,7 @@ Item {
                         }
                         M3Text {
                             id: factValue
-                            width: parent.width
+                            width: fact.width - fact.rightPadding
                             role: "bodyLarge"
                             text: fact.modelData.value
                             wrapMode: Text.Wrap
@@ -371,7 +399,7 @@ Item {
         // content, its ribbon on to the page's edge.
         GameShots {
             id: media
-            y: Math.max(words.height, about.asideBottom) + Theme.space500
+            y: Math.max(words.height, about.asideBottom) + Theme.space300
             width: Math.max(about.width, about.span)
             bleed: about.bleed
             viewHeight: about.viewHeight

@@ -375,6 +375,10 @@ QtObject {
     // The game page's hero never grows taller than this, so on a tall window the tabs and
     // the start of their content show on the first screen.
     readonly property real heroMaxHeight: 760
+    // What the game page keeps under its hero on the first screen: the tabs, About's first lines,
+    // its facts and the top of its carousel (the author, 05.12.2026: the page looked finished
+    // with the carousel below the fold). Below about 800 px of page the hero's own minimum wins.
+    readonly property real heroBelowRoom: 500
 
     // ------------------------------------------------------------------ layout (px)
     readonly property real cardTextHeight: 54          // title and fact under a cover
