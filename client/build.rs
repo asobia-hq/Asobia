@@ -27,6 +27,7 @@ const QML_FILES: &[&str] = &[
     "qml/parts/ColourPicker.qml",
     "qml/parts/LanguageSheet.qml",
     "qml/SmokeSettings.qml",
+    "qml/SmokeOverlay.qml",
     "qml/parts/GameCard.qml",
     "qml/parts/GridScrollBar.qml",
     "qml/parts/FallbackCover.qml",

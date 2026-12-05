@@ -30,8 +30,11 @@ Item {
     property string lightThemeTip: ""
     property string darkThemeTip: ""
     property string settingsTip: ""
-    // Index the settings button navigates to.
+    // Index the settings button navigates to (the app decides what it opens).
     property int settingsIndex: destinations.length
+    // The settings are open: the settings button is lit. They are no destination of the list
+    // (they come over whichever one is current), so `current` stays where it is.
+    property bool settingsOpen: false
     readonly property real e: Math.max(0, Math.min(1.08, morph.value))
     // True while the rail grows or shrinks.
     readonly property bool moving: morph.moving
@@ -504,10 +507,10 @@ Item {
             onClicked: rail.themeToggled()
         }
         // The settings: a round button that grows into a named pill. Lit while the settings
-        // page is open (it is no destination of the list above).
+        // are open (`settingsOpen`; they are no destination of the list above).
         Item {
             id: settingsButton
-            readonly property bool selected: rail.current === rail.settingsIndex
+            readonly property bool selected: rail.settingsOpen
             x: foot.collapsedX + (12 - foot.collapsedX) * rail.e
             y: 56 * (1 - rail.e)
             width: 48 + (foot.pillWidth - 48) * rail.e

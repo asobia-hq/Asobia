@@ -529,6 +529,12 @@ QtObject {
 
     // ------------------------------------------------------------------ dialogs
     readonly property real dialogEnterScale: 0.92      // a dialog grows from this into place
+    // M3's scrim: how much of `scrim` darkens what a modal surface stands over.
+    readonly property real scrimOpacity: 0.32
+    // A sheet that comes in from the pane's edge (the settings, Main.qml): its shadow on what
+    // it slides over.
+    readonly property real sheetShadowBlur: 24
+    readonly property real sheetShadowAlpha: 0.3
     // The rail's Continue: the last game's cover, small, and how much it grows under the pointer.
     readonly property real railCoverWidth: 48
     readonly property real railCoverGrow: 1.06

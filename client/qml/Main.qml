@@ -28,9 +28,11 @@ Window {
     // ASOBIA_PROBE (smoke test only, see Smoke.qml) keeps the window hidden: grabbing a hidden
     // window renders it offscreen with the GPU renderers too. The layout probe on the offscreen
     // platform is the exception: it grabs the scene, which needs the window shown (there, on no
-    // screen), at its true size whatever the monitor.
+    // screen), at its true size whatever the monitor; so are the settings sheet's probe and walk
+    // (its window shortcuts need a shown window).
     visible: !(smoke && appBackend.env("ASOBIA_PROBE") !== "")
-             || (appBackend.env("ASOBIA_PROBE") === "layout" && appBackend.env("QT_QPA_PLATFORM") === "offscreen")
+             || (["layout", "overlay", "overlaywalk"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0
+                 && Qt.platform.pluginName === "offscreen")
     color: Theme.surfaceContainer
     title: "Asobia"
 
@@ -93,11 +95,14 @@ Window {
     readonly property alias titleBand: titleBand
     readonly property Item navRail: rail
     // The settings page (pages/Settings.qml) and the settings themselves (parts/SettingsState.qml).
+    // The page is a sheet that slides in over the current screen (see openSettings); the
+    // screen under it stays as it was.
     readonly property alias settingsPage: settingsPage
+    readonly property alias settingsSheet: settingsLayer
     readonly property alias prefs: prefs
-    readonly property bool settingsOpen: rail.current === rail.settingsIndex
-    // Where Esc (or Back) from the settings goes.
-    property int lastDestination: 0
+    property bool settingsOpen: false
+    // What had the keyboard focus when the settings opened: it gets it back when they close.
+    property Item settingsReturnFocus: null
     // What the daemon's launches told of each game since the listing (protocol 1.4), by id:
     // { state, playtime, lastPlayed } (-1: not told). The card has it from its row too.
     property var playNews: ({})
@@ -469,31 +474,106 @@ Window {
         prefs.set("ui.theme", Theme.dark ? "light" : "dark")
     }
 
-    // ---- the settings page: a destination of its own (the rail's settings button)
+    // ---- the settings: a sheet that slides in from the right over the current screen (the
+    // rail's settings button). The library, a game page and the Saves page under it stay as
+    // they are, scroll and tab and all (the author, 27.11.2026: "the game page under them is
+    // not closed"); closing slides the sheet back out and gives the focus back.
     function openSettings() {
         if (settingsOpen)
             return
-        if (detailOpen)
-            closeDetail()
         closeFilters()
-        lastDestination = rail.current
-        rail.current = rail.settingsIndex
+        // A cover still sinking under a press opens nothing under the settings.
+        cancelPress()
+        settingsReturnFocus = activeFocusItem
+        settingsOpen = true
         settingsPage.opened()
         settingsPage.focusStart()
     }
     function closeSettings() {
         if (!settingsOpen)
             return
-        rail.current = lastDestination
-        // The focus goes where the page was: the cards, or the rail's destination of a page
-        // that is not built yet.
+        settingsOpen = false
+        const back = settingsReturnFocus
+        settingsReturnFocus = null
+        // Back to what had the focus, while it is still there to take it; else to the screen.
+        if (back && back.visible && back.enabled && !within(back, settingsLayer) && focusAllowed(back))
+            back.forceActiveFocus()
+        else
+            focusDestination()
+    }
+    // A spatial spring's progress for something that must not swing past where it stops (the
+    // settings sheet at the pane's edge): `v` until 0.8, then eased (a cubic with the same
+    // slope at 0.8 and none at 1) into 1, and 1 while the spring swings past and back. As
+    // the game page's window does (pages/Game.qml, `settle`).
+    function settle(v) {
+        const k = 0.8
+        if (v <= k)
+            return v
+        if (v >= 1)
+            return 1
+        const t = (v - k) / (1 - k)
+        return k + (1 - k) * (t + t * t - t * t * t)
+    }
+    // The keyboard's place on the current destination: the game page kept open on the
+    // library, the cards, or the rail's button of another page.
+    function focusDestination() {
         if (rail.current === 0) {
-            libraryPage.focusCards()
+            if (detailOpen)
+                detail.forceActiveFocus()
+            else
+                libraryPage.focusCards()
         } else {
             const item = rail.destinationItem(rail.current)
             if (item)
                 item.forceActiveFocus()
         }
+    }
+    // Another destination of the rail. A game page open on the library stays open there and
+    // comes back as it was (scroll, tab) when the library is chosen again: the pages cross-fade
+    // (no flight into a card that is not shown).
+    function goTo(index) {
+        if (index === rail.current)
+            return
+        if (index !== 0)
+            cancelPress()
+        rail.current = index
+        focusDestination()
+    }
+    // True when `item` is `ancestor` or inside it.
+    function within(item, ancestor) {
+        for (let p = item; p; p = p.parent)
+            if (p === ancestor)
+                return true
+        return false
+    }
+    // Whether the keyboard may go to `item`: never under the open settings (only the sheet,
+    // the rail, the window buttons and the snackbar outside the pane), nor into a game page
+    // kept open on the library while another destination is shown.
+    function focusAllowed(item) {
+        if (settingsOpen)
+            return within(item, settingsLayer) || within(item, snackbar) || !within(item, pane)
+        return rail.current === 0 || !within(item, detail)
+    }
+    // Qt's own Tab, where a control passes the key on instead of the window's Tab shortcut
+    // taking it (a text field), knows nothing of that: the focus it puts where it may not be
+    // goes on along the chain to the next place it may be.
+    property bool keepingFocus: false
+    onActiveFocusItemChanged: {
+        const item = activeFocusItem
+        if (!item || keepingFocus || Modals.top || focusAllowed(item))
+            return
+        keepingFocus = true
+        let next = item
+        for (let i = 0; i < 2000; i++) {
+            next = next.nextItemInFocusChain(true)
+            if (!next || next === item || focusAllowed(next))
+                break
+        }
+        if (next && next !== item && focusAllowed(next))
+            next.forceActiveFocus(Qt.TabFocusReason)
+        else
+            focusDestination()
+        keepingFocus = false
     }
     // The settings page's language row opens its choice (parts/LanguageSheet.qml): a dialog
     // over the whole window, like the other sheets. The row's button is handed over, so the
@@ -601,41 +681,52 @@ Window {
         liveReturn = null
         if (!state)
             return
-        if (state.settings) {
-            openSettings()
-            return
-        }
         // The grid starts above its origin (its top margin): kept within what it can show.
         grid.contentY = Math.max(grid.originY - grid.topMargin,
                                  Math.min(state.top, grid.originY + grid.contentHeight + grid.bottomMargin - grid.height))
         const row = state.game !== "" ? appBackend.indexOf(state.game) : -1
-        if (row < 0)
-            return
-        // Its card scrolled away meanwhile (the list changed): brought into view.
-        if (!cardOf(state.game))
-            grid.positionViewAtIndex(row, GridView.Contain)
-        pressCard = cardOf(state.game)
-        pressingId = state.game
-        beginOpen(true)
+        if (row >= 0) {
+            // Its card scrolled away meanwhile (the list changed): brought into view.
+            if (!cardOf(state.game))
+                grid.positionViewAtIndex(row, GridView.Contain)
+            pressCard = cardOf(state.game)
+            pressingId = state.game
+            beginOpen(true)
+        }
+        // The settings come over whatever was under them.
+        if (state.settings)
+            openSettings()
     }
 
     // No more news of online trailers: the page closed, or video went off.
     function stopTrailers() {
         appBackend.stopTrailers()
     }
-    function closeDetail() {
-        // The viewer belongs to the page.
-        mediaViewer.close()
-        // A press that has not opened the page yet: let go.
+    // A press that has not opened the page yet: let go.
+    function cancelPress() {
         if (pressingId !== "") {
             pressHold.stop()
             pressingId = ""
             pressCard = null
         }
+    }
+    function closeDetail() {
+        // The viewer belongs to the page.
+        mediaViewer.close()
+        cancelPress()
         if (!detailOpen)
             return
         // Nobody waits for the trailer any more (red team I3).
         stopTrailers()
+        // A page kept on the library while another destination is shown (Ctrl+F there, a
+        // game added): it goes at once, the library comes in without a flight.
+        if (rail.current !== 0) {
+            detail.plain = true
+            flyingId = ""
+            pointerLooking = false
+            detailOpen = false
+            return
+        }
         const item = selected ? cardOf(selected.gameId) : null
         let target = null
         if (item) {
@@ -764,9 +855,18 @@ Window {
         const from = activeFocusItem || contentItem
         // An open dialog or sheet keeps the focus inside: the topmost one, when one opened
         // over another (kit Modals).
-        const next = Modals.top ? Modals.top.nextFocus(from, forward)
-                   : from.nextItemInFocusChain(forward)
-        if (next)
+        let next = Modals.top ? Modals.top.nextFocus(from, forward) : null
+        if (!Modals.top) {
+            // Past what the keyboard may not reach now (under the settings, a game page kept
+            // on the library while Saves is shown; focusAllowed).
+            next = from
+            for (let i = 0; i < 2000; i++) {
+                next = next.nextItemInFocusChain(forward)
+                if (!next || next === from || focusAllowed(next))
+                    break
+            }
+        }
+        if (next && focusAllowed(next))
             next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
     }
 
@@ -779,7 +879,8 @@ Window {
                 app.settingsPage.search.focusSearch()
                 return
             }
-            // The search belongs to the library page: leave the game page and the filters first.
+            // The search belongs to the library page: leave the game page and the filters first
+            // (a game page kept on the library while Saves is shown goes at once).
             app.closeFilters()
             if (app.detailOpen)
                 app.closeDetail()
@@ -799,10 +900,11 @@ Window {
                 app.closeFilters()
             else if (languageSheet.open)
                 languageSheet.open = false
+            // The settings over the screen first: what they came over stays.
             else if (app.settingsOpen) {
                 if (!app.settingsPage.dismiss())
                     app.closeSettings()
-            } else if (app.detailOpen) {
+            } else if (app.detailOpen && app.destination === 0) {
                 // An open question in a tab of the page first (Put back in Saves).
                 if (!detail.dismiss())
                     app.closeDetail()
@@ -892,6 +994,7 @@ Window {
             darkThemeTip: qsTrId("nav.theme_dark")
             //% "Settings"
             settingsTip: qsTrId("nav.settings")
+            settingsOpen: app.settingsOpen
             onNavigate: index => {
                 if (index === rail.settingsIndex) {
                     // The settings button again: back where you were.
@@ -901,11 +1004,19 @@ Window {
                         app.openSettings()
                     return
                 }
-                if (app.detailOpen)
-                    app.closeDetail()
-                rail.current = index
-                if (index === 0)
-                    libraryPage.focusCards()
+                // A destination under the open settings: they slide away; the one they were
+                // over shows again as it was.
+                const under = app.settingsOpen
+                app.closeSettings()
+                if (index !== rail.current) {
+                    app.goTo(index)
+                } else if (!under) {
+                    // The library again: from a game page back to its card in the grid.
+                    if (index === 0 && app.detailOpen)
+                        app.closeDetail()
+                    else
+                        app.focusDestination()
+                }
             }
             onContinueRequested: {
                 //% "the last game"
@@ -947,7 +1058,7 @@ Window {
                 // cover, dims and blurs (Game.qml's `recede`; nothing with less motion). The
                 // blur is a layer only during that motion: at rest, or covered, there is none.
                 opacity: libFade.value * (1 - (1 - Theme.openRecedeOpacity) * detail.recede)
-                visible: opacity > 0.001 && !detail.covering
+                visible: opacity > 0.001 && !detail.covering && !settingsLayer.covers
                 transform: Scale {
                     origin.x: detail.origin.x
                     origin.y: detail.origin.y
@@ -977,7 +1088,7 @@ Window {
                 Spring {
                     id: elseFade
                     motion: "effectsDefault"
-                    target: rail.current !== 0 && !savesPage.active && !app.settingsOpen ? 1 : 0
+                    target: rail.current !== 0 && !savesPage.active ? 1 : 0
                 }
                 readonly property var pages: [
                     null,
@@ -1004,34 +1115,15 @@ Window {
                 backend: appBackend
                 side: pane.side
                 trailingInset: windowControls.visible ? windowControls.width + 16 : 0
-                active: rail.current === 1 && !app.settingsOpen
+                // Alive under the settings too: they come over it, it stays as it was.
+                active: rail.current === 1
                 opacity: savesFade.value
-                visible: opacity > 0.001
+                visible: opacity > 0.001 && !settingsLayer.covers
                 enabled: active
                 Spring {
                     id: savesFade
                     motion: "effectsDefault"
                     target: savesPage.active ? 1 : 0
-                }
-            }
-
-            // ------------------------------------------------ settings
-            Settings {
-                id: settingsPage
-                anchors.fill: parent
-                shell: app
-                backend: appBackend
-                prefs: prefs
-                side: pane.side
-                findHint: findShortcut.nativeText
-                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
-                opacity: settingsFade.value
-                visible: opacity > 0.001
-                enabled: app.settingsOpen
-                Spring {
-                    id: settingsFade
-                    motion: "effectsDefault"
-                    target: app.settingsOpen ? 1 : 0
                 }
             }
 
@@ -1041,10 +1133,120 @@ Window {
                 anchors.fill: parent
                 game: app.selected
                 open: app.detailOpen
-                covered: mediaViewer.open
+                // Nobody sees it under the viewer, on another destination or under settings
+                // that cover the whole pane: its trailer stops.
+                covered: mediaViewer.open || rail.current !== 0 || settingsLayer.covers
                 shell: app
                 backend: appBackend
                 onClosed: app.flyingId = ""
+                // The library's destination: a page left open there while another one is shown
+                // fades with the library and takes no input; it comes back as it was. It stays
+                // enabled while it is still seen fading out, so its buttons do not grey out on
+                // the way; the page coming in under it gets the input once it has faded out.
+                // Under settings that cover the whole pane it draws nothing either (its square
+                // corners would show past the sheet's round ones).
+                opacity: settingsLayer.covers ? 0 : libFade.value
+                enabled: rail.current === 0 || libFade.value > 0.02
+            }
+
+            // ------------------------------------------------ settings
+            // A sheet that slides in from the pane's right edge over whatever is shown (the
+            // author, 27.11.2026), with a scrim over the rest. It is as wide as the page's own
+            // wide layout (the list of sections and the rows at their reading width) when what
+            // stays in view beside it is at least a fixed pane (M3: a floating pane for a
+            // temporary task on a large window); otherwise it takes the whole pane, as a page
+            // would. The sheet slides on a spatial spring that never carries it past the pane's
+            // edge (`settle`); the scrim follows an effects spring. With less motion it only
+            // fades, fast.
+            Item {
+                id: settingsLayer
+                anchors.fill: parent
+                z: 50
+                readonly property real fullWidth: settingsPage.fullWidth
+                // Beside it, the screen it came over stays in view.
+                readonly property bool beside: pane.restWidth - fullWidth >= Theme.paneFixedLarge
+                readonly property real sheetWidth: beside ? fullWidth : pane.width
+                // How far in it is (0 out, 1 in), and how strong the scrim is.
+                readonly property real shown: Theme.reducedMotion ? 1 : app.settle(slide.value)
+                readonly property real fade: sheetFade.value
+                readonly property bool moving: slide.moving || sheetFade.moving
+                // It covers the whole pane and stands still: nothing under it needs drawing.
+                readonly property bool covers: app.settingsOpen && !beside && !moving
+                                               && sheetFade.value > 0.999
+                readonly property alias sheet: sheet
+                visible: app.settingsOpen || moving || sheetFade.value > 0.002
+                Spring {
+                    id: slide
+                    motion: "spatialDefault"
+                    epsilon: 0.001
+                    target: app.settingsOpen ? 1 : 0
+                }
+                Spring {
+                    id: sheetFade
+                    motion: Theme.reducedMotion ? "effectsFast" : "effectsDefault"
+                    target: app.settingsOpen ? 1 : 0
+                }
+
+                // The scrim takes every press, wheel turn and hover from what lies under it (as
+                // the kit's dialogs do); a click on it, beside the sheet, closes the settings.
+                // Presses on the sheet's own empty parts end here too and do nothing.
+                Item {
+                    id: scrim
+                    anchors.fill: parent
+                    enabled: app.settingsOpen
+                    TapHandler {
+                        acceptedButtons: Qt.AllButtons
+                        gesturePolicy: TapHandler.WithinBounds
+                        onTapped: (point, button) => {
+                            if (point.position.x < sheet.x)
+                                app.closeSettings()
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.NoButton
+                        onWheel: wheel => wheel.accepted = true
+                    }
+                    // The pane's own round corners: the window's colour past them stays as it is.
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: pane.radius
+                        color: Theme.alpha(Theme.scrim, Theme.scrimOpacity * Math.max(0, Math.min(1, settingsLayer.fade)))
+                    }
+                }
+
+                Item {
+                    id: sheet
+                    // Out: past the pane's right edge, its shadow too.
+                    x: settingsLayer.width - width + (1 - settingsLayer.shown) * (width + 2 * Theme.sheetShadowBlur)
+                    width: settingsLayer.sheetWidth
+                    height: settingsLayer.height
+                    opacity: Theme.reducedMotion ? Math.max(0, Math.min(1, settingsLayer.fade)) : 1
+                    RectangularShadow {
+                        anchors.fill: parent
+                        radius: Theme.cornerExtraLarge
+                        blur: Theme.sheetShadowBlur
+                        color: Theme.alpha(Theme.shadow, Theme.sheetShadowAlpha)
+                        visible: sheet.x > 0.5
+                    }
+                    Surface {
+                        anchors.fill: parent
+                        role: "surface"
+                        elevation: 1
+                        radius: Theme.cornerExtraLarge
+                    }
+                    Settings {
+                        id: settingsPage
+                        anchors.fill: parent
+                        shell: app
+                        backend: appBackend
+                        prefs: prefs
+                        side: pane.side
+                        findHint: findShortcut.nativeText
+                        trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                    }
+                }
             }
 
             Snackbar {

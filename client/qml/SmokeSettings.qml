@@ -18,8 +18,8 @@ import Asobia.App
 // row) and switches the words live and back; the keyboard: the list of sections moves with
 // the arrows and scrolls the page, Tab reaches a switch and Space toggles it; the trailer
 // cache: its size, Clear asks first, Esc keeps it, Delete clears it; the narrow layout (one
-// column); Esc and the rail leave the page; twenty openings leave memory flat and the open
-// page renders nothing while it rests.
+// column); Esc and the rail leave the page (the sheet over the screen: SmokeOverlay.qml);
+// twenty openings leave memory flat and the open page renders nothing while it rests.
 //
 // Scenarios: `fail` has no settings in the daemon (the defaults, the calm note, a change that
 // still applies but is not kept); `hostile` sends values of the wrong types (read as the
@@ -119,6 +119,9 @@ Item {
                             !shell.detailOpen && shell.activeCard === lit && shell.settingsOpen)
             },
             600,
+            // The sheet slides in over the library (Main.qml); once it rests over the whole pane
+            // the library stops drawing.
+            () => waitUntil(() => !shell.settingsSheet.moving, 3000),
             () => {
                 smoke.check("settings: the library is gone under it", !shell.libraryView.visible)
                 // The top bar's empty part moves the window, as the library's does; the search
