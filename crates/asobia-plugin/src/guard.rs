@@ -42,9 +42,18 @@ pub struct Grants {
     known_dirs: bool,
     registry: Vec<RegistryKey>,
     any_local_path: bool,
-    /// The [`Permission::ReadFolders`] roots that could be resolved, each
-    /// with its names (for the match in [`Grants::access`]).
-    roots: Vec<(HostPath, Vec<String>)>,
+    /// The [`Permission::ReadFolders`] roots that could be resolved.
+    roots: Vec<Root>,
+}
+
+/// One granted folder: the known folder it starts from (the walk's
+/// trusted start), the plain names below it, and all its names (for the
+/// match in [`Grants::access`]).
+#[derive(Debug, Clone)]
+struct Root {
+    known: HostPath,
+    below: Vec<String>,
+    names: Vec<String>,
 }
 
 /// How the guard lets a path through.
@@ -70,8 +79,7 @@ impl Grants {
                 Permission::ReadFolders { roots } => {
                     for root in roots {
                         if let Some(root) = resolve_root(host, os, root.known, &root.path) {
-                            let names = names(os, &root).map(str::to_owned).collect();
-                            grants.roots.push((root, names));
+                            grants.roots.push(root);
                         }
                     }
                 }
@@ -98,16 +106,25 @@ impl Grants {
             return Access::Plain;
         }
         let parts: Vec<&str> = names(os, path).collect();
-        for (root, root_names) in &self.roots {
-            if parts.len() < root_names.len() {
+        for root in &self.roots {
+            if parts.len() < root.names.len() {
                 continue;
             }
-            let same = root_names.iter().zip(&parts).all(|(a, b)| match os {
+            let same = root.names.iter().zip(&parts).all(|(a, b)| match os {
                 HostOs::Windows => a.eq_ignore_ascii_case(b),
                 _ => a == b,
             });
             if same {
-                return Access::Within(root, parts[root_names.len()..].to_vec());
+                // The walk starts at the known folder, so the names down to
+                // the granted folder are walked by handle too: a link on the
+                // way to it leads nowhere.
+                let rel = root
+                    .below
+                    .iter()
+                    .map(String::as_str)
+                    .chain(parts[root.names.len()..].iter().copied())
+                    .collect();
+                return Access::Within(&root.known, rel);
             }
         }
         Access::Refused
@@ -127,16 +144,29 @@ fn names(os: HostOs, path: &HostPath) -> impl Iterator<Item = &str> {
         .filter(|part| !part.is_empty() && *part != ".")
 }
 
-fn resolve_root(host: &dyn HostApi, os: HostOs, known: KnownDir, rel: &str) -> Option<HostPath> {
-    if rel
+fn resolve_root(host: &dyn HostApi, os: HostOs, known: KnownDir, rel: &str) -> Option<Root> {
+    let below: Vec<String> = rel
         .split('/')
-        .any(|part| part == ".." || part.contains('\\'))
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(str::to_owned)
+        .collect();
+    if below
+        .iter()
+        .any(|part| part == ".." || part.contains(['\\', ':']))
     {
         return None;
     }
     let base = host.known_dir(known).ok()?;
     let root = base.join(rel);
-    root.is_local_absolute(os).then_some(root)
+    if !root.is_local_absolute(os) {
+        return None;
+    }
+    let names = names(os, &root).map(str::to_owned).collect();
+    Some(Root {
+        known: base,
+        below,
+        names,
+    })
 }
 
 /// Whether a Windows path names an alternate data stream (`file:stream`)

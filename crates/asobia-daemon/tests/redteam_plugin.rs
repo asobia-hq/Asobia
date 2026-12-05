@@ -390,3 +390,52 @@ mod processes {
         );
     }
 }
+
+/// Codex, second pass: a link on the way **to** a granted folder. With the
+/// root `kits/saves` granted and `kits` a junction to a folder outside, the
+/// walk starts at the known folder itself, so the junction is met and
+/// refused.
+#[test]
+fn a_link_on_the_way_to_the_granted_folder_is_never_followed() {
+    if asobia_platform::host_os() != HostOs::Windows {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("elsewhere").join("saves")).unwrap();
+    std::fs::write(
+        dir.path()
+            .join("elsewhere")
+            .join("saves")
+            .join("secret.txt"),
+        b"outside",
+    )
+    .unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(dir.path().join("kits"))
+        .arg(dir.path().join("elsewhere"))
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let host = HomeIn {
+        home: HostPath::new(text(dir.path())),
+        real: LocalHost::new(),
+    };
+    let grants = Grants::resolve(
+        &[Permission::ReadFolders {
+            roots: vec![FolderRoot {
+                known: KnownDir::Home,
+                path: "kits/saves".into(),
+            }],
+        }],
+        &host,
+    );
+    let guarded = GuardedHost::new(&host, &grants);
+    let through = HostPath::new(text(
+        &dir.path().join("kits").join("saves").join("secret.txt"),
+    ));
+    assert_eq!(
+        guarded.read_file(&through, 100),
+        Err(HostError::InvalidPath)
+    );
+}

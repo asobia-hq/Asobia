@@ -163,6 +163,7 @@ fn plain_error(error: PlainDirError) -> HostError {
             HostError::InvalidPath
         }
         PlainDirError::InUse => HostError::AccessDenied,
+        PlainDirError::TooMany => HostError::TooManyEntries,
         _ => HostError::Io,
     }
 }
@@ -279,10 +280,9 @@ impl HostApi for LocalHost {
         let root = self.on_disk(root)?;
         self.plain_names(rel)?;
         let dir = PlainDir::open_beneath(root, rel).map_err(plain_error)?;
-        let entries = dir.entries().map_err(plain_error)?;
-        if entries.len() > max_entries as usize {
-            return Err(HostError::TooManyEntries);
-        }
+        let entries = dir
+            .entries_up_to(max_entries as usize)
+            .map_err(plain_error)?;
         Ok(entries
             .into_iter()
             .map(|e| DirEntry {
