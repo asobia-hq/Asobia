@@ -29,4 +29,6 @@ serde_json.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# For the `epic_scan` example only: the Epic provider is not wired into the product yet.
+asobia-provider-epic.workspace = true
 tempfile.workspace = true

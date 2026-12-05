@@ -7,7 +7,7 @@ launch it only describes how the game starts (the launch plan).
 
 Code: `crates/asobia-api` (the contract), `crates/asobia-provider-steam`
 (the built-in Steam provider), `crates/asobia-provider-manual` (games
-added by hand).
+added by hand), `crates/asobia-provider-epic` (installed Epic games, read-only: `docs/spec/provider-epic.md`).
 
 ## The contract
 
@@ -19,7 +19,7 @@ A provider never touches the operating system itself. It asks a
 | Call | What it does |
 |---|---|
 | `os` | which system this is (Windows, Linux, macOS) |
-| `known_dir` | a well-known folder: home, `Program Files (x86)`, `Program Files` |
+| `known_dir` | a well-known folder: home, `Program Files (x86)`, `Program Files`, `ProgramData` |
 | `stat` | what is at a path (file, folder), following links |
 | `list_dir` | the entries of a folder, links shown as links; with a limit on the count |
 | `read_file` | a whole file, with a limit on the size |

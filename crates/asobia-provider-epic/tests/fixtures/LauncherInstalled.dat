@@ -1,0 +1,20 @@
+{
+	"InstallationList": [
+		{
+			"InstallLocation": "D:\\Games\\Thing",
+			"NamespaceId": "0123456789abcdef0123456789abcdef",
+			"ItemId": "fedcba9876543210fedcba9876543210",
+			"ArtifactId": "ThingApp",
+			"AppVersion": "1.2.3-live",
+			"AppName": "ThingApp"
+		},
+		{
+			"InstallLocation": "D:\\Plugins\\Thing",
+			"NamespaceId": "0123456789abcdef0123456789abcdef",
+			"ItemId": "22222222222222222222222222222222",
+			"ArtifactId": "UEPluginThing",
+			"AppVersion": "1",
+			"AppName": "UEPluginThing"
+		}
+	]
+}
