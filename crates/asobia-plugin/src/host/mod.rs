@@ -22,7 +22,7 @@
 //! | is still busy when the call's time is up | the same |
 //! | does not read its input until the call's time is up | the same |
 //! | writes a line over [`Limits::max_line`], not UTF-8, not a message of this protocol, or an answer to another call | the same |
-//! | answers with a result of the wrong shape | the same |
+//! | answers with a result of the wrong shape, or one over the budget of values ([`budget`]) | the same |
 //! | ends (crashes) | the same |
 //! | sends a host call over [`incoming::MAX_SMALL_LINE`], with unknown members or the wrong shape | that host call is answered `rpc.invalid_params`; the plugin keeps running |
 //! | answers a call with an error | the error is the call's answer; the plugin keeps running |
@@ -38,6 +38,7 @@
 //! One call at a time: a second caller waits for the first call to end, but
 //! never past its own deadline.
 
+mod budget;
 mod incoming;
 mod outbox;
 mod reader;
@@ -340,8 +341,8 @@ impl ProcessProvider {
         let outcome = match running.exchange(&guarded, method, params, deadline, &self.shared.setup)
         {
             Ok(Ok(line)) => match answer_of(call, &line) {
-                Some(reply) => Outcome::Answered(Ok(reply)),
-                None => Outcome::Failed("an answer of the wrong shape"),
+                Ok(reply) => Outcome::Answered(Ok(reply)),
+                Err(why) => Outcome::Failed(why),
             },
             Ok(Err(error)) if error.code == rpc_codes::METHOD_NOT_FOUND.code => {
                 Outcome::Answered(Err(ProviderError::Unsupported))
@@ -359,16 +360,20 @@ impl ProcessProvider {
 }
 
 /// The provider's answer in `line` (a result answer, already matched to
-/// its call), read straight into its type.
-fn answer_of(call: &ProviderCall, line: &str) -> Option<ProviderReply> {
+/// its call), measured against the budget ([`budget`]) and then read
+/// straight into its type.
+fn answer_of(call: &ProviderCall, line: &str) -> Result<ProviderReply, Failure> {
     let Ok(Incoming::Answer {
         outcome: Ok(result),
         ..
     }) = incoming::parse(line)
     else {
-        return None;
+        return Err("an answer of the wrong shape");
     };
-    protocol::provider_reply_text(call, result.get()).ok()
+    if !budget::fits(result.get()) {
+        return Err("an answer over the budget (too many values, or a string too long)");
+    }
+    protocol::provider_reply_text(call, result.get()).map_err(|_| "an answer of the wrong shape")
 }
 
 /// The capability a call needs, if it is an optional one.

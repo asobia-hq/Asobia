@@ -697,3 +697,28 @@ fn shutdown_ends_a_stuck_call_at_once_and_starts_nothing_again() {
     );
     assert_eq!(rig.spawned(), 1, "nothing started after the shutdown");
 }
+
+#[test]
+fn an_answer_of_a_million_tiny_values_is_refused_before_it_is_read() {
+    let rig = rig(after_hello(
+        PROTOCOL,
+        descriptor(),
+        |input, output, killed| {
+            let Some(id) = read_request(input) else {
+                return;
+            };
+            // Small on the wire, huge as structures: refused by the budget.
+            let swarm = vec![r#"{"name":"a","kind":"file"}"#; 150_000].join(",");
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":{},"result":[{swarm}]}}"#,
+                match id {
+                    asobia_rpc::message::RequestId::Number(n) => n.to_string(),
+                    asobia_rpc::message::RequestId::Text(t) => format!("\"{t}\""),
+                }
+            );
+            let _ = writeln!(output, "{line}");
+            hang_until_killed(killed);
+        },
+    ));
+    assert_stopped_with(&rig, "an answer over the budget");
+}
