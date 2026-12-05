@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -174,12 +174,14 @@ pub fn run_with_launch(
     // Once the first scan is in (it brings the Steam account ids the placeholders need):
     // restores a crash cut off are settled, so no game stays refused.
     let recovering = Arc::clone(&launcher);
-    // Taken before the first scan, so a change that lands during it is seen afterwards.
-    let first_stamp = steam_stamp(steam.as_ref(), &host);
+    // Taken before the first scan, so a change that lands during it is seen afterwards. The
+    // scan's thread takes it: Steam may be a plugin to start first, and the channel must
+    // not wait for that.
+    let first_stamp = Arc::new(OnceLock::new());
     let watched_steam = Arc::clone(&steam);
     spawn_scan(
         store.clone(),
-        steam,
+        (steam, Arc::clone(&first_stamp)),
         host,
         Arc::clone(&manual),
         Arc::clone(&library),
@@ -432,7 +434,8 @@ pub(crate) fn scan_steam(
 }
 
 /// The first scan, on its own thread: listings wait for it (up to
-/// `methods::FIRST_SCAN_WAIT`) while the channel already answers. `after` runs on the
+/// `methods::FIRST_SCAN_WAIT`) while the channel already answers. Before the scan it takes
+/// the change stamp the library watch starts from (`first_stamp`). `after` runs on the
 /// same thread once the library is ready (the start-up recovery of restores).
 #[expect(
     clippy::too_many_arguments,
@@ -440,7 +443,7 @@ pub(crate) fn scan_steam(
 )]
 fn spawn_scan(
     store: Store,
-    steam: Arc<dyn LibraryProvider>,
+    (steam, first_stamp): (Arc<dyn LibraryProvider>, Arc<OnceLock<u64>>),
     host: LocalHost,
     manual: Arc<ManualGames>,
     library: Arc<Library>,
@@ -454,6 +457,7 @@ fn spawn_scan(
     let spawned = thread::Builder::new()
         .name("steam scan".into())
         .spawn(move || {
+            let _ = first_stamp.set(steam_stamp(steam.as_ref(), &host));
             scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
             // The games added by hand (the games file), and their old icons.
             match manual.sync(&scan_library) {

@@ -24,7 +24,7 @@
 //! once and, if Steam changed meanwhile, rescans after the usual settle wait.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -274,14 +274,28 @@ pub struct Live {
 }
 
 impl Live {
-    /// Starts the thread. `known`: the stamp taken before the library's first scan.
-    /// `None` when the thread cannot start (the library then stays as scanned).
-    pub fn start(world: Arc<dyn LiveWorld>, timing: LiveTiming, known: u64) -> Option<Self> {
+    /// Starts the thread. `known`: the stamp taken before the library's first scan, set by
+    /// the scan's own thread (so asking a provider in its own process for it never holds up
+    /// the daemon's start). The watch begins once the first scan is in; if nobody set
+    /// `known` by then, the stamp of that moment stands in. `None` when the thread cannot
+    /// start (the library then stays as scanned).
+    pub fn start(
+        world: Arc<dyn LiveWorld>,
+        timing: LiveTiming,
+        known: Arc<OnceLock<u64>>,
+    ) -> Option<Self> {
         let stop = Arc::new(Stop::default());
         let thread_stop = Arc::clone(&stop);
         let thread = thread::Builder::new()
             .name("library watch".into())
             .spawn(move || {
+                // Until the first scan is in, `known` may not be set yet.
+                while !world.ready() {
+                    if thread_stop.sleep(timing.poll) {
+                        return;
+                    }
+                }
+                let known = known.get().copied().unwrap_or_else(|| world.stamp());
                 let mut watch = Watch::new(timing, known);
                 loop {
                     let wait = watch.tick(Instant::now(), world.as_ref());
@@ -517,7 +531,8 @@ mod tests {
     fn the_thread_stops_at_once() {
         let world = Arc::new(World::default());
         let started = Instant::now();
-        let mut live = Live::start(world, LiveTiming::default(), 0).unwrap();
+        let mut live =
+            Live::start(world, LiveTiming::default(), Arc::new(OnceLock::new())).unwrap();
         live.shutdown();
         assert!(started.elapsed() < Duration::from_secs(4));
     }
