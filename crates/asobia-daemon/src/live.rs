@@ -74,8 +74,9 @@ pub trait LiveWorld: Send + Sync {
     fn playing(&self) -> bool;
     /// The provider's change stamp (`LibraryProvider::change_stamp`).
     fn stamp(&self) -> u64;
-    /// Scans again and, when the library changed, says so (`library.changed`).
-    fn rescan(&self);
+    /// Scans again and, when the library changed, says so (`library.changed`). False when
+    /// the scan failed: the change is then still waiting, and is tried again later.
+    fn rescan(&self) -> bool;
 }
 
 /// When to scan: a stamp that differs from the last scanned one, once it has stopped
@@ -89,6 +90,8 @@ pub struct Settle {
     /// the last scan, and when the stamp last moved.
     pending: Option<Pending>,
     last_scan: Option<Instant>,
+    /// Scans that failed in a row: each doubles the gap before the next try.
+    failures: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -106,6 +109,7 @@ impl Settle {
             known,
             pending: None,
             last_scan: None,
+            failures: 0,
         }
     }
 
@@ -126,9 +130,13 @@ impl Settle {
         self.pending = Some(pending);
         let settled = now.saturating_duration_since(pending.stable_since) >= self.timing.settle;
         let overdue = now.saturating_duration_since(pending.first) >= self.timing.max_wait;
+        let gap = self
+            .timing
+            .min_gap
+            .saturating_mul(1 << self.failures.min(5));
         let gap_kept = self
             .last_scan
-            .is_none_or(|at| now.saturating_duration_since(at) >= self.timing.min_gap);
+            .is_none_or(|at| now.saturating_duration_since(at) >= gap);
         (settled || overdue) && gap_kept
     }
 
@@ -137,6 +145,14 @@ impl Settle {
         self.known = stamp;
         self.pending = None;
         self.last_scan = Some(now);
+        self.failures = 0;
+    }
+
+    /// The scan failed: the stamp is not taken as seen, so the change stays and is
+    /// scanned again, after `min_gap`, then twice as long each time (up to 32 times).
+    pub fn failed(&mut self, now: Instant) {
+        self.last_scan = Some(now);
+        self.failures = self.failures.saturating_add(1);
     }
 
     /// A launch began: what was waiting is forgotten, the first look after it starts the
@@ -171,8 +187,11 @@ impl Watch {
         }
         let stamp = world.stamp();
         if self.settle.observe(now, stamp) {
-            world.rescan();
-            self.settle.scanned(now, stamp);
+            if world.rescan() {
+                self.settle.scanned(now, stamp);
+            } else {
+                self.settle.failed(now);
+            }
         }
         self.timing.poll
     }
@@ -207,26 +226,30 @@ impl LiveWorld for SteamWorld {
         steam_stamp(self.steam.as_ref(), &self.host)
     }
 
-    fn rescan(&self) {
+    fn rescan(&self) -> bool {
         let before = self.library.view().version;
-        scan_steam(
+        let scanned = scan_steam(
             &self.store,
             self.steam.as_ref(),
             &self.host,
             &self.sources,
             &self.log,
         );
+        if !scanned {
+            return false;
+        }
         note_known_saves(&self.store, &self.data_dir, &self.sources, &self.library);
         if let Err(e) = self.library.refresh() {
             self.log
                 .line(&format!("cannot read the library: {}", e.key()));
-            return;
+            return false;
         }
         // The version moves only when the games differ: no change, no event.
         if self.library.view().version != before {
             self.log.line("the library changed: telling the windows");
             (self.announce)();
         }
+        true
     }
 }
 
@@ -349,6 +372,8 @@ mod tests {
         not_ready: AtomicBool,
         scans: AtomicUsize,
         stamps_taken: AtomicUsize,
+        /// Every scan fails.
+        failing: AtomicBool,
     }
 
     impl LiveWorld for World {
@@ -362,8 +387,9 @@ mod tests {
             self.stamps_taken.fetch_add(1, Ordering::Relaxed);
             self.stamp.load(Ordering::Relaxed)
         }
-        fn rescan(&self) {
+        fn rescan(&self) -> bool {
             self.scans.fetch_add(1, Ordering::Relaxed);
+            !self.failing.load(Ordering::Relaxed)
         }
     }
 
@@ -386,6 +412,28 @@ mod tests {
             watch.tick(start + Duration::from_secs(t), world);
             t += 5;
         }
+    }
+
+    #[test]
+    fn a_failed_scan_is_tried_again_later_and_less_often() {
+        let (world, start) = (World::default(), Instant::now());
+        world.failing.store(true, Ordering::Relaxed);
+        let mut watch = Watch::new(timing(), 0);
+        // A change at 0 s: settled at 10 s, then retried after 30, 60, 120, ... s.
+        run(&mut watch, &world, start, 300, |_| 1);
+        let failed = scans(&world);
+        assert!((3..=5).contains(&failed), "{failed} tries in 300 s");
+        // Once a scan works, the change is taken as seen and nothing more runs.
+        world.failing.store(false, Ordering::Relaxed);
+        run(
+            &mut watch,
+            &world,
+            start + Duration::from_secs(305),
+            1200,
+            |_| 1,
+        );
+        let after = scans(&world);
+        assert_eq!(after, failed + 1, "one good scan, then quiet");
     }
 
     #[test]

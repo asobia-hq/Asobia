@@ -37,7 +37,7 @@ use asobia_store::Store;
 use crate::config::Config;
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
 use crate::library::{Library, sync_steam};
-use crate::live::{Live, LiveTiming, SteamWorld, steam_stamp};
+use crate::live::{Live, LiveTiming, NO_STAMP, SteamWorld, steam_stamp};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
@@ -413,14 +413,14 @@ fn spawn_ludusavi(
 
 /// One Steam scan into the store, read-only towards Steam; what Steam Cloud and the
 /// accounts say goes to the save sources. Logs one line without paths or titles. Used by
-/// the first scan and by every rescan (`live.rs`).
+/// the first scan and by every rescan (`live.rs`). False when the scan failed.
 pub(crate) fn scan_steam(
     store: &Store,
     steam: &dyn LibraryProvider,
     host: &LocalHost,
     sources: &SaveSources,
     log: &Log,
-) {
+) -> bool {
     let started = Instant::now();
     match sync_steam(store, steam, host) {
         Ok(s) => {
@@ -439,8 +439,12 @@ pub(crate) fn scan_steam(
             sources.set_steam_cloud(s.cloud);
             sources.set_steam_user_ids(s.store_user_ids);
         }
-        Err(e) => log.line(&format!("steam scan failed: {}", e.key())),
+        Err(e) => {
+            log.line(&format!("steam scan failed: {}", e.key()));
+            return false;
+        }
     }
+    true
 }
 
 /// The first scan, on its own thread: listings wait for it (up to
@@ -467,8 +471,10 @@ fn spawn_scan(
     let spawned = thread::Builder::new()
         .name("steam scan".into())
         .spawn(move || {
-            let _ = first_stamp.set(steam_stamp(steam.as_ref(), &host));
-            scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
+            let stamp = steam_stamp(steam.as_ref(), &host);
+            // A failed first scan leaves the watch nothing seen: it scans again.
+            let scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
+            let _ = first_stamp.set(if scanned { stamp } else { NO_STAMP });
             // The games added by hand (the games file), and their old icons.
             match manual.sync(&scan_library) {
                 Ok(s) => scan_log.line(&format!(

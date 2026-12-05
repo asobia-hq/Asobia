@@ -181,9 +181,9 @@ impl LiveWorld for Fixture {
         self.looks.fetch_add(1, Ordering::Relaxed);
         self.world.stamp()
     }
-    fn rescan(&self) {
+    fn rescan(&self) -> bool {
         self.rescans.fetch_add(1, Ordering::Relaxed);
-        self.world.rescan();
+        self.world.rescan()
     }
 }
 
