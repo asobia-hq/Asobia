@@ -542,6 +542,9 @@ pub(super) fn spawn_plugin(
     memory_limit: usize,
 ) -> Result<(PluginChild, io::PipeWriter, io::PipeReader), ProcessError> {
     let job = plugin_job(memory_limit).map_err(ProcessError::Job)?;
+    // From the first inheritable handle to the closing of the parent's
+    // copies: no other start may run (`processes::inherit_lock`).
+    let _inheriting = super::inherit_lock();
     let (child_input, input) = io::pipe().map_err(ProcessError::Spawn)?;
     let (output, child_output) = io::pipe().map_err(ProcessError::Spawn)?;
     inheritable(child_input.as_raw_handle()).map_err(ProcessError::Spawn)?;
@@ -780,6 +783,9 @@ pub(super) fn start_suspended(command: &mut Command, break_away: bool) -> io::Re
         0
     };
     command.creation_flags(CREATE_SUSPENDED | breakaway_flag);
+    // `Command` lets every inheritable handle through: not while a plugin's
+    // pipe ends are inheritable (`processes::inherit_lock`).
+    let _inheriting = super::inherit_lock();
     command.spawn()
 }
 

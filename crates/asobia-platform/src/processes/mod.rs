@@ -142,6 +142,20 @@ pub enum ProcessError {
     Query(#[source] io::Error),
 }
 
+/// Held by every start of a process that inherits handles (Windows), from the
+/// moment a handle is made inheritable until the start is over and the
+/// parent's copy is closed. A plugin's pipe ends are inheritable for that
+/// moment only; a game started at the same time (`std::process::Command`
+/// lets every inheritable handle of the daemon through) would otherwise
+/// take them along and keep the plugin's pipes open. Every start that
+/// inherits handles in Asobia goes through this crate and takes it; the
+/// background starts (`background.rs`) inherit nothing.
+pub(crate) fn inherit_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Whether a game started now would be ended by Windows when Asobia
 /// exits: Asobia runs in a job that kills its processes on close (some
 /// terminals, IDEs and app containers do this) and that job does not let

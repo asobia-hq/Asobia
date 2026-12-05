@@ -179,8 +179,10 @@ pub(super) fn spawn_tracked(spec: &LaunchSpec) -> Result<(Child, Tree), ProcessE
 /// stayed in the group. No memory or process limits on Linux yet, and a
 /// child that calls `setsid` leaves the group (`docs/spec/plugins.md`).
 pub(super) struct PluginChild {
-    /// `None` once handed to the reaping thread (on drop).
+    /// `None` once handed to the reaper (on drop).
     child: Option<Child>,
+    /// The reaper thread, started before the plugin (see [`reaper`]).
+    reaper: std::sync::mpsc::Sender<Child>,
     group: i32,
     /// The leader was waited for: its pid, and with it the group id, may
     /// belong to someone else now. Nothing is killed by id any more.
@@ -243,8 +245,8 @@ impl PluginChild {
 }
 
 impl Drop for PluginChild {
-    /// Kills what is left of the group, then reaps the leader on a thread of
-    /// its own, so a drop never waits.
+    /// Kills what is left of the group, then hands the leader to the reaper,
+    /// so a drop never waits and never leaves a zombie behind.
     fn drop(&mut self) {
         self.kill();
         self.reaped = true;
@@ -254,12 +256,43 @@ impl Drop for PluginChild {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
-        let _ = std::thread::Builder::new()
-            .name("plugin reap".into())
-            .spawn(move || {
-                let _ = child.wait();
-            });
+        let _ = self.reaper.send(child);
     }
+}
+
+/// The one thread that reaps killed plugins, started with the first plugin
+/// (a plugin is not started without it, so a drop can always hand over).
+/// It looks at what it holds every 100 ms and forgets what has ended.
+fn reaper() -> Option<std::sync::mpsc::Sender<Child>> {
+    use std::sync::OnceLock;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    static REAPER: OnceLock<Option<mpsc::Sender<Child>>> = OnceLock::new();
+    REAPER
+        .get_or_init(|| {
+            let (sender, children) = mpsc::channel::<Child>();
+            std::thread::Builder::new()
+                .name("plugin reaper".into())
+                .spawn(move || {
+                    let mut waiting: Vec<Child> = Vec::new();
+                    loop {
+                        let wait = if waiting.is_empty() {
+                            Duration::from_secs(3600)
+                        } else {
+                            Duration::from_millis(100)
+                        };
+                        match children.recv_timeout(wait) {
+                            Ok(child) => waiting.push(child),
+                            Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) if waiting.is_empty() => return,
+                            Err(RecvTimeoutError::Disconnected) => {}
+                        }
+                        waiting.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        })
+        .clone()
 }
 
 /// Starts a plugin as the leader of a new process group, its input and
@@ -287,7 +320,15 @@ pub(super) fn spawn_plugin(
     if let Some(dir) = current_dir {
         command.current_dir(dir);
     }
-    let mut child = command.spawn().map_err(ProcessError::Spawn)?;
+    let reaper = reaper().ok_or_else(|| {
+        ProcessError::Spawn(io::Error::other(
+            "the thread that reaps plugins could not start",
+        ))
+    })?;
+    let mut child = {
+        let _inheriting = super::inherit_lock();
+        command.spawn().map_err(ProcessError::Spawn)?
+    };
     let group = i32::try_from(child.id()).map_err(|_| {
         ProcessError::Spawn(io::Error::other("a process id beyond the system's range"))
     })?;
@@ -295,6 +336,7 @@ pub(super) fn spawn_plugin(
         // Dropping it kills the group and reaps the leader.
         drop(PluginChild {
             child: Some(child),
+            reaper,
             group,
             reaped: false,
         });
@@ -304,6 +346,7 @@ pub(super) fn spawn_plugin(
     };
     let plugin = PluginChild {
         child: Some(child),
+        reaper,
         group,
         reaped: false,
     };
