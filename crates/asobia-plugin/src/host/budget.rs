@@ -15,9 +15,21 @@ use std::fmt;
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
-/// Every array element and object member of one answer, together.
-pub const MAX_VALUES: usize = 300_000;
-/// The elements of one array.
+/// The most copies one scan may hold: the Steam provider's own caps, 20 000
+/// copies from libraries that cannot be reached (`MAX_UNAVAILABLE_COPIES`),
+/// with installed and played ones on top.
+pub const MAX_COPIES: usize = 30_000;
+/// Values one copy may take: a bare one (a library not plugged in) is
+/// about 17; a copy with its pictures, its Steam Cloud switch and a few
+/// entries a few dozen. The provider caps the rest (accounts 256, issues
+/// 256, cloud entries 64 a copy).
+pub const VALUES_PER_COPY: usize = 40;
+/// Every array element and object member of one answer, together:
+/// sized from the provider's own caps, with headroom, so a scan at those
+/// caps always fits (1 200 000).
+pub const MAX_VALUES: usize = MAX_COPIES * VALUES_PER_COPY;
+/// The elements of one array: the longest list a provider sends is its
+/// copies.
 pub const MAX_ARRAY: usize = 100_000;
 /// The bytes of one string (a path, a name).
 pub const MAX_STRING: usize = 64 * 1024;
@@ -116,6 +128,72 @@ impl<'de> Visitor<'de> for Count<'_> {
 mod tests {
     use super::*;
 
+    /// A scan at the Steam provider's own caps: 20 000 copies from libraries
+    /// that cannot be reached, 256 accounts, 256 issues. It must fit.
+    #[test]
+    fn a_scan_at_the_providers_caps_fits() {
+        use asobia_api::{
+            Account, AccountId, AppKind, CloudInfo, CopyFlags, CopyRecord, ExternalId, HealthState,
+            InstallState, Issue, IssueKind, ProviderHealth, SaveRoots, ScanReport,
+        };
+        let copies = (0..20_000u32)
+            .map(|i| CopyRecord {
+                external_id: ExternalId(format!("{}", 100_000 + i)),
+                account: None,
+                title: Some(format!("Game {i}")),
+                kind: AppKind::Game,
+                install: InstallState::Unavailable,
+                save_roots: SaveRoots {
+                    root: Some(asobia_api::HostPath::new(r"C:\Program Files (x86)\Steam")),
+                    base: None,
+                    store_game_id: Some(format!("{}", 100_000 + i)),
+                },
+                local_assets: Vec::new(),
+                cloud: CloudInfo {
+                    store_cloud: Some(true),
+                    ..CloudInfo::default()
+                },
+                flags: CopyFlags::default(),
+            })
+            .collect();
+        let accounts = (0..256u32)
+            .map(|i| Account {
+                id: AccountId(format!("{}", 1000 + i)),
+                display_name: Some(format!("Player {i}")),
+                most_recent: i == 0,
+                has_local_data: true,
+                in_login_list: Some(true),
+                avatar: None,
+                store_user_ids: Vec::new(),
+            })
+            .collect();
+        let issues = (0..256)
+            .map(|i| {
+                Issue::new(
+                    IssueKind::Missing,
+                    format!("library 2: steamapps/appmanifest_{i}.acf"),
+                )
+            })
+            .collect();
+        let report = ScanReport {
+            copies,
+            accounts,
+            store_user_ids: Vec::new(),
+            accounts_left_out: Vec::new(),
+            health: ProviderHealth {
+                state: HealthState::Degraded,
+                issues,
+            },
+        };
+        let json = serde_json::to_string(&report).unwrap_or_default();
+        assert!(
+            json.len() < crate::host::MAX_PLUGIN_LINE,
+            "{} bytes",
+            json.len()
+        );
+        assert!(fits(&json), "a scan at the provider's caps must fit");
+    }
+
     #[test]
     fn a_real_answer_fits_and_a_swarm_of_tiny_values_does_not() {
         assert!(fits(
@@ -125,7 +203,7 @@ mod tests {
         assert!(!fits(&swarm));
         let wide = format!(
             "[{}]",
-            vec![format!("[{}]", vec!["0"; 50_000].join(",")); 7].join(",")
+            vec![format!("[{}]", vec!["0"; 90_000].join(",")); 14].join(",")
         );
         assert!(!fits(&wide), "the whole answer has a budget too");
         let long = format!("{{\"title\":\"{}\"}}", "x".repeat(MAX_STRING + 1));

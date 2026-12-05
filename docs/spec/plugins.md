@@ -326,7 +326,7 @@ with a fixed text:
 | is still busy when the call's time is up: 10 s for `initialize`, 5 min for a scan, the accounts or the play time, 60 s for the rest, counted from when the call was asked | kills it (`the call took too long`) |
 | does not read its input until the call's time is up | kills it (`it does not read its input`) |
 | writes a line over its limit, a line that is not UTF-8, not a message of this protocol (unknown members too), or an answer to another id | kills it |
-| answers with more values than the budget: 300 000 array elements and object members in one answer, 100 000 in one array, 64 KiB in one string (measured before the answer is read into its type) | kills it (`an answer over the budget`) |
+| answers with more values than the budget: 1 200 000 array elements and object members in one answer (30 000 copies of 40 values: above the provider's own caps, 20 000 copies of libraries not plugged in), 100 000 in one array, 64 KiB in one string (measured before the answer is read into its type) | kills it (`an answer over the budget`) |
 | answers with a result of the wrong shape | kills it (`an answer of the wrong shape`) |
 | ends in the middle of a call | (`it ended in the middle of a call`) |
 | claims more than its manifest at the handshake | kills it (`claims more than its manifest`) |
