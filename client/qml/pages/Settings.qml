@@ -46,6 +46,10 @@ Item {
     readonly property real contentWidth: Math.max(0, Math.min(rowsMaxWidth, width - 2 * side - navRoom))
     readonly property real blockX: side + Math.max(0, Math.round((width - 2 * side - navRoom - contentWidth) / 2))
     readonly property real contentX: blockX + navRoom
+    // The width the whole block takes at its widest: the list of sections and the rows at
+    // their reading width, with the side margins. The window gives the settings this much
+    // when it has room for it beside what they come over (Main.qml, the settings sheet).
+    readonly property real fullWidth: navWidth + 48 + rowsMaxWidth + 2 * side
     // The section in view (or chosen in the list).
     property int current: 0
     readonly property string query: search.query.trim()
@@ -616,8 +620,9 @@ Item {
     }
 
     // ================================================================ layout
-    // The page takes every press and hover from what lies under it (the library fading out, a
-    // card under the pointer): presses on its empty parts go to a handler that grabs them.
+    // The page takes every press and hover from what lies under it (the screen the settings
+    // came over, a card under the pointer): presses on its empty parts go to a handler that
+    // grabs them.
     // Below the top bar only: the bar's empty parts move the window, as the library's do
     // (WindowFrame counts an item with a tap handler as a control; the author, 01.12.2026).
     Item {
