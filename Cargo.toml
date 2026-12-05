@@ -8,6 +8,7 @@ members = [
     "crates/asobia-saves",
     "crates/asobia-rpc",
     "crates/asobia-provider-steam",
+    "crates/asobia-provider-epic",
     "crates/asobia-provider-manual",
     "crates/asobia-launch-host",
     "crates/asobia-cli",
@@ -31,6 +32,7 @@ asobia-platform = { path = "crates/asobia-platform" }
 asobia-saves = { path = "crates/asobia-saves" }
 asobia-rpc = { path = "crates/asobia-rpc" }
 asobia-provider-steam = { path = "crates/asobia-provider-steam" }
+asobia-provider-epic = { path = "crates/asobia-provider-epic" }
 asobia-provider-manual = { path = "crates/asobia-provider-manual" }
 asobia-net = { path = "crates/asobia-net" }
 asobia-launch-host = { path = "crates/asobia-launch-host" }

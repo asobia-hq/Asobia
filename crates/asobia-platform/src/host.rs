@@ -221,7 +221,7 @@ mod os {
         RRF_RT_REG_QWORD, RRF_RT_REG_SZ, RegGetValueW,
     };
     use windows_sys::Win32::UI::Shell::{
-        FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
+        FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
     };
 
     use super::io_error;
@@ -353,6 +353,7 @@ mod os {
             KnownDir::Home => &FOLDERID_Profile,
             KnownDir::ProgramFilesX86 => &FOLDERID_ProgramFilesX86,
             KnownDir::ProgramFiles => &FOLDERID_ProgramFiles,
+            KnownDir::ProgramData => &FOLDERID_ProgramData,
         };
         crate::known_folders::windows_known_folder(id)
     }
@@ -490,7 +491,7 @@ mod os {
     pub(super) fn known_dir(which: KnownDir) -> Option<PathBuf> {
         match which {
             KnownDir::Home => std::env::home_dir().filter(|h| h.is_absolute()),
-            KnownDir::ProgramFilesX86 | KnownDir::ProgramFiles => None,
+            KnownDir::ProgramFilesX86 | KnownDir::ProgramFiles | KnownDir::ProgramData => None,
         }
     }
 
@@ -605,11 +606,16 @@ mod tests {
         match host.os() {
             HostOs::Windows => {
                 assert!(host.known_dir(KnownDir::ProgramFiles).is_ok());
+                assert!(host.known_dir(KnownDir::ProgramData).is_ok());
                 assert_eq!(host.read_registry(&missing), Ok(None));
             }
             _ => {
                 assert_eq!(
                     host.known_dir(KnownDir::ProgramFiles),
+                    Err(HostError::NotSupported)
+                );
+                assert_eq!(
+                    host.known_dir(KnownDir::ProgramData),
                     Err(HostError::NotSupported)
                 );
                 assert_eq!(host.read_registry(&missing), Err(HostError::NotSupported));

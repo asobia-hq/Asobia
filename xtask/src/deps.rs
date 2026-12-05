@@ -371,9 +371,21 @@ mod tests {
     fn provider_sees_only_api() {
         let mut ws = full_workspace();
         ws.push(krate(
-            "asobia-provider-epic",
+            "asobia-provider-gog",
             &["asobia-api", "asobia-platform"],
         ));
+        assert_eq!(check_graph(&ws).len(), 1);
+    }
+
+    /// The Epic provider reads JSON: `serde_json` is fine, the OS crate is
+    /// not (it reaches the disk only through `HostApi`).
+    #[test]
+    fn the_epic_provider_may_parse_json_but_not_touch_the_os() {
+        let mut ws = full_workspace();
+        ws.push(krate("asobia-provider-epic", &["asobia-api", "serde_json"]));
+        assert_eq!(check_graph(&ws), vec![]);
+        let last = ws.len() - 1;
+        ws[last].deps.push("asobia-platform".into());
         assert_eq!(check_graph(&ws).len(), 1);
     }
 

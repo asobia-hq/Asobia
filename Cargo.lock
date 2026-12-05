@@ -54,6 +54,7 @@ dependencies = [
  "asobia-core",
  "asobia-launch-host",
  "asobia-platform",
+ "asobia-provider-epic",
  "asobia-provider-manual",
  "asobia-provider-steam",
  "asobia-saves",
@@ -132,6 +133,15 @@ dependencies = [
  "tempfile",
  "thiserror",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "asobia-provider-epic"
+version = "0.1.0"
+dependencies = [
+ "asobia-api",
+ "proptest",
+ "serde_json",
 ]
 
 [[package]]
