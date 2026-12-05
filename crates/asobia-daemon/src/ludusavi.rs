@@ -10,8 +10,14 @@
 //!                         thrown away, the old copy stays); the draft replaces the copy
 //!     failure          -> the old copy, if any; asked again after an hour
 //!   a copy said current that does not read -> downloaded again, without validators
-//!   -> SaveSources::set_manifest, or manifest_unavailable when there is no copy
+//!   -> its index (`index.bin`, `ludusavi_index.rs`) kept if it names this copy, else made
+//!      from the copy (the only time the whole YAML is read) -> SaveSources::set_manifest,
+//!      or manifest_unavailable when there is no copy
 //! ```
+//!
+//! The daemon keeps no parsed manifest: 53 000 games cost about 100 MB of memory, for a
+//! library that asks about a few hundred. It keeps the index file open and reads one
+//! game at a time.
 //!
 //! The file is someone else's data from the internet: at most
 //! [`MAX_MANIFEST_BYTES`] (the download stops one byte later), read with the
@@ -24,7 +30,7 @@
 //! a link or a junction is not used.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -37,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::log::Log;
+use crate::ludusavi_index::{self, ManifestIndex};
 use crate::save_sources::SaveSources;
 
 /// Where the manifest is published (the ludusavi project's own repository).
@@ -51,6 +58,7 @@ pub const CACHE_FOLDER: [&str; 2] = ["cache", "ludusavi"];
 
 const MANIFEST_FILE: &str = "manifest.yaml";
 const STATE_FILE: &str = "state.json";
+const INDEX_FILE: &str = "index.bin";
 
 /// A copy checked this recently is used without asking the network.
 const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(24);
@@ -135,6 +143,53 @@ fn read_manifest(path: &Path) -> Result<LudusaviManifest, &'static str> {
     LudusaviManifest::from_reader(file).map_err(|_| "ludusavi.not_a_manifest")
 }
 
+/// How the index of a copy was had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IndexHow {
+    /// The index file already named this copy.
+    Kept,
+    /// Made from the copy and written next to it.
+    Made,
+    /// Made from the copy, but the file could not be written: kept in memory (a few
+    /// megabytes, still far from the parsed manifest).
+    InMemory,
+}
+
+/// The index of the copy at `copy`: the file in `dir` when it names this very copy (by
+/// its hash) and reads, else one made from the copy now. The copy that does not read as
+/// a manifest gives the same keys as [`read_manifest`].
+fn prepare_index(dir: &Path, copy: &Path) -> Result<(ManifestIndex, IndexHow), &'static str> {
+    let size = fs::metadata(copy).map_err(|_| "ludusavi.unreadable")?.len();
+    if size > MAX_MANIFEST_BYTES as u64 {
+        return Err("ludusavi.too_large");
+    }
+    let hash = ludusavi_index::hash_file(copy).map_err(|_| "ludusavi.unreadable")?;
+    let index_path = dir.join(INDEX_FILE);
+    if let Ok(index) = ManifestIndex::open(&index_path, &hash) {
+        return Ok((index, IndexHow::Kept));
+    }
+    // The only place the whole YAML is read. The parsed manifest is dropped at the end of
+    // this function: only the bytes of the index outlive it.
+    let bytes = ludusavi_index::encode(&read_manifest(copy)?, &hash);
+    let draft = dir.join(format!("{INDEX_FILE}.{}.part", Uuid::now_v7()));
+    let written = File::create_new(&draft)
+        .and_then(|mut file| {
+            file.write_all(&bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&draft, &index_path));
+    if written.is_err() {
+        let _ = fs::remove_file(&draft);
+        let index = ManifestIndex::from_bytes(bytes, &hash)?;
+        return Ok((index, IndexHow::InMemory));
+    }
+    drop(bytes);
+    match ManifestIndex::open(&index_path, &hash) {
+        Ok(index) => Ok((index, IndexHow::Made)),
+        Err(_) => Err("ludusavi.not_saved"),
+    }
+}
+
 /// Brings the copy up to date (at most once a day) and hands it to `sources`.
 pub fn refresh_and_load(
     data_dir: &Path,
@@ -162,24 +217,24 @@ pub fn refresh_and_load(
         download(&dir, fetch, &mut state, have_copy, now)
     };
     let started = Instant::now();
-    let mut read = read_manifest(&copy);
+    let mut read = prepare_index(&dir, &copy);
     if read.is_err() && matches!(outcome, Refreshed::Fresh | Refreshed::NotModified) {
         // The copy said current does not read (damaged, or a stricter reader
         // since): its validators would only earn 304s for ever. Forget them
         // and download it once more in full.
         state = State::default();
         outcome = download(&dir, fetch, &mut state, false, now);
-        read = read_manifest(&copy);
+        read = prepare_index(&dir, &copy);
     }
     write_state(&dir, &state);
     match read {
-        Ok(manifest) => {
+        Ok((index, how)) => {
             log.line(&format!(
-                "ludusavi: {outcome:?}, {} entries read in {} ms",
-                manifest.len(),
+                "ludusavi: {outcome:?}, {} games indexed ({how:?}) in {} ms",
+                index.len(),
                 started.elapsed().as_millis()
             ));
-            sources.set_manifest(Arc::new(manifest));
+            sources.set_manifest(Arc::new(index));
         }
         Err(key) => {
             log.line(&format!("ludusavi: {outcome:?}, no copy to read ({key})"));
@@ -236,7 +291,9 @@ fn download(
             if flushed.is_err() {
                 return failed(state, "ludusavi.not_saved", &draft);
             }
-            if let Err(key) = read_manifest(&draft) {
+            // The draft must read as a manifest; its index is made now, once, and the next
+            // read of the copy finds it by the copy's hash.
+            if let Err(key) = prepare_index(dir, &draft) {
                 return failed(state, key, &draft);
             }
             if fs::rename(&draft, dir.join(MANIFEST_FILE)).is_err() {
@@ -268,7 +325,9 @@ pub fn remove_old_drafts(data_dir: &Path) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        let ours = (name.starts_with(MANIFEST_FILE) || name.starts_with(STATE_FILE))
+        let ours = [MANIFEST_FILE, STATE_FILE, INDEX_FILE]
+            .iter()
+            .any(|own| name.starts_with(own))
             && name.ends_with(".part");
         if ours && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(entry.path());
@@ -278,7 +337,6 @@ pub fn remove_old_drafts(data_dir: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -437,6 +495,85 @@ Some Game:
             assert_eq!(sources.guessed(Some("10")).rules.len(), 1, "{at}");
             assert_eq!(*server.sent_etag.lock().unwrap(), None, "{at}");
         }
+    }
+
+    fn index_state(data: &Path) -> (std::time::SystemTime, u64) {
+        let meta = fs::metadata(data.join("cache/ludusavi").join(INDEX_FILE)).unwrap();
+        (meta.modified().unwrap(), meta.len())
+    }
+
+    /// The index is made once per copy: kept while it names the copy and reads, made
+    /// again when it is damaged, gone, or of another copy.
+    #[test]
+    fn the_index_is_made_once_per_copy_and_made_again_when_it_does_not_fit() {
+        let data = tempfile::tempdir().unwrap();
+        let log = quiet_log(data.path());
+        let server = FakeServer::new(Ok(MANIFEST.as_bytes()));
+        let load = |at: Timestamp| {
+            let sources = SaveSources::new(HostOs::Windows);
+            refresh_and_load(data.path(), &server, &sources, &log, at);
+            sources
+        };
+        load(day(0));
+        let index_file = data.path().join("cache/ludusavi").join(INDEX_FILE);
+        let first = index_state(data.path());
+        // The same copy again: the index is not touched, and answers.
+        let again = load(day(0));
+        assert_eq!(index_state(data.path()), first);
+        assert_eq!(again.guessed(Some("10")).rules.len(), 1);
+        // A damaged index, a missing one: made again, same answers.
+        let mut bytes = fs::read(&index_file).unwrap();
+        let last = bytes.len() / 2;
+        bytes[last] ^= 0xff;
+        fs::write(&index_file, &bytes).unwrap();
+        assert_eq!(load(day(0)).guessed(Some("10")).rules.len(), 1);
+        assert_eq!(fs::read(&index_file).unwrap().len(), first.1 as usize);
+        assert_ne!(fs::read(&index_file).unwrap(), bytes);
+        fs::remove_file(&index_file).unwrap();
+        assert_eq!(load(day(0)).guessed(Some("10")).rules.len(), 1);
+        assert!(index_file.is_file());
+        // The index of another manifest (the copy was changed on disk): not trusted.
+        let other = "Other:
+  files:
+    <base>/o: {}
+  steam:
+    id: 20
+";
+        fs::write(
+            data.path().join("cache/ludusavi").join(MANIFEST_FILE),
+            other,
+        )
+        .unwrap();
+        let after = load(day(0));
+        assert_eq!(after.guessed(Some("20")).rules.len(), 1);
+        assert!(after.guessed(Some("10")).is_empty());
+    }
+
+    /// A download that does not read must not cost the index of the copy that does.
+    #[test]
+    fn a_bad_download_leaves_the_index_of_the_old_copy() {
+        let data = tempfile::tempdir().unwrap();
+        let log = quiet_log(data.path());
+        let good = FakeServer::new(Ok(MANIFEST.as_bytes()));
+        refresh_and_load(
+            data.path(),
+            &good,
+            &SaveSources::new(HostOs::Windows),
+            &log,
+            day(0),
+        );
+        let before = fs::read(data.path().join("cache/ludusavi").join(INDEX_FILE)).unwrap();
+        let mut bad = FakeServer::new(Ok(b"- not: [a map"));
+        bad.etag = "\"v2\"";
+        refresh_and_load(
+            data.path(),
+            &bad,
+            &SaveSources::new(HostOs::Windows),
+            &log,
+            day(2),
+        );
+        let after = fs::read(data.path().join("cache/ludusavi").join(INDEX_FILE)).unwrap();
+        assert_eq!(before, after);
     }
 
     #[test]

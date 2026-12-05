@@ -342,6 +342,19 @@ it was last checked in `state.json` next to it:
   copy only once it reads as a manifest; a file that does not read, a
   failure or a timeout keeps the old copy, and the next start asks again
   an hour later at the earliest.
+- **The daemon does not keep the parsed manifest.** Parsed, 53 000 games
+  cost about 100 MB of memory for a library that asks about a few hundred.
+  Next to the copy the daemon keeps `index.bin` (about 8 MB;
+  `crates/asobia-daemon/src/ludusavi_index.rs`): per game its name,
+  install folders, Steam ids and rules, and sorted tables of keys (Steam
+  id, hash of the loose name, hash of the loose install folder). Lookups
+  read a few bytes of the file; the whole YAML is read only to make the
+  index, once per copy (the first start, and a day's new download). The
+  index names the hash of the copy it came from and ends with its own
+  hash; one that does not match, or does not decode, is made again from
+  the copy and never trusted. Aliases, refused paths, registry keys and
+  notes are not kept (no lookup of the daemon asks for them). A disk that
+  cannot be written keeps the same bytes in memory.
 - No copy and no download: the manifest is "unavailable"; Steam Cloud
   still works. Until it is read (a few seconds after start), launches use
   Steam Cloud alone.

@@ -5,7 +5,7 @@
 //! |---|---|---|
 //! | `user` | the database's `save_config`, else the games file | read at each ask (`launch/home.rs`) |
 //! | `steam_cloud` | the last Steam scan's `ufs` setup of each app | here, in memory, replaced by each scan |
-//! | `ludusavi` | the manifest downloaded on this computer (`ludusavi.rs`) | here, once it is read |
+//! | `ludusavi` | the manifest downloaded on this computer (`ludusavi.rs`) | its index file (`ludusavi_index.rs`), read a game at a time |
 //!
 //! Rules of the user's are used alone. Otherwise the two guessed layers are
 //! joined: every rule of both, once, Steam Cloud's first, each with the layers
@@ -19,7 +19,9 @@ use asobia_api::{CloudInfo, HostOs, StoreUserId};
 use asobia_provider_steam::STEAM_PROVIDER_ID;
 use asobia_saves::ludusavi::{Os, Store};
 use asobia_saves::steam_cloud::{self, LeftOutReason};
-use asobia_saves::{Exclusion, LudusaviManifest, SaveRule};
+use asobia_saves::{Exclusion, SaveRule};
+
+use crate::ludusavi_index::ManifestIndex;
 
 /// Which layer a rule came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -119,7 +121,7 @@ pub struct SaveSources {
     os: Os,
     cloud: RwLock<BTreeMap<String, CloudInfo>>,
     user_ids: RwLock<Vec<StoreUserId>>,
-    manifest: RwLock<(ManifestState, Option<Arc<LudusaviManifest>>)>,
+    manifest: RwLock<(ManifestState, Option<Arc<ManifestIndex>>)>,
 }
 
 impl SaveSources {
@@ -175,7 +177,7 @@ impl SaveSources {
         ids.into_iter().map(|id| id.value).collect()
     }
 
-    pub fn set_manifest(&self, manifest: Arc<LudusaviManifest>) {
+    pub fn set_manifest(&self, manifest: Arc<ManifestIndex>) {
         self.put_manifest((ManifestState::Ready, Some(manifest)));
     }
 
@@ -187,14 +189,14 @@ impl SaveSources {
         }
     }
 
-    fn put_manifest(&self, value: (ManifestState, Option<Arc<LudusaviManifest>>)) {
+    fn put_manifest(&self, value: (ManifestState, Option<Arc<ManifestIndex>>)) {
         match self.manifest.write() {
             Ok(mut kept) => *kept = value,
             Err(poisoned) => *poisoned.into_inner() = value,
         }
     }
 
-    pub fn manifest(&self) -> Option<Arc<LudusaviManifest>> {
+    pub fn manifest(&self) -> Option<Arc<ManifestIndex>> {
         match self.manifest.read() {
             Ok(kept) => kept.1.clone(),
             Err(poisoned) => poisoned.into_inner().1.clone(),
@@ -235,7 +237,7 @@ impl SaveSources {
             }
         }
         if let (Some(manifest), Ok(id)) = (self.manifest(), appid.parse::<u64>()) {
-            for entry in manifest.games_by_steam_id(id) {
+            for entry in &manifest.games_by_steam_id(id) {
                 self.add_entry(&mut located, entry, Some(&Store::Steam));
             }
         }
@@ -252,18 +254,18 @@ impl SaveSources {
         let Some(manifest) = self.manifest() else {
             return located;
         };
-        let by_id: Vec<_> = steam_app
+        let by_id = steam_app
             .and_then(|app| app.parse::<u64>().ok())
-            .map(|id| manifest.games_by_steam_id(id).collect())
+            .map(|id| manifest.games_by_steam_id(id))
             .unwrap_or_default();
         let entries = if by_id.is_empty() {
             known_as
-                .map(|name| manifest.games_by_loose_name(name).collect())
+                .map(|name| manifest.games_by_loose_name(name))
                 .unwrap_or_default()
         } else {
             by_id
         };
-        for entry in entries {
+        for entry in &entries {
             self.add_entry(&mut located, entry, None);
         }
         located
@@ -374,8 +376,7 @@ Some Game:
     #[test]
     fn the_layers_join_and_each_rule_names_its_sources() {
         let sources = sources();
-        let manifest = LudusaviManifest::parse(MANIFEST.as_bytes()).unwrap();
-        sources.set_manifest(Arc::new(manifest));
+        sources.set_manifest(Arc::new(ManifestIndex::for_tests(MANIFEST)));
         let located = sources.guessed(Some("10"));
         let found: Vec<(&str, &[Source])> = located
             .rules
@@ -413,8 +414,7 @@ Some Game:
             sources.guessed_by_hand(Some("10"), None).is_empty(),
             "no manifest yet"
         );
-        let manifest = LudusaviManifest::parse(MANIFEST.as_bytes()).unwrap();
-        sources.set_manifest(Arc::new(manifest));
+        sources.set_manifest(Arc::new(ManifestIndex::for_tests(MANIFEST)));
         let texts = |located: &Located| -> Vec<String> {
             located
                 .rules
