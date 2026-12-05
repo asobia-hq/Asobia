@@ -1,0 +1,85 @@
+# The white list of files that may be in a release bundle (packaging/bundle.ps1 checks it).
+#
+# Why a white list and not a black list of "bad" modules: every Qt release brings new modules
+# that are GPL-only from the start (Canvas Painter, Lottie, Graphs, Quick 3D, Charts, Virtual
+# Keyboard, Quick Timeline, Wayland Compositor, the QmlCompiler library ...). A black list
+# goes stale without a sound; a file nobody listed here fails the build instead. One GPL-only
+# module in the bundle would turn the whole window into a GPL program (AGENTS.md, "Qt и
+# лицензии"), so a new line here needs a look at the module's license in the Qt sources
+# (SPDX header of the module, tag of the Qt version in use), not only a green build.
+#
+# Format: one pattern per line, paths relative to the bundle folder with forward slashes.
+# `*` matches anything including `/`; the match ignores case. `#` starts a comment.
+# Allowed modules (AGENTS.md): Core, Gui, Qml, Quick (with Shapes and Effects), Multimedia
+# with its FFmpeg backend, Svg. Network and OpenGL are dependencies of those (LGPL-3.0).
+# Release builds only: no *d.dll debug libraries, no .pdb.
+
+# ---- our programs (the three licenses of Asobia itself are further down) ----
+asobia-ui.exe
+asobia-daemon.exe
+asobia.exe
+
+# ---- Qt libraries (LGPL-3.0), next to the exe ----
+Qt6Core.dll
+Qt6Gui.dll
+Qt6Network.dll           # needed by Multimedia (stream URLs)
+Qt6OpenGL.dll            # a dependency of Quick
+Qt6Qml.dll
+Qt6QmlMeta.dll
+Qt6QmlModels.dll
+Qt6QmlWorkerScript.dll
+Qt6Quick.dll
+Qt6QuickEffects.dll      # QtQuick.Effects (MultiEffect)
+Qt6QuickShapes.dll       # QtQuick.Shapes
+Qt6Multimedia.dll
+Qt6MultimediaQuick.dll   # QtMultimedia in QML (Video, MediaPlayer)
+Qt6Svg.dll               # the brand mark is an SVG
+
+# ---- FFmpeg (LGPL), shipped by Qt for its Multimedia backend; the script checks that it was
+# built without --enable-gpl and --enable-nonfree ----
+avcodec-*.dll
+avformat-*.dll
+avutil-*.dll
+swresample-*.dll
+swscale-*.dll
+
+# ---- the C++ runtime of Visual Studio, app-local ----
+vcruntime140.dll
+vcruntime140_1.dll
+msvcp140.dll
+msvcp140_1.dll
+msvcp140_2.dll
+concrt140.dll
+
+# ---- Qt plugins ----
+platforms/qwindows.dll
+imageformats/qgif.dll
+imageformats/qico.dll
+imageformats/qjpeg.dll
+imageformats/qsvg.dll
+iconengines/qsvgicon.dll
+multimedia/ffmpegmediaplugin.dll          # the only backend: the window pins FFmpeg
+networkinformation/qnetworklistmanager.dll
+tls/qschannelbackend.dll                  # Windows' own TLS; no OpenSSL in the bundle
+
+# ---- QML modules the window imports (files of each module folder) ----
+qml/QML/qmldir
+qml/QML/plugins.qmltypes
+qml/QtQml/qmldir
+qml/QtQml/plugins.qmltypes
+qml/QtQml/qmlplugin.dll
+qml/QtQml/Models/*
+qml/QtQml/WorkerScript/*
+qml/QtQuick/qmldir
+qml/QtQuick/plugins.qmltypes
+qml/QtQuick/qtquick2plugin.dll
+qml/QtQuick/Effects/*
+qml/QtQuick/Shapes/*
+qml/QtQuick/Window/*
+qml/QtMultimedia/*
+
+# ---- licenses, the checksum list (written by the script after this check) ----
+LICENSE-MIT
+LICENSE-APACHE
+SHA256SUMS
+licenses/*

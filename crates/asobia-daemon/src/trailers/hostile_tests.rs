@@ -242,7 +242,14 @@ fn piece_count_times_size() {
         cdn.put(&format!("s{i}.m4s"), mp4_box(b"styp", 140 * 1024));
         cdn.put(&format!("t{i}.m4s"), mp4_box(b"styp", 140 * 1024));
     }
-    let cache = MediaCache::new(dir.path(), Caps::default());
+    // No page asks about this download, so the default patience (20 s) applies; writing
+    // 168 MB while other tests run in parallel can take longer, and the download then
+    // ended `Abandoned` instead of `TooLarge`. This test is about the size cap only.
+    let caps = Caps {
+        abandon_after: std::time::Duration::from_secs(3600),
+        ..Caps::default()
+    };
+    let cache = MediaCache::new(dir.path(), caps);
     let r = cache.download(&cdn, 10, &master(), HOSTS);
     eprintln!(
         "600x2x140KiB: {r:?}, requests {}",

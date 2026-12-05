@@ -4,12 +4,18 @@
 //! - `check-deps`: dependency rules between workspace crates (see `deps.rs`);
 //! - `hygiene`: anonymity and text checks on tracked files and commit metadata;
 //! - `hygiene --history`: the same, plus every patch in the whole history
-//!   (run before the first push).
+//!   (run before the first push);
+//! - `hygiene --times`: also report commits whose time is not normalized
+//!   (opt-in, the existing history is not normalized yet);
+//! - `normalize-times [--all] [--dry-run]`: rewrite commit times to hide the
+//!   author's time zone and rhythm (see `times.rs`; never on a published
+//!   history without `--all`).
 
 #![forbid(unsafe_code)]
 
 mod deps;
 mod hygiene;
+mod times;
 
 use std::process::ExitCode;
 
@@ -29,7 +35,7 @@ impl Violation {
     }
 }
 
-const USAGE: &str = "usage: cargo xtask <check-deps | hygiene [--history]>";
+const USAGE: &str = "usage: cargo xtask <check-deps | hygiene [--history] [--times] | normalize-times [--all] [--dry-run]>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,8 +43,10 @@ fn main() -> ExitCode {
 
     let result = match args.as_slice() {
         ["check-deps"] => deps::run(),
-        ["hygiene"] => hygiene::run(false),
-        ["hygiene", "--history"] => hygiene::run(true),
+        ["hygiene", flags @ ..] if flags.iter().all(|f| matches!(*f, "--history" | "--times")) => {
+            hygiene::run(flags.contains(&"--history"), flags.contains(&"--times"))
+        }
+        ["normalize-times", rest @ ..] => times::run(rest).map(|()| Vec::new()),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

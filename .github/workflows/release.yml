@@ -1,0 +1,97 @@
+# Release build for Windows: builds the three programs, bundles them with Qt, checks the
+# bundle against packaging/qt-allowlist.txt, and uploads the archive as a workflow artifact.
+#
+# DRAFT: this file has never run on GitHub (the repository is not published yet). Expect to
+# fix small things on the first run. Release builds come only from here, never from a
+# developer's PC (the paths of a local machine end up inside C++ binaries; see docs/packaging.md).
+#
+# Not done yet (marked TODO below): signing, attestation, the Qt source archive release, the
+# draft GitHub release. No secrets are used by this file.
+name: release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The Qt version the window is built and tested with; keep in step with client/scripts/env.ps1
+  # (which takes the newest 6.12.x it finds) and docs/packaging.md.
+  QT_VERSION: "6.12.1"
+  AQT_VERSION: "3.3.0"
+  # One target folder for the window and the daemon, as client/scripts/try.ps1 does.
+  CARGO_TARGET_DIR: ${{ github.workspace }}\target
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            client -> target
+
+      - name: Cache Qt
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\qt
+          key: qt-${{ env.QT_VERSION }}-msvc2022_64-multimedia-shadertools-aqt${{ env.AQT_VERSION }}
+
+      - name: Install Qt ${{ env.QT_VERSION }} (aqtinstall, no Qt account)
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          python -m pip install "aqtinstall==$env:AQT_VERSION"
+          # packaging/aqt_patched.py: aqtinstall 3.3.0 mis-builds the repository path for Qt 6.8+
+          python packaging/aqt_patched.py install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 `
+            -m qtmultimedia qtshadertools -O "$env:RUNNER_TEMP\qt"
+
+      # One step for build and bundle: client/scripts/env.ps1 sets its session variables
+      # (Qt, the path remapping in RUSTFLAGS and CXXFLAGS) for the process, not for later steps.
+      - name: Build and bundle
+        shell: pwsh
+        env:
+          ASOBIA_QT_DIR: ${{ runner.temp }}\qt\${{ env.QT_VERSION }}\msvc2022_64
+          ASOBIA_LAB: ${{ runner.temp }}\asobia-lab
+        run: |
+          Push-Location client
+          . .\scripts\env.ps1      # Qt, --remap-path-prefix for Rust, /d1trimfile for C++
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw 'window build failed' }
+          Pop-Location
+          cargo build --release --locked -p asobia-daemon -p asobia-cli
+          if ($LASTEXITCODE -ne 0) { throw 'daemon build failed' }
+          .\packaging\bundle.ps1 -Zip
+          if ($LASTEXITCODE -ne 0) { throw 'bundle failed' }
+
+      - name: Collect the archive
+        shell: pwsh
+        run: |
+          New-Item upload -ItemType Directory | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\asobia-lab\pack\*.zip", "$env:RUNNER_TEMP\asobia-lab\pack\*.zip.sha256" upload
+          Get-ChildItem upload | Format-Table Name, Length
+
+      # TODO: sign the archive with minisign (the key lives in a repository secret that does
+      # not exist yet; a later step, not invented here), then upload the .minisig file too.
+      - name: Sign (placeholder)
+        if: false
+        run: echo "TODO minisign signature of the archive"
+
+      # TODO: attest build provenance (actions/attest-build-provenance) once the repository is
+      # public; TODO: publish the Qt source archive as the release "qt-sources-<version>"
+      # that licenses/Qt-NOTICE.txt refers to; TODO: create a draft GitHub release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asobia-win64
+          path: upload/*
+          if-no-files-found: error
+          retention-days: 14

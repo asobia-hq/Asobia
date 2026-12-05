@@ -95,7 +95,7 @@ client/
   assets/trailers/          synthetic trailers for the fake daemon and the smoke test
   i18n/asobia_<lang>.ts     translations (strings are qsTrId ids): en, ru, zh_CN, es, pt_BR, de, fr, ja, ko
   scripts/                  env.ps1, smoke.ps1, check-binary.ps1, update-translations.ps1,
-                            make-trailers.ps1
+                            make-trailers.ps1, frame-probe.ps1 (the Alt+Tab check)
 ```
 
 Two QML modules on purpose: `Asobia.Kit` knows nothing about games, and an edit in the app's
@@ -172,6 +172,8 @@ Settings by environment: `ASOBIA_LANG=<code>` (a language of the list under "Tra
 `pseudo`; default: the system language; also what the language setting's "System" means), `ASOBIA_THEME=light|dark` (what the theme setting's
 "System" means; default: the system's), `ASOBIA_WINDOW=1280x800`, `ASOBIA_LOG=<file>` (log lines also go there),
 `ASOBIA_FRAME=system` (the system title bar instead of the window's own, Windows),
+`ASOBIA_WINDOW_AWAY=1` (the window far off-screen, cloaked and never activated: the frame
+probe's, "Window frame"),
 `ASOBIA_FEATHER=1` (the Feather mode: no trailers; not a setting before release),
 `ASOBIA_FAKE_TRAILERS=<folder>` (where the fake daemon's trailers are; `env.ps1` points it at
 `assets/trailers`).
@@ -751,11 +753,34 @@ zones narrower than the window's minimum width (960 px) cannot hold it; Microsof
 minimum of at most 500.
 
 The Alt+Tab picture: on 27.11.2026 the author saw it squeezed into the window's size before a
-resize. Not reproduced here (nothing may take the screen or the focus during checks), so not
-known to be fixed: the window now asks for a fresh frame at its final size whenever it comes to
-rest, and logs what the system (`client`), Qt and the compositor (`shown`,
-`DWMWA_EXTENDED_FRAME_BOUNDS`) take its size to be. If the picture is still squeezed, the
-`window:` lines in the log tell which of the three lags behind.
+resize. Measured on 06.12.2026 with the frame probe (below): the sizes the compositor has for
+the window were always right (`DWMWA_EXTENDED_FRAME_BOUNDS`, a thumbnail's source size, the
+client area inside them with the 1 px border), but a picture of the window registered *before*
+a size change, as the shell keeps them for Alt+Tab and the taskbar, went on drawing the new
+content into the box of the old size: after a maximise (our frame only) and after a return
+from the taskbar at another size (the system frame too), until something else changed. A
+freshly registered picture was right. So after every new size at rest (`WM_SIZE` outside a
+drag, the end of a drag) the window sets its own title again, unchanged, 150 ms later
+(`refreshPicture` in `cpp/window_frame.cpp`): that tells the compositor and the shell that the
+window changed, and the kept pictures take the new shape (measured; a redraw of the frame,
+`SWP_FRAMECHANGED`, a move or `DwmFlush` did not). The real Alt+Tab view has not been looked
+at since: the probe may not take the screen.
+
+**The frame probe** (`scripts/frame-probe.ps1`, the Rust example
+`crates/asobia-platform/examples/window_probe.rs`) checks this without the screen: it starts the
+window with `ASOBIA_WINDOW_AWAY=1` (far off-screen, cloaked with `DWMWA_CLOAK`, shown without
+activation, so nothing shows and nothing takes the focus) and the fake daemon, changes its size
+and state from outside without activating it (smaller, to the taskbar and back at another
+size, maximised and back, wider), and after each step checks the sizes above and compares a
+picture registered before the step with a fresh one (`PrintWindow` of a hidden host window that
+shows both). Exit code 0 when all passed; `-Pictures <folder>` saves the pictures,
+`-SystemFrame` checks the system frame. `ASOBIA_PICTURE_DELAY=100000` turns the title refresh
+off: the probe then fails on the return from the taskbar and on the maximise. Limits: the
+maximise is the system's underneath (the `WS_MAXIMIZE` style and the maximised rectangle), as a
+real one would activate the window; the window runs with the flip-model swapchain there
+(`QT_D3D_NO_FLIP=0`), because the legacy one draws nothing into a cloaked or off-screen window
+(the bug itself is not the swapchain's: a plain GDI window with our `WM_NCCALCSIZE` shows it
+too); a cloaked window may still get a taskbar button while the probe runs.
 
 Two opt-in environment flags watch and tune a real drag (`cpp/window_frame.cpp`):
 `ASOBIA_RESIZE_TRACE=1` writes one line per presented frame to the log while the system's
