@@ -543,7 +543,11 @@ impl Launcher {
             .store
             .read(move |r| r.copies_of_game(&owned))
             .map_err(|_| RpcError::new(codes::VAULT_UNAVAILABLE))?;
-        let copy = best_copy(copies);
+        // The roots the daemon checked, not the ones the provider said.
+        let copy = best_copy(copies).map(|mut c| {
+            c.record.save_roots = (self.setup.save_roots)(&c.provider, &c.record);
+            c
+        });
         let os = asobia_platform::host_os();
         // Steam's folder, when the copy is Steam's (D27 asks whether Steam runs).
         let steam = copy

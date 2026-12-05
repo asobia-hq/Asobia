@@ -70,6 +70,7 @@ use uuid::Uuid;
 
 use crate::library::Library;
 use crate::log::Log;
+use crate::trust::TrustedRoots;
 
 pub use home::locate;
 pub use providers::Providers;
@@ -134,6 +135,8 @@ pub struct LaunchSetup {
     /// What the plans of each provider may run (`plugins.rs`): the core asks before it
     /// starts what a plan names.
     pub plan_gates: PlanGates,
+    /// Which save roots of a copy the daemon takes (`trust.rs`).
+    pub save_roots: TrustedRoots,
 }
 
 /// The plan gate for the copies of one provider, made when a launch starts (the store
@@ -462,11 +465,14 @@ impl Launcher {
     /// The launch thread: the pipeline to its end, then the news.
     fn run(self: Arc<Self>, launch_of: Prepared, bus: &EventBus) {
         let setup = &self.setup;
+        // The roots the daemon checked, not the ones the provider said.
+        let mut checked = launch_of.copy.record.clone();
+        checked.save_roots = (setup.save_roots)(&launch_of.copy.provider, &checked);
         let home = home::DaemonHome::new(
             setup.store.clone(),
             &setup.data_dir,
             &setup.vault_dir,
-            Some(&launch_of.copy.record),
+            Some(&checked),
             &launch_of.values,
         );
         let mut saves = VaultSaves::new(&home, launch_of.saves);

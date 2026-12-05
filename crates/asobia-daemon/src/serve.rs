@@ -173,6 +173,7 @@ pub fn run_with_launch(
         sources: Arc::clone(&sources),
         log: Arc::clone(&log),
         plan_gates: crate::plugins::plan_gates(config.steam_dir.as_deref(), host),
+        save_roots: crate::trust::trusted_roots(config.steam_dir.as_deref(), host),
     }));
     // Once the first scan is in (it brings the Steam account ids the placeholders need):
     // restores a crash cut off are settled, so no game stays refused.
@@ -438,7 +439,13 @@ pub(crate) fn scan_steam(
                 started.elapsed().as_millis()
             ));
             sources.set_steam_cloud(s.cloud);
-            sources.set_steam_user_ids(s.store_user_ids);
+            // Values that are not plain account ids never reach a path.
+            sources.set_steam_user_ids(
+                s.store_user_ids
+                    .into_iter()
+                    .filter(|id| crate::trust::plain_id(&id.value))
+                    .collect(),
+            );
         }
         Err(e) => {
             log.line(&format!("steam scan failed: {}", e.key()));

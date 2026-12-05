@@ -500,9 +500,10 @@ pub fn sync_steam(
             }
             for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
                 if copy.cloud != CloudInfo::default() {
-                    summary
-                        .cloud
-                        .insert(copy.external_id.0.clone(), copy.cloud.clone());
+                    summary.cloud.insert(
+                        copy.external_id.0.clone(),
+                        crate::trust::sane_cloud(copy.cloud.clone()),
+                    );
                 }
                 let Ok(key) = GameKey::new(format!("steam-{}", copy.external_id.0)) else {
                     summary.skipped += 1;
