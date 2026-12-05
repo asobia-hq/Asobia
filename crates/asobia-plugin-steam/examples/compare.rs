@@ -110,7 +110,11 @@ fn main() {
                     plan.single_step()
             {
                 asked += 1;
-                if asobia_core::launch::PlanGate::client_command(&gate, client, args, copy) {
+                let step = asobia_api::LaunchStep::ClientCommand {
+                    client: client.clone(),
+                    args: args.clone(),
+                };
+                if asobia_core::launch::PlanGate::admit(&gate, &step, copy).is_ok() {
                     passed += 1;
                 }
             }

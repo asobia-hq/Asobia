@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asobia_api::{HostPath, LibraryProvider, ProviderId};
-use asobia_launch_host::{ArgRule, OsPlanGate, TrustedClient};
+use asobia_launch_host::{ArgRule, OsPlanGate, SpawnRule, TrustedClient};
 use asobia_platform::LocalHost;
 use asobia_platform::processes::{PLUGIN_MEMORY_LIMIT, PluginProcess};
 use asobia_plugin::{
@@ -120,8 +120,8 @@ pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -
 /// - Steam (a plugin, or the same provider inside the daemon): only the
 ///   Steam client the daemon finds itself, through its own host and the
 ///   provider inside it, with exactly `-silent steam://rungameid/<the copy's
-///   id>`; and no other program;
-/// - any other provider: a program inside the copy's folder, no client.
+///   id>`, as the daemon builds it; never a `Spawn`;
+/// - any other provider: nothing yet (a plugin's `Spawn` is stage 2).
 ///
 /// The Steam client is looked up at each launch (Steam may have moved).
 pub fn plan_gates(steam_dir: Option<&Path>, host: LocalHost) -> PlanGates {
@@ -130,11 +130,11 @@ pub fn plan_gates(steam_dir: Option<&Path>, host: LocalHost) -> PlanGates {
     });
     Arc::new(move |provider: &ProviderId| match provider.0.as_str() {
         MANUAL_PROVIDER_ID => OsPlanGate {
-            spawn_anywhere: true,
+            spawn: SpawnRule::Anywhere,
             clients: Vec::new(),
         },
         STEAM_PROVIDER_ID => OsPlanGate {
-            spawn_anywhere: false,
+            spawn: SpawnRule::Never,
             clients: steam
                 .client(&host)
                 .map(|client| TrustedClient {
@@ -261,20 +261,29 @@ mod tests {
         let Some(LaunchStep::ClientCommand { client, args }) = plan.single_step().cloned() else {
             panic!("not a client command");
         };
-        assert!(gate.client_command(&client, &args, &copy));
+        let step = LaunchStep::ClientCommand {
+            client: client.clone(),
+            args: args.clone(),
+        };
+        assert_eq!(gate.admit(&step, &copy), Ok(step.clone()));
         let cmd = HostPath::new(dir.path().join("cmd.exe").to_str().unwrap());
-        assert!(!gate.client_command(&cmd, &args, &copy));
+        let other = LaunchStep::ClientCommand {
+            client: cmd.clone(),
+            args: args.clone(),
+        };
+        assert_eq!(gate.admit(&other, &copy), Err("client"));
         copy.external_id = asobia_api::ExternalId("20".into());
-        assert!(
-            !gate.client_command(&client, &args, &copy),
-            "another game's id"
-        );
-        // A Steam plan never spawns a program outside the game's folder.
-        let folder = HostPath::new(game.to_str().unwrap());
-        assert!(!gate.program_inside(&cmd, &folder));
+        assert_eq!(gate.admit(&step, &copy), Err("client"), "another game's id");
+        // A Steam plan never spawns anything, even inside the game's folder.
+        let spawn = LaunchStep::Spawn {
+            exe: HostPath::new(game.join("game.exe").to_str().unwrap()),
+            args: Vec::new(),
+            cwd: None,
+        };
+        assert_eq!(gate.admit(&spawn, &copy), Err("exe"));
         // Games added by hand run the user's own program.
         let manual = gates(&ProviderId(MANUAL_PROVIDER_ID.into()));
-        assert!(manual.program_inside(&cmd, &folder));
+        assert_eq!(manual.admit(&spawn, &copy), Ok(spawn.clone()));
     }
 
     #[test]

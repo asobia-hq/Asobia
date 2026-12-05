@@ -626,17 +626,27 @@ pub struct FakeGate;
 pub const TRUSTED_CLIENT: &str = r"C:\Steam\steam.exe";
 
 impl crate::launch::PlanGate for FakeGate {
-    fn program_inside(&self, program: &HostPath, folder: &HostPath) -> bool {
+    fn admit(&self, step: &LaunchStep, copy: &CopyRecord) -> Result<LaunchStep, &'static str> {
         let os = asobia_api::HostOs::Windows;
-        let folder = folder.comparison_key(os);
-        program
-            .comparison_key(os)
-            .strip_prefix(folder.trim_end_matches('/'))
-            .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
-    }
-
-    fn client_command(&self, client: &HostPath, _args: &[String], _copy: &CopyRecord) -> bool {
-        let os = asobia_api::HostOs::Windows;
-        client.comparison_key(os) == HostPath::new(TRUSTED_CLIENT).comparison_key(os)
+        match step {
+            LaunchStep::Spawn { exe, .. } => {
+                let folder = copy
+                    .install
+                    .installation()
+                    .map(|i| i.dir.comparison_key(os))
+                    .ok_or("exe")?;
+                let inside = exe
+                    .comparison_key(os)
+                    .strip_prefix(folder.trim_end_matches('/'))
+                    .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1);
+                inside.then(|| step.clone()).ok_or("exe")
+            }
+            LaunchStep::ClientCommand { client, .. } => {
+                let trusted =
+                    client.comparison_key(os) == HostPath::new(TRUSTED_CLIENT).comparison_key(os);
+                trusted.then(|| step.clone()).ok_or("client")
+            }
+            _ => Err("exe"),
+        }
     }
 }

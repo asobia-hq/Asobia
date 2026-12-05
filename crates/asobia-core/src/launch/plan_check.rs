@@ -8,11 +8,11 @@
 //! matcher really uses (not a drive or file system root). Anything else is
 //! [`LaunchError::PlanInvalid`].
 //!
-//! Then the caller's [`PlanGate`] decides with the file system: a `Spawn`
-//! program must lie inside the copy's install folder, and a
-//! `ClientCommand` must be a store client command the caller vouches for
-//! (its own client program, arguments built from the copy's checked id).
-//! A plugin's plan can name nothing else.
+//! Then the caller's [`PlanGate`] admits the step, or not, and hands back
+//! the step that runs: a store client command it built itself (its own
+//! client program, arguments from the copy's checked id), or a `Spawn` of
+//! a provider it trusts with one (games added by hand). A plugin's plan
+//! can start nothing else.
 
 use asobia_api::{CopyRecord, HostOs, HostPath, LaunchPlan, LaunchStep, TrackingHint};
 
@@ -60,29 +60,29 @@ pub(super) fn check_plan(
 ) -> Result<Checked, LaunchError> {
     // v0.1 runs exactly one step of a kind it knows.
     let step = match plan.single_step() {
-        Some(step @ (LaunchStep::Spawn { .. } | LaunchStep::ClientCommand { .. })) => step.clone(),
+        Some(step @ (LaunchStep::Spawn { .. } | LaunchStep::ClientCommand { .. })) => step,
         _ => return Err(LaunchError::UnsupportedPlan),
     };
-    match &step {
+    match step {
         LaunchStep::Spawn { exe, cwd, .. } => {
             if !usable_program(exe, os) {
-                return Err(LaunchError::PlanInvalid { what: "exe" });
-            }
-            let folder = copy.install.installation().map(|i| &i.dir);
-            if !folder.is_some_and(|folder| gate.program_inside(exe, folder)) {
                 return Err(LaunchError::PlanInvalid { what: "exe" });
             }
             if cwd.as_ref().is_some_and(|cwd| !cwd.is_local_absolute(os)) {
                 return Err(LaunchError::PlanInvalid { what: "cwd" });
             }
         }
-        LaunchStep::ClientCommand { client, args } => {
-            if !usable_program(client, os) || !gate.client_command(client, args, copy) {
+        LaunchStep::ClientCommand { client, .. } => {
+            if !usable_program(client, os) {
                 return Err(LaunchError::PlanInvalid { what: "client" });
             }
         }
         _ => return Err(LaunchError::UnsupportedPlan),
     }
+    // From here on the step is the gate's, not the plan's.
+    let step = gate
+        .admit(step, copy)
+        .map_err(|what| LaunchError::PlanInvalid { what })?;
     let (tracking, watch) = match (&step, &plan.tracking) {
         // The tree is the game; the copy's folder is the fallback for a
         // stub that hands over, if it is one the matcher can watch (a

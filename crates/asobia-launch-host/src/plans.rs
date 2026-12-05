@@ -1,17 +1,22 @@
 //! The plan gate (`asobia_core::launch::PlanGate`) of the real computer:
-//! the file system says whether a plan's program may run.
+//! what a provider's plan may run, decided by the caller, and **built** by
+//! the caller.
 //!
-//! - A `Spawn` program must lie inside the copy's install folder, as the
-//!   system resolves both (`asobia_platform::same_place`), unless the
-//!   caller trusts the provider to spawn anything (its own built-in games
-//!   added by hand, whose program the user picked).
-//! - A `ClientCommand` must be one of [`TrustedClient`]: a program the
-//!   caller found itself (the same file, whatever the plan spells), with
-//!   arguments that follow its rules, the copy's id checked as digits.
+//! - A `ClientCommand` is admitted only when it names the very file of a
+//!   [`TrustedClient`] (found by the caller, compared by the file system,
+//!   `asobia_platform::same_place`) with arguments that follow its rules.
+//!   The step that runs is then built here from the caller's own program
+//!   path and the rules, with the copy's id checked as digits: nothing of
+//!   the plan's own text reaches the command line but that id.
+//! - A `Spawn` runs only for a provider the caller trusts to start its own
+//!   programs ([`SpawnRule::Anywhere`]: the games the user added by hand).
+//!   For a plugin it is refused: binding a spawn to a checked file (and
+//!   Windows' own name lookup, `game` against `game.exe`) is stage 2
+//!   (`docs/spec/plugins.md`).
 
 use std::path::{Path, PathBuf};
 
-use asobia_api::{CopyRecord, HostPath};
+use asobia_api::{CopyRecord, HostPath, LaunchStep};
 use asobia_core::launch::PlanGate;
 use asobia_platform::same_place;
 
@@ -34,12 +39,20 @@ pub struct TrustedClient {
     pub args: Vec<ArgRule>,
 }
 
+/// Whether a provider's `Spawn` steps run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpawnRule {
+    /// Never (a plugin's plans).
+    #[default]
+    Never,
+    /// As the plan says: a built-in provider whose programs the user chose.
+    Anywhere,
+}
+
 /// The real plan gate.
 #[derive(Debug, Clone, Default)]
 pub struct OsPlanGate {
-    /// The provider is built in and trusted to start any program (games
-    /// added by hand). For a plugin's plans: `false`.
-    pub spawn_anywhere: bool,
+    pub spawn: SpawnRule,
     pub clients: Vec<TrustedClient>,
 }
 
@@ -52,29 +65,48 @@ fn is_game_id(id: &str) -> bool {
 }
 
 impl TrustedClient {
-    fn allows(&self, client: &Path, args: &[String], copy: &CopyRecord) -> bool {
-        if args.len() != self.args.len() || !same_place::same_file(client, &self.program) {
-            return false;
-        }
+    /// The arguments as the rules build them for `copy`, if its id is one.
+    fn build_args(&self, copy: &CopyRecord) -> Option<Vec<String>> {
         let id = copy.external_id.0.as_str();
-        self.args.iter().zip(args).all(|(rule, arg)| match rule {
-            ArgRule::Exact(text) => arg == text,
-            ArgRule::ThenGameId(prefix) => {
-                is_game_id(id) && arg.strip_prefix(prefix.as_str()) == Some(id)
-            }
+        self.args
+            .iter()
+            .map(|rule| match rule {
+                ArgRule::Exact(text) => Some(text.clone()),
+                ArgRule::ThenGameId(prefix) => is_game_id(id).then(|| format!("{prefix}{id}")),
+            })
+            .collect()
+    }
+
+    /// The step to run instead of the plan's, when the plan's is this
+    /// client's command for `copy`.
+    fn admit(&self, client: &Path, args: &[String], copy: &CopyRecord) -> Option<LaunchStep> {
+        let built = self.build_args(copy)?;
+        if built != args || !same_place::same_file(client, &self.program) {
+            return None;
+        }
+        Some(LaunchStep::ClientCommand {
+            client: HostPath::new(self.program.to_str()?),
+            args: built,
         })
     }
 }
 
 impl PlanGate for OsPlanGate {
-    fn program_inside(&self, program: &HostPath, folder: &HostPath) -> bool {
-        self.spawn_anywhere
-            || same_place::is_inside(Path::new(program.as_str()), Path::new(folder.as_str()))
-    }
-
-    fn client_command(&self, client: &HostPath, args: &[String], copy: &CopyRecord) -> bool {
-        let client = Path::new(client.as_str());
-        self.clients.iter().any(|c| c.allows(client, args, copy))
+    fn admit(&self, step: &LaunchStep, copy: &CopyRecord) -> Result<LaunchStep, &'static str> {
+        match step {
+            LaunchStep::Spawn { .. } => match self.spawn {
+                SpawnRule::Anywhere => Ok(step.clone()),
+                SpawnRule::Never => Err("exe"),
+            },
+            LaunchStep::ClientCommand { client, args } => {
+                let client = Path::new(client.as_str());
+                self.clients
+                    .iter()
+                    .find_map(|c| c.admit(client, args, copy))
+                    .ok_or("client")
+            }
+            _ => Err("exe"),
+        }
     }
 }
 
@@ -102,15 +134,22 @@ mod tests {
         HostPath::new(path.to_str().unwrap_or_default())
     }
 
+    fn command(client: &Path, args: Vec<String>) -> LaunchStep {
+        LaunchStep::ClientCommand {
+            client: text(client),
+            args,
+        }
+    }
+
     #[test]
-    fn only_the_trusted_client_with_the_copys_own_id_passes() {
+    fn only_the_trusted_client_with_the_copys_own_id_runs_and_as_built_here() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let steam = dir.path().join("steam.exe");
         let other = dir.path().join("cmd.exe");
         std::fs::write(&steam, b"x").unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(&other, b"y").unwrap_or_else(|e| panic!("{e}"));
         let gate = OsPlanGate {
-            spawn_anywhere: false,
+            spawn: SpawnRule::Never,
             clients: vec![TrustedClient {
                 program: steam.clone(),
                 args: vec![
@@ -120,40 +159,50 @@ mod tests {
             }],
         };
         let args = |id: &str| vec!["-silent".to_owned(), format!("steam://rungameid/{id}")];
-        assert!(gate.client_command(&text(&steam), &args("730"), &copy("730")));
-        // Another program, another app, another argument, one more argument.
-        assert!(!gate.client_command(&text(&other), &args("730"), &copy("730")));
-        assert!(!gate.client_command(&text(&steam), &args("570"), &copy("730")));
-        assert!(!gate.client_command(
-            &text(&steam),
-            &args("730 -shutdown"),
-            &copy("730 -shutdown")
-        ));
-        assert!(!gate.client_command(&text(&steam), &args("0730"), &copy("0730")));
+        // Spelled otherwise (a `.` part), the same file: the step that runs
+        // carries the gate's own path.
+        let spelled = dir.path().join(".").join("steam.exe");
+        assert_eq!(
+            gate.admit(&command(&spelled, args("730")), &copy("730")),
+            Ok(command(&steam, args("730")))
+        );
+        for (client, args, id) in [
+            (&other, args("730"), "730"),
+            (&steam, args("570"), "730"),
+            (&steam, args("730 -shutdown"), "730 -shutdown"),
+            (&steam, args("0730"), "0730"),
+            (
+                &steam,
+                vec!["-shutdown".to_owned(), "steam://rungameid/730".to_owned()],
+                "730",
+            ),
+        ] {
+            assert_eq!(
+                gate.admit(&command(client, args.clone()), &copy(id)),
+                Err("client"),
+                "{args:?}"
+            );
+        }
         let mut more = args("730");
         more.push("-console".into());
-        assert!(!gate.client_command(&text(&steam), &more, &copy("730")));
-        assert!(!gate.client_command(
-            &text(&steam),
-            &["-shutdown".to_owned(), "steam://rungameid/730".to_owned()],
-            &copy("730")
-        ));
+        assert_eq!(
+            gate.admit(&command(&steam, more), &copy("730")),
+            Err("client")
+        );
     }
 
     #[test]
-    fn a_spawned_program_must_be_inside_the_games_folder() {
-        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let game = dir.path().join("Game");
-        std::fs::create_dir_all(&game).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::write(game.join("game.exe"), b"x").unwrap_or_else(|e| panic!("{e}"));
-        std::fs::write(dir.path().join("tool.exe"), b"y").unwrap_or_else(|e| panic!("{e}"));
-        let gate = OsPlanGate::default();
-        assert!(gate.program_inside(&text(&game.join("game.exe")), &text(&game)));
-        assert!(!gate.program_inside(&text(&dir.path().join("tool.exe")), &text(&game)));
+    fn a_spawn_runs_only_for_a_provider_trusted_with_it() {
+        let spawn = LaunchStep::Spawn {
+            exe: HostPath::new(r"C:\Games\Game\game.exe"),
+            args: Vec::new(),
+            cwd: None,
+        };
+        assert_eq!(OsPlanGate::default().admit(&spawn, &copy("1")), Err("exe"));
         let trusting = OsPlanGate {
-            spawn_anywhere: true,
+            spawn: SpawnRule::Anywhere,
             clients: Vec::new(),
         };
-        assert!(trusting.program_inside(&text(&dir.path().join("tool.exe")), &text(&game)));
+        assert_eq!(trusting.admit(&spawn, &copy("1")), Ok(spawn.clone()));
     }
 }
