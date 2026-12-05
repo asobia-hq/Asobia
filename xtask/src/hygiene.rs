@@ -5,6 +5,7 @@
 //! - tracked files: absolute user paths, local forbidden words, em dashes in
 //!   Markdown;
 //! - every commit: identity, `+0000` time zone, no `Co-Authored-By` trailers;
+//! - with `--times` (opt-in): commit times are normalized, see `times.rs`;
 //! - with `--history`: every patch of every commit, for paths and words.
 //!
 //! Forbidden words (user name, nicknames, names of other projects) live only
@@ -33,7 +34,7 @@ const IDENTITY_EMAILS: &[&str] = &[
 /// published, so the tree checks skip them until then.
 const SKIPPED_DIR: &str = "experiments/";
 
-pub fn run(history: bool) -> Result<Vec<Violation>, String> {
+pub fn run(history: bool, times: bool) -> Result<Vec<Violation>, String> {
     let words = forbidden_words()?;
     let paths = path_needles();
     let mut out = Vec::new();
@@ -63,6 +64,9 @@ pub fn run(history: bool) -> Result<Vec<Violation>, String> {
     }
 
     out.extend(check_commits(&words)?);
+    if times {
+        out.extend(crate::times::check_commit_times()?);
+    }
 
     if history {
         let log = git(&["log", "-p", "--all", "--no-color", "--format=commit %H"])?;
