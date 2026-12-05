@@ -153,6 +153,7 @@ name = "asobia-plugin-steam"
 version = "0.1.0"
 dependencies = [
  "asobia-api",
+ "asobia-core",
  "asobia-daemon",
  "asobia-platform",
  "asobia-plugin",

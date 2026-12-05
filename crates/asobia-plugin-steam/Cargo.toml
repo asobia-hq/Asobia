@@ -25,6 +25,7 @@ serde_json.workspace = true
 # both modes. Tests only: the program uses none of these.
 [dev-dependencies]
 asobia-api = { workspace = true, features = ["fake-host"] }
+asobia-core.workspace = true
 asobia-daemon.workspace = true
 asobia-platform.workspace = true
 asobia-provider-steam = { workspace = true, features = ["test-support"] }

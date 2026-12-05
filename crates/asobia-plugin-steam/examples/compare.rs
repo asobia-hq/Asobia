@@ -99,6 +99,23 @@ fn main() {
             plans_equal &= inside.launch_plan(&host, copy) == plugin.launch_plan(&host, copy);
         }
         println!("launch plans equal: {plans_equal} ({plans} copies asked)");
+        // The daemon's plan gate on the plugin's plans: every plan of an
+        // installed copy must pass, or "Play" would refuse it.
+        let gates = asobia_daemon::plugins::plan_gates(steam_dir.as_deref(), host);
+        let gate = gates(&asobia_api::ProviderId("steam".into()));
+        let (mut asked, mut passed) = (0, 0);
+        for copy in &report.copies {
+            if let Ok(plan) = plugin.launch_plan(&host, copy)
+                && let Some(asobia_api::LaunchStep::ClientCommand { client, args }) =
+                    plan.single_step()
+            {
+                asked += 1;
+                if asobia_core::launch::PlanGate::client_command(&gate, client, args, copy) {
+                    passed += 1;
+                }
+            }
+        }
+        println!("plans the daemon's gate lets through: {passed} of {asked}");
     }
     for (name, provider) in [("inside", &inside), ("plugin", &plugin)] {
         let rounds = 20;

@@ -83,7 +83,7 @@ fn rule_for(krate: &str) -> Option<Allowed> {
         // way to start programs), no storage, no provider.
         "asobia-plugin" => Allowed::Only(&[API, "asobia-rpc"]),
         // The Steam provider in its own process: the provider and the
-        // protocol. The daemon, the platform, the store and the codec are
+        // protocol. The daemon, the core, the platform, the store and the codec are
         // for its parity tests only (dev-dependencies: the program uses
         // none of them; it reaches the computer only through host calls).
         "asobia-plugin-steam" => Allowed::Only(&[
@@ -91,6 +91,7 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             PLUGIN,
             "asobia-provider-steam",
             "asobia-daemon",
+            "asobia-core",
             PLATFORM,
             STORE,
             "asobia-rpc",
