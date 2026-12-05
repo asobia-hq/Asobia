@@ -43,16 +43,17 @@ client/
   cpp/live_reload.cpp       the live mode: QML from the sources, the window made anew on an edit
   asobia-ui.rc              the exe icon (Windows resource)
   qml/
-    Main.qml                the window: rail, pane, shared state, colour, game page
+    Main.qml                the window: rail, pane, shared state, colour, game page, settings sheet
     Format.qml              numbers, dates and states in words (singleton)
     Smoke.qml               the headless smoke test
     SmokeSettings.qml       its walk through the settings page
+    SmokeOverlay.qml        its walk through the settings sheet and the rail around a game page
     SmokeAddGame.qml        its walk through adding a game of one's own
     SmokeTabs.qml           its walk through the game page's tabs
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     pages/Library.qml       the library grid with search, sort and filters
     pages/Game.qml          the game page and its opening out of the cover
-    pages/Settings.qml      the settings page: sections, search, rows from data
+    pages/Settings.qml      the settings: sections, search, rows from data (a sheet over the screen)
     parts/SettingsState.qml the settings' values and what each one changes
     parts/SettingsNav.qml   the settings page's list of sections
     parts/SettingsEntry.qml one row of the settings page, made from its data
@@ -413,7 +414,15 @@ the system's), the colour source and the language (live, and back) apply; the ke
 through the list of sections and Tab and Space toggle a switch; the trailer cache shows its
 size, Clear asks inside its row, Esc keeps and Delete clears; the narrow layout is one column;
 Esc and the rail leave the page; twenty openings leave memory flat and the open page draws no
-frame while it rests. Just before the settings, adding a game of one's own
+frame while it rests. Just before it, `qml/SmokeOverlay.qml` checks the settings as a sheet
+over the screen: over the library (the grid's scroll kept, the focus back on its card), over
+an open game page (the page stays open on its tab and scroll, no flight, the focus back on
+Play), Esc closing a dialog of the settings first, then the settings, then the page; Saves
+from an open game page (no flight, the hidden page takes no click and no Tab, the window
+rests), the settings over Saves, Library bringing the same page back and Library again going
+back to the grid with the flight; less motion (no slide), 960x600 (the sheet takes the whole
+pane) and 2560x1440 (beside the page, a click on the scrim closes it); `ASOBIA_PROBE=overlay`
+takes its pictures instead. Before that, adding a game of one's own
 (`qml/SmokeAddGame.qml`, the ordinary library only): no real drag can be made headless, so it
 calls what the window's DropArea calls; the overlay for a program, a text file and two files,
 refusals in words, the sheet with the suggested title focused, Add (one inserted row, no reset,
@@ -549,16 +558,25 @@ a change goes in, run `scripts/smoke.ps1` as usual.
 | game page | Enter | plays |
 | game page: tabs | Left, Right, Home, End | another tab (Tab then goes into it) |
 | game page | Esc | closes Put back's question in the Saves tab, else the page |
+| rail | Library (with a game page open on Saves) | the same game page again, as it was |
+| rail | Library (on a game page) | back to the grid, the page lands in its card |
 | settings | Ctrl+F | goes to the settings' search |
-| settings | Esc | closes the cache's confirmation, else clears the search, else leaves the page |
+| settings | Esc | closes the cache's confirmation, else clears the search, else closes the settings (the focus goes back where it was) |
+| settings | Tab, Shift+Tab | moves between the settings, the rail and the window buttons (never under the sheet) |
 | settings: list of sections | Up, Down, Home, End | goes to that section (the page scrolls there) |
 | settings: a switch row | Space, Enter | turns it on or off |
 | settings: a choice | Left, Right | the other choice |
 
 ## Settings
 
-The rail's settings button opens the settings page (`qml/pages/Settings.qml`); Esc, the
-button again or another destination of the rail go back. Every setting is on one page that
+The rail's settings button opens the settings (`qml/pages/Settings.qml`) as a sheet that
+slides in from the right over whatever is shown: the library, an open game page, Saves. What
+is under it stays as it was (scroll, tab, the open page) and the rail's destination does not
+change. Esc, the button again, a click on the scrim beside the sheet or a destination of the
+rail close it, and the focus goes back where it was. The sheet is as wide as the page's wide
+layout (the list of sections and the rows at their reading width) when what stays in view
+beside it is at least a fixed pane (`Theme.paneFixedLarge`), otherwise it takes the whole pane;
+with less motion it only fades. Every setting is on one page that
 scrolls, in sections (Appearance, Library, Trailers and network, Saves, About); on a wide
 pane a list of sections on the left jumps to one and follows the one in view (its indicator
 slides and stretches on springs), on a narrow pane (under 1080 px) the list goes and the page
