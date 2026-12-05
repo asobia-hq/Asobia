@@ -16,8 +16,8 @@
 //! no version info), and never with one holding the user's own folder name (the profile folder
 //! is named after the user), so no personal name leaves the computer.
 
+use crate::ludusavi_index::ManifestIndex;
 use asobia_net::{Fetch, HttpsUrl, RateLimit};
-use asobia_saves::LudusaviManifest;
 use asobia_saves::ludusavi::{Os, Store, loose_key};
 use serde::Deserialize;
 
@@ -112,7 +112,7 @@ pub struct Candidate {
 }
 
 /// The manifest's guesses, best first: install folders (nearest first), then names.
-pub fn from_manifest(manifest: &LudusaviManifest, clues: &Clues, os: &Os) -> Vec<Candidate> {
+pub fn from_manifest(manifest: &ManifestIndex, clues: &Clues, os: &Os) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
     let mut add = |entry: &asobia_saves::ludusavi::GameEntry, source: Source| {
         let title = asobia_platform::game_file::clean_title(&entry.name);
@@ -131,12 +131,12 @@ pub fn from_manifest(manifest: &LudusaviManifest, clues: &Clues, os: &Os) -> Vec
         });
     };
     for folder in &clues.folders {
-        for entry in manifest.games_by_install_dir(folder) {
+        for entry in &manifest.games_by_install_dir(folder) {
             add(entry, Source::LudusaviFolder);
         }
     }
     for name in std::iter::once(&clues.title).chain(&clues.folders) {
-        for entry in manifest.games_by_loose_name(name) {
+        for entry in &manifest.games_by_loose_name(name) {
             add(entry, Source::LudusaviName);
         }
     }
@@ -222,7 +222,7 @@ pub fn from_store_answer(body: &[u8], title: &str) -> Vec<Candidate> {
 /// rate limit has room). `Err` only says why the store was not asked; the manifest's
 /// guesses never fail.
 pub fn guess(
-    manifest: Option<&LudusaviManifest>,
+    manifest: Option<&ManifestIndex>,
     clues: &Clues,
     os: &Os,
     store: Option<(&dyn Fetch, &RateLimit)>,
@@ -349,8 +349,8 @@ Quiet Orbit:
     <base>/saves: {}
 ";
 
-    fn manifest() -> LudusaviManifest {
-        LudusaviManifest::parse(MANIFEST.as_bytes()).unwrap()
+    fn manifest() -> ManifestIndex {
+        ManifestIndex::for_tests(MANIFEST)
     }
 
     #[test]
