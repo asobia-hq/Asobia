@@ -20,8 +20,23 @@ Steam, other stores and plain folders on disk become one library, and every game
 </div>
 
 > [!WARNING]
-> **Asobia is in the design stage.** There is no release yet, and nothing here is ready to install.
-> This README describes what we are building, not what already works.
+> **Asobia is pre-release and Windows-first.** There is no installer or release yet, and it is not ready for everyday use.
+> What works today is listed under "What works today" below. Everything else in this README is a plan, and it says so.
+
+## What works today
+
+You can build and run these from source (see [CONTRIBUTING.md](CONTRIBUTING.md)):
+
+- **Your Steam library**, read from Steam's local files. No login, and Steam itself is never modified.
+- **Your own games:** drop an `.exe` or a shortcut into the window, or use the "Add game" button.
+- **Play with a saves copy.** Before a game starts, Asobia copies its saves, and it copies them again after the game closes. If it cannot make a complete copy, it does not start the game unless you say so. Play time is counted too.
+- **Getting saves back.** Pick a copy on the Saves page and return to it. Asobia copies the current state first, so a return can always be undone.
+- **Where the saves are:** from Steam's cloud data and the community [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest), or a folder you pick.
+- **A game page** with a description, pictures and trailers.
+- **A live library window** (Qt Quick) with search, sorting, filters, a colour that follows the cover, and English and Russian text.
+- **A command line** (`asobia`) for the same save engine, see [docs/cli.md](docs/cli.md).
+
+Not there yet: other stores, plugins, mods, an installer, Linux. Asobia has no official release, so please do not rely on it for saves you cannot lose.
 
 ---
 
@@ -61,7 +76,7 @@ Saves are the first step, not the whole idea. The core is designed for all five 
 
 ## Features
 
-**First release (v0.1 "Saves", planned):**
+**First release (v0.1 "Saves", planned; the parts that already work are listed above):**
 
 - 🎮 **Steam library detected automatically.** Asobia reads Steam's local files, needs no login and never modifies the Steam client.
 - ➕ **Add any game** by dropping its `.exe` into the window.
@@ -154,7 +169,7 @@ The order may still change. No dates yet: we'd rather say "when it's ready" than
 
 ## Built with AI, openly
 
-Asobia is developed with the help of AI coding assistants. We're saying it here, upfront, because it's the honest thing to do.
+Asobia is developed with the help of AI coding assistants. We're saying it here, upfront, because it's the honest thing to do. The full policy, for contributors too, is in [CONTRIBUTING.md](CONTRIBUTING.md#using-ai-assistants).
 
 - **Most of the code is written by AI assistants**, directed by the maintainer, who decides what gets built and what ships.
 - **Every change passes the same tests and CI.** Code that touches your saves gets extra checks: written invariants, an independent review that only sees the diff and looks for ways to lose data, and mutation tests that check whether the tests catch anything at all.
@@ -167,7 +182,7 @@ Asobia is developed with the help of AI coding assistants. We're saying it here,
 
 ## Contributing
 
-The project is still taking shape, so the most useful contributions right now are ideas, use cases and stories like "I lost my save in game X because...". Open an issue.
+The project is still taking shape, so the most useful contributions right now are ideas, use cases and stories like "I lost my save in game X because...". Open an issue, in any language you like. Code is welcome too: read [CONTRIBUTING.md](CONTRIBUTING.md) first. Security problems go through [SECURITY.md](SECURITY.md), not a public issue.
 
 If you want to read the code, start here:
 
@@ -175,6 +190,7 @@ If you want to read the code, start here:
 - `docs/spec/vault-format.md`: how snapshots are stored on disk;
 - `docs/spec/save-paths.md`: how a rule like `<winAppData>/Game` turns into the files of a snapshot;
 - `docs/spec/saves-invariants.md`: the promises the save engine keeps, and the tests behind each one;
+- `client/README.md`: the window and how to build it;
 - `cargo xtask check-deps` and `cargo xtask hygiene`: the rules every change must pass.
 
 Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in Asobia is dual-licensed as below, without any additional terms or conditions.

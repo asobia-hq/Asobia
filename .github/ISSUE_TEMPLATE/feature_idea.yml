@@ -1,0 +1,25 @@
+name: Feature idea
+description: Something you wish Asobia could do
+labels: ["idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! **Any language is fine.**
+        Asobia has no built-in sources of pirated games and will not get them, so ideas along those lines will be closed.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: A story helps most, for example "I lost my save in game X because...".
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to happen?
+  - type: textarea
+    id: other
+    attributes:
+      label: How do you do it today?
+      description: Other tools, workarounds, links.
