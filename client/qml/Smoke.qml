@@ -1007,6 +1007,10 @@ Item {
                 pickerBench.begin()
             else if (b.env("ASOBIA_BENCH") === "tint")
                 tintBench.start()
+            else if (b.env("ASOBIA_BENCH") === "sort")
+                sortBench.start()
+            else if (b.env("ASOBIA_BENCH") === "parts")
+                partsBench.run()
             else
                 walk.start()
         }
@@ -1541,6 +1545,84 @@ Item {
                 stop()
                 Qt.exit(0)
             }
+        }
+    }
+
+    // ---- ASOBIA_BENCH=sort: what a sort change costs, over and over
+    //
+    // Most played, by name, recent, by name, ... with the keyboard on a card (the grid then
+    // follows the current card to its new row) and with the mouse. Logs "bench sort <sort>
+    // <keyboard|mouse> <ms>" for each change, once the cards of the one before have settled.
+    // Best on the big library (smoke.ps1 big, or ASOBIA_FAKE=big).
+    Timer {
+        id: sortBench
+        property int step: 0
+        // ASOBIA_BENCH_SORT_MS: the wait between changes (a card that is lit for long enough
+        // plays its trailer, and the change then has that to take down too).
+        interval: parseInt(smoke.backend.env("ASOBIA_BENCH_SORT_MS") || "500")
+        repeat: true
+        onTriggered: {
+            const order = [2, 0, 1, 0]
+            const keyboard = (step / 8 | 0) % 2 === 0
+            const s = order[step % order.length]
+            if (step >= 32) {
+                stop()
+                Qt.exit(0)
+                return
+            }
+            Theme.keyboard = keyboard
+            smoke.page.focusCards()
+            const t0 = Date.now()
+            smoke.shell.setSort(s)
+            smoke.backend.log("bench sort " + ["by name", "recent", "most played"][s] + " " + (keyboard ? "keyboard" : "mouse") + " " + (Date.now() - t0))
+            step += 1
+        }
+    }
+
+    // ---- ASOBIA_BENCH=parts: what it costs to make one of the card's parts
+    //
+    // Makes each part 100 times, one at a time, and logs "bench parts <part> <ms each>".
+    Item {
+        id: partsBench
+        visible: false
+        function run() {
+            const parts = {
+                "nothing": "Item {}",
+                "Surface": "Surface {}",
+                "StateLayer": "StateLayer {}",
+                "FocusRing": "FocusRing {}",
+                "MorphShape": "MorphShape { from: 'circle'; to: 'cookie9' }",
+                "Icon": "Icon { name: 'play_arrow' }",
+                "Tooltip": "Item { Tooltip { text: 'Play' } }",
+                "Marquee": "Marquee { width: 150; text: 'A game title' }",
+                "M3Text": "M3Text { text: 'A game title' }",
+                "Spring": "Spring {}",
+                "VideoSurface": "VideoSurface {}",
+                "RoundedImage": "RoundedImage { width: 220; height: 330 }",
+                "FallbackCover": "FallbackCover { width: 220; height: 330; name: 'A game title' }",
+                "RectangularShadow": "RectangularShadow { width: 48; height: 48 }",
+                "TapHandler": "Item { TapHandler {} HoverHandler {} }",
+                "gradient": "Rectangle { width: 220; height: 330; radius: 16; antialiasing: true; gradient: Gradient { GradientStop { position: 0; color: Theme.fallbackTop(0.3) } GradientStop { position: 1; color: Theme.fallbackBottom(0.3) } } }",
+                "plain rect": "Rectangle { width: 220; height: 330; radius: 16; antialiasing: true; color: 'red' }",
+                "wrapped title": "M3Text { width: 192; role: 'headlineSmall'; sizeOverride: 27; weight: Theme.weightFallbackTitle; widthAxis: 110; text: 'A rather long game title 123'; wrapMode: Text.WordWrap; maximumLineCount: 4; elide: Text.ElideRight; lineHeightMode: Text.ProportionalHeight; lineHeight: 0.95; verticalAlignment: Text.AlignBottom; anchors.bottom: parent ? parent.bottom : undefined }",
+                "wrapped title+lines": "M3Text { property var _l: []; width: 192; role: 'headlineSmall'; sizeOverride: 27; weight: Theme.weightFallbackTitle; widthAxis: 110; text: 'A rather long game title 123'; wrapMode: Text.WordWrap; maximumLineCount: 4; elide: Text.ElideRight; lineHeightMode: Text.ProportionalHeight; lineHeight: 0.95; verticalAlignment: Text.AlignBottom; onLineLaidOut: line => { _l.push(line.y) } }"
+            }
+            for (const name in parts) {
+                const src = "import QtQuick
+import QtQuick.Effects
+import Asobia.Kit
+import Asobia.App
+" + parts[name]
+                let list = []
+                const t0 = Date.now()
+                for (let i = 0; i < 100; i++)
+                    list.push(Qt.createQmlObject(src, partsBench, "bench"))
+                const ms = (Date.now() - t0) / 100
+                smoke.backend.log("bench parts " + name + " " + ms.toFixed(3))
+                for (const o of list)
+                    o.destroy()
+            }
+            Qt.exit(0)
         }
     }
 

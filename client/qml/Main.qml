@@ -339,13 +339,22 @@ Window {
         // whenever that card's row moves.
         const focusWas = activeFocusItem
         allowReflow()
+        // No current card while the rows are replaced. A reset keeps the old current index,
+        // and the grid then builds the cards around that row too, far from where it is going
+        // (a second view of cards, 40 or so, thrown away at once).
+        grid.currentIndex = -1
         sortChanging = true
         appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), accountsOf(filters), sort)
         sortChanging = false
         if (!onCards || focused) {
             const row = appBackend.indexOf(current)
+            // The grid follows the card by the jump below, not by the glide its current-card
+            // handler would start (it built the cards at the new place, went back to the
+            // old one, and the jump built them again).
+            grid.jumping = true
             if (row >= 0 && grid.currentIndex !== row)
                 grid.currentIndex = row
+            grid.jumping = false
         }
         // Lay the grid out now, so the cards that come into view know they arrive. The view
         // jumps: a glide through games of the old order would show nothing of the new one.

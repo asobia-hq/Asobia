@@ -348,6 +348,8 @@ Item {
         cellHeight: cardH + gap + 8
         model: page.backend
         reuseItems: true
+        // A sort change is moving the current card and the view by itself (Main.qml, setSort).
+        property bool jumping: false
         cacheBuffer: Math.round(cellHeight)
         boundsBehavior: Flickable.StopAtBounds
         // A drag or a flick of the grid takes over from a glide.
@@ -465,7 +467,7 @@ Item {
             const before = page.focusBefore
             if (currentItem && page.focusNow === currentItem && before && page.inHeader(before))
                 before.forceActiveFocus()
-            if (Theme.keyboard && currentItem && currentItem.activeFocus)
+            if (Theme.keyboard && !jumping && currentItem && currentItem.activeFocus)
                 ensureVisible(currentIndex)
         }
         // Scrolls the card at `i` into view on a spring, or at once with `jump`.
