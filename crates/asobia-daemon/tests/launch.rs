@@ -1013,8 +1013,13 @@ fn an_unfinished_restore_is_settled_when_the_daemon_starts() {
 #[test]
 fn copies_of_a_game_no_longer_in_the_library_can_be_put_back() {
     let s = setup("gone", true);
-    let save = s.steam.join("steamapps/common/Fake Ten/saves/slot1.sav");
-    add_rules(&s, "steam-10", "Fake Ten", &["<base>/saves/*.sav"]);
+    // Saves in Steam's own folder (`<root>`), which the daemon still finds after the
+    // game left Steam. Saves in the game's folder (`<base>`) cannot be put back then:
+    // the daemon takes `<base>` only from Steam's own files (`trust.rs`), and those no
+    // longer name the game.
+    let save = s.steam.join("userdata/1001/10/remote/slot1.sav");
+    write(&save, "level 1");
+    add_rules(&s, "steam-10", "Fake Ten", &["<root>/userdata/1001/10/remote/*.sav"]);
     let fake = FakeGame::default();
     let (stop_flag, daemon) = start(&s, fake.world());
     let (client, events) = connect(&s.config.channel);

@@ -502,7 +502,7 @@ pub fn sync_steam(
                 if copy.cloud != CloudInfo::default() {
                     summary.cloud.insert(
                         copy.external_id.0.clone(),
-                        crate::trust::sane_cloud(copy.cloud.clone()),
+                        crate::trust::sane_cloud(&copy.cloud),
                     );
                 }
                 let Ok(key) = GameKey::new(format!("steam-{}", copy.external_id.0)) else {

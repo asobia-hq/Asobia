@@ -118,6 +118,28 @@ impl SteamProvider {
         launch::client_path(host, &steam)
     }
 
+    /// The install folder of app `appid`, as Steam's own files say: the
+    /// library `libraryfolders.vdf` lists it in (any reachable library
+    /// after those), and the app's manifest's `installdir`. `None` when no
+    /// library holds a trusted manifest of it with its folder there. Like
+    /// [`SteamProvider::steam_folder`], for the daemon to check a plugin.
+    pub fn install_folder(
+        &self,
+        host: &dyn HostApi,
+        appid: &str,
+    ) -> Result<Option<HostPath>, ProviderError> {
+        let app = numbers::parse_id(appid).ok_or(ProviderError::NotLaunchable)?;
+        let steam = self.find_steam(host)?;
+        let mut issues = Issues::default();
+        let mut libraries = libraries::read_libraries(host, &steam, &mut issues);
+        // The library that lists the app first, as the scan decides.
+        libraries.sort_by_key(|library| !library.listed_apps.contains(&app));
+        Ok(libraries
+            .iter()
+            .filter(|library| library.reachable)
+            .find_map(|library| manifests::install_folder(host, library, app)))
+    }
+
     fn find_steam(&self, host: &dyn HostApi) -> Result<HostPath, ProviderError> {
         locate::find_steam(host, self.config.steam_dir.as_ref())
             .map_err(|found| not_found_error(&found))

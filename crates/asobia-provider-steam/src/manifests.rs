@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use asobia_api::{DirEntry, EntryKind, ExternalId, HostApi, Issue, IssueKind};
+use asobia_api::{DirEntry, EntryKind, ExternalId, HostApi, HostPath, Issue, IssueKind};
 
 use crate::issues::{Issues, with_vdf};
 use crate::kv::Kv;
@@ -75,6 +75,27 @@ pub(crate) fn read_manifests(
         }
     }
     out
+}
+
+/// The install folder of `appid` in `library`, as its own manifest says
+/// (`<library>/steamapps/common/<installdir>`), if the manifest can be
+/// trusted and the folder is there.
+pub(crate) fn install_folder(
+    host: &dyn HostApi,
+    library: &Library,
+    appid: u32,
+) -> Option<HostPath> {
+    let steamapps = library.path.join("steamapps");
+    let file = steamapps.join(&format!("appmanifest_{appid}.acf"));
+    let manifest = with_vdf(host, &file, SMALL_VDF_MAX_BYTES, |tree| {
+        manifest_from(appid, tree.get("AppState"))
+    })
+    .ok()??;
+    let folder = steamapps.join("common").join(&manifest.install_dir);
+    match host.stat(&folder) {
+        Ok(stat) if stat.kind == EntryKind::Dir => Some(folder),
+        _ => None,
+    }
 }
 
 /// `(appid, file name)` of the manifest files in a listing, by app id.

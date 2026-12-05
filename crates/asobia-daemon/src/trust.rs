@@ -7,22 +7,24 @@
 //!
 //! | From the scan | Taken when |
 //! |---|---|
-//! | `<root>` of a Steam copy | it is the very folder the daemon finds as Steam's own (the provider inside the daemon, through the daemon's host) |
-//! | `<base>` of a Steam copy | it is the copy's install folder, a plain folder named `<library>/steamapps/common/<name>` (where Steam installs games; a plugin cannot make folders, so this keeps `<base>` among Steam's game folders; which game's, the daemon cannot tell without reading the library itself) |
+//! | `<root>` of a Steam copy | never: the daemon puts the Steam folder **it** finds (the provider inside the daemon, through the daemon's host) |
+//! | `<base>` of a Steam copy | never: the daemon puts the app's install folder as Steam's own files say it (the library `libraryfolders.vdf` lists it in, the app's `appmanifest_<id>.acf` and its `installdir`), read by the provider inside the daemon |
 //! | `<root>`, `<base>` of a game added by hand | always (built in: the user's own data) |
 //! | `<root>`, `<base>` of any other provider | never, for now |
 //! | Steam Cloud entries (`CloudInfo`) | within the provider's own caps: at most 64 entries of each kind, 16 platforms or transforms each, 1 KiB a text; over a cap, no entries at all (`too_many_entries`, as the provider says it itself) |
 //! | `<storeUserId>` values | digits only, at most 20 |
 //!
 //! What the entries mean stays the save engine's job (`asobia-saves`'s
-//! `steam_cloud`: known roots only, no `..`, no whole folders).
+//! `steam_cloud`: known roots only, no `..`, no whole folders). Whether an
+//! entry's folder belongs to this game is the same trust as before the
+//! provider moved out (it read appinfo's `ufs` inside the daemon too): for
+//! a third-party plugin that is stage 2 (`docs/spec/plugins.md`).
 
 use std::path::Path;
 use std::sync::Arc;
 
-use asobia_api::{CloudInfo, CopyRecord, EntryKind, HostApi, HostPath, ProviderId, SaveRoots};
+use asobia_api::{CloudInfo, CopyRecord, HostPath, ProviderId, SaveRoots};
 use asobia_platform::LocalHost;
-use asobia_platform::same_place;
 use asobia_provider_manual::MANUAL_PROVIDER_ID;
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamConfig, SteamProvider};
 
@@ -35,8 +37,8 @@ const MAX_ENTRIES: usize = 64;
 const MAX_LIST: usize = 16;
 const MAX_TEXT: usize = 1024;
 
-/// The checks of the module docs, with the Steam folder found by the
-/// daemon itself at each call (Steam may move).
+/// The checks of the module docs, with Steam's folders found by the
+/// daemon itself at each call (Steam may move, a game may be moved).
 pub fn trusted_roots(steam_dir: Option<&Path>, host: LocalHost) -> TrustedRoots {
     let steam = SteamProvider::new(SteamConfig {
         steam_dir: steam_dir.and_then(Path::to_str).map(HostPath::new),
@@ -45,54 +47,20 @@ pub fn trusted_roots(steam_dir: Option<&Path>, host: LocalHost) -> TrustedRoots 
         let proposed = &copy.save_roots;
         match provider.0.as_str() {
             MANUAL_PROVIDER_ID => proposed.clone(),
-            STEAM_PROVIDER_ID => SaveRoots {
-                root: proposed
-                    .root
-                    .clone()
-                    .filter(|root| steam_root(&steam, &host, root)),
-                base: proposed
-                    .base
-                    .clone()
-                    .filter(|base| steam_base(&host, copy, base)),
-                store_game_id: proposed
-                    .store_game_id
-                    .clone()
-                    .filter(|id| *id == copy.external_id.0 && plain_id(id)),
-            },
+            STEAM_PROVIDER_ID => {
+                let id = &copy.external_id.0;
+                if !plain_id(id) {
+                    return SaveRoots::default();
+                }
+                SaveRoots {
+                    root: steam.steam_folder(&host).ok(),
+                    base: steam.install_folder(&host, id).ok().flatten(),
+                    store_game_id: Some(id.clone()),
+                }
+            }
             _ => SaveRoots::default(),
         }
     })
-}
-
-fn steam_root(steam: &SteamProvider, host: &LocalHost, root: &HostPath) -> bool {
-    steam
-        .steam_folder(host)
-        .is_ok_and(|ours| same_place::same_file(Path::new(root.as_str()), Path::new(ours.as_str())))
-}
-
-fn steam_base(host: &LocalHost, copy: &CopyRecord, base: &HostPath) -> bool {
-    let os = host.os();
-    let Some(installation) = copy.install.installation() else {
-        return false;
-    };
-    if base.comparison_key(os) != installation.dir.comparison_key(os)
-        || !plain_id(&copy.external_id.0)
-    {
-        return false;
-    }
-    let path = Path::new(base.as_str());
-    let named = |p: Option<&Path>, name: &str| {
-        p.and_then(Path::file_name)
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-    };
-    let common = path.parent();
-    let steamapps = common.and_then(Path::parent);
-    if !named(common, "common") || !named(steamapps, "steamapps") {
-        return false;
-    }
-    host.stat(base)
-        .is_ok_and(|stat| stat.kind == EntryKind::Dir)
 }
 
 /// Digits only, not empty, at most 20.
@@ -101,7 +69,8 @@ pub fn plain_id(id: &str) -> bool {
 }
 
 /// Steam Cloud entries within the caps, or none (see the module docs).
-pub fn sane_cloud(cloud: CloudInfo) -> CloudInfo {
+/// Looked at before anything is copied.
+pub fn sane_cloud(cloud: &CloudInfo) -> CloudInfo {
     let text = |s: &str| s.len() <= MAX_TEXT;
     let files_ok = cloud.save_files.len() <= MAX_ENTRIES
         && cloud.save_files.iter().all(|f| {
@@ -121,13 +90,14 @@ pub fn sane_cloud(cloud: CloudInfo) -> CloudInfo {
                 && o.path_transforms.iter().all(|(a, b)| text(a) && text(b))
         });
     if files_ok && overrides_ok {
-        return cloud;
+        return cloud.clone();
     }
     CloudInfo {
+        store_cloud: cloud.store_cloud,
         save_files: Vec::new(),
         root_overrides: Vec::new(),
         too_many_entries: true,
-        ..cloud
+        online_only: cloud.online_only,
     }
 }
 
@@ -161,29 +131,28 @@ mod tests {
     }
 
     #[test]
-    fn steams_roots_are_taken_only_when_the_disk_agrees() {
+    fn steams_roots_are_the_daemons_own_whatever_the_plugin_says() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let steam = dir.path().join("Steam");
         let game = steam.join("steamapps").join("common").join("Ten");
         std::fs::create_dir_all(&game).unwrap_or_else(|e| panic!("{e}"));
+        let quoted = steam.to_str().unwrap_or_default().replace('\\', "\\\\");
+        std::fs::write(
+            steam.join("steamapps").join("libraryfolders.vdf"),
+            format!("\"libraryfolders\"\n{{\n\"0\"\n{{\n\"path\" \"{quoted}\"\n\"apps\"\n{{\n\"10\" \"1\"\n}}\n}}\n}}\n"),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(
+            steam.join("steamapps").join("appmanifest_10.acf"),
+            "\"AppState\"\n{\n\"appid\" \"10\"\n\"installdir\" \"Ten\"\n\"StateFlags\" \"4\"\n}\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         let elsewhere = dir.path().join("Documents");
         std::fs::create_dir_all(&elsewhere).unwrap_or_else(|e| panic!("{e}"));
         let trust = trusted_roots(Some(&steam), LocalHost::new());
         let steam_id = ProviderId(STEAM_PROVIDER_ID.into());
 
-        let honest = copy(
-            dir.path(),
-            "10",
-            SaveRoots {
-                root: Some(text(&steam)),
-                base: Some(text(&game)),
-                store_game_id: Some("10".into()),
-            },
-        );
-        assert_eq!(trust(&steam_id, &honest), honest.save_roots);
-
-        // A root that is not Steam's, a base that is not a Steam install of
-        // this app, an id that is not the copy's.
+        // A plugin that lies about both: the daemon's own answer stands.
         let lying = copy(
             dir.path(),
             "10",
@@ -193,17 +162,26 @@ mod tests {
                 store_game_id: Some("20".into()),
             },
         );
-        assert_eq!(trust(&steam_id, &lying), SaveRoots::default());
-        // A base that is not the copy's own install folder.
-        let mut moved = honest.clone();
-        moved.save_roots.base = Some(text(&steam.join("steamapps").join("common")));
-        assert_eq!(trust(&steam_id, &moved).base, None);
+        let roots = trust(&steam_id, &lying);
+        assert_eq!(roots.root, Some(text(&steam)));
+        assert_eq!(roots.base, Some(text(&steam).join("steamapps/common/Ten")));
+        assert_eq!(roots.store_game_id, Some("10".into()));
+        // An app Steam's files do not install: no base. An id that is not
+        // one: nothing.
+        assert_eq!(
+            trust(&steam_id, &copy(dir.path(), "20", SaveRoots::default())).base,
+            None
+        );
+        assert_eq!(
+            trust(&steam_id, &copy(dir.path(), "../10", SaveRoots::default())),
+            SaveRoots::default()
+        );
 
         // Games added by hand keep theirs; an unknown provider gets none.
         let manual = ProviderId(MANUAL_PROVIDER_ID.into());
         assert_eq!(trust(&manual, &lying), lying.save_roots);
         assert_eq!(
-            trust(&ProviderId("epic".into()), &honest),
+            trust(&ProviderId("epic".into()), &lying),
             SaveRoots::default()
         );
     }
@@ -221,12 +199,12 @@ mod tests {
             save_files: vec![entry.clone(); 3],
             ..CloudInfo::default()
         };
-        assert_eq!(sane_cloud(fine.clone()), fine);
+        assert_eq!(sane_cloud(&fine), fine);
         let many = CloudInfo {
             save_files: vec![entry.clone(); 65],
             ..fine.clone()
         };
-        let cut = sane_cloud(many);
+        let cut = sane_cloud(&many);
         assert!(cut.save_files.is_empty() && cut.too_many_entries);
         assert_eq!(cut.store_cloud, Some(true));
         let long = CloudInfo {
@@ -236,7 +214,7 @@ mod tests {
             }],
             ..fine
         };
-        assert!(sane_cloud(long).save_files.is_empty());
+        assert!(sane_cloud(&long).save_files.is_empty());
         assert!(plain_id("76561197960266729"));
         assert!(!plain_id("../1") && !plain_id("") && !plain_id(&"1".repeat(21)));
     }
