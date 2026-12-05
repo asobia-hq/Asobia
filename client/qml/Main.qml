@@ -41,8 +41,12 @@ Window {
     // focus, activation or a taskbar button.
     readonly property bool smoke: appBackend.env("ASOBIA_SMOKE") === "1"
     readonly property bool offscreen: smoke
-    x: offscreen ? -30000 : Math.round((Screen.desktopAvailableWidth - width) / 2)
-    y: offscreen ? 60 : Math.round((Screen.desktopAvailableHeight - height) / 2)
+    // ASOBIA_WINDOW_AWAY=1: the real window with its own frame, out of the way as well (far
+    // off-screen, never activated, hidden from the screen by the compositor): what the frame
+    // probe measures (cpp/window_frame.h, crates/asobia-platform/examples/window_probe.rs).
+    readonly property bool away: offscreen || appBackend.env("ASOBIA_WINDOW_AWAY") === "1"
+    x: away ? -30000 : Math.round((Screen.desktopAvailableWidth - width) / 2)
+    y: away ? 60 : Math.round((Screen.desktopAvailableHeight - height) / 2)
     flags: offscreen ? (Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus) : Qt.Window
     // Hover lights up cards only for a real pointer, or for the smoke test's synthetic one
     // (Backend.smokePointer) while its hover check runs.
