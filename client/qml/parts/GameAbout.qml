@@ -324,9 +324,11 @@ Item {
                 Item {
                     id: genresBox
                     readonly property var list: about.info ? (about.info.genres || []).slice(0, 20) : []
-                    // The chips side by side, as wide as the line at most.
+                    // The chips side by side, as wide as the line at most (worked out again as the
+                    // chips are made: `made` counts them).
+                    property int made: 0
                     readonly property real chipsWidth: {
-                        let w = 0
+                        let w = made * 0
                         for (let i = 0; i < chips.count; ++i) {
                             const c = chips.itemAt(i)
                             if (c)
@@ -349,6 +351,7 @@ Item {
                         Repeater {
                             id: chips
                             model: genresBox.list
+                            onItemAdded: genresBox.made += 1
                             delegate: InfoChip {
                                 required property string modelData
                                 label: modelData

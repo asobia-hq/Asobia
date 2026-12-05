@@ -533,15 +533,17 @@ Item {
         }
     }
 
-    // "Switching to 1080p…": a small pill over the top of the video while a pick is fetched
-    // and the old quality plays on. It stays with the chrome hidden (it is news, not a control).
+    // "Switching to 1080p…": a small pill over the video, just above the controls' place (clear
+    // of the viewer's top row and its count), while a pick is fetched and the old quality plays
+    // on. It stays with the chrome hidden (it is news, not a control), rising a little in.
     Surface {
         id: switchHint
         readonly property bool wanted: view.switching && view.player !== null && view.player.shown && view.problem === ""
         //% "Switching to %1…"
         readonly property string text: qsTrId("game.trailer.quality_switching").arg(view.pickedQuality + "p")
         anchors.horizontalCenter: parent.horizontalCenter
-        y: Theme.space200 - (1 - hintIn.value) * (Theme.reducedMotion ? 0 : Theme.space100)
+        y: view.height - view.controlsInset - controls.height - height - Theme.space200
+           + (1 - hintIn.value) * (Theme.reducedMotion ? 0 : Theme.space100)
         z: 5
         width: hintRow.implicitWidth + 2 * Theme.space200
         height: 36

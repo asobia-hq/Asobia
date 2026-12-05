@@ -1390,6 +1390,9 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                     const v = viewer.stage
                     s.fade.push({ value: v.chromeValue, slide: v.chromeSlide, top: v.closeButton.y,
                                   bar: tv.controls.anchors.bottomMargin })
+                    // ASOBIA_SMOKE_SHOT: a moment into the fade.
+                    if (v.chromeValue < 0.6 && s.fade.filter(f => f.value < 0.6).length === 1)
+                        smoke.shot("-viewer-controls-fading")
                 }
                 const b = viewer.stage.fitOf(viewer.stage.index)
                 const p = viewer.stage.mapToItem(null, b.x + b.width * 0.5, b.y + b.height * 0.4)
@@ -1406,6 +1409,7 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                             + v.chrome.opacity.toFixed(2) + ", " + shell.windowControls.opacity.toFixed(2) + ")",
                             v.chromeHidden && !v.chrome.visible && !tv.controls.visible && shell.windowControls.opacity < 0.01
                             && v.pointerOnVideo)
+                smoke.shot("-viewer-controls-hidden")
                 smoke.check("viewer chrome: hidden, its controls take no input (" + tv.controls.enabled + ", "
                             + v.chrome.visible + ")", !tv.controls.enabled && !tv.controls.visible && !v.chrome.visible)
                 // Not a pop: the fade takes frames, and the bar and the top row slide with it.
@@ -1444,6 +1448,7 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 const v = viewer.stage
                 sampler.fn = null
                 const mid = s.fade.filter(f => f.value > 0.05 && f.value < 0.95)
+                smoke.shot("-viewer-controls-shown")
                 smoke.check("viewer chrome: a move of the pointer brings it back, fading in (" + mid.length + " frames between)",
                             !v.chromeHidden && v.chrome.visible && v.trailer.controls.visible && v.trailer.controls.enabled
                             && mid.length >= 2)
@@ -1564,8 +1569,10 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 smoke.check("quality: it asks for the part from a little ahead of here first (" + Math.round(tv.pickFollower.fromMs)
                             + " ms)", tv.pickFollower.fromMs >= s.positionWas + Theme.trailerSwitchAhead - 100)
                 return waitUntil(() => {
-                    if (tv.switchHint.visible && tv.switchHint.opacity > 0.5)
+                    if (tv.switchHint.visible && tv.switchHint.opacity > 0.5 && !s.hintSeen) {
                         s.hintSeen = true
+                        smoke.shot("-viewer-switching")
+                    }
                     return !tv.switching && tv.shownQuality === "1080" && tv.player && tv.player.playing
                 }, 12000)
             },
