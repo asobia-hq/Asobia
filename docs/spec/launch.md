@@ -125,9 +125,14 @@ passes the same folder rule: a game whose program sits in a drive root is
 followed by its tree alone, and its "already running" check looks at
 nothing rather than at half the system.
 
-TODO (comes with the plugin host): a `Spawn` program must lie inside the
-copy's folder, and a `ClientCommand` must name a store client the provider
-is allowed to use. Today a provider could name any local program.
+Then the caller's plan gate (`PlanGate`, a port) decides with the file
+system: a `Spawn` program must lie inside the copy's install folder, as the
+system resolves both, and a `ClientCommand` must name the very file of a
+store client the caller found itself, with arguments built from the copy's
+checked id (`docs/spec/plugins.md`, "What the daemon takes from a plugin's
+answers"). Games added by hand, built in, may run the program the user
+picked from anywhere. Anything else is `launch.plan_invalid` (`exe` or
+`client`).
 
 To every plan's exclude list the core adds its own list of programs that
 never count as the game: store clients (a game may start `steam.exe`),

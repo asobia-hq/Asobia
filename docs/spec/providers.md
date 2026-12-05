@@ -26,6 +26,12 @@ A provider never touches the operating system itself. It asks a
 | `read_file` | a whole file, with a limit on the size |
 | `read_registry` | one registry value (Windows only) |
 
+Three more calls walk beneath a folder by handle, for a grant that names
+folders (`docs/spec/plugins.md`, "Permissions"): `stat_within`,
+`list_dir_within`, `read_file_within` take a root and plain names below it,
+open each name relative to its parent's handle and follow no link. A host
+that cannot do this answers `not_supported`.
+
 There is **no write call** and no network call. Principle 4 says Asobia
 never writes into a store client's folders; without a write call, a
 provider cannot break that promise even by mistake.

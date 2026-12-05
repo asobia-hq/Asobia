@@ -10,6 +10,17 @@ The first plugin is Asobia's own Steam provider, `asobia-plugin-steam`. It
 runs the same code as the built-in provider, so the two can be compared
 answer by answer (see "Parity").
 
+**What this protects against, and what not (stage 1).** The plugin host
+contains a plugin that is broken: one that crashes, hangs, stops reading,
+floods, lies about the shape of its answers or asks for more than it was
+granted. It does **not** contain a hostile one. A plugin still runs with
+the user's rights: it can read the user's files itself, and ask the system
+to start a program for it (WMI on Windows, `setsid` and a double fork on
+Linux), outside its job. The Job Object contains crashes and runaway
+children, not intent. That is acceptable for Asobia's own Steam plugin,
+built from this repository, and for nothing else: **third-party plugins
+are not enabled until stage 2** (an OS sandbox, below).
+
 Code: `crates/asobia-plugin` (the protocol, both sides, the permission
 check; no OS code), `crates/asobia-plugin-steam` (the program),
 `crates/asobia-platform/src/processes/plugin.rs` (starting and ending the
@@ -34,18 +45,26 @@ asobia-daemon ──starts──> asobia-plugin-steam      (no window, no focus)
   starts it again. Once a game is seen running the daemon calls nothing (the
   library watch sleeps, the launch stops asking Steam's log), so the plugin
   ends a minute into play and stays away until the game is over.
-- **Job Object (Windows).** The plugin starts suspended, goes into a job of
-  its own and only then runs. The job:
+- **Job Object (Windows).** The plugin is created inside a job of its own:
+  the job is an attribute of the creation (`PROC_THREAD_ATTRIBUTE_JOB_LIST`),
+  so there is no moment in which it runs, or waits, outside it. It inherits
+  exactly its two pipe ends (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) and shows
+  no "app starting" cursor. The job:
   - ends the plugin when the daemon closes the job, exits or crashes
     (`KILL_ON_JOB_CLOSE`);
   - holds **one** process: the plugin cannot start another program
     (`ACTIVE_PROCESS` limit 1). Starting a game or a store client is never
     the plugin's job: it describes a launch plan, the daemon runs it;
-  - caps the memory of the job at 2 GiB (`JOB_MEMORY`);
+  - caps the memory of the job at 1 GiB (`JOB_MEMORY`);
   - ends the plugin at once after a crash, without Windows Error Reporting
     (`DIE_ON_UNHANDLED_EXCEPTION`).
 - **Linux:** the plugin leads its own process group, and ending it ends the
-  group. No memory or process limit yet.
+  group. The leader is not reaped before the group is killed (`waitid` with
+  `WNOWAIT`), so the group id cannot belong to another program by then. No
+  memory or process limit, and a child that calls `setsid` leaves the group
+  (stage 2: a cgroup).
+- **A kill never waits.** Ending a plugin ends its job (or group) and
+  returns; the process is reaped elsewhere.
 - **Error output** goes nowhere. The daemon's log never takes text from a
   plugin: it could hold paths, which carry the user's name.
 
@@ -71,13 +90,21 @@ and the daemon's dependency on `asobia-provider-steam` go.
 ## Messages
 
 JSON-RPC 2.0, one message per line, UTF-8, no batches: the framing and the
-message rules of `docs/spec/ipc.md` ("Framing", "Messages", "Ids"), with the
-same code (`asobia-rpc`'s codec and `Message`).
+message rules of `docs/spec/ipc.md` ("Framing", "Messages", "Ids").
 
-| Direction | Longest line |
+The daemon reads a plugin's lines with its own reader and parser
+(`asobia-plugin`'s `host/reader.rs`, `host/incoming.rs`), not with the
+window's: a line is never turned into a JSON tree. Its envelope keeps its
+parts as slices of the line, and the part that is needed is read straight
+into its own type. Unknown members are refused (a padded message is not a
+message), and the reader gives up on a line as soon as it passes its limit,
+without waiting for its end.
+
+| What | Longest line |
 |---|---|
-| plugin to daemon | 64 MiB; longer is a protocol failure (below) |
-| daemon to plugin | what the plugin asked for: a file read of the host's cap (512 MiB) is about 683 MiB of base64; the plugin's side reads up to 1 GiB |
+| an answer of the plugin (a result) | 64 MiB; longer is a protocol failure (below) |
+| a host call or an error of the plugin | 64 KiB; a longer host call is answered `rpc.invalid_params` (`reason: too_large`), a longer error is a protocol failure |
+| daemon to plugin | what the plugin asked for: a file read of the host's cap (128 MiB) is about 171 MiB of base64; the plugin's side reads up to that and measures base64 before decoding it |
 
 **One call at a time.** The daemon sends a request and sends nothing else
 until its answer comes, except answers to the plugin's host calls. The
@@ -88,7 +115,17 @@ hundred milliseconds holds a launch plan back that long). Concurrent calls
 may come with a later minor version, agreed in `initialize`.
 
 Notifications are not used yet. The daemon ignores those of a plugin (a
-newer plugin may send some); the plugin ignores those of the daemon.
+newer plugin may send some), and they do not count as progress (below); the
+plugin ignores those of the daemon.
+
+**Nothing waits without a deadline.** Every call has one deadline, from the
+moment it is asked, also while it waits for another call. The daemon writes
+to a plugin through a bounded queue (one file answer at the read cap plus
+1 MiB) and a writer thread of its own: a plugin that stops reading fails
+the call at its deadline and is killed, it cannot block the daemon. The
+plugin's process sits behind its own small lock, so it can be killed while
+a call holds it (the daemon's shutdown does that first), and a kill never
+waits.
 
 ## The handshake
 
@@ -181,10 +218,12 @@ its own permission.
 
 The real host's rules all hold (`docs/spec/providers.md`, "The host"):
 local absolute paths only, no links on Windows, regular files only, limits
-counted while reading. The daemon caps one read at 512 MiB whatever the
-plugin asks (Steam's own cap for `appinfo.vdf`). It writes the answer to a
-read into the pipe as it encodes it, so the base64 text is never whole in
-its memory.
+counted while reading. Whatever the plugin asks, the daemon caps one read
+at 128 MiB (Steam's appinfo shards are at most 64 MiB; the old single file
+is about 6 MiB for a few hundred games; inside the daemon the provider
+allows it 512 MiB, through a plugin a bigger one is a `too_large` issue)
+and one listing at 200 000 entries. It writes the answer to a read into the
+pipe as it encodes it, so the base64 text is never whole in its memory.
 
 An answer that does not fit the call (more entries or bytes than asked,
 text that is not base64) is a broken answer: the plugin's host call fails
@@ -202,11 +241,17 @@ it before the real host sees it (`asobia-plugin`'s `GuardedHost`):
 | `host.stat`, `host.list_dir`, `host.read_file` | `read_store_folders` (any local path), or a `read_folders` root the path is in |
 
 `read_folders` is `{"kind":"read_folders","roots":[{"known":"home","path":"Games/X"}]}`:
-a known folder and a path below it, never `..`. A path is inside a root when
-it is the root or below it, compared by whole parts with Windows' letter
-case rules (`D:\Games\X\a` is inside `d:/games/x`, `D:\Games\X2` is not). A
-path with `..` or one that is not local and absolute is refused before any
-comparison.
+a known folder and a path below it, never `..`. The root's names are
+matched only to choose the root (whole names; on Windows letters compare
+without case for ASCII only, so a twin folder whose name differs in a
+letter NTFS keeps apart, such as the Kelvin sign for `K`, never matches).
+What lies beneath is then **walked by the host from the root, by handle**,
+one plain name at a time (`HostApi::stat_within` and friends, built on
+`asobia-platform`'s `plain_dir`): no link or reparse point is followed, no
+`..`, no device name, and the bytes come from the handle that was opened.
+Nothing a path spells can lead out of the root. A path that is not local
+and absolute, or that names a stream (a `:` after the drive), is refused for
+any grant.
 
 A refused call is answered with `plugin.host_error`, `params.error:
 "not_allowed"`, and the real host is not touched. The plugin keeps running:
@@ -269,18 +314,26 @@ with a fixed text:
 
 | The plugin | The daemon |
 |---|---|
-| says nothing for 20 s during a call | kills it (`silent in the middle of a call`) |
-| is still busy when the call's time is up: 10 s for `initialize`, 5 min for a scan, the accounts or the play time, 60 s for the rest | kills it (`the call took too long`) |
-| writes a line over 64 MiB, a line that is not UTF-8, not JSON-RPC, or an answer to another id | kills it |
+| sends no host call and no answer for 20 s during a call (notifications do not count) | kills it (`silent in the middle of a call`) |
+| is still busy when the call's time is up: 10 s for `initialize`, 5 min for a scan, the accounts or the play time, 60 s for the rest, counted from when the call was asked | kills it (`the call took too long`) |
+| does not read its input until the call's time is up | kills it (`it does not read its input`) |
+| writes a line over its limit, a line that is not UTF-8, not a message of this protocol (unknown members too), or an answer to another id | kills it |
 | answers with a result of the wrong shape | kills it (`an answer of the wrong shape`) |
 | ends in the middle of a call | (`it ended in the middle of a call`) |
 | claims more than its manifest at the handshake | kills it (`claims more than its manifest`) |
+| sends a host call that is too long, of the wrong shape or with unknown members | answers it `rpc.invalid_params`; the plugin keeps running |
 | answers a call with an error | the error is the answer; the plugin keeps running |
-| fails 3 times within 60 s | is not started for 30 s; calls fail at once meanwhile |
+| fails 3 times in a row | is not started for 30 s, doubling with each further failure up to 10 min; a good answer resets it; calls fail at once meanwhile |
+| is stuck when the daemon stops | `ProcessProvider::shutdown` kills it first; the stuck call fails at once |
+
+A call that waits for another call gives up at its own deadline, so a slow
+scan cannot hold a launch plan for its whole five minutes.
 
 The daemon's library watch takes a failed stamp as one fixed value: a
-broken plugin looks like one change (one rescan, which fails with its own
-log line), not a change at every poll.
+broken plugin looks like one change, not a change at every poll. A change
+counts as seen only after a scan that worked: a failed scan is tried again
+after the usual 30 s, doubling with each failure in a row (up to 32
+times).
 
 The plugin's side is as strict: a line from the daemon that is not a
 message, or anything but the answer while it waits for a host call, ends
@@ -301,9 +354,54 @@ build the same library from both. A real Steam folder is never read by
 tests, and Steam is never started.
 
 The containment table is tested with fake plugins on in-memory pipes
-(`crates/asobia-plugin/tests/host.rs`) and with system programs as
+(`crates/asobia-plugin/tests/host.rs`), with system programs as
 misbehaving plugins through the real process code
-(`crates/asobia-daemon/src/plugins.rs`).
+(`crates/asobia-daemon/src/plugins.rs`), and by the red team's tests
+(`crates/asobia-plugin/tests/redteam*.rs`,
+`crates/asobia-daemon/tests/redteam_plugin.rs`,
+`crates/asobia-core/src/launch/tests/redteam_plugin_plans.rs`). The one
+red team test still ignored is stage 2 (a plugin asking WMI for a
+process).
+
+## What the daemon takes from a plugin's answers
+
+A plugin describes; the daemon decides what it believes.
+
+- **Launch plans.** The core asks a plan gate before it starts anything a
+  plan names (`PlanGate`, `asobia-launch-host`'s `plans.rs`), and the gate
+  asks the file system, never the spelling: a `Spawn` program must lie
+  inside the copy's install folder (both resolved by the system); a
+  `ClientCommand` must name the very file of a client the daemon found
+  itself, with arguments built from the copy's checked id. For Steam: the
+  `steam.exe` (`steam.sh`) the provider inside the daemon finds through the
+  daemon's own host, and exactly `-silent steam://rungameid/<digits of the
+  copy's own id>`. Games added by hand, built in, run the program the user
+  picked.
+- **Where saves are** (`asobia-daemon`'s `trust.rs`). A Steam copy's
+  `<root>` is taken only when it is the very folder the daemon finds as
+  Steam's own; its `<base>` only when it is the copy's install folder and a
+  plain folder named `<library>/steamapps/common/<name>`; `<storeGameId>`
+  only when it is the copy's own id; `<storeUserId>` values only when they
+  are digits; Steam Cloud entries only within the provider's own caps (64
+  entries, 16 platforms or transforms each, 1 KiB a text), otherwise none.
+  What the entries mean stays the save engine's job (known roots only, no
+  `..`, no whole folders).
+
+## Stage 2: an OS sandbox before third-party plugins
+
+Not built. Until it is, only Asobia's own plugins run.
+
+- **Windows:** the plugin in an AppContainer (or LPAC) with a restricted
+  token, so it cannot read the user's files or reach the network itself,
+  and cannot ask WMI or COM servers for processes; the broker (`host.*`)
+  stays its only door. The red team's test
+  `rt8_a_plugin_starts_a_program_outside_its_job_through_wmi` shows the gap
+  today and stays ignored with that reason.
+- **Linux:** a cgroup of its own (memory, process count, and a kill that
+  reaches children which left the process group with `setsid`), with
+  `no_new_privs`, and Landlock for files.
+- An honest badge per plugin ("sandboxed" or "user's rights"), as the
+  architecture plan says; consent before a plugin is enabled.
 
 ## Not done yet
 
@@ -319,6 +417,15 @@ misbehaving plugins through the real process code
   during play, the `online_only` check. The daemon still links the Steam
   provider for the switch back.
 - **The command line** still runs Steam inside itself.
-- **Linux limits** (memory, processes) and an OS sandbox (AppContainer,
-  Landlock): milestone M5 and track P6.
+- **Linux limits** (memory, processes) and the OS sandbox: stage 2 above.
+- **Blocking file reads.** A host call that reads a slow disk holds the
+  call's thread until the read ends (the call's deadline is looked at
+  after it); a broker that can be stopped mid-read is not built.
+- **The `<base>` of a Steam copy** is checked to be a Steam game folder,
+  not that it is this game's (the daemon would have to read the library
+  itself).
+- **Two inheritable pipe ends.** Between their making and the plugin's
+  start, a program the daemon starts with `std::process::Command` (a game)
+  could inherit them; the plugin is still ended by its job, and every wait
+  has a deadline.
 - Manifest files, consent, repositories, other languages' SDKs: M5.
