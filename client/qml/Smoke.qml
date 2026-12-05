@@ -117,6 +117,11 @@ Item {
         id: settingsWalk
         smoke: smoke
     }
+    // The settings as a sheet over the screen, and the rail around an open game page, before it.
+    SmokeOverlay {
+        id: overlayWalk
+        smoke: smoke
+    }
     // The Saves page, just before it.
     SmokeSaves {
         id: savesWalk
@@ -506,7 +511,7 @@ Item {
     Item {
         id: layoutProbe
         property var steps: []
-        readonly property bool soft: smoke.backend.env("QT_QPA_PLATFORM") === "offscreen"
+        readonly property bool soft: Qt.platform.pluginName === "offscreen"
         readonly property var detail: smoke.shell.gamePage
         TextMetrics {
             id: probeMetrics
@@ -942,6 +947,12 @@ Item {
             // ASOBIA_PROBE=tabswalk: only the game page tabs' walk (SmokeTabs.qml), for working on it.
             if (smoke.probe === "tabswalk")
                 tabsWalk.begin(() => smoke.finish())
+            // ASOBIA_PROBE=overlay: the settings sheet's pictures (SmokeOverlay.qml);
+            // ASOBIA_PROBE=overlaywalk: only its walk.
+            if (smoke.probe === "overlay")
+                overlayWalk.pictures()
+            if (smoke.probe === "overlaywalk")
+                overlayWalk.begin(() => smoke.finish())
             if (smoke.probe !== "")
                 return
             if (smoke.fake === "fail" && !smoke.retried) {
@@ -3756,6 +3767,8 @@ Item {
                 () => { addGameWalk.begin(() => extra.next()); return "wait" },
                 // The Saves page (SmokeSaves.qml).
                 () => { savesWalk.begin(() => extra.next()); return "wait" },
+                // The settings over the screen and the rail around a game page (SmokeOverlay.qml).
+                () => { overlayWalk.begin(() => extra.next()); return "wait" },
                 () => { settingsWalk.begin(); return "wait" }
             ]
             next()
