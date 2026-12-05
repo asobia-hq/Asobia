@@ -205,7 +205,10 @@ fn a_write_that_makes_no_progress_gives_up() {
         assert!(started.elapsed() < WRITE_STALL_TIMEOUT * 3, "never gave up");
     };
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    assert!(started.elapsed() >= WRITE_STALL_TIMEOUT);
+    // Not given up on early: the OS timers (Windows waits, `SO_SNDTIMEO`) may wake up to a
+    // tick (~16 ms) before the deadline by our clock, so a strict `>=` failed now and
+    // then ("finished in 10.00s"). A give-up much sooner would still be caught.
+    assert!(started.elapsed() >= WRITE_STALL_TIMEOUT - Duration::from_millis(100));
 }
 
 #[test]
