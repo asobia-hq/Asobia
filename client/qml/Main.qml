@@ -1208,8 +1208,10 @@ Window {
                         acceptedButtons: Qt.NoButton
                         onWheel: wheel => wheel.accepted = true
                     }
+                    // The pane's own round corners: the window's colour past them stays as it is.
                     Rectangle {
                         anchors.fill: parent
+                        radius: pane.radius
                         color: Theme.alpha(Theme.scrim, Theme.scrimOpacity * Math.max(0, Math.min(1, settingsLayer.fade)))
                     }
                 }

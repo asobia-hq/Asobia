@@ -142,6 +142,12 @@ Item {
                             + Math.round(sheetLayer.sheet.width) + " of " + Math.round(sheetLayer.width) + ")",
                             !sheetLayer.beside && Math.abs(sheetLayer.sheet.width - sheetLayer.width) < 0.5 && sheetAtRest())
                 smoke.check("overlay: the library under it rests unchanged", shell.grid.contentY === topBefore)
+                // The scrim keeps the pane's round corners: the window's colour past them is not
+                // darkened (the pane's top left corner, outside its curve).
+                const corner = sheetLayer.mapToItem(null, 1, 1)
+                const px = backend.smokePixel(corner.x, corner.y)
+                smoke.check("overlay: the scrim keeps the pane's round corners (" + smoke.hex(px) + ")",
+                            smoke.near(px, Theme.surfaceContainer))
                 backend.smokeKey(Qt.Key_Escape, 0)
             },
             600,
@@ -362,7 +368,8 @@ Item {
         const path = base + name + ".png"
         backend.log("overlay probe: " + name + " at " + shell.width + "x" + shell.height + ", sheet "
                     + Math.round(sheetLayer.sheet.x) + "+" + Math.round(sheetLayer.sheet.width) + " of " + Math.round(sheetLayer.width)
-                    + (sheetLayer.beside ? " beside" : " whole pane"))
+                    + (sheetLayer.beside ? " beside" : " whole pane") + (sheetLayer.covers ? ", covers" : "")
+                    + ", game page opacity " + detail.opacity.toFixed(2))
         if (soft)
             shell.contentItem.grabToImage(r => smoke.check("overlay probe: " + name + " saved", r.saveToFile(path)))
         else
@@ -387,7 +394,9 @@ Item {
             () => { detail.tab = "about" },
             1200,
             () => { midWanted = true; shell.openSettings() },
-            1500,
+            600,
+            () => waitUntil(() => s.sheetRests(), 5000),
+            300,
             () => grab("-overlay-settings-game"),
             () => shell.closeSettings(),
             900,
@@ -404,7 +413,9 @@ Item {
             1500,
             () => grab("-overlay-saves-from-game"),
             () => shell.openSettings(),
-            1500,
+            600,
+            () => waitUntil(() => s.sheetRests(), 5000),
+            300,
             () => grab("-overlay-settings-saves"),
             () => shell.closeSettings(),
             900,
