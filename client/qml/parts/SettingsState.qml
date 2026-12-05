@@ -107,7 +107,10 @@ Item {
     }
     function languageCode() {
         const lang = values["ui.language"]
-        return lang === "en" || lang === "ru" ? lang : envLanguage
+        // The daemon keeps only codes of the window's languages (or "system"), so any other
+        // value is "system": the start language, which is the system's unless the environment
+        // names one.
+        return lang !== undefined && lang !== "system" && lang !== "" ? lang : envLanguage
     }
     // "My colour" is chosen: the window wears `ui.color_seed` (also when a game is tinted).
     readonly property bool customColours: values["ui.color_source"] === "custom"

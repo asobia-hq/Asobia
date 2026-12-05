@@ -31,7 +31,7 @@ Item {
     // The window (Main.qml): its viewer shows the screenshots large.
     property var shell: null
     property string gameId: ""
-    // The language the text is asked in ("ru", "en": the window's).
+    // The language the text is asked in (a tag such as "en", "ru", "pt-BR": the window's).
     property string lang: "en"
     // Each ask of the daemon (the smoke test counts them).
     signal asked()

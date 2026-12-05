@@ -1,0 +1,1878 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE TS>
+<!-- Machine-made draft: needs review by a native speaker. -->
+<TS version="2.1" language="de">
+    <context>
+        <name />
+        <message id="library.count" numerus="yes">
+            <source>%n game(s)</source>
+            <translation>
+                <numerusform>%n Spiel</numerusform>
+                <numerusform>%n Spiele</numerusform>
+            </translation>
+        </message>
+        <message id="format.minutes">
+            <source>%1 min</source>
+            <translation>%1 Min.</translation>
+        </message>
+        <message id="format.hours">
+            <source>%1 h</source>
+            <translation>%1 Std.</translation>
+        </message>
+        <message id="format.megabytes">
+            <source>%1 MB</source>
+            <translation>%1 MB</translation>
+        </message>
+        <message id="format.kilobytes">
+            <source>%1 KB</source>
+            <translation>%1 KB</translation>
+        </message>
+        <message id="format.gigabytes">
+            <source>%1 GB</source>
+            <translation>%1 GB</translation>
+        </message>
+        <message id="format.today">
+            <source>Today</source>
+            <translation>Heute</translation>
+        </message>
+        <message id="format.yesterday">
+            <source>Yesterday</source>
+            <translation>Gestern</translation>
+        </message>
+        <message id="format.days_ago" numerus="yes">
+            <source>%n day(s) ago</source>
+            <translation>
+                <numerusform>vor %n Tag</numerusform>
+                <numerusform>vor %n Tagen</numerusform>
+            </translation>
+        </message>
+        <message id="protection.protected">
+            <source>Saves protected</source>
+            <translation>Spielstände geschützt</translation>
+        </message>
+        <message id="protection.stale">
+            <source>Unsaved changes</source>
+            <translation>Ungesicherte Änderungen</translation>
+        </message>
+        <message id="protection.partial">
+            <source>Partly protected</source>
+            <translation>Teilweise geschützt</translation>
+        </message>
+        <message id="protection.unknown_paths">
+            <source>Save location unknown</source>
+            <translation>Speicherort unbekannt</translation>
+        </message>
+        <message id="protection.known">
+            <source>I'll copy the saves before you play</source>
+            <translation>Ich kopiere die Spielstände vor dem Spielen</translation>
+        </message>
+        <message id="protection.online">
+            <source>An online game: nothing to copy</source>
+            <translation>Online-Spiel: nichts zu kopieren</translation>
+        </message>
+        <message id="protection.no_saves">
+            <source>No saves yet</source>
+            <translation>Noch keine Spielstände</translation>
+        </message>
+        <message id="protection.needs_confirm">
+            <source>Needs confirmation</source>
+            <translation>Bestätigung nötig</translation>
+        </message>
+        <message id="protection.error">
+            <source>Protection error</source>
+            <translation>Schutzfehler</translation>
+        </message>
+        <message id="protection.off">
+            <source>Protection off</source>
+            <translation>Schutz aus</translation>
+        </message>
+        <message id="protection.unknown">
+            <source>Protection state unknown</source>
+            <translation>Schutzstatus unbekannt</translation>
+        </message>
+        <message id="provider.manual">
+            <source>Added by hand</source>
+            <translation>Von Hand hinzugefügt</translation>
+        </message>
+        <message id="error.connect_failed">
+            <source>The Asobia service is not running.</source>
+            <translation>Der Asobia-Dienst läuft nicht.</translation>
+        </message>
+        <message id="error.timeout">
+            <source>The Asobia service did not answer in time.</source>
+            <translation>Der Asobia-Dienst hat nicht rechtzeitig geantwortet.</translation>
+        </message>
+        <message id="error.disconnected">
+            <source>The connection to the Asobia service was lost.</source>
+            <translation>Die Verbindung zum Asobia-Dienst ist abgebrochen.</translation>
+        </message>
+        <message id="error.version_mismatch">
+            <source>The Asobia service and this window are different versions. Restart Asobia.</source>
+            <translation>Der Asobia-Dienst und dieses Fenster haben unterschiedliche Versionen. Starte Asobia neu.</translation>
+        </message>
+        <message id="error.busy">
+            <source>The Asobia service is busy. Try again in a moment.</source>
+            <translation>Der Asobia-Dienst ist gerade beschäftigt. Versuch es gleich nochmal.</translation>
+        </message>
+        <message id="error.internal">
+            <source>Something went wrong inside the Asobia service.</source>
+            <translation>Im Asobia-Dienst ist etwas schiefgelaufen.</translation>
+        </message>
+        <message id="error.protocol">
+            <source>The Asobia service sent something this window does not understand.</source>
+            <translation>Der Asobia-Dienst hat etwas geschickt, das dieses Fenster nicht versteht.</translation>
+        </message>
+        <message id="error.channel_taken">
+            <source>Another program is in Asobia's way. Close it, or restart the computer.</source>
+            <translation>Ein anderes Programm kommt Asobia in die Quere. Schließ es oder starte den Computer neu.</translation>
+        </message>
+        <message id="error.library_too_large">
+            <source>The library is larger than this window can show.</source>
+            <translation>Die Bibliothek ist größer, als dieses Fenster anzeigen kann.</translation>
+        </message>
+        <message id="error.not_installable">
+            <source>This game cannot be downloaded from here.</source>
+            <translation>Dieses Spiel lässt sich von hier aus nicht herunterladen.</translation>
+        </message>
+        <message id="error.store_unavailable">
+            <source>The store's app could not be opened.</source>
+            <translation>Die App des Stores ließ sich nicht öffnen.</translation>
+        </message>
+        <message id="error.unsupported">
+            <source>This Asobia service cannot start downloads.</source>
+            <translation>Dieser Asobia-Dienst kann noch keine Downloads starten.</translation>
+        </message>
+        <message id="error.setting_not_saved">
+            <source>The setting could not be kept. Try again in a moment.</source>
+            <translation>Die Einstellung ließ sich nicht speichern. Versuch es gleich nochmal.</translation>
+        </message>
+        <message id="error.no_settings">
+            <source>The Asobia service is not reachable, so the setting applies to this window only.</source>
+            <translation>Der Asobia-Dienst ist nicht erreichbar, daher gilt die Einstellung nur für dieses Fenster.</translation>
+        </message>
+        <message id="error.no_cache">
+            <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
+            <translation>Der Asobia-Dienst antwortet nicht, daher lassen sich die Trailer nicht auslesen oder löschen.</translation>
+        </message>
+        <message id="error.setting_invalid">
+            <source>This value does not fit the setting.</source>
+            <translation>Dieser Wert passt nicht zur Einstellung.</translation>
+        </message>
+        <message id="error.unknown">
+            <source>Something went wrong.</source>
+            <translation>Da ist etwas schiefgelaufen.</translation>
+        </message>
+        <message id="shell.no_launch">
+            <source>Asobia can't launch “%1” from here yet</source>
+            <translation>Asobia kann „%1“ von hier aus noch nicht starten</translation>
+        </message>
+        <message id="shell.no_install">
+            <source>Download “%1” in its store: this Asobia service cannot start downloads</source>
+            <translation>Lade „%1“ in seinem Store herunter: Dieser Asobia-Dienst kann noch keine Downloads starten</translation>
+        </message>
+        <message id="shell.installing">
+            <source>Opening the download of “%1” in its store</source>
+            <translation>Ich öffne den Download von „%1“ in seinem Store</translation>
+        </message>
+        <message id="nav.library">
+            <source>Library</source>
+            <translation>Bibliothek</translation>
+        </message>
+        <message id="nav.saves">
+            <source>Saves</source>
+            <translation>Spielstände</translation>
+        </message>
+        <message id="nav.continue">
+            <source>Continue</source>
+            <translation>Weiterspielen</translation>
+        </message>
+        <message id="nav.continue_played">
+            <source>Continue “%1”, %2 played</source>
+            <translation>„%1“ weiterspielen, %2 gespielt</translation>
+        </message>
+        <message id="nav.continue_named">
+            <source>Continue “%1”</source>
+            <translation>„%1“ weiterspielen</translation>
+        </message>
+        <message id="nav.expand">
+            <source>Expand the rail</source>
+            <translation>Leiste ausklappen</translation>
+        </message>
+        <message id="nav.collapse">
+            <source>Collapse the rail</source>
+            <translation>Leiste einklappen</translation>
+        </message>
+        <message id="nav.theme_light">
+            <source>Light theme</source>
+            <translation>Helles Design</translation>
+        </message>
+        <message id="nav.theme_dark">
+            <source>Dark theme</source>
+            <translation>Dunkles Design</translation>
+        </message>
+        <message id="nav.settings">
+            <source>Settings</source>
+            <translation>Einstellungen</translation>
+        </message>
+        <message id="nav.last_game">
+            <source>the last game</source>
+            <translation>das letzte Spiel</translation>
+        </message>
+        <message id="soon.saves.title">
+            <source>Saves under protection</source>
+            <translation>Spielstände unter Schutz</translation>
+        </message>
+        <message id="soon.saves.body">
+            <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
+            <translation>Eine Kopie vor jedem Start, Zurückholen mit einem Klick und Umzug zwischen Computern über dein eigenes Laufwerk.</translation>
+        </message>
+        <message id="game.back">
+            <source>Back to the library</source>
+            <translation>Zurück zur Bibliothek</translation>
+        </message>
+        <message id="game.trailer_loading">
+            <source>Loading the trailer</source>
+            <translation>Trailer wird geladen</translation>
+        </message>
+        <message id="game.trailers_turn_off">
+            <source>Turn trailers off</source>
+            <translation>Trailer ausschalten</translation>
+        </message>
+        <message id="shell.trailers_off">
+            <source>Trailers are off. You can turn them back on in Settings.</source>
+            <translation>Trailer sind aus. In den Einstellungen kannst du sie wieder einschalten.</translation>
+        </message>
+        <message id="card.played">
+            <source>%1 played</source>
+            <translation>%1 gespielt</translation>
+        </message>
+        <message id="card.never_launched">
+            <source>Not launched yet</source>
+            <translation>Noch nie gestartet</translation>
+        </message>
+        <message id="card.installed">
+            <source>Installed</source>
+            <translation>Installiert</translation>
+        </message>
+        <message id="card.hidden">
+            <source>Hidden</source>
+            <translation>Ausgeblendet</translation>
+        </message>
+        <message id="game.play">
+            <source>Play</source>
+            <translation>Spielen</translation>
+        </message>
+        <message id="game.download">
+            <source>Download</source>
+            <translation>Herunterladen</translation>
+        </message>
+        <message id="game.ledger_from">
+            <source>From</source>
+            <translation>Von</translation>
+        </message>
+        <message id="game.ledger_accounts">
+            <source>Accounts</source>
+            <translation>Konten</translation>
+        </message>
+        <message id="game.ledger_count" numerus="yes">
+            <source>%n snapshot(s)</source>
+            <translation>
+                <numerusform>%n Kopie</numerusform>
+                <numerusform>%n Kopien</numerusform>
+            </translation>
+        </message>
+        <message id="game.ledger_latest">
+            <source>Latest</source>
+            <translation>Neueste</translation>
+        </message>
+        <message id="game.account_unnamed">
+            <source>Unnamed account</source>
+            <translation>Konto ohne Namen</translation>
+        </message>
+        <message id="game.account_not_played">
+            <source>not played yet</source>
+            <translation>noch nicht gespielt</translation>
+        </message>
+        <message id="game.more_accounts" numerus="yes">
+            <source>+%n account(s)</source>
+            <translation>
+                <numerusform>+%n Konto</numerusform>
+                <numerusform>+%n Konten</numerusform>
+            </translation>
+        </message>
+        <message id="game.snapshots">
+            <source>Save snapshots</source>
+            <translation>Kopien der Spielstände</translation>
+        </message>
+        <message id="game.folder">
+            <source>Game folder</source>
+            <translation>Spielordner</translation>
+        </message>
+        <message id="game.menu">
+            <source>Game menu</source>
+            <translation>Spielmenü</translation>
+        </message>
+        <message id="game.hide">
+            <source>Hide from library</source>
+            <translation>In der Bibliothek ausblenden</translation>
+        </message>
+        <message id="game.unhide">
+            <source>Return to library</source>
+            <translation>In die Bibliothek zurückholen</translation>
+        </message>
+        <message id="game.no_saves">
+            <source>This game has no saves</source>
+            <translation>Dieses Spiel hat keine Spielstände</translation>
+        </message>
+        <message id="game.menu.skip_saves">
+            <source>Don't copy saves</source>
+            <translation>Spielstände nicht kopieren</translation>
+        </message>
+        <message id="game.menu.copy_saves">
+            <source>Copy saves again</source>
+            <translation>Spielstände erneut kopieren</translation>
+        </message>
+        <message id="game.remove">
+            <source>Remove from library</source>
+            <translation>Aus der Bibliothek entfernen</translation>
+        </message>
+        <message id="game.remove_confirm.title">
+            <source>Remove “%1” from the library?</source>
+            <translation>„%1“ aus der Bibliothek entfernen?</translation>
+        </message>
+        <message id="game.remove_confirm.body">
+            <source>I'll take the game out of the library. Its save copies stay, and you can add the game again.</source>
+            <translation>Ich nehme das Spiel aus der Bibliothek. Die Kopien der Spielstände bleiben erhalten, und du kannst das Spiel jederzeit wieder hinzufügen.</translation>
+        </message>
+        <message id="game.remove_confirm.cancel">
+            <source>Cancel</source>
+            <translation>Abbrechen</translation>
+        </message>
+        <message id="game.remove_confirm.remove">
+            <source>Remove</source>
+            <translation>Entfernen</translation>
+        </message>
+        <message id="library.grid">
+            <source>Games</source>
+            <translation>Spiele</translation>
+        </message>
+        <message id="library.scrollbar">
+            <source>Library scroll bar</source>
+            <translation>Bildlaufleiste der Bibliothek</translation>
+        </message>
+        <message id="library.search_title">
+            <source>Search</source>
+            <translation>Suche</translation>
+        </message>
+        <message id="library.title">
+            <source>Library</source>
+            <translation>Bibliothek</translation>
+        </message>
+        <message id="library.sort.name">
+            <source>By name</source>
+            <translation>Nach Name</translation>
+        </message>
+        <message id="library.sort.recent">
+            <source>Recent</source>
+            <translation>Zuletzt gespielt</translation>
+        </message>
+        <message id="library.sort.playtime">
+            <source>Most played</source>
+            <translation>Meistgespielt</translation>
+        </message>
+        <message id="library.empty.query_title">
+            <source>No games match “%1”</source>
+            <translation>Kein Spiel passt zu „%1“</translation>
+        </message>
+        <message id="library.empty.filters_title">
+            <source>Nothing matches these filters</source>
+            <translation>Zu diesen Filtern passt nichts</translation>
+        </message>
+        <message id="library.empty.query_body">
+            <source>Check the spelling or clear the filters</source>
+            <translation>Prüf die Schreibweise oder setz die Filter zurück</translation>
+        </message>
+        <message id="library.empty.filters_body">
+            <source>Turn one of the filters off and the games come back</source>
+            <translation>Schalte einen Filter aus, dann kommen die Spiele zurück</translation>
+        </message>
+        <message id="library.empty.reset">
+            <source>Reset filters</source>
+            <translation>Filter zurücksetzen</translation>
+        </message>
+        <message id="library.loading">
+            <source>Loading the library</source>
+            <translation>Bibliothek wird geladen</translation>
+        </message>
+        <message id="library.failed.title">
+            <source>The library could not be loaded</source>
+            <translation>Die Bibliothek ließ sich nicht laden</translation>
+        </message>
+        <message id="library.failed.retry">
+            <source>Try again</source>
+            <translation>Nochmal versuchen</translation>
+        </message>
+        <message id="library.empty.none_title">
+            <source>No games yet</source>
+            <translation>Noch keine Spiele</translation>
+        </message>
+        <message id="library.empty.none_body">
+            <source>Games from Steam and the games you add yourself will show up here.</source>
+            <translation>Spiele aus Steam und Spiele, die du selbst hinzufügst, erscheinen hier.</translation>
+        </message>
+        <message id="library.search.placeholder">
+            <source>Search the library</source>
+            <translation>Bibliothek durchsuchen</translation>
+        </message>
+        <message id="library.search.clear">
+            <source>Clear</source>
+            <translation>Leeren</translation>
+        </message>
+        <message id="library.search.leave_hint">
+            <source>Esc</source>
+            <translation>Esc</translation>
+        </message>
+        <message id="card.play_named">
+            <source>Play %1</source>
+            <translation>%1 spielen</translation>
+        </message>
+        <message id="card.download_named">
+            <source>Download %1</source>
+            <translation>%1 herunterladen</translation>
+        </message>
+        <message id="window.minimize">
+            <source>Minimise</source>
+            <translation>Minimieren</translation>
+        </message>
+        <message id="window.restore">
+            <source>Restore</source>
+            <translation>Wiederherstellen</translation>
+        </message>
+        <message id="window.maximize">
+            <source>Maximise</source>
+            <translation>Maximieren</translation>
+        </message>
+        <message id="window.close">
+            <source>Close</source>
+            <translation>Schließen</translation>
+        </message>
+        <message id="library.filters">
+            <source>Filters</source>
+            <translation>Filter</translation>
+        </message>
+        <message id="library.filters_on" numerus="yes">
+            <source>Filters, %n on</source>
+            <translation>
+                <numerusform>Filter, %n aktiv</numerusform>
+                <numerusform>Filter, %n aktiv</numerusform>
+            </translation>
+        </message>
+        <message id="filters.title">
+            <source>Filters</source>
+            <translation>Filter</translation>
+        </message>
+        <message id="filters.close">
+            <source>Close</source>
+            <translation>Schließen</translation>
+        </message>
+        <message id="filters.store">
+            <source>Store</source>
+            <translation>Store</translation>
+        </message>
+        <message id="filters.account">
+            <source>Account</source>
+            <translation>Konto</translation>
+        </message>
+        <message id="filters.state">
+            <source>State</source>
+            <translation>Status</translation>
+        </message>
+        <message id="filters.installed">
+            <source>Installed</source>
+            <translation>Installiert</translation>
+        </message>
+        <message id="filters.show_hidden">
+            <source>Show hidden</source>
+            <translation>Ausgeblendete zeigen</translation>
+        </message>
+        <message id="filters.playtime">
+            <source>Playtime</source>
+            <translation>Spielzeit</translation>
+        </message>
+        <message id="filters.recent">
+            <source>Played this month</source>
+            <translation>Diesen Monat gespielt</translation>
+        </message>
+        <message id="filters.clear">
+            <source>Clear all</source>
+            <translation>Alle löschen</translation>
+        </message>
+        <message id="filters.show" numerus="yes">
+            <source>Show %n game(s)</source>
+            <translation>
+                <numerusform>%n Spiel zeigen</numerusform>
+                <numerusform>%n Spiele zeigen</numerusform>
+            </translation>
+        </message>
+        <message id="settings.cache.freed_some">
+            <source>Freed %1. %2 is in use and stays.</source>
+            <translation>%1 freigegeben. %2 sind in Gebrauch und bleiben.</translation>
+        </message>
+        <message id="settings.cache.freed">
+            <source>Freed %1</source>
+            <translation>%1 freigegeben</translation>
+        </message>
+        <message id="settings.account.unnamed">
+            <source>Unnamed account</source>
+            <translation>Konto ohne Namen</translation>
+        </message>
+        <message id="settings.accounts.none">
+            <source>No store accounts yet</source>
+            <translation>Noch keine Store-Konten</translation>
+        </message>
+        <message id="settings.accounts.none.body">
+            <source>Accounts of Steam on this computer show up here once the library has them.</source>
+            <translation>Steam-Konten auf diesem Computer erscheinen hier, sobald die Bibliothek sie kennt.</translation>
+        </message>
+        <message id="settings.appearance">
+            <source>Appearance</source>
+            <translation>Aussehen</translation>
+        </message>
+        <message id="settings.appearance.body">
+            <source>How the window looks and moves</source>
+            <translation>Wie das Fenster aussieht und sich bewegt</translation>
+        </message>
+        <message id="settings.theme">
+            <source>Theme</source>
+            <translation>Design</translation>
+        </message>
+        <message id="settings.theme.body">
+            <source>Light, dark, or as the system has it</source>
+            <translation>Hell, dunkel oder wie im System</translation>
+        </message>
+        <message id="settings.theme.system">
+            <source>System</source>
+            <translation>System</translation>
+        </message>
+        <message id="settings.theme.light">
+            <source>Light</source>
+            <translation>Hell</translation>
+        </message>
+        <message id="settings.theme.dark">
+            <source>Dark</source>
+            <translation>Dunkel</translation>
+        </message>
+        <message id="settings.color">
+            <source>Window colour</source>
+            <translation>Fensterfarbe</translation>
+        </message>
+        <message id="settings.color.body">
+            <source>From the game you look at, or a colour of your own</source>
+            <translation>Vom Spiel, das du ansiehst, oder eine eigene Farbe</translation>
+        </message>
+        <message id="settings.color.cover">
+            <source>From the game</source>
+            <translation>Vom Spiel</translation>
+        </message>
+        <message id="settings.color.custom">
+            <source>My colour</source>
+            <translation>Meine Farbe</translation>
+        </message>
+        <message id="settings.color.red">
+            <source>Red</source>
+            <translation>Rot</translation>
+        </message>
+        <message id="settings.color.orange">
+            <source>Orange</source>
+            <translation>Orange</translation>
+        </message>
+        <message id="settings.color.amber">
+            <source>Amber</source>
+            <translation>Bernstein</translation>
+        </message>
+        <message id="settings.color.yellow">
+            <source>Yellow</source>
+            <translation>Gelb</translation>
+        </message>
+        <message id="settings.color.green">
+            <source>Green</source>
+            <translation>Grün</translation>
+        </message>
+        <message id="settings.color.teal">
+            <source>Teal</source>
+            <translation>Türkis</translation>
+        </message>
+        <message id="settings.color.sky">
+            <source>Sky blue</source>
+            <translation>Himmelblau</translation>
+        </message>
+        <message id="settings.color.blue">
+            <source>Blue</source>
+            <translation>Blau</translation>
+        </message>
+        <message id="settings.color.indigo">
+            <source>Indigo</source>
+            <translation>Indigo</translation>
+        </message>
+        <message id="settings.color.violet">
+            <source>Violet</source>
+            <translation>Violett</translation>
+        </message>
+        <message id="settings.color.purple">
+            <source>Purple</source>
+            <translation>Lila</translation>
+        </message>
+        <message id="settings.color.pink">
+            <source>Pink</source>
+            <translation>Rosa</translation>
+        </message>
+        <message id="settings.color.shade">
+            <source>Richness and brightness</source>
+            <translation>Sättigung und Helligkeit</translation>
+        </message>
+        <message id="settings.color.hue">
+            <source>Hue</source>
+            <translation>Farbton</translation>
+        </message>
+        <message id="settings.color.back">
+            <source>Back to the colour before</source>
+            <translation>Zurück zur vorherigen Farbe</translation>
+        </message>
+        <message id="settings.color.before">
+            <source>Before</source>
+            <translation>Vorher</translation>
+        </message>
+        <message id="settings.color.now">
+            <source>Now</source>
+            <translation>Jetzt</translation>
+        </message>
+        <message id="settings.color.code">
+            <source>Colour code</source>
+            <translation>Farbcode</translation>
+        </message>
+        <message id="settings.color.code.invalid">
+            <source>I can't read this colour. Try one like #ff8800</source>
+            <translation>Diese Farbe verstehe ich nicht. Versuch es mit einer wie #ff8800</translation>
+        </message>
+        <message id="settings.color.code.hint">
+            <source>A code like #ff8800 or #f80</source>
+            <translation>Ein Code wie #ff8800 oder #f80</translation>
+        </message>
+        <message id="settings.motion">
+            <source>Less motion</source>
+            <translation>Weniger Bewegung</translation>
+        </message>
+        <message id="settings.motion.body">
+            <source>Shorter, calmer movement, and no trailers</source>
+            <translation>Kürzere, ruhigere Bewegungen und keine Trailer</translation>
+        </message>
+        <message id="settings.language">
+            <source>Language</source>
+            <translation>Sprache</translation>
+        </message>
+        <message id="settings.language.body">
+            <source>Changes at once, no restart</source>
+            <translation>Wirkt sofort, ohne Neustart</translation>
+        </message>
+        <message id="settings.language.search">
+            <source>Search</source>
+            <translation>Suche</translation>
+        </message>
+        <message id="settings.language.none">
+            <source>No language matches</source>
+            <translation>Keine passende Sprache</translation>
+        </message>
+        <message id="settings.library">
+            <source>Library</source>
+            <translation>Bibliothek</translation>
+        </message>
+        <message id="settings.library.body">
+            <source>Which games the library shows</source>
+            <translation>Welche Spiele die Bibliothek zeigt</translation>
+        </message>
+        <message id="settings.not_installed">
+            <source>Games that are not installed</source>
+            <translation>Nicht installierte Spiele</translation>
+        </message>
+        <message id="settings.not_installed.body">
+            <source>Games your accounts own or played, ready to download</source>
+            <translation>Spiele, die deine Konten besitzen oder gespielt haben, bereit zum Herunterladen</translation>
+        </message>
+        <message id="settings.accounts">
+            <source>Store accounts</source>
+            <translation>Store-Konten</translation>
+        </message>
+        <message id="settings.trailers">
+            <source>Trailers and network</source>
+            <translation>Trailer und Netzwerk</translation>
+        </message>
+        <message id="settings.trailers.body">
+            <source>What plays, and what Asobia may fetch</source>
+            <translation>Was abgespielt wird und was Asobia laden darf</translation>
+        </message>
+        <message id="settings.trailers.play">
+            <source>Trailers</source>
+            <translation>Trailer</translation>
+        </message>
+        <message id="settings.trailers.play.body">
+            <source>On a card you rest on, and behind the game page</source>
+            <translation>Auf einer Karte, auf der du verweilst, und hinter der Spielseite</translation>
+        </message>
+        <message id="settings.trailers.sound">
+            <source>Trailer sound</source>
+            <translation>Trailer-Ton</translation>
+        </message>
+        <message id="settings.trailers.sound.soon">
+            <source>Trailers are silent for now. Sound comes later.</source>
+            <translation>Trailer sind vorerst stumm. Der Ton kommt später.</translation>
+        </message>
+        <message id="settings.trailers.download">
+            <source>Download trailers from Steam</source>
+            <translation>Trailer von Steam laden</translation>
+        </message>
+        <message id="settings.trailers.download.body">
+            <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
+            <translation>Der Dienst von Asobia fragt den Steam-Store danach und speichert sie auf diesem Computer. Aus: kein Netzwerk für Trailer.</translation>
+        </message>
+        <message id="settings.trailers.quality">
+            <source>Trailer quality</source>
+            <translation>Trailer-Qualität</translation>
+        </message>
+        <message id="settings.trailers.quality.body">
+            <source>1080p is sharper, but takes more space on disk</source>
+            <translation>1080p ist schärfer, braucht aber mehr Platz auf der Festplatte</translation>
+        </message>
+        <message id="settings.cache">
+            <source>Downloaded trailers</source>
+            <translation>Geladene Trailer</translation>
+        </message>
+        <message id="settings.saves">
+            <source>Saves</source>
+            <translation>Spielstände</translation>
+        </message>
+        <message id="settings.saves.body">
+            <source>Snapshots and rollback</source>
+            <translation>Kopien und Zurückholen</translation>
+        </message>
+        <message id="settings.saves.soon">
+            <source>Coming soon</source>
+            <translation>Kommt bald</translation>
+        </message>
+        <message id="settings.saves.soon.body">
+            <source>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</source>
+            <translation>Eine Kopie vor jedem Start, Zurückholen mit einem Klick und wie lange Kopien bleiben, stellst du hier ein. Noch gibt es nichts einzustellen.</translation>
+        </message>
+        <message id="settings.about">
+            <source>About</source>
+            <translation>Über Asobia</translation>
+        </message>
+        <message id="settings.about.body">
+            <source>Version, licences, how Asobia is made</source>
+            <translation>Version, Lizenzen, wie Asobia gemacht wird</translation>
+        </message>
+        <message id="settings.ai">
+            <source>Made with AI assistants, openly</source>
+            <translation>Offen mit KI-Assistenten gemacht</translation>
+        </message>
+        <message id="settings.ai.body">
+            <source>Most of the code is written by AI coding assistants, directed by the project's author, who decides what gets built and what ships. Every change passes the same tests and checks.</source>
+            <translation>Den größten Teil des Codes schreiben KI-Coding-Assistenten, gelenkt vom Autor des Projekts, der entscheidet, was gebaut wird und was erscheint. Jede Änderung durchläuft dieselben Tests und Prüfungen.</translation>
+        </message>
+        <message id="settings.licences">
+            <source>Made with</source>
+            <translation>Gemacht mit</translation>
+        </message>
+        <message id="settings.licence.qt">
+            <source>The window's toolkit, as separate libraries you can replace</source>
+            <translation>Das Toolkit des Fensters, als getrennte Bibliotheken, die du austauschen kannst</translation>
+        </message>
+        <message id="settings.licence.ffmpeg">
+            <source>Plays the trailers, through Qt Multimedia, as separate libraries</source>
+            <translation>Spielt die Trailer ab, über Qt Multimedia, als getrennte Bibliotheken</translation>
+        </message>
+        <message id="settings.licence.font">
+            <source>The typeface</source>
+            <translation>Die Schriftart</translation>
+        </message>
+        <message id="settings.licence.material">
+            <source>The icons, and the shapes of buttons and badges</source>
+            <translation>Die Symbole und die Formen von Buttons und Abzeichen</translation>
+        </message>
+        <message id="settings.licence.crates">
+            <source>Rust libraries</source>
+            <translation>Rust-Bibliotheken</translation>
+        </message>
+        <message id="settings.licence.crates.body">
+            <source>cxx-qt, material-colors, serde, rusqlite and others, under MIT, Apache-2.0 and similar licences</source>
+            <translation>cxx-qt, material-colors, serde, rusqlite und weitere, unter MIT, Apache-2.0 und ähnlichen Lizenzen</translation>
+        </message>
+        <message id="settings.licence.texts">
+            <source>Licence texts</source>
+            <translation>Lizenztexte</translation>
+        </message>
+        <message id="settings.licence.texts.body">
+            <source>The full texts come with the release package, which is not built yet.</source>
+            <translation>Die vollständigen Texte liegen dem Release-Paket bei, das noch nicht gebaut ist.</translation>
+        </message>
+        <message id="settings.search">
+            <source>Search the settings</source>
+            <translation>Einstellungen durchsuchen</translation>
+        </message>
+        <message id="settings.offline">
+            <source>The Asobia service is not reachable, so these are the defaults. Changes apply to this window until it closes.</source>
+            <translation>Der Asobia-Dienst ist nicht erreichbar, daher siehst du die Standardwerte. Änderungen gelten für dieses Fenster, bis es sich schließt.</translation>
+        </message>
+        <message id="settings.nothing">
+            <source>No setting matches “%1”</source>
+            <translation>Keine Einstellung passt zu „%1“</translation>
+        </message>
+        <message id="settings.nothing.body">
+            <source>Try another word, or clear the search</source>
+            <translation>Versuch ein anderes Wort oder leere die Suche</translation>
+        </message>
+        <message id="settings.nothing.clear">
+            <source>Clear the search</source>
+            <translation>Suche leeren</translation>
+        </message>
+        <message id="settings.about.versions">
+            <source>Window %1 · service %2</source>
+            <translation>Fenster %1 · Dienst %2</translation>
+        </message>
+        <message id="settings.about.version">
+            <source>Window %1</source>
+            <translation>Fenster %1</translation>
+        </message>
+        <message id="settings.about.licence">
+            <source>Open source, MIT OR Apache-2.0. No ads, no telemetry.</source>
+            <translation>Open Source, MIT OR Apache-2.0. Keine Werbung, keine Telemetrie.</translation>
+        </message>
+        <message id="settings.trailers.play.motion">
+            <source>Off while there is less motion</source>
+            <translation>Aus, solange es weniger Bewegung gibt</translation>
+        </message>
+        <message id="settings.cache.unknown">
+            <source>The size is not known: the Asobia service does not answer</source>
+            <translation>Die Größe ist unbekannt: Der Asobia-Dienst antwortet nicht</translation>
+        </message>
+        <message id="settings.cache.empty">
+            <source>Empty</source>
+            <translation>Leer</translation>
+        </message>
+        <message id="settings.cache.size" numerus="yes">
+            <source>%1 in %n trailer(s), up to %2</source>
+            <translation>
+                <numerusform>%1 in %n Trailer, bis zu %2</numerusform>
+                <numerusform>%1 in %n Trailern, bis zu %2</numerusform>
+            </translation>
+        </message>
+        <message id="settings.cache.clear">
+            <source>Clear</source>
+            <translation>Leeren</translation>
+        </message>
+        <message id="settings.cache.confirm">
+            <source>Delete %1 of trailers? They download again the next time a game page wants one.</source>
+            <translation>%1 Trailer löschen? Sie werden neu geladen, sobald eine Spielseite wieder einen braucht.</translation>
+        </message>
+        <message id="settings.cache.keep">
+            <source>Keep</source>
+            <translation>Behalten</translation>
+        </message>
+        <message id="settings.cache.delete">
+            <source>Delete</source>
+            <translation>Löschen</translation>
+        </message>
+        <message id="settings.nav">
+            <source>Sections</source>
+            <translation>Bereiche</translation>
+        </message>
+        <message id="game.play_launching">
+            <source>Starting…</source>
+            <translation>Starte…</translation>
+        </message>
+        <message id="game.play_running">
+            <source>Playing</source>
+            <translation>Läuft</translation>
+        </message>
+        <message id="game.play_exiting">
+            <source>Saving a copy…</source>
+            <translation>Kopiere Spielstände…</translation>
+        </message>
+        <message id="game.play_finishing">
+            <source>Finishing…</source>
+            <translation>Schließe ab…</translation>
+        </message>
+        <message id="launch.close">
+            <source>Close</source>
+            <translation>Schließen</translation>
+        </message>
+        <message id="launch.no_saves.title">
+            <source>Launch without a copy?</source>
+            <translation>Ohne Kopie starten?</translation>
+        </message>
+        <message id="launch.incomplete.title">
+            <source>Launch with an incomplete copy?</source>
+            <translation>Mit unvollständiger Kopie starten?</translation>
+        </message>
+        <message id="launch.trouble.title">
+            <source>Something's off with “%1”</source>
+            <translation>Bei „%1“ stimmt etwas nicht</translation>
+        </message>
+        <message id="launch.failed.title">
+            <source>“%1” didn't start</source>
+            <translation>„%1“ wurde nicht gestartet</translation>
+        </message>
+        <message id="launch.already">
+            <source>“%1” is already running</source>
+            <translation>„%1“ läuft bereits</translation>
+        </message>
+        <message id="launch.no_saves.body">
+            <source>I don't know where “%1” keeps its saves, so I can't make a copy of them before the game starts.</source>
+            <translation>Ich weiß nicht, wo „%1“ seine Spielstände ablegt, daher kann ich sie vor dem Start nicht kopieren.</translation>
+        </message>
+        <message id="launch.incomplete.body">
+            <source>I can't read every save file of “%1” right now, so the copy would be incomplete.</source>
+            <translation>Ich kann gerade nicht alle Spielstand-Dateien von „%1“ lesen, die Kopie wäre also unvollständig.</translation>
+        </message>
+        <message id="launch.error.not_launchable">
+            <source>“%1” isn't installed, or I can't start games of its store yet.</source>
+            <translation>„%1“ ist nicht installiert, oder ich kann Spiele aus seinem Store noch nicht starten.</translation>
+        </message>
+        <message id="launch.error.store_not_found">
+            <source>I can't find the app of this game's store on the computer. Install or repair it, then press Play again.</source>
+            <translation>Ich finde die App des Stores dieses Spiels nicht auf dem Computer. Installiere oder repariere sie und drück dann nochmal auf Spielen.</translation>
+        </message>
+        <message id="launch.error.busy">
+            <source>I'm working on the saves of “%1” right now (bringing a copy back, say). Try again in a moment.</source>
+            <translation>Ich arbeite gerade an den Spielständen von „%1“ (zum Beispiel beim Zurückholen einer Kopie). Versuch es gleich nochmal.</translation>
+        </message>
+        <message id="launch.error.game_not_seen">
+            <source>The game didn't show up. If its store shows a window, finish there and press Play again.</source>
+            <translation>Das Spiel ist nicht aufgetaucht. Wenn der Store ein Fenster zeigt, schließ dort alles ab und drück nochmal auf Spielen.</translation>
+        </message>
+        <message id="launch.error.game_not_seen_started">
+            <source>The store says it started the game, but I don't see it running from the game's folder. Maybe it closed at once, or it runs from somewhere else, and then I can't follow it.</source>
+            <translation>Der Store sagt, er habe das Spiel gestartet, aber ich sehe es nicht aus dem Spielordner laufen. Vielleicht hat es sich sofort beendet oder läuft von woanders, dann kann ich es nicht verfolgen.</translation>
+        </message>
+        <message id="launch.error.store_refused_not_owned">
+            <source>The store won't start “%1”: the account you're signed in to there doesn't have it. Sign in to the account that has the game, then press Play again.</source>
+            <translation>Der Store startet „%1“ nicht: Das Konto, mit dem du dort angemeldet bist, besitzt es nicht. Melde dich mit dem Konto an, das das Spiel hat, und drück nochmal auf Spielen.</translation>
+        </message>
+        <message id="launch.error.store_refused_not_installed">
+            <source>The store says “%1” isn't installed. Have a look at the game there.</source>
+            <translation>Der Store sagt, „%1“ sei nicht installiert. Sieh dir das Spiel dort mal an.</translation>
+        </message>
+        <message id="launch.error.store_refused_other">
+            <source>The store wouldn't start “%1”. Its window may say why.</source>
+            <translation>Der Store wollte „%1“ nicht starten. Vielleicht sagt sein Fenster, warum.</translation>
+        </message>
+        <message id="launch.error.needs_elevation">
+            <source>The game asks for administrator rights, and then I can't follow it. Start it from its store for now.</source>
+            <translation>Das Spiel verlangt Administratorrechte, und dann kann ich es nicht verfolgen. Starte es vorerst aus seinem Store.</translation>
+        </message>
+        <message id="launch.error.pre_snapshot_failed">
+            <source>The copy of the saves didn't work, so the game didn't start. Your saves are as they were.</source>
+            <translation>Die Kopie der Spielstände hat nicht geklappt, deshalb wurde das Spiel nicht gestartet. Deine Spielstände sind unverändert.</translation>
+        </message>
+        <message id="launch.error.tracking_lost">
+            <source>I can't follow the game any more. It may still be running; I'll make the copy of its saves next time.</source>
+            <translation>Ich kann das Spiel nicht mehr verfolgen. Vielleicht läuft es noch; ich kopiere seine Spielstände beim nächsten Mal.</translation>
+        </message>
+        <message id="launch.error.tracking_lost_no_copy">
+            <source>I can't follow the game any more. It may still be running.</source>
+            <translation>Ich kann das Spiel nicht mehr verfolgen. Vielleicht läuft es noch.</translation>
+        </message>
+        <message id="launch.error.post_snapshot_failed">
+            <source>The game closed, but the copy of its saves after it didn't work. Your saves are as the game left them.</source>
+            <translation>Das Spiel wurde beendet, aber die Kopie seiner Spielstände danach hat nicht geklappt. Deine Spielstände sind so, wie das Spiel sie hinterlassen hat.</translation>
+        </message>
+        <message id="launch.error.no_plan">
+            <source>The game's store gave me no way to start it.</source>
+            <translation>Der Store des Spiels hat mir keinen Weg zum Starten gegeben.</translation>
+        </message>
+        <message id="launch.cancel">
+            <source>Cancel</source>
+            <translation>Abbrechen</translation>
+        </message>
+        <message id="launch.go">
+            <source>Launch</source>
+            <translation>Starten</translation>
+        </message>
+        <message id="launch.retry">
+            <source>Try again</source>
+            <translation>Nochmal versuchen</translation>
+        </message>
+        <message id="launch.ok">
+            <source>OK</source>
+            <translation>OK</translation>
+        </message>
+        <message id="launch.incomplete.body_n" numerus="yes">
+            <source>I can't copy %n item(s) of the saves of “%1” right now, so the copy would be incomplete.</source>
+            <translation>
+                <numerusform>Ich kann gerade %n Element der Spielstände von „%1“ nicht kopieren, die Kopie wäre also unvollständig.</numerusform>
+                <numerusform>Ich kann gerade %n Elemente der Spielstände von „%1“ nicht kopieren, die Kopie wäre also unvollständig.</numerusform>
+            </translation>
+        </message>
+        <message id="library.add_game">
+            <source>Add a game</source>
+            <translation>Spiel hinzufügen</translation>
+        </message>
+        <message id="library.add_game_hint">
+            <source>Add a game: pick its .exe or shortcut, or drag it onto the window</source>
+            <translation>Spiel hinzufügen: Wähl seine .exe oder Verknüpfung aus oder zieh sie ins Fenster</translation>
+        </message>
+        <message id="library.empty.none_body_drag">
+            <source>Steam's games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
+            <translation>Steam-Spiele erscheinen hier von selbst. Zieh die .exe eines Spiels oder seine Verknüpfung ins Fenster, dann füge ich es auch hinzu.</translation>
+        </message>
+        <message id="add.one_at_a_time">
+            <source>One game at a time: drag a single .exe or shortcut</source>
+            <translation>Ein Spiel nach dem anderen: Zieh eine einzelne .exe oder Verknüpfung</translation>
+        </message>
+        <message id="add.not_a_game">
+            <source>That doesn't look like a game. I add .exe files, shortcuts and Steam links</source>
+            <translation>Das sieht nicht nach einem Spiel aus. Ich füge .exe-Dateien, Verknüpfungen und Steam-Links hinzu</translation>
+        </message>
+        <message id="add.dialog_title">
+            <source>Add a game</source>
+            <translation>Spiel hinzufügen</translation>
+        </message>
+        <message id="add.dialog_filter">
+            <source>Games and shortcuts</source>
+            <translation>Spiele und Verknüpfungen</translation>
+        </message>
+        <message id="add.refused.unsupported_ext">
+            <source>A .%1 file isn't a game. I add .exe files and their shortcuts</source>
+            <translation>Eine .%1-Datei ist kein Spiel. Ich füge .exe-Dateien und ihre Verknüpfungen hinzu</translation>
+        </message>
+        <message id="add.refused.not_found">
+            <source>I can't find this file. Maybe it was moved?</source>
+            <translation>Ich finde diese Datei nicht. Wurde sie verschoben?</translation>
+        </message>
+        <message id="add.refused.broken_shortcut">
+            <source>I can't tell where this shortcut leads. Drag the game's .exe instead</source>
+            <translation>Ich kann nicht erkennen, wohin diese Verknüpfung führt. Zieh stattdessen die .exe des Spiels</translation>
+        </message>
+        <message id="add.refused.not_a_program">
+            <source>This file isn't a Windows program, even though it ends in .exe</source>
+            <translation>Diese Datei ist kein Windows-Programm, auch wenn sie auf .exe endet</translation>
+        </message>
+        <message id="add.refused.other_link">
+            <source>This is a link, not a game. Of links I only understand Steam's</source>
+            <translation>Das ist ein Link, kein Spiel. Von Links verstehe ich nur die von Steam</translation>
+        </message>
+        <message id="add.refused.not_local">
+            <source>I only add games from this computer's own drives</source>
+            <translation>Ich füge nur Spiele von den eigenen Laufwerken dieses Computers hinzu</translation>
+        </message>
+        <message id="add.refused.unreadable">
+            <source>I couldn't read this file. Try again in a moment</source>
+            <translation>Ich konnte diese Datei nicht lesen. Versuch es gleich nochmal</translation>
+        </message>
+        <message id="add.refused.not_saved">
+            <source>I couldn't save the game. Try again in a moment</source>
+            <translation>Ich konnte das Spiel nicht speichern. Versuch es gleich nochmal</translation>
+        </message>
+        <message id="add.refused.steam_game">
+            <source>This one comes from Steam, so I don't add it by hand</source>
+            <translation>Dieses kommt von Steam, daher füge ich es nicht von Hand hinzu</translation>
+        </message>
+        <message id="add.refused.no_dialog">
+            <source>I can't open the file dialog here</source>
+            <translation>Ich kann hier den Dateidialog nicht öffnen</translation>
+        </message>
+        <message id="add.refused.unsupported_service">
+            <source>This Asobia service can't add games yet</source>
+            <translation>Dieser Asobia-Dienst kann noch keine Spiele hinzufügen</translation>
+        </message>
+        <message id="add.added">
+            <source>“%1” is in your library</source>
+            <translation>„%1“ ist in deiner Bibliothek</translation>
+        </message>
+        <message id="add.looking">
+            <source>Looking at the file</source>
+            <translation>Ich sehe mir die Datei an</translation>
+        </message>
+        <message id="add.overlay.looking">
+            <source>Looking at the file…</source>
+            <translation>Ich sehe mir die Datei an…</translation>
+        </message>
+        <message id="add.overlay.drop">
+            <source>Let go, and I'll add the game</source>
+            <translation>Loslassen, dann füge ich das Spiel hinzu</translation>
+        </message>
+        <message id="add.overlay.many">
+            <source>One game at a time</source>
+            <translation>Ein Spiel nach dem anderen</translation>
+        </message>
+        <message id="add.overlay.other">
+            <source>That doesn't look like a game</source>
+            <translation>Das sieht nicht nach einem Spiel aus</translation>
+        </message>
+        <message id="add.overlay.many_body">
+            <source>Drag a single .exe or shortcut</source>
+            <translation>Zieh eine einzelne .exe oder Verknüpfung</translation>
+        </message>
+        <message id="add.overlay.drop_body">
+            <source>A program, its shortcut or a Steam link</source>
+            <translation>Ein Programm, seine Verknüpfung oder ein Steam-Link</translation>
+        </message>
+        <message id="add.overlay.other_body">
+            <source>I add .exe files, shortcuts and Steam links</source>
+            <translation>Ich füge .exe-Dateien, Verknüpfungen und Steam-Links hinzu</translation>
+        </message>
+        <message id="add.sheet.steam_title">
+            <source>A game from Steam</source>
+            <translation>Ein Spiel von Steam</translation>
+        </message>
+        <message id="add.sheet.close">
+            <source>Close</source>
+            <translation>Schließen</translation>
+        </message>
+        <message id="add.sheet.title_label">
+            <source>Title</source>
+            <translation>Titel</translation>
+        </message>
+        <message id="add.sheet.starts_shortcut">
+            <source>Starts %1, with the shortcut's settings</source>
+            <translation>Startet %1, mit den Einstellungen der Verknüpfung</translation>
+        </message>
+        <message id="add.sheet.starts">
+            <source>Starts %1</source>
+            <translation>Startet %1</translation>
+        </message>
+        <message id="add.sheet.steam_in_library">
+            <source>“%1” is already in your library: Steam's games come to it by themselves.</source>
+            <translation>„%1“ ist schon in deiner Bibliothek: Steam-Spiele kommen von selbst hinein.</translation>
+        </message>
+        <message id="add.sheet.steam_elsewhere">
+            <source>Steam's games show up here by themselves once Steam has them. Install it in Steam, and I'll show it.</source>
+            <translation>Steam-Spiele erscheinen hier von selbst, sobald Steam sie hat. Installier es in Steam, dann zeige ich es an.</translation>
+        </message>
+        <message id="add.sheet.part_of_steam">
+            <source>This is “%1” from Steam: it's in your library already.</source>
+            <translation>Das ist „%1“ von Steam: Es ist schon in deiner Bibliothek.</translation>
+        </message>
+        <message id="add.sheet.already">
+            <source>Already in your library as “%1”.</source>
+            <translation>Schon in deiner Bibliothek als „%1“.</translation>
+        </message>
+        <message id="add.sheet.cancel">
+            <source>Cancel</source>
+            <translation>Abbrechen</translation>
+        </message>
+        <message id="add.sheet.open">
+            <source>Open</source>
+            <translation>Öffnen</translation>
+        </message>
+        <message id="add.sheet.ok">
+            <source>Got it</source>
+            <translation>Verstanden</translation>
+        </message>
+        <message id="add.sheet.add">
+            <source>Add</source>
+            <translation>Hinzufügen</translation>
+        </message>
+        <message id="saves.undone">
+            <source>The saves are back as they were before.</source>
+            <translation>Die Spielstände sind wieder so wie vorher.</translation>
+        </message>
+        <message id="saves.restored">
+            <source>The saves are back as in that copy. You can undo it.</source>
+            <translation>Die Spielstände sind wieder wie in dieser Kopie. Du kannst es rückgängig machen.</translation>
+        </message>
+        <message id="saves.error.running">
+            <source>The game is running. Close it first, then try again.</source>
+            <translation>Das Spiel läuft. Schließ es zuerst und versuch es dann nochmal.</translation>
+        </message>
+        <message id="saves.error.busy">
+            <source>Something else is busy with this game right now. Try again in a moment.</source>
+            <translation>Gerade ist etwas anderes mit diesem Spiel beschäftigt. Versuch es gleich nochmal.</translation>
+        </message>
+        <message id="saves.error.plan_changed">
+            <source>The save files changed meanwhile. Look at the copy again.</source>
+            <translation>Die Spielstand-Dateien haben sich inzwischen geändert. Sieh dir die Kopie nochmal an.</translation>
+        </message>
+        <message id="saves.error.scan_incomplete">
+            <source>I could not look at all the current save files, so I changed nothing.</source>
+            <translation>Ich konnte nicht alle aktuellen Spielstand-Dateien ansehen, deshalb habe ich nichts verändert.</translation>
+        </message>
+        <message id="saves.error.restore_failed">
+            <source>Putting the copy back did not work. Your files are as they were.</source>
+            <translation>Das Zurückholen der Kopie hat nicht geklappt. Deine Dateien sind unverändert.</translation>
+        </message>
+        <message id="saves.error.nothing_to_undo">
+            <source>There is nothing to undo.</source>
+            <translation>Es gibt nichts rückgängig zu machen.</translation>
+        </message>
+        <message id="saves.error.unknown_paths">
+            <source>I don't know where this game keeps its saves.</source>
+            <translation>Ich weiß nicht, wo dieses Spiel seine Spielstände ablegt.</translation>
+        </message>
+        <message id="saves.error.no_saves_found">
+            <source>I found no saves of this game, so there is nothing to copy.</source>
+            <translation>Ich habe keine Spielstände dieses Spiels gefunden, also gibt es nichts zu kopieren.</translation>
+        </message>
+        <message id="saves.error.unknown_snapshot">
+            <source>This copy is no longer there.</source>
+            <translation>Diese Kopie gibt es nicht mehr.</translation>
+        </message>
+        <message id="saves.error.vault">
+            <source>The copies cannot be read right now. Try again in a moment.</source>
+            <translation>Die Kopien lassen sich gerade nicht lesen. Versuch es gleich nochmal.</translation>
+        </message>
+        <message id="saves.kind.pre_launch">
+            <source>Before playing</source>
+            <translation>Vor dem Spielen</translation>
+        </message>
+        <message id="saves.kind.post_exit">
+            <source>After playing</source>
+            <translation>Nach dem Spielen</translation>
+        </message>
+        <message id="saves.kind.pre_restore">
+            <source>Before putting a copy back</source>
+            <translation>Vor dem Zurückholen einer Kopie</translation>
+        </message>
+        <message id="saves.kind.manual">
+            <source>Made by hand</source>
+            <translation>Von Hand gemacht</translation>
+        </message>
+        <message id="saves.kind.external_change">
+            <source>Changed outside Asobia</source>
+            <translation>Außerhalb von Asobia geändert</translation>
+        </message>
+        <message id="saves.kind.baseline">
+            <source>First copy</source>
+            <translation>Erste Kopie</translation>
+        </message>
+        <message id="saves.kind.other">
+            <source>Copy</source>
+            <translation>Kopie</translation>
+        </message>
+        <message id="saves.files" numerus="yes">
+            <source>%n file(s)</source>
+            <translation>
+                <numerusform>%n Datei</numerusform>
+                <numerusform>%n Dateien</numerusform>
+            </translation>
+        </message>
+        <message id="saves.incomplete">
+            <source>some files are missing</source>
+            <translation>einige Dateien fehlen</translation>
+        </message>
+        <message id="saves.copies" numerus="yes">
+            <source>%n copy(ies)</source>
+            <translation>
+                <numerusform>%n Kopie</numerusform>
+                <numerusform>%n Kopien</numerusform>
+            </translation>
+        </message>
+        <message id="saves.place.documents">
+            <source>Documents</source>
+            <translation>Dokumente</translation>
+        </message>
+        <message id="saves.place.appdata_roaming">
+            <source>AppData › Roaming</source>
+            <translation>AppData › Roaming</translation>
+        </message>
+        <message id="saves.place.appdata_local">
+            <source>AppData › Local</source>
+            <translation>AppData › Local</translation>
+        </message>
+        <message id="saves.place.appdata_locallow">
+            <source>AppData › LocalLow</source>
+            <translation>AppData › LocalLow</translation>
+        </message>
+        <message id="saves.place.home">
+            <source>Your user folder</source>
+            <translation>Dein Benutzerordner</translation>
+        </message>
+        <message id="saves.place.base">
+            <source>The game's folder</source>
+            <translation>Der Ordner des Spiels</translation>
+        </message>
+        <message id="saves.place.root">
+            <source>Steam's folder</source>
+            <translation>Der Ordner von Steam</translation>
+        </message>
+        <message id="saves.place.public">
+            <source>Public folder</source>
+            <translation>Öffentlicher Ordner</translation>
+        </message>
+        <message id="saves.place.programdata">
+            <source>ProgramData</source>
+            <translation>ProgramData</translation>
+        </message>
+        <message id="saves.place.account">
+            <source>your account</source>
+            <translation>dein Konto</translation>
+        </message>
+        <message id="saves.place.game_id">
+            <source>game id</source>
+            <translation>Spiel-ID</translation>
+        </message>
+        <message id="saves.place.game">
+            <source>game</source>
+            <translation>Spiel</translation>
+        </message>
+        <message id="saves.source.steam_cloud">
+            <source>from Steam Cloud</source>
+            <translation>aus Steam Cloud</translation>
+        </message>
+        <message id="saves.source.ludusavi">
+            <source>from the ludusavi list</source>
+            <translation>aus der ludusavi-Liste</translation>
+        </message>
+        <message id="saves.source.user">
+            <source>set by you</source>
+            <translation>von dir festgelegt</translation>
+        </message>
+        <message id="saves.summary" numerus="yes">
+            <source>%n game(s) with copies · %1 in the newest copies</source>
+            <translation>
+                <numerusform>%n Spiel mit Kopien · %1 in den neuesten Kopien</numerusform>
+                <numerusform>%n Spiele mit Kopien · %1 in den neuesten Kopien</numerusform>
+            </translation>
+        </message>
+        <message id="saves.hide">
+            <source>Hide the copies</source>
+            <translation>Kopien ausblenden</translation>
+        </message>
+        <message id="saves.show">
+            <source>Show the copies</source>
+            <translation>Kopien anzeigen</translation>
+        </message>
+        <message id="saves.where">
+            <source>Where the saves are</source>
+            <translation>Wo die Spielstände liegen</translation>
+        </message>
+        <message id="saves.where_unknown">
+            <source>I don't know where this game keeps its saves yet, so I cannot make copies of them.</source>
+            <translation>Ich weiß noch nicht, wo dieses Spiel seine Spielstände ablegt, daher kann ich sie nicht kopieren.</translation>
+        </message>
+        <message id="saves.steam_partial">
+            <source>Steam Cloud names a few more places I cannot read, so a copy may miss some files.</source>
+            <translation>Steam Cloud nennt noch ein paar Orte, die ich nicht lesen kann, daher kann in einer Kopie etwas fehlen.</translation>
+        </message>
+        <message id="saves.ludusavi_credit">
+            <source>The ludusavi list is made from PCGamingWiki data (CC BY-NC-SA).</source>
+            <translation>Die ludusavi-Liste entsteht aus Daten von PCGamingWiki (CC BY-NC-SA).</translation>
+        </message>
+        <message id="saves.copies_title">
+            <source>Copies of the saves</source>
+            <translation>Kopien der Spielstände</translation>
+        </message>
+        <message id="saves.undo">
+            <source>Undo the last put back</source>
+            <translation>Letztes Zurückholen rückgängig machen</translation>
+        </message>
+        <message id="saves.unpin">
+            <source>Unpin: old copies may go</source>
+            <translation>Lösen: Alte Kopien dürfen weg</translation>
+        </message>
+        <message id="saves.pin">
+            <source>Pin: this copy always stays</source>
+            <translation>Anheften: Diese Kopie bleibt immer</translation>
+        </message>
+        <message id="saves.put_back">
+            <source>Put back</source>
+            <translation>Zurückholen</translation>
+        </message>
+        <message id="saves.plan_loading">
+            <source>Looking at the current files…</source>
+            <translation>Ich sehe mir die aktuellen Dateien an…</translation>
+        </message>
+        <message id="saves.plan_nothing">
+            <source>Your files already match this copy.</source>
+            <translation>Deine Dateien stimmen schon mit dieser Kopie überein.</translation>
+        </message>
+        <message id="saves.plan_text">
+            <source>Files: %1 to replace, %2 to add, %3 to remove. First I'll make a copy of the saves as they are now, so you can always undo it.</source>
+            <translation>Dateien: %1 ersetzen, %2 hinzufügen, %3 entfernen. Vorher kopiere ich die Spielstände, wie sie jetzt sind, damit du es immer rückgängig machen kannst.</translation>
+        </message>
+        <message id="saves.plan_client_owned" numerus="yes">
+            <source>I don't touch %n file(s) in Steam's own folder: Steam Cloud brings those back.</source>
+            <translation>
+                <numerusform>Ich lasse %n Datei im Steam-Ordner in Ruhe: Steam Cloud bringt sie zurück.</numerusform>
+                <numerusform>Ich lasse %n Dateien im Steam-Ordner in Ruhe: Steam Cloud bringt sie zurück.</numerusform>
+            </translation>
+        </message>
+        <message id="saves.cancel">
+            <source>Cancel</source>
+            <translation>Abbrechen</translation>
+        </message>
+        <message id="saves.empty.failed_title">
+            <source>Copies cannot be shown</source>
+            <translation>Kopien lassen sich nicht anzeigen</translation>
+        </message>
+        <message id="saves.empty.loading">
+            <source>Looking at the copies…</source>
+            <translation>Ich sehe mir die Kopien an…</translation>
+        </message>
+        <message id="saves.empty.title">
+            <source>No copies yet</source>
+            <translation>Noch keine Kopien</translation>
+        </message>
+        <message id="saves.empty.unsupported">
+            <source>This Asobia service does not show copies yet. Update Asobia.</source>
+            <translation>Dieser Asobia-Dienst zeigt noch keine Kopien an. Aktualisiere Asobia.</translation>
+        </message>
+        <message id="saves.empty.body">
+            <source>I make a copy of a game's saves before every launch and after you quit, and you can put any of them back here.</source>
+            <translation>Ich kopiere die Spielstände eines Spiels vor jedem Start und nach dem Beenden, und du kannst jede davon hier zurückholen.</translation>
+        </message>
+        <message id="saves.close_steam">
+            <source>Close Steam so I can put back the saves from its cloud.</source>
+            <translation>Schließ Steam, damit ich die Spielstände aus seiner Cloud zurückholen kann.</translation>
+        </message>
+        <message id="saves.close_steam_files" numerus="yes">
+            <source>%n file(s) in Steam Cloud are still as they were. The rest of the copy is back.</source>
+            <translation>
+                <numerusform>%n Datei in Steam Cloud ist noch wie vorher. Der Rest der Kopie ist zurück.</numerusform>
+                <numerusform>%n Dateien in Steam Cloud sind noch wie vorher. Der Rest der Kopie ist zurück.</numerusform>
+            </translation>
+        </message>
+        <message id="saves.retry">
+            <source>Try again</source>
+            <translation>Nochmal versuchen</translation>
+        </message>
+        <message id="saves.plan_waiting_for_steam" numerus="yes">
+            <source>Steam is open, so I'll leave %n file(s) in its cloud as they are for now. Close Steam to put those back too.</source>
+            <translation>
+                <numerusform>Steam ist offen, daher lasse ich %n Datei in seiner Cloud vorerst, wie sie ist. Schließ Steam, um auch sie zurückzuholen.</numerusform>
+                <numerusform>Steam ist offen, daher lasse ich %n Dateien in seiner Cloud vorerst, wie sie sind. Schließ Steam, um auch sie zurückzuholen.</numerusform>
+            </translation>
+        </message>
+        <message id="saves.copy_now">
+            <source>Make a copy now</source>
+            <translation>Jetzt kopieren</translation>
+        </message>
+        <message id="saves.copied">
+            <source>I made a copy of the saves.</source>
+            <translation>Ich habe die Spielstände kopiert.</translation>
+        </message>
+        <message id="saves.copy_unchanged">
+            <source>Nothing changed since the last copy, so I didn't make another one.</source>
+            <translation>Seit der letzten Kopie hat sich nichts geändert, deshalb habe ich keine neue gemacht.</translation>
+        </message>
+        <message id="add.guess.question">
+            <source>Is it “%1”?</source>
+            <translation>Ist es „%1“?</translation>
+        </message>
+        <message id="add.guess.brings_all">
+            <source>If so, I'll take its title, its pictures from Steam (if Steam has them) and where it keeps its saves.</source>
+            <translation>Wenn ja, übernehme ich seinen Titel, seine Bilder von Steam (falls Steam welche hat) und wo es seine Spielstände ablegt.</translation>
+        </message>
+        <message id="add.guess.brings_pictures">
+            <source>If so, I'll take its title and its pictures from Steam (if Steam has them).</source>
+            <translation>Wenn ja, übernehme ich seinen Titel und seine Bilder von Steam (falls Steam welche hat).</translation>
+        </message>
+        <message id="add.guess.brings_saves">
+            <source>If so, I'll take its title and where it keeps its saves.</source>
+            <translation>Wenn ja, übernehme ich seinen Titel und wo es seine Spielstände ablegt.</translation>
+        </message>
+        <message id="add.guess.brings_title">
+            <source>If so, I'll take its title.</source>
+            <translation>Wenn ja, übernehme ich seinen Titel.</translation>
+        </message>
+        <message id="add.guess.other">
+            <source>Or “%1”?</source>
+            <translation>Oder „%1“?</translation>
+        </message>
+        <message id="add.guess.yes">
+            <source>Yes, it is</source>
+            <translation>Ja, genau</translation>
+        </message>
+        <message id="add.guess.no">
+            <source>No</source>
+            <translation>Nein</translation>
+        </message>
+        <message id="add.guess.taken">
+            <source>It's “%1”.</source>
+            <translation>Es ist „%1“.</translation>
+        </message>
+        <message id="add.guess.not_it">
+            <source>Not it</source>
+            <translation>Nicht das</translation>
+        </message>
+        <message id="error.net_unavailable">
+            <source>I can't reach the store right now. Check the internet, then try again.</source>
+            <translation>Ich komme gerade nicht an den Store heran. Prüf die Internetverbindung und versuch es dann nochmal.</translation>
+        </message>
+        <message id="error.net_rate_limited">
+            <source>I asked the store a lot just now. Try again in a minute.</source>
+            <translation>Ich habe den Store eben zu oft gefragt. Versuch es in einer Minute nochmal.</translation>
+        </message>
+        <message id="error.not_installed">
+            <source>This game isn't installed, so it has no folder yet.</source>
+            <translation>Dieses Spiel ist nicht installiert, also hat es noch keinen Ordner.</translation>
+        </message>
+        <message id="error.folder_missing">
+            <source>I can't find the game's folder. Was it moved?</source>
+            <translation>Ich finde den Ordner des Spiels nicht. Wurde er verschoben?</translation>
+        </message>
+        <message id="error.folder_refused">
+            <source>I won't open that folder: it only points somewhere else.</source>
+            <translation>Diesen Ordner öffne ich nicht: Er verweist nur woandershin.</translation>
+        </message>
+        <message id="error.folder_not_opened">
+            <source>I couldn't open the folder. Try again in a moment.</source>
+            <translation>Ich konnte den Ordner nicht öffnen. Versuch es gleich nochmal.</translation>
+        </message>
+        <message id="shell.no_folder">
+            <source>This Asobia service can't open folders yet.</source>
+            <translation>Dieser Asobia-Dienst kann noch keine Ordner öffnen.</translation>
+        </message>
+        <message id="game.tabs">
+            <source>Game sections</source>
+            <translation>Bereiche des Spiels</translation>
+        </message>
+        <message id="game.tab.about">
+            <source>About</source>
+            <translation>Info</translation>
+        </message>
+        <message id="game.tab.history">
+            <source>History</source>
+            <translation>Verlauf</translation>
+        </message>
+        <message id="game.tab.saves">
+            <source>Saves</source>
+            <translation>Spielstände</translation>
+        </message>
+        <message id="game.tab.retry">
+            <source>Try again</source>
+            <translation>Nochmal versuchen</translation>
+        </message>
+        <message id="game.about.loading">
+            <source>Asking the store about this game…</source>
+            <translation>Ich frage den Store nach diesem Spiel…</translation>
+        </message>
+        <message id="game.about.error">
+            <source>I couldn't get the store's text</source>
+            <translation>Ich konnte den Text des Stores nicht holen</translation>
+        </message>
+        <message id="game.about.empty">
+            <source>I don't know anything about this game yet</source>
+            <translation>Ich weiß noch nichts über dieses Spiel</translation>
+        </message>
+        <message id="game.about.unsupported">
+            <source>This Asobia service can't tell about games yet. Update Asobia.</source>
+            <translation>Dieser Asobia-Dienst kann noch nichts über Spiele erzählen. Aktualisiere Asobia.</translation>
+        </message>
+        <message id="game.about.empty_body">
+            <source>The store has nothing to tell about it, or it isn't from a store.</source>
+            <translation>Der Store hat dazu nichts zu sagen, oder es stammt nicht aus einem Store.</translation>
+        </message>
+        <message id="game.about.less">
+            <source>Show less</source>
+            <translation>Weniger zeigen</translation>
+        </message>
+        <message id="game.about.more">
+            <source>Show more</source>
+            <translation>Mehr zeigen</translation>
+        </message>
+        <message id="game.about.genres">
+            <source>Genres</source>
+            <translation>Genres</translation>
+        </message>
+        <message id="game.about.developers">
+            <source>Developers</source>
+            <translation>Entwickler</translation>
+        </message>
+        <message id="game.about.developer">
+            <source>Developer</source>
+            <translation>Entwickler</translation>
+        </message>
+        <message id="game.about.publishers">
+            <source>Publishers</source>
+            <translation>Publisher</translation>
+        </message>
+        <message id="game.about.publisher">
+            <source>Publisher</source>
+            <translation>Publisher</translation>
+        </message>
+        <message id="game.about.release">
+            <source>Released</source>
+            <translation>Erschienen</translation>
+        </message>
+        <message id="game.about.requirements">
+            <source>System requirements</source>
+            <translation>Systemanforderungen</translation>
+        </message>
+        <message id="game.about.minimum">
+            <source>Minimum</source>
+            <translation>Minimum</translation>
+        </message>
+        <message id="game.about.recommended">
+            <source>Recommended</source>
+            <translation>Empfohlen</translation>
+        </message>
+        <message id="game.history.under_minute">
+            <source>Under a minute</source>
+            <translation>Unter einer Minute</translation>
+        </message>
+        <message id="game.history.since">
+            <source>Since %1</source>
+            <translation>Seit %1</translation>
+        </message>
+        <message id="game.history.span">
+            <source>%1 to %2</source>
+            <translation>%1 bis %2</translation>
+        </message>
+        <message id="game.history.loading">
+            <source>Looking through the sessions…</source>
+            <translation>Ich gehe die Sitzungen durch…</translation>
+        </message>
+        <message id="game.history.error">
+            <source>I couldn't read the history</source>
+            <translation>Ich konnte den Verlauf nicht lesen</translation>
+        </message>
+        <message id="game.history.empty">
+            <source>I haven't seen you play this yet</source>
+            <translation>Ich habe dich dieses Spiel noch nicht spielen sehen</translation>
+        </message>
+        <message id="game.history.unsupported">
+            <source>This Asobia service doesn't keep play history yet. Update Asobia.</source>
+            <translation>Dieser Asobia-Dienst führt noch keinen Spielverlauf. Aktualisiere Asobia.</translation>
+        </message>
+        <message id="game.history.empty_body">
+            <source>When you play it through Asobia, each session shows up here.</source>
+            <translation>Wenn du es über Asobia spielst, erscheint hier jede Sitzung.</translation>
+        </message>
+        <message id="game.history.total">
+            <source>in total</source>
+            <translation>insgesamt</translation>
+        </message>
+        <message id="game.history.longest">
+            <source>longest</source>
+            <translation>am längsten</translation>
+        </message>
+        <message id="game.history.note">
+            <source>I count only the games you start through me</source>
+            <translation>Ich zähle nur Spiele, die du über mich startest</translation>
+        </message>
+        <message id="game.history.period_quarter">
+            <source>3 months</source>
+            <translation>3 Monate</translation>
+        </message>
+        <message id="game.history.period_half">
+            <source>6 months</source>
+            <translation>6 Monate</translation>
+        </message>
+        <message id="game.history.period_year">
+            <source>Year</source>
+            <translation>Jahr</translation>
+        </message>
+        <message id="game.history.calendar">
+            <source>Days of play</source>
+            <translation>Spieltage</translation>
+        </message>
+        <message id="game.history.day_none">
+            <source>%1: no play</source>
+            <translation>%1: nicht gespielt</translation>
+        </message>
+        <message id="game.history.day_carried">
+            <source>%1: %2</source>
+            <translation>%1: %2</translation>
+        </message>
+        <message id="game.history.day_played">
+            <source>%1: %2, %3</source>
+            <translation>%1: %2, %3</translation>
+        </message>
+        <message id="game.history.more">
+            <source>Show earlier sessions</source>
+            <translation>Frühere Sitzungen zeigen</translation>
+        </message>
+        <message id="game.history.running">
+            <source>Playing now</source>
+            <translation>Läuft gerade</translation>
+        </message>
+        <message id="game.saves.off">
+            <source>I don't copy this game's saves</source>
+            <translation>Ich kopiere die Spielstände dieses Spiels nicht</translation>
+        </message>
+        <message id="game.saves.off_body">
+            <source>You asked me not to. The game's menu in the library turns copies back on.</source>
+            <translation>Du hast mich darum gebeten. Im Spielmenü der Bibliothek schaltest du die Kopien wieder ein.</translation>
+        </message>
+        <message id="game.saves.online">
+            <source>An online game</source>
+            <translation>Ein Online-Spiel</translation>
+        </message>
+        <message id="game.saves.online_body">
+            <source>Its progress lives on the game's servers, so there is nothing for me to copy.</source>
+            <translation>Sein Fortschritt liegt auf den Servern des Spiels, also gibt es für mich nichts zu kopieren.</translation>
+        </message>
+        <message id="game.saves.unknown">
+            <source>I don't know where the saves are yet</source>
+            <translation>Ich weiß noch nicht, wo die Spielstände liegen</translation>
+        </message>
+        <message id="game.saves.none_body">
+            <source>I'll make one before you play. You can make one now too.</source>
+            <translation>Ich mache eine, bevor du spielst. Du kannst auch jetzt eine machen.</translation>
+        </message>
+        <message id="game.history.launches" numerus="yes">
+            <source>launch(es)</source>
+            <translation>
+                <numerusform>Start</numerusform>
+                <numerusform>Starts</numerusform>
+            </translation>
+        </message>
+        <message id="game.history.day_launches" numerus="yes">
+            <source>%n launch(es)</source>
+            <translation>
+                <numerusform>%n Start</numerusform>
+                <numerusform>%n Starts</numerusform>
+            </translation>
+        </message>
+        <message id="game.media.shots">
+            <source>Screenshots</source>
+            <translation>Screenshots</translation>
+        </message>
+        <message id="game.media.shot">
+            <source>Screenshot %1 of %2</source>
+            <translation>Screenshot %1 von %2</translation>
+        </message>
+        <message id="game.media.failed">
+            <source>I couldn't load it. Press to try again</source>
+            <translation>Ich konnte es nicht laden. Drück, um es nochmal zu versuchen</translation>
+        </message>
+        <message id="game.viewer.failed">
+            <source>I couldn't load this picture</source>
+            <translation>Ich konnte dieses Bild nicht laden</translation>
+        </message>
+        <message id="game.viewer.back">
+            <source>Back to the game</source>
+            <translation>Zurück zum Spiel</translation>
+        </message>
+        <message id="game.viewer.all">
+            <source>All at once</source>
+            <translation>Alle auf einmal</translation>
+        </message>
+        <message id="game.viewer.counter">
+            <source>%1 of %2</source>
+            <translation>%1 von %2</translation>
+        </message>
+        <message id="game.viewer.previous">
+            <source>Previous</source>
+            <translation>Zurück</translation>
+        </message>
+        <message id="game.viewer.next">
+            <source>Next</source>
+            <translation>Weiter</translation>
+        </message>
+        <message id="game.viewer.count" numerus="yes">
+            <source>%n screenshot(s)</source>
+            <translation>
+                <numerusform>%n Screenshot</numerusform>
+                <numerusform>%n Screenshots</numerusform>
+            </translation>
+        </message>
+        <message id="game.trailer.unplayable">
+            <source>I couldn't play this trailer</source>
+            <translation>Ich konnte diesen Trailer nicht abspielen</translation>
+        </message>
+        <message id="game.trailer.downloads_off">
+            <source>Trailer downloads are off in Settings</source>
+            <translation>Trailer-Downloads sind in den Einstellungen aus</translation>
+        </message>
+        <message id="game.trailer.downloads_off_body">
+            <source>Turn on downloading trailers in Settings to watch it here.</source>
+            <translation>Schalte in den Einstellungen das Laden von Trailern ein, um ihn hier zu sehen.</translation>
+        </message>
+        <message id="game.trailer.failed">
+            <source>I couldn't load this trailer</source>
+            <translation>Ich konnte diesen Trailer nicht laden</translation>
+        </message>
+        <message id="game.trailer.unsupported">
+            <source>This Asobia service can't play trailers yet. Update Asobia.</source>
+            <translation>Dieser Asobia-Dienst kann noch keine Trailer abspielen. Aktualisiere Asobia.</translation>
+        </message>
+        <message id="game.trailer.pause">
+            <source>Pause</source>
+            <translation>Pause</translation>
+        </message>
+        <message id="game.trailer.play">
+            <source>Play</source>
+            <translation>Abspielen</translation>
+        </message>
+        <message id="game.trailer.position">
+            <source>Trailer position</source>
+            <translation>Position im Trailer</translation>
+        </message>
+        <message id="game.trailer.unmute">
+            <source>Sound on</source>
+            <translation>Ton an</translation>
+        </message>
+        <message id="game.trailer.mute">
+            <source>Sound off</source>
+            <translation>Ton aus</translation>
+        </message>
+        <message id="game.trailer.volume">
+            <source>Volume</source>
+            <translation>Lautstärke</translation>
+        </message>
+        <message id="game.trailer.quality">
+            <source>Trailer quality: %1</source>
+            <translation>Trailer-Qualität: %1</translation>
+        </message>
+        <message id="game.trailer.quality_menu">
+            <source>Trailer quality</source>
+            <translation>Trailer-Qualität</translation>
+        </message>
+        <message id="game.trailer.quality_getting">
+            <source>Getting %1…</source>
+            <translation>Hole %1…</translation>
+        </message>
+        <message id="game.trailer.quality_switching">
+            <source>Switching to %1…</source>
+            <translation>Wechsle zu %1…</translation>
+        </message>
+        <message id="game.trailer.quality_failed">
+            <source>I couldn't get the trailer in %1</source>
+            <translation>Ich konnte den Trailer nicht in %1 holen</translation>
+        </message>
+        <message id="game.media.trailer">
+            <source>Trailer</source>
+            <translation>Trailer</translation>
+        </message>
+        <message id="game.media.shots_trailers">
+            <source>Screenshots and trailers</source>
+            <translation>Screenshots und Trailer</translation>
+        </message>
+        <message id="game.viewer.count_trailers" numerus="yes">
+            <source>%n trailer(s)</source>
+            <translation>
+                <numerusform>%n Trailer</numerusform>
+                <numerusform>%n Trailer</numerusform>
+            </translation>
+        </message>
+        <message id="format.pattern.date">
+            <source>d MMMM</source>
+            <translation>d. MMMM</translation>
+        </message>
+        <message id="format.pattern.date_year">
+            <source>d MMMM yyyy</source>
+            <translation>d. MMMM yyyy</translation>
+        </message>
+        <message id="format.pattern.weekday_date">
+            <source>dddd, d MMMM</source>
+            <translation>dddd, d. MMMM</translation>
+        </message>
+        <message id="format.pattern.weekday_date_year">
+            <source>dddd, d MMMM yyyy</source>
+            <translation>dddd, d. MMMM yyyy</translation>
+        </message>
+        <message id="format.pattern.weekday_short_date">
+            <source>ddd, d MMMM</source>
+            <translation>ddd, d. MMMM</translation>
+        </message>
+        <message id="format.pattern.weekday_short_date_year">
+            <source>ddd, d MMMM yyyy</source>
+            <translation>ddd, d. MMMM yyyy</translation>
+        </message>
+        <message id="format.pattern.date_time">
+            <source>%1, %2</source>
+            <translation>%1, %2</translation>
+        </message>
+    </context>
+</TS>

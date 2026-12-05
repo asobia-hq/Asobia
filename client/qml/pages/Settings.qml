@@ -150,11 +150,21 @@ Item {
 
     // The languages the window speaks, in one list the language row and its dialog are built
     // from (parts/LanguageSheet.qml): "System" first, each language then in its own words.
-    // Adding a language is one entry here, and one value in the daemon's allowlist.
+    // Adding a language is one entry here, one value in the daemon's allowlist, one in `LANGUAGES` of
+    // src/main.rs and of build.rs, and its i18n/asobia_<code>.ts.
     readonly property var languages: [
         { value: "system", label: qsTrId("settings.theme.system") },
         { value: "en", label: "English" },
-        { value: "ru", label: "Русский" }
+        { value: "ru", label: "Русский" },
+        // The rest are machine drafts that wait for a native speaker's review (README.md,
+        // "Translations"). The codes are Qt locale names, the daemon's allowlist's too.
+        { value: "zh_CN", label: "简体中文" },
+        { value: "es", label: "Español" },
+        { value: "pt_BR", label: "Português (Brasil)" },
+        { value: "de", label: "Deutsch" },
+        { value: "fr", label: "Français" },
+        { value: "ja", label: "日本語" },
+        { value: "ko", label: "한국어" }
     ]
     // The quick picks of "My colour" (the row of kind "color"): hand-picked, well apart on
     // the hue wheel and mid in tone, so the Material 3 scheme each seeds stays calm and
@@ -696,6 +706,9 @@ Item {
             widthAxis: 112
             font.letterSpacing: Theme.pageTitleTracking
             width: parent.width
+            // A longer word ("Einstellungen") gets smaller type before it is cut.
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: Theme.pageTitleSize * 0.6
             elide: Text.ElideRight
             text: qsTrId("nav.settings")
             Accessible.role: Accessible.Heading

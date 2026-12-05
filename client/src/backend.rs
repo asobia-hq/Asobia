@@ -693,7 +693,7 @@ pub mod qobject {
         #[cxx_name = "keepLook"]
         fn keep_look(self: &Backend, look: &QString);
 
-        /// The language the window started in ("en", "ru", "" for the system's).
+        /// The language the window started in ("en", "ru", "zh_CN", ... , "" for the system's).
         #[qinvokable]
         #[cxx_name = "startLanguage"]
         fn start_language(self: &Backend) -> QString;
@@ -1612,7 +1612,7 @@ impl qobject::Backend {
     pub fn set_language(&self, lang: &QString) -> bool {
         let lang = lang.to_string();
         // Only the window's own languages; "" is the system's.
-        if !matches!(lang.as_str(), "" | "en" | "ru") {
+        if !lang.is_empty() && !crate::LANGUAGES.contains(&lang.as_str()) {
             return false;
         }
         let Ok(lang) = std::ffi::CString::new(lang) else {

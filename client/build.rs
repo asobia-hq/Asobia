@@ -61,7 +61,7 @@ const QML_FILES: &[&str] = &[
 /// Qt locale names, and the same codes the language setting stores (`ui.language`, the daemon's
 /// allowlist in `crates/asobia-rpc/src/methods/settings.rs`). Everything but `en` and `ru` is
 /// a machine draft that needs a native speaker's review (`README.md`, "Translations").
-const LANGUAGES: &[&str] = &["en", "ru"];
+const LANGUAGES: &[&str] = &["en", "ru", "zh_CN", "es", "pt_BR", "de", "fr", "ja", "ko"];
 
 /// Sizes of the logo PNGs (`assets/logo/icon/asobia-<size>.png`, made by
 /// `assets/logo/build-ico.py`); each goes to `:/icons/asobia-<size>.png` for the window icon.

@@ -26,7 +26,7 @@ FocusScope {
     property string playState: "idle"
     // The chosen tab: "about", "history" or "saves".
     property string current: "about"
-    // The language of the store's text: the window's ("ru" or "en").
+    // The language of the store's text: the window's (a tag such as "en", "ru", "pt-BR").
     property string lang: "en"
     // A click or a key chose a tab (the page remembers it).
     signal chosen(string key)

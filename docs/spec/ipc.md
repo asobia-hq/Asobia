@@ -1163,7 +1163,7 @@ table in code with each key's type, default and allowed values):
 | `ui.color_source` | `"cover"` (the game you look at), `"custom"` (a colour of the user's own) | `"cover"` | the window |
 | `ui.color_seed` | `#rrggbb` (the seed of `"custom"`, which the window builds its scheme from) | `#1e50a2` | the window |
 | `ui.reduce_motion` | bool | `false` | the window, on top of the system's own setting |
-| `ui.language` | `"system"`, `"en"`, `"ru"` | `"system"` | the window (live, no restart) |
+| `ui.language` | `"system"`, `"en"`, `"ru"`, `"zh_CN"`, `"es"`, `"pt_BR"`, `"de"`, `"fr"`, `"ja"`, `"ko"` (Qt locale names; a daemon older than the nine refuses the newer ones, and the window takes the change back) | `"system"` | the window (live, no restart) |
 | `library.show_not_installed` | bool | `true` | the window's library |
 | `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown; the daemon also leaves their hours out of a game's `playtime_s` (and drops them from `accounts`), and builds the listing again on `settings.set` of this key |
 | `trailers.play` | bool | `true` | the window |
