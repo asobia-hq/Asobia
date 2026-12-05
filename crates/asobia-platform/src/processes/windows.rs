@@ -21,14 +21,14 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
-#[cfg(test)]
-use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
-    JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
 use windows_sys::Win32::System::RemoteDesktop::{
@@ -38,8 +38,8 @@ use windows_sys::Win32::System::RemoteDesktop::{
 /// The most handles one `WaitForMultipleObjects` takes (`MAXIMUM_WAIT_OBJECTS`).
 const MAXIMUM_WAIT_OBJECTS: u32 = 64;
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_SUSPENDED, GetCurrentProcess, GetCurrentProcessId,
-    GetProcessTimes, OpenProcess, OpenThread, PROCESS_NAME_WIN32,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess,
+    GetCurrentProcessId, GetProcessTimes, OpenProcess, OpenThread, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
     ResumeThread, THREAD_SUSPEND_RESUME, WaitForMultipleObjects,
 };
@@ -416,6 +416,82 @@ impl Tree {
         // it are the test's own children.
         unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
     }
+}
+
+// ----- plugins ----------------------------------------------------------------
+
+/// The job of a plugin process (`processes::plugin`): it ends the plugin
+/// when the handle closes, holds one process only, caps memory and does not
+/// wait on error reporting after a crash.
+pub(super) struct PluginJob {
+    job: OwnedHandle,
+}
+
+impl PluginJob {
+    /// Ends every process of the job.
+    pub(super) fn kill(&self) {
+        // SAFETY: the job handle is open with all access; its only process
+        // is the plugin Asobia started.
+        unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
+    }
+}
+
+/// Starts a plugin suspended, without a console window, puts it into its
+/// job and lets it run. Never left half started: on any failure it is ended
+/// before it ran.
+pub(super) fn spawn_plugin(
+    command: &mut Command,
+    memory_limit: usize,
+) -> Result<(Child, PluginJob), ProcessError> {
+    let job = plugin_job(memory_limit).map_err(ProcessError::Job)?;
+    command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+    let mut child = command.spawn().map_err(spawn_error)?;
+    let started = assign_to_job(&job, &child)
+        .map_err(ProcessError::Job)
+        .and_then(|()| resume_first_thread(child.id()).map_err(ProcessError::Resume));
+    if let Err(error) = started {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok((child, PluginJob { job }))
+}
+
+fn plugin_job(memory_limit: usize) -> io::Result<OwnedHandle> {
+    // SAFETY: null attributes mean the default security and no
+    // inheritance; a null name makes an unnamed job.
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a non-null result is a fresh job handle that we own.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_JOB_MEMORY
+                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+            ActiveProcessLimit: 1,
+            ..JOBOBJECT_BASIC_LIMIT_INFORMATION::default()
+        },
+        JobMemoryLimit: memory_limit,
+        ..JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default()
+    };
+    // SAFETY: the job handle is open with all access, and `limits` is a
+    // readable struct of exactly the size passed.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    } != 0;
+    if !ok {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
 }
 
 /// A new job with one limit: children may break away on purpose.

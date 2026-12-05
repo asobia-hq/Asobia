@@ -174,6 +174,39 @@ pub(super) fn spawn_tracked(spec: &LaunchSpec) -> Result<(Child, Tree), ProcessE
     Ok((child, Tree { group }))
 }
 
+/// A plugin's process group (`processes::plugin`): the plugin leads it, so
+/// killing the group ends the plugin and anything it started. No memory or
+/// process limits on Linux yet.
+pub(super) struct PluginJob {
+    group: i32,
+}
+
+impl PluginJob {
+    /// Ends every process of the group. `PluginProcess` calls this only
+    /// before the plugin was reaped, so the group id is still the plugin's.
+    pub(super) fn kill(&self) {
+        // SAFETY: a plain system call; a negative pid names the group.
+        unsafe {
+            libc::kill(-self.group, libc::SIGKILL);
+        }
+    }
+}
+
+/// Starts a plugin as the leader of a new process group.
+pub(super) fn spawn_plugin(
+    command: &mut std::process::Command,
+    _memory_limit: usize,
+) -> Result<(Child, PluginJob), ProcessError> {
+    let child = command
+        .process_group(0)
+        .spawn()
+        .map_err(ProcessError::Spawn)?;
+    let group = i32::try_from(child.id()).map_err(|_| {
+        ProcessError::Spawn(io::Error::other("a process id beyond the system's range"))
+    })?;
+    Ok((child, PluginJob { group }))
+}
+
 /// Linux has no jobs that end their processes when the launcher exits.
 pub(super) fn outer_job_kills_games() -> bool {
     false

@@ -17,6 +17,9 @@
 //!   starts (on Windows a Job Object). This is how a game we start
 //!   ourselves is followed, including launcher stubs that start the real
 //!   game and exit.
+//! - [`PluginProcess`] starts one of Asobia's own plugin programs on a short
+//!   leash: pipes for its input and output, and on Windows a Job Object
+//!   that ends it with the daemon and lets it start nothing else.
 //! - [`ExitDetector`] turns "is something running now" answers into
 //!   "running", "exiting" and "exited", with a grace period so that a game
 //!   restarting itself does not end the session.
@@ -29,6 +32,7 @@
 mod exit;
 mod install_dir;
 mod launch;
+mod plugin;
 mod poller;
 mod quiet;
 mod tree;
@@ -60,6 +64,7 @@ use std::time::SystemTime;
 pub use exit::{ExitDetector, Presence};
 pub use install_dir::{InstallDirMatcher, MatchedBy, MatchedProcess};
 pub use launch::{LaunchArgs, LaunchEnv, LaunchSpec};
+pub use plugin::{PLUGIN_MEMORY_LIMIT, PluginPipes, PluginProcess};
 pub use poller::{FULL_LIST_AT_LEAST_EVERY, ProcessPoller, SESSIONS_RETRY_AFTER};
 pub use quiet::{QuietBackup, QuietError, QuietOs, QuietTarget, SystemQuiet, ThreadBackup};
 pub use tree::TrackedTree;
