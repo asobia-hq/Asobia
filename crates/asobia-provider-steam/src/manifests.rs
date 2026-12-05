@@ -77,21 +77,41 @@ pub(crate) fn read_manifests(
     out
 }
 
-/// The install folder of `appid` in `library`, as its own manifest says
-/// (`<library>/steamapps/common/<installdir>`), if the manifest can be
-/// trusted and the folder is there.
-pub(crate) fn install_folder(
+/// What one library holds of one app's manifest.
+pub(crate) enum OneManifest {
+    Absent,
+    /// There, but not one to trust (the scan's issue for it).
+    Broken,
+    Good(AppManifest),
+}
+
+/// The manifest of `appid` in `library`, read alone.
+pub(crate) fn one_manifest(host: &dyn HostApi, library: &Library, appid: u32) -> OneManifest {
+    let file = library
+        .path
+        .join("steamapps")
+        .join(&format!("appmanifest_{appid}.acf"));
+    match with_vdf(host, &file, SMALL_VDF_MAX_BYTES, |tree| {
+        manifest_from(appid, tree.get("AppState"))
+    }) {
+        Ok(Some(manifest)) => OneManifest::Good(manifest),
+        Ok(None) => OneManifest::Broken,
+        Err(problem) if problem.is_not_found() => OneManifest::Absent,
+        Err(_) => OneManifest::Broken,
+    }
+}
+
+/// The folder `manifest` of `library` names, if it is there.
+pub(crate) fn folder_of(
     host: &dyn HostApi,
     library: &Library,
-    appid: u32,
+    manifest: &AppManifest,
 ) -> Option<HostPath> {
-    let steamapps = library.path.join("steamapps");
-    let file = steamapps.join(&format!("appmanifest_{appid}.acf"));
-    let manifest = with_vdf(host, &file, SMALL_VDF_MAX_BYTES, |tree| {
-        manifest_from(appid, tree.get("AppState"))
-    })
-    .ok()??;
-    let folder = steamapps.join("common").join(&manifest.install_dir);
+    let folder = library
+        .path
+        .join("steamapps")
+        .join("common")
+        .join(&manifest.install_dir);
     match host.stat(&folder) {
         Ok(stat) if stat.kind == EntryKind::Dir => Some(folder),
         _ => None,

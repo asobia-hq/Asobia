@@ -128,16 +128,37 @@ impl SteamProvider {
         host: &dyn HostApi,
         appid: &str,
     ) -> Result<Option<HostPath>, ProviderError> {
+        use manifests::OneManifest;
         let app = numbers::parse_id(appid).ok_or(ProviderError::NotLaunchable)?;
         let steam = self.find_steam(host)?;
         let mut issues = Issues::default();
-        let mut libraries = libraries::read_libraries(host, &steam, &mut issues);
-        // The library that lists the app first, as the scan decides.
-        libraries.sort_by_key(|library| !library.listed_apps.contains(&app));
-        Ok(libraries
+        let libraries = libraries::read_libraries(host, &steam, &mut issues);
+        // The manifest is chosen as the scan chooses it (`scan.rs`,
+        // `pick_installed_copy`), and only the chosen one's folder is looked
+        // at: a game moved to another drive, its old manifest and folder
+        // left behind, never resolves to the old place.
+        let mut good = Vec::new();
+        let mut broken_where_listed = false;
+        for library in libraries.iter().filter(|l| l.reachable) {
+            match manifests::one_manifest(host, library, app) {
+                OneManifest::Good(manifest) => good.push((library, manifest)),
+                OneManifest::Broken if library.listed_apps.contains(&app) => {
+                    broken_where_listed = true;
+                }
+                OneManifest::Broken | OneManifest::Absent => {}
+            }
+        }
+        let listed = good
             .iter()
-            .filter(|library| library.reachable)
-            .find_map(|library| manifests::install_folder(host, library, app)))
+            .position(|(library, _)| library.listed_apps.contains(&app));
+        let pick = match (listed, broken_where_listed) {
+            (Some(i), _) => Some(i),
+            (None, false) => Some(0),
+            (None, true) => None,
+        };
+        Ok(pick
+            .and_then(|i| good.get(i))
+            .and_then(|(library, manifest)| manifests::folder_of(host, library, manifest)))
     }
 
     fn find_steam(&self, host: &dyn HostApi) -> Result<HostPath, ProviderError> {
