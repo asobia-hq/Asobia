@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Shapes
 
 // A window button drawn in place of the system title bar: minimise, maximise, restore or
-// close. A tonal circle at rest; on hover it springs into a nine-sided cookie (like the quick
+// close; "back" is the same family for leaving something smaller than the window (the viewer). A tonal circle at rest; on hover it springs into a nine-sided cookie (like the quick
 // play button of a game card) and into a "sunny" shape while pressed. Close takes the error
 // colour when hot (`danger`), unless it closes something smaller than the window (the viewer's
 // close, which wears the same family). With Theme.reducedMotion the shape stays round and only
@@ -11,7 +11,7 @@ import QtQuick.Shapes
 Item {
     id: btn
 
-    property string kind: "minimize"    // minimize, maximize, restore, close
+    property string kind: "minimize"    // minimize, maximize, restore, close, back
     property string tip: ""
     property real size: 40
     // Hover and press reported by the system instead of the pointer handlers: over the
@@ -149,6 +149,25 @@ Item {
                 PathLine { x: glyph.g; y: glyph.g }
                 PathMove { x: glyph.g; y: 0 }
                 PathLine { x: 0; y: glyph.g }
+            }
+        }
+        // An arrow to the left: the shaft, and the head drawn as one stroke.
+        Shape {
+            anchors.fill: parent
+            visible: btn.kind === "back"
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: btn.contentColor
+                strokeWidth: Theme.windowGlyphStroke
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                startX: glyph.g
+                startY: glyph.g / 2
+                PathLine { x: 0; y: glyph.g / 2 }
+                PathMove { x: glyph.g / 2; y: 0 }
+                PathLine { x: 0; y: glyph.g / 2 }
+                PathLine { x: glyph.g / 2; y: glyph.g }
             }
         }
     }

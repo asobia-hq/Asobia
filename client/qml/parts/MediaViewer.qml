@@ -909,7 +909,7 @@ FocusScope {
                 }
             }
 
-            // ---- the controls: close and "All at once" at the top left, the window's own buttons'
+            // ---- the controls: back and "All at once" at the top left, the window's own buttons'
             // family and line (those stand at the top right), the count in the middle, the arrows
             // at the sides, the strip at the bottom. Over a playing trailer they fade out while
             // the pointer rests (see `chromeHidden`).
@@ -926,11 +926,11 @@ FocusScope {
                     id: closeButton
                     x: viewer.chromeInset
                     y: viewer.chromeTop - stage.chromeSlide
-                    kind: "close"
-                    // It closes the viewer, not the window: no error colour.
-                    danger: false
-                    //% "Close"
-                    tip: qsTrId("game.viewer.close")
+                    // Back to the game page (the author, 05.12.2026): it leaves the viewer, not
+                    // the window, so an arrow rather than the window's cross.
+                    kind: "back"
+                    //% "Back to the game"
+                    tip: qsTrId("game.viewer.back")
                     onClicked: viewer.close()
                 }
                 Button {

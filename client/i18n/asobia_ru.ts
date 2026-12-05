@@ -1755,9 +1755,9 @@
             <source>I couldn&apos;t load this picture</source>
             <translation>Не получилось загрузить картинку</translation>
         </message>
-        <message id="game.viewer.close">
-            <source>Close</source>
-            <translation>Закрыть</translation>
+        <message id="game.viewer.back">
+            <source>Back to the game</source>
+            <translation>Назад к игре</translation>
         </message>
         <message id="game.viewer.all">
             <source>All at once</source>

@@ -1229,7 +1229,7 @@ Item {
                 smoke.check("viewer: a dialog over the window on the second screenshot (" + v.counter.text + ")",
                             v.index === 3 && v.counter.text === qsTrId("game.viewer.counter").arg(4).arg(8)
                             && v.Accessible.role === Accessible.Dialog && Modals.top === viewer && hasFocus(v)
-                            && v.closeButton.Accessible.name === qsTrId("game.viewer.close")
+                            && v.closeButton.Accessible.name === qsTrId("game.viewer.back")
                             && v.prevButton.Accessible.name !== "" && v.allButton.Accessible.name === qsTrId("game.viewer.all"))
                 const slot = v.slotOf(3)
 smoke.check("viewer: its full picture is in, laid inside the window",

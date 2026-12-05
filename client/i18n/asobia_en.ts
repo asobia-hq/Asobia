@@ -1739,9 +1739,9 @@
             <source>I couldn&apos;t load this picture</source>
             <translation>I couldn&apos;t load this picture</translation>
         </message>
-        <message id="game.viewer.close">
-            <source>Close</source>
-            <translation>Close</translation>
+        <message id="game.viewer.back">
+            <source>Back to the game</source>
+            <translation>Back to the game</translation>
         </message>
         <message id="game.viewer.all">
             <source>All at once</source>
