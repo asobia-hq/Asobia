@@ -253,7 +253,7 @@ QtObject {
     }
     function when(time) {
         const d = new Date(time)
-        return Format.lastPlayed(d.getTime() / 1000) + ", " + d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
+        return Format.dateTime(Format.lastPlayed(d.getTime() / 1000), d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
     }
     function copyLine(copy) {
         //% "%n file(s)"

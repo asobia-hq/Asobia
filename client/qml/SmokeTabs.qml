@@ -504,7 +504,8 @@ Item {
                             playedText.indexOf(h.shortTime(played.s)) > 0
                             && playedText.indexOf(qsTrId("game.history.day_launches", played.n)) > 0)
                 smoke.check("calendar: an empty day's words (" + noneText + ")",
-                            noneText.endsWith(qsTrId("game.history.day_none").arg("")) && noneText.length > 6)
+                            // The pseudo-language's bracket opens before the date: leave it out.
+                            noneText.endsWith(qsTrId("game.history.day_none").arg("").replace(/^\[/, "")) && noneText.length > 6)
                 // Pointed at, a day says what was played.
                 s.pick = h.cal.days.indexOf(played)
                 const at = h.calendarItem.centreOf(s.pick)

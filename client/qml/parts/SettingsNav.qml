@@ -124,6 +124,9 @@ FocusScope {
                     emphasized: item.selected
                     text: item.modelData.title
                     color: item.content
+                    // A long title takes a second line (the item is two lines high).
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                 }
                 FocusRing {

@@ -566,6 +566,9 @@ Item {
                 emphasized: settingsButton.selected
                 text: rail.settingsTip
                 color: settingsButton.content
+                // A long word ("Einstellungen") gets smaller type before it is cut.
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 10
                 elide: Text.ElideRight
                 opacity: Math.max(0, Math.min(1, rail.e * 2 - 1))
                 visible: opacity > 0.01
