@@ -347,14 +347,25 @@ it was last checked in `state.json` next to it:
   Next to the copy the daemon keeps `index.bin` (about 8 MB;
   `crates/asobia-daemon/src/ludusavi_index.rs`): per game its name,
   install folders, Steam ids and rules, and sorted tables of keys (Steam
-  id, hash of the loose name, hash of the loose install folder). Lookups
-  read a few bytes of the file; the whole YAML is read only to make the
-  index, once per copy (the first start, and a day's new download). The
-  index names the hash of the copy it came from and ends with its own
-  hash; one that does not match, or does not decode, is made again from
-  the copy and never trusted. Aliases, refused paths, registry keys and
-  notes are not kept (no lookup of the daemon asks for them). A disk that
-  cannot be written keeps the same bytes in memory.
+  id, hash of the loose name, hash of the loose install folder). The
+  daemon reads the verified file into memory (8 MB, not the file at each
+  lookup: bytes that were checked cannot change under it) and answers a
+  lookup by a binary search and the records found, decoded one by one
+  against a memory budget (32 MiB). The whole YAML is read only to make
+  the index, once per copy: the copy is read once into memory and that one
+  snapshot is both hashed and parsed. The index names the hash of the copy
+  it came from, ends with its own hash, and its tables and records are
+  checked when it is loaded; one that does not match, or does not decode,
+  is made again from the copy and never trusted. A lookup the index cannot
+  answer (over the budget, or an index that does not fit itself, which then
+  goes out of use and is removed) is answered the old way, from the copy
+  (checked against the same hash), whole, never in part. If the file cannot
+  be put in place, the index just made is used from memory. A leftover
+  `.part` draft is removed only when it is older than ten minutes (it may
+  be another process's). The ETag is stored with the hash of the copy it
+  belongs to and offered only for that copy. Aliases, refused paths,
+  registry keys and notes are not kept (no lookup of the daemon asks for
+  them).
 - No copy and no download: the manifest is "unavailable"; Steam Cloud
   still works. Until it is read (a few seconds after start), launches use
   Steam Cloud alone.

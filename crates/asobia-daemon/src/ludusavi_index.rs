@@ -1,15 +1,17 @@
-//! A compact index of the ludusavi manifest, kept in a file and read a game at a time.
+//! A compact index of the ludusavi manifest, held in memory and read a game at a time.
 //!
 //! The manifest is 18 MB of YAML with 53 000 games, and the library has a few hundred.
-//! Reading it into memory costs about 100 MB for as long as the daemon runs
-//! (`LudusaviManifest`), for lookups that touch a handful of games. So the daemon reads
-//! it once (when the copy changes), writes this index next to it, and answers every
-//! lookup from the file: a binary search in a sorted table of keys, then one record.
+//! Parsed, it costs about 100 MB for as long as the daemon runs (`LudusaviManifest`),
+//! for lookups that touch a handful of games. So the daemon parses it once (when the
+//! copy changes), writes this index next to it, and keeps only the index bytes (8 MB):
+//! a lookup is a binary search in a sorted table of keys, then the records of the
+//! games found, decoded one by one against a budget.
 //!
 //! It is a cache that can be rebuilt from the manifest copy, never a source of truth:
 //! the file names the hash of the manifest it came from and ends with the hash of
 //! itself, and a file that does not match either, or does not decode, is not used and is
-//! made again.
+//! made again. A lookup the index cannot answer (an answer over the budget, or an index
+//! that does not fit itself) is answered by the old way, from the copy, never in part.
 //!
 //! # What is kept
 //!
@@ -38,14 +40,15 @@
 //! name or folder key is a hash, so a row only says "maybe": the record is read and the
 //! key compared as text before a game is returned.
 
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use asobia_saves::SaveRule;
 use asobia_saves::ludusavi::{
-    Condition, FileRule, GameEntry, LudusaviManifest, Os, Store, Tag, loose_key,
+    Condition, FileRule, GameEntry, LudusaviManifest, MAX_MANIFEST_BYTES, Os, Store, Tag, loose_key,
 };
 
 const MAGIC: &[u8; 8] = b"ASOLUDX1";
@@ -61,35 +64,12 @@ const HEADER_LEN: usize = 8 + 4 + 4 + HASH_LEN + 4 * 8 + 4 * 8;
 const GAME_ROW: u64 = 8;
 const KEY_ROW: u64 = 12;
 
-/// The longest record read. The real ones are under 20 KB; a bigger length is a damaged
-/// file.
-const MAX_RECORD: u32 = 4 * 1024 * 1024;
-
-/// The most games one key may point to (the real manifest has ids shared by about ten).
-const MAX_MATCHES: usize = 4096;
-
 /// A hash of a manifest file.
 pub type Hash = [u8; HASH_LEN];
 
-/// The hash of a file, read in small pieces.
-pub fn hash_file(path: &Path) -> io::Result<Hash> {
-    hash_reader(File::open(path)?, u64::MAX)
-}
-
-fn hash_reader(mut reader: impl Read, limit: u64) -> io::Result<Hash> {
-    let mut hasher = blake3::Hasher::new();
-    let mut buffer = vec![0_u8; 64 * 1024];
-    let mut left = limit;
-    while left > 0 {
-        let want = usize::try_from(left).map_or(buffer.len(), |l| l.min(buffer.len()));
-        let got = reader.read(&mut buffer[..want])?;
-        if got == 0 {
-            break;
-        }
-        hasher.update(&buffer[..got]);
-        left -= got as u64;
-    }
-    Ok(*hasher.finalize().as_bytes())
+/// The hash of the bytes of a manifest copy.
+pub fn hash_bytes(bytes: &[u8]) -> Hash {
+    *blake3::hash(bytes).as_bytes()
 }
 
 /// The key of a name in the tables: the start of the hash of its loose key.
@@ -242,14 +222,59 @@ fn put_store(out: &mut Vec<u8>, store: Option<&Store>) {
 
 // ---------------------------------------------------------------- reading
 
-/// Reads a record's bytes back; every method says `None` at the first thing that does
-/// not fit, and nothing is allocated before the bytes to fill it are known to exist.
-struct Reader<'a> {
-    bytes: &'a [u8],
+/// Why a lookup could not be answered from the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum IndexError {
+    /// Something in the index does not fit: a record that does not decode, an offset
+    /// outside its section, a row that names a game that is not there.
+    #[error("the index does not fit itself")]
+    Corrupt,
+    /// The answer would take more memory than a lookup may use ([`LOOKUP_BUDGET`]).
+    #[error("the answer is bigger than a lookup may hold")]
+    TooBig,
 }
 
-impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Option<&[u8]> {
+/// How much memory one lookup may spend on decoded games, counted as the bytes of the
+/// texts plus a fixed cost per item (an estimate, kept on the high side). A lookup that
+/// would spend more is [`IndexError::TooBig`] and is answered from the YAML instead.
+/// The real manifest's biggest answer is a small fraction of it.
+pub const LOOKUP_BUDGET: usize = 32 * 1024 * 1024;
+
+/// What one decoded item (a rule, a name, an id) is counted as, besides its bytes.
+const ITEM_COST: usize = 64;
+
+/// Reads a record's bytes back; every method says `None` at the first thing that does
+/// not fit, and nothing is allocated before the bytes to fill it are known to exist and
+/// the budget has room for it.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    budget: usize,
+    exceeded: bool,
+}
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8], budget: usize) -> Self {
+        Self {
+            bytes,
+            budget,
+            exceeded: false,
+        }
+    }
+
+    fn spend(&mut self, n: usize) -> Option<()> {
+        match self.budget.checked_sub(n) {
+            Some(left) => {
+                self.budget = left;
+                Some(())
+            }
+            None => {
+                self.exceeded = true;
+                None
+            }
+        }
+    }
+
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let (head, rest) = self.bytes.split_at_checked(n)?;
         self.bytes = rest;
         Some(head)
@@ -275,6 +300,10 @@ impl Reader<'_> {
 
     fn string(&mut self) -> Option<String> {
         let n = usize::try_from(self.u32()?).ok()?;
+        if n > self.bytes.len() {
+            return None;
+        }
+        self.spend(n.checked_add(ITEM_COST)?)?;
         String::from_utf8(self.take(n)?.to_vec()).ok()
     }
 
@@ -306,22 +335,39 @@ impl Reader<'_> {
     }
 }
 
-fn decode_record(bytes: &[u8]) -> Option<GameEntry> {
-    let mut r = Reader { bytes };
+/// One record into a game, spending from `budget` (what is left is written back).
+fn decode_record(bytes: &[u8], budget: &mut usize) -> Result<GameEntry, IndexError> {
+    let mut r = Reader::new(bytes, *budget);
+    let decoded = decode_fields(&mut r);
+    *budget = r.budget;
+    match decoded {
+        Some(game) => Ok(game),
+        None if r.exceeded => Err(IndexError::TooBig),
+        None => Err(IndexError::Corrupt),
+    }
+}
+
+fn decode_fields(r: &mut Reader<'_>) -> Option<GameEntry> {
     let name = r.string()?;
     let mut install_dirs = Vec::new();
     for _ in 0..r.count(4)? {
+        r.spend(ITEM_COST)?;
         install_dirs.push(r.string()?);
     }
     let mut steam_ids = Vec::new();
     for _ in 0..r.count(8)? {
+        r.spend(ITEM_COST)?;
         steam_ids.push(r.u64()?);
     }
     let mut files = Vec::new();
     for _ in 0..r.count(12)? {
-        let rule = SaveRule::parse(&r.string()?).ok()?;
+        let text = r.string()?;
+        // The parsed rule is a few times the size of its text.
+        r.spend(text.len().checked_mul(4)?.checked_add(ITEM_COST * 4)?)?;
+        let rule = SaveRule::parse(&text).ok()?;
         let mut tags = Vec::new();
         for _ in 0..r.count(1)? {
+            r.spend(ITEM_COST)?;
             tags.push(match r.u8()? {
                 0 => Tag::Other(r.string()?),
                 1 => Tag::Save,
@@ -331,6 +377,7 @@ fn decode_record(bytes: &[u8]) -> Option<GameEntry> {
         }
         let mut when = Vec::new();
         for _ in 0..r.count(2)? {
+            r.spend(ITEM_COST)?;
             when.push(Condition {
                 os: r.os()?,
                 store: r.store()?,
@@ -347,29 +394,20 @@ fn decode_record(bytes: &[u8]) -> Option<GameEntry> {
     })
 }
 
-enum Backing {
-    File(Mutex<File>),
-    Memory(Vec<u8>),
-}
-
-impl Backing {
-    /// Fills `buffer` from `at`, or says it cannot (a file cut short, a read error).
-    fn read_at(&self, at: u64, buffer: &mut [u8]) -> Option<()> {
-        match self {
-            Self::Memory(bytes) => {
-                let from = usize::try_from(at).ok()?;
-                let end = from.checked_add(buffer.len())?;
-                buffer.copy_from_slice(bytes.get(from..end)?);
-                Some(())
-            }
-            Self::File(file) => {
-                let mut file = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                file.seek(SeekFrom::Start(at)).ok()?;
-                file.read_exact(buffer).ok()
-            }
-        }
+/// What the index keeps of a game: the rest of the entry is empty.
+pub fn slim(entry: &GameEntry) -> GameEntry {
+    GameEntry {
+        name: entry.name.clone(),
+        install_dirs: entry.install_dirs.clone(),
+        steam_ids: entry.steam_ids.clone(),
+        files: entry.files.clone(),
+        ..GameEntry::default()
     }
 }
+
+/// The largest index file read (the real one is 8 MB for an 18 MB manifest, and the
+/// manifest may be 64 MB).
+pub const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A table of rows (key u64, game u32): where it is and how many rows it has.
 #[derive(Debug, Clone, Copy)]
@@ -378,72 +416,58 @@ struct Table {
     rows: u64,
 }
 
-/// The index, open: lookups read the file a few bytes at a time.
+/// What a lookup asks for.
+#[derive(Debug, Clone, Copy)]
+enum Ask<'a> {
+    Steam(u64),
+    Name(&'a str),
+    Folder(&'a str),
+}
+
+/// Where the index and its manifest copy are on disk, for what goes wrong in a lookup.
+#[derive(Debug, Clone)]
+struct Origin {
+    index: PathBuf,
+    yaml: PathBuf,
+}
+
+/// The index, open.
+///
+/// The whole verified file is held in memory (8 MB for the real manifest, against the
+/// 100 MB of the parsed one), not read from the file at each lookup. Reading from the
+/// file would trust bytes that something else may have changed after they were
+/// checked; the bytes held here are the ones whose hash was checked, and nothing can
+/// change them. Opening the file without sharing writes would leave the same gap on
+/// Unix and cost a handle for the life of the daemon.
 pub struct ManifestIndex {
-    backing: Backing,
+    bytes: Vec<u8>,
     games: Table,
     steam: Table,
     names: Table,
     folders: Table,
-    /// Where the records end (the trailer starts).
-    end: u64,
+    /// Where the records start and where they end (the trailer starts).
+    records: (u64, u64),
+    /// The hash of the manifest the index was made from.
+    source: Hash,
+    budget: usize,
+    origin: Option<Origin>,
+    /// Set by the first lookup that found the index not fitting itself.
+    broken: AtomicBool,
+    /// One answer from the YAML at a time (each takes a hundred megabytes).
+    from_yaml: Mutex<()>,
 }
 
 impl ManifestIndex {
-    /// The index as bytes in memory (for tests, and for a disk that cannot be written).
-    /// The bytes are the file's own; they are checked like a file.
+    /// The index as bytes in memory (the file's own bytes, or a freshly made index). They
+    /// are checked like a file: header, hash, layout, and every table and record offset.
     pub fn from_bytes(bytes: Vec<u8>, source: &Hash) -> Result<Self, &'static str> {
-        let end = bytes
-            .len()
-            .checked_sub(HASH_LEN)
-            .ok_or("ludusavi.index_short")?;
-        let (body, trailer) = bytes.split_at(end);
-        if blake3::hash(body).as_bytes() != trailer {
-            return Err("ludusavi.index_damaged");
+        if bytes.len() < HEADER_LEN + HASH_LEN {
+            return Err("ludusavi.index_short");
         }
-        Self::with_backing(Backing::Memory(bytes), source)
-    }
-
-    /// Where the tables end and the records start.
-    #[cfg(test)]
-    fn folders_end(&self) -> u64 {
-        self.folders.at + self.folders.rows * KEY_ROW
-    }
-
-    /// The index of a manifest text, in memory, for the tests of the modules that ask it.
-    #[cfg(test)]
-    pub(crate) fn for_tests(yaml: &str) -> Self {
-        let manifest = LudusaviManifest::parse(yaml.as_bytes()).unwrap();
-        Self::from_bytes(encode(&manifest, &[0; HASH_LEN]), &[0; HASH_LEN]).unwrap()
-    }
-
-    /// Opens the index file, checking it end to end first (a streaming hash, a few
-    /// milliseconds): the manifest it came from must be the one with the hash `source`.
-    pub fn open(path: &Path, source: &Hash) -> Result<Self, &'static str> {
-        let mut file = File::open(path).map_err(|_| "ludusavi.index_missing")?;
-        let len = file.metadata().map_err(|_| "ludusavi.index_missing")?.len();
-        let body = len
-            .checked_sub(HASH_LEN as u64)
-            .ok_or("ludusavi.index_short")?;
-        let hash = hash_reader(&mut file, body).map_err(|_| "ludusavi.index_missing")?;
-        let mut trailer = [0_u8; HASH_LEN];
-        file.read_exact(&mut trailer)
-            .map_err(|_| "ludusavi.index_missing")?;
-        if hash != trailer {
-            return Err("ludusavi.index_damaged");
-        }
-        Self::with_backing(Backing::File(Mutex::new(file)), source)
-    }
-
-    /// Checks the header (the whole body was already checked by its hash).
-    fn with_backing(backing: Backing, source: &Hash) -> Result<Self, &'static str> {
-        let mut header = [0_u8; HEADER_LEN];
-        backing
-            .read_at(0, &mut header)
-            .ok_or("ludusavi.index_short")?;
-        let mut r = Reader { bytes: &header };
+        let end = bytes.len() - HASH_LEN;
+        // The cheap checks before the hash.
+        let mut r = Reader::new(&bytes[..HEADER_LEN], usize::MAX);
         let magic_ok = r.take(8) == Some(MAGIC.as_slice());
-        let ok = |value: Option<u64>| value.ok_or("ludusavi.index_short");
         let version = r.u32().ok_or("ludusavi.index_short")?;
         if !magic_ok || version != VERSION {
             return Err("ludusavi.index_old");
@@ -452,22 +476,17 @@ impl ManifestIndex {
         if r.take(HASH_LEN) != Some(source.as_slice()) {
             return Err("ludusavi.index_other_manifest");
         }
-        let (games, steam, names, folders) =
-            (ok(r.u64())?, ok(r.u64())?, ok(r.u64())?, ok(r.u64())?);
-        let (games_at, steam_at, names_at, folders_at) =
-            (ok(r.u64())?, ok(r.u64())?, ok(r.u64())?, ok(r.u64())?);
-        let end = match &backing {
-            Backing::Memory(bytes) => bytes.len() as u64,
-            Backing::File(file) => file
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .metadata()
-                .map_err(|_| "ludusavi.index_missing")?
-                .len(),
+        let mut next = || r.u64().ok_or("ludusavi.index_short");
+        let (games, steam, names, folders) = (next()?, next()?, next()?, next()?);
+        let (games_at, steam_at, names_at, folders_at) = (next()?, next()?, next()?, next()?);
+        if blake3::hash(&bytes[..end]).as_bytes() != &bytes[end..] {
+            return Err("ludusavi.index_damaged");
         }
-        .saturating_sub(HASH_LEN as u64);
+        let folders = Table {
+            at: folders_at,
+            rows: folders,
+        };
         let index = Self {
-            backing,
             games: Table {
                 at: games_at,
                 rows: games,
@@ -480,18 +499,64 @@ impl ManifestIndex {
                 at: names_at,
                 rows: names,
             },
-            folders: Table {
-                at: folders_at,
-                rows: folders,
-            },
-            end,
+            folders,
+            records: (
+                folders_at.saturating_add(folders.rows.saturating_mul(KEY_ROW)),
+                end as u64,
+            ),
+            bytes,
+            source: *source,
+            budget: LOOKUP_BUDGET,
+            origin: None,
+            broken: AtomicBool::new(false),
+            from_yaml: Mutex::new(()),
         };
-        index.check_layout()?;
+        index.validate()?;
         Ok(index)
     }
 
-    /// The tables must lie in order inside the file, so no read can wander.
-    fn check_layout(&self) -> Result<(), &'static str> {
+    /// Reads the index file (a regular file, not a link, of a sane size, with a header
+    /// that fits before anything is hashed) into memory and checks it.
+    pub fn open(path: &Path, source: &Hash) -> Result<Self, &'static str> {
+        let meta = fs::symlink_metadata(path).map_err(|_| "ludusavi.index_missing")?;
+        if !meta.is_file() || asobia_platform::links::is_link(&meta) {
+            return Err("ludusavi.index_missing");
+        }
+        if meta.len() > MAX_INDEX_BYTES {
+            return Err("ludusavi.index_damaged");
+        }
+        let file = File::open(path).map_err(|_| "ludusavi.index_missing")?;
+        let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+        file.take(MAX_INDEX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "ludusavi.index_missing")?;
+        if bytes.len() as u64 > MAX_INDEX_BYTES {
+            return Err("ludusavi.index_damaged");
+        }
+        Self::from_bytes(bytes, source)
+    }
+
+    /// Says where the index and its manifest copy are: a lookup the index cannot answer
+    /// (too big, or an index that does not fit itself) is then answered from the copy,
+    /// and a broken index file is removed so that the next start makes it again.
+    #[must_use]
+    pub fn with_origin(mut self, index: PathBuf, yaml: PathBuf) -> Self {
+        self.origin = Some(Origin { index, yaml });
+        self
+    }
+
+    /// The index of a manifest text, in memory, for the tests of the modules that ask it.
+    #[cfg(test)]
+    pub(crate) fn for_tests(yaml: &str) -> Self {
+        let manifest = LudusaviManifest::parse(yaml.as_bytes()).unwrap();
+        Self::from_bytes(encode(&manifest, &[0; HASH_LEN]), &[0; HASH_LEN]).unwrap()
+    }
+
+    /// The tables must lie in order inside the file, their rows must be sorted and name
+    /// games that exist, and the records must tile the rest of the file exactly, so that
+    /// no lookup can read outside its section. A few milliseconds for the real manifest.
+    fn validate(&self) -> Result<(), &'static str> {
+        const BAD: &str = "ludusavi.index_damaged";
         let mut at = HEADER_LEN as u64;
         for (table, row) in [
             (self.games, GAME_ROW),
@@ -499,12 +564,39 @@ impl ManifestIndex {
             (self.names, KEY_ROW),
             (self.folders, KEY_ROW),
         ] {
-            let size = table.rows.checked_mul(row);
-            let next = size.and_then(|size| table.at.checked_add(size));
+            let next = table
+                .rows
+                .checked_mul(row)
+                .and_then(|size| table.at.checked_add(size));
             match next {
-                Some(next) if table.at == at && next <= self.end => at = next,
-                _ => return Err("ludusavi.index_damaged"),
+                Some(next) if table.at == at && next <= self.records.1 => at = next,
+                _ => return Err(BAD),
             }
+        }
+        if at != self.records.0 {
+            return Err(BAD);
+        }
+        for table in [self.steam, self.names, self.folders] {
+            let mut last: Option<(u64, u32)> = None;
+            for n in 0..table.rows {
+                let row = self.row(table, n).ok_or(BAD)?;
+                if u64::from(row.1) >= self.games.rows || last.is_some_and(|last| last >= row) {
+                    return Err(BAD);
+                }
+                last = Some(row);
+            }
+        }
+        let mut next_record = self.records.0;
+        for game in 0..self.games.rows {
+            let at = self.u64_at(self.games.at + game * GAME_ROW).ok_or(BAD)?;
+            let length = self.record_bounds(at).ok_or(BAD)?;
+            if at != next_record {
+                return Err(BAD);
+            }
+            next_record = length.1;
+        }
+        if next_record != self.records.1 {
+            return Err(BAD);
         }
         Ok(())
     }
@@ -518,16 +610,19 @@ impl ManifestIndex {
         self.games.rows == 0
     }
 
+    fn slice(&self, at: u64, len: u64) -> Option<&[u8]> {
+        let from = usize::try_from(at).ok()?;
+        let to = usize::try_from(at.checked_add(len)?).ok()?;
+        self.bytes.get(from..to)
+    }
+
     fn u64_at(&self, at: u64) -> Option<u64> {
-        let mut bytes = [0_u8; 8];
-        self.backing.read_at(at, &mut bytes)?;
-        Some(u64::from_le_bytes(bytes))
+        Some(u64::from_le_bytes(self.slice(at, 8)?.try_into().ok()?))
     }
 
     /// The row `n` of a key table.
     fn row(&self, table: Table, n: u64) -> Option<(u64, u32)> {
-        let mut bytes = [0_u8; KEY_ROW as usize];
-        self.backing.read_at(table.at + n * KEY_ROW, &mut bytes)?;
+        let bytes = self.slice(table.at.checked_add(n.checked_mul(KEY_ROW)?)?, KEY_ROW)?;
         let (key, game) = bytes.split_at(8);
         Some((
             u64::from_le_bytes(key.try_into().ok()?),
@@ -535,84 +630,191 @@ impl ManifestIndex {
         ))
     }
 
-    /// The games the rows of `key` name, in the manifest's order, each once.
-    fn games_of(&self, table: Table, key: u64) -> Vec<GameEntry> {
+    /// Where the body of the record at `at` starts and ends, if it lies in the records.
+    fn record_bounds(&self, at: u64) -> Option<(u64, u64)> {
+        if at < self.records.0 {
+            return None;
+        }
+        let length = u32::from_le_bytes(self.slice(at, 4)?.try_into().ok()?);
+        let body = at.checked_add(4)?;
+        let end = body.checked_add(u64::from(length))?;
+        (end <= self.records.1).then_some((body, end))
+    }
+
+    /// The game at a position.
+    fn game(&self, game: u32, budget: &mut usize) -> Result<GameEntry, IndexError> {
+        let game = u64::from(game);
+        if game >= self.games.rows {
+            return Err(IndexError::Corrupt);
+        }
+        let at = self
+            .u64_at(self.games.at + game * GAME_ROW)
+            .ok_or(IndexError::Corrupt)?;
+        let (from, to) = self.record_bounds(at).ok_or(IndexError::Corrupt)?;
+        let body = self.slice(from, to - from).ok_or(IndexError::Corrupt)?;
+        decode_record(body, budget)
+    }
+
+    /// The games the rows of `key` name, in the manifest's order, each once, every one
+    /// that the manifest has: the range is read to its end, however long, and the games
+    /// are decoded one by one against the lookup's budget.
+    fn games_of(&self, table: Table, key: u64) -> Result<Vec<GameEntry>, IndexError> {
         // The first row whose key is not below `key`.
         let (mut low, mut high) = (0_u64, table.rows);
         while low < high {
             let mid = low + (high - low) / 2;
-            match self.row(table, mid) {
-                Some((found, _)) if found < key => low = mid + 1,
-                Some(_) => high = mid,
-                None => return Vec::new(),
+            let (found, _) = self.row(table, mid).ok_or(IndexError::Corrupt)?;
+            if found < key {
+                low = mid + 1;
+            } else {
+                high = mid;
             }
         }
-        let mut games: Vec<u32> = Vec::new();
+        let mut budget = self.budget;
+        let mut games = Vec::new();
         let mut n = low;
-        while n < table.rows && games.len() < MAX_MATCHES {
-            match self.row(table, n) {
-                Some((found, game)) if found == key => {
-                    if games.last() != Some(&game) {
-                        games.push(game);
-                    }
-                }
-                _ => break,
+        while n < table.rows {
+            let (found, game) = self.row(table, n).ok_or(IndexError::Corrupt)?;
+            if found != key {
+                break;
             }
+            games.push(self.game(game, &mut budget)?);
             n += 1;
         }
-        games.into_iter().filter_map(|g| self.game(g)).collect()
+        Ok(games)
     }
 
-    /// The game at a position, if its record reads.
-    fn game(&self, game: u32) -> Option<GameEntry> {
-        let game = u64::from(game);
-        if game >= self.games.rows {
-            return None;
+    /// The answer to one question from the index alone.
+    fn lookup(&self, ask: Ask<'_>) -> Result<Vec<GameEntry>, IndexError> {
+        match ask {
+            Ask::Steam(id) => {
+                let games = self.games_of(self.steam, id)?;
+                // A row for an id the game does not list is not a hash collision (ids
+                // are not hashed): the index does not fit itself.
+                if games.iter().any(|g| !g.steam_ids.contains(&id)) {
+                    return Err(IndexError::Corrupt);
+                }
+                Ok(games)
+            }
+            Ask::Name(title) => {
+                let key = loose_key(title);
+                if key.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let mut games = self.games_of(self.names, key_of(&key))?;
+                games.retain(|g| loose_key(&g.name) == key);
+                Ok(games)
+            }
+            Ask::Folder(folder) => {
+                let key = loose_key(folder);
+                if key.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let mut games = self.games_of(self.folders, key_of(&key))?;
+                games.retain(|g| g.install_dirs.iter().any(|d| loose_key(d) == key));
+                Ok(games)
+            }
         }
-        let at = self.u64_at(self.games.at + game * GAME_ROW)?;
-        let mut length = [0_u8; 4];
-        self.backing.read_at(at, &mut length)?;
-        let length = u32::from_le_bytes(length);
-        let body_at = at.checked_add(4)?;
-        if length > MAX_RECORD || body_at.checked_add(u64::from(length))? > self.end {
-            return None;
+    }
+
+    /// The answer, from the index, or when it cannot give it (too big for a lookup, or
+    /// the index does not fit itself) from the manifest copy it was made from. Never a
+    /// part of an answer.
+    fn answer(&self, ask: Ask<'_>) -> Vec<GameEntry> {
+        if !self.broken.load(Ordering::Acquire) {
+            match self.lookup(ask) {
+                Ok(games) => return games,
+                Err(IndexError::TooBig) => {}
+                Err(IndexError::Corrupt) => self.mark_broken(),
+            }
         }
-        let mut record = vec![0_u8; usize::try_from(length).ok()?];
-        self.backing.read_at(body_at, &mut record)?;
-        decode_record(&record)
+        self.answer_from_yaml(ask)
+    }
+
+    /// The index does not fit itself: from now on lookups go to the copy, and the file is
+    /// removed so that the next start makes it again.
+    fn mark_broken(&self) {
+        if !self.broken.swap(true, Ordering::AcqRel)
+            && let Some(origin) = &self.origin
+        {
+            let _ = fs::remove_file(&origin.index);
+        }
+    }
+
+    /// The old way, for the rare question the index cannot answer: the copy is read once
+    /// into memory, checked against the hash the index names (a copy changed since is
+    /// not used), parsed, asked, and dropped.
+    fn answer_from_yaml(&self, ask: Ask<'_>) -> Vec<GameEntry> {
+        let Some(origin) = &self.origin else {
+            return Vec::new();
+        };
+        let _one_at_a_time = self
+            .from_yaml
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Ok(snapshot) = read_snapshot(&origin.yaml) else {
+            return Vec::new();
+        };
+        if blake3::hash(&snapshot).as_bytes() != &self.source {
+            return Vec::new();
+        }
+        let Ok(manifest) = LudusaviManifest::parse(&snapshot) else {
+            return Vec::new();
+        };
+        drop(snapshot);
+        let found: Vec<&GameEntry> = match ask {
+            Ask::Steam(id) => manifest.games_by_steam_id(id).collect(),
+            Ask::Name(title) => manifest.games_by_loose_name(title).collect(),
+            Ask::Folder(folder) => manifest.games_by_install_dir(folder).collect(),
+        };
+        found
+            .into_iter()
+            .filter(|e| e.alias_of.is_none())
+            .map(slim)
+            .collect()
     }
 
     /// The games that list this Steam app id, main or extra.
     pub fn games_by_steam_id(&self, app_id: u64) -> Vec<GameEntry> {
-        self.games_of(self.steam, app_id)
-            .into_iter()
-            .filter(|g| g.steam_ids.contains(&app_id))
-            .collect()
+        self.answer(Ask::Steam(app_id))
     }
 
     /// The games whose name matches `title` loosely (`loose_key`).
     pub fn games_by_loose_name(&self, title: &str) -> Vec<GameEntry> {
-        let key = loose_key(title);
-        if key.is_empty() {
-            return Vec::new();
-        }
-        self.games_of(self.names, key_of(&key))
-            .into_iter()
-            .filter(|g| loose_key(&g.name) == key)
-            .collect()
+        self.answer(Ask::Name(title))
     }
 
     /// The games that install into a folder named like `folder`, loosely.
     pub fn games_by_install_dir(&self, folder: &str) -> Vec<GameEntry> {
-        let key = loose_key(folder);
-        if key.is_empty() {
-            return Vec::new();
-        }
-        self.games_of(self.folders, key_of(&key))
-            .into_iter()
-            .filter(|g| g.install_dirs.iter().any(|d| loose_key(d) == key))
-            .collect()
+        self.answer(Ask::Folder(folder))
     }
+
+    /// Whether a lookup found the index not fitting itself.
+    pub fn is_broken(&self) -> bool {
+        self.broken.load(Ordering::Acquire)
+    }
+}
+
+/// A manifest copy read once, whole, into memory, at most [`MAX_MANIFEST_BYTES`]: the
+/// bytes that are hashed are the bytes that are parsed, whatever happens to the file
+/// meanwhile. Only a regular file is read.
+pub fn read_snapshot(path: &Path) -> Result<Vec<u8>, &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "ludusavi.unreadable")?;
+    if !meta.is_file() || asobia_platform::links::is_link(&meta) {
+        return Err("ludusavi.unreadable");
+    }
+    if meta.len() > MAX_MANIFEST_BYTES as u64 {
+        return Err("ludusavi.too_large");
+    }
+    let file = File::open(path).map_err(|_| "ludusavi.unreadable")?;
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(MAX_MANIFEST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "ludusavi.unreadable")?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err("ludusavi.too_large");
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -678,19 +880,8 @@ Empty Game:
         ManifestIndex::from_bytes(encode(&manifest(), &HASH), &HASH).unwrap()
     }
 
-    /// What the index keeps of a game; the rest of the entry is empty.
-    fn kept(entry: &GameEntry) -> GameEntry {
-        GameEntry {
-            name: entry.name.clone(),
-            install_dirs: entry.install_dirs.clone(),
-            steam_ids: entry.steam_ids.clone(),
-            files: entry.files.clone(),
-            ..GameEntry::default()
-        }
-    }
-
     fn kept_all<'a>(entries: impl Iterator<Item = &'a GameEntry>) -> Vec<GameEntry> {
-        entries.filter(|e| e.alias_of.is_none()).map(kept).collect()
+        entries.filter(|e| e.alias_of.is_none()).map(slim).collect()
     }
 
     /// The point of the index: every lookup answers what `LudusaviManifest` answers, in the
@@ -799,37 +990,208 @@ Empty Game:
         assert!(ManifestIndex::open(&dir.path().join("nothing"), &HASH).is_err());
     }
 
-    /// A file whose hash is right (someone rewrote it whole, or a bug) but whose insides
-    /// lie: counts and offsets past the end, a record that does not decode. Lookups say
-    /// nothing, and nothing panics or allocates what the file claims.
+    /// The index re-sealed with a changed body (the hash is made right again, so only the
+    /// checks of the layout and of the records can see what was done).
+    fn sealed(index: &ManifestIndex, change: impl FnOnce(&mut Vec<u8>)) -> ManifestIndex {
+        let mut body = index.bytes[..index.bytes.len() - HASH_LEN].to_vec();
+        change(&mut body);
+        let hash = blake3::hash(&body);
+        body.extend_from_slice(hash.as_bytes());
+        ManifestIndex::from_bytes(body, &HASH).unwrap()
+    }
+
+    /// The game with a Steam id in `index`, by position.
+    fn game_of_steam_id(index: &ManifestIndex, id: u64) -> u32 {
+        (0..index.steam.rows)
+            .filter_map(|n| index.row(index.steam, n))
+            .find(|(key, _)| *key == id)
+            .unwrap()
+            .1
+    }
+
+    /// Where the body of a game's record starts.
+    fn record_body(index: &ManifestIndex, game: u32) -> usize {
+        let at = index
+            .u64_at(index.games.at + u64::from(game) * GAME_ROW)
+            .unwrap();
+        usize::try_from(at).unwrap() + 4
+    }
+
+    /// A file whose hash is right (rewritten whole, or a bug) but whose insides lie. What
+    /// can be seen at load is refused at load; what is in a record is found by the lookup
+    /// that reads it, which is then an error (never a part of an answer): the index is
+    /// marked broken, its file goes so that it is made again, and the answer comes from the
+    /// manifest copy.
     #[test]
-    fn a_file_that_lies_inside_gives_no_games() {
-        let seal = |mut body: Vec<u8>| {
-            let hash = blake3::hash(&body);
-            body.extend_from_slice(hash.as_bytes());
-            ManifestIndex::from_bytes(body, &HASH)
-        };
+    fn an_index_that_lies_inside_is_refused_or_found_out_and_never_answers_in_part() {
         let good = encode(&manifest(), &HASH);
+        let seal = |body: &[u8]| {
+            let mut bytes = body.to_vec();
+            bytes.extend_from_slice(blake3::hash(body).as_bytes());
+            ManifestIndex::from_bytes(bytes, &HASH)
+        };
         let body = &good[..good.len() - HASH_LEN];
         // Tables that run past the end.
         let mut long = body.to_vec();
         long[48..56].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert!(seal(long).is_err());
-        // Records replaced by bytes that do not decode: the tables are fine.
-        let records_at = usize::try_from(index().folders_end()).unwrap();
-        let mut cut = body[..records_at].to_vec();
-        cut.extend_from_slice(&[9, 0, 0, 0, 1, 2, 3]);
-        let index = seal(cut).unwrap();
-        assert!(index.games_by_steam_id(2300).is_empty());
-        assert!(index.games_by_loose_name("Doom").is_empty());
-        // A record that claims a huge count.
-        let mut huge = body[..records_at].to_vec();
-        let mut record = Vec::new();
-        put_str(&mut record, "X");
-        record.extend_from_slice(&u32::MAX.to_le_bytes());
-        huge.extend_from_slice(&u32::try_from(record.len()).unwrap().to_le_bytes());
-        huge.extend_from_slice(&record);
-        assert!(seal(huge).unwrap().games_by_steam_id(77).is_empty());
+        assert!(seal(&long).is_err());
+        // Records that do not tile the end of the file, or point outside it.
+        let reference = index();
+        let records_at = usize::try_from(reference.records.0).unwrap();
+        assert!(seal(&body[..records_at]).is_err());
+        let mut tail = body.to_vec();
+        tail.push(0);
+        assert!(seal(&tail).is_err());
+        let first = record_body(&reference, 0);
+        let mut moved = body.to_vec();
+        let games_at = usize::try_from(reference.games.at).unwrap();
+        moved[games_at..games_at + 8].copy_from_slice(&(first as u64 + 1).to_le_bytes());
+        assert!(seal(&moved).is_err());
+        // Rows out of order, or naming a game that is not there.
+        let mut unsorted = body.to_vec();
+        let steam_at = usize::try_from(reference.steam.at).unwrap();
+        let first_row: Vec<u8> = unsorted[steam_at..steam_at + 12].to_vec();
+        unsorted.copy_within(steam_at + 12..steam_at + 24, steam_at);
+        unsorted[steam_at + 12..steam_at + 24].copy_from_slice(&first_row);
+        assert!(seal(&unsorted).is_err());
+        let mut absent = body.to_vec();
+        absent[steam_at + 8..steam_at + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(seal(&absent).is_err());
+
+        // What only a lookup can see, with the manifest copy on disk to answer instead.
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("manifest.yaml");
+        std::fs::write(&yaml, MANIFEST).unwrap();
+        let yaml_hash = hash_bytes(MANIFEST.as_bytes());
+        let cafe = game_of_steam_id(&reference, 77);
+        let make = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut bytes = encode(&manifest(), &yaml_hash);
+            bytes.truncate(bytes.len() - HASH_LEN);
+            change(&mut bytes);
+            let hash = blake3::hash(&bytes);
+            bytes.extend_from_slice(hash.as_bytes());
+            let file = dir.path().join("index.bin");
+            std::fs::write(&file, &bytes).unwrap();
+            ManifestIndex::open(&file, &yaml_hash)
+                .unwrap()
+                .with_origin(file, yaml.clone())
+        };
+        type Change<'a> = &'a dyn Fn(&mut Vec<u8>);
+        let cases: [(&str, u64, Change); 2] = [
+            ("a record that does not decode", 77, &|bytes| {
+                let at = record_body(&reference, cafe);
+                bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            }),
+            ("a row for an id the game does not list", 5, &|bytes| {
+                // The first row (id 5, "Empty Game") now names the game of id 77.
+                let at = usize::try_from(reference.steam.at).unwrap();
+                bytes[at + 8..at + 12].copy_from_slice(&cafe.to_le_bytes());
+            }),
+        ];
+        for (what, id, change) in cases {
+            let index = make(change);
+            assert_eq!(
+                index.lookup(Ask::Steam(id)),
+                Err(IndexError::Corrupt),
+                "{what}"
+            );
+            assert!(!index.is_broken());
+            // The public answer is the copy's, whole, and the index is out of use.
+            let answer = index.games_by_steam_id(id);
+            assert_eq!(answer.len(), 1, "{what}");
+            assert_eq!(answer, kept_all(manifest().games_by_steam_id(id)), "{what}");
+            assert!(index.is_broken(), "{what}");
+            assert!(!dir.path().join("index.bin").exists(), "{what}");
+        }
+        // Without a copy to answer from, an index that does not fit says nothing.
+        let alone = sealed(&reference, |bytes| {
+            let at = record_body(&reference, cafe);
+            bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        });
+        assert!(alone.games_by_steam_id(77).is_empty());
+        assert!(alone.is_broken());
+    }
+
+    fn yaml_of_shared_id(games: usize) -> String {
+        let mut yaml = String::new();
+        for n in 0..games {
+            yaml.push_str(&format!(
+                "Game {n:05}:\n  files:\n    <base>/save{n}: {{}}\n  steam:\n    id: 5\n"
+            ));
+        }
+        yaml
+    }
+
+    /// The old lookups returned every game of an id, however many; the index must too
+    /// (a cap would be a silent difference).
+    #[test]
+    fn an_id_shared_by_thousands_of_games_gives_all_of_them() {
+        let manifest = LudusaviManifest::parse(yaml_of_shared_id(4097).as_bytes()).unwrap();
+        let index = ManifestIndex::from_bytes(encode(&manifest, &HASH), &HASH).unwrap();
+        let answer = index.games_by_steam_id(5);
+        assert_eq!(answer.len(), 4097);
+        assert_eq!(answer, kept_all(manifest.games_by_steam_id(5)));
+        assert!(!index.is_broken(), "answered by the index, not the copy");
+    }
+
+    /// A lookup spends at most [`LOOKUP_BUDGET`]: a bigger answer is a typed error, never a
+    /// huge allocation, and is answered from the copy as the old lookups did, whole. One
+    /// game with a huge record, and fifty shared games that are big together.
+    #[test]
+    fn an_answer_over_the_budget_is_an_error_and_comes_from_the_copy_whole() {
+        let mut yaml = String::from("Big Game:\n  files:\n");
+        for n in 0..3000 {
+            yaml.push_str(&format!(
+                "    <winDocuments>/{}/{n}: {{}}\n",
+                "x".repeat(400)
+            ));
+        }
+        yaml.push_str("  steam:\n    id: 9\n");
+        yaml.push_str(&yaml_of_shared_id(50));
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("manifest.yaml");
+        std::fs::write(&copy, &yaml).unwrap();
+        let hash = hash_bytes(yaml.as_bytes());
+        let manifest = LudusaviManifest::parse(yaml.as_bytes()).unwrap();
+        let file = dir.path().join("index.bin");
+        std::fs::write(&file, encode(&manifest, &hash)).unwrap();
+        let mut index = ManifestIndex::open(&file, &hash)
+            .unwrap()
+            .with_origin(file, copy);
+        index.budget = 256 * 1024;
+        assert_eq!(index.lookup(Ask::Steam(9)), Err(IndexError::TooBig));
+        assert_eq!(
+            index.games_by_steam_id(9),
+            kept_all(manifest.games_by_steam_id(9))
+        );
+        assert_eq!(index.games_by_steam_id(9)[0].files.len(), 3000);
+        assert!(index.lookup(Ask::Steam(5)).is_ok());
+        // The shared id, over a budget that holds only some of its games.
+        index.budget = 4 * 1024;
+        assert_eq!(index.lookup(Ask::Steam(5)), Err(IndexError::TooBig));
+        assert_eq!(
+            index.games_by_steam_id(5),
+            kept_all(manifest.games_by_steam_id(5))
+        );
+        assert_eq!(index.games_by_steam_id(5).len(), 50);
+        assert!(!index.is_broken(), "too big is not broken");
+        // A copy that is no longer the one the index is of is not used to answer.
+        std::fs::write(
+            dir.path().join("manifest.yaml"),
+            "Other:\n  steam:\n    id: 9\n",
+        )
+        .unwrap();
+        assert!(index.games_by_steam_id(9).is_empty());
+    }
+
+    /// Only a regular file is read as the index or the copy: not a folder.
+    #[test]
+    fn only_a_regular_file_is_read_as_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("index.bin");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(ManifestIndex::open(&folder, &HASH).is_err());
+        assert!(read_snapshot(&folder).is_err());
     }
 
     /// The same comparison on the real manifest, which is not in the repository (run

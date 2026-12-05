@@ -66,6 +66,9 @@ const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(24);
 /// After a failed download, the next start asks again only this much later.
 const RETRY_AFTER: SignedDuration = SignedDuration::from_hours(1);
 
+/// A leftover draft is removed only when it is this old.
+const DRAFT_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// What is known about the copy (`state.json`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct State {
@@ -73,6 +76,11 @@ struct State {
     etag: Option<String>,
     #[serde(default)]
     last_modified: Option<String>,
+    /// The hash of the copy these validators are of. They are used only for the copy
+    /// that has this hash: another process may have replaced the copy and written its
+    /// own validators between ours.
+    #[serde(default)]
+    copy_hash: Option<String>,
     /// When the network last said the copy is current (or gave a new one).
     #[serde(default)]
     checked_at: Option<Timestamp>,
@@ -132,17 +140,6 @@ fn write_state(dir: &Path, state: &State) {
     }
 }
 
-/// Reads a manifest file, the size checked first (the reader stops past the
-/// limit anyway).
-fn read_manifest(path: &Path) -> Result<LudusaviManifest, &'static str> {
-    let file = File::open(path).map_err(|_| "ludusavi.unreadable")?;
-    let size = file.metadata().map_err(|_| "ludusavi.unreadable")?.len();
-    if size > MAX_MANIFEST_BYTES as u64 {
-        return Err("ludusavi.too_large");
-    }
-    LudusaviManifest::from_reader(file).map_err(|_| "ludusavi.not_a_manifest")
-}
-
 /// How the index of a copy was had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IndexHow {
@@ -150,44 +147,65 @@ enum IndexHow {
     Kept,
     /// Made from the copy and written next to it.
     Made,
-    /// Made from the copy, but the file could not be written: kept in memory (a few
-    /// megabytes, still far from the parsed manifest).
-    InMemory,
+    /// Made from the copy, but the file could not be published (the disk, or another
+    /// process in the way): the index just made and checked is used from memory.
+    NotPublished,
+}
+
+/// An index of a copy, with the hash of the copy it is of.
+struct Prepared {
+    index: ManifestIndex,
+    how: IndexHow,
+    hash: ludusavi_index::Hash,
 }
 
 /// The index of the copy at `copy`: the file in `dir` when it names this very copy (by
-/// its hash) and reads, else one made from the copy now. The copy that does not read as
-/// a manifest gives the same keys as [`read_manifest`].
-fn prepare_index(dir: &Path, copy: &Path) -> Result<(ManifestIndex, IndexHow), &'static str> {
-    let size = fs::metadata(copy).map_err(|_| "ludusavi.unreadable")?.len();
-    if size > MAX_MANIFEST_BYTES as u64 {
-        return Err("ludusavi.too_large");
-    }
-    let hash = ludusavi_index::hash_file(copy).map_err(|_| "ludusavi.unreadable")?;
+/// its hash) and reads, else one made from the copy now. The copy is read once into
+/// memory and that one snapshot is both hashed and parsed, so the index is of the bytes
+/// its hash names whatever happens to the file meanwhile. A copy that does not read as a
+/// manifest is an error.
+fn prepare_index(dir: &Path, copy: &Path) -> Result<Prepared, &'static str> {
+    let snapshot = ludusavi_index::read_snapshot(copy)?;
+    let hash = ludusavi_index::hash_bytes(&snapshot);
     let index_path = dir.join(INDEX_FILE);
     if let Ok(index) = ManifestIndex::open(&index_path, &hash) {
-        return Ok((index, IndexHow::Kept));
+        let index = index.with_origin(index_path, copy.to_path_buf());
+        return Ok(Prepared {
+            index,
+            how: IndexHow::Kept,
+            hash,
+        });
     }
-    // The only place the whole YAML is read. The parsed manifest is dropped at the end of
-    // this function: only the bytes of the index outlive it.
-    let bytes = ludusavi_index::encode(&read_manifest(copy)?, &hash);
+    // The only place the whole YAML is parsed. The parsed manifest and the snapshot are
+    // dropped before this function returns: only the bytes of the index outlive them.
+    let manifest = LudusaviManifest::parse(&snapshot).map_err(|_| "ludusavi.not_a_manifest")?;
+    drop(snapshot);
+    let bytes = ludusavi_index::encode(&manifest, &hash);
+    drop(manifest);
     let draft = dir.join(format!("{INDEX_FILE}.{}.part", Uuid::now_v7()));
-    let written = File::create_new(&draft)
+    let published = File::create_new(&draft)
         .and_then(|mut file| {
             file.write_all(&bytes)?;
             file.sync_all()
         })
         .and_then(|()| fs::rename(&draft, &index_path));
-    if written.is_err() {
+    if published.is_err() {
         let _ = fs::remove_file(&draft);
-        let index = ManifestIndex::from_bytes(bytes, &hash)?;
-        return Ok((index, IndexHow::InMemory));
     }
-    drop(bytes);
-    match ManifestIndex::open(&index_path, &hash) {
-        Ok(index) => Ok((index, IndexHow::Made)),
-        Err(_) => Err("ludusavi.not_saved"),
-    }
+    // What is used is what was just made and is checked here, not what the file may be
+    // by now (another process may have published its own in the meantime).
+    let index =
+        ManifestIndex::from_bytes(bytes, &hash)?.with_origin(index_path, copy.to_path_buf());
+    let how = if published.is_ok() {
+        IndexHow::Made
+    } else {
+        IndexHow::NotPublished
+    };
+    Ok(Prepared { index, how, hash })
+}
+
+fn hex(hash: &ludusavi_index::Hash) -> String {
+    blake3::Hash::from_bytes(*hash).to_hex().to_string()
 }
 
 /// Brings the copy up to date (at most once a day) and hands it to `sources`.
@@ -228,7 +246,7 @@ pub fn refresh_and_load(
     }
     write_state(&dir, &state);
     match read {
-        Ok((index, how)) => {
+        Ok(Prepared { index, how, .. }) => {
             log.line(&format!(
                 "ludusavi: {outcome:?}, {} games indexed ({how:?}) in {} ms",
                 index.len(),
@@ -256,8 +274,15 @@ fn download(
     let Some(url) = HttpsUrl::new(MANIFEST_URL, HOSTS) else {
         return Refreshed::Failed("net.refused_url");
     };
-    // Without a copy, validators would only earn a 304 for nothing to read.
-    let known = if have_copy {
+    // Without a copy, validators would only earn a 304 for nothing to read; and
+    // validators of another copy than the one on disk would earn a 304 for the wrong one.
+    let copy_is_theirs = have_copy
+        && state.copy_hash.is_some()
+        && state.copy_hash
+            == ludusavi_index::read_snapshot(&dir.join(MANIFEST_FILE))
+                .ok()
+                .map(|bytes| hex(&ludusavi_index::hash_bytes(&bytes)));
+    let known = if copy_is_theirs {
         Validators {
             etag: state.etag.clone(),
             last_modified: state.last_modified.clone(),
@@ -293,15 +318,17 @@ fn download(
             }
             // The draft must read as a manifest; its index is made now, once, and the next
             // read of the copy finds it by the copy's hash.
-            if let Err(key) = prepare_index(dir, &draft) {
-                return failed(state, key, &draft);
-            }
+            let hash = match prepare_index(dir, &draft) {
+                Ok(prepared) => prepared.hash,
+                Err(key) => return failed(state, key, &draft),
+            };
             if fs::rename(&draft, dir.join(MANIFEST_FILE)).is_err() {
                 return failed(state, "ludusavi.not_saved", &draft);
             }
             *state = State {
                 etag: validators.etag,
                 last_modified: validators.last_modified,
+                copy_hash: Some(hex(&hash)),
                 checked_at: Some(now),
                 failed_at: None,
             };
@@ -329,7 +356,13 @@ pub fn remove_old_drafts(data_dir: &Path) {
             .iter()
             .any(|own| name.starts_with(own))
             && name.ends_with(".part");
-        if ours && entry.file_type().is_ok_and(|t| t.is_file()) {
+        // A draft younger than this may be another process's, between its write and its
+        // rename: left alone.
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > DRAFT_STALE_AFTER));
+        if ours && stale && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -549,6 +582,68 @@ Some Game:
         assert!(after.guessed(Some("10")).is_empty());
     }
 
+    /// When the index cannot be put in place (here a folder is in its way, as another
+    /// process's file could be), the index just made and checked is used, from memory.
+    #[test]
+    fn an_index_that_cannot_be_published_is_still_used_from_memory() {
+        let data = tempfile::tempdir().unwrap();
+        let log = quiet_log(data.path());
+        let dir = cache_dir(data.path()).unwrap();
+        fs::create_dir(dir.join(INDEX_FILE)).unwrap();
+        let copy = dir.join(MANIFEST_FILE);
+        fs::write(&copy, MANIFEST).unwrap();
+        let prepared = prepare_index(&dir, &copy).unwrap();
+        assert_eq!(prepared.how, IndexHow::NotPublished);
+        assert_eq!(prepared.index.games_by_steam_id(10).len(), 1);
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.iter().all(|n| !n.ends_with(".part")), "{names:?}");
+        // The whole refresh serves from it too.
+        let server = FakeServer::new(Err(NetError::Unreachable));
+        let sources = SaveSources::new(HostOs::Windows);
+        refresh_and_load(data.path(), &server, &sources, &log, day(0));
+        assert_eq!(sources.guessed(Some("10")).rules.len(), 1);
+    }
+
+    /// Validators are of one copy: if another process replaced the copy (and its own
+    /// validators were then overwritten by ours), the ETag would earn a 304 for a copy
+    /// that is not the one it names. They are used only while the copy has the hash
+    /// stored with them.
+    #[test]
+    fn validators_are_used_only_for_the_copy_they_were_stored_with() {
+        let data = tempfile::tempdir().unwrap();
+        let log = quiet_log(data.path());
+        let server = FakeServer::new(Ok(MANIFEST.as_bytes()));
+        let load = |at: Timestamp| {
+            let sources = SaveSources::new(HostOs::Windows);
+            let outcome = refresh_and_load(data.path(), &server, &sources, &log, at);
+            (outcome, sources)
+        };
+        assert_eq!(load(day(0)).0, Refreshed::Downloaded);
+        assert_eq!(load(day(1)).0, Refreshed::NotModified);
+        assert_eq!(server.sent_etag.lock().unwrap().as_deref(), Some("\"v1\""));
+        // Another process put another copy in place: the ETag is not offered for it, so
+        // the server sends the file whole.
+        let other = "Other:
+  files:
+    <base>/o: {}
+  steam:
+    id: 20
+";
+        fs::write(
+            data.path().join("cache/ludusavi").join(MANIFEST_FILE),
+            other,
+        )
+        .unwrap();
+        let (outcome, sources) = load(day(2));
+        assert_eq!(outcome, Refreshed::Downloaded);
+        assert_eq!(*server.sent_etag.lock().unwrap(), None);
+        assert_eq!(sources.guessed(Some("10")).rules.len(), 1);
+        assert!(sources.guessed(Some("20")).is_empty());
+    }
+
     /// A download that does not read must not cost the index of the copy that does.
     #[test]
     fn a_bad_download_leaves_the_index_of_the_old_copy() {
@@ -594,11 +689,25 @@ Some Game:
     fn old_drafts_go_and_nothing_else() {
         let data = tempfile::tempdir().unwrap();
         let dir = cache_dir(data.path()).unwrap();
-        fs::write(dir.join("manifest.yaml.0193.part"), "x").unwrap();
+        let old = std::time::SystemTime::now() - 2 * DRAFT_STALE_AFTER;
+        for name in ["manifest.yaml.0193.part", "index.bin.0193.part"] {
+            fs::write(dir.join(name), "x").unwrap();
+            File::options()
+                .write(true)
+                .open(dir.join(name))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        // A draft that is being written or waits for its rename (maybe another
+        // process's) is left alone.
+        fs::write(dir.join("index.bin.0194.part"), "x").unwrap();
         fs::write(dir.join("manifest.yaml"), "keep").unwrap();
         fs::write(dir.join("notes.part"), "keep").unwrap();
         remove_old_drafts(data.path());
         assert!(!dir.join("manifest.yaml.0193.part").exists());
+        assert!(!dir.join("index.bin.0193.part").exists());
+        assert!(dir.join("index.bin.0194.part").exists());
         assert!(dir.join("manifest.yaml").exists());
         assert!(dir.join("notes.part").exists());
     }
