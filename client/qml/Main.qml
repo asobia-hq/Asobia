@@ -857,7 +857,9 @@ Window {
             // below the sheets and dialogs.
             z: 2
             height: app.height
-            expanded: app.width >= 1800
+            // Collapsed until the player opens it (the menu button): a wide or maximised window
+            // does not open it by itself (the author, 05.12.2026).
+            expanded: false
             destinations: [
                 //% "Library"
                 { icon: "stadia_controller", label: qsTrId("nav.library") },

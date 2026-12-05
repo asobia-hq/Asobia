@@ -2986,13 +2986,17 @@ Item {
                 () => { shell.width = 1280 }, 700, () => headerClear(1280, false), 200,
                 () => { shell.width = 1920 }, 700, () => headerClear(1920, false), 200,
                 () => { shell.width = 600 }, 700, () => headerClear(600, true), 200,
-                // The rail at the window's minimum height, collapsed (below 1800 px) and
-                // expanded, where everything fits; below the minimum (a maximised window on a
-                // small screen), where the destinations scroll; and back at the start height.
+                // The rail at the window's minimum height, collapsed and expanded (by its menu
+                // button: a wide window leaves it collapsed), where everything fits; below the
+                // minimum (a maximised window on a small screen), where the destinations scroll;
+                // and back at the start height.
                 () => { shell.width = 1600; h0 = shell.height; shell.height = shell.minimumHeight }, 900,
                 () => railClear("collapsed", true), 200,
-                () => { shell.width = 1920 }, 900, () => railClear("expanded", true), 200,
-                () => { shell.width = 1600; shell.height = 420 }, 900, () => railClear("below the minimum", false), 200,
+                () => { shell.width = 2560 }, 900,
+                () => smoke.check("rail: a wide window leaves it collapsed", !shell.navRail.expanded),
+                () => { shell.navRail.expanded = true }, 900, () => railClear("expanded", true), 200,
+                () => { shell.navRail.expanded = false; shell.width = 1600; shell.height = 420 }, 900,
+                () => railClear("below the minimum", false), 200,
                 () => { shell.height = h0 }, 400,
                 () => railClear("collapsed", true), 200,
                 () => { shell.width = w0 }, 700,
