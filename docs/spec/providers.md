@@ -7,7 +7,8 @@ launch it only describes how the game starts (the launch plan).
 
 Code: `crates/asobia-api` (the contract), `crates/asobia-provider-steam`
 (the built-in Steam provider), `crates/asobia-provider-manual` (games
-added by hand).
+added by hand). The daemon runs the Steam provider in its own process
+(`asobia-plugin-steam`) by default: `docs/spec/plugins.md`.
 
 ## The contract
 
@@ -83,7 +84,7 @@ matter (network, later), an async variant can be added next to it.
 
 ### The provider
 
-`LibraryProvider` has six calls:
+`LibraryProvider` has eight calls:
 
 | Call | Answer |
 |---|---|
@@ -93,9 +94,15 @@ matter (network, later), an async variant can be added next to it.
 | `scan` | every copy found (`CopyRecord`), the accounts, the `<storeUserId>` values, plus health |
 | `playtime` | the store's own play time per account and game, plus health |
 | `launch_plan` | how to start one copy and how to tell it runs (`LaunchPlan`) |
+| `launch_news` | what the store client said about a launch since a cursor (`ClientNews`) |
+| `change_stamp` | one cheap number that moves when a new scan could find something else (capability `change_stamp`) |
 
-Permissions are declared (and shown to the user under "Sources"); checking
-each host call against them comes with the plugin host.
+Permissions are declared (and shown to the user under "Sources"). A
+provider in its own process gets every host call checked against them
+(`docs/spec/plugins.md`, "Permissions"); one inside the daemon is trusted
+to keep to them. Besides `read_registry`, `known_dirs` and
+`read_store_folders` there is `read_folders` with roots (a known folder and
+a path below it), for providers that know their folders in advance.
 
 Be plain about what `ReadStoreFolders` means: the provider may read any
 path that the store's own files name, not only the store's install
@@ -401,11 +408,13 @@ Rules for the data:
 
 ### Noticing changes
 
-`SteamProvider::change_stamp(host)` (`crates/asobia-provider-steam/src/watch.rs`)
-is one number that stays the same while nothing a scan reads changes. It is not
-part of the provider contract (`LibraryProvider`): the daemon asks it of the
-Steam provider alone, to know when to scan again (`docs/spec/ipc.md`, "The
-library follows Steam"). It hashes, from listings and `stat` only (size and
+`LibraryProvider::change_stamp(host)` (Steam: `crates/asobia-provider-steam/src/watch.rs`)
+is one number that stays the same while nothing a scan reads changes. It is an
+optional call of the contract (capability `change_stamp`), so it works the same
+for a provider in its own process; the daemon asks it to know when to scan
+again (`docs/spec/ipc.md`, "The library follows Steam"). The same build gives
+the same stamp in another process, so a plugin started again does not look like
+a change. It hashes, from listings and `stat` only (size and
 change time, never file contents):
 
 - which Steam folder was found, and each library folder with whether it is
@@ -469,6 +478,8 @@ not. The loop test runs the provider twice on the fake Steam: directly,
 and through `LoopbackProvider`, which sends every call and answer, in both
 directions (core to provider, provider to host), through JSON. The
 answers must be equal, for good files, broken files and a missing Steam.
+The same comparison runs against the real plugin program
+(`docs/spec/plugins.md`, "Parity").
 
 ### The launch plan
 
@@ -566,7 +577,8 @@ for copy in report.copies.iter().filter(|c| c.kind.is_playable()) {
   `asobia-platform` (registry read included), with the rules above. Until
   then the provider was checked on a real Steam folder with a throwaway
   `std::fs` host.
-- **Permission checks** on each host call: declared only.
+- **Permission checks** on each host call: only for a provider in its own
+  process (`docs/spec/plugins.md`).
 - **Anti-cheat flag:** no local Steam file says it reliably; always
   unknown.
 - **Same folder under another name:** junctions, links (other than entry

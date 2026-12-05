@@ -1424,7 +1424,7 @@ daemon runs, a game installed, uninstalled or moved in Steam, a changed list
 of library folders and an account that signs in show up without a restart:
 
 1. **What is watched, and how.** The daemon asks the Steam provider for a
-   change stamp (`SteamProvider::change_stamp`, `docs/spec/providers.md`,
+   change stamp (`LibraryProvider::change_stamp`, `docs/spec/providers.md`,
    "Noticing changes") every 5 s: one number from listings and `stat`s of the
    few files a scan reads, no file contents. The same number as last time
    means nothing is read or scanned. A poll rather than the system's folder
@@ -1651,5 +1651,6 @@ which is always correct, only less live.
   rest of the method catalogue of the architecture plan.
 - A JSON schema of the types for plugin authors in other languages.
 - The other direction, the daemon calling a plugin process over stdio, is
-  out of scope for v1: it gets its own section or spec with the plugin host.
-  In v1 the daemon never sends requests, so a client never answers any.
+  its own protocol on the same framing and messages: `docs/spec/plugins.md`
+  (codes 5001 to 5005 are there). In v1 the daemon never sends requests to
+  a client, so a client never answers any.
