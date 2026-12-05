@@ -139,7 +139,6 @@ const PAD_ZEROS: usize = 4 * 1024 * 1024; // an 8 MiB line
 /// need, then an honest answer. The line limit is 64 MiB: the same line at
 /// the limit costs eight times as much.
 #[test]
-#[ignore = "red team: one line from a plugin costs the daemon ~32x its size in memory (2 GiB at the 64 MiB line limit)"]
 fn rt6_one_padded_host_call_costs_the_daemon_many_times_its_size() {
     let script = Arc::new(
         |mut input: Box<dyn BufRead + Send>, mut output: Box<dyn Write + Send>| {

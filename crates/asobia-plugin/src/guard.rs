@@ -24,9 +24,17 @@ use asobia_api::{
 };
 
 /// The most bytes one `read_file` may ask for through the guard, whatever
-/// the plugin asks: Steam's biggest file (`appinfo.vdf`) is capped at
-/// 512 MiB by its provider too.
-pub const MAX_READ_BYTES: u64 = 512 * 1024 * 1024;
+/// the plugin asks. The daemon holds a file answer whole while it goes out,
+/// so this bounds its memory per plugin. Steam's biggest files are its
+/// appinfo: the shards of today are at most 64 MiB each, the old single
+/// file is about 6 MiB in a library of a few hundred games (the provider
+/// inside the daemon allows it 512 MiB; through a plugin a bigger one is
+/// `too_large`, an issue of the scan).
+pub const MAX_READ_BYTES: u64 = 128 * 1024 * 1024;
+
+/// The most entries one `list_dir` may ask for through the guard (the
+/// Steam provider's own biggest listing is `userdata/`, 200 000).
+pub const MAX_LIST_ENTRIES: u32 = 200_000;
 
 /// What the granted permissions allow, resolved once per plugin start.
 #[derive(Debug, Clone, Default)]
@@ -63,7 +71,7 @@ impl Grants {
     }
 
     fn allows_path(&self, os: HostOs, path: &HostPath) -> bool {
-        if !path.is_local_absolute(os) {
+        if !path.is_local_absolute(os) || names_a_stream(os, path) {
             // The real host would refuse it too; refusing here keeps a
             // `..` from ever reaching the prefix check below.
             return false;
@@ -86,6 +94,16 @@ fn resolve_root(host: &dyn HostApi, os: HostOs, known: KnownDir, rel: &str) -> O
     let base = host.known_dir(known).ok()?;
     let root = base.join(rel);
     root.is_local_absolute(os).then(|| root.comparison_key(os))
+}
+
+/// Whether a Windows path names an alternate data stream (`file:stream`)
+/// or anything else with a `:` after the drive: never a plain file.
+fn names_a_stream(os: HostOs, path: &HostPath) -> bool {
+    os == HostOs::Windows
+        && path
+            .as_str()
+            .get(2..)
+            .is_some_and(|rest| rest.contains(':'))
 }
 
 /// Whether `key` is `root` or below it; both are comparison keys (`/`
@@ -177,7 +195,7 @@ impl HostApi for GuardedHost<'_> {
 
     fn list_dir(&self, dir: &HostPath, max_entries: u32) -> Result<Vec<DirEntry>, HostError> {
         self.check_path(dir)?;
-        self.inner.list_dir(dir, max_entries)
+        self.inner.list_dir(dir, max_entries.min(MAX_LIST_ENTRIES))
     }
 
     fn read_file(&self, path: &HostPath, max_bytes: u64) -> Result<Vec<u8>, HostError> {

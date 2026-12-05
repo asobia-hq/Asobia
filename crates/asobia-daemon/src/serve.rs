@@ -144,8 +144,10 @@ pub fn run_with_launch(
         Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
     }
     // In its own process unless the config says otherwise (`plugins.rs`).
-    let steam =
-        crate::plugins::steam_provider(&config.steam_runs, config.steam_dir.as_deref(), &log);
+    let crate::plugins::Steam {
+        provider: steam,
+        plugin: steam_plugin,
+    } = crate::plugins::steam_parts(&config.steam_runs, config.steam_dir.as_deref(), &log);
     let manual = Arc::new(ManualGames::new(
         &config.data_dir,
         store.clone(),
@@ -276,6 +278,9 @@ pub fn run_with_launch(
     let Ok(accepting) = accepting else {
         log.line("cannot start the accept thread");
         quiet.shutdown();
+        if let Some(plugin) = &steam_plugin {
+            plugin.shutdown();
+        }
         if let Some(live) = live.as_mut() {
             live.shutdown();
         }
@@ -286,6 +291,11 @@ pub fn run_with_launch(
     watch(config, &connections, &log, stop, &|| launcher.busy());
 
     stopper.stop();
+    // The plugin first: a call stuck in it would hold the library watch, and
+    // the launches' plans, until its time ran out.
+    if let Some(plugin) = &steam_plugin {
+        plugin.shutdown();
+    }
     if let Some(live) = live.as_mut() {
         live.shutdown();
     }

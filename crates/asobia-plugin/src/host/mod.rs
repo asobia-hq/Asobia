@@ -1,21 +1,33 @@
 //! The daemon's side: [`ProcessProvider`], a [`LibraryProvider`] whose
 //! answers come from a plugin process.
 //!
-//! The core calls it like any provider. Each call starts the plugin when it
-//! is not running, sends one request, serves the plugin's `host.*` calls
-//! through a [`GuardedHost`] (only what the manifest grants) and waits for
-//! the answer. The daemon never waits without end and never dies with the
-//! plugin:
+//! The core calls it like any provider. Each call takes the plugin (and
+//! starts it when it is not running), sends one request, serves the
+//! plugin's `host.*` calls through a [`GuardedHost`] (only what the
+//! manifest grants) and waits for the answer.
+//!
+//! **Nothing waits without a deadline.** Every call has one, counted from
+//! the moment it was asked (also while it waits for another call to end):
+//! [`Timing::short_call`] or [`Timing::long_call`]. Lines to the plugin go
+//! through a bounded queue and a writer thread ([`outbox`]), so a plugin
+//! that stops reading cannot block the daemon; lines from it come through
+//! a reader thread ([`reader`]) that gives up on an oversized line at once.
+//! The plugin's process is killed through its own small lock, never through
+//! the state's, so [`ProcessProvider::shutdown`] works while a call is
+//! stuck, and a kill never waits for the process to end.
 //!
 //! | The plugin | What happens |
 //! |---|---|
-//! | says nothing for [`Timing::quiet`] during a call | killed; the call fails with `provider.protocol` |
-//! | is still busy when the call's time is up ([`Timing::short_call`], [`Timing::long_call`]) | the same |
-//! | writes a line over [`Limits::max_line`], not UTF-8, not a JSON-RPC message, or an answer to another call | the same |
+//! | sends no host call and no answer for [`Timing::quiet`] (notifications do not count) | killed; the call fails with `provider.protocol` |
+//! | is still busy when the call's time is up | the same |
+//! | does not read its input until the call's time is up | the same |
+//! | writes a line over [`Limits::max_line`], not UTF-8, not a message of this protocol, or an answer to another call | the same |
+//! | answers with a result of the wrong shape | the same |
 //! | ends (crashes) | the same |
+//! | sends a host call over [`incoming::MAX_SMALL_LINE`], with unknown members or the wrong shape | that host call is answered `rpc.invalid_params`; the plugin keeps running |
 //! | answers a call with an error | the error is the call's answer; the plugin keeps running |
 //! | asks the host for more than it was granted | that host call is refused (`not_allowed`), the refusals are logged by kind |
-//! | fails [`Timing::failures`] times within [`Timing::failure_window`] | not started again for [`Timing::rest`]; calls fail at once |
+//! | fails [`Timing::failures`] times in a row | not started again for [`Timing::rest`], doubling with each further failure up to [`Timing::max_rest`]; a good answer resets it |
 //! | gets no call for [`Timing::idle_stop`] | its input is closed (it ends); killed if it does not within [`Timing::grace`] |
 //!
 //! "Killed" means [`PluginChild::kill`]: the daemon's own process code
@@ -23,10 +35,15 @@
 //! everything it started. This crate has no OS code: the program is
 //! started by a [`Spawn`] the caller gives.
 //!
-//! One call at a time: a second caller waits for the first call to end.
+//! One call at a time: a second caller waits for the first call to end, but
+//! never past its own deadline.
 
-use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+mod incoming;
+mod outbox;
+mod reader;
+
+use std::io::{self, Read, Write};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -38,20 +55,29 @@ use asobia_api::{
     ScanReport, ScanRequest,
 };
 use asobia_rpc::RpcError;
-use asobia_rpc::codec::{FrameError, LineReader};
 use asobia_rpc::error::codes as rpc_codes;
 use asobia_rpc::message::{Message, Request, RequestId, Response};
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::write::EncoderWriter;
 use serde_json::{Map, Value};
 
-use crate::guard::{Grants, GuardedHost, Refused};
+pub use incoming::MAX_SMALL_LINE;
+pub use outbox::write_file_answer;
+
+use crate::guard::{Grants, GuardedHost, MAX_READ_BYTES, Refused};
 use crate::manifest::PluginManifest;
 use crate::protocol::{self, HostInfo, InitializeParams, InitializeResult, PROTOCOL, methods};
+use incoming::Incoming;
+use outbox::{Outbox, Outgoing};
+use reader::Frame;
 
 /// The longest line the daemon reads from a plugin: a scan of a library at
 /// the provider's caps (20 000 copies, 256 accounts) is well under it.
+/// Host calls and errors have their own, much smaller limit
+/// ([`MAX_SMALL_LINE`]).
 pub const MAX_PLUGIN_LINE: usize = 64 * 1024 * 1024;
+
+/// How many bytes may wait to be written to one plugin: one file answer at
+/// the read cap, and room for small lines beside it.
+const OUTBOX_BYTES: usize = MAX_READ_BYTES as usize + 1024 * 1024;
 
 /// A started plugin program: its input, its output and the process.
 pub struct Spawned {
@@ -70,7 +96,8 @@ pub trait Spawn: Send + Sync {
 
 /// The running plugin process.
 pub trait PluginChild: Send {
-    /// Ends the plugin now, with everything it started. Harmless when it
+    /// Ends the plugin now, with everything it started. Must not wait for
+    /// it to end (it is called while other threads wait). Harmless when it
     /// has ended already.
     fn kill(&mut self);
     /// Waits up to `within` for the plugin to end by itself; true if it did.
@@ -80,11 +107,13 @@ pub trait PluginChild: Send {
 /// The clocks of a plugin. See the module docs for what each one does.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
-    /// The longest silence of the plugin while a call is open.
+    /// The longest time without a host call or an answer while a call is
+    /// open. Notifications do not count.
     pub quiet: Duration,
     /// The time `initialize` may take.
     pub start: Duration,
-    /// The time a quick call may take (health, launch plan, stamp).
+    /// The time a quick call may take (health, launch plan, stamp), from
+    /// the moment it was asked, waiting for another call included.
     pub short_call: Duration,
     /// The time a scan, the accounts or the play time may take.
     pub long_call: Duration,
@@ -92,11 +121,13 @@ pub struct Timing {
     pub idle_stop: Duration,
     /// How long a stopped plugin may take to end by itself.
     pub grace: Duration,
-    /// This many failures within `failure_window` ...
-    pub failures: usize,
-    pub failure_window: Duration,
-    /// ... and the plugin is not started again for this long.
+    /// After this many failures in a row ...
+    pub failures: u32,
+    /// ... the plugin is not started again for this long, doubling with
+    /// each further failure ...
     pub rest: Duration,
+    /// ... up to this long.
+    pub max_rest: Duration,
 }
 
 impl Default for Timing {
@@ -109,8 +140,8 @@ impl Default for Timing {
             idle_stop: Duration::from_secs(60),
             grace: Duration::from_secs(1),
             failures: 3,
-            failure_window: Duration::from_secs(60),
             rest: Duration::from_secs(30),
+            max_rest: Duration::from_secs(600),
         }
     }
 }
@@ -153,49 +184,66 @@ pub struct ProcessProvider {
     reaper: Option<JoinHandle<()>>,
 }
 
+/// The process behind its own lock: whoever must end it (a shutdown, the
+/// end of a failed call) can, without the state's lock.
+type ChildCell = Mutex<Box<dyn PluginChild>>;
+
+fn kill(child: &ChildCell) {
+    if let Ok(mut child) = child.lock() {
+        child.kill();
+    }
+}
+
 struct Shared {
     setup: PluginSetup,
     state: Mutex<State>,
-    /// Wakes the idle reaper: a call ended, or the provider is dropped.
+    /// Wakes the waiting: a call ended, a shutdown, the idle watch.
     wake: Condvar,
 }
 
 struct State {
-    running: Option<Running>,
-    /// When the last failures happened, within the failure window.
-    failures: Vec<Instant>,
+    /// The process between calls. A call takes it out and puts it back.
+    idle: Option<Running>,
+    /// A call is under way.
+    busy: bool,
+    /// The process of now (idle or in a call), to kill from outside.
+    current: Option<(u64, Arc<ChildCell>)>,
+    /// Counts the processes started; ties a kill to one of them.
+    generation: u64,
+    failures_in_a_row: u32,
     resting_until: Option<Instant>,
     last_used: Instant,
+    /// Shut down: no call and no start any more.
     closing: bool,
-}
-
-/// What the reader thread hands over.
-enum Frame {
-    Line(String),
-    TooLarge,
-    NotUtf8,
-    End,
 }
 
 /// One started plugin process.
 struct Running {
-    child: Box<dyn PluginChild>,
-    /// `None` once closed (the plugin then sees the end of its input).
-    input: Option<BufWriter<Box<dyn Write + Send>>>,
+    generation: u64,
+    child: Arc<ChildCell>,
+    outbox: Outbox,
     frames: Receiver<Frame>,
     next_id: u64,
     grants: Arc<Grants>,
 }
 
-/// Why a plugin was stopped in the middle of a call. Fixed texts for the
-/// log: never anything the plugin wrote.
-type Failure = &'static str;
-
 impl Drop for Running {
     fn drop(&mut self) {
-        self.input = None;
-        self.child.kill();
+        self.outbox.close();
+        kill(&self.child);
     }
+}
+
+/// Why a plugin was stopped. Fixed texts for the log: never anything the
+/// plugin wrote.
+type Failure = &'static str;
+
+/// How one call went.
+enum Outcome {
+    /// The plugin answered (a result or its own error): it stays.
+    Answered(Result<ProviderReply, ProviderError>),
+    /// The plugin broke a rule or the clock: it is stopped.
+    Failed(Failure),
 }
 
 impl ProcessProvider {
@@ -204,8 +252,11 @@ impl ProcessProvider {
         let shared = Arc::new(Shared {
             setup,
             state: Mutex::new(State {
-                running: None,
-                failures: Vec::new(),
+                idle: None,
+                busy: false,
+                current: None,
+                generation: 0,
+                failures_in_a_row: 0,
                 resting_until: None,
                 last_used: Instant::now(),
                 closing: false,
@@ -228,20 +279,37 @@ impl ProcessProvider {
         self.shared
             .state
             .lock()
-            .is_ok_and(|state| state.running.is_some())
+            .is_ok_and(|state| state.current.is_some())
     }
 
-    /// Stops the plugin now if it runs; the next call starts it again.
+    /// Stops the plugin if it is idle; the next call starts it again.
     pub fn stop(&self) {
-        let running = self
-            .shared
-            .state
-            .lock()
-            .ok()
-            .and_then(|mut state| state.running.take());
-        if let Some(running) = running {
+        let idle = self.shared.state.lock().ok().and_then(|mut state| {
+            let running = state.idle.take()?;
+            state.forget(running.generation);
+            Some(running)
+        });
+        if let Some(running) = idle {
             close(running, self.shared.setup.timing.grace);
         }
+    }
+
+    /// The end, for the daemon's shutdown: kills the plugin now, also in the
+    /// middle of a call (that call then fails at once), and starts none
+    /// again. Never waits for the plugin.
+    pub fn shutdown(&self) {
+        let (idle, current) = match self.shared.state.lock() {
+            Ok(mut state) => {
+                state.closing = true;
+                (state.idle.take(), state.current.take())
+            }
+            Err(_) => (None, None),
+        };
+        self.shared.wake.notify_all();
+        if let Some((_, child)) = current {
+            kill(&child);
+        }
+        drop(idle);
     }
 
     fn call(
@@ -249,6 +317,7 @@ impl ProcessProvider {
         host: &dyn HostApi,
         call: &ProviderCall,
     ) -> Result<ProviderReply, ProviderError> {
+        let asked = Instant::now();
         let Some((method, params)) = protocol::provider_request(call) else {
             return Ok(ProviderReply::Descriptor(self.descriptor()));
         };
@@ -264,30 +333,42 @@ impl ProcessProvider {
             }
             _ => timing.short_call,
         };
-        let mut state = self.shared.lock()?;
-        let outcome = self
-            .shared
-            .call_locked(&mut state, host, method, params, limit);
-        state.last_used = Instant::now();
-        drop(state);
-        self.shared.wake.notify_all();
-        match outcome? {
-            Ok(result) => match protocol::provider_reply(call, result) {
-                Ok(reply) => Ok(reply),
-                Err(_) => {
-                    // An answer of the wrong shape: the plugin and the
-                    // daemon disagree on the protocol. Stop it.
-                    let mut state = self.shared.lock()?;
-                    self.shared.fail(&mut state, "an answer of the wrong shape");
-                    Err(ProviderError::Protocol)
-                }
+        let deadline = asked + limit;
+        let mut running = self.shared.take(host, deadline)?;
+        let grants = Arc::clone(&running.grants);
+        let guarded = GuardedHost::new(host, &grants);
+        let outcome = match running.exchange(&guarded, method, params, deadline, &self.shared.setup)
+        {
+            Ok(Ok(line)) => match answer_of(call, &line) {
+                Some(reply) => Outcome::Answered(Ok(reply)),
+                None => Outcome::Failed("an answer of the wrong shape"),
             },
-            Err(error) if error.code == rpc_codes::METHOD_NOT_FOUND.code => {
-                Err(ProviderError::Unsupported)
+            Ok(Err(error)) if error.code == rpc_codes::METHOD_NOT_FOUND.code => {
+                Outcome::Answered(Err(ProviderError::Unsupported))
             }
-            Err(error) => Err(protocol::provider_error_from(&error)),
+            Ok(Err(error)) => Outcome::Answered(Err(protocol::provider_error_from(&error))),
+            Err(why) => Outcome::Failed(why),
+        };
+        self.shared.log_refusals(&guarded.refusals());
+        self.shared.give_back(running, &outcome);
+        match outcome {
+            Outcome::Answered(answer) => answer,
+            Outcome::Failed(_) => Err(ProviderError::Protocol),
         }
     }
+}
+
+/// The provider's answer in `line` (a result answer, already matched to
+/// its call), read straight into its type.
+fn answer_of(call: &ProviderCall, line: &str) -> Option<ProviderReply> {
+    let Ok(Incoming::Answer {
+        outcome: Ok(result),
+        ..
+    }) = incoming::parse(line)
+    else {
+        return None;
+    };
+    protocol::provider_reply_text(call, result.get()).ok()
 }
 
 /// The capability a call needs, if it is an optional one.
@@ -300,6 +381,15 @@ fn capability_of(call: &ProviderCall) -> Option<Capability> {
     }
 }
 
+impl State {
+    /// Forgets the process `generation` as the one of now (it was stopped).
+    fn forget(&mut self, generation: u64) {
+        if self.current.as_ref().is_some_and(|(g, _)| *g == generation) {
+            self.current = None;
+        }
+    }
+}
+
 impl Shared {
     fn log(&self, what: &str) {
         (self.setup.log)(&format!("plugin {}: {what}", self.setup.manifest.id));
@@ -309,69 +399,142 @@ impl Shared {
         self.state.lock().map_err(|_| ProviderError::Protocol)
     }
 
-    /// One call: start the plugin if needed, send, serve its host calls,
-    /// wait. `Err` when there was no answer (the plugin was stopped).
-    fn call_locked(
-        &self,
-        state: &mut State,
-        host: &dyn HostApi,
-        method: &str,
-        params: Map<String, Value>,
-        limit: Duration,
-    ) -> Result<Result<Value, RpcError>, ProviderError> {
+    /// The plugin for one call: the idle one, or a new one (started and
+    /// greeted here). Waits for another call to end, but not past
+    /// `deadline`.
+    fn take(&self, host: &dyn HostApi, deadline: Instant) -> Result<Running, ProviderError> {
+        let mut state = self.lock()?;
+        while state.busy && !state.closing {
+            let now = Instant::now();
+            if now >= deadline {
+                self.log("a call gave up waiting for the one before it");
+                return Err(ProviderError::Protocol);
+            }
+            state = self
+                .wake
+                .wait_timeout(state, deadline - now)
+                .map_err(|_| ProviderError::Protocol)?
+                .0;
+        }
+        if state.closing {
+            return Err(ProviderError::Protocol);
+        }
         if let Some(until) = state.resting_until {
             if Instant::now() < until {
                 return Err(ProviderError::Protocol);
             }
             state.resting_until = None;
         }
-        if state.running.is_none() {
-            match self.start(host) {
-                Ok(running) => state.running = Some(running),
-                Err(why) => {
-                    self.fail(state, why);
-                    return Err(ProviderError::Protocol);
-                }
-            }
+        state.busy = true;
+        state.last_used = Instant::now();
+        if let Some(running) = state.idle.take() {
+            return Ok(running);
         }
-        let Some(running) = state.running.as_mut() else {
-            return Err(ProviderError::Protocol);
-        };
-        let grants = Arc::clone(&running.grants);
-        let guarded = GuardedHost::new(host, &grants);
-        let deadline = Instant::now() + limit;
-        let outcome = running.exchange(&guarded, method, params, deadline, &self.setup);
-        self.log_refusals(&guarded.refusals());
-        match outcome {
-            Ok(answer) => Ok(answer),
+        // Started under the lock (a process start is quick), so a shutdown
+        // knows it at once; greeted without it.
+        state.generation += 1;
+        let generation = state.generation;
+        let started = self.spawn(host, generation);
+        let mut running = match started {
+            Ok(running) => running,
             Err(why) => {
-                self.fail(state, why);
+                state.busy = false;
+                self.fail(&mut state, why);
+                drop(state);
+                self.wake.notify_all();
+                return Err(ProviderError::Protocol);
+            }
+        };
+        state.current = Some((generation, Arc::clone(&running.child)));
+        drop(state);
+        let start_by = deadline.min(Instant::now() + self.setup.timing.start);
+        match self.greet(host, &mut running, start_by) {
+            Ok(()) => {
+                self.log("started");
+                Ok(running)
+            }
+            Err(why) => {
+                let mut state = self.lock()?;
+                state.busy = false;
+                state.forget(generation);
+                drop(running);
+                self.fail(&mut state, why);
+                drop(state);
+                self.wake.notify_all();
                 Err(ProviderError::Protocol)
             }
         }
     }
 
-    /// Starts the program and shakes hands.
-    fn start(&self, host: &dyn HostApi) -> Result<Running, Failure> {
+    /// Puts the plugin back after a call, or stops it after a failure.
+    fn give_back(&self, running: Running, outcome: &Outcome) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.busy = false;
+        state.last_used = Instant::now();
+        match outcome {
+            Outcome::Answered(_) if !state.closing => {
+                state.failures_in_a_row = 0;
+                state.idle = Some(running);
+            }
+            Outcome::Answered(_) => {
+                state.forget(running.generation);
+                drop(running);
+            }
+            Outcome::Failed(why) => {
+                state.forget(running.generation);
+                drop(running); // kills it
+                if !state.closing {
+                    self.fail(&mut state, why);
+                }
+            }
+        }
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    /// Starts the program with its reader and writer threads.
+    fn spawn(&self, host: &dyn HostApi, generation: u64) -> Result<Running, Failure> {
         let setup = &self.setup;
         let spawned = setup
             .spawn
             .spawn()
             .map_err(|_| "could not start its program")?;
+        let child = Arc::new(Mutex::new(spawned.child));
         let (sender, frames) = mpsc::sync_channel(1);
         let max_line = setup.limits.max_line;
         let output = spawned.output;
-        thread::Builder::new()
+        let reading = thread::Builder::new()
             .name(format!("plugin {} output", setup.manifest.id))
-            .spawn(move || read_frames(output, max_line, &sender))
-            .map_err(|_| "could not start the thread that reads it")?;
-        let mut running = Running {
-            child: spawned.child,
-            input: Some(BufWriter::new(spawned.input)),
+            .spawn(move || reader::read_frames(output, max_line, &sender));
+        let outbox = Outbox::new(
+            spawned.input,
+            OUTBOX_BYTES,
+            format!("plugin {} input", setup.manifest.id),
+        );
+        let (Ok(_), Some(outbox)) = (reading, outbox) else {
+            kill(&child);
+            return Err("could not start the threads that talk to it");
+        };
+        Ok(Running {
+            generation,
+            child,
+            outbox,
             frames,
             next_id: 0,
             grants: Arc::new(Grants::resolve(&setup.manifest.permissions, host)),
-        };
+        })
+    }
+
+    /// The handshake.
+    fn greet(
+        &self,
+        host: &dyn HostApi,
+        running: &mut Running,
+        deadline: Instant,
+    ) -> Result<(), Failure> {
+        let setup = &self.setup;
         let params = InitializeParams {
             protocol: PROTOCOL,
             host: HostInfo {
@@ -389,42 +552,44 @@ impl Shared {
         };
         let grants = Arc::clone(&running.grants);
         let guarded = GuardedHost::new(host, &grants);
-        let deadline = Instant::now() + setup.timing.start;
-        let answer = running.exchange(&guarded, methods::INITIALIZE, params, deadline, setup)?;
-        let result: InitializeResult = answer.map_err(|_| "refused to start").and_then(|v| {
-            serde_json::from_value(v).map_err(|_| "a handshake of the wrong shape")
-        })?;
+        let line = running
+            .exchange(&guarded, methods::INITIALIZE, params, deadline, setup)?
+            .map_err(|_| "refused to start")?;
+        let Ok(Incoming::Answer {
+            outcome: Ok(result),
+            ..
+        }) = incoming::parse(&line)
+        else {
+            return Err("a handshake of the wrong shape");
+        };
+        let result: InitializeResult =
+            serde_json::from_str(result.get()).map_err(|_| "a handshake of the wrong shape")?;
         if result.protocol.major != PROTOCOL.major {
             return Err("speaks another major version of the protocol");
         }
         setup
             .manifest
             .check(&result.descriptor)
-            .map_err(|_| "claims more than its manifest")?;
-        self.log("started");
-        Ok(running)
+            .map_err(|_| "claims more than its manifest")
     }
 
-    /// Stops the running plugin after a failure and counts the failure.
+    /// Counts a failure; after [`Timing::failures`] in a row the plugin
+    /// rests, longer each time.
     fn fail(&self, state: &mut State, why: Failure) {
-        if let Some(running) = state.running.take() {
-            drop(running); // kills it
-        }
         self.log(&format!("{why}; stopped"));
-        let now = Instant::now();
         let timing = self.setup.timing;
-        state
-            .failures
-            .retain(|at| now.saturating_duration_since(*at) < timing.failure_window);
-        state.failures.push(now);
-        if state.failures.len() >= timing.failures {
-            state.failures.clear();
-            state.resting_until = Some(now + timing.rest);
+        state.failures_in_a_row = state.failures_in_a_row.saturating_add(1);
+        if state.failures_in_a_row >= timing.failures {
+            let doublings = (state.failures_in_a_row - timing.failures).min(16);
+            let rest = timing
+                .rest
+                .saturating_mul(1 << doublings)
+                .min(timing.max_rest);
+            state.resting_until = Some(Instant::now() + rest);
             self.log(&format!(
-                "failed {} times within {} s; not started again for {} s",
-                timing.failures,
-                timing.failure_window.as_secs(),
-                timing.rest.as_secs()
+                "failed {} times in a row; not started again for {} s",
+                state.failures_in_a_row,
+                rest.as_secs()
             ));
         }
     }
@@ -452,16 +617,16 @@ impl Shared {
 }
 
 impl Running {
-    fn write_line(&mut self, line: &str) -> Result<(), Failure> {
-        let input = self.input.as_mut().ok_or("its input is closed")?;
-        input
-            .write_all(line.as_bytes())
-            .and_then(|()| input.write_all(b"\n"))
-            .and_then(|()| input.flush())
-            .map_err(|_| "its input broke (it ended)")
+    fn send(&self, item: Outgoing, deadline: Instant) -> Result<(), Failure> {
+        self.outbox.push(item, deadline).map_err(|why| match why {
+            outbox::Refused::Full => "it does not read its input",
+            outbox::Refused::Broken => "its input broke (it ended)",
+        })
     }
 
-    /// Sends one request and serves the plugin until its answer comes.
+    /// Sends one request and serves the plugin until its answer comes. The
+    /// answer is the whole line (a result: read it with
+    /// [`incoming::parse`]) or the plugin's error.
     fn exchange(
         &mut self,
         host: &GuardedHost<'_>,
@@ -469,7 +634,7 @@ impl Running {
         params: Map<String, Value>,
         deadline: Instant,
         setup: &PluginSetup,
-    ) -> Result<Result<Value, RpcError>, Failure> {
+    ) -> Result<Result<String, RpcError>, Failure> {
         self.next_id += 1;
         let id = RequestId::Number(i128::from(self.next_id));
         let request = Message::Request(Request {
@@ -477,125 +642,104 @@ impl Running {
             method: method.to_owned(),
             params,
         });
-        self.write_line(&request.to_line())?;
+        self.send(Outgoing::Line(request.to_line()), deadline)?;
+        // Only a host call or an answer is progress; notifications are not.
+        let mut progress = Instant::now();
         loop {
             let now = Instant::now();
             if now >= deadline {
                 return Err("the call took too long");
             }
-            let wait = setup.timing.quiet.min(deadline - now);
-            let line = match self.frames.recv_timeout(wait) {
+            let quiet_end = progress + setup.timing.quiet;
+            if now >= quiet_end {
+                return Err("silent in the middle of a call");
+            }
+            let line = match self.frames.recv_timeout(deadline.min(quiet_end) - now) {
                 Ok(Frame::Line(line)) => line,
                 Ok(Frame::TooLarge) => return Err("a line over the limit"),
                 Ok(Frame::NotUtf8) => return Err("a line that is not UTF-8"),
                 Ok(Frame::End) | Err(RecvTimeoutError::Disconnected) => {
                     return Err("it ended in the middle of a call");
                 }
-                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                    return Err("the call took too long");
-                }
-                Err(RecvTimeoutError::Timeout) => return Err("silent in the middle of a call"),
+                Err(RecvTimeoutError::Timeout) => continue,
             };
-            match Message::parse(&line) {
-                Ok(Message::Response(Response {
-                    id: Some(got),
-                    outcome,
-                })) if got == id => {
-                    return Ok(outcome);
+            let request = match incoming::parse(&line) {
+                Ok(Incoming::Answer { id: got, outcome }) if got == id => {
+                    return Ok(match outcome {
+                        Ok(_) => Ok(line),
+                        Err(error) => Err(error),
+                    });
                 }
-                Ok(Message::Request(request)) => self.serve_host(host, request)?,
-                // The protocol has no notifications from the plugin yet;
-                // a newer plugin's are ignored.
-                Ok(Message::Notification(_)) => {}
-                Ok(Message::Response(_)) => return Err("an answer to another call"),
-                Err(_) => return Err("a line that is not a protocol message"),
-            }
+                Ok(Incoming::Answer { .. }) => return Err("an answer to another call"),
+                Ok(Incoming::Notification) => continue,
+                Ok(Incoming::Request { id, method, params }) => {
+                    let small = line.len() <= MAX_SMALL_LINE;
+                    let call = if small {
+                        protocol::host_call_text(&method, params.map_or("{}", |p| p.get()))
+                            .map_err(|e| e.to_rpc(&method))
+                    } else {
+                        Err(RpcError::new(rpc_codes::INVALID_PARAMS).with("reason", "too_large"))
+                    };
+                    (id, call)
+                }
+                Err(()) => return Err("a line that is not a protocol message"),
+            };
+            drop(line);
+            progress = Instant::now();
+            let (id, call) = request;
+            self.serve_host(host, id, call, deadline)?;
         }
     }
 
     /// Answers one `host.*` request of the plugin.
-    fn serve_host(&mut self, host: &GuardedHost<'_>, request: Request) -> Result<(), Failure> {
-        let call = match protocol::host_call(&request.method, &request.params) {
-            Ok(call) => call,
-            Err(error) => {
-                let response = Message::Response(Response {
-                    id: Some(request.id),
-                    outcome: Err(error.to_rpc(&request.method)),
-                });
-                return self.write_line(&response.to_line());
+    fn serve_host(
+        &self,
+        host: &GuardedHost<'_>,
+        id: RequestId,
+        call: Result<HostCall, RpcError>,
+        deadline: Instant,
+    ) -> Result<(), Failure> {
+        let outcome = match call {
+            Ok(HostCall::ReadFile { path, max_bytes }) => {
+                return match host.read_file(&path, max_bytes) {
+                    Ok(bytes) => self.send(Outgoing::File { id, bytes }, deadline),
+                    Err(error) => self.answer(id, Err(protocol::host_error(error)), deadline),
+                };
             }
+            Ok(call) => match serve_host_call(host, &call) {
+                Ok(reply) => Ok(protocol::host_result(&reply)),
+                Err(error) => Err(protocol::host_error(error)),
+            },
+            Err(error) => Err(error),
         };
-        if let HostCall::ReadFile { path, max_bytes } = &call {
-            return match host.read_file(path, *max_bytes) {
-                Ok(bytes) => self.write_file_answer(&request.id, &bytes),
-                Err(error) => self.answer(request.id, Err(protocol::host_error(error))),
-            };
-        }
-        let outcome = match serve_host_call(host, &call) {
-            Ok(reply) => Ok(protocol::host_result(&reply)),
-            Err(error) => Err(protocol::host_error(error)),
-        };
-        self.answer(request.id, outcome)
+        self.answer(id, outcome, deadline)
     }
 
-    fn answer(&mut self, id: RequestId, outcome: Result<Value, RpcError>) -> Result<(), Failure> {
+    fn answer(
+        &self,
+        id: RequestId,
+        outcome: Result<Value, RpcError>,
+        deadline: Instant,
+    ) -> Result<(), Failure> {
         let response = Message::Response(Response {
             id: Some(id),
             outcome,
         });
-        self.write_line(&response.to_line())
-    }
-
-    /// The answer to `host.read_file`, written straight into the pipe: the
-    /// file's base64 never sits whole in the daemon's memory.
-    fn write_file_answer(&mut self, id: &RequestId, bytes: &[u8]) -> Result<(), Failure> {
-        let input = self.input.as_mut().ok_or("its input is closed")?;
-        write_file_answer(input, id, bytes).map_err(|_| "its input broke (it ended)")
-    }
-}
-
-/// `{"jsonrpc":"2.0","id":<id>,"result":"<base64>"}` and a line break.
-/// The same line `protocol::host_result` would make, without holding the
-/// whole base64 text.
-pub fn write_file_answer(out: &mut impl Write, id: &RequestId, bytes: &[u8]) -> io::Result<()> {
-    let id = match id {
-        RequestId::Number(n) => n.to_string(),
-        RequestId::Text(text) => serde_json::to_string(text).map_err(io::Error::other)?,
-    };
-    write!(out, r#"{{"jsonrpc":"2.0","id":{id},"result":""#)?;
-    {
-        let mut encoder = EncoderWriter::new(&mut *out, &BASE64);
-        encoder.write_all(bytes)?;
-        encoder.finish()?;
-    }
-    out.write_all(b"\"}\n")?;
-    out.flush()
-}
-
-/// The reader thread: lines from the plugin's output, until it ends or the
-/// daemon stops listening.
-fn read_frames(output: Box<dyn Read + Send>, max_line: usize, sender: &SyncSender<Frame>) {
-    let mut reader = LineReader::new(BufReader::new(output), max_line);
-    loop {
-        let (frame, last) = match reader.read_frame() {
-            Ok(Some(line)) => (Frame::Line(line), false),
-            Ok(None) => (Frame::End, true),
-            Err(FrameError::TooLarge { .. }) => (Frame::TooLarge, true),
-            Err(FrameError::NotUtf8) => (Frame::NotUtf8, true),
-            Err(_) => (Frame::End, true),
-        };
-        if sender.send(frame).is_err() || last {
-            return;
-        }
+        self.send(Outgoing::Line(response.to_line()), deadline)
     }
 }
 
 /// Closes the plugin's input (it ends by itself), then kills it if it did
 /// not within `grace`.
-fn close(mut running: Running, grace: Duration) {
-    running.input = None;
-    if !running.child.wait(grace) {
-        running.child.kill();
+fn close(running: Running, grace: Duration) {
+    running.outbox.close();
+    let ended = running
+        .child
+        .lock()
+        .map(|mut child| child.wait(grace))
+        .unwrap_or(false);
+    if !ended {
+        kill(&running.child);
     }
 }
 
@@ -608,10 +752,13 @@ fn reap_idle(shared: &Shared) {
         if state.closing {
             return;
         }
-        let idle = state.last_used.elapsed();
+        let idle_for = state.last_used.elapsed();
         let stop_after = shared.setup.timing.idle_stop;
-        if state.running.is_some() && idle >= stop_after {
-            let running = state.running.take();
+        if state.idle.is_some() && idle_for >= stop_after {
+            let running = state.idle.take();
+            if let Some(running) = &running {
+                state.forget(running.generation);
+            }
             drop(state);
             if let Some(running) = running {
                 shared.log("stopped: no call for a while");
@@ -623,8 +770,8 @@ fn reap_idle(shared: &Shared) {
             };
             continue;
         }
-        let wait = if state.running.is_some() {
-            stop_after.saturating_sub(idle)
+        let wait = if state.idle.is_some() {
+            stop_after.saturating_sub(idle_for)
         } else {
             // Nothing to stop: sleep until a call wakes us.
             Duration::from_secs(3600)
@@ -641,19 +788,11 @@ fn reap_idle(shared: &Shared) {
 
 impl Drop for ProcessProvider {
     fn drop(&mut self) {
-        let running = match self.shared.state.lock() {
-            Ok(mut state) => {
-                state.closing = true;
-                state.running.take()
-            }
-            Err(_) => None,
-        };
-        self.shared.wake.notify_all();
+        // A graceful end for an idle plugin, then the hard one.
+        self.stop();
+        self.shutdown();
         if let Some(reaper) = self.reaper.take() {
             let _ = reaper.join();
-        }
-        if let Some(running) = running {
-            close(running, self.shared.setup.timing.grace);
         }
     }
 }

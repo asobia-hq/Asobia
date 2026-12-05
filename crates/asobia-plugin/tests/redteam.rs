@@ -134,7 +134,7 @@ fn timing() -> Timing {
         idle_stop: Duration::from_secs(60),
         grace: Duration::from_millis(200),
         failures: 3,
-        failure_window: Duration::from_secs(60),
+        max_rest: Duration::from_secs(600),
         rest: Duration::from_secs(60),
     }
 }
@@ -249,7 +249,6 @@ fn within<T: Send + 'static>(bound: Duration, f: impl FnOnce() -> T + Send + 'st
 /// and the provider's `Drop` (so the daemon's shutdown, which joins the
 /// library watch) all wait for ever.
 #[test]
-#[ignore = "red team: a plugin that stops reading its input hangs the daemon for ever (no write timeout)"]
 fn rt1_a_plugin_that_never_reads_its_input_hangs_the_daemon() {
     let rig = rig(
         timing(),
@@ -296,7 +295,6 @@ fn rt1_a_plugin_that_never_reads_its_input_hangs_the_daemon() {
 /// Also what a plugin that reads slowly (a byte a second) does: the
 /// deadline is never looked at while an answer is being written.
 #[test]
-#[ignore = "red team: a plugin that does not read a file answer hangs the daemon for ever"]
 fn rt2_a_plugin_that_does_not_read_a_file_answer_hangs_the_daemon() {
     let rig = rig(
         timing(),
@@ -331,7 +329,6 @@ fn rt2_a_plugin_that_does_not_read_a_file_answer_hangs_the_daemon() {
 /// launch plan asked meanwhile waits up to 5 min + 60 s, with the window
 /// showing "starting".
 #[test]
-#[ignore = "red team: notifications reset the quiet time; a hostile scan holds every other call up to the long limit"]
 fn rt3_a_dripping_scan_holds_a_short_call_for_the_long_limit() {
     let rig = rig(
         timing(),
@@ -369,7 +366,9 @@ fn rt3_a_dripping_scan_holds_a_short_call_for_the_long_limit() {
     let stamp = rig.provider.change_stamp(&fake_computer());
     let waited = started.elapsed();
     assert_eq!(scan.join().unwrap(), Err(ProviderError::Protocol));
-    assert!(rig.log_has("the call took too long"));
+    // Fixed: notifications are not progress, so the quiet time ends the
+    // dripping scan.
+    assert!(rig.log_has("silent in the middle of a call"));
     assert_eq!(stamp, Ok(1));
     // The short call's own limit is 1 s; the scan's long limit is 3 s.
     assert!(
@@ -407,7 +406,9 @@ fn held_a_line_without_end_is_stopped_by_the_quiet_time() {
     }
     assert_eq!(outcome, Some(Err(ProviderError::Protocol)));
     assert!(started.elapsed() < Duration::from_secs(3));
-    assert!(rig.log_has("silent in the middle of a call"));
+    // Since the reader gives up at the limit, the line ends the plugin as
+    // soon as it passes 64 MiB (or the quiet time, whichever comes first).
+    assert!(rig.log_has("a line over the limit") || rig.log_has("silent in the middle of a call"));
 }
 
 /// Duplicate ids, text ids and refused calls in a storm: each is answered,

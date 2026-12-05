@@ -202,7 +202,7 @@ fn quick() -> Timing {
         idle_stop: Duration::from_secs(60),
         grace: Duration::from_millis(200),
         failures: 3,
-        failure_window: Duration::from_secs(60),
+        max_rest: Duration::from_secs(600),
         rest: Duration::from_secs(60),
     }
 }
@@ -387,7 +387,35 @@ fn a_plugin_that_keeps_talking_is_stopped_at_the_call_limit() {
         Limits::default(),
         after_hello(PROTOCOL, descriptor(), |input, output, killed| {
             let _ = read_request(input);
-            // Lines the host ignores, forever: never silent, never done.
+            // Host calls, forever: never silent, never done.
+            let mut n = 0u64;
+            while !killed.load(Ordering::Acquire) {
+                n += 1;
+                let call = format!(
+                    r#"{{"jsonrpc":"2.0","id":{n},"method":"host.known_dir","params":{{"which":"home"}}}}"#
+                );
+                if writeln!(output, "{call}").is_err() {
+                    return;
+                }
+                let mut answer = String::new();
+                if input.read_line(&mut answer).unwrap_or(0) == 0 {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }),
+    );
+    assert_stopped_with(&rig, "the call took too long");
+}
+
+#[test]
+fn notifications_are_not_progress() {
+    let rig = rig(after_hello(
+        PROTOCOL,
+        descriptor(),
+        |input, output, killed| {
+            let _ = read_request(input);
+            // Lines the host ignores: the quiet time still runs out.
             while !killed.load(Ordering::Acquire) {
                 if writeln!(
                     output,
@@ -399,9 +427,9 @@ fn a_plugin_that_keeps_talking_is_stopped_at_the_call_limit() {
                 }
                 thread::sleep(Duration::from_millis(20));
             }
-        }),
-    );
-    assert_stopped_with(&rig, "the call took too long");
+        },
+    ));
+    assert_stopped_with(&rig, "silent in the middle of a call");
 }
 
 #[test]
@@ -537,7 +565,7 @@ fn after_three_failures_it_rests_and_calls_fail_at_once() {
         );
     }
     assert_eq!(rig.spawned(), 3);
-    assert!(rig.log_has("failed 3 times within 60 s; not started again for 60 s"));
+    assert!(rig.log_has("failed 3 times in a row; not started again for 60 s"));
     let started = Instant::now();
     assert_eq!(
         rig.provider.change_stamp(&host),
@@ -632,4 +660,40 @@ fn the_plugin_side_ends_cleanly_on_shutdown_and_on_the_end_of_input() {
         serve(&b"nonsense\n"[..], &mut out, |_| Ok(Reader)),
         GuestEnd::Broken(_)
     ));
+}
+
+#[test]
+fn shutdown_ends_a_stuck_call_at_once_and_starts_nothing_again() {
+    let mut timing = quick();
+    // Long clocks: only the shutdown can end this call early.
+    timing.quiet = Duration::from_secs(30);
+    timing.short_call = Duration::from_secs(30);
+    let rig = Arc::new(rig_with(
+        timing,
+        Limits::default(),
+        after_hello(PROTOCOL, descriptor(), |input, _output, killed| {
+            let _ = read_request(input);
+            hang_until_killed(killed);
+        }),
+    ));
+    let calling = Arc::clone(&rig);
+    let call = thread::spawn(move || calling.provider.change_stamp(&fake_computer()));
+    thread::sleep(Duration::from_millis(300));
+    assert!(rig.provider.is_running());
+    let asked = Instant::now();
+    rig.provider.shutdown();
+    assert!(
+        asked.elapsed() < Duration::from_millis(200),
+        "shutdown does not wait"
+    );
+    assert_eq!(call.join().unwrap(), Err(ProviderError::Protocol));
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "the stuck call ended"
+    );
+    assert_eq!(
+        rig.provider.change_stamp(&fake_computer()),
+        Err(ProviderError::Protocol)
+    );
+    assert_eq!(rig.spawned(), 1, "nothing started after the shutdown");
 }

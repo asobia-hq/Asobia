@@ -41,6 +41,23 @@ pub fn steam_provider(
     steam_dir: Option<&Path>,
     log: &Arc<Log>,
 ) -> Arc<dyn LibraryProvider> {
+    steam_parts(runs, steam_dir, log).provider
+}
+
+/// The Steam provider, and its plugin when it runs as one: the daemon's
+/// shutdown ends the plugin first ([`ProcessProvider::shutdown`]), so a
+/// stuck plugin never holds the daemon up.
+pub struct Steam {
+    pub provider: Arc<dyn LibraryProvider>,
+    pub plugin: Option<Arc<ProcessProvider>>,
+}
+
+/// [`steam_provider`] with the plugin's handle.
+pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -> Steam {
+    let inside = |provider: SteamProvider| Steam {
+        provider: Arc::new(provider),
+        plugin: None,
+    };
     let steam_dir = match steam_dir.map(|dir| dir.to_str()) {
         None => None,
         Some(Some(dir)) => Some(HostPath::new(dir)),
@@ -55,17 +72,17 @@ pub fn steam_provider(
     let dir = match runs {
         SteamRuns::InProcess => {
             log.line("steam: the provider runs inside the daemon (ASOBIA_STEAM_PROVIDER)");
-            return Arc::new(in_process);
+            return inside(in_process);
         }
         SteamRuns::Plugin { dir } => dir.clone().or_else(own_folder),
     };
     let Some(program) = dir.map(|dir| dir.join(program_file(STEAM_PLUGIN_PROGRAM))) else {
         log.line("steam: the daemon's own folder is unknown; the provider runs inside the daemon");
-        return Arc::new(in_process);
+        return inside(in_process);
     };
     if !program.is_file() {
         log.line("steam: the plugin program is not there; the provider runs inside the daemon");
-        return Arc::new(in_process);
+        return inside(in_process);
     }
     log.line("steam: the provider runs in its own process");
     let mut settings = Map::new();
@@ -73,7 +90,7 @@ pub fn steam_provider(
         settings.insert(STEAM_DIR_SETTING.into(), Value::String(dir.into_string()));
     }
     let line_log = Arc::clone(log);
-    Arc::new(ProcessProvider::new(PluginSetup {
+    let plugin = Arc::new(ProcessProvider::new(PluginSetup {
         manifest: steam_manifest(&in_process),
         settings,
         host_name: SERVER_NAME.into(),
@@ -85,7 +102,11 @@ pub fn steam_provider(
         log: Arc::new(move |line: &str| line_log.line(line)),
         timing: Timing::default(),
         limits: Limits::default(),
-    }))
+    }));
+    Steam {
+        provider: Arc::clone(&plugin) as Arc<dyn LibraryProvider>,
+        plugin: Some(plugin),
+    }
 }
 
 /// The Steam plugin's manifest: exactly what the built-in provider declares
@@ -129,8 +150,8 @@ impl Spawn for ProgramSpawn {
         let (process, pipes) = PluginProcess::spawn(&self.program, &self.args, PLUGIN_MEMORY_LIMIT)
             .map_err(io::Error::other)?;
         Ok(Spawned {
-            input: Box::new(pipes.input),
-            output: Box::new(pipes.output),
+            input: pipes.input,
+            output: pipes.output,
             child: Box::new(ProgramChild(process)),
         })
     }
@@ -210,8 +231,8 @@ mod tests {
                     .map_err(io::Error::other)?;
             self.pids.lock().unwrap().push(process.id());
             Ok(Spawned {
-                input: Box::new(pipes.input),
-                output: Box::new(pipes.output),
+                input: pipes.input,
+                output: pipes.output,
                 child: Box::new(ProgramChild(process)),
             })
         }

@@ -137,39 +137,46 @@ pub struct StampResult {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CopyParams {
     copy: CopyRecord,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NewsParams {
     copy: CopyRecord,
     since: Option<ClientCursor>,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct KnownDirParams {
     which: KnownDir,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PathParams {
     path: asobia_api::HostPath,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ListDirParams {
     dir: asobia_api::HostPath,
     max_entries: u32,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReadFileParams {
     path: asobia_api::HostPath,
     max_bytes: u64,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RegistryParams {
     key: RegistryKey,
 }
@@ -282,6 +289,24 @@ pub fn provider_result(reply: &ProviderReply) -> Value {
     value.unwrap_or(Value::Null)
 }
 
+/// The `result` of a provider call, as its JSON text, straight into the
+/// answer's own type: no tree in between. What the daemon uses.
+pub fn provider_reply_text(call: &ProviderCall, result: &str) -> Result<ProviderReply, WireError> {
+    fn read<T: DeserializeOwned>(text: &str) -> Result<T, WireError> {
+        serde_json::from_str(text).map_err(|_| WireError::BadResult)
+    }
+    Ok(match call {
+        ProviderCall::Descriptor => ProviderReply::Descriptor(read(result)?),
+        ProviderCall::Health => ProviderReply::Health(read(result)?),
+        ProviderCall::Accounts => ProviderReply::Accounts(read(result)?),
+        ProviderCall::Scan(_) => ProviderReply::Scan(read(result)?),
+        ProviderCall::Playtime => ProviderReply::Playtime(read(result)?),
+        ProviderCall::LaunchPlan(_) => ProviderReply::LaunchPlan(read(result)?),
+        ProviderCall::LaunchNews { .. } => ProviderReply::LaunchNews(read(result)?),
+        ProviderCall::ChangeStamp => ProviderReply::ChangeStamp(read::<StampResult>(result)?.stamp),
+    })
+}
+
 /// The `result` of a provider call back into the answer it stands for.
 pub fn provider_reply(call: &ProviderCall, result: Value) -> Result<ProviderReply, WireError> {
     Ok(match call {
@@ -333,30 +358,41 @@ pub fn host_request(call: &HostCall) -> Option<(&'static str, Map<String, Value>
 
 /// A `host.*` request back into a call.
 pub fn host_call(method: &str, params: &Map<String, Value>) -> Result<HostCall, WireError> {
+    let text = serde_json::to_string(params).map_err(|_| WireError::BadParams)?;
+    host_call_text(method, &text)
+}
+
+/// A `host.*` request back into a call, its params read straight from
+/// their JSON text into their own type (no tree; unknown members refused).
+/// What the daemon uses on a plugin's lines.
+pub fn host_call_text(method: &str, params: &str) -> Result<HostCall, WireError> {
     use methods::*;
+    fn read<T: DeserializeOwned>(params: &str) -> Result<T, WireError> {
+        serde_json::from_str(params).map_err(|_| WireError::BadParams)
+    }
     Ok(match method {
         HOST_KNOWN_DIR => HostCall::KnownDir {
-            which: from_params::<KnownDirParams>(params)?.which,
+            which: read::<KnownDirParams>(params)?.which,
         },
         HOST_STAT => HostCall::Stat {
-            path: from_params::<PathParams>(params)?.path,
+            path: read::<PathParams>(params)?.path,
         },
         HOST_LIST_DIR => {
-            let p: ListDirParams = from_params(params)?;
+            let p: ListDirParams = read(params)?;
             HostCall::ListDir {
                 dir: p.dir,
                 max_entries: p.max_entries,
             }
         }
         HOST_READ_FILE => {
-            let p: ReadFileParams = from_params(params)?;
+            let p: ReadFileParams = read(params)?;
             HostCall::ReadFile {
                 path: p.path,
                 max_bytes: p.max_bytes,
             }
         }
         HOST_READ_REGISTRY => HostCall::ReadRegistry {
-            key: from_params::<RegistryParams>(params)?.key,
+            key: read::<RegistryParams>(params)?.key,
         },
         _ => return Err(WireError::UnknownMethod),
     })
@@ -396,6 +432,11 @@ pub fn host_reply(call: &HostCall, result: Value) -> Result<HostReply, WireError
             let Value::String(text) = result else {
                 return Err(WireError::BadResult);
             };
+            // Checked before decoding: a text too long for `max_bytes` is
+            // refused without making the bytes.
+            if text.len() as u64 > base64_len(*max_bytes) {
+                return Err(WireError::BadResult);
+            }
             let bytes = BASE64.decode(text).map_err(|_| WireError::BadResult)?;
             if bytes.len() as u64 > *max_bytes {
                 return Err(WireError::BadResult);
@@ -406,6 +447,11 @@ pub fn host_reply(call: &HostCall, result: Value) -> Result<HostReply, WireError
             HostReply::ReadRegistry(from_result::<Option<RegistryValue>>(result)?)
         }
     })
+}
+
+/// The length of the padded base64 text of `bytes` bytes.
+pub fn base64_len(bytes: u64) -> u64 {
+    bytes.div_ceil(3).saturating_mul(4)
 }
 
 // ----- errors ----------------------------------------------------------------

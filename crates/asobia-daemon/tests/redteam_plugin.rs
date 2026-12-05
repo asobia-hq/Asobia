@@ -222,8 +222,8 @@ mod processes {
                 PluginProcess::spawn(&self.program, &self.args, PLUGIN_MEMORY_LIMIT)
                     .map_err(io::Error::other)?;
             Ok(Spawned {
-                input: Box::new(pipes.input),
-                output: Box::new(pipes.output),
+                input: pipes.input,
+                output: pipes.output,
                 child: Box::new(Child(process)),
             })
         }
@@ -268,7 +268,6 @@ mod processes {
     /// its input. The daemon's thread blocks writing the answers; the Job
     /// Object would end the plugin, but nobody gets to call `kill`.
     #[test]
-    #[ignore = "red team: a real plugin that stops reading its input hangs the daemon for ever"]
     fn rt1_real_a_plugin_that_never_reads_its_input_hangs_the_daemon() {
         if asobia_platform::host_os() != asobia_api::HostOs::Windows {
             return;
