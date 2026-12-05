@@ -37,7 +37,7 @@ use asobia_store::Store;
 use crate::config::Config;
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
 use crate::library::{Library, sync_steam};
-use crate::live::{Live, LiveTiming, NO_STAMP, SteamWorld, steam_stamp};
+use crate::live::{Live, LiveTiming, SteamWorld, steam_stamp};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
@@ -284,7 +284,7 @@ pub fn run_with_launch(
             plugin.shutdown();
         }
         if let Some(live) = live.as_mut() {
-            live.shutdown();
+            live.shutdown(CLOSE_WAIT);
         }
         let _ = store.close();
         return Outcome::Failed("daemon.thread");
@@ -298,8 +298,12 @@ pub fn run_with_launch(
     if let Some(plugin) = &steam_plugin {
         plugin.shutdown();
     }
-    if let Some(live) = live.as_mut() {
-        live.shutdown();
+    if let Some(live) = live.as_mut()
+        && !live.shutdown(CLOSE_WAIT)
+    {
+        log.line(
+            "the library watch did not end in time (a scan held by a disk?); stopping without it",
+        );
     }
     if !launcher.stop_all(CLOSE_WAIT) {
         log.line("stopping while a launch did not let go of its game in time");
@@ -465,7 +469,7 @@ pub(crate) fn scan_steam(
 )]
 fn spawn_scan(
     store: Store,
-    (steam, first_stamp): (Arc<dyn LibraryProvider>, Arc<OnceLock<u64>>),
+    (steam, first_stamp): (Arc<dyn LibraryProvider>, Arc<OnceLock<Option<u64>>>),
     host: LocalHost,
     manual: Arc<ManualGames>,
     library: Arc<Library>,
@@ -480,9 +484,7 @@ fn spawn_scan(
         .name("steam scan".into())
         .spawn(move || {
             let stamp = steam_stamp(steam.as_ref(), &host);
-            // A failed first scan leaves the watch nothing seen: it scans again.
             let scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
-            let _ = first_stamp.set(if scanned { stamp } else { NO_STAMP });
             // The games added by hand (the games file), and their old icons.
             match manual.sync(&scan_library) {
                 Ok(s) => scan_log.line(&format!(
@@ -497,10 +499,19 @@ fn spawn_scan(
                 Err(e) => scan_log.line(&format!("games added by hand: not read: {}", e.key())),
             }
             note_known_saves(&store, &data_dir, &sources, &scan_library);
-            match scan_library.refresh() {
-                Ok(n) => scan_log.line(&format!("library: {n} games")),
-                Err(e) => scan_log.line(&format!("cannot read the library: {}", e.key())),
-            }
+            let refreshed = match scan_library.refresh() {
+                Ok(n) => {
+                    scan_log.line(&format!("library: {n} games"));
+                    true
+                }
+                Err(e) => {
+                    scan_log.line(&format!("cannot read the library: {}", e.key()));
+                    false
+                }
+            };
+            // The stamp counts as seen only once the scan is in the store and the view: a
+            // failed one leaves the watch nothing seen, so it scans again.
+            let _ = first_stamp.set(stamp.filter(|_| scanned && refreshed));
             scan_library.mark_ready();
             after();
         });

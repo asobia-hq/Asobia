@@ -1019,7 +1019,12 @@ fn copies_of_a_game_no_longer_in_the_library_can_be_put_back() {
     // longer name the game.
     let save = s.steam.join("userdata/1001/10/remote/slot1.sav");
     write(&save, "level 1");
-    add_rules(&s, "steam-10", "Fake Ten", &["<root>/userdata/1001/10/remote/*.sav"]);
+    add_rules(
+        &s,
+        "steam-10",
+        "Fake Ten",
+        &["<root>/userdata/1001/10/remote/*.sav"],
+    );
     let fake = FakeGame::default();
     let (stop_flag, daemon) = start(&s, fake.world());
     let (client, events) = connect(&s.config.channel);

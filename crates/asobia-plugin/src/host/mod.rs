@@ -407,6 +407,7 @@ impl Shared {
         while state.busy && !state.closing {
             let now = Instant::now();
             if now >= deadline {
+                drop(state);
                 self.log("a call gave up waiting for the one before it");
                 return Err(ProviderError::Protocol);
             }
@@ -430,18 +431,30 @@ impl Shared {
         if let Some(running) = state.idle.take() {
             return Ok(running);
         }
-        // Started under the lock (a process start is quick), so a shutdown
-        // knows it at once; greeted without it.
+        // Started and greeted without the lock: a slow start (a scanner
+        // looking at the new program) never holds up a shutdown. The slot is
+        // ours meanwhile (`busy`); the shutdown learns of the process when it
+        // is registered just below, or kills it there if it came first.
         state.generation += 1;
         let generation = state.generation;
+        drop(state);
         let started = self.spawn(host, generation);
+        let mut state = self.lock()?;
         let mut running = match started {
-            Ok(running) => running,
+            Ok(running) if !state.closing => running,
+            Ok(running) => {
+                state.busy = false;
+                drop(state);
+                drop(running); // kills it
+                self.wake.notify_all();
+                return Err(ProviderError::Protocol);
+            }
             Err(why) => {
                 state.busy = false;
-                self.fail(&mut state, why);
+                let lines = self.fail(&mut state, why);
                 drop(state);
                 self.wake.notify_all();
+                self.log_all(&lines);
                 return Err(ProviderError::Protocol);
             }
         };
@@ -457,10 +470,11 @@ impl Shared {
                 let mut state = self.lock()?;
                 state.busy = false;
                 state.forget(generation);
-                drop(running);
-                self.fail(&mut state, why);
+                let lines = self.fail(&mut state, why);
                 drop(state);
+                drop(running); // kills it
                 self.wake.notify_all();
+                self.log_all(&lines);
                 Err(ProviderError::Protocol)
             }
         }
@@ -471,6 +485,7 @@ impl Shared {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
+        let mut lines = Vec::new();
         state.busy = false;
         state.last_used = Instant::now();
         match outcome {
@@ -484,14 +499,15 @@ impl Shared {
             }
             Outcome::Failed(why) => {
                 state.forget(running.generation);
-                drop(running); // kills it
+                drop(running); // kills it (no wait)
                 if !state.closing {
-                    self.fail(&mut state, why);
+                    lines = self.fail(&mut state, why);
                 }
             }
         }
         drop(state);
         self.wake.notify_all();
+        self.log_all(&lines);
     }
 
     /// Starts the program with its reader and writer threads.
@@ -573,10 +589,17 @@ impl Shared {
             .map_err(|_| "claims more than its manifest")
     }
 
+    fn log_all(&self, lines: &[String]) {
+        for line in lines {
+            self.log(line);
+        }
+    }
+
     /// Counts a failure; after [`Timing::failures`] in a row the plugin
-    /// rests, longer each time.
-    fn fail(&self, state: &mut State, why: Failure) {
-        self.log(&format!("{why}; stopped"));
+    /// rests, longer each time. Returns the log lines, for the caller to
+    /// write once it let go of the state's lock.
+    fn fail(&self, state: &mut State, why: Failure) -> Vec<String> {
+        let mut lines = vec![format!("{why}; stopped")];
         let timing = self.setup.timing;
         state.failures_in_a_row = state.failures_in_a_row.saturating_add(1);
         if state.failures_in_a_row >= timing.failures {
@@ -586,12 +609,13 @@ impl Shared {
                 .saturating_mul(1 << doublings)
                 .min(timing.max_rest);
             state.resting_until = Some(Instant::now() + rest);
-            self.log(&format!(
+            lines.push(format!(
                 "failed {} times in a row; not started again for {} s",
                 state.failures_in_a_row,
                 rest.as_secs()
             ));
         }
+        lines
     }
 
     fn log_refusals(&self, refusals: &[(Refused, usize)]) {

@@ -148,7 +148,7 @@ impl Fixture {
     }
 
     fn watch(&self) -> Watch {
-        Watch::new(LiveTiming::default(), self.known)
+        Watch::new(LiveTiming::default(), Some(self.known))
     }
 
     fn titles(&self) -> Vec<String> {
@@ -177,7 +177,7 @@ impl LiveWorld for Fixture {
     fn playing(&self) -> bool {
         self.world.playing()
     }
-    fn stamp(&self) -> u64 {
+    fn stamp(&self) -> Option<u64> {
         self.looks.fetch_add(1, Ordering::Relaxed);
         self.world.stamp()
     }
