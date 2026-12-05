@@ -11,6 +11,7 @@ mod cancel;
 mod client;
 mod fakes;
 mod preflight;
+mod redteam_plugin_plans;
 mod saves_rules;
 mod sessions;
 mod tracking;
