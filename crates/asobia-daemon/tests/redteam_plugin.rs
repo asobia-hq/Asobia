@@ -48,6 +48,25 @@ impl HostApi for HomeIn {
     fn read_registry(&self, key: &RegistryKey) -> Result<Option<RegistryValue>, HostError> {
         self.real.read_registry(key)
     }
+    fn stat_within(&self, root: &HostPath, rel: &[&str]) -> Result<FsStat, HostError> {
+        self.real.stat_within(root, rel)
+    }
+    fn list_dir_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_entries: u32,
+    ) -> Result<Vec<DirEntry>, HostError> {
+        self.real.list_dir_within(root, rel, max_entries)
+    }
+    fn read_file_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        self.real.read_file_within(root, rel, max_bytes)
+    }
 }
 
 fn text(path: &Path) -> String {
@@ -86,7 +105,6 @@ fn staged(outside_name: &str) -> (tempfile::TempDir, HomeIn, Grants) {
 /// `ω`). Needs such a folder to exist; the plugin cannot make one through
 /// the host.
 #[test]
-#[ignore = "red team: the guard's lower case is not NTFS's; a Kelvin-sign twin of a granted root reads as inside"]
 fn rt7_a_kelvin_sign_twin_of_the_granted_root_is_read_as_inside() {
     if asobia_platform::host_os() != HostOs::Windows {
         return;
@@ -162,14 +180,11 @@ fn held_tricks_on_a_granted_root_stay_inside_it() {
             "{path}"
         );
     }
-    // `.. ` as the last part is the root itself to Windows (its stat is
-    // the root's); a listing of it finds nothing (`\*` is appended, and
-    // `.. ` is then a name in the middle).
+    // `.. ` as the last part was the root itself to the Win32 path rules.
+    // Beneath a root the walk is by handle, name by name, without those
+    // rules: `.. ` is a name that is not there.
     let dots = HostPath::new(format!(r"{root}\.. "));
-    assert_eq!(
-        guarded.stat(&dots).map(|s| s.kind),
-        Ok(asobia_api::EntryKind::Dir)
-    );
+    assert_eq!(guarded.stat(&dots), Err(HostError::NotFound));
     assert_eq!(guarded.list_dir(&dots, 10), Err(HostError::NotFound));
 }
 

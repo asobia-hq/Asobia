@@ -6,7 +6,7 @@
 //! | `os` | nothing (the host says it in `initialize` anyway) |
 //! | `known_dir` | [`Permission::KnownDirs`] |
 //! | `read_registry` | [`Permission::ReadRegistry`] for exactly that hive, key and value |
-//! | `stat`, `list_dir`, `read_file` | [`Permission::ReadStoreFolders`] (any local path), or a [`Permission::ReadFolders`] root the path is in |
+//! | `stat`, `list_dir`, `read_file` | [`Permission::ReadStoreFolders`] (any local path), or a [`Permission::ReadFolders`] root the path is in (walked from the root by handle) |
 //!
 //! A refused call answers [`HostError::NotAllowed`] without touching the
 //! real host. The guard counts refusals by call, so the caller can log
@@ -42,9 +42,18 @@ pub struct Grants {
     known_dirs: bool,
     registry: Vec<RegistryKey>,
     any_local_path: bool,
-    /// Comparison keys ([`HostPath::comparison_key`]) of the
-    /// [`Permission::ReadFolders`] roots that could be resolved.
-    roots: Vec<String>,
+    /// The [`Permission::ReadFolders`] roots that could be resolved, each
+    /// with its names (for the match in [`Grants::access`]).
+    roots: Vec<(HostPath, Vec<String>)>,
+}
+
+/// How the guard lets a path through.
+enum Access<'p> {
+    /// Any local path (`read_store_folders`): the host's own rules.
+    Plain,
+    /// Only beneath this root, walked by handle (`read_folders`).
+    Within(&'p HostPath, Vec<&'p str>),
+    Refused,
 }
 
 impl Grants {
@@ -60,8 +69,9 @@ impl Grants {
                 Permission::ReadStoreFolders => grants.any_local_path = true,
                 Permission::ReadFolders { roots } => {
                     for root in roots {
-                        if let Some(key) = resolve_root(host, os, root.known, &root.path) {
-                            grants.roots.push(key);
+                        if let Some(root) = resolve_root(host, os, root.known, &root.path) {
+                            let names = names(os, &root).map(str::to_owned).collect();
+                            grants.roots.push((root, names));
                         }
                     }
                 }
@@ -70,21 +80,54 @@ impl Grants {
         grants
     }
 
-    fn allows_path(&self, os: HostOs, path: &HostPath) -> bool {
+    /// How `path` may be reached, if at all.
+    ///
+    /// A `read_folders` root is matched by its names, and only to choose
+    /// the root: on Windows letters compare without case for ASCII only, so
+    /// a twin folder whose name differs in a letter Windows keeps apart
+    /// (the Kelvin sign is not `K` to NTFS) never matches. What lies beneath
+    /// is then walked by the host from the root, by handle, one plain name
+    /// at a time ([`HostApi::stat_within`]): links, `..` and other spellings
+    /// cannot lead out of it.
+    fn access<'p>(&'p self, os: HostOs, path: &'p HostPath) -> Access<'p> {
         if !path.is_local_absolute(os) || names_a_stream(os, path) {
-            // The real host would refuse it too; refusing here keeps a
-            // `..` from ever reaching the prefix check below.
-            return false;
+            // The real host would refuse it too.
+            return Access::Refused;
         }
         if self.any_local_path {
-            return true;
+            return Access::Plain;
         }
-        let key = path.comparison_key(os);
-        self.roots.iter().any(|root| is_inside(&key, root))
+        let parts: Vec<&str> = names(os, path).collect();
+        for (root, root_names) in &self.roots {
+            if parts.len() < root_names.len() {
+                continue;
+            }
+            let same = root_names.iter().zip(&parts).all(|(a, b)| match os {
+                HostOs::Windows => a.eq_ignore_ascii_case(b),
+                _ => a == b,
+            });
+            if same {
+                return Access::Within(root, parts[root_names.len()..].to_vec());
+            }
+        }
+        Access::Refused
     }
 }
 
-fn resolve_root(host: &dyn HostApi, os: HostOs, known: KnownDir, rel: &str) -> Option<String> {
+/// The names of a path: split at its separators, without empty parts and
+/// `.` (both mean nothing to the system); a drive (`C:`) is a name too.
+fn names(os: HostOs, path: &HostPath) -> impl Iterator<Item = &str> {
+    let separators: &[char] = if os == HostOs::Windows {
+        &['/', '\\']
+    } else {
+        &['/']
+    };
+    path.as_str()
+        .split(separators)
+        .filter(|part| !part.is_empty() && *part != ".")
+}
+
+fn resolve_root(host: &dyn HostApi, os: HostOs, known: KnownDir, rel: &str) -> Option<HostPath> {
     if rel
         .split('/')
         .any(|part| part == ".." || part.contains('\\'))
@@ -93,7 +136,7 @@ fn resolve_root(host: &dyn HostApi, os: HostOs, known: KnownDir, rel: &str) -> O
     }
     let base = host.known_dir(known).ok()?;
     let root = base.join(rel);
-    root.is_local_absolute(os).then(|| root.comparison_key(os))
+    root.is_local_absolute(os).then_some(root)
 }
 
 /// Whether a Windows path names an alternate data stream (`file:stream`)
@@ -104,17 +147,6 @@ fn names_a_stream(os: HostOs, path: &HostPath) -> bool {
             .as_str()
             .get(2..)
             .is_some_and(|rest| rest.contains(':'))
-}
-
-/// Whether `key` is `root` or below it; both are comparison keys (`/`
-/// separators, no trailing one except the root `/`).
-fn is_inside(key: &str, root: &str) -> bool {
-    if key == root {
-        return true;
-    }
-    let root = root.trim_end_matches('/');
-    key.strip_prefix(root)
-        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Which kind of host call was refused, for the log.
@@ -167,11 +199,18 @@ impl<'a> GuardedHost<'a> {
         Err(HostError::NotAllowed)
     }
 
-    fn check_path(&self, path: &HostPath) -> Result<(), HostError> {
-        if self.grants.allows_path(self.inner.os(), path) {
-            Ok(())
-        } else {
-            self.refuse(Refused::Path)
+    fn access<'p>(&'p self, path: &'p HostPath) -> Result<Access<'p>, HostError> {
+        match self.grants.access(self.inner.os(), path) {
+            Access::Refused => self.refuse(Refused::Path),
+            access => Ok(access),
+        }
+    }
+
+    /// A host that cannot walk beneath a root is refused, never trusted.
+    fn within<T>(&self, answer: Result<T, HostError>) -> Result<T, HostError> {
+        match answer {
+            Err(HostError::NotSupported) => self.refuse(Refused::Path),
+            other => other,
         }
     }
 }
@@ -189,23 +228,32 @@ impl HostApi for GuardedHost<'_> {
     }
 
     fn stat(&self, path: &HostPath) -> Result<FsStat, HostError> {
-        self.check_path(path)?;
-        self.inner.stat(path)
+        match self.access(path)? {
+            Access::Within(root, rel) => self.within(self.inner.stat_within(root, &rel)),
+            _ => self.inner.stat(path),
+        }
     }
 
     fn list_dir(&self, dir: &HostPath, max_entries: u32) -> Result<Vec<DirEntry>, HostError> {
-        self.check_path(dir)?;
-        self.inner.list_dir(dir, max_entries.min(MAX_LIST_ENTRIES))
+        let max_entries = max_entries.min(MAX_LIST_ENTRIES);
+        match self.access(dir)? {
+            Access::Within(root, rel) => {
+                self.within(self.inner.list_dir_within(root, &rel, max_entries))
+            }
+            _ => self.inner.list_dir(dir, max_entries),
+        }
     }
 
     fn read_file(&self, path: &HostPath, max_bytes: u64) -> Result<Vec<u8>, HostError> {
-        self.check_path(path)?;
-        if max_bytes > MAX_READ_BYTES {
-            // Not refused: the file may well be small. The cap is the
-            // host's, and a bigger file is `too_large` as usual.
-            return self.inner.read_file(path, MAX_READ_BYTES);
+        // Not refused when it asks for more: the file may well be small.
+        // The cap is the host's, and a bigger file is `too_large` as usual.
+        let max_bytes = max_bytes.min(MAX_READ_BYTES);
+        match self.access(path)? {
+            Access::Within(root, rel) => {
+                self.within(self.inner.read_file_within(root, &rel, max_bytes))
+            }
+            _ => self.inner.read_file(path, max_bytes),
         }
-        self.inner.read_file(path, max_bytes)
     }
 
     fn read_registry(&self, key: &RegistryKey) -> Result<Option<RegistryValue>, HostError> {
@@ -369,6 +417,61 @@ mod tests {
     }
 
     #[test]
+    fn a_twin_folder_in_letters_windows_keeps_apart_is_not_the_root() {
+        let mut host = host();
+        // The Kelvin sign: `k` to Unicode lower case, another letter to NTFS.
+        host.add_file(
+            "C:\\Profile\\u\\\u{212A}its\\secret.txt",
+            b"outside".to_vec(),
+        );
+        host.add_file(r"C:\Profile\u\kits\mine.txt", b"mine".to_vec());
+        let grants = Grants::resolve(
+            &[Permission::ReadFolders {
+                roots: vec![FolderRoot {
+                    known: KnownDir::Home,
+                    path: "kits".into(),
+                }],
+            }],
+            &host,
+        );
+        let guarded = GuardedHost::new(&host, &grants);
+        assert_eq!(
+            guarded
+                .read_file(&path(r"C:\Profile\u\KITS\mine.txt"), 10)
+                .unwrap(),
+            b"mine"
+        );
+        assert_eq!(
+            guarded.read_file(&path("C:\\Profile\\u\\\u{212A}its\\secret.txt"), 10),
+            Err(HostError::NotAllowed)
+        );
+        assert_eq!(
+            guarded.read_file(&path(r"C:\Profile\u\kits\mine.txt:stream"), 10),
+            Err(HostError::NotAllowed)
+        );
+    }
+
+    #[test]
+    fn a_link_beneath_a_root_is_never_followed() {
+        let mut host = host();
+        host.add_link(r"C:\Profile\u\Games\out", r"C:\Other");
+        let grants = Grants::resolve(
+            &[Permission::ReadFolders {
+                roots: vec![FolderRoot {
+                    known: KnownDir::Home,
+                    path: "Games".into(),
+                }],
+            }],
+            &host,
+        );
+        let guarded = GuardedHost::new(&host, &grants);
+        assert_eq!(
+            guarded.read_file(&path(r"C:\Profile\u\Games\out\y.dat"), 10),
+            Err(HostError::InvalidPath)
+        );
+    }
+
+    #[test]
     fn store_folders_mean_any_local_path_within_the_host_rules() {
         let host = host();
         let grants = Grants::resolve(&[Permission::ReadStoreFolders], &host);
@@ -397,13 +500,5 @@ mod tests {
                 .len(),
             16
         );
-    }
-
-    #[test]
-    fn inside_compares_whole_parts() {
-        assert!(is_inside("c:/a/b", "c:/a"));
-        assert!(is_inside("c:/a", "c:/a"));
-        assert!(!is_inside("c:/ab", "c:/a"));
-        assert!(is_inside("/x/y", "/"));
     }
 }

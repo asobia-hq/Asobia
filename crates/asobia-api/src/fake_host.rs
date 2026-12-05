@@ -272,6 +272,62 @@ impl HostApi for FakeHost {
         }
         Ok(self.registry.get(&self.registry_key(key)).cloned())
     }
+    fn stat_within(&self, root: &HostPath, rel: &[&str]) -> Result<FsStat, HostError> {
+        self.stat(&self.within(root, rel)?)
+    }
+
+    fn list_dir_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_entries: u32,
+    ) -> Result<Vec<DirEntry>, HostError> {
+        self.list_dir(&self.within(root, rel)?, max_entries)
+    }
+
+    fn read_file_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        self.read_file(&self.within(root, rel)?, max_bytes)
+    }
+}
+
+impl FakeHost {
+    /// `rel` joined under `root`, refusing names that are not plain and any
+    /// link on the way (as a real host does when it walks by handle).
+    fn within(&self, root: &HostPath, rel: &[&str]) -> Result<HostPath, HostError> {
+        let mut path = root.clone();
+        for name in rel {
+            let plain = !name.is_empty()
+                && *name != "."
+                && *name != ".."
+                && !name.contains(['/', '\\', '\0'])
+                && !(self.os == HostOs::Windows && name.contains(':'));
+            if !plain {
+                return Err(HostError::InvalidPath);
+            }
+            let entries = self.list_dir(&path, u32::MAX)?;
+            if entries
+                .iter()
+                .any(|e| e.kind == EntryKind::Link && self.same_name(&e.name, name))
+            {
+                return Err(HostError::InvalidPath);
+            }
+            path = path.join(name);
+        }
+        Ok(path)
+    }
+
+    fn same_name(&self, a: &str, b: &str) -> bool {
+        if self.os == HostOs::Windows {
+            a.to_lowercase() == b.to_lowercase()
+        } else {
+            a == b
+        }
+    }
 }
 
 #[cfg(test)]

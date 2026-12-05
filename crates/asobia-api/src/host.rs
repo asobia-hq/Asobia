@@ -190,4 +190,40 @@ pub trait HostApi: Send + Sync {
     /// A registry value, or `None` if the key or value does not exist.
     /// `NotSupported` on systems without a registry.
     fn read_registry(&self, key: &RegistryKey) -> Result<Option<RegistryValue>, HostError>;
+
+    /// [`HostApi::stat`] of `rel` inside `root`, decided by the file system:
+    /// the root is opened, then each name of `rel` beneath it by handle, one
+    /// at a time, refusing any link on the way (`InvalidPath`). `rel` is
+    /// plain names (no separator, `.`, `..`, or `:` on Windows); empty for
+    /// the root itself. Nothing outside `root` can be reached this way,
+    /// whatever names a path spells. A host that cannot do this answers
+    /// `NotSupported` (the default), and the caller refuses.
+    fn stat_within(&self, root: &HostPath, rel: &[&str]) -> Result<FsStat, HostError> {
+        let _ = (root, rel);
+        Err(HostError::NotSupported)
+    }
+
+    /// [`HostApi::list_dir`] of `rel` inside `root`, as [`HostApi::stat_within`].
+    fn list_dir_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_entries: u32,
+    ) -> Result<Vec<DirEntry>, HostError> {
+        let _ = (root, rel, max_entries);
+        Err(HostError::NotSupported)
+    }
+
+    /// [`HostApi::read_file`] of `rel` inside `root`, as
+    /// [`HostApi::stat_within`]; the bytes come from the very handle that
+    /// was opened beneath the root.
+    fn read_file_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        let _ = (root, rel, max_bytes);
+        Err(HostError::NotSupported)
+    }
 }
