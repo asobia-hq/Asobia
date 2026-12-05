@@ -262,37 +262,40 @@ impl Drop for PluginChild {
 
 /// The one thread that reaps killed plugins, started with the first plugin
 /// (a plugin is not started without it, so a drop can always hand over).
-/// It looks at what it holds every 100 ms and forgets what has ended.
+/// It looks at what it holds every 100 ms and forgets what has ended. Only
+/// a thread that started is kept: if the system refused one once, the next
+/// plugin start tries again.
 fn reaper() -> Option<std::sync::mpsc::Sender<Child>> {
-    use std::sync::OnceLock;
     use std::sync::mpsc::{self, RecvTimeoutError};
-    static REAPER: OnceLock<Option<mpsc::Sender<Child>>> = OnceLock::new();
-    REAPER
-        .get_or_init(|| {
-            let (sender, children) = mpsc::channel::<Child>();
-            std::thread::Builder::new()
-                .name("plugin reaper".into())
-                .spawn(move || {
-                    let mut waiting: Vec<Child> = Vec::new();
-                    loop {
-                        let wait = if waiting.is_empty() {
-                            Duration::from_secs(3600)
-                        } else {
-                            Duration::from_millis(100)
-                        };
-                        match children.recv_timeout(wait) {
-                            Ok(child) => waiting.push(child),
-                            Err(RecvTimeoutError::Timeout) => {}
-                            Err(RecvTimeoutError::Disconnected) if waiting.is_empty() => return,
-                            Err(RecvTimeoutError::Disconnected) => {}
-                        }
-                        waiting.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
-                    }
-                })
-                .ok()
-                .map(|_| sender)
+    use std::sync::{Mutex, PoisonError};
+    static REAPER: Mutex<Option<mpsc::Sender<Child>>> = Mutex::new(None);
+    let mut kept = REAPER.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(sender) = kept.as_ref() {
+        return Some(sender.clone());
+    }
+    let (sender, children) = mpsc::channel::<Child>();
+    std::thread::Builder::new()
+        .name("plugin reaper".into())
+        .spawn(move || {
+            let mut waiting: Vec<Child> = Vec::new();
+            loop {
+                let wait = if waiting.is_empty() {
+                    Duration::from_secs(3600)
+                } else {
+                    Duration::from_millis(100)
+                };
+                match children.recv_timeout(wait) {
+                    Ok(child) => waiting.push(child),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) if waiting.is_empty() => return,
+                    Err(RecvTimeoutError::Disconnected) => {}
+                }
+                waiting.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+            }
         })
-        .clone()
+        .ok()?;
+    *kept = Some(sender.clone());
+    Some(sender)
 }
 
 /// Starts a plugin as the leader of a new process group, its input and
