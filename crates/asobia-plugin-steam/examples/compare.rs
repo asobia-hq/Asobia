@@ -120,6 +120,22 @@ fn main() {
             }
         }
         println!("plans the daemon's gate lets through: {passed} of {asked}");
+        // The save roots the daemon puts itself: for every installed copy,
+        // the install folder Steam's own files give must be the scan's.
+        let roots = asobia_daemon::trust::trusted_roots(steam_dir.as_deref(), host);
+        let (mut installed, mut same) = (0, 0);
+        for copy in &report.copies {
+            if let Some(installation) = copy.install.installation()
+                && matches!(copy.install, asobia_api::InstallState::Installed(_))
+            {
+                installed += 1;
+                let checked = roots(&asobia_api::ProviderId("steam".into()), copy);
+                if checked.base.as_ref() == Some(&installation.dir) && checked.root.is_some() {
+                    same += 1;
+                }
+            }
+        }
+        println!("installed copies whose <base> the daemon finds the same: {same} of {installed}");
     }
     for (name, provider) in [("inside", &inside), ("plugin", &plugin)] {
         let rounds = 20;
