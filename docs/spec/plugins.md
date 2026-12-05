@@ -333,7 +333,7 @@ with a fixed text:
 | sends a host call that is too long, of the wrong shape or with unknown members | answers it `rpc.invalid_params`; the plugin keeps running |
 | answers a call with an error | the error is the answer; the plugin keeps running |
 | fails 3 times in a row | is not started for 30 s, doubling with each further failure up to 10 min; a good answer resets it; calls fail at once meanwhile |
-| is stuck when the daemon stops | `ProcessProvider::shutdown` kills it first; the stuck call fails at once. A call stuck in a host read of a disk that does not answer is not waited for past the close wait: the library watch is let go, the log says so |
+| is stuck when the daemon stops | `ProcessProvider::shutdown` kills it first; the stuck call fails at once. A call stuck in a host read of a disk that does not answer is not waited for: every wait of the stop comes out of one 10 s budget, the library watch and then the database's writer are let go when it is spent, the log says so |
 
 A call that waits for another call gives up at its own deadline, so a slow
 scan cannot hold a launch plan for its whole five minutes.
