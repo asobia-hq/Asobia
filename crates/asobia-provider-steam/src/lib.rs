@@ -21,7 +21,7 @@
 //! | `launch` | the launch plan: `steam -silent steam://rungameid/<id>`, followed by install folder |
 //! | `client_log` | what Steam says about a launch, from its console log |
 //! | `scan` | puts it all together into copy records |
-//! | `watch` | `SteamProvider::change_stamp`: one cheap number that moves when what a scan reads has changed |
+//! | `watch` | the change stamp: one cheap number that moves when what a scan reads has changed |
 //! | `vdf_text` | the text KeyValues parser |
 //! | `kv` | the tree a text VDF file is read into |
 //! | `issues` | collects what went wrong; reads files into issues |
@@ -113,7 +113,11 @@ impl LibraryProvider for SteamProvider {
     fn descriptor(&self) -> ProviderDescriptor {
         ProviderDescriptor {
             id: ProviderId(STEAM_PROVIDER_ID.to_owned()),
-            capabilities: vec![Capability::Playtime, Capability::Launch],
+            capabilities: vec![
+                Capability::Playtime,
+                Capability::Launch,
+                Capability::ChangeStamp,
+            ],
             permissions: vec![
                 Permission::ReadRegistry {
                     key: locate::steam_path_key(),
@@ -183,6 +187,12 @@ impl LibraryProvider for SteamProvider {
         let app = numbers::parse_id(&copy.external_id.0).ok_or(ProviderError::NotLaunchable)?;
         let steam = self.find_steam(host)?;
         client_log::launch_news(host, &steam, app, since)
+    }
+
+    /// Never fails: a Steam folder that is not there has a stamp too
+    /// (`watch.rs`).
+    fn change_stamp(&self, host: &dyn HostApi) -> Result<u64, ProviderError> {
+        Ok(self.stamp(host))
     }
 }
 

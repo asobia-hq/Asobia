@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use asobia_api::HostPath;
+use asobia_api::{HostPath, LibraryProvider};
 use asobia_daemon::library::{Library, sync_steam};
 use asobia_daemon::live::{LiveTiming, LiveWorld, SteamWorld, Watch};
 use asobia_daemon::log::Log;
@@ -109,14 +109,14 @@ impl Fixture {
             steam_dir: Some(HostPath::new(steam_dir.to_str().unwrap())),
         });
         let library = Arc::new(Library::new(store.clone(), Arc::new(host)));
-        let known = steam.change_stamp(&host);
+        let known = steam.change_stamp(&host).unwrap();
         sync_steam(&store, &steam, &host).unwrap();
         library.refresh().unwrap();
         library.mark_ready();
         let playing = Arc::new(AtomicBool::new(false));
         let announced = Arc::new(AtomicUsize::new(0));
         let world = SteamWorld {
-            steam,
+            steam: Arc::new(steam),
             host,
             store,
             library: Arc::clone(&library),

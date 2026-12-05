@@ -15,7 +15,7 @@ use crate::account::{Account, StoreUserId};
 use crate::copy::CopyRecord;
 use crate::error::ProviderError;
 use crate::health::ProviderHealth;
-use crate::host::{HostApi, RegistryKey};
+use crate::host::{HostApi, KnownDir, RegistryKey};
 use crate::ids::{AccountId, ExternalId, ProviderId};
 use crate::launch::{ClientCursor, ClientNews, LaunchPlan};
 
@@ -38,21 +38,41 @@ pub enum Capability {
     Playtime,
     /// [`LibraryProvider::launch_plan`] says how to start a copy.
     Launch,
+    /// [`LibraryProvider::change_stamp`] tells cheaply whether a new scan
+    /// could find something else.
+    ChangeStamp,
 }
 
 /// One kind of host access a provider uses.
 ///
-/// v0.1 only declares these; checking every host call against them comes
-/// with the plugin host.
+/// A built-in provider only declares these. A provider in its own process
+/// (`asobia-plugin`) gets every host call checked against the permissions
+/// it was granted (`docs/spec/plugins.md`, "Permissions").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Permission {
     /// Read one registry value.
     ReadRegistry { key: RegistryKey },
-    /// Read the store client's own folders (and its library folders).
+    /// Read the store client's own folders and the folders its files name
+    /// (Steam's library folders may be on any local drive). In effect: read
+    /// any local path, within the host's rules.
     ReadStoreFolders,
     /// Ask where well-known folders (home, Program Files) are.
     KnownDirs,
+    /// Read only inside these folders (`stat`, listings, files). The
+    /// narrow form of [`Permission::ReadStoreFolders`], for a provider that
+    /// knows its folders in advance.
+    ReadFolders { roots: Vec<FolderRoot> },
+}
+
+/// A folder a provider may read in, named without an absolute path: a
+/// well-known folder and a path below it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRoot {
+    pub known: KnownDir,
+    /// Parts separated by `/` below the known folder; empty for the known
+    /// folder itself. Never `..`.
+    pub path: String,
 }
 
 /// What a scan should include.
@@ -163,6 +183,17 @@ pub trait LibraryProvider: Send + Sync {
         since: Option<ClientCursor>,
     ) -> Result<ClientNews, ProviderError> {
         let _ = (host, copy, since);
+        Err(ProviderError::Unsupported)
+    }
+
+    /// A number that stays the same while nothing a scan reads has changed,
+    /// and (nearly always) moves after a change. Only for providers with
+    /// [`Capability::ChangeStamp`]. Meant to be cheap (listings and `stat`,
+    /// no file contents), so the core can ask every few seconds and scan
+    /// again only when it moved. Compares only with stamps of the same
+    /// provider version: it is not stable across versions.
+    fn change_stamp(&self, host: &dyn HostApi) -> Result<u64, ProviderError> {
+        let _ = host;
         Err(ProviderError::Unsupported)
     }
 }

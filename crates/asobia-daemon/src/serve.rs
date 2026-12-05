@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_api::HostPath;
+use asobia_api::{HostPath, LibraryProvider};
 use asobia_net::{Fetch, HttpsClient};
 use asobia_platform::LocalHost;
 use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_redirect};
@@ -38,7 +38,7 @@ use asobia_store::Store;
 use crate::config::Config;
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
 use crate::library::{Library, sync_steam};
-use crate::live::{Live, LiveTiming, SteamWorld};
+use crate::live::{Live, LiveTiming, SteamWorld, steam_stamp};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
@@ -144,11 +144,11 @@ pub fn run_with_launch(
         Ok(n) => log.line(&format!("library from the last run: {n} games")),
         Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
     }
-    let steam = match steam_provider(config.steam_dir.as_deref()) {
-        Some(steam) => steam,
+    let steam: Arc<dyn LibraryProvider> = match steam_provider(config.steam_dir.as_deref()) {
+        Some(steam) => Arc::new(steam),
         None => {
             log.line("the Steam folder given is not usable text; Steam is searched instead");
-            SteamProvider::new(SteamConfig::default())
+            Arc::new(SteamProvider::new(SteamConfig::default()))
         }
     };
     let manual = Arc::new(ManualGames::new(
@@ -158,7 +158,7 @@ pub fn run_with_launch(
     ));
     // The providers whose games the daemon launches: one line each.
     let providers = Providers::new(vec![
-        Arc::new(steam.clone()),
+        Arc::clone(&steam),
         // The games added by hand, as the games file says now.
         Arc::new(ManualLaunches::new(Arc::clone(&manual))),
     ]);
@@ -180,8 +180,8 @@ pub fn run_with_launch(
     // restores a crash cut off are settled, so no game stays refused.
     let recovering = Arc::clone(&launcher);
     // Taken before the first scan, so a change that lands during it is seen afterwards.
-    let first_stamp = steam.change_stamp(&host);
-    let watched_steam = steam.clone();
+    let first_stamp = steam_stamp(steam.as_ref(), &host);
+    let watched_steam = Arc::clone(&steam);
     spawn_scan(
         store.clone(),
         steam,
@@ -417,7 +417,7 @@ fn spawn_ludusavi(
 /// the first scan and by every rescan (`live.rs`).
 pub(crate) fn scan_steam(
     store: &Store,
-    steam: &SteamProvider,
+    steam: &dyn LibraryProvider,
     host: &LocalHost,
     sources: &SaveSources,
     log: &Log,
@@ -453,7 +453,7 @@ pub(crate) fn scan_steam(
 )]
 fn spawn_scan(
     store: Store,
-    steam: SteamProvider,
+    steam: Arc<dyn LibraryProvider>,
     host: LocalHost,
     manual: Arc<ManualGames>,
     library: Arc<Library>,
@@ -467,7 +467,7 @@ fn spawn_scan(
     let spawned = thread::Builder::new()
         .name("steam scan".into())
         .spawn(move || {
-            scan_steam(&store, &steam, &host, &sources, &scan_log);
+            scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
             // The games added by hand (the games file), and their old icons.
             match manual.sync(&scan_library) {
                 Ok(s) => scan_log.line(&format!(

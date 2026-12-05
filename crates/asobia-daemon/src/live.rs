@@ -2,7 +2,7 @@
 //! moved in Steam, or a new account, shows up without a restart.
 //!
 //! ```text
-//! every poll:  SteamProvider::change_stamp (listings and stats, no file contents)
+//! every poll:  the Steam provider's change_stamp (listings and stats, no file contents)
 //!   │ moved?  ── no ──> nothing (the common case, a few ms)
 //!   │ yes: wait until it stops moving (settle), at most one scan per gap
 //!   v
@@ -28,8 +28,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use asobia_api::LibraryProvider;
 use asobia_platform::LocalHost;
-use asobia_provider_steam::SteamProvider;
 use asobia_store::Store;
 
 use crate::library::Library;
@@ -72,7 +72,7 @@ pub trait LiveWorld: Send + Sync {
     fn ready(&self) -> bool;
     /// A launch is live: the watch sleeps.
     fn playing(&self) -> bool;
-    /// The provider's change stamp (`SteamProvider::change_stamp`).
+    /// The provider's change stamp (`LibraryProvider::change_stamp`).
     fn stamp(&self) -> u64;
     /// Scans again and, when the library changed, says so (`library.changed`).
     fn rescan(&self);
@@ -180,7 +180,8 @@ impl Watch {
 
 /// The daemon's side of the watch: Steam's files, the library and what says "playing".
 pub struct SteamWorld {
-    pub steam: SteamProvider,
+    /// In its own process or in the daemon (`ASOBIA_STEAM_PROVIDER`, `config.rs`).
+    pub steam: Arc<dyn LibraryProvider>,
     pub host: LocalHost,
     pub store: Store,
     pub library: Arc<Library>,
@@ -203,14 +204,14 @@ impl LiveWorld for SteamWorld {
     }
 
     fn stamp(&self) -> u64 {
-        self.steam.change_stamp(&self.host)
+        steam_stamp(self.steam.as_ref(), &self.host)
     }
 
     fn rescan(&self) {
         let before = self.library.view().version;
         scan_steam(
             &self.store,
-            &self.steam,
+            self.steam.as_ref(),
             &self.host,
             &self.sources,
             &self.log,
@@ -227,6 +228,16 @@ impl LiveWorld for SteamWorld {
             (self.announce)();
         }
     }
+}
+
+/// What the watch compares when the provider gives no stamp (its process is down or
+/// refused the call). It is one fixed value, so a failure is seen as one change (one
+/// rescan, which then fails with its own log line) and not as a change at every poll.
+pub const NO_STAMP: u64 = 0;
+
+/// The Steam provider's stamp, or [`NO_STAMP`].
+pub fn steam_stamp(steam: &dyn LibraryProvider, host: &LocalHost) -> u64 {
+    steam.change_stamp(host).unwrap_or(NO_STAMP)
 }
 
 /// A flag the watch's thread sleeps on, so stopping does not wait for a poll.
