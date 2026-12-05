@@ -342,6 +342,30 @@ it was last checked in `state.json` next to it:
   copy only once it reads as a manifest; a file that does not read, a
   failure or a timeout keeps the old copy, and the next start asks again
   an hour later at the earliest.
+- **The daemon does not keep the parsed manifest.** Parsed, 53 000 games
+  cost about 100 MB of memory for a library that asks about a few hundred.
+  Next to the copy the daemon keeps `index.bin` (about 8 MB;
+  `crates/asobia-daemon/src/ludusavi_index.rs`): per game its name,
+  install folders, Steam ids and rules, and sorted tables of keys (Steam
+  id, hash of the loose name, hash of the loose install folder). The
+  daemon reads the verified file into memory (8 MB, not the file at each
+  lookup: bytes that were checked cannot change under it) and answers a
+  lookup by a binary search and the records found, decoded one by one
+  against a memory budget (32 MiB). The whole YAML is read only to make
+  the index, once per copy: the copy is read once into memory and that one
+  snapshot is both hashed and parsed. The index names the hash of the copy
+  it came from, ends with its own hash, and its tables and records are
+  checked when it is loaded; one that does not match, or does not decode,
+  is made again from the copy and never trusted. A lookup the index cannot
+  answer (over the budget, or an index that does not fit itself, which then
+  goes out of use and is removed) is answered the old way, from the copy
+  (checked against the same hash), whole, never in part. If the file cannot
+  be put in place, the index just made is used from memory. A leftover
+  `.part` draft is removed only when it is older than ten minutes (it may
+  be another process's). The ETag is stored with the hash of the copy it
+  belongs to and offered only for that copy. Aliases, refused paths,
+  registry keys and notes are not kept (no lookup of the daemon asks for
+  them).
 - No copy and no download: the manifest is "unavailable"; Steam Cloud
   still works. Until it is read (a few seconds after start), launches use
   Steam Cloud alone.

@@ -40,6 +40,7 @@
 //! | `manual` | the games added by hand: the games file into the store, `library.inspect`, `library.add` |
 //! | `identify` | `library.identify` (a prototype): what a game added by hand may be, from the ludusavi manifest or the Steam store |
 //! | `ludusavi` | the ludusavi manifest: downloaded at most once a day into the data folder, read on a thread |
+//! | `ludusavi_index` | the manifest's compact index on disk: the daemon asks it for a game at a time instead of keeping the whole manifest in memory |
 //! | `save_sources` | where saves are when nobody gave rules: Steam Cloud of the last scan, the ludusavi manifest |
 //! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*`, `game.sessions`, `game.about` |
 //! | `install` | `game.install`: `steam://install/<appid>` through the system's link handler |
@@ -61,6 +62,7 @@ pub mod library;
 pub mod live;
 pub mod log;
 pub mod ludusavi;
+pub mod ludusavi_index;
 pub mod manual;
 pub mod methods;
 pub mod plain_text;
