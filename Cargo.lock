@@ -135,6 +135,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "asobia-plugin"
+version = "0.1.0"
+dependencies = [
+ "asobia-api",
+ "asobia-rpc",
+ "base64",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "asobia-provider-manual"
 version = "0.1.0"
 dependencies = [

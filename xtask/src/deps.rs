@@ -73,6 +73,10 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             // format, shared with the command line.
             "asobia-provider-manual",
         ]),
+        // The plugin protocol: both sides of it, on top of the provider
+        // contract and the line codec. No OS code (the daemon hands it a
+        // way to start programs), no storage, no provider.
+        "asobia-plugin" => Allowed::Only(&[API, "asobia-rpc"]),
         // The network module is a leaf: HTTPS and nothing of Asobia's own,
         // so what it may do is all in one small crate.
         "asobia-net" => Allowed::Only(&[]),
