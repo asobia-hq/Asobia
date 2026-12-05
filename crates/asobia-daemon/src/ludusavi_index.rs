@@ -55,9 +55,10 @@ const MAGIC: &[u8; 8] = b"ASOLUDX1";
 
 /// Bumped whenever what the index holds changes, or `asobia_saves::ludusavi` reads a
 /// manifest differently (which paths become rules, how names are matched): an index of
-/// another version is made again. The hash of the manifest cannot tell: the same file
+/// another version is made again. (2: indexes of version 1 could be made from a copy
+/// other than the one their hash names; they are made again once.) The hash of the manifest cannot tell: the same file
 /// would give the same index in the old reader and a different one in the new.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 const HASH_LEN: usize = 32;
 const HEADER_LEN: usize = 8 + 4 + 4 + HASH_LEN + 4 * 8 + 4 * 8;
@@ -349,25 +350,36 @@ fn decode_record(bytes: &[u8], budget: &mut usize) -> Result<GameEntry, IndexErr
 
 fn decode_fields(r: &mut Reader<'_>) -> Option<GameEntry> {
     let name = r.string()?;
-    let mut install_dirs = Vec::new();
-    for _ in 0..r.count(4)? {
-        r.spend(ITEM_COST)?;
+    // Each list is charged for the memory it will take (its items' own size, exactly, as
+    // it is made with its final capacity) before it is made, then each text for its bytes.
+    let n = r.count(4)?;
+    r.spend(n.checked_mul(size_of::<String>())?)?;
+    let mut install_dirs = Vec::with_capacity(n);
+    for _ in 0..n {
         install_dirs.push(r.string()?);
     }
-    let mut steam_ids = Vec::new();
-    for _ in 0..r.count(8)? {
-        r.spend(ITEM_COST)?;
+    let n = r.count(8)?;
+    r.spend(n.checked_mul(size_of::<u64>())?)?;
+    let mut steam_ids = Vec::with_capacity(n);
+    for _ in 0..n {
         steam_ids.push(r.u64()?);
     }
-    let mut files = Vec::new();
-    for _ in 0..r.count(12)? {
+    let n = r.count(12)?;
+    r.spend(n.checked_mul(size_of::<FileRule>())?)?;
+    let mut files = Vec::with_capacity(n);
+    for _ in 0..n {
         let text = r.string()?;
         // The parsed rule is a few times the size of its text.
-        r.spend(text.len().checked_mul(4)?.checked_add(ITEM_COST * 4)?)?;
+        r.spend(
+            text.len()
+                .checked_mul(4)?
+                .checked_add(size_of::<SaveRule>())?,
+        )?;
         let rule = SaveRule::parse(&text).ok()?;
-        let mut tags = Vec::new();
-        for _ in 0..r.count(1)? {
-            r.spend(ITEM_COST)?;
+        let n = r.count(1)?;
+        r.spend(n.checked_mul(size_of::<Tag>())?)?;
+        let mut tags = Vec::with_capacity(n);
+        for _ in 0..n {
             tags.push(match r.u8()? {
                 0 => Tag::Other(r.string()?),
                 1 => Tag::Save,
@@ -375,9 +387,10 @@ fn decode_fields(r: &mut Reader<'_>) -> Option<GameEntry> {
                 _ => return None,
             });
         }
-        let mut when = Vec::new();
-        for _ in 0..r.count(2)? {
-            r.spend(ITEM_COST)?;
+        let n = r.count(2)?;
+        r.spend(n.checked_mul(size_of::<Condition>())?)?;
+        let mut when = Vec::with_capacity(n);
+        for _ in 0..n {
             when.push(Condition {
                 os: r.os()?,
                 store: r.store()?,
@@ -670,16 +683,21 @@ impl ManifestIndex {
                 high = mid;
             }
         }
-        let mut budget = self.budget;
-        let mut games = Vec::new();
-        let mut n = low;
-        while n < table.rows {
-            let (found, game) = self.row(table, n).ok_or(IndexError::Corrupt)?;
-            if found != key {
-                break;
-            }
+        // How many rows, first: the list of games is charged to the budget before it is
+        // made, with its final capacity (no growing by doubling).
+        let mut end = low;
+        while end < table.rows && self.row(table, end).ok_or(IndexError::Corrupt)?.0 == key {
+            end += 1;
+        }
+        let count = usize::try_from(end - low).map_err(|_| IndexError::TooBig)?;
+        let mut budget = count
+            .checked_mul(size_of::<GameEntry>() + size_of::<u32>())
+            .and_then(|list| self.budget.checked_sub(list))
+            .ok_or(IndexError::TooBig)?;
+        let mut games = Vec::with_capacity(count);
+        for n in low..end {
+            let (_, game) = self.row(table, n).ok_or(IndexError::Corrupt)?;
             games.push(self.game(game, &mut budget)?);
-            n += 1;
         }
         Ok(games)
     }
@@ -1182,6 +1200,18 @@ Empty Game:
         )
         .unwrap();
         assert!(index.games_by_steam_id(9).is_empty());
+    }
+
+    /// The budget counts the memory really taken, the size of the items included: a
+    /// thousand tiny games with one id cost the size of a thousand games, not their bytes.
+    #[test]
+    fn the_budget_counts_the_size_of_the_items_too() {
+        let manifest = LudusaviManifest::parse(yaml_of_shared_id(1000).as_bytes()).unwrap();
+        let mut index = ManifestIndex::from_bytes(encode(&manifest, &HASH), &HASH).unwrap();
+        index.budget = 1000 * size_of::<GameEntry>();
+        assert_eq!(index.lookup(Ask::Steam(5)), Err(IndexError::TooBig));
+        index.budget = LOOKUP_BUDGET;
+        assert_eq!(index.lookup(Ask::Steam(5)).unwrap().len(), 1000);
     }
 
     /// Only a regular file is read as the index or the copy: not a folder.

@@ -209,6 +209,15 @@ fn hex(hash: &ludusavi_index::Hash) -> String {
 }
 
 /// Brings the copy up to date (at most once a day) and hands it to `sources`.
+///
+/// One daemon at a time uses this cache folder, so the copy, its index and `state.json`
+/// are not changed by another process while this runs (the review's races between two
+/// daemons cannot happen): the daemon takes the local channel before it starts this
+/// thread (`serve::take_channel`) and exits (`AlreadyRunning`) when another copy of
+/// itself holds it, and a second daemon that finds the channel held by a stranger takes
+/// the alternative name, which only one daemon can hold. The command line never reads or
+/// writes this folder (`asobia saves ludusavi-stats` reads a file it is given). Two
+/// daemons on different `--channel` names with one data folder are for tests only.
 pub fn refresh_and_load(
     data_dir: &Path,
     fetch: &dyn Fetch,
@@ -227,22 +236,24 @@ pub fn refresh_and_load(
     let recent = |at: Option<Timestamp>, within: SignedDuration| {
         at.is_some_and(|at| now.duration_since(at) < within && at <= now)
     };
+    // The index a download made already, so that it is not made again from the copy.
+    let mut made = None;
     let mut outcome = if have_copy && recent(state.checked_at, CHECK_EVERY) {
         Refreshed::Fresh
     } else if recent(state.failed_at, RETRY_AFTER) {
         Refreshed::Failed("ludusavi.retry_later")
     } else {
-        download(&dir, fetch, &mut state, have_copy, now)
+        download(&dir, fetch, &mut state, have_copy, now, &mut made)
     };
     let started = Instant::now();
-    let mut read = prepare_index(&dir, &copy);
+    let mut read = made.take().map_or_else(|| prepare_index(&dir, &copy), Ok);
     if read.is_err() && matches!(outcome, Refreshed::Fresh | Refreshed::NotModified) {
         // The copy said current does not read (damaged, or a stricter reader
         // since): its validators would only earn 304s for ever. Forget them
         // and download it once more in full.
         state = State::default();
-        outcome = download(&dir, fetch, &mut state, false, now);
-        read = prepare_index(&dir, &copy);
+        outcome = download(&dir, fetch, &mut state, false, now, &mut made);
+        read = made.take().map_or_else(|| prepare_index(&dir, &copy), Ok);
     }
     write_state(&dir, &state);
     match read {
@@ -270,6 +281,7 @@ fn download(
     state: &mut State,
     have_copy: bool,
     now: Timestamp,
+    made: &mut Option<Prepared>,
 ) -> Refreshed {
     let Some(url) = HttpsUrl::new(MANIFEST_URL, HOSTS) else {
         return Refreshed::Failed("net.refused_url");
@@ -318,13 +330,18 @@ fn download(
             }
             // The draft must read as a manifest; its index is made now, once, and the next
             // read of the copy finds it by the copy's hash.
-            let hash = match prepare_index(dir, &draft) {
-                Ok(prepared) => prepared.hash,
+            let mut prepared = match prepare_index(dir, &draft) {
+                Ok(prepared) => prepared,
                 Err(key) => return failed(state, key, &draft),
             };
-            if fs::rename(&draft, dir.join(MANIFEST_FILE)).is_err() {
+            let copy = dir.join(MANIFEST_FILE);
+            if fs::rename(&draft, &copy).is_err() {
                 return failed(state, "ludusavi.not_saved", &draft);
             }
+            let hash = prepared.hash;
+            // The index was made from the draft, which is the copy now.
+            prepared.index = prepared.index.with_origin(dir.join(INDEX_FILE), copy);
+            *made = Some(prepared);
             *state = State {
                 etag: validators.etag,
                 last_modified: validators.last_modified,
@@ -336,6 +353,17 @@ fn download(
         }
         Err(e) => failed(state, e.key(), &draft),
     }
+}
+
+/// `<manifest.yaml, state.json or index.bin>.<uuid>.part`, exactly the names this module
+/// makes for its drafts (a file someone else named `index.bin.backup.part` is not ours).
+fn is_our_draft(name: &str) -> bool {
+    [MANIFEST_FILE, STATE_FILE, INDEX_FILE].iter().any(|own| {
+        name.strip_prefix(own)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.strip_suffix(".part"))
+            .is_some_and(|id| Uuid::try_parse(id).is_ok())
+    })
 }
 
 /// Drafts an earlier run left (a download cut off by a stop). Only names this
@@ -352,10 +380,7 @@ pub fn remove_old_drafts(data_dir: &Path) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        let ours = [MANIFEST_FILE, STATE_FILE, INDEX_FILE]
-            .iter()
-            .any(|own| name.starts_with(own))
-            && name.ends_with(".part");
+        let ours = is_our_draft(name);
         // A draft younger than this may be another process's, between its write and its
         // rename: left alone.
         let stale = entry
@@ -690,7 +715,10 @@ Some Game:
         let data = tempfile::tempdir().unwrap();
         let dir = cache_dir(data.path()).unwrap();
         let old = std::time::SystemTime::now() - 2 * DRAFT_STALE_AFTER;
-        for name in ["manifest.yaml.0193.part", "index.bin.0193.part"] {
+        for name in [
+            "manifest.yaml.01936b3e-0000-7000-8000-000000000001.part",
+            "index.bin.01936b3e-0000-7000-8000-000000000002.part",
+        ] {
             fs::write(dir.join(name), "x").unwrap();
             File::options()
                 .write(true)
@@ -701,13 +729,35 @@ Some Game:
         }
         // A draft that is being written or waits for its rename (maybe another
         // process's) is left alone.
-        fs::write(dir.join("index.bin.0194.part"), "x").unwrap();
+        fs::write(
+            dir.join("index.bin.01936b3e-0000-7000-8000-000000000003.part"),
+            "x",
+        )
+        .unwrap();
         fs::write(dir.join("manifest.yaml"), "keep").unwrap();
         fs::write(dir.join("notes.part"), "keep").unwrap();
+        // Only the exact names of our drafts, even when old.
+        fs::write(dir.join("index.bin.backup.part"), "keep").unwrap();
+        File::options()
+            .write(true)
+            .open(dir.join("index.bin.backup.part"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         remove_old_drafts(data.path());
-        assert!(!dir.join("manifest.yaml.0193.part").exists());
-        assert!(!dir.join("index.bin.0193.part").exists());
-        assert!(dir.join("index.bin.0194.part").exists());
+        assert!(dir.join("index.bin.backup.part").exists());
+        assert!(
+            !dir.join("manifest.yaml.01936b3e-0000-7000-8000-000000000001.part")
+                .exists()
+        );
+        assert!(
+            !dir.join("index.bin.01936b3e-0000-7000-8000-000000000002.part")
+                .exists()
+        );
+        assert!(
+            dir.join("index.bin.01936b3e-0000-7000-8000-000000000003.part")
+                .exists()
+        );
         assert!(dir.join("manifest.yaml").exists());
         assert!(dir.join("notes.part").exists());
     }
