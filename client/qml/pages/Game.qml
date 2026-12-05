@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Shapes
 import Asobia.Kit
 import Asobia.App
 
@@ -1407,6 +1408,37 @@ FocusScope {
                 name: detail.game ? detail.game.name : ""
                 hue: detail.game ? detail.game.hue : 0.6
                 radius: 0
+            }
+        }
+    }
+
+    // ---- the pane's bottom corners while the page is not clipped (at rest at the top): the
+    // carousel's ribbon runs on to the page's right edge and would square the pane's round
+    // corner there (the author's screenshot, 05.12.2026). Each is the bit past the round
+    // corner, in the window's own colour (Main.qml), as the pane's corner would leave it.
+    // Clipping (moving or scrolled), the window clips its own corners.
+    Repeater {
+        model: [false, true]
+        delegate: Shape {
+            required property bool modelData
+            readonly property real r: Theme.cornerExtraLarge
+            x: modelData ? detail.width - r : 0
+            y: detail.height - r
+            width: r
+            height: r
+            opacity: detail.windowOpacity
+            visible: clipWindow.visible && !clipWindow.clipping
+            preferredRendererType: Shape.CurveRenderer
+            // Drawn for the right corner, mirrored for the left.
+            transform: Scale { origin.x: r / 2; xScale: modelData ? 1 : -1 }
+            ShapePath {
+                fillColor: Theme.surfaceContainer
+                strokeColor: "transparent"
+                startX: r
+                startY: 0
+                PathArc { x: 0; y: r; radiusX: r; radiusY: r }
+                PathLine { x: r; y: r }
+                PathLine { x: r; y: 0 }
             }
         }
     }
