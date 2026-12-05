@@ -64,7 +64,13 @@ asobia-daemon ──starts──> asobia-plugin-steam      (no window, no focus)
   memory or process limit, and a child that calls `setsid` leaves the group
   (stage 2: a cgroup).
 - **A kill never waits.** Ending a plugin ends its job (or group) and
-  returns; the process is reaped elsewhere.
+  returns. On Linux the leader is handed to one reaper thread, started
+  with the first plugin (no plugin starts without it).
+- **No game takes the pipes along.** The plugin's two pipe ends are
+  inheritable only while it starts; every start in Asobia that inherits
+  handles (the plugin's, a tracked game's through `std::process::Command`)
+  takes one process-wide lock for that moment
+  (`asobia-platform`'s `processes::inherit_lock`).
 - **Error output** goes nowhere. The daemon's log never takes text from a
   plugin: it could hold paths, which carry the user's name.
 
@@ -245,11 +251,13 @@ a known folder and a path below it, never `..`. The root's names are
 matched only to choose the root (whole names; on Windows letters compare
 without case for ASCII only, so a twin folder whose name differs in a
 letter NTFS keeps apart, such as the Kelvin sign for `K`, never matches).
-What lies beneath is then **walked by the host from the root, by handle**,
-one plain name at a time (`HostApi::stat_within` and friends, built on
-`asobia-platform`'s `plain_dir`): no link or reparse point is followed, no
-`..`, no device name, and the bytes come from the handle that was opened.
-Nothing a path spells can lead out of the root. A path that is not local
+The path is then **walked by the host by handle**, one plain name at a
+time, starting at the known folder the grant names (so the names down to
+the granted folder are walked too: a link on the way to it leads nowhere),
+with `HostApi::stat_within` and friends, built on `asobia-platform`'s
+`plain_dir`: no link or reparse point is followed, no `..`, no device name,
+the bytes come from the handle that was opened, and a listing stops at the
+first entry over its limit. Nothing a path spells can lead out of the root. A path that is not local
 and absolute, or that names a stream (a `:` after the drive), is refused for
 any grant.
 
@@ -318,20 +326,22 @@ with a fixed text:
 | is still busy when the call's time is up: 10 s for `initialize`, 5 min for a scan, the accounts or the play time, 60 s for the rest, counted from when the call was asked | kills it (`the call took too long`) |
 | does not read its input until the call's time is up | kills it (`it does not read its input`) |
 | writes a line over its limit, a line that is not UTF-8, not a message of this protocol (unknown members too), or an answer to another id | kills it |
+| answers with more values than the budget: 300 000 array elements and object members in one answer, 100 000 in one array, 64 KiB in one string (measured before the answer is read into its type) | kills it (`an answer over the budget`) |
 | answers with a result of the wrong shape | kills it (`an answer of the wrong shape`) |
 | ends in the middle of a call | (`it ended in the middle of a call`) |
 | claims more than its manifest at the handshake | kills it (`claims more than its manifest`) |
 | sends a host call that is too long, of the wrong shape or with unknown members | answers it `rpc.invalid_params`; the plugin keeps running |
 | answers a call with an error | the error is the answer; the plugin keeps running |
 | fails 3 times in a row | is not started for 30 s, doubling with each further failure up to 10 min; a good answer resets it; calls fail at once meanwhile |
-| is stuck when the daemon stops | `ProcessProvider::shutdown` kills it first; the stuck call fails at once |
+| is stuck when the daemon stops | `ProcessProvider::shutdown` kills it first; the stuck call fails at once. A call stuck in a host read of a disk that does not answer is not waited for past the close wait: the library watch is let go, the log says so |
 
 A call that waits for another call gives up at its own deadline, so a slow
 scan cannot hold a launch plan for its whole five minutes.
 
-The daemon's library watch takes a failed stamp as one fixed value: a
-broken plugin looks like one change, not a change at every poll. A change
-counts as seen only after a scan that worked: a failed scan is tried again
+The daemon's library watch judges nothing at a poll where the plugin gave
+no stamp. A stamp counts as seen only after a scan that worked and a view
+that refreshed (the first scan included: until then nothing is seen, and
+the first stamp the plugin gives is a change); a failed scan is tried again
 after the usual 30 s, doubling with each failure in a row (up to 32
 times).
 
@@ -367,25 +377,33 @@ process).
 
 A plugin describes; the daemon decides what it believes.
 
-- **Launch plans.** The core asks a plan gate before it starts anything a
-  plan names (`PlanGate`, `asobia-launch-host`'s `plans.rs`), and the gate
-  asks the file system, never the spelling: a `Spawn` program must lie
-  inside the copy's install folder (both resolved by the system); a
-  `ClientCommand` must name the very file of a client the daemon found
-  itself, with arguments built from the copy's checked id. For Steam: the
-  `steam.exe` (`steam.sh`) the provider inside the daemon finds through the
-  daemon's own host, and exactly `-silent steam://rungameid/<digits of the
-  copy's own id>`. Games added by hand, built in, run the program the user
-  picked.
-- **Where saves are** (`asobia-daemon`'s `trust.rs`). A Steam copy's
-  `<root>` is taken only when it is the very folder the daemon finds as
-  Steam's own; its `<base>` only when it is the copy's install folder and a
-  plain folder named `<library>/steamapps/common/<name>`; `<storeGameId>`
-  only when it is the copy's own id; `<storeUserId>` values only when they
-  are digits; Steam Cloud entries only within the provider's own caps (64
-  entries, 16 platforms or transforms each, 1 KiB a text), otherwise none.
+- **Launch plans.** The core asks a plan gate (`PlanGate::admit`,
+  `asobia-launch-host`'s `plans.rs`) before it starts anything, and the
+  gate hands back the step that runs. A `ClientCommand` is admitted only
+  when it names the very file of a client the daemon found itself (the
+  file system compares, not the spelling) with the arguments its rules
+  build; the step that runs is then **built by the daemon**: its own
+  program path, its own arguments, the copy's id checked as digits. For
+  Steam: the `steam.exe` (`steam.sh`) the provider inside the daemon finds
+  through the daemon's own host, and `-silent steam://rungameid/<id>`.
+  Nothing of the plugin's text reaches the command line but that id.
+  A `Spawn` runs only for games added by hand (built in, the user picked
+  the program); a plugin's `Spawn`, Steam's included, is refused.
+- **Where saves are** (`asobia-daemon`'s `trust.rs`). For a Steam copy the
+  daemon does not take the plugin's `<root>` or `<base>` at all: `<root>`
+  is the Steam folder the daemon finds itself, `<base>` the app's install
+  folder as Steam's own files say it (the library `libraryfolders.vdf`
+  lists it in, the app's `appmanifest_<id>.acf` and its `installdir`), both
+  read by the provider inside the daemon through the daemon's host;
+  `<storeGameId>` is the copy's id, checked as digits; `<storeUserId>`
+  values are taken only when they are digits; Steam Cloud entries only
+  within the provider's own caps (64 entries, 16 platforms or transforms
+  each, 1 KiB a text), checked before anything is copied, otherwise none.
   What the entries mean stays the save engine's job (known roots only, no
-  `..`, no whole folders).
+  `..`, no whole folders). Whether an entry's folder belongs to this game
+  is the same trust as before the provider moved out (it read appinfo's
+  `ufs` inside the daemon too); for a third-party plugin, reading such
+  rules independently or asking the user is stage 2.
 
 ## Stage 2: an OS sandbox before third-party plugins
 
@@ -402,6 +420,17 @@ Not built. Until it is, only Asobia's own plugins run.
   `no_new_privs`, and Landlock for files.
 - An honest badge per plugin ("sandboxed" or "user's rights"), as the
   architecture plan says; consent before a plugin is enabled.
+- **A plugin's `Spawn`.** Refused today. To allow one, the daemon must
+  bind the start to the very file it checked (Windows looks `game` up as
+  `game.exe` first, and the file may change between the check and the
+  start) and take the folder from an install it verified itself, not from
+  the plugin's scan.
+- **Save rules from a third-party plugin** (Steam Cloud entries and the
+  like): read independently, or confirmed by the user.
+- **A broker that can be stopped mid-read.** A host call that reads a disk
+  that does not answer holds its thread until the read ends. The daemon's
+  stop no longer waits for it (the library watch is let go after the close
+  wait), but the thread stays until the disk answers.
 
 ## Not done yet
 
@@ -418,14 +447,4 @@ Not built. Until it is, only Asobia's own plugins run.
   provider for the switch back.
 - **The command line** still runs Steam inside itself.
 - **Linux limits** (memory, processes) and the OS sandbox: stage 2 above.
-- **Blocking file reads.** A host call that reads a slow disk holds the
-  call's thread until the read ends (the call's deadline is looked at
-  after it); a broker that can be stopped mid-read is not built.
-- **The `<base>` of a Steam copy** is checked to be a Steam game folder,
-  not that it is this game's (the daemon would have to read the library
-  itself).
-- **Two inheritable pipe ends.** Between their making and the plugin's
-  start, a program the daemon starts with `std::process::Command` (a game)
-  could inherit them; the plugin is still ended by its job, and every wait
-  has a deadline.
 - Manifest files, consent, repositories, other languages' SDKs: M5.
