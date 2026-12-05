@@ -1412,7 +1412,13 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 smoke.shot("-viewer-controls-hidden")
                 smoke.check("viewer chrome: hidden, its controls take no input (" + tv.controls.enabled + ", "
                             + v.chrome.visible + ")", !tv.controls.enabled && !tv.controls.visible && !v.chrome.visible)
-                // Not a pop: the fade takes frames, and the bar and the top row slide with it.
+                // Not a pop: the fade takes frames, and the bar and the top row slide with it. The
+                // last time it went (anything that woke it a moment before counts as a wake).
+                let from = 0
+                for (let i = 0; i < s.fade.length; ++i)
+                    if (s.fade[i].value >= 0.99)
+                        from = i
+                s.fade = s.fade.slice(from)
                 const mid = s.fade.filter(f => f.value > 0.05 && f.value < 0.95)
                 const slid = s.fade.length > 0 ? s.fade[s.fade.length - 1] : null
                 const half = mid.length > 0 ? mid[Math.floor(mid.length / 2)] : null
