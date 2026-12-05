@@ -174,37 +174,140 @@ pub(super) fn spawn_tracked(spec: &LaunchSpec) -> Result<(Child, Tree), ProcessE
     Ok((child, Tree { group }))
 }
 
-/// A plugin's process group (`processes::plugin`): the plugin leads it, so
-/// killing the group ends the plugin and anything it started. No memory or
-/// process limits on Linux yet.
-pub(super) struct PluginJob {
+/// A plugin process (`processes::plugin`): the leader of its own process
+/// group, so killing the group ends the plugin and anything it started that
+/// stayed in the group. No memory or process limits on Linux yet, and a
+/// child that calls `setsid` leaves the group (`docs/spec/plugins.md`).
+pub(super) struct PluginChild {
+    /// `None` once handed to the reaping thread (on drop).
+    child: Option<Child>,
     group: i32,
+    /// The leader was waited for: its pid, and with it the group id, may
+    /// belong to someone else now. Nothing is killed by id any more.
+    reaped: bool,
 }
 
-impl PluginJob {
-    /// Ends every process of the group. `PluginProcess` calls this only
-    /// before the plugin was reaped, so the group id is still the plugin's.
-    pub(super) fn kill(&self) {
-        // SAFETY: a plain system call; a negative pid names the group.
+impl PluginChild {
+    pub(super) fn id(&self) -> u32 {
+        self.group.unsigned_abs()
+    }
+
+    /// Whether the leader has ended, **without** reaping it: a zombie leader
+    /// keeps the group id reserved, so a later kill of the group cannot hit
+    /// another program's group.
+    fn leader_ended(&self) -> bool {
+        if self.reaped {
+            return true;
+        }
+        // SAFETY: a plain system call on our own child; `info` is a
+        // writable siginfo; WNOWAIT leaves the child to be reaped later.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let pid = self.group as libc::id_t;
+        let done = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: `si_pid` is set by waitid for an exited child, 0 otherwise.
+        done == 0 && unsafe { info.si_pid() } != 0
+    }
+
+    /// Ends the group now. Does not wait (the process is reaped on drop).
+    pub(super) fn kill(&mut self) {
+        if self.reaped {
+            return;
+        }
+        // SAFETY: a plain system call; a negative pid names the group, which
+        // is ours while the leader is not reaped.
         unsafe {
             libc::kill(-self.group, libc::SIGKILL);
         }
     }
+
+    /// Waits up to `within` for the leader to end; true if it has.
+    pub(super) fn wait(&mut self, within: Duration) -> bool {
+        let until = std::time::Instant::now() + within;
+        loop {
+            if self.leader_ended() {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
-/// Starts a plugin as the leader of a new process group.
+impl Drop for PluginChild {
+    /// Kills what is left of the group, then reaps the leader on a thread of
+    /// its own, so a drop never waits.
+    fn drop(&mut self) {
+        self.kill();
+        self.reaped = true;
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("plugin reap".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+}
+
+/// Starts a plugin as the leader of a new process group, its input and
+/// output piped, its error output to nothing.
 pub(super) fn spawn_plugin(
-    command: &mut std::process::Command,
+    program: &Path,
+    args: &[OsString],
+    current_dir: Option<&Path>,
     _memory_limit: usize,
-) -> Result<(Child, PluginJob), ProcessError> {
-    let child = command
-        .process_group(0)
-        .spawn()
-        .map_err(ProcessError::Spawn)?;
+) -> Result<
+    (
+        PluginChild,
+        std::process::ChildStdin,
+        std::process::ChildStdout,
+    ),
+    ProcessError,
+> {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    if let Some(dir) = current_dir {
+        command.current_dir(dir);
+    }
+    let mut child = command.spawn().map_err(ProcessError::Spawn)?;
     let group = i32::try_from(child.id()).map_err(|_| {
         ProcessError::Spawn(io::Error::other("a process id beyond the system's range"))
     })?;
-    Ok((child, PluginJob { group }))
+    let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        // Dropping it kills the group and reaps the leader.
+        drop(PluginChild {
+            child: Some(child),
+            group,
+            reaped: false,
+        });
+        return Err(ProcessError::Spawn(io::Error::other(
+            "the plugin's pipes were not made",
+        )));
+    };
+    let plugin = PluginChild {
+        child: Some(child),
+        group,
+        reaped: false,
+    };
+    Ok((plugin, input, output))
 }
 
 /// Linux has no jobs that end their processes when the launcher exits.

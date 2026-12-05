@@ -4,45 +4,50 @@
 //! Unlike a game ([`TrackedTree`](super::TrackedTree)), a plugin is held on
 //! a short leash:
 //!
-//! - **Windows:** it starts suspended without a console window, goes into
-//!   its own Job Object and only then runs. The job ends it when Asobia
-//!   closes the job (on purpose, or because the daemon exited or crashed:
+//! - **Windows:** it is created inside its own Job Object (the job is an
+//!   attribute of the creation, so it never runs or waits outside it),
+//!   without a console window and without the "app starting" cursor, and
+//!   inherits only its two pipe ends. The job ends it when Asobia closes the
+//!   job (on purpose, or because the daemon exited or crashed:
 //!   `KILL_ON_JOB_CLOSE`), allows **one** process (the plugin cannot start
-//!   another program: everything goes through the host), caps the memory of
-//!   the whole job, and lets a crash end it at once instead of waiting on
-//!   Windows Error Reporting (`DIE_ON_UNHANDLED_EXCEPTION`).
+//!   another program with `CreateProcess`), caps the memory of the whole
+//!   job, and lets a crash end it at once (`DIE_ON_UNHANDLED_EXCEPTION`).
 //! - **Linux:** it leads its own process group; killing it kills the group.
-//!   There is no memory or process limit yet.
+//!   The leader is not reaped before the group is killed, so the group id
+//!   cannot be someone else's. No memory or process limit yet.
+//!
+//! **What this does not do:** contain a hostile program. A plugin still
+//! runs with the user's rights: it can read files itself, and ask the
+//! system to start a program for it (WMI on Windows, `setsid` and a double
+//! fork on Linux). The job contains crashes and runaway children, not
+//! intent. An OS sandbox is stage 2 (`docs/spec/plugins.md`).
 //!
 //! Its standard input and output are pipes to the daemon; its error output
 //! goes nowhere (the daemon's log never takes text from a plugin).
+//! [`PluginProcess::kill`] never waits.
 
 use std::ffi::OsString;
+use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{ProcessError, os};
 
 /// The memory one plugin may use, all of its job together (Windows). The
-/// Steam provider reads Steam's `appinfo.vdf` whole (capped at 512 MiB),
-/// and the protocol carries it as base64: room for both, with margin.
-pub const PLUGIN_MEMORY_LIMIT: usize = 2 * 1024 * 1024 * 1024;
+/// Steam provider reads Steam's appinfo whole (at most 128 MiB through
+/// the host), and the protocol carries it as base64: room for both, with
+/// margin.
+pub const PLUGIN_MEMORY_LIMIT: usize = 1024 * 1024 * 1024;
 
 /// A running plugin.
 pub struct PluginProcess {
-    child: Child,
-    job: os::PluginJob,
-    /// Set once the child was waited for: its pid may belong to someone
-    /// else afterwards, so nothing is killed by pid any more.
-    reaped: bool,
+    child: os::PluginChild,
 }
 
 /// The daemon's ends of the plugin's standard input and output.
 pub struct PluginPipes {
-    pub input: ChildStdin,
-    pub output: ChildStdout,
+    pub input: Box<dyn Write + Send>,
+    pub output: Box<dyn Read + Send>,
 }
 
 impl PluginProcess {
@@ -56,71 +61,33 @@ impl PluginProcess {
         if !program.is_absolute() {
             return Err(ProcessError::Spawn(std::io::ErrorKind::InvalidInput.into()));
         }
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(folder) = program.parent() {
-            command.current_dir(folder);
-        }
-        let (mut child, job) = os::spawn_plugin(&mut command, memory_limit)?;
-        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-            // Cannot happen with piped streams; end it rather than hold a
-            // process nobody can talk to.
-            job.kill();
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ProcessError::Spawn(std::io::Error::other(
-                "the plugin's pipes were not made",
-            )));
+        let (child, input, output) =
+            os::spawn_plugin(program, args, program.parent(), memory_limit)?;
+        let pipes = PluginPipes {
+            input: Box::new(input),
+            output: Box::new(output),
         };
-        let process = Self {
-            child,
-            job,
-            reaped: false,
-        };
-        Ok((process, PluginPipes { input, output }))
+        Ok((Self { child }, pipes))
     }
 
     pub fn id(&self) -> u32 {
         self.child.id()
     }
 
-    /// Whether it has ended (and is reaped).
+    /// Whether it has ended.
     pub fn has_exited(&mut self) -> bool {
-        if self.reaped {
-            return true;
-        }
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
-            self.reaped = true;
-        }
-        self.reaped
+        self.child.wait(Duration::ZERO)
     }
 
     /// Waits up to `within` for it to end by itself; true if it did.
     pub fn wait_timeout(&mut self, within: Duration) -> bool {
-        let until = Instant::now() + within;
-        loop {
-            if self.has_exited() {
-                return true;
-            }
-            if Instant::now() >= until {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        self.child.wait(within)
     }
 
-    /// Ends it now, with anything it started, and reaps it.
+    /// Ends it now, with anything it started that stayed in its job or
+    /// group. Never waits.
     pub fn kill(&mut self) {
-        if !self.reaped {
-            self.job.kill();
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
-        self.reaped = true;
+        self.child.kill();
     }
 }
 
@@ -134,7 +101,6 @@ impl std::fmt::Debug for PluginProcess {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PluginProcess")
             .field("pid", &self.child.id())
-            .field("reaped", &self.reaped)
             .finish()
     }
 }
@@ -180,8 +146,13 @@ mod tests {
             !process.wait_timeout(Duration::from_millis(100)),
             "it waits for input"
         );
+        let asked = std::time::Instant::now();
         process.kill();
-        assert!(process.has_exited());
+        assert!(
+            asked.elapsed() < Duration::from_millis(500),
+            "kill does not wait"
+        );
+        assert!(process.wait_timeout(Duration::from_secs(5)));
         // Its output closed with it.
         let mut rest = Vec::new();
         let mut output = pipes.output;
