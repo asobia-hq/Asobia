@@ -86,6 +86,17 @@ Item {
     // The viewer's trailer: it began on a growing file, and the length it showed then.
     property bool sawGrowing: false
     property real lengthSeen: 0
+    // A move to another file: the player that played meanwhile and what it did (watchOld),
+    // the chrome's fade frame by frame, and the quality switches' own.
+    property var oldPlayer: null
+    property int oldSamples: 0
+    property int oldStalls: 0
+    property int oldBack: 0
+    property real oldLast: 0
+    property var fade: []
+    property bool hintSeen: false
+    property int handOversWas: 0
+    property int downloadsMid: 0
     Connections {
         target: s.shell
         function onFrameSwapped() {
@@ -1305,25 +1316,37 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 backend.smokeKey(Qt.Key_Space, 0)
                 return waitUntil(() => pl.playing, 2000)
             },
-            // The download completes: the player moves over to the whole file where it was,
-            // still playing, and it can be seeked.
+            // The download completes: a second player opens the whole file a little ahead, out
+            // of sight, and takes over when the trailer gets there; the growing one plays on,
+            // untouched, until then.
             () => {
                 const tv = viewer.stage.trailer
-                return waitUntil(() => tv.useWhole && tv.player && !tv.player.holding && tv.player.seekable
-                                 && tv.player.playing, 12000)
+                watchOld(tv)
+                return waitUntil(() => tv.useWhole && tv.player && tv.player.seekable && tv.player.playing, 12000)
             },
             () => {
-                const tv = viewer.stage.trailer, pl = tv.player
-                smoke.check("trailer: once downloaded, the player moves over to the whole file where it was ("
-                            + Math.round(pl.carriedFrom) + " to " + Math.round(pl.position) + " of "
-                            + Math.round(pl.duration) + " ms, " + tv.timeText + ")",
-                            // A seek lands on the key frame before the place (the fake's pieces are 1 s).
-                            s.sawGrowing && tv.useWhole && pl.carriedFrom > 0 && pl.position >= pl.carriedFrom - 1100
-                            && pl.playing && pl.shown && pl.error === "")
+                const tv = viewer.stage.trailer, pl = tv.player, h = tv.lastHandOver
+                sampler.fn = null
+                smoke.check("trailer: until the whole file can play there, the growing one plays on untouched ("
+                            + s.oldSamples + " samples, " + s.oldStalls + " not playing, " + s.oldBack + " going back)",
+                            s.oldSamples > 5 && s.oldStalls === 0 && s.oldBack === 0)
+                smoke.check("trailer: once downloaded, the whole file takes over where the trailer was ("
+                            + (h ? h.kind + ", " + Math.round(h.from) + " to " + Math.round(h.to) : "none") + " ms, "
+                            + tv.timeText + ")",
+                            s.sawGrowing && tv.useWhole && h !== null && h.kind === "whole" && h.from > 0
+                            && Math.abs(h.to - h.from) <= Theme.trailerSwitchBehind && pl !== s.oldPlayer
+                            && pl.playing && pl.shown && pl.error === "" && tv.incoming === null)
                 smoke.check("trailer: the whole file can be seeked and its length agrees with the daemon's ("
                             + Math.round(pl.duration) + " against " + Math.round(s.lengthSeen) + " ms)",
                             pl.seekable && tv.seekBar.usable && Math.abs(pl.duration - s.lengthSeen) < 1000)
-                // The chrome over a playing trailer: the pointer rests on the video.
+                // The chrome over a playing trailer: the pointer rests on the video. Every frame
+                // of its fade is sampled.
+                s.fade = []
+                sampler.fn = () => {
+                    const v = viewer.stage
+                    s.fade.push({ value: v.chromeValue, slide: v.chromeSlide, top: v.closeButton.y,
+                                  bar: tv.controls.anchors.bottomMargin })
+                }
                 const b = viewer.stage.fitOf(viewer.stage.index)
                 const p = viewer.stage.mapToItem(null, b.x + b.width * 0.5, b.y + b.height * 0.4)
                 backend.smokePointer(0, p.x, p.y)
@@ -1331,6 +1354,7 @@ smoke.check("viewer: its full picture is in, laid inside the window",
             },
             () => {
                 const v = viewer.stage, tv = v.trailer
+                sampler.fn = null
                 backend.log("viewer chrome: stage " + v.width + "x" + v.height + ", viewer " + viewer.width + "x" + viewer.height
                               + ", open " + viewer.open + ", pointer " + v.lastPointer + ", index " + v.index)
                 smoke.check("viewer chrome: a playing trailer under a resting pointer hides its controls, the top row, "
@@ -1338,12 +1362,35 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                             + v.chrome.opacity.toFixed(2) + ", " + shell.windowControls.opacity.toFixed(2) + ")",
                             v.chromeHidden && !v.chrome.visible && !tv.controls.visible && shell.windowControls.opacity < 0.01
                             && v.pointerOnVideo)
+                smoke.check("viewer chrome: hidden, its controls take no input (" + tv.controls.enabled + ", "
+                            + v.chrome.visible + ")", !tv.controls.enabled && !tv.controls.visible && !v.chrome.visible)
+                // Not a pop: the fade takes frames, and the bar and the top row slide with it.
+                const mid = s.fade.filter(f => f.value > 0.05 && f.value < 0.95)
+                const slid = s.fade.length > 0 ? s.fade[s.fade.length - 1] : null
+                const half = mid.length > 0 ? mid[Math.floor(mid.length / 2)] : null
+                backend.log("viewer chrome fade: " + s.fade.length + " frames, " + mid.length + " between, "
+                              + s.fade.map(f => f.value.toFixed(2)).join(" "))
+                smoke.check("viewer chrome: it fades over several frames, not at once (" + mid.length + " frames between)",
+                            mid.length >= 4)
+                smoke.check("viewer chrome: the bar slides down and the top row up as they fade ("
+                            + (half ? half.slide.toFixed(1) + " px half way, top " + half.top.toFixed(1) + " of "
+                                      + shell.mediaViewer.chromeTop + ", bar " + half.bar.toFixed(1) + " of "
+                                      + tv.controlsInset.toFixed(1) + "; " : "") + (slid ? slid.slide.toFixed(1) : "-")
+                            + " px at the end of " + Theme.viewerChromeSlide + ")",
+                            half !== null && half.slide > 0.5 && half.slide < Theme.viewerChromeSlide - 0.5
+                            && Math.abs(half.top - (shell.mediaViewer.chromeTop - half.slide)) < 0.5
+                            && Math.abs(half.bar - (tv.controlsInset - half.slide)) < 0.5
+                            && slid !== null && Math.abs(slid.slide - Theme.viewerChromeSlide) < 0.5)
+                const mono = s.fade.every((f, i) => i === 0 || f.value <= s.fade[i - 1].value + 0.001)
+                smoke.check("viewer chrome: it only goes one way as it hides", mono)
                 smoke.check("viewer chrome: a trailer takes nearly the whole window ("
                             + Math.round(v.slotOf(v.index).box.width) + " of " + Math.round(v.width) + " wide, "
                             + Math.round(v.slotOf(v.index).box.height) + " of " + Math.round(v.height) + " high)",
                             Math.abs(v.slotOf(v.index).box.width - (v.width - 2 * Theme.viewerVideoMargin)) <= 1
                             || Math.abs(v.slotOf(v.index).box.height - (v.height - 2 * Theme.viewerVideoMargin)) <= 1)
-                // Any move brings it back at once.
+                // Any move brings it back.
+                s.fade = []
+                sampler.fn = () => s.fade.push({ value: v.chromeValue })
                 const b = v.fitOf(v.index)
                 const p = v.mapToItem(null, b.x + b.width * 0.5 + 30, b.y + b.height * 0.4)
                 backend.smokePointer(0, p.x, p.y)
@@ -1351,9 +1398,59 @@ smoke.check("viewer: its full picture is in, laid inside the window",
             },
             () => {
                 const v = viewer.stage
+                sampler.fn = null
+                const mid = s.fade.filter(f => f.value > 0.05 && f.value < 0.95)
+                smoke.check("viewer chrome: a move of the pointer brings it back, fading in (" + mid.length + " frames between)",
+                            !v.chromeHidden && v.chrome.visible && v.trailer.controls.visible && v.trailer.controls.enabled
+                            && mid.length >= 2)
+                // The keyboard brings it back too: hidden again (at once: the rest was checked
+                // above; the clip is short), then Tab.
+                playFromStart(v.trailer)
+                v.awake = false
+                return waitUntil(() => v.chromeHidden && v.chromeValue < 0.01, 3000)
+            },
+            () => {
+                const v = viewer.stage
+                // The window's Tab (its shortcut: offscreen, a synthetic Tab key reaches the
+                // focused item, not the shortcut).
+                shell.tabFocus(true)
+                return waitUntil(() => !v.chromeHidden && v.chromeValue > 0.99, 2000)
+            },
+            () => {
+                const v = viewer.stage
+                smoke.check("viewer chrome: a key brings it back, the focus shown in it",
+                            !v.chromeHidden && v.chrome.visible && Theme.keyboard && v.chromeFocused)
+                v.forceActiveFocus(Qt.OtherFocusReason)
+                Theme.keyboard = false
+                // With less motion: a short fade only, no slide.
+                Theme.reducedMotion = true
+                s.fade = []
+                sampler.fn = () => s.fade.push({ value: v.chromeValue, slide: v.chromeSlide, top: v.closeButton.y, at: Date.now() })
+                playFromStart(v.trailer)
+                v.awake = false
+                return waitUntil(() => v.chromeHidden && v.chromeValue < 0.01, 3000)
+            },
+            () => {
+                const v = viewer.stage
+                sampler.fn = null
+                const moving = s.fade.filter(f => f.value > 0.01 && f.value < 0.99)
+                const took = moving.length > 1 ? moving[moving.length - 1].at - moving[0].at : 0
+                smoke.check("viewer chrome: with less motion it only fades, and quickly (" + moving.length + " frames, "
+                            + took + " ms, slide " + Math.max(0, ...s.fade.map(f => f.slide)) + " px)",
+                            moving.length >= 1 && s.fade.every(f => f.slide === 0 && Math.abs(f.top - shell.mediaViewer.chromeTop) < 0.5)
+                            && took <= 300)
+                Theme.reducedMotion = false
+                const b = v.fitOf(v.index)
+                const p = v.mapToItem(null, b.x + b.width * 0.5 + 20, b.y + b.height * 0.4)
+                backend.smokePointer(0, p.x, p.y)
+                return waitUntil(() => !v.chromeHidden && v.chromeValue > 0.99, 2000)
+            },
+            () => {
+                const v = viewer.stage
                 smoke.check("viewer chrome: a move of the pointer brings it back", !v.chromeHidden && v.chrome.visible
                             && v.trailer.controls.visible)
-                // Paused, it stays.
+                // Paused, it stays (from the start: the clip is short).
+                playFromStart(v.trailer)
                 backend.smokeKey(Qt.Key_Space, 0)
             },
             Theme.viewerChromeIdle + 800,
@@ -1385,16 +1482,19 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                             && Math.abs(vc.y + v.closeButton.height / 2 - wcMid) < 0.5 && Math.abs(vc.x - wcRight) < 0.5)
                 return waitUntil(() => v.trailer.playing, 2000)
             },
-            // The quality (protocol 1.10): the button says the file's, a pick of 1080p is fetched
-            // while the trailer plays on and then played from where it was.
+            // The quality (protocol 1.10, 1.12): the button says the file's; a pick of 1080p,
+            // still downloading, is asked for from a little ahead of where the trailer is, and
+            // takes over there while the trailer plays on untouched meanwhile, with a calm hint.
             () => {
                 viewer.stage.wake()
                 const tv = viewer.stage.trailer, b = tv.qualityButton
                 smoke.check("quality: the button says the file's quality, named (" + b.label + ")",
-                            backend.canTrailerQuality && b.visible && b.label === "720p" && b.activeFocusOnTab
-                            && b.Accessible.name === qsTrId("game.trailer.quality").arg("720p"))
-                // From its start: the fake's other qualities are clips of 4 s.
-                tv.player.seek(0)
+                            backend.canTrailerQuality && backend.canTrailerSwitch && b.visible && b.label === "720p"
+                            && b.activeFocusOnTab && b.Accessible.name === qsTrId("game.trailer.quality").arg("720p"))
+                // From near its start: the fake trailer is 8 s long. Playing.
+                tv.player.seek(300)
+                if (!tv.player.playing)
+                    tv.toggle()
                 Theme.keyboard = true
                 b.forceActiveFocus(Qt.TabFocusReason)
                 backend.smokeKey(Qt.Key_Return, 0)
@@ -1407,28 +1507,96 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                             menu.open && menu.items.length === 3 && menu.items[1].checked === true && menu.items[0].checked === false
                             && menu.rowAt(0).Accessible.name === "1080p" && menu.rowAt(1).Accessible.checked && hasFocus(menu))
                 s.positionWas = tv.player.position
-                s.playerWas = tv.player
+                s.handOversWas = tv.lastHandOver ? tv.lastHandOver.count : 0
                 backend.log("quality: picked at " + Math.round(s.positionWas) + " ms")
+                watchOld(tv)
+                s.hintSeen = false
                 backend.smokeKey(Qt.Key_Home, 0)
                 backend.smokeKey(Qt.Key_Return, 0)
                 smoke.check("quality: a pick of 1080p is fetched while the trailer plays on, the button says so",
-                            !menu.open && viewer.trailerQuality === "1080" && tv.switching && tv.player === s.playerWas
+                            !menu.open && viewer.trailerQuality === "1080" && tv.switching && tv.player === s.oldPlayer
                             && tv.player.playing && tv.qualityButton.Accessible.description
                                === qsTrId("game.trailer.quality_getting").arg("1080p"))
-                return waitUntil(() => !tv.switching && tv.shownQuality === "1080" && tv.player && tv.player.playing
-                                 && !tv.player.holding, 10000)
+                smoke.check("quality: it asks for the part from a little ahead of here first (" + Math.round(tv.pickFollower.fromMs)
+                            + " ms)", tv.pickFollower.fromMs >= s.positionWas + Theme.trailerSwitchAhead - 100)
+                return waitUntil(() => {
+                    if (tv.switchHint.visible && tv.switchHint.opacity > 0.5)
+                        s.hintSeen = true
+                    return !tv.switching && tv.shownQuality === "1080" && tv.player && tv.player.playing
+                }, 12000)
             },
             () => {
-                const tv = viewer.stage.trailer, pl = tv.player
-                smoke.check("quality: once whole, the player moves over to it where it was (" + Math.round(pl.carriedFrom)
-                            + " ms from " + Math.round(s.positionWas) + "), the button says 1080p",
-                            tv.switchedUrl !== "" && pl.source.toString() === tv.switchedUrl && pl === s.playerWas
-                            && pl.carriedFrom > 0 && pl.carriedFrom >= s.positionWas - 100 && tv.qualityButton.label === "1080p"
-                            && pl.error === "")
+                const tv = viewer.stage.trailer, pl = tv.player, h = tv.lastHandOver
+                sampler.fn = null
+                smoke.check("quality: meanwhile the old video plays on untouched (" + s.oldSamples + " samples, "
+                            + s.oldStalls + " not playing, " + s.oldBack + " going back) and a calm hint says "
+                            + "\"" + tv.switchHint.text + "\"",
+                            s.oldSamples > 5 && s.oldStalls === 0 && s.oldBack === 0 && s.hintSeen
+                            && tv.switchHint.text === qsTrId("game.trailer.quality_switching").arg("1080p"))
+                smoke.check("quality: 1080p takes over where the trailer was, long before its download is whole ("
+                            + (h ? h.kind + ", " + Math.round(h.from) + " to " + Math.round(h.to) : "none") + " ms; its file starts at "
+                            + Math.round(tv.follower.startMs) + " ms, " + tv.follower.progress + " % there)",
+                            h !== null && h.count === s.handOversWas + 1 && h.kind === "pick" && pl !== s.oldPlayer
+                            && Math.abs(h.to - h.from) <= Theme.trailerSwitchBehind && h.from > s.positionWas
+                            && tv.follower.startMs > 0 && tv.growing && tv.qualityButton.label === "1080p" && pl.error === "")
+                smoke.check("quality: the 720p follower let go, one trailer followed (" + backend.moviesFollowed() + ")",
+                            !tv.pickFollower.active && backend.moviesFollowed() <= 1)
+                // The 1080p download ends: its whole file takes over in turn.
+                return waitUntil(() => tv.useWhole && tv.player && tv.player.seekable, 12000)
+            },
+            () => {
+                const tv = viewer.stage.trailer
+                smoke.check("quality: once its download is whole, 1080p moves over to its whole file", tv.useWhole
+                            && tv.shownQuality === "1080")
+                // Back to 720p, which is whole: opened a little ahead and taken over there.
+                tv.player.seek(1500)
+                if (tv.player.ended || !tv.player.playing)
+                    backend.smokeKey(Qt.Key_Space, 0)
+            },
+            400,
+            () => {
+                const tv = viewer.stage.trailer
+                s.positionWas = tv.player.position
+                s.handOversWas = tv.lastHandOver ? tv.lastHandOver.count : 0
+                watchOld(tv)
+                tv.chooseQuality("720")
+                return waitUntil(() => !tv.switching && tv.shownQuality === "720" && tv.player && tv.player.playing, 6000)
+            },
+            () => {
+                const tv = viewer.stage.trailer, h = tv.lastHandOver
+                sampler.fn = null
+                smoke.check("quality: back to 720p, whole in the cache, it takes over where the trailer was ("
+                            + (h ? h.kind + ", " + Math.round(h.from) + " to " + Math.round(h.to) : "none") + " ms, picked at "
+                            + Math.round(s.positionWas) + ")",
+                            h !== null && h.count === s.handOversWas + 1 && h.kind === "pick" && h.from >= s.positionWas
+                            && Math.abs(h.to - h.from) <= Theme.trailerSwitchBehind && tv.useWhole
+                            && s.oldStalls === 0 && s.oldBack === 0)
+                // Quick switches: 480p starts downloading, then straight back to 720p. Nothing
+                // is left downloading.
+                tv.chooseQuality("480")
+            },
+            600,
+            () => {
+                const tv = viewer.stage.trailer
+                s.downloadsMid = backend.smokeFakeDownloads()
+                tv.chooseQuality("1080")
+            },
+            150,
+            () => viewer.stage.trailer.chooseQuality("720"),
+            // The fake daemon's patience for a download let go, and a little more.
+            2500,
+            () => {
+                const tv = viewer.stage.trailer
+                smoke.check("quality: after quick switches nothing is left downloading (" + s.downloadsMid + " while 480p came, "
+                            + backend.smokeFakeDownloads() + " after; " + backend.moviesFollowed() + " followed)",
+                            s.downloadsMid >= 1 && backend.smokeFakeDownloads() === 0 && backend.moviesFollowed() <= 1
+                            && !tv.switching && tv.shownQuality === "720" && tv.incoming === null)
                 Theme.keyboard = false
                 // Later openings start from the setting again.
                 viewer.trailerQuality = ""
                 viewer.stage.forceActiveFocus(Qt.OtherFocusReason)
+                if (!viewer.stage.trailer.player.playing)
+                    viewer.stage.trailer.toggle()
                 return waitUntil(() => viewer.stage.trailer.player.playing, 2000)
             },
             () => {
@@ -1800,6 +1968,42 @@ smoke.check("viewer: its full picture is in, laid inside the window",
             () => close(),
             () => s.walked()
         ]
+    }
+
+    // Runs `fn` every frame while set (the chrome's fade, the old player during a switch).
+    FrameAnimation {
+        id: sampler
+        property var fn: null
+        running: fn !== null
+        onTriggered: if (fn) fn()
+    }
+    // The viewer's trailer playing from its start (the fake trailer is 8 s long).
+    function playFromStart(tv) {
+        if (!tv || !tv.player)
+            return
+        if (tv.player.seekable)
+            tv.player.seek(0)
+        if (!tv.player.playing)
+            tv.toggle()
+    }
+    // Watches the player that plays while another file is fetched: it must keep playing and
+    // never go back until the new one takes over.
+    function watchOld(tv) {
+        s.oldPlayer = tv.player
+        s.oldSamples = 0
+        s.oldStalls = 0
+        s.oldBack = 0
+        s.oldLast = tv.player ? tv.player.position : 0
+        sampler.fn = () => {
+            if (tv.player !== s.oldPlayer || s.oldPlayer === null)
+                return
+            s.oldSamples += 1
+            if (!s.oldPlayer.playing)
+                s.oldStalls += 1
+            if (s.oldPlayer.position < s.oldLast - 1)
+                s.oldBack += 1
+            s.oldLast = s.oldPlayer.position
+        }
     }
 
     // Holds the walk until `condition` holds (checked every 50 ms), at most `ms`.

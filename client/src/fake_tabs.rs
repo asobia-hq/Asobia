@@ -30,13 +30,12 @@
 //! (`crates/asobia-daemon/src/plain_text.rs`); the fake does not, on purpose.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use asobia_rpc::error::codes;
 use asobia_rpc::method::NoResult;
 use asobia_rpc::methods::GameRef;
 use asobia_rpc::methods::library::{
-    GameOpenFolder, GameSummary, GameTrailerResult, TrailerQuality,
+    GameOpenFolder, GameSummary, GameTrailerParams, GameTrailerResult,
 };
 use asobia_rpc::methods::tabs::{
     AboutText, GameAbout, GameAboutParams, GameAboutResult, GameMedia, GameMediaParams,
@@ -299,8 +298,8 @@ pub fn movie(
     game: &GameSummary,
     mode: Mode,
     movie: &str,
-    quality: Option<TrailerQuality>,
-    stream: Option<&Arc<crate::fake_stream::FakeStream>>,
+    params: &GameTrailerParams,
+    streams: &crate::fake_daemon::MovieStreams,
 ) -> Result<GameTrailerResult, RpcError> {
     let (_, movies) = media_list(&game.id.0, mode);
     if !movies.iter().any(|m| m.id == movie) {
@@ -315,53 +314,31 @@ pub fn movie(
     if movie != "m1" {
         return Err(RpcError::new(codes::NET_UNAVAILABLE));
     }
-    // The quality asked for, else the setting's (1.10): 720 is the trailer as before; the
-    // others are clips of their own, the 1080 one "downloading" for a moment first.
-    let wanted = quality
+    // The quality asked for, else the setting's (1.10): each a growing download of the same
+    // trailer (`fake_daemon::MovieStreams`), so a switch in the viewer plays on from where it
+    // was (1.12); without the stream's pieces, clips of their own.
+    let wanted = params
+        .quality
         .map(|q| q.tag().to_owned())
         .unwrap_or_else(crate::fake_daemon::trailer_quality_setting);
-    let answer = match wanted.as_str() {
-        "480" => GameTrailerResult {
-            trailer: crate::fake_daemon::trailer_clip("ember.mp4"),
-            ..GameTrailerResult::default()
-        },
-        "1080" if first_asked_within("1080", Duration::from_millis(1200)) => {
-            return Ok(GameTrailerResult {
-                pending: true,
-                progress: Some(40),
-                ..GameTrailerResult::default()
-            });
+    let answer = match streams.of(&wanted) {
+        Some(stream) if params.release => {
+            stream.release();
+            return Ok(GameTrailerResult::default());
         }
-        "1080" => GameTrailerResult {
-            trailer: crate::fake_daemon::trailer_clip("pattern.mp4"),
+        Some(stream) => stream.answer_from(params.from_ms),
+        None if params.release => return Ok(GameTrailerResult::default()),
+        None => GameTrailerResult {
+            trailer: crate::fake_daemon::trailer_clip(match wanted.as_str() {
+                "480" => "ember.mp4",
+                "1080" => "pattern.mp4",
+                _ => "dusk.mp4",
+            }),
             ..GameTrailerResult::default()
-        },
-        _ => match stream {
-            Some(stream) => stream.answer(),
-            None => GameTrailerResult {
-                trailer: crate::fake_daemon::trailer_clip("dusk.mp4"),
-                ..GameTrailerResult::default()
-            },
         },
     };
     let quality = answer.trailer.is_some().then_some(wanted);
     Ok(GameTrailerResult { quality, ..answer })
-}
-
-/// Whether `key` was first asked for less than `wait` ago (the first ask starts the clock,
-/// once per process).
-fn first_asked_within(key: &str, wait: Duration) -> bool {
-    static ASKED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
-    let mut asked = ASKED.lock().unwrap_or_else(|p| p.into_inner());
-    let at = match asked.iter().find(|(k, _)| k == key) {
-        Some((_, at)) => *at,
-        None => {
-            let now = Instant::now();
-            asked.push((key.to_owned(), now));
-            now
-        }
-    };
-    at.elapsed() < wait
 }
 
 /// `game.media`: a picture the fake daemon draws.

@@ -90,6 +90,11 @@ pub const MOVIES_MINOR: u32 = 9;
 pub const FEATURE_TRAILER_QUALITY: &str = "trailer_quality";
 /// The minor version of the trailer quality (1.10).
 pub const TRAILER_QUALITY_MINOR: u32 = 10;
+/// The hello feature of a daemon that switches a trailer's quality where it plays:
+/// `game.trailer`'s `from_ms` and `release`, the answer's `start_ms` (protocol 1.12).
+pub const FEATURE_TRAILER_SWITCH: &str = "trailer_switch";
+/// The minor version of the trailer switch (1.12).
+pub const TRAILER_SWITCH_MINOR: u32 = 12;
 
 /// Whether the daemon has an optional part of protocol 1.1: its minor is 1 or more (a client
 /// uses only what both sides have, `docs/spec/ipc.md`) and its hello names the feature.
@@ -201,6 +206,12 @@ pub fn can_movies(link: &Link) -> bool {
 /// and says the quality it gave (protocol 1.10, feature `trailer_quality`).
 pub fn can_trailer_quality(link: &Link) -> bool {
     supports_since(link, TRAILER_QUALITY_MINOR, FEATURE_TRAILER_QUALITY)
+}
+
+/// Whether the daemon plays a trailer of another quality from where the viewer is, and lets
+/// a download go when asked (protocol 1.12, feature `trailer_switch`).
+pub fn can_trailer_switch(link: &Link) -> bool {
+    supports_since(link, TRAILER_SWITCH_MINOR, FEATURE_TRAILER_SWITCH)
 }
 
 /// The quality an answer says its file has, when it reads as one: the height in lines as
@@ -346,10 +357,13 @@ pub enum TrailerState {
     Pending(Option<u8>),
     /// A local file that plays while the rest downloads (it grows), and the whole trailer's
     /// play time in ms when the daemon says it (protocol 1.9; the growing file does not).
+    /// `start_ms`: where the file starts in the trailer, when it was asked to play from later
+    /// (protocol 1.12): its player counts from there.
     Partial {
         path: String,
         progress: Option<u8>,
         length_ms: Option<u32>,
+        start_ms: Option<u32>,
     },
     /// The whole trailer.
     Complete(String),
@@ -366,6 +380,7 @@ impl TrailerState {
                 path,
                 progress,
                 length_ms: answer.length_ms.filter(|&ms| ms > 0),
+                start_ms: answer.start_ms.filter(|&ms| ms > 0),
             },
             None if answer.pending => Self::Pending(progress),
             None => Self::None,
@@ -397,6 +412,8 @@ pub fn follow_trailer(
         movie: None,
         lang: None,
         quality: None,
+        from_ms: None,
+        release: false,
     };
     follow(link, params, wait, stop, &mut |state, _| report(state)).map(|(state, _)| state)
 }
@@ -407,7 +424,9 @@ pub fn follow_trailer(
 /// while the network is switched off and the movie is not in the cache). `quality` asks for
 /// one quality instead of the setting's (protocol 1.10; give it only to a daemon that
 /// [`can_trailer_quality`]). `report` also gets the quality the daemon says the file has
-/// ([`trailer_quality_of`]), and so does the result.
+/// ([`trailer_quality_of`]), and so does the result. `from_ms`: play from there (the viewer
+/// switching quality where the trailer is; protocol 1.12, sent only to a daemon that
+/// [`can_trailer_switch`]): a growing file then starts at the piece that holds that time.
 #[expect(
     clippy::too_many_arguments,
     reason = "each is one part of the ask; a struct would only rename them"
@@ -418,6 +437,7 @@ pub fn follow_movie(
     movie: &str,
     lang: &str,
     quality: Option<TrailerQuality>,
+    from_ms: Option<u32>,
     wait: Duration,
     stop: &dyn Fn() -> bool,
     report: &mut dyn FnMut(&TrailerState, Option<&str>),
@@ -428,8 +448,39 @@ pub fn follow_movie(
         movie: Some(movie.to_owned()),
         lang: Some(lang.to_owned()).filter(|l| !l.is_empty()),
         quality,
+        from_ms: from_ms.filter(|&ms| ms > 0 && can_trailer_switch(link)),
+        release: false,
     };
     follow(link, params, wait, stop, report)
+}
+
+/// The window follows the download of a store movie no more (it switched to another quality
+/// or left the trailer): `game.trailer` with `release` (protocol 1.12), so the daemon stops a
+/// download nobody follows within seconds instead of after its patience. Only to a daemon
+/// that [`can_trailer_switch`]; nothing to do for any other.
+pub fn release_movie(
+    link: &Link,
+    id: &str,
+    movie: &str,
+    lang: &str,
+    quality: Option<TrailerQuality>,
+) -> Result<(), LinkError> {
+    if !can_trailer_switch(link) {
+        return Ok(());
+    }
+    let params = GameTrailerParams {
+        game: GameId(id.to_owned()),
+        playing: false,
+        movie: Some(movie.to_owned()),
+        lang: Some(lang.to_owned()).filter(|l| !l.is_empty()),
+        quality,
+        from_ms: None,
+        release: true,
+    };
+    link.client
+        .call::<GameTrailer>(&params)
+        .map(drop)
+        .map_err(LinkError::Call)
 }
 
 fn follow(
@@ -1019,6 +1070,7 @@ mod tests {
             "m1",
             "en",
             Some(TrailerQuality::P480),
+            None,
             TRAILER_WAIT,
             &|| false,
             &mut |_, _| {},
@@ -1057,6 +1109,7 @@ mod tests {
                 game,
                 movie,
                 "en",
+                None,
                 None,
                 TRAILER_WAIT,
                 &|| false,
@@ -1156,9 +1209,30 @@ mod tests {
             TrailerState::Partial {
                 path: "C:\\v.m3u8".into(),
                 progress: Some(100),
-                length_ms: None
+                length_ms: None,
+                start_ms: None,
             }
         );
+        // A growing file that starts later in the trailer (1.12); a zero is the start.
+        let later = |start_ms| {
+            TrailerState::of(GameTrailerResult {
+                trailer: Some("C:\\v.m3u8".into()),
+                complete: Some(false),
+                start_ms,
+                ..GameTrailerResult::default()
+            })
+        };
+        assert!(matches!(
+            later(Some(12_000)),
+            TrailerState::Partial {
+                start_ms: Some(12_000),
+                ..
+            }
+        ));
+        assert!(matches!(
+            later(Some(0)),
+            TrailerState::Partial { start_ms: None, .. }
+        ));
         // The whole trailer's length with a growing file (1.9); a zero is no length.
         let growing = |length_ms| {
             TrailerState::of(GameTrailerResult {

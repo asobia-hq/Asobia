@@ -1822,6 +1822,10 @@
             <source>Getting %1…</source>
             <translation>Getting %1…</translation>
         </message>
+        <message id="game.trailer.quality_switching">
+            <source>Switching to %1…</source>
+            <translation>Switching to %1…</translation>
+        </message>
         <message id="game.trailer.quality_failed">
             <source>I couldn&apos;t get the trailer in %1</source>
             <translation>I couldn&apos;t get the trailer in %1</translation>

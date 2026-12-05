@@ -109,6 +109,10 @@ pub mod qobject {
         // trailer of the About tab, and it says the quality it gave (protocol 1.10, feature
         // `trailer_quality`).
         #[qproperty(bool, can_trailer_quality, cxx_name = "canTrailerQuality")]
+        // The daemon plays another quality of a trailer from where the viewer is (a file that
+        // starts there, `game.trailer`'s `from_ms`) and lets a download go when asked
+        // (`release`; protocol 1.12, feature `trailer_switch`).
+        #[qproperty(bool, can_trailer_switch, cxx_name = "canTrailerSwitch")]
         // Counts the times the library was loaded again (a scan may change which games are
         // installed): QML reads it so what depends on `isInstalled` is worked out again.
         #[qproperty(i32, library_revision, cxx_name = "libraryRevision")]
@@ -226,6 +230,14 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "movieQuality"]
         fn movie_quality(self: Pin<&mut Backend>, ticket: i32, quality: QString);
+
+        /// Where the growing file of the trailer `requestMovie` follows (its `ticket`) starts
+        /// in the trailer (ms), when it was asked to play from later (`from_ms`, protocol 1.12)
+        /// and does not start at the beginning: its player counts its position from there.
+        /// Sent just before the `movieState` it came with, only then.
+        #[qsignal]
+        #[cxx_name = "movieStart"]
+        fn movie_start(self: Pin<&mut Backend>, ticket: i32, start_ms: i32);
 
         /// The answer to `install`: `error_kind` is "" when the store's download was opened,
         /// else the machine key the window translates.
@@ -560,9 +572,12 @@ pub mod qobject {
         /// `movie_id` is an id from `aboutReady`'s `movies` (`m<n>`), `lang` the tag
         /// `requestAbout` was asked with. `quality` ("480", "720", "1080") asks for that
         /// quality instead of the setting's (protocol 1.10; "" or anything else, or a daemon
-        /// without the feature: the setting's). Returns a ticket (more than 0) that `movieState`
-        /// names, until a final state ("complete", "none", "error") or "stalled", or until
-        /// `stopMovie`. A daemon without the feature: "error" with `link.unsupported`.
+        /// without the feature: the setting's). `from_ms` (more than 0): play from there (the
+        /// viewer switching quality where the trailer is; protocol 1.12, else ignored): a
+        /// growing file then starts at the piece that holds that time (`movieStart`). Returns
+        /// a ticket (more than 0) that `movieState` names, until a final state ("complete",
+        /// "none", "error") or "stalled", or until `stopMovie`. A daemon without the feature:
+        /// "error" with `link.unsupported`.
         #[qinvokable]
         #[cxx_name = "requestMovie"]
         fn request_movie(
@@ -571,10 +586,12 @@ pub mod qobject {
             movie_id: &QString,
             lang: &QString,
             quality: &QString,
+            from_ms: i32,
         ) -> i32;
 
         /// Stops following the trailer of `ticket`: no more `movieState` for it, no more
-        /// asks (the daemon stops a download nobody follows).
+        /// asks, and a download that was not whole yet is let go (protocol 1.12, `release`:
+        /// the daemon stops it within seconds; before, after its patience).
         #[qinvokable]
         #[cxx_name = "stopMovie"]
         fn stop_movie(self: Pin<&mut Backend>, ticket: i32);
@@ -584,6 +601,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "moviesFollowed"]
         fn movies_followed(self: &Backend) -> i32;
+
+        /// Smoke test: how many downloads of the fake daemon run now in this process (none
+        /// left over after quick quality switches; `fake_stream.rs`).
+        #[qinvokable]
+        #[cxx_name = "smokeFakeDownloads"]
+        fn smoke_fake_downloads(self: &Backend) -> i32;
 
         /// Asks the daemon for the game's trailer (`game.trailer`, each time the game page
         /// opens); follows it with `trailerState` until it is complete or none, or ends with
@@ -1056,6 +1079,7 @@ pub struct BackendRust {
     can_media: bool,
     can_movies: bool,
     can_trailer_quality: bool,
+    can_trailer_switch: bool,
     library_revision: i32,
     /// Changes of settings go to the daemon one after another, in the order they were
     /// made, on one worker thread (started on the first change).
@@ -1143,6 +1167,7 @@ impl Default for BackendRust {
             can_media: false,
             can_movies: false,
             can_trailer_quality: false,
+            can_trailer_switch: false,
             library_revision: 0,
             setting_queue: None,
             hide_not_installed: false,
@@ -1197,6 +1222,17 @@ fn trailer_length(state: &TrailerState) -> i32 {
         TrailerState::Partial {
             length_ms: Some(ms),
             ..
+        } => i32::try_from(*ms).unwrap_or(i32::MAX),
+        _ => -1,
+    }
+}
+
+/// Where the growing file of a trailer starts in it (ms), when it does not start at the
+/// beginning (protocol 1.12); -1 otherwise.
+fn trailer_start(state: &TrailerState) -> i32 {
+    match state {
+        TrailerState::Partial {
+            start_ms: Some(ms), ..
         } => i32::try_from(*ms).unwrap_or(i32::MAX),
         _ => -1,
     }
@@ -1681,6 +1717,10 @@ impl qobject::Backend {
             .link
             .as_ref()
             .is_some_and(|link| !link.client.is_closed() && daemon_link::can_trailer_quality(link));
+        let can_trailer_switch = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && daemon_link::can_trailer_switch(link));
         // SAFETY: begin/end reset bracket the only change of the rows, on the Qt thread.
         unsafe { self.as_mut().begin_reset_model() };
         {
@@ -1718,6 +1758,7 @@ impl qobject::Backend {
         self.as_mut().set_can_media(can_media);
         self.as_mut().set_can_movies(can_movies);
         self.as_mut().set_can_trailer_quality(can_trailer_quality);
+        self.as_mut().set_can_trailer_switch(can_trailer_switch);
         let revision = self.library_revision.saturating_add(1);
         self.as_mut().set_library_revision(revision);
         let count = to_i32(self.visible.len());
@@ -2922,7 +2963,9 @@ impl qobject::Backend {
         movie_id: &QString,
         lang: &QString,
         quality: &QString,
+        from_ms: i32,
     ) -> i32 {
+        let from_ms = u32::try_from(from_ms).ok().filter(|&ms| ms > 0);
         // Only a quality the protocol knows, and only to a daemon that takes one.
         let quality =
             TrailerQuality::from_tag(&quality.to_string()).filter(|_| self.can_trailer_quality);
@@ -2959,6 +3002,7 @@ impl qobject::Backend {
                 // Sends one state, unless this follower was stopped; `last` also ends it.
                 let send = |state: (String, &'static str, i32),
                             length: i32,
+                            start: i32,
                             quality: Option<String>,
                             error: String,
                             last: bool| {
@@ -2973,6 +3017,9 @@ impl qobject::Backend {
                         }
                         if length > 0 {
                             this.as_mut().movie_length(ticket, length);
+                        }
+                        if start > 0 {
+                            this.as_mut().movie_start(ticket, start);
                         }
                         if let Some(quality) = quality {
                             this.as_mut().movie_quality(ticket, QString::from(&quality));
@@ -2991,6 +3038,7 @@ impl qobject::Backend {
                         send(
                             shown_trailer(state),
                             trailer_length(state),
+                            trailer_start(state),
                             quality.map(str::to_owned),
                             String::new(),
                             false,
@@ -3004,20 +3052,32 @@ impl qobject::Backend {
                     &movie,
                     &lang,
                     quality,
+                    from_ms,
                     daemon_link::TRAILER_WAIT,
                     &stopped,
                     &mut report,
                 );
+                // Stopped by the window before the trailer was whole: the download is let go
+                // (the viewer switched quality or left it), so it does not run on unwatched.
+                if stopped()
+                    && let Ok((last, _)) = &followed
+                    && !last.is_final()
+                    && let Err(e) = daemon_link::release_movie(&link, &id, &movie, &lang, quality)
+                {
+                    crate::log(&format!("movie release failed: {}", e.kind()));
+                }
                 match followed {
                     Ok((last, quality)) if last.is_final() => send(
                         shown_trailer(&last),
                         trailer_length(&last),
+                        trailer_start(&last),
                         quality,
                         String::new(),
                         true,
                     ),
                     Ok(_) => send(
                         (String::new(), "stalled", -1),
+                        -1,
                         -1,
                         None,
                         String::new(),
@@ -3026,7 +3086,7 @@ impl qobject::Backend {
                     Err(e) => {
                         // The machine key only: no game id, no URL.
                         crate::log(&format!("movie lookup failed: {}", e.kind()));
-                        send((String::new(), "error", -1), -1, None, e.kind(), true);
+                        send((String::new(), "error", -1), -1, -1, None, e.kind(), true);
                     }
                 }
             });
@@ -3054,6 +3114,10 @@ impl qobject::Backend {
 
     pub fn movies_followed(&self) -> i32 {
         to_i32(self.movies_asked.len())
+    }
+
+    pub fn smoke_fake_downloads(&self) -> i32 {
+        to_i32(crate::fake_stream::running_downloads())
     }
 
     pub fn stop_trailers(mut self: Pin<&mut Self>) {

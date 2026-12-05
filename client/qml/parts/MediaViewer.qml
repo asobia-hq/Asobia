@@ -151,6 +151,10 @@ FocusScope {
         return false
     }
     function nextFocus(from, forward) {
+        // The keyboard brings the chrome back over a playing trailer (and so its controls
+        // into the focus chain).
+        if (viewer.stage)
+            viewer.stage.wake()
         let item = from
         for (let i = 0; i < 1000 && item; i++) {
             item = item.nextItemInFocusChain(forward)
@@ -319,6 +323,9 @@ FocusScope {
                                                || !viewer.settled || chromeHovered || (Theme.keyboard && chromeFocused)
             readonly property bool chromeHidden: !awake && !chromeKept
             readonly property real chromeValue: chromeIn.value
+            // How far the chrome has slid as it hides (px): the top row up, the strip and the
+            // trailer's bar down. None with less motion (it only fades, and quickly).
+            readonly property real chromeSlide: Theme.reducedMotion ? 0 : (1 - Math.max(0, Math.min(1, chromeIn.value))) * Theme.viewerChromeSlide
             // The pointer rests on the trailer shown (it hides there with the chrome).
             readonly property bool pointerOnVideo: {
                 const b = fitOf(index), p = lastPointer
@@ -342,12 +349,13 @@ FocusScope {
                 interval: Theme.viewerChromeIdle
                 onTriggered: stage.awake = false
             }
+            // It goes calmly (the page's content rise) and comes back quicker (the slow effects
+            // spring: a move of the pointer is answered at once); with less motion a short fade.
             Spring {
                 id: chromeIn
-                motion: "effectsDefault"
+                motion: Theme.reducedMotion ? "effectsDefault" : (stage.chromeHidden ? "contentRise" : "effectsSlow")
                 epsilon: 0.005
                 target: stage.chromeHidden ? 0 : 1
-                onTargetChanged: if (Theme.reducedMotion) snap()
             }
 
             // ---- moving between pictures
@@ -470,7 +478,10 @@ FocusScope {
                                                       Math.max(1, height - 2 * Theme.viewerVideoMargin))
             // The lowest a trailer's controls may come: over the strip (its place, also while it is
             // hidden), or the margin.
-            readonly property real controlsBottom: mode === "picture" && count > 1 ? strip.y - Theme.space150 : height - Theme.space300
+            // The strip's place at rest (it slides down a little as the chrome hides; the
+            // trailer's bar slides with it, not twice).
+            readonly property real stripRestY: height - 28 - stripH - 4
+            readonly property real controlsBottom: mode === "picture" && count > 1 ? stripRestY - Theme.space150 : height - Theme.space300
             // Item `i` fitted inside its area, whole pixels.
             function fitOf(i) {
                 const s = i >= 0 && i < count ? shots[i] : null
@@ -700,6 +711,8 @@ FocusScope {
                                     muted: viewer.muted
                                     volume: viewer.volume
                                     chrome: slot.current ? stage.chromeValue : 1
+                                    chromeSlide: slot.current ? stage.chromeSlide : 0
+                                    chromeHidden: slot.current && stage.chromeHidden
                                     controlsInset: Math.max(12, slot.box.y + slot.box.height - stage.controlsBottom)
                                     onMutedChanged: viewer.muted = muted
                                     onVolumeChanged: viewer.volume = volume
@@ -904,12 +917,15 @@ FocusScope {
                 id: chrome
                 anchors.fill: parent
                 opacity: Math.max(0, Math.min(1, fade.value)) * stage.chromeValue
-                visible: opacity > 0.01
+                // Shown again at once when woken (the keyboard can reach it on the first frame);
+                // hiding, it takes no input.
+                visible: fade.value > 0.01 && (stage.chromeValue > 0.01 || !stage.chromeHidden)
+                enabled: !stage.chromeHidden
 
                 WindowButton {
                     id: closeButton
                     x: viewer.chromeInset
-                    y: viewer.chromeTop
+                    y: viewer.chromeTop - stage.chromeSlide
                     kind: "close"
                     // It closes the viewer, not the window: no error colour.
                     danger: false
@@ -987,7 +1003,7 @@ FocusScope {
                     width: Math.min(fullW, room) + 2 * pad
                     height: stage.stripH + 2 * pad
                     x: Math.round((stage.width - width) / 2)
-                    y: stage.height - 28 - stage.stripH - pad
+                    y: stage.stripRestY + stage.chromeSlide
                     clip: overflows
                     visible: stage.mode === "picture" && stage.count > 1
                     function itemAt(i) {

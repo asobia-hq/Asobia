@@ -135,9 +135,38 @@ pub fn start() -> std::io::Result<MemoryTransport> {
 
 /// Starts the fake daemon in `mode`; also returns its event bus, so tests can emit events.
 pub fn start_in(mode: Mode) -> std::io::Result<(MemoryTransport, EventBus)> {
-    // A stream of its own for the About tab's first trailer (protocol 1.9), so playing it
-    // never moves the online trailer's download along.
-    start_full(mode, FakeStream::from_env(), FakeStream::from_env())
+    // Streams of their own for the About tab's first trailer (protocol 1.9), one per quality
+    // (1.10), so playing it never moves the online trailer's download along.
+    start_full(mode, FakeStream::from_env(), MovieStreams::from_env())
+}
+
+/// The About tab's first trailer in each quality: growing downloads of the same pieces, each
+/// in a folder of its own, so a switch in the viewer plays the same trailer from where it
+/// was (`fake_tabs::movie`).
+#[derive(Default, Clone)]
+pub struct MovieStreams {
+    pub p480: Option<Arc<FakeStream>>,
+    pub p720: Option<Arc<FakeStream>>,
+    pub p1080: Option<Arc<FakeStream>>,
+}
+
+impl MovieStreams {
+    fn from_env() -> MovieStreams {
+        MovieStreams {
+            p480: FakeStream::from_env(),
+            p720: FakeStream::from_env(),
+            p1080: FakeStream::from_env(),
+        }
+    }
+
+    /// The stream of a quality ("480", "720", "1080").
+    pub fn of(&self, quality: &str) -> Option<&Arc<FakeStream>> {
+        match quality {
+            "480" => self.p480.as_ref(),
+            "1080" => self.p1080.as_ref(),
+            _ => self.p720.as_ref(),
+        }
+    }
 }
 
 /// [`start_in`] with the growing online trailer given (`None`: the plain clip).
@@ -146,7 +175,7 @@ pub fn start_with(
     mode: Mode,
     stream: Option<Arc<FakeStream>>,
 ) -> std::io::Result<(MemoryTransport, EventBus)> {
-    start_full(mode, stream, None)
+    start_full(mode, stream, MovieStreams::default())
 }
 
 /// [`start_with`] with the About tab's first trailer's own stream too (`None`: the plain
@@ -154,7 +183,7 @@ pub fn start_with(
 fn start_full(
     mode: Mode,
     stream: Option<Arc<FakeStream>>,
-    movie_stream: Option<Arc<FakeStream>>,
+    movie_streams: MovieStreams,
 ) -> std::io::Result<(MemoryTransport, EventBus)> {
     let (daemon_side, window_side) = loopback(Limits::default());
     let info = ServerInfo {
@@ -186,9 +215,12 @@ fn start_full(
             // The trailer quality (protocol 1.10): the setting, the param and the answer's
             // `quality`, `fake_tabs.rs`.
             crate::daemon_link::FEATURE_TRAILER_QUALITY.into(),
+            // The switch where the trailer is (protocol 1.12): `from_ms`, `release` and
+            // `start_ms`, `fake_stream.rs`.
+            crate::daemon_link::FEATURE_TRAILER_SWITCH.into(),
         ],
     };
-    let server = Server::new(router(mode, stream, movie_stream), info);
+    let server = Server::new(router(mode, stream, movie_streams), info);
     let events = server.events();
     let connection = server.connection(daemon_side);
     std::thread::Builder::new()
@@ -396,11 +428,7 @@ fn downloading() -> bool {
     FIRST_ASKED.get_or_init(Instant::now).elapsed() < FAKE_DOWNLOAD
 }
 
-fn router(
-    mode: Mode,
-    stream: Option<Arc<FakeStream>>,
-    movie_stream: Option<Arc<FakeStream>>,
-) -> Router {
+fn router(mode: Mode, stream: Option<Arc<FakeStream>>, movie_streams: MovieStreams) -> Router {
     let library = Arc::new(games(mode, Timestamp::now()));
     // The card menu's answers of this daemon (protocol 1.6), one set per start.
     let actions = Arc::new(Mutex::new(Actions::default()));
@@ -535,13 +563,7 @@ fn router(
             )?;
             // One of the About tab's trailers (protocol 1.9).
             if let Some(movie) = params.movie.as_deref() {
-                return crate::fake_tabs::movie(
-                    &game,
-                    mode,
-                    movie,
-                    params.quality,
-                    movie_stream.as_ref(),
-                );
+                return crate::fake_tabs::movie(&game, mode, movie, &params, &movie_streams);
             }
             let own = std::env::var("ASOBIA_FAKE_ONLINE_TRAILER")
                 .ok()
@@ -1189,6 +1211,8 @@ mod tests {
             movie: None,
             lang: None,
             quality: None,
+            from_ms: None,
+            release: false,
         }
     }
 

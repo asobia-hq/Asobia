@@ -448,6 +448,9 @@ QtObject {
     // arrows, the top row and the strip stand over it and hide while it plays.
     readonly property real viewerVideoMargin: 16
     readonly property real viewerControlsOpacity: 0.92
+    // How far the viewer's controls slide as they hide over a playing trailer (the bar down,
+    // the top row up); with less motion they only fade.
+    readonly property real viewerChromeSlide: 12
     // How much of `primary` marks the part of a downloading trailer that is there, on its bar.
     readonly property real trailerLoadedOpacity: 0.38
     // A control that cannot be used now (M3's disabled content).
@@ -485,7 +488,15 @@ QtObject {
     readonly property int viewerSwipeRest: 220         // a touchpad swipe in the viewer ends after this quiet
     readonly property int carouselSwipeRest: 140       // a touchpad swipe on the carousel settles on an item after this quiet
     readonly property int viewerChromeIdle: 2200       // a playing trailer's controls hide after the pointer rests this long
-    readonly property int trailerHoldMost: 3000        // the last frame stays at most this long while the whole file opens
+    // Moving a trailer over to another file in the viewer (its whole file, another quality):
+    // a whole file opens this far ahead of where the trailer is (the time to open it and find
+    // the place), a quality still downloading is asked for from this far ahead (the daemon
+    // fetches that part first), and the new file takes over when the trailer gets there.
+    readonly property int trailerSwitchLead: 700
+    readonly property int trailerSwitchAhead: 3000
+    readonly property int trailerSwitchSlack: 40       // a new file this close ahead takes over at once
+    readonly property int trailerSwitchBehind: 250     // one further behind than this is asked again further on
+    readonly property int trailerSwitchMost: 4000      // a new file that shows no frame for this long is asked again
     // The window re-tints to a card's game once the pointer (or the keyboard's current card)
     // has stayed on it this long; another card or a scroll starts the wait again.
     readonly property int tintDwell: 300

@@ -17,6 +17,13 @@
 //! trailer's length (`length_ms`, as the daemon reads it from the source's playlists), and at
 //! the end `complete: true` with playlists of the whole trailer of their own (`whole.m3u8`), as
 //! the daemon hands out its entry's master after a view: the window moves over to them.
+//!
+//! Like the daemon of protocol 1.12 (`trailers/media/views.rs`): an ask with `from_ms` (the
+//! viewer switching quality where the trailer is) makes the download copy the pieces from the
+//! one that holds that time first, and is answered with playlists of their own that start
+//! there (`from-<k>.m3u8`, `start_ms`); `release` stops the download unless another ask comes
+//! within [`RELEASE_GRACE`], and the next ask starts it again. [`running_downloads`] counts the
+//! downloads that run (the smoke test: none left over after quick switches).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,6 +49,33 @@ const MASTER: &str = "stream.m3u8";
 /// The whole trailer's master playlist, written once every piece is there.
 const WHOLE: &str = "whole.m3u8";
 
+/// How long a download let go of (`release`) waits for another ask before it stops.
+pub const RELEASE_GRACE: Duration = Duration::from_millis(1500);
+
+/// The fake downloads running now, in this process.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// How many fake downloads run now (in this process).
+pub fn running_downloads() -> usize {
+    RUNNING.load(Ordering::Acquire)
+}
+
+/// Counts a running download while it lives.
+struct Running;
+
+impl Running {
+    fn new() -> Running {
+        RUNNING.fetch_add(1, Ordering::AcqRel);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// One track of the source: its letter (the file names' first letter) and its pieces.
 struct Track {
     letter: char,
@@ -55,10 +89,30 @@ struct State {
     started: Option<Instant>,
     /// When the stream was first handed out.
     handed_out: Option<Instant>,
-    /// Pieces copied per track.
-    done: Vec<usize>,
+    /// Which pieces are copied, per track.
+    have: Vec<Vec<bool>>,
+    /// Where a window wants to play from (seconds): copied from there first.
+    from: Option<f64>,
+    /// The views that start later (their first video piece), and when each was handed out.
+    later: Vec<(usize, Instant)>,
     finished: bool,
     failed: bool,
+    /// Each start of the download has its own number: a thread of an earlier one stops.
+    generation: u64,
+    /// When a window let the download go (`release`), until the next ask.
+    released: Option<Instant>,
+    /// The download stopped because it was let go: the next ask starts it again.
+    stopped: bool,
+}
+
+impl State {
+    /// The pieces of track `t` there in a row from piece `first` on.
+    fn run_from(&self, t: usize, first: usize) -> usize {
+        self.have
+            .get(t)
+            .and_then(|h| h.get(first..))
+            .map_or(0, |rest| rest.iter().take_while(|x| **x).count())
+    }
 }
 
 /// A growing online trailer; see the module docs.
@@ -114,24 +168,60 @@ impl FakeStream {
 
     /// What `game.trailer` answers now; the first call starts the download.
     pub fn answer(self: &Arc<Self>) -> GameTrailerResult {
+        self.answer_from(None)
+    }
+
+    /// The window follows this download no more (`release`): it stops unless another ask
+    /// comes within [`RELEASE_GRACE`].
+    pub fn release(&self) {
         let mut state = self.lock();
-        if state.started.is_none() {
-            state.started = Some(Instant::now());
-            state.done = vec![0; self.tracks.len()];
-            let this = Arc::clone(self);
+        if state.started.is_some() && !state.finished {
+            state.released = Some(Instant::now());
+        }
+    }
+
+    /// The first piece of each track for playing from `ms` on (all 0 for the start): the
+    /// video's piece that holds that time, and the pieces of the others that hold its start.
+    fn firsts(&self, ms: Option<u32>) -> Vec<usize> {
+        let Some(at) = ms.filter(|&ms| ms > 0).map(|ms| f64::from(ms) / 1000.0) else {
+            return vec![0; self.tracks.len()];
+        };
+        let start = self
+            .tracks
+            .first()
+            .map_or(0.0, |v| v.start_of(v.piece_at(at)));
+        self.tracks.iter().map(|t| t.piece_near(start)).collect()
+    }
+
+    /// [`FakeStream::answer`] for a window that wants to play from `from_ms` on (1.12).
+    pub fn answer_from(self: &Arc<Self>, from_ms: Option<u32>) -> GameTrailerResult {
+        let mut state = self.lock();
+        if state.started.is_none() || (state.stopped && !state.finished) {
+            *state = State {
+                started: Some(Instant::now()),
+                have: self
+                    .tracks
+                    .iter()
+                    .map(|t| vec![false; t.pieces.len()])
+                    .collect(),
+                generation: state.generation + 1,
+                ..State::default()
+            };
+            let (this, generation) = (Arc::clone(self), state.generation);
             if std::thread::Builder::new()
                 .name("fake trailer download".into())
-                .spawn(move || this.grow())
+                .spawn(move || this.grow(generation))
                 .is_err()
             {
                 state.failed = true;
             }
         }
+        state.released = None;
         if state.failed {
             return GameTrailerResult::default();
         }
         let total: usize = self.tracks.iter().map(|t| t.pieces.len()).sum();
-        let have: usize = state.done.iter().sum();
+        let have: usize = state.have.iter().flatten().filter(|x| **x).count();
         let progress = u8::try_from(have * 100 / total.max(1)).ok();
         if state.finished {
             return GameTrailerResult {
@@ -140,27 +230,54 @@ impl FakeStream {
                 ..GameTrailerResult::default()
             };
         }
-        let ready = self
-            .tracks
-            .iter()
-            .zip(&state.done)
-            .all(|(t, &n)| n >= READY_PIECES.min(t.pieces.len()));
-        if ready {
-            state.handed_out.get_or_insert_with(Instant::now);
+        let first = self.firsts(from_ms);
+        if first.iter().any(|&k| k > 0) {
+            state.from = from_ms.map(|ms| f64::from(ms) / 1000.0);
+        }
+        let ready = self.tracks.iter().enumerate().all(|(t, track)| {
+            let k = first.get(t).copied().unwrap_or(0);
+            state.run_from(t, k) >= READY_PIECES.min(track.pieces.len().saturating_sub(k))
+        });
+        if !ready {
             return GameTrailerResult {
-                trailer: Some(self.dir.join(MASTER).to_string_lossy().into_owned()),
-                pending: false,
-                complete: Some(false),
+                trailer: None,
+                pending: true,
+                complete: None,
                 progress,
-                length_ms: Some(self.length_ms()),
                 ..GameTrailerResult::default()
             };
         }
+        let kv = first.first().copied().unwrap_or(0);
+        let (path, start_ms) = if kv == 0 {
+            state.handed_out.get_or_insert_with(Instant::now);
+            (self.dir.join(MASTER), None)
+        } else {
+            if !state.later.iter().any(|(k, _)| *k == kv) {
+                state.later.push((kv, Instant::now()));
+                // Written now: the path handed out names files that are there.
+                if self.write_later(&state, kv).is_err() {
+                    return GameTrailerResult::default();
+                }
+            }
+            let start = self
+                .tracks
+                .iter()
+                .zip(&first)
+                .map(|(t, &k)| t.start_of(k))
+                .fold(f64::INFINITY, f64::min);
+            let ms = (start * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
+            (
+                self.dir.join(later_master(kv)),
+                Some(ms).filter(|&ms| ms > 0),
+            )
+        };
         GameTrailerResult {
-            trailer: None,
-            pending: true,
-            complete: None,
+            trailer: Some(path.to_string_lossy().into_owned()),
+            pending: false,
+            complete: Some(false),
             progress,
+            length_ms: Some(self.length_ms()),
+            start_ms,
             ..GameTrailerResult::default()
         }
     }
@@ -180,8 +297,11 @@ impl FakeStream {
         (seconds * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
     }
 
-    /// The fake download: the init pieces, then a piece of each track every `every`.
-    fn grow(&self) {
+    /// The fake download: the init pieces, then a piece of each track every `every`, in the
+    /// order they play: from where a window wants to play first (`from`), then from the start.
+    /// It stops when a later start replaced it, or when it was let go and nobody asked again.
+    fn grow(&self, generation: u64) {
+        let _running = Running::new();
         let fail = |this: &Self| {
             this.lock().failed = true;
             crate::log("fake trailer: the stream could not be written");
@@ -190,35 +310,63 @@ impl FakeStream {
             return fail(self);
         }
         // Playlists of an earlier run go first: only what this run writes is handed out.
-        for t in &self.tracks {
-            let _ = std::fs::remove_file(self.dir.join(playlist(t.letter)));
+        if let Ok(list) = std::fs::read_dir(&self.dir) {
+            for item in list.flatten() {
+                if item.file_name().to_string_lossy().ends_with(".m3u8") {
+                    let _ = std::fs::remove_file(item.path());
+                }
+            }
         }
-        let _ = std::fs::remove_file(self.dir.join(MASTER));
-        let _ = std::fs::remove_file(self.dir.join(WHOLE));
         for t in &self.tracks {
             if self.copy(&format!("{}-init.mp4", t.letter)).is_err() {
                 return fail(self);
             }
         }
-        let most = self
-            .tracks
-            .iter()
-            .map(|t| t.pieces.len())
-            .max()
-            .unwrap_or(0);
-        for k in 1..=most {
+        loop {
             std::thread::sleep(self.every);
-            for (i, t) in self.tracks.iter().enumerate() {
-                if let Some((_, name)) = t.pieces.get(k - 1) {
-                    if self.copy(name).is_err() {
-                        return fail(self);
-                    }
-                    if let Some(done) = self.lock().done.get_mut(i) {
-                        *done = k;
-                    }
+            let next: Vec<(usize, usize)> = {
+                let state = self.lock();
+                if state.generation != generation {
+                    return;
+                }
+                if state
+                    .released
+                    .is_some_and(|at| at.elapsed() >= RELEASE_GRACE)
+                {
+                    drop(state);
+                    self.lock().stopped = true;
+                    crate::log("fake trailer: download stopped: let go");
+                    return;
+                }
+                let first = self.firsts(state.from.map(|s| (s * 1000.0) as u32));
+                self.tracks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(t, track)| {
+                        let have = state.have.get(t)?;
+                        let k = first.get(t).copied().unwrap_or(0);
+                        (k..track.pieces.len())
+                            .chain(0..k)
+                            .find(|&i| !have.get(i).copied().unwrap_or(true))
+                            .map(|i| (t, i))
+                    })
+                    .collect()
+            };
+            if next.is_empty() {
+                break;
+            }
+            for (t, i) in next {
+                let Some((_, name)) = self.tracks.get(t).and_then(|tr| tr.pieces.get(i)) else {
+                    continue;
+                };
+                if self.copy(name).is_err() {
+                    return fail(self);
+                }
+                if let Some(there) = self.lock().have.get_mut(t).and_then(|h| h.get_mut(i)) {
+                    *there = true;
                 }
             }
-            let ended = k == most;
+            let ended = self.lock().have.iter().flatten().all(|x| *x);
             if self.write_playlists(ended).is_err()
                 || (ended && self.write_whole_playlists().is_err())
             {
@@ -226,27 +374,66 @@ impl FakeStream {
             }
             if ended {
                 self.lock().finished = true;
+                return;
             }
         }
     }
 
-    /// The playlists of what is there; while they hold back, at most [`LEAD`] pieces.
+    /// The playlists of what is there, from the start and from each later start; while one
+    /// holds back (after it was first handed out), at most [`LEAD`] pieces.
     fn write_playlists(&self, ended: bool) -> std::io::Result<()> {
-        let (done, held) = {
-            let state = self.lock();
-            let held = state.handed_out.is_none_or(|at| at.elapsed() < HOLD);
-            (state.done.clone(), held && !ended)
-        };
-        for (t, &n) in self.tracks.iter().zip(&done) {
+        let state = self.lock();
+        let held = state.handed_out.is_none_or(|at| at.elapsed() < HOLD) && !ended;
+        for (t, track) in self.tracks.iter().enumerate() {
+            let n = state.run_from(t, 0);
             let count = if held { n.min(LEAD) } else { n };
             write_whole(
-                &self.dir.join(playlist(t.letter)),
-                track_text(t, count, ended).as_bytes(),
+                &self.dir.join(playlist(track.letter)),
+                track_text(track, 0, count, ended).as_bytes(),
             )?;
         }
         let master = self.dir.join(MASTER);
         if !master.exists() {
             write_whole(&master, self.master_text(playlist).as_bytes())?;
+        }
+        for (kv, _) in &state.later {
+            self.write_later(&state, *kv)?;
+        }
+        Ok(())
+    }
+
+    /// The playlists of a view that starts at the video's piece `kv`: the pieces there in a
+    /// row from its first ones, at most [`LEAD`] while it holds back, with the end once it
+    /// reaches the end of every track.
+    fn write_later(&self, state: &State, kv: usize) -> std::io::Result<()> {
+        let at = self.tracks.first().map_or(0.0, |v| v.start_of(kv));
+        let first = self.firsts(Some((at * 1000.0).round() as u32 + 1));
+        let held = state
+            .later
+            .iter()
+            .find(|(k, _)| *k == kv)
+            .is_none_or(|(_, made)| made.elapsed() < HOLD);
+        let counts: Vec<usize> = (0..self.tracks.len())
+            .map(|t| state.run_from(t, first.get(t).copied().unwrap_or(0)))
+            .collect();
+        let ended = self.tracks.iter().enumerate().all(|(t, tr)| {
+            first.get(t).copied().unwrap_or(0) + counts.get(t).copied().unwrap_or(0)
+                >= tr.pieces.len()
+        });
+        for (t, track) in self.tracks.iter().enumerate() {
+            let n = counts.get(t).copied().unwrap_or(0);
+            let count = if held && !ended { n.min(LEAD) } else { n };
+            write_whole(
+                &self.dir.join(later_playlist(kv, track.letter)),
+                track_text(track, first.get(t).copied().unwrap_or(0), count, ended).as_bytes(),
+            )?;
+        }
+        let master = self.dir.join(later_master(kv));
+        if !master.exists() {
+            write_whole(
+                &master,
+                self.master_text_of(&|l| later_playlist(kv, l)).as_bytes(),
+            )?;
         }
         Ok(())
     }
@@ -256,7 +443,7 @@ impl FakeStream {
         for t in &self.tracks {
             write_whole(
                 &self.dir.join(whole_playlist(t.letter)),
-                track_text(t, t.pieces.len(), true).as_bytes(),
+                track_text(t, 0, t.pieces.len(), true).as_bytes(),
             )?;
         }
         write_whole(
@@ -267,6 +454,10 @@ impl FakeStream {
 
     /// A master playlist naming the tracks' playlists by `name`.
     fn master_text(&self, name: fn(char) -> String) -> String {
+        self.master_text_of(&name)
+    }
+
+    fn master_text_of(&self, name: &dyn Fn(char) -> String) -> String {
         let audio = self.tracks.iter().any(|t| t.letter == 'a');
         let mut text = String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n");
         if audio {
@@ -331,11 +522,56 @@ fn whole_playlist(letter: char) -> String {
     format!("whole-{letter}.m3u8")
 }
 
-/// A track's playlist of its first `count` pieces; `ended`: with its end (then a VOD).
-fn track_text(t: &Track, count: usize, ended: bool) -> String {
+/// The master of a view that starts at the video's piece `kv`.
+fn later_master(kv: usize) -> String {
+    format!("from-{kv}.m3u8")
+}
+
+fn later_playlist(kv: usize, letter: char) -> String {
+    format!("from-{kv}-{letter}.m3u8")
+}
+
+impl Track {
+    /// Where piece `k` starts, in seconds.
+    fn start_of(&self, k: usize) -> f64 {
+        self.pieces
+            .iter()
+            .take(k)
+            .filter_map(|(d, _)| d.parse::<f64>().ok())
+            .sum()
+    }
+
+    /// The piece whose start is nearest to `at` seconds (the tracks are cut at about the
+    /// same times, not exactly).
+    fn piece_near(&self, at: f64) -> usize {
+        let k = self.piece_at(at);
+        let next = (k + 1).min(self.pieces.len().saturating_sub(1));
+        if (self.start_of(next) - at).abs() < (at - self.start_of(k)).abs() {
+            next
+        } else {
+            k
+        }
+    }
+
+    /// The piece that plays at `at` seconds (the last one at or past the end).
+    fn piece_at(&self, at: f64) -> usize {
+        let mut start = 0.0;
+        for (i, (d, _)) in self.pieces.iter().enumerate() {
+            start += d.parse::<f64>().unwrap_or(0.0);
+            if at < start {
+                return i;
+            }
+        }
+        self.pieces.len().saturating_sub(1)
+    }
+}
+
+/// A track's playlist of `count` pieces from piece `first` on (numbered from there);
+/// `ended`: with its end (then a VOD).
+fn track_text(t: &Track, first: usize, count: usize, ended: bool) -> String {
     let mut text = format!(
         "#EXTM3U\n#EXT-X-VERSION:7\n{}#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-TARGETDURATION:{}\n\
-         #EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"{}-init.mp4\"\n",
+         #EXT-X-MEDIA-SEQUENCE:{first}\n#EXT-X-MAP:URI=\"{}-init.mp4\"\n",
         if ended {
             "#EXT-X-PLAYLIST-TYPE:VOD\n"
         } else {
@@ -344,7 +580,7 @@ fn track_text(t: &Track, count: usize, ended: bool) -> String {
         t.target,
         t.letter
     );
-    for (d, name) in t.pieces.iter().take(count) {
+    for (d, name) in t.pieces.iter().skip(first).take(count) {
         text.push_str(&format!("#EXTINF:{d},\n{name}\n"));
     }
     if ended {
@@ -539,5 +775,47 @@ mod tests {
                 assert!(dir.path().join(line).is_file(), "{name}: {line}");
             }
         }
+    }
+
+    /// Asked to play from 4 s on (1.12): the pieces from there come first, the answer is a
+    /// stream of its own that starts there and says so, and a release stops the download.
+    #[test]
+    fn a_stream_asked_from_later_starts_there_and_a_release_stops_it() {
+        let dir = crate::fake_stream::TestDir::new("stream-from");
+        let stream = FakeStream::new(&source(), dir.path(), Duration::from_millis(400)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let later = loop {
+            let answer = stream.answer_from(Some(4_200));
+            if answer.trailer.is_some() || Instant::now() > deadline {
+                break answer;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let path = later.trailer.clone().unwrap_or_default();
+        assert!(path.ends_with(&later_master(4)), "{later:?}");
+        assert!(
+            later
+                .start_ms
+                .is_some_and(|ms| (3_990..=4_020).contains(&ms)),
+            "{later:?}"
+        );
+        // Before the pieces of the start were all there.
+        assert!(later.progress.is_some_and(|p| p < 60), "{later:?}");
+        let video = std::fs::read_to_string(dir.path().join(later_playlist(4, 'v'))).unwrap();
+        assert!(
+            video.contains("#EXT-X-MEDIA-SEQUENCE:4\n") && !video.contains("v-00001.mp4"),
+            "{video}"
+        );
+        // Let go: the download stops after its grace, and the next ask starts it again.
+        stream.release();
+        let stopped = Instant::now() + RELEASE_GRACE + Duration::from_secs(5);
+        while !stream.lock().stopped && !stream.lock().finished && Instant::now() < stopped {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let state = stream.lock();
+        assert!(
+            state.stopped && !state.finished,
+            "it stopped before the end"
+        );
     }
 }

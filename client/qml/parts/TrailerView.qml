@@ -6,32 +6,47 @@ import Asobia.App
 // One of the About tab's trailers in the viewer (parts/MediaViewer.qml): its still as the
 // poster, then the trailer itself with its sound once the daemon has enough of it (protocol
 // 1.9, parts/MovieFollower.qml), and its controls: play and pause, a seek bar with the time,
-// sound on or off and its volume.
+// the quality, sound on or off and its volume.
 //
 // It asks for the trailer and makes a player only while `live` (the viewer is open, at rest
 // on this trailer). Leaving it (another item, the grid, closing) stops asking and destroys the
-// player: only one video ever plays, and a closed viewer holds none.
+// player: a closed viewer holds none.
 //
 // Shown plainly: the frame's corners are Theme.viewerVideoCorner (0, the author's call), the
 // video is fitted inside it on the scrim. The controls stand over the video, `controlsInset`
 // above the frame's bottom (clear of the viewer's strip), and fade with the viewer's chrome
-// (`chrome`: hidden while the trailer plays and the pointer rests, parts/MediaViewer.qml).
+// (`chrome`, sliding down by `chromeSlide` as they go: hidden while the trailer plays and the
+// pointer rests, parts/MediaViewer.qml).
 //
 // A trailer still downloading plays from a growing file, which its player takes for a live
-// stream: no length, no seeking. The length is the daemon's (protocol 1.9, `length_ms`, read
-// from the trailer's playlists), so the time and the bar are right from the first frame; the
-// part downloaded shows on the bar. Once the daemon has it all, the player moves over to the
-// whole file where it is, without a gap (TrailerPlayer.carryOn), and it can be seeked. A trailer the user opened plays even when trailers
-// do not play by themselves (`trailers.play`); with trailer downloads off (`trailers.download`)
-// one that is not downloaded yet cannot come, and it says so.
+// stream: no length, no seeking. The length is the daemon's (protocol 1.9, `length_ms`), so
+// the time and the bar are right from the first frame; the part downloaded shows on the bar.
+// A trailer the user opened plays even when trailers do not play by themselves
+// (`trailers.play`); with trailer downloads off (`trailers.download`) one that is not
+// downloaded yet cannot come, and it says so.
 //
-// Quality (protocol 1.10, feature `trailer_quality`): a trailer starts in the quality of the
-// setting `trailers.quality` (or the one picked in this viewer before), and a button beside the
-// sound says the quality the file really has ("720p"; the daemon may give a lower one). Picking
-// another (a menu of 1080p, 720p, 480p) asks the daemon for it (`game.trailer`'s `quality`)
-// while the trailer goes on playing; once the new file is whole the player moves over to it
-// where it was, as for a finished download. A pick that cannot be had says so and leaves the
-// trailer as it was. The pick is kept by the viewer for the next trailers (`pickedQuality`).
+// **Moving over to another file** of the same trailer, as a video site does: the whole file
+// once the growing one is complete, or another quality the user picked (protocol 1.10, the
+// quality button and its menu; the pick is kept by the viewer for the next trailers,
+// `pickedQuality`). The video that plays is left alone meanwhile. A second player opens the
+// new file silently, out of sight, at a place a little ahead of where the trailer is, and
+// stops there on that frame (`incoming`); when the trailer reaches that place, the new one
+// takes over in the same frame and the old player goes (`handOver`). Two players live only
+// for those moments, and only here. Where the new file comes from:
+// - a whole file (the cache has the quality, or the download finished): opened at the place,
+//   `Theme.trailerSwitchLead` ahead;
+// - a quality still downloading (protocol 1.12, `canTrailerSwitch`): the daemon is asked to
+//   play from `Theme.trailerSwitchAhead` ahead (`from_ms`); it fetches that part first and
+//   hands out a growing file that starts at the piece holding that place (`startMs`), so the
+//   new quality plays there after seconds, never after the whole download;
+// - a daemon before 1.12 only gives growing files from the start: the switch waits for the
+//   whole file.
+// While it waits, a small hint over the video says "Switching to 1080p…". When the new file
+// comes too late (the trailer is already past its place), it is asked again further ahead,
+// each time twice as far, at most `maxChases` times; then a growing file is no longer used,
+// and the switch waits for the whole file. The quality given up, the follower of the old one
+// stops, which lets its download go (`release`): quick switches back and forth leave no
+// download running but the last.
 Item {
     id: view
 
@@ -52,8 +67,12 @@ Item {
     // The user's sound, kept by the viewer between trailers.
     property bool muted: false
     property real volume: 1
-    // The viewer's chrome: 1 shown, 0 hidden (the controls fade with it).
+    // The viewer's chrome: 1 shown, 0 hidden (the controls fade with it), and how far down the
+    // controls have slid as it hides (px).
     property real chrome: 1
+    property real chromeSlide: 0
+    // The chrome is hidden or hiding: the controls take no input meanwhile.
+    property bool chromeHidden: false
     // How far above the frame's bottom the controls stand.
     property real controlsInset: 12
     // The quality picked in this viewer ("" none: the setting's), kept by the viewer; `pick`
@@ -61,8 +80,17 @@ Item {
     property string pickedQuality: ""
     signal pick(string quality)
 
-    readonly property alias follower: follower
-    readonly property Item player: playerLoader.item
+    // The follower of what plays (or will), and the one of a quality picked meanwhile; they
+    // swap roles when the pick takes over.
+    property int current: 0
+    readonly property MovieFollower follower: current === 0 ? followerA : followerB
+    readonly property MovieFollower pickFollower: current === 0 ? followerB : followerA
+    // The player shown, and the one opening the next file (null when none).
+    property int front: 0
+    readonly property Item player: front === 0 ? slotA.item : slotB.item
+    readonly property Item incoming: front === 0 ? slotB.item : slotA.item
+    readonly property Loader frontSlot: front === 0 ? slotA : slotB
+    readonly property Loader backSlot: front === 0 ? slotB : slotA
     readonly property alias controls: controls
     readonly property string timeText: time.text
     readonly property alias seekBar: seekBar
@@ -70,7 +98,7 @@ Item {
     readonly property alias muteButton: muteButton
     readonly property alias qualityButton: qualityButton
     readonly property alias qualityMenu: qualityMenu
-    readonly property alias pickFollower: pickFollower
+    readonly property alias switchHint: switchHint
     readonly property alias errorItem: errorColumn
     readonly property bool playing: player !== null && player.playing
     // The pointer is on the controls, or the keyboard is in them (the viewer keeps its chrome).
@@ -81,12 +109,11 @@ Item {
     // 0 when neither knows it.
     readonly property real duration: player !== null && player.duration > 0 ? player.duration
                                      : follower.lengthMs > 0 ? follower.lengthMs : 0
-    // A growing file plays: the whole one will replace it.
-    readonly property bool growing: switchedUrl === "" && !useWhole && follower.url !== "" && follower.url !== follower.wholeUrl
+    // What the player shown plays: a growing file (the whole one will replace it), or the whole.
+    readonly property bool growing: frontSlot.src !== "" && frontSlot.src !== follower.wholeUrl
+    readonly property bool useWhole: frontSlot.src !== "" && frontSlot.src === follower.wholeUrl
     // Paused by the user (Space, the button); a new trailer starts playing.
     property bool userPaused: false
-    // The player has moved over to the whole file (see moveToWhole).
-    property bool useWhole: false
     // Why it does not play, in words ("" while it does or may).
     readonly property string problem: {
         if (player !== null && player.error !== "")
@@ -117,128 +144,280 @@ Item {
     function toggle() {
         if (!player)
             return
-        userPaused = player.playing
-        if (!player.playing && player.ended && player.seekable)
+        if (player.playing) {
+            userPaused = true
+            return
+        }
+        // One that ended (or stopped) plays again: from the start when it ended.
+        if (player.ended && player.seekable)
             player.seek(0)
+        userPaused = false
+        player.apply()
     }
     function retry() {
         userPaused = false
         follower.start()
     }
-    // The whole trailer is there while a growing file plays: the player moves over to it where
-    // it is (from the start, paused, when the growing file had run out).
-    function moveToWhole() {
-        const whole = follower.wholeUrl
-        if (useWhole || whole === "" || whole === follower.url || switchedUrl !== "")
-            return
-        const p = player
-        if (p) {
-            if (p.ended) {
-                userPaused = true
-                p.carryOn(0)
-            } else {
-                p.carryOn(p.position)
-            }
-        }
-        useWhole = true
-    }
-    onItemChanged: {
-        userPaused = false
-        useWhole = false
-        resetQuality()
-    }
-    onLiveChanged: {
-        if (!live) {
-            userPaused = false
-            useWhole = false
-        }
-        resetQuality()
-    }
 
     // ---- the quality
     readonly property bool qualityOn: backend.canTrailerQuality
-    // What the trailer was first asked in ("" the setting's), and what the file playing was
-    // asked in (that, then each pick it moved over to).
-    property string startQuality: ""
+    // The daemon plays a quality still downloading from a later place (protocol 1.12).
+    readonly property bool canSwitch: backend.canTrailerSwitch === true
+    // What the file playing (or coming) was asked in ("" the setting's).
     property string playingAsked: ""
-    // The file of a pick the player moved over to, and the quality the daemon said it has.
-    property string switchedUrl: ""
-    property string switchedQuality: ""
     // The quality of what plays, as the daemon says it ("" unknown).
-    readonly property string shownQuality: switchedUrl !== "" ? switchedQuality : follower.fileQuality
+    readonly property string shownQuality: follower.fileQuality
     // A pick is being fetched: the trailer plays on meanwhile.
     readonly property bool picking: live && qualityOn && pickedQuality !== "" && pickedQuality !== playingAsked
     readonly property bool switching: picking && !pickFollower.failed
     // A pick that could not be had, in words, for a moment ("" none).
     property string qualityProblem: ""
-    function resetQuality() {
-        startQuality = live && qualityOn ? pickedQuality : ""
-        playingAsked = startQuality
-        switchedUrl = ""
-        switchedQuality = ""
-        qualityProblem = ""
-    }
+
     function chooseQuality(q) {
         qualityProblem = ""
         pick(q)
     }
-    // The picked file is whole: the player moves over to it where it is.
-    function moveToPick() {
-        const whole = pickFollower.wholeUrl
-        if (!picking || whole === "")
-            return
-        const p = player
-        const now = p ? p.source.toString() : ""
-        if (p && whole !== now) {
-            if (p.ended) {
-                userPaused = true
-                p.carryOn(0)
-            } else {
-                p.carryOn(p.position)
-            }
-        }
-        switchedUrl = whole
-        switchedQuality = pickFollower.fileQuality !== "" ? pickFollower.fileQuality : pickedQuality
-        playingAsked = pickedQuality
+
+    // ---- moving over to another file (see the top)
+    // "": none; "whole": the growing file's whole one; "pick": the quality picked.
+    property string handOverKind: ""
+    // Times the new file came too late and was asked again further on.
+    property int chases: 0
+    readonly property int maxChases: 3
+    // A growing file of the pick is not used any more: its whole file is waited for.
+    property bool wholeOnly: false
+    // Where the trailer is (ms), for asking where to open the next file.
+    function at() {
+        return player ? player.position : 0
     }
-    readonly property bool pickFailed: picking && pickFollower.failed
-    onPickFailedChanged: {
-        if (!pickFailed)
+    // How far ahead of it a whole file opens: a little (the time to open it and find the
+    // place), twice as far after each time it came too late; none while it is paused.
+    function wholeAt() {
+        if (!player || player.ended)
+            return 0
+        return at() + (player.playing ? Theme.trailerSwitchLead * Math.pow(2, chases) : 0)
+    }
+
+    // Starts afresh: a new trailer, or the viewer left it.
+    function reset() {
+        dropIncoming()
+        slotA.load("", 0, -1)
+        slotB.load("", 0, -1)
+        front = 0
+        current = 0
+        userPaused = false
+        qualityProblem = ""
+        chases = 0
+        wholeOnly = false
+        playingAsked = live && qualityOn ? pickedQuality : ""
+        followerB.active = false
+        followerB.fromMs = 0
+        followerA.fromMs = 0
+        followerA.quality = playingAsked
+        followerA.active = live
+    }
+    onItemChanged: reset()
+    onLiveChanged: reset()
+    Component.onCompleted: reset()
+
+    // What should happen next, looked at again whenever something it depends on changes.
+    function update() {
+        if (!live)
             return
+        const f = follower
+        // Nothing plays yet: the first file.
+        if (frontSlot.src === "") {
+            if (f.playable) {
+                frontSlot.load(f.url, f.startMs, -1)
+                userPaused = false
+            }
+            return
+        }
+        if (picking) {
+            const p = pickFollower
+            if (!p.active)
+                return
+            // The pick's file: the whole one, else a growing one that starts ahead of here.
+            let src = "", offset = 0, startAt = -1
+            if (p.wholeUrl !== "") {
+                src = p.wholeUrl
+                startAt = wholeAt()
+            } else if (p.playable && canSwitch && !wholeOnly && p.fromMs > 0) {
+                src = p.url
+                offset = p.startMs
+            }
+            if (src !== "")
+                beginIncoming("pick", src, offset, startAt)
+            return
+        }
+        // The whole file of the growing one that plays.
+        if (handOverKind === "" && growing && f.wholeUrl !== "")
+            beginIncoming("whole", f.wholeUrl, 0, wholeAt())
+    }
+    function beginIncoming(kind, src, offset, startAt) {
+        if (handOverKind === kind && backSlot.src === src)
+            return
+        handOverKind = kind
+        backSlot.load(src, offset, startAt)
+    }
+    function dropIncoming() {
+        handOverKind = ""
+        backSlot.load("", 0, -1)
+    }
+    // The next file stands on its frame: it takes over when the trailer gets there.
+    function tryHandOver() {
+        const next = incoming
+        if (handOverKind === "" || !next || !next.ready)
+            return
+        if (next.error !== "") {
+            if (handOverKind === "pick")
+                failPick()
+            dropIncoming()
+            return
+        }
+        const p = player
+        const a = p ? p.position : 0
+        const b = next.position
+        const stillOrDone = !p || p.ended || !p.playing
+        if (!stillOrDone && a - b > Theme.trailerSwitchBehind) {
+            // Behind the trailer: asked again further on, else it takes over all the same.
+            if (!chase())
+                handOver()
+            return
+        }
+        // Ahead of the trailer: wait for it (positions are checked each frame meanwhile).
+        if (stillOrDone || a >= b - Theme.trailerSwitchSlack)
+            handOver()
+    }
+    // The new file came too late, or never showed its place: further ahead, twice as far
+    // each time. False when it gives up and the file should take over as it is.
+    function chase() {
+        if (handOverKind === "")
+            return true
+        chases += 1
+        const view_ = handOverKind === "pick" && pickFollower.wholeUrl === ""
+        if (chases > maxChases) {
+            if (!view_)
+                return false
+            // A growing file keeps coming too late: the whole file then (the old quality
+            // plays on until it is there).
+            wholeOnly = true
+            dropIncoming()
+            return true
+        }
+        if (view_) {
+            dropIncoming()
+            pickFollower.fromMs = at() + Theme.trailerSwitchAhead * Math.pow(2, chases)
+        } else if (incoming) {
+            incoming.goTo(wholeAt())
+        }
+        return true
+    }
+    // The last move to another file, for the smoke test: what it was, where the trailer was
+    // and where the new file took over (ms), and how many moves there were.
+    property var lastHandOver: null
+    function handOver() {
+        const kind = handOverKind
+        const wasEnded = player !== null && player.ended
+        lastHandOver = {
+            kind: kind,
+            from: player ? player.position : 0,
+            to: incoming ? incoming.position : 0,
+            count: (lastHandOver ? lastHandOver.count : 0) + 1
+        }
+        const old = frontSlot
+        handOverKind = ""
+        chases = 0
+        front = front === 0 ? 1 : 0
+        old.load("", 0, -1)
+        if (wasEnded)
+            userPaused = true
+        if (kind === "pick") {
+            // The pick plays: its follower is the one of what plays, the other lets go.
+            const gone = follower
+            current = current === 0 ? 1 : 0
+            playingAsked = pickedQuality
+            gone.active = false
+            gone.fromMs = 0
+            wholeOnly = false
+        }
+        update()
+    }
+    function failPick() {
         //% "I couldn't get the trailer in %1"
         qualityProblem = qsTrId("game.trailer.quality_failed").arg(pickedQuality + "p")
         problemClear.restart()
         pick(playingAsked)
     }
+    // A pick changed (or was taken back): the follower of the pick asks for it, from ahead
+    // of here when the daemon can play a quality still downloading from there.
+    function startPick() {
+        dropIncoming()
+        chases = 0
+        wholeOnly = false
+        const p = pickFollower
+        if (!picking) {
+            p.active = false
+            p.fromMs = 0
+            update()
+            return
+        }
+        // Nothing plays yet: the trailer simply starts in the quality picked.
+        if (frontSlot.src === "") {
+            playingAsked = pickedQuality
+            follower.quality = pickedQuality
+            follower.start()
+            return
+        }
+        p.active = false
+        p.quality = pickedQuality
+        p.fromMs = canSwitch && player && !player.ended ? at() + Theme.trailerSwitchAhead : 0
+        p.active = true
+    }
+    onPickingChanged: startPick()
+    onPickedQualityChanged: if (picking) startPick()
+
+    readonly property bool pickFailed: picking && pickFollower.failed
+    onPickFailedChanged: if (pickFailed) failPick()
     Timer {
         id: problemClear
         interval: Theme.snackbarDuration
         onTriggered: view.qualityProblem = ""
+    }
+    // While a next file waits on its frame ahead of the trailer: checked every frame.
+    FrameAnimation {
+        running: view.handOverKind !== "" && view.incoming !== null && view.incoming.ready
+        onTriggered: view.tryHandOver()
+    }
+    // A next file that never shows its place gives way: asked again further on.
+    Timer {
+        interval: Theme.trailerSwitchMost
+        running: view.handOverKind !== "" && view.incoming !== null && !view.incoming.ready
+        onTriggered: if (!view.chase()) view.dropIncoming()
     }
 
     Accessible.role: Accessible.Animation
     Accessible.name: item ? Format.trailerName(item.name) : ""
 
     MovieFollower {
-        id: follower
+        id: followerA
         backend: view.backend
         gameId: view.gameId
         lang: view.lang
         movieId: view.item ? String(view.item.id) : ""
-        quality: view.startQuality
-        active: view.live
-        onWholeUrlChanged: view.moveToWhole()
+        onStateChanged: Qt.callLater(view.update)
+        onWholeUrlChanged: Qt.callLater(view.update)
+        onUrlChanged: Qt.callLater(view.update)
     }
-    // The picked quality, fetched while the trailer plays on.
     MovieFollower {
-        id: pickFollower
+        id: followerB
         backend: view.backend
         gameId: view.gameId
         lang: view.lang
         movieId: view.item ? String(view.item.id) : ""
-        quality: view.picking ? view.pickedQuality : ""
-        active: view.picking
-        onWholeUrlChanged: view.moveToPick()
+        onStateChanged: Qt.callLater(view.update)
+        onWholeUrlChanged: Qt.callLater(view.update)
+        onUrlChanged: Qt.callLater(view.update)
     }
 
     // The trailer's still (the tile's picture) until a frame of the video is there.
@@ -259,55 +438,81 @@ Item {
         visible: ready && !(view.player && view.player.shown)
     }
 
-    Loader {
-        id: playerLoader
+    // The two players: the one shown, and for a moment the one that takes its place.
+    component Slot: Loader {
+        id: slot
+        // What it plays ("" none), where that file starts in the trailer, where to open it.
+        property string src: ""
+        property real offset: 0
+        property real startAt: -1
+        readonly property bool isFront: view.frontSlot === slot
+        function load(url, offsetMs, startMs) {
+            offset = offsetMs
+            startAt = startMs
+            src = url
+            if (item && url !== "") {
+                item.offset = offsetMs
+                item.startAt = startMs
+                item.source = url
+            }
+        }
         anchors.fill: parent
-        // Only while it is the one shown and there is a file: Qt Multimedia loads with it.
-        active: view.live && (view.follower.playable || view.switchedUrl !== "")
+        z: isFront ? 1 : 0
+        // The one waiting is not drawn (its frames still come); it takes over in one frame.
+        opacity: isFront ? 1 : 0
+        active: view.live && src !== ""
         asynchronous: true
         source: active ? Qt.resolvedUrl("TrailerPlayer.qml") : ""
-        onLoaded: view.userPaused = false
-        Binding {
-            target: playerLoader.item
-            when: playerLoader.item !== null
-            property: "source"
-            value: view.switchedUrl !== "" ? view.switchedUrl : (view.useWhole ? view.follower.wholeUrl : view.follower.url)
+        onLoaded: {
+            item.offset = offset
+            item.startAt = startAt
+            item.source = src
         }
         Binding {
-            target: playerLoader.item
-            when: playerLoader.item !== null
+            target: slot.item
+            when: slot.item !== null
             property: "wanted"
-            value: !view.userPaused
+            value: slot.isFront && !view.userPaused
         }
         Binding {
-            target: playerLoader.item
-            when: playerLoader.item !== null
-            property: "growing"
-            value: view.growing
-        }
-        Binding {
-            target: playerLoader.item
-            when: playerLoader.item !== null
+            target: slot.item
+            when: slot.item !== null
             property: "muted"
             value: view.muted
         }
         Binding {
-            target: playerLoader.item
-            when: playerLoader.item !== null
+            target: slot.item
+            when: slot.item !== null
             property: "volume"
             value: view.volume
         }
         Binding {
-            target: playerLoader.item
-            when: playerLoader.item !== null
+            target: slot.item
+            when: slot.item !== null
             property: "forceMute"
-            value: view.forceMute
+            value: view.forceMute || !slot.isFront
         }
         Binding {
-            target: playerLoader.item
-            when: playerLoader.item !== null
+            target: slot.item
+            when: slot.item !== null
             property: "radius"
             value: view.radius
+        }
+    }
+    Slot {
+        id: slotA
+    }
+    Slot {
+        id: slotB
+    }
+    Connections {
+        target: view.incoming
+        function onReadyChanged() {
+            view.tryHandOver()
+        }
+        function onErrorChanged() {
+            if (view.incoming && view.incoming.error !== "")
+                view.tryHandOver()
         }
     }
 
@@ -325,6 +530,50 @@ Item {
             running: view.live && !(view.player && view.player.shown)
             onRunningChanged: if (running) passed = false
             onTriggered: passed = true
+        }
+    }
+
+    // "Switching to 1080p…": a small pill over the top of the video while a pick is fetched
+    // and the old quality plays on. It stays with the chrome hidden (it is news, not a control).
+    Surface {
+        id: switchHint
+        readonly property bool wanted: view.switching && view.player !== null && view.player.shown && view.problem === ""
+        //% "Switching to %1…"
+        readonly property string text: qsTrId("game.trailer.quality_switching").arg(view.pickedQuality + "p")
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Theme.space200 - (1 - hintIn.value) * (Theme.reducedMotion ? 0 : Theme.space100)
+        z: 5
+        width: hintRow.implicitWidth + 2 * Theme.space200
+        height: 36
+        radius: height / 2
+        role: "surfaceContainerHigh"
+        opacity: hintIn.value * Theme.viewerControlsOpacity
+        visible: opacity > 0.01
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
+        Spring {
+            id: hintIn
+            motion: Theme.reducedMotion ? "effectsDefault" : "effectsSlow"
+            epsilon: 0.005
+            target: switchHint.wanted ? 1 : 0
+        }
+        Row {
+            id: hintRow
+            anchors.centerIn: parent
+            spacing: Theme.space100
+            LoadingIndicator {
+                anchors.verticalCenter: parent.verticalCenter
+                size: 20
+                running: switchHint.visible
+                label: switchHint.text
+            }
+            M3Text {
+                anchors.verticalCenter: parent.verticalCenter
+                role: "labelLarge"
+                text: switchHint.text
+                color: Theme.contentSurface
+                Accessible.ignored: true
+            }
         }
     }
 
@@ -387,18 +636,20 @@ Item {
         }
     }
 
-    // The controls: on a pill under the middle of the video, over it, fading with the chrome.
+    // The controls: on a pill under the middle of the video, over it, fading with the chrome
+    // and sliding down a little as they go.
     Item {
         id: controls
         readonly property bool shown: view.player !== null && view.player.shown && view.problem === ""
         width: Math.min(view.width - 24, 640)
         height: 56
+        z: 4
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: view.controlsInset
+        anchors.bottomMargin: view.controlsInset - view.chromeSlide
         opacity: view.chrome
-        visible: shown && opacity > 0.01
-        enabled: shown && opacity > 0.5
+        visible: shown && (opacity > 0.01 || !view.chromeHidden)
+        enabled: shown && !view.chromeHidden
 
         HoverHandler {
             id: controlsHover

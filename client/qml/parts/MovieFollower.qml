@@ -19,6 +19,9 @@ QtObject {
     property string lang: "en"
     // A quality asked for ("480", "720", "1080"; protocol 1.10), "" for the setting's.
     property string quality: ""
+    // Play from this time on (ms; the viewer switching quality where the trailer is, protocol
+    // 1.12), 0 for the start: a growing file then starts at the piece that holds it.
+    property real fromMs: 0
     property bool active: false
 
     // "" (not asked), "pending", "partial", "complete", "none", "stalled" or "error".
@@ -35,6 +38,9 @@ QtObject {
     property real lengthMs: -1
     // The quality the daemon says the file has ("720", "360"; "" while it does not say).
     property string fileQuality: ""
+    // Where `url` starts in the trailer (ms): 0, or where a growing file asked to play from
+    // later starts (its player counts its position from there). The whole file starts at 0.
+    property real startMs: 0
     // Why there is nothing ("" unless `state` is "error"): the daemon's machine key.
     property string errorKind: ""
     // The ticket of the ask under way (0: none), and the backend it was asked of: kept here,
@@ -57,9 +63,10 @@ QtObject {
         progress = -1
         lengthMs = -1
         fileQuality = ""
+        startMs = 0
         errorKind = ""
         _asked = backend
-        ticket = backend.requestMovie(gameId, movieId, lang, quality)
+        ticket = backend.requestMovie(gameId, movieId, lang, quality, Math.max(0, Math.round(fromMs)))
     }
     function stop() {
         if (ticket > 0 && _asked)
@@ -70,6 +77,7 @@ QtObject {
     onGameIdChanged: if (active) start()
     onMovieIdChanged: if (active) start()
     onQualityChanged: if (active) start()
+    onFromMsChanged: if (active) start()
     Component.onCompleted: if (active) start()
     Component.onDestruction: stop()
 
@@ -78,6 +86,10 @@ QtObject {
         function onMovieQuality(ticket, quality) {
             if (ticket === follower.ticket && ticket > 0)
                 follower.fileQuality = quality
+        }
+        function onMovieStart(ticket, startMs) {
+            if (ticket === follower.ticket && ticket > 0 && follower.url === "")
+                follower.startMs = startMs
         }
         function onMovieLength(ticket, lengthMs) {
             if (ticket === follower.ticket && ticket > 0 && lengthMs > 0)

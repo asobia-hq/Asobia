@@ -3,62 +3,70 @@ import QtMultimedia
 import Asobia.Kit
 
 // The viewer's trailer player: a video with its sound, made by a Loader in TrailerView.qml
-// only for the trailer shown, and destroyed when the viewer leaves it (with it go the
-// demuxer, the decoders, the audio stream and the frame textures). Not for use on its own.
-// It and kit/qml/VideoLayer.qml are the only files that import Qt Multimedia, so the module
-// loads with the first video, not at start-up.
+// only for the trailer shown (and, for a moment, for the file that takes its place), and
+// destroyed when the viewer leaves it (with it go the demuxer, the decoders, the audio stream
+// and the frame textures). Not for use on its own. It and kit/qml/VideoLayer.qml are the only
+// files that import Qt Multimedia, so the module loads with the first video, not at start-up.
 //
-// Sound: only here, after the user opened the trailer. `forceMute` (the smoke test and the
-// probes) mutes it whatever the user's choice, so a test never makes a sound.
+// Sound: only here, after the user opened the trailer. `forceMute` (the smoke test, the
+// probes, and a player that waits to take over) mutes it whatever the user's choice.
 //
 // The corners: `radius` (Theme.viewerVideoCorner, 0: a plain rectangle, the author's call).
 // Above 0 the video goes through kit/shaders/roundclip.frag, as the previews do.
 //
-// Moving over to another file of the same trailer (the whole one, once a growing file is
-// complete): carryOn(at) before the source changes. The new file opens at `at` and plays (or
-// stays paused) as the old one did, and meanwhile the old file's last frame stays on screen
-// (`growing`: a copy of the frames is kept under the video, and frozen then), so neither the
-// still nor a black frame flashes between, and the start of the file is never heard.
+// Where it is in the trailer: `position` counts from the trailer's start. A file that starts
+// later in it (the daemon's growing file asked to play from there, protocol 1.12) says so in
+// `offset`: its player counts from its own start. `startAt` (before the source is set):
+// open the file there and show that frame first (a whole file, which can be seeked); `ready`
+// once a frame of that place is decoded. The place is set only once the file is loaded:
+// set while it still loads, Qt 6.12's FFmpeg player forgets it and starts at 0 (measured
+// 05.12.2026; that sent a quality switch back to the start).
 Item {
     id: player
 
     property url source
+    // Where the file starts in the trailer (ms).
+    property real offset: 0
+    // Where to open it (ms in the trailer), -1 for its start.
+    property real startAt: -1
     // Play or pause; the owner decides.
     property bool wanted: true
     property bool muted: false
     property bool forceMute: false
     property real volume: 1
     property real radius: 0
-    // The source is a growing file that the whole one will replace (the owner says so): its
-    // frames are copied as they come, for the hold below.
-    property bool growing: false
-    // A move to another file under way: where it opens (ms), -1 when none; and the old
-    // file's last frame is held over the video until the new one has a frame there.
-    property real resumeAt: -1
-    property bool holding: false
-    // Where the last move opened the new file (ms; the smoke test reads it), -1 before any.
-    property real carriedFrom: -1
 
-    readonly property real position: media.position
+    readonly property real position: media.position + offset
     readonly property real duration: media.duration
     readonly property bool seekable: media.seekable
     readonly property bool playing: media.playbackState === MediaPlayer.PlayingState
     // A frame is on screen (the poster can go).
     readonly property bool shown: frames > 0
+    // A frame of the place asked for (`startAt`, else the file's start) is decoded.
+    readonly property bool ready: frames > 0 && !_opening && _landed
     readonly property bool ended: media.mediaStatus === MediaPlayer.EndOfMedia
     // The output's real state, for the smoke test: never sound under `forceMute`.
     readonly property bool silent: audio.muted || audio.volume <= 0
     // The last failure ("format", "resource", "network", "access", "other"), "" if none.
     property string error: ""
     property int frames: 0
+    // Opening at `startAt`: nothing plays before it stands there.
+    property bool _opening: false
+    property bool _landed: false
 
     function seek(ms) {
         if (media.seekable)
-            media.position = Math.max(0, Math.min(media.duration, ms))
+            media.position = Math.max(0, Math.min(media.duration, ms - offset))
+    }
+    // Opens the file at `ms` (in the trailer) again, paused or playing as wanted.
+    function goTo(ms) {
+        startAt = ms
+        _opening = true
+        _landed = false
+        open()
     }
     function apply() {
-        // Moving to another file: nothing plays before it stands where the old one was.
-        if (resumeAt >= 0)
+        if (_opening)
             return
         if (wanted && source.toString() !== "")
             media.play()
@@ -66,39 +74,19 @@ Item {
             media.pause()
     }
     onWantedChanged: apply()
-    // Before the source changes: the new file opens at `at` (ms).
-    function carryOn(at) {
-        resumeAt = Math.max(0, at)
-        carriedFrom = resumeAt
-        holding = frames > 0 && radius <= 0
-    }
-    // The new file opened: to where the old one was, then as wanted.
-    // The place is set before it plays (pausing first sent it back to 0, the smoke test
-    // 04.12.2026).
-    function resume() {
-        if (resumeAt < 0 || !media.seekable)
+    // Once the file is loaded: to `startAt`, then as wanted.
+    function open() {
+        if (!_opening)
             return
-        const at = media.duration > 0 ? Math.min(resumeAt, media.duration) : resumeAt
-        media.position = at
-        holdUntil = at
-        resumeAt = -1
+        const s = media.mediaStatus
+        if (s === MediaPlayer.NoMedia || s === MediaPlayer.LoadingMedia)
+            return
+        _opening = false
+        if (media.seekable && startAt >= 0)
+            media.position = Math.max(0, Math.min(media.duration > 0 ? media.duration : startAt, startAt - offset))
+        else
+            _landed = true
         apply()
-    }
-    // Where the new file was sent (ms). The seek lands a little after the file starts
-    // playing (its first frames are from 0, under the hold), on the key frame before this
-    // place: the hold ends with the first frame past half of it.
-    property real holdUntil: -1
-    Timer {
-        // The hold never outlasts a file that does not open.
-        interval: Theme.trailerHoldMost
-        running: player.holding
-        onTriggered: {
-            player.holding = false
-            if (player.resumeAt >= 0) {
-                player.resumeAt = -1
-                player.apply()
-            }
-        }
     }
 
     MediaPlayer {
@@ -111,14 +99,14 @@ Item {
             volume: player.forceMute ? 0 : player.volume
         }
         onSourceChanged: {
-            // A move keeps the frame count: the held frame stands for it.
-            if (player.resumeAt < 0)
-                player.frames = 0
+            player.frames = 0
             player.error = ""
+            player._opening = player.startAt >= 0
+            player._landed = player.startAt < 0
             player.apply()
         }
-        onSeekableChanged: player.resume()
-        onMediaStatusChanged: player.resume()
+        onSeekableChanged: player.open()
+        onMediaStatusChanged: player.open()
         onErrorOccurred: (error, text) => {
             const kinds = {}
             kinds[MediaPlayer.FormatError] = "format"
@@ -126,31 +114,21 @@ Item {
             kinds[MediaPlayer.NetworkError] = "network"
             kinds[MediaPlayer.AccessDeniedError] = "access"
             player.error = kinds[error] || "other"
-            player.holding = false
         }
     }
-    // The first decoded frame: only then is there something to show. After a move, the first
-    // frame of the new file at its place ends the hold.
+    // Decoded frames: the first one shows the video; the first after an opening at a place
+    // says it stands there.
     Connections {
         target: out.videoSink
-        enabled: player.frames < 2 || player.holding
+        enabled: player.frames < 2 || !player._landed
         function onVideoFrameChanged() {
-            if (player.holding && player.resumeAt < 0 && media.position >= player.holdUntil / 2)
-                player.holding = false
+            if (!player._opening && !player._landed)
+                player._landed = true
             if (player.frames < 2)
                 player.frames += 1
         }
     }
 
-    // A copy of the growing file's frames, under the video while it plays, frozen and over it
-    // while the whole file opens (see carryOn). Only with square corners (the viewer's).
-    ShaderEffectSource {
-        anchors.fill: parent
-        z: player.holding ? 1 : 0
-        sourceItem: out
-        live: player.growing && !player.holding
-        visible: (player.growing || player.holding) && player.radius <= 0
-    }
     VideoOutput {
         id: out
         anchors.fill: parent

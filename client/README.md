@@ -307,18 +307,35 @@ the item shown plays, anything else lets its player go. It plays even with `trai
 takes the whole window but a thin margin; while it plays and the pointer rests, its controls,
 the arrows, the top row, the strip and the window's own buttons fade out and the pointer hides
 over it (any move, wheel turn, press or key brings them back; paused or with the keyboard in
-them they stay). One still downloading plays from a growing file: its length is the daemon's
-(`length_ms`), and once it is downloaded the player moves over to the whole file where it was,
-the last frame held meanwhile. The top row (close, "All at once") is the window buttons' family,
+them they stay). They go calmly and come back quicker (one spring, `contentRise` going and
+`effectsSlow` coming), the bar and the strip sliding down and the top row up by
+`Theme.viewerChromeSlide` as they fade; with less motion they only fade, quickly. One still downloading plays from a growing file: its length is the daemon's
+(`length_ms`), and once it is downloaded the player moves over to the whole file where it was. The top row (close, "All at once") is the window buttons' family,
 on their line. The
 viewer also pages by dragging the picture with the left button, by a sideways or tilted wheel,
 and the mouse's back button is Esc there. The trailer's quality (protocol 1.10, feature
 `trailer_quality`): it starts in the setting's (`trailers.quality`, 720p by default) or the one
 picked in the viewer before; a button beside the sound says the quality the file really has
 ("720p", maybe lower than asked), and its menu (1080p, 720p, 480p) asks the daemon for another
-(`game.trailer`'s `quality`) while the trailer plays on, then moves the player over to the new
-file where it was, once that file is whole; one that cannot be had says so and changes nothing.
-The smoke test and the probes are muted (`ASOBIA_SMOKE`), and check it.
+(`game.trailer`'s `quality`) while the trailer plays on; one that cannot be had says so and
+changes nothing. Moving over to another file (the whole one, another quality) is done as a
+video site does it (`parts/TrailerView.qml`): the video that plays is left alone; a second
+player opens the new file silently and out of sight, at a place a little ahead of the trailer
+(`Theme.trailerSwitchLead` for a whole file), stops on that frame, and takes over in one frame
+when the trailer gets there; the old player goes. A quality still downloading (protocol 1.12,
+feature `trailer_switch`) is asked for from `Theme.trailerSwitchAhead` ahead (`from_ms`): the
+daemon fetches that part first and hands out a growing file that starts there (`start_ms`), so
+the switch takes seconds, not the whole download; a small hint over the video says "Switching
+to 1080p…" meanwhile. A new file that comes too late is asked for again further on (twice as
+far, three times at most, then the whole file is waited for). The quality given up is let go
+(`release`), so quick switches leave no download running but the last. A daemon before 1.12
+switches once the whole file is there. Two decoders live only for those moments, only in the
+viewer. Setting a player's place while its file still loads is forgotten by Qt 6.12.1's FFmpeg
+(it started at 0: the author's "it does not go on from the same place"); a place is set only
+once the file is loaded (`parts/TrailerPlayer.qml`). The smoke test checks each move: the old
+video plays on untouched until the new one stands at its place, the new one takes over within
+`Theme.trailerSwitchBehind` of where the trailer was, and after quick switches no fake download
+runs. The smoke test and the probes are muted (`ASOBIA_SMOKE`), and check it.
 
 ### The smoke test
 

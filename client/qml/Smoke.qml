@@ -272,7 +272,9 @@ Item {
     // (protocol 1.9; the carousel's first two items are trailers): the first one's muted preview
     // in the large slot "-tabs-media-trailer-dark", one playing in the viewer with its controls
     // "-viewer-trailer-dark" and with its chrome hidden under a resting pointer
-    // "-viewer-trailer-hidden-dark", its quality menu "-viewer-quality-dark" (protocol 1.10),
+    // "-viewer-trailer-hidden-dark", a moment into that fade "-viewer-trailer-fading-dark", a
+    // pick of 1080p on its way "-viewer-switching-dark" (protocol 1.12), its quality menu
+    // "-viewer-quality-dark" (protocol 1.10),
     // one that could not be had "-viewer-trailer-error-dark", and in the smallest window
     // "-viewer-trailer-small-dark"; the settings' trailer section with the quality row
     // "-settings-quality-dark". The probe is muted (ASOBIA_SMOKE).
@@ -362,6 +364,19 @@ Item {
                 3700, () => smoke.shell.mediaViewer.stage.wake(),
                 300, () => grab("-viewer-trailer-dark"),
                 Theme.viewerChromeIdle + 1200, () => grab("-viewer-trailer-hidden-dark"),
+                // A moment into the fade (the bar sliding down, the top row up), then a pick of
+                // 1080p while the trailer plays on: the "Switching to 1080p…" hint.
+                () => smoke.shell.mediaViewer.stage.wake(),
+                Theme.viewerChromeIdle + 170, () => grab("-viewer-trailer-fading-dark"),
+                () => {
+                    const tv = smoke.shell.mediaViewer.stage.trailer
+                    if (tv.player)
+                        tv.player.seek(500)
+                    tv.chooseQuality("1080")
+                },
+                600, () => grab("-viewer-switching-dark"),
+                () => smoke.shell.mediaViewer.stage.trailer.chooseQuality("720"),
+                1500,
                 // The controls come back first (the menu grows out of its button).
                 () => smoke.shell.mediaViewer.stage.wake(),
                 // Back a little: the clip is short and would have ended.
