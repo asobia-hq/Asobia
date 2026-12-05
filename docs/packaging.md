@@ -9,6 +9,8 @@ there, and how to rebuild it. The scripts live in `packaging/`.
 asobia-<version>-win64/
   asobia-ui.exe          the window (Qt Quick, Rust through cxx-qt)
   asobia-daemon.exe      the background program that holds the library, saves and launches
+  asobia-plugin-steam.exe  the Steam provider in its own process, started by the daemon
+                         (docs/spec/plugins.md); without it Steam runs inside the daemon
   asobia.exe             the command line
   Qt6*.dll               Qt libraries, next to the exe
   avcodec/avformat/avutil/swresample/swscale-*.dll   FFmpeg, shipped by Qt Multimedia
@@ -73,7 +75,7 @@ The release is built by CI (`.github/workflows/release.yml`) and only from there
 program built by MSVC keeps absolute paths of the build machine inside it (`Q_ASSERT` and
 friends), which `--remap-path-prefix` does not reach. `client/scripts/env.ps1` sets the
 remapping for Rust and the `/d1trimfile` flags for C++; `bundle.ps1` then runs
-`client/scripts/check-binary.ps1` on the three programs and looks for the build user's
+`client/scripts/check-binary.ps1` on the four programs and looks for the build user's
 name inside every DLL.
 
 To try the same steps on a PC (the result is for looking at, not for handing out):
@@ -84,7 +86,7 @@ cd client
 . .\scripts\env.ps1                      # Qt, path remapping, target folder
 cargo build --release --locked           # the window
 cd ..
-cargo build --release --locked -p asobia-daemon -p asobia-cli   # same target folder
+cargo build --release --locked -p asobia-daemon -p asobia-plugin-steam -p asobia-cli   # same target folder
 .\packaging\bundle.ps1 -Zip              # folder and zip under <ASOBIA_LAB>\pack
 ```
 
