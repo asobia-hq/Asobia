@@ -55,6 +55,13 @@ pub const SERVER_NAME: &str = "asobia-daemon";
 /// How long stopping waits for the connections to end.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
+/// The whole stop's budget: every wait of the stop comes out of it.
+const STOP_WITHIN: Duration = Duration::from_secs(10);
+
+/// The least a step of the stop is given when the budget is spent, so the
+/// last steps still get their chance to end cleanly.
+const LAST_WAIT: Duration = Duration::from_millis(500);
+
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -293,30 +300,42 @@ pub fn run_with_launch(
     watch(config, &connections, &log, stop, &|| launcher.busy());
 
     stopper.stop();
+    // Every wait of the stop comes out of one budget, so a disk that does not
+    // answer can hold the stop up only that long, whatever it holds.
+    let stop_by = Instant::now() + STOP_WITHIN;
+    let left = || {
+        stop_by
+            .saturating_duration_since(Instant::now())
+            .max(LAST_WAIT)
+    };
     // The plugin first: a call stuck in it would hold the library watch, and
     // the launches' plans, until its time ran out.
     if let Some(plugin) = &steam_plugin {
         plugin.shutdown();
     }
     if let Some(live) = live.as_mut()
-        && !live.shutdown(CLOSE_WAIT)
+        && !live.shutdown(CLOSE_WAIT.min(left()))
     {
         log.line(
             "the library watch did not end in time (a scan held by a disk?); stopping without it",
         );
     }
-    if !launcher.stop_all(CLOSE_WAIT) {
+    if !launcher.stop_all(CLOSE_WAIT.min(left())) {
         log.line("stopping while a launch did not let go of its game in time");
     }
     // Steam's helpers are put back whatever the games did.
     quiet.shutdown();
     let _ = accepting.join();
     connections.close_all();
-    if !connections.wait_empty(CLOSE_WAIT) {
+    if !connections.wait_empty(CLOSE_WAIT.min(left())) {
         log.line("stopping with connections that did not end in time");
     }
-    if let Err(e) = store.close() {
-        log.line(&format!("closing the database failed: {}", e.key()));
+    // The database last, with what is left: a commit held by a disk that does
+    // not answer is let go (the file closes when it ends), never waited for.
+    match store.close_within(left()) {
+        Ok(true) => {}
+        Ok(false) => log.line("the database's last write did not end in time; stopping without it"),
+        Err(e) => log.line(&format!("closing the database failed: {}", e.key())),
     }
     log.line("stopped");
     Outcome::Stopped
