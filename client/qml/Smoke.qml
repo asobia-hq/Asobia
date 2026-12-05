@@ -526,8 +526,13 @@ Item {
     Item {
         id: layoutProbe
         property var steps: []
-        readonly property bool soft: Qt.platform.pluginName === "offscreen"
+        readonly property bool soft: Qt.platform.pluginName === "offscreen" && smoke.backend.env("ASOBIA_PROBE_HIDDEN") !== "1"
         readonly property var detail: smoke.shell.gamePage
+        // A pause after each picture before the next step changes the page. On the offscreen
+        // platform grabToImage takes the picture at the next frame, after the step that follows
+        // it in the same turn (a scroll, a tab): without the pause the "top" pictures came out
+        // scrolled (06.12.2026).
+        readonly property int afterGrab: 300
         TextMetrics {
             id: probeMetrics
         }
@@ -584,7 +589,7 @@ Item {
         function gameTab(key) {
             return [
                 () => { detail.scroller.contentY = 0; detail.tab = key },
-                1500, () => grab("-layout-game-" + key),
+                1500, () => grab("-layout-game-" + key), layoutProbe.afterGrab,
                 () => scrollGame(),
                 700, () => grab("-layout-game-" + key + "-scrolled")
             ]
@@ -594,28 +599,28 @@ Item {
             Theme.reducedMotion = false
             const shell = smoke.shell
             steps = [
-                800, () => grab("-layout-library"),
+                800, () => grab("-layout-library"), layoutProbe.afterGrab,
                 () => { smoke.page.grid.contentY = smoke.page.scrollTop + 560 },
-                700, () => grab("-layout-library-scrolled"),
+                700, () => grab("-layout-library-scrolled"), layoutProbe.afterGrab,
                 () => { smoke.page.scrollToTop(); shell.navRail.navigate(1) },
                 1200, () => {
                     const sp = shell.savesPage
                     if (sp.games.length > 0)
                         sp.toggle(sp.games[0].game)
                 },
-                1500, () => grab("-layout-saves"),
+                1500, () => grab("-layout-saves"), layoutProbe.afterGrab,
                 () => {
                     const v = shell.savesPage.view
                     v.contentY = Math.max(0, Math.min(v.contentHeight - v.height, 360))
                 },
-                700, () => grab("-layout-saves-scrolled"),
+                700, () => grab("-layout-saves-scrolled"), layoutProbe.afterGrab,
                 () => shell.openSettings(),
-                1200, () => grab("-layout-settings"),
+                1200, () => grab("-layout-settings"), layoutProbe.afterGrab,
                 () => {
                     const v = shell.settingsPage.view
                     v.contentY = Math.max(0, Math.min(v.contentHeight - v.height, 700))
                 },
-                700, () => grab("-layout-settings-scrolled"),
+                700, () => grab("-layout-settings-scrolled"), layoutProbe.afterGrab,
                 () => { shell.closeSettings(); shell.navRail.navigate(0) },
                 900, () => {
                     detail.tab = "about"

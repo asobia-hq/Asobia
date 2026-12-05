@@ -497,6 +497,16 @@ of the hidden window can come out without the Shapes (the buttons, the brand mar
 to keep. Set `ASOBIA_FAKE_COVERS` to the folder `smoke.ps1` makes (`smoke-covers-v1` in the
 build folder) for the heroes and logos.
 
+`ASOBIA_PROBE=layout` saves every page at `ASOBIA_WINDOW`'s size, at the top and scrolled
+(`-layout-library`, `-layout-saves`, `-layout-settings`, `-layout-game-about`, ... see
+`qml/Smoke.qml`). On the offscreen platform the window is "shown" there and grabbed with
+`grabToImage`; a pause after each picture keeps the next step (a scroll, a tab) out of it.
+`ASOBIA_PROBE_HIDDEN=1` keeps that window hidden instead, so with `QT_QUICK_BACKEND=rhi` each
+picture is the graphics API's (`Backend.smokeGrab`) at the exact size whatever the monitor:
+one picture per run (`ASOBIA_PROBE_ONLY`), as for `page`. Pictures of a hidden window are
+taken without its animations running, so a viewer or a dialog that opens with a motion is
+caught at its start: take those with the visible window.
+
 `ASOBIA_PROBE=video` and `ASOBIA_PROBE=videobench` (same environment) check clipped video on the
 GPU. The software renderer draws no video, and a grab of a hidden window makes a new graphics
 device every time, so these render `qml/VideoBench.qml` (four card-sized videos: at rest, lit,
