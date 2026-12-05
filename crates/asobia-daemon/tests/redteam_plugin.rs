@@ -351,7 +351,7 @@ mod processes {
     /// sandbox yet, `docs/spec/plugins.md` "Not done yet".) The program
     /// started here is a hidden `cmd` that writes one file in a temp folder.
     #[test]
-    #[ignore = "red team: a plugin starts a program outside its job through WMI (no OS sandbox)"]
+    #[ignore = "stage 2 (OS sandbox, docs/spec/plugins.md): a plugin can still ask WMI for a program outside its job"]
     fn rt8_a_plugin_starts_a_program_outside_its_job_through_wmi() {
         if asobia_platform::host_os() != asobia_api::HostOs::Windows {
             return;
