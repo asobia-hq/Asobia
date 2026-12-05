@@ -374,7 +374,9 @@ Item {
                 smoke.check("about: requirements stand side by side when wide, else stacked ("
                             + Math.round(a.requirementsItem.width) + " px)",
                             a.requirementsItem.sideBySide === (a.requirementsItem.width >= 2 * 260 + 16))
-                smoke.check("about: the text stays inside the tabs", textsBehave(a).length === 0)
+                const aboutTexts = textsBehave(a)
+                smoke.check("about: the text stays inside the tabs" + (aboutTexts.length ? " (" + aboutTexts[0] + ")" : ""),
+                            aboutTexts.length === 0)
                 // Developer, publisher, release: the same gap between each two on a line, none
                 // wider than the row (the author, 02.12.2026).
                 const facts = []
@@ -1381,7 +1383,8 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                             + Math.round(pl.duration) + " against " + Math.round(s.lengthSeen) + " ms)",
                             pl.seekable && tv.seekBar.usable && Math.abs(pl.duration - s.lengthSeen) < 1000)
                 // The chrome over a playing trailer: the pointer rests on the video. Every frame
-                // of its fade is sampled.
+                // of its fade is sampled. From the start: the clip is short and must not end first.
+                playFromStart(tv)
                 s.fade = []
                 sampler.fn = () => {
                     const v = viewer.stage
