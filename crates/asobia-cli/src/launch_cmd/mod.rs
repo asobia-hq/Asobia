@@ -26,8 +26,8 @@ use asobia_core::launch::{
     NEVER_THE_GAME, Note, Ports, PreSnapshot, Processes, SessionState, Watch, launch, usable_dir,
 };
 use asobia_launch_host::{
-    LastRestore, LockRefused, OsProcesses, SaveHome, StoreSessions, SystemClock, VaultSaves,
-    take_game_lock,
+    LastRestore, LockRefused, OsPlanGate, OsProcesses, SaveHome, StoreSessions, SystemClock,
+    VaultSaves, take_game_lock,
 };
 use asobia_provider_manual::{ManualGame, ManualProvider};
 use asobia_saves::{GameKey, Placeholders};
@@ -152,6 +152,12 @@ pub fn run(setup: &Setup, args: &Args, key: &str) -> Outcome {
         events: &mut events,
         provider: &provider,
         host: &host,
+        // The command line launches games added by hand only: the user's own
+        // program, wherever it is.
+        plans: &OsPlanGate {
+            spawn_anywhere: true,
+            clients: Vec::new(),
+        },
     };
     let request = LaunchRequest {
         game: GameId(key.as_str().to_owned()),

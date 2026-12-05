@@ -18,7 +18,7 @@ use super::journal::{Comparison, Journal, Note, Tracking};
 use super::plan_check::{Checked, check_plan};
 use super::playtime::PlayCounter;
 use super::ports::{
-    Clock, Events, LastState, PortError, PortErrorKind, Processes, Saves, Sessions,
+    Clock, Events, LastState, PlanGate, PortError, PortErrorKind, Processes, Saves, Sessions,
     SnapshotRequest, Taken, Tracker,
 };
 use super::presence::{Presence, Rules, Seen};
@@ -42,6 +42,8 @@ pub struct Ports<'a> {
     pub events: &'a mut dyn Events,
     pub provider: &'a dyn LibraryProvider,
     pub host: &'a dyn HostApi,
+    /// Whether the plan's program may run (a plugin's plan is checked).
+    pub plans: &'a dyn PlanGate,
 }
 
 /// One launch to run.
@@ -216,7 +218,12 @@ impl<'a> Run<'a> {
             .provider
             .launch_plan(self.ports.host, &self.request.copy)
             .map_err(|cause| LaunchError::NoPlan { cause })?;
-        let mut checked = check_plan(&plan, &self.request.copy, self.ports.host.os())?;
+        let mut checked = check_plan(
+            &plan,
+            &self.request.copy,
+            self.ports.host.os(),
+            self.ports.plans,
+        )?;
         checked
             .watch
             .exclude

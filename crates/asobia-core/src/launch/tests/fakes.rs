@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use asobia_api::{
-    AccountsReport, ClientCursor, ClientNews, ClientSays, CopyRecord, HostApi, LaunchPlan,
-    LaunchStep, LibraryProvider, ProviderDescriptor, ProviderError, ProviderHealth, ProviderId,
-    ScanReport, ScanRequest,
+    AccountsReport, ClientCursor, ClientNews, ClientSays, CopyRecord, HostApi, HostPath,
+    LaunchPlan, LaunchStep, LibraryProvider, ProviderDescriptor, ProviderError, ProviderHealth,
+    ProviderId, ScanReport, ScanRequest,
 };
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
@@ -615,5 +615,28 @@ impl LibraryProvider for FakeProvider {
                 .find(|(at, _)| *at == look)
                 .map(|(_, w)| *w),
         })
+    }
+}
+
+/// The plan gate of the tests, by spelling (no file system here): a program
+/// inside the copy's folder, and the fake Steam's own client.
+pub struct FakeGate;
+
+/// The store client the fake caller found itself.
+pub const TRUSTED_CLIENT: &str = r"C:\Steam\steam.exe";
+
+impl crate::launch::PlanGate for FakeGate {
+    fn program_inside(&self, program: &HostPath, folder: &HostPath) -> bool {
+        let os = asobia_api::HostOs::Windows;
+        let folder = folder.comparison_key(os);
+        program
+            .comparison_key(os)
+            .strip_prefix(folder.trim_end_matches('/'))
+            .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
+    }
+
+    fn client_command(&self, client: &HostPath, _args: &[String], _copy: &CopyRecord) -> bool {
+        let os = asobia_api::HostOs::Windows;
+        client.comparison_key(os) == HostPath::new(TRUSTED_CLIENT).comparison_key(os)
     }
 }

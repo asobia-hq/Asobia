@@ -8,15 +8,17 @@
 //! matcher really uses (not a drive or file system root). Anything else is
 //! [`LaunchError::PlanInvalid`].
 //!
-//! Not checked yet (comes with the plugin host): that a `Spawn` program
-//! lies inside the copy's folder, and that a `ClientCommand` names a store
-//! client the provider is allowed to use.
+//! Then the caller's [`PlanGate`] decides with the file system: a `Spawn`
+//! program must lie inside the copy's install folder, and a
+//! `ClientCommand` must be a store client command the caller vouches for
+//! (its own client program, arguments built from the copy's checked id).
+//! A plugin's plan can name nothing else.
 
 use asobia_api::{CopyRecord, HostOs, HostPath, LaunchPlan, LaunchStep, TrackingHint};
 
 use super::error::LaunchError;
 use super::journal::Tracking;
-use super::ports::Watch;
+use super::ports::{PlanGate, Watch};
 
 /// What a plan becomes once checked: the step, how to follow it, what to
 /// expect.
@@ -54,6 +56,7 @@ pub(super) fn check_plan(
     plan: &LaunchPlan,
     copy: &CopyRecord,
     os: HostOs,
+    gate: &dyn PlanGate,
 ) -> Result<Checked, LaunchError> {
     // v0.1 runs exactly one step of a kind it knows.
     let step = match plan.single_step() {
@@ -65,12 +68,16 @@ pub(super) fn check_plan(
             if !usable_program(exe, os) {
                 return Err(LaunchError::PlanInvalid { what: "exe" });
             }
+            let folder = copy.install.installation().map(|i| &i.dir);
+            if !folder.is_some_and(|folder| gate.program_inside(exe, folder)) {
+                return Err(LaunchError::PlanInvalid { what: "exe" });
+            }
             if cwd.as_ref().is_some_and(|cwd| !cwd.is_local_absolute(os)) {
                 return Err(LaunchError::PlanInvalid { what: "cwd" });
             }
         }
-        LaunchStep::ClientCommand { client, .. } => {
-            if !usable_program(client, os) {
+        LaunchStep::ClientCommand { client, args } => {
+            if !usable_program(client, os) || !gate.client_command(client, args, copy) {
                 return Err(LaunchError::PlanInvalid { what: "client" });
             }
         }

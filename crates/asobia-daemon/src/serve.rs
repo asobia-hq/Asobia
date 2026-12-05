@@ -172,6 +172,7 @@ pub fn run_with_launch(
         world,
         sources: Arc::clone(&sources),
         log: Arc::clone(&log),
+        plan_gates: crate::plugins::plan_gates(config.steam_dir.as_deref(), host),
     }));
     // Once the first scan is in (it brings the Steam account ids the placeholders need):
     // restores a crash cut off are settled, so no game stays refused.

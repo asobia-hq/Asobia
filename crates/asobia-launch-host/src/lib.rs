@@ -8,6 +8,7 @@
 //! | processes | `asobia-platform::processes` | `processes.rs` |
 //! | saves | `asobia-saves`, the vault; the caller says where the saves are | `saves.rs` |
 //! | sessions | a lock file in the data folder and `asobia.db` (`asobia-store`) | `sessions.rs` |
+//! | plan gate | the file system: is the program inside the game's folder, is the client the one found | `plans.rs` |
 //!
 //! What stays with each caller: where a game's saves are and which restores ran
 //! ([`SaveHome`]: the command line reads its games file and `restores.json`, the daemon
@@ -22,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod places;
+pub mod plans;
 pub mod processes;
 pub mod saves;
 pub mod sessions;
@@ -33,6 +35,7 @@ use std::time::{Duration, Instant};
 use asobia_core::launch::Clock;
 use jiff::Timestamp;
 
+pub use plans::{ArgRule, OsPlanGate, TrustedClient};
 pub use processes::OsProcesses;
 pub use saves::{GameSaves, Gap, LastRestore, SaveHome, VaultSaves};
 pub use sessions::{LockRefused, StoreSessions, take_game_lock};

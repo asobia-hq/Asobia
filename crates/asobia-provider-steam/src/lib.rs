@@ -103,6 +103,21 @@ impl SteamProvider {
         Self { config }
     }
 
+    /// The Steam folder (`<root>` of the save rules), found through `host`.
+    /// The daemon asks this of the provider inside itself, with its own
+    /// host, to check what a Steam plugin says (`asobia-daemon`'s
+    /// `plugins.rs`).
+    pub fn steam_folder(&self, host: &dyn HostApi) -> Result<HostPath, ProviderError> {
+        self.find_steam(host)
+    }
+
+    /// The Steam client program its launch plans name, found through
+    /// `host`; see [`SteamProvider::steam_folder`].
+    pub fn client(&self, host: &dyn HostApi) -> Result<HostPath, ProviderError> {
+        let steam = self.find_steam(host)?;
+        launch::client_path(host, &steam)
+    }
+
     fn find_steam(&self, host: &dyn HostApi) -> Result<HostPath, ProviderError> {
         locate::find_steam(host, self.config.steam_dir.as_ref())
             .map_err(|found| not_found_error(&found))

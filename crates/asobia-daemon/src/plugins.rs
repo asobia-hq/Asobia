@@ -13,16 +13,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use asobia_api::{HostPath, LibraryProvider};
+use asobia_api::{HostPath, LibraryProvider, ProviderId};
+use asobia_launch_host::{ArgRule, OsPlanGate, TrustedClient};
+use asobia_platform::LocalHost;
 use asobia_platform::processes::{PLUGIN_MEMORY_LIMIT, PluginProcess};
 use asobia_plugin::{
     Limits, PluginChild, PluginManifest, PluginSetup, ProcessProvider, Provides, Runtime, Spawn,
     Spawned, Timing,
 };
-use asobia_provider_steam::{SteamConfig, SteamProvider};
+use asobia_provider_manual::MANUAL_PROVIDER_ID;
+use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamConfig, SteamProvider};
 use serde_json::{Map, Value};
 
 use crate::config::SteamRuns;
+use crate::launch::PlanGates;
 use crate::log::Log;
 use crate::serve::SERVER_NAME;
 
@@ -109,6 +113,44 @@ pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -
     }
 }
 
+/// What the plans of the daemon's providers may run (`asobia_launch_host::plans`):
+///
+/// - games added by hand (built in, the user picked the program): their own
+///   program, wherever it is;
+/// - Steam (a plugin, or the same provider inside the daemon): only the
+///   Steam client the daemon finds itself, through its own host and the
+///   provider inside it, with exactly `-silent steam://rungameid/<the copy's
+///   id>`; and no other program;
+/// - any other provider: a program inside the copy's folder, no client.
+///
+/// The Steam client is looked up at each launch (Steam may have moved).
+pub fn plan_gates(steam_dir: Option<&Path>, host: LocalHost) -> PlanGates {
+    let steam = SteamProvider::new(SteamConfig {
+        steam_dir: steam_dir.and_then(Path::to_str).map(HostPath::new),
+    });
+    Arc::new(move |provider: &ProviderId| match provider.0.as_str() {
+        MANUAL_PROVIDER_ID => OsPlanGate {
+            spawn_anywhere: true,
+            clients: Vec::new(),
+        },
+        STEAM_PROVIDER_ID => OsPlanGate {
+            spawn_anywhere: false,
+            clients: steam
+                .client(&host)
+                .map(|client| TrustedClient {
+                    program: PathBuf::from(client.into_string()),
+                    args: vec![
+                        ArgRule::Exact("-silent".into()),
+                        ArgRule::ThenGameId("steam://rungameid/".into()),
+                    ],
+                })
+                .into_iter()
+                .collect(),
+        },
+        _ => OsPlanGate::default(),
+    })
+}
+
 /// The Steam plugin's manifest: exactly what the built-in provider declares
 /// (its descriptor), so the plugin gets no more than Steam had inside the
 /// daemon. A manifest file and the user's consent come with milestone M5.
@@ -179,6 +221,60 @@ mod tests {
         let manifest = steam_manifest(&steam);
         assert_eq!(manifest.descriptor(), steam.descriptor());
         assert_eq!(manifest.check(&steam.descriptor()), Ok(()));
+    }
+
+    #[test]
+    fn steams_own_plan_passes_the_gate_and_a_changed_one_does_not() {
+        use asobia_api::{InstallState, Installation, LaunchStep, ScanRequest};
+        use asobia_core::launch::PlanGate;
+        let dir = tempfile::tempdir().unwrap();
+        let steam = dir.path().join("Steam");
+        let game = steam.join("steamapps").join("common").join("Ten");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(steam.join("steam.exe"), b"not Steam").unwrap();
+        std::fs::write(steam.join("steam.sh"), b"not Steam").unwrap();
+        std::fs::write(dir.path().join("cmd.exe"), b"not cmd").unwrap();
+        let host = LocalHost::new();
+        let gates = plan_gates(Some(&steam), host);
+        let gate = gates(&ProviderId(STEAM_PROVIDER_ID.into()));
+        let provider = SteamProvider::new(SteamConfig {
+            steam_dir: Some(HostPath::new(steam.to_str().unwrap())),
+        });
+        let _ = provider.scan(&host, &ScanRequest::default());
+        let mut copy = asobia_api::CopyRecord {
+            external_id: asobia_api::ExternalId("10".into()),
+            account: None,
+            title: None,
+            kind: asobia_api::AppKind::Game,
+            install: InstallState::Installed(Installation {
+                library: HostPath::new(steam.to_str().unwrap()),
+                dir: HostPath::new(game.to_str().unwrap()),
+                size_bytes: None,
+                build: None,
+            }),
+            save_roots: asobia_api::SaveRoots::default(),
+            local_assets: Vec::new(),
+            cloud: asobia_api::CloudInfo::default(),
+            flags: asobia_api::CopyFlags::default(),
+        };
+        let plan = provider.launch_plan(&host, &copy).unwrap();
+        let Some(LaunchStep::ClientCommand { client, args }) = plan.single_step().cloned() else {
+            panic!("not a client command");
+        };
+        assert!(gate.client_command(&client, &args, &copy));
+        let cmd = HostPath::new(dir.path().join("cmd.exe").to_str().unwrap());
+        assert!(!gate.client_command(&cmd, &args, &copy));
+        copy.external_id = asobia_api::ExternalId("20".into());
+        assert!(
+            !gate.client_command(&client, &args, &copy),
+            "another game's id"
+        );
+        // A Steam plan never spawns a program outside the game's folder.
+        let folder = HostPath::new(game.to_str().unwrap());
+        assert!(!gate.program_inside(&cmd, &folder));
+        // Games added by hand run the user's own program.
+        let manual = gates(&ProviderId(MANUAL_PROVIDER_ID.into()));
+        assert!(manual.program_inside(&cmd, &folder));
     }
 
     #[test]

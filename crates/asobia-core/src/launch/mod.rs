@@ -58,8 +58,8 @@ pub use pipeline::{LaunchRequest, Ports, launch};
 pub use plan_check::usable_dir;
 pub use playtime::{Gap, PlayCounter};
 pub use ports::{
-    Clock, Events, LastState, Playtime, PortError, PortErrorKind, Processes, Sample, Saves,
-    Sessions, SnapshotRequest, Taken, Tracker, TreeSample, Watch,
+    Clock, Events, LastState, PlanGate, Playtime, PortError, PortErrorKind, Processes, Sample,
+    Saves, Sessions, SnapshotRequest, Taken, Tracker, TreeSample, Watch,
 };
 pub use types::{
     CancelFlag, GameId, LaunchOptions, LaunchReport, PreSnapshot, SessionState, SnapshotKind,

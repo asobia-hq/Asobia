@@ -139,6 +139,7 @@ impl Launch {
             events: &mut events,
             provider: &provider,
             host: &host,
+            plans: &fakes::FakeGate,
         };
         let request = LaunchRequest {
             game: GameId("local-fake".to_owned()),

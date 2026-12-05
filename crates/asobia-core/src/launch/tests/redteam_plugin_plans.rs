@@ -7,7 +7,8 @@
 //! The plugin host came (`crates/asobia-plugin`) without it. A plugin's job
 //! allows one process and no `exec` host call, yet one "Play" runs any
 //! program on a local disk with any arguments, outside the plugin's job.
-//! Marked `#[ignore]` until the check exists; it fails today.
+//! Fixed: the core asks a plan gate (`PlanGate`), which the daemon answers
+//! with the file system; this test keeps it so.
 
 use asobia_api::{HostPath, LaunchStep};
 
@@ -16,7 +17,6 @@ use super::{GAME_DIR, Launch, client_plan, spawn_plan};
 use crate::launch::{LaunchError, SessionState};
 
 #[test]
-#[ignore = "red team: a plugin's launch plan may run any program on the disk (not limited to the copy's folder or the store client)"]
 fn rt10_a_plugin_plan_runs_any_program_outside_the_games_folder() {
     let mut shell = spawn_plan();
     shell.steps = vec![LaunchStep::Spawn {

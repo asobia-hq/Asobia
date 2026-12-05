@@ -10,13 +10,14 @@
 //! | [`Saves`] | compare with the last snapshot; take a snapshot; have the files settled | `asobia-saves` |
 //! | [`Sessions`] | the game's launch lock; session rows; play time totals | a lock file and `asobia-store` |
 //! | [`Events`] | where state changes go | the daemon's events to the window, the CLI's output |
+//! | [`PlanGate`] | may a plan run the program it names | `asobia-launch-host`'s plan gate (the file system decides) |
 //!
 //! Adapters must keep paths out of every [`PortError`] message: messages
 //! end up in the journal, events and logs.
 
 use std::time::Duration;
 
-use asobia_api::{HostPath, LaunchStep};
+use asobia_api::{CopyRecord, HostPath, LaunchStep};
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -57,6 +58,23 @@ impl PortError {
     pub fn failed(message: impl Into<String>) -> Self {
         Self::new(PortErrorKind::Failed, message)
     }
+}
+
+/// Whether a provider's plan may run the program it names.
+///
+/// A plan is the provider's answer, and a provider may be a plugin in
+/// another process: its word is not enough to start a program with the
+/// user's rights. The caller decides with the file system, never with the
+/// spelling of paths (letter case, short names, links).
+pub trait PlanGate {
+    /// Whether `program` lies inside `folder` (the copy's install folder).
+    /// A caller may trust its own built-in providers here (a game the user
+    /// added by hand may run from anywhere).
+    fn program_inside(&self, program: &HostPath, folder: &HostPath) -> bool;
+    /// Whether `client` with `args` is a store client command the caller
+    /// itself vouches for, for `copy`: a client program it found on its
+    /// own, and arguments it would have built from the copy's checked id.
+    fn client_command(&self, client: &HostPath, args: &[String], copy: &CopyRecord) -> bool;
 }
 
 /// Time, and waiting.
