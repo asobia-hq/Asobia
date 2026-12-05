@@ -1011,7 +1011,10 @@ mod tests {
     #[test]
     fn rapid_retries_of_a_missing_picture_reach_the_cdn_once_per_interval() {
         let (_dir, cdn, mut p) = setup(PictureCaps::default());
-        p.retry_every = Duration::from_millis(300);
+        // Wide, so a slow machine cannot let the 20 retries below spill over the interval
+        // (with 300 ms a third fetch could come early under load). The interval is then cut
+        // short by hand instead of waiting for a long one.
+        p.retry_every = Duration::from_secs(30);
         assert!(get(&p, MediaSize::Thumb, U1).is_err());
         assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
         // The first retry goes out (and fails again); the loop after it does not.
@@ -1020,7 +1023,8 @@ mod tests {
         }
         assert_eq!(cdn.asked.load(Ordering::Acquire), 2);
         // After the interval a click fetches again.
-        std::thread::sleep(Duration::from_millis(350));
+        p.retry_every = Duration::from_millis(1);
+        std::thread::sleep(Duration::from_millis(20));
         assert!(retry(&p, U1).is_err());
         assert_eq!(cdn.asked.load(Ordering::Acquire), 3);
     }

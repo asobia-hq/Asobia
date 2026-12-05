@@ -2040,7 +2040,9 @@ pub(crate) mod tests {
         let cache = Arc::new(MediaCache::new(
             dir.path(),
             Caps {
-                view_hold: Duration::from_millis(300),
+                // Wide: "an answer at once hands out the same view" must fit in the hold even on
+                // a loaded machine (300 ms could lapse).
+                view_hold: Duration::from_millis(1000),
                 ..Caps::default()
             },
         ));
@@ -2105,7 +2107,7 @@ pub(crate) mod tests {
         playlists_name_only_local_files(&folder);
         // An answer at once hands out the same view.
         assert_eq!(partial(answer()).unwrap().0, view);
-        std::thread::sleep(Duration::from_millis(350));
+        std::thread::sleep(Duration::from_millis(1050));
         // A window that plays it only asks how it stands: no new view.
         let playing = cache.answer(
             10,
@@ -3458,6 +3460,18 @@ dash_h264/chunk-stream0-00002.m4s
             let (cdn, cache) = (Arc::clone(&cdn), Arc::clone(&cache));
             std::thread::spawn(move || cache.download(cdn.as_ref(), 10, &master(), HOSTS))
         };
+        // The download thread registers its download a moment after it is spawned, and asks
+        // before that go nowhere. Under load that moment outlasted the six asks below and
+        // the download was taken as abandoned. Ask until it is there: these asks are part
+        // of the same run, which only makes the follow longer than the limit.
+        assert!(until(|| {
+            cache.answer(
+                10,
+                master().as_str(),
+                crate::trailers::hls::Quality::DEFAULT,
+                false,
+            ) != Answer::Missing
+        }));
         for _ in 0..6 {
             let _ = cache.answer(
                 10,
