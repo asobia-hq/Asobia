@@ -36,11 +36,15 @@ QtObject {
     // The packed scheme currently targeted (dark + light), see setScheme().
     property var _schemeDark: []
     property var _schemeLight: []
-    // Endpoints of the running blend, as Oklab triples, and the target as hex strings.
-    property var _fromLab: []
-    property var _toLab: []
-    property var _toHex: []
-    property bool _ready: false
+    // The running blend, ONE value so that a change of it re-colours the window once: the
+    // endpoints as Oklab triples (`from`, `to`), the target as hex strings (`hex`), the
+    // blend's step `t` (0..1) and `ready`. Kept as three properties plus the spring's value,
+    // a new target re-evaluated every colour binding of the window four times in a row (the
+    // smoke test's "blend's start" was 4 to 10 ms); every change here costs one pass.
+    property var _state: ({ ready: false, from: [], to: [], hex: [], t: 1 })
+    // True while retarget() sets the spring's value by hand: the state is then written once,
+    // by retarget(), and not by the spring's change signal as well.
+    property bool _holding: false
 
     // Effects-slow token, written out: a Spring's own default would look the tokens up here.
     property Spring tint: Spring {
@@ -55,15 +59,30 @@ QtObject {
     // are too small to see (measured on the GPU with ASOBIA_BENCH=tint, 01.12.2026). 0: every
     // frame (the bench's ASOBIA_BLEND_STEPS sets it, to compare).
     property int blendSteps: 16
-    readonly property real _t: blendSteps > 0 && tint.value < 0.9995
-                               ? Math.round(tint.value * blendSteps) / blendSteps : tint.value
+    function _stepOf(v) {
+        return blendSteps > 0 && v < 0.9995 ? Math.round(v * blendSteps) / blendSteps : v
+    }
+    // The spring moves every frame; the window's colours only when the step changes.
+    property Connections _follow: Connections {
+        target: theme.tint
+        function onValueChanged() {
+            if (theme._holding)
+                return
+            const t = theme._stepOf(theme.tint.value)
+            if (t !== theme._state.t) {
+                const st = theme._state
+                theme._state = { ready: st.ready, from: st.from, to: st.to, hex: st.hex, t: t }
+            }
+        }
+    }
 
     function _role(i) {
-        if (!_ready)
+        const st = _state
+        if (!st.ready)
             return "#000000"
-        if (_t >= 0.9995 || _fromLab.length === 0)
-            return _toHex[i]
-        const a = _fromLab[i], b = _toLab[i], t = _t
+        if (st.t >= 0.9995 || st.from.length === 0)
+            return st.hex[i]
+        const a = st.from[i], b = st.to[i], t = st.t
         return _fromOklab(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
     }
 
@@ -144,29 +163,29 @@ QtObject {
         if (scheme.length !== roleCount || _schemeDark.length !== roleCount)
             return
         const hex = scheme.concat(_darkExtras.map(i => _schemeDark[i]))
-        if (_toHex.length === hex.length && _toHex.every((h, i) => h === hex[i]))
+        const now = _state
+        if (now.hex.length === hex.length && now.hex.every((h, i) => h === hex[i]))
             return
-        if (animate && _ready) {
+        const to = hex.map(h => _toOklab(h))
+        _holding = true
+        if (animate && now.ready) {
             // Restart from what is on screen right now: an interrupted blend never jumps.
-            const t = _t
+            const t = now.t
             const from = []
             for (let i = 0; i < hex.length; i++) {
-                const a = _fromLab.length ? _fromLab[i] : _toLab[i]
-                const b = _toLab[i]
+                const a = now.from.length ? now.from[i] : now.to[i]
+                const b = now.to[i]
                 from.push(t >= 0.9995 ? b : [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t])
             }
-            _fromLab = from
-            _toLab = hex.map(h => _toOklab(h))
-            _toHex = hex
             tint.value = 0
             tint.velocity = 0
+            _holding = false
+            _state = { ready: true, from: from, to: to, hex: hex, t: 0 }
             tint.kick()
         } else {
-            _toLab = hex.map(h => _toOklab(h))
-            _fromLab = []
-            _toHex = hex
             tint.snap()
-            _ready = true
+            _holding = false
+            _state = { ready: true, from: [], to: to, hex: hex, t: 1 }
         }
     }
 

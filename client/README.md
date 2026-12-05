@@ -514,6 +514,14 @@ width, card width, columns). With `QT_LOGGING_RULES=qt.scenegraph.time.renderloo
 its polish, sync and render times of the same frames. The offscreen platform renders in
 software: render times are higher than on a GPU, the JavaScript and layout work is the same.
 
+`ASOBIA_BENCH=sort` (with the big library: `ASOBIA_FAKE=big`) changes the sort again and again,
+with the keyboard on a card and with the mouse, and logs `bench sort <sort> <keyboard|mouse> <ms>`
+per change: what a change costs the person waiting. `ASOBIA_BENCH=parts` makes 100 of each part
+of a card (the cover, the play button, the ripple...) and logs `bench parts <part> <ms each>`
+(the figures include compiling the part's text, so read them against `nothing`): where a card's
+cost is. Cards are made again on every sort change (a reset), so what a card costs to make is
+what the change costs.
+
 ### Translations
 
 Strings in QML are `qsTrId("area.name")` with the English text in a `//%` comment above it.

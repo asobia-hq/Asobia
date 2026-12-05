@@ -82,29 +82,32 @@ Rectangle {
         GradientStop { position: 1.0; color: Theme.fallbackBottom(root.hue) }
     }
 
-    Item {
-        id: badge
-        visible: root.icon !== ""
+    // Only a game with an icon of its own has a badge: made for it alone, not for every
+    // card of a grid (a morph shape and an image, a good part of what a poster costs).
+    Loader {
+        active: root.icon !== ""
         width: Math.round(root.width * 0.62)
         height: width
         anchors.horizontalCenter: parent.horizontalCenter
         y: Math.round(root.height * 0.14)
-        MorphShape {
-            anchors.fill: parent
-            from: "cookie9"
-            to: "cookie9"
-            color: Theme.alpha(Theme.fallbackText, Theme.dark ? 0.10 : 0.22)
-        }
-        Image {
-            anchors.centerIn: parent
-            width: Math.round(parent.width * 0.66)
-            height: width
-            source: root.icon
-            sourceSize: Qt.size(256, 256)
-            fillMode: Image.PreserveAspectFit
-            asynchronous: true
-            smooth: true
-            mipmap: true
+        sourceComponent: Item {
+            MorphShape {
+                anchors.fill: parent
+                from: "cookie9"
+                to: "cookie9"
+                color: Theme.alpha(Theme.fallbackText, Theme.dark ? 0.10 : 0.22)
+            }
+            Image {
+                anchors.centerIn: parent
+                width: Math.round(parent.width * 0.66)
+                height: width
+                source: root.icon
+                sourceSize: Qt.size(256, 256)
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+                smooth: true
+                mipmap: true
+            }
         }
     }
 
