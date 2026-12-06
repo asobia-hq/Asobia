@@ -36,7 +36,7 @@ use asobia_store::Store;
 
 use crate::config::Config;
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
-use crate::library::{Library, sync_steam};
+use crate::library::{Library, sync_steam, sync_store};
 use crate::live::{Live, LiveTiming, SteamWorld, steam_stamp};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
@@ -146,26 +146,51 @@ pub fn run_with_launch(
     let host = LocalHost::new();
     let sources = Arc::new(SaveSources::new(asobia_platform::host_os()));
     let library = Arc::new(Library::new(store.clone(), Arc::new(host)));
-    match library.refresh() {
-        Ok(n) => log.line(&format!("library from the last run: {n} games")),
-        Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
-    }
     // In its own process unless the config says otherwise (`plugins.rs`).
     let crate::plugins::Steam {
         provider: steam,
         plugin: steam_plugin,
     } = crate::plugins::steam_parts(&config.steam_runs, config.steam_dir.as_deref(), &log);
+    // The other stores whose data folder is on this computer (Epic), each in its own
+    // process as the config says (`plugins.rs`).
+    let others: Vec<crate::plugins::Parts> =
+        crate::plugins::epic_parts(&config.epic_runs, &host, &log)
+            .into_iter()
+            .collect();
+    let other_providers: Vec<Arc<dyn LibraryProvider>> =
+        others.iter().map(|o| Arc::clone(&o.provider)).collect();
+    let other_plugins: Vec<Arc<asobia_plugin::ProcessProvider>> =
+        others.iter().filter_map(|o| o.plugin.clone()).collect();
+    // Epic not served this run (off, or its data folder not there): its copies stay in
+    // the database with their history, show as not installed, launch nothing, and its
+    // files are never read for them.
+    let epic_served = other_providers
+        .iter()
+        .any(|p| p.descriptor().id.0 == asobia_provider_epic::EPIC_PROVIDER_ID);
+    let epic_config = epic_served.then(crate::plugins::EpicConfig::default);
+    if !epic_served {
+        library.set_inactive_providers(
+            [asobia_provider_epic::EPIC_PROVIDER_ID.to_owned()]
+                .into_iter()
+                .collect(),
+        );
+    }
+    // The last run's library, once it is known which stores this run serves.
+    match library.refresh() {
+        Ok(n) => log.line(&format!("library from the last run: {n} games")),
+        Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
+    }
     let manual = Arc::new(ManualGames::new(
         &config.data_dir,
         store.clone(),
         Arc::new(host),
     ));
     // The providers whose games the daemon launches: one line each.
-    let providers = Providers::new(vec![
-        Arc::clone(&steam),
-        // The games added by hand, as the games file says now.
-        Arc::new(ManualLaunches::new(Arc::clone(&manual))),
-    ]);
+    let mut launching: Vec<Arc<dyn LibraryProvider>> = vec![Arc::clone(&steam)];
+    launching.extend(other_providers.iter().cloned());
+    // The games added by hand, as the games file says now.
+    launching.push(Arc::new(ManualLaunches::new(Arc::clone(&manual))));
+    let providers = Providers::new(launching);
     let launcher = Arc::new(Launcher::new(LaunchSetup {
         store: store.clone(),
         library: Arc::clone(&library),
@@ -179,8 +204,12 @@ pub fn run_with_launch(
         world,
         sources: Arc::clone(&sources),
         log: Arc::clone(&log),
-        plan_gates: crate::plugins::plan_gates(config.steam_dir.as_deref(), host),
-        save_roots: crate::trust::trusted_roots(config.steam_dir.as_deref(), host),
+        plan_gates: crate::plugins::plan_gates(
+            config.steam_dir.as_deref(),
+            epic_config.clone(),
+            host,
+        ),
+        save_roots: crate::trust::trusted_roots(config.steam_dir.as_deref(), epic_config, host),
     }));
     // Once the first scan is in (it brings the Steam account ids the placeholders need):
     // restores a crash cut off are settled, so no game stays refused.
@@ -190,9 +219,10 @@ pub fn run_with_launch(
     // not wait for that.
     let first_stamp = Arc::new(OnceLock::new());
     let watched_steam = Arc::clone(&steam);
+    let watched_others = other_providers.clone();
     spawn_scan(
         store.clone(),
-        (steam, Arc::clone(&first_stamp)),
+        (steam, other_providers, Arc::clone(&first_stamp)),
         host,
         Arc::clone(&manual),
         Arc::clone(&library),
@@ -257,6 +287,7 @@ pub fn run_with_launch(
     let mut live = Live::start(
         Arc::new(SteamWorld {
             steam: watched_steam,
+            others: watched_others,
             host,
             store: store.clone(),
             library: Arc::clone(&library),
@@ -287,7 +318,7 @@ pub fn run_with_launch(
     let Ok(accepting) = accepting else {
         log.line("cannot start the accept thread");
         quiet.shutdown();
-        if let Some(plugin) = &steam_plugin {
+        for plugin in steam_plugin.iter().chain(&other_plugins) {
             plugin.shutdown();
         }
         if let Some(live) = live.as_mut() {
@@ -308,9 +339,9 @@ pub fn run_with_launch(
             .saturating_duration_since(Instant::now())
             .max(LAST_WAIT)
     };
-    // The plugin first: a call stuck in it would hold the library watch, and
+    // The plugins first: a call stuck in one would hold the library watch, and
     // the launches' plans, until its time ran out.
-    if let Some(plugin) = &steam_plugin {
+    for plugin in steam_plugin.iter().chain(&other_plugins) {
         plugin.shutdown();
     }
     if let Some(live) = live.as_mut()
@@ -436,6 +467,51 @@ fn spawn_ludusavi(
     }
 }
 
+/// One scan of another store (Epic) into the store, read-only towards it. Logs one line
+/// without paths or titles, named by the provider's id. Used by the first scan and by
+/// every rescan (`live.rs`). False when the scan failed.
+///
+/// A store confirmed absent (its data folder gone: `provider.store_not_found`) is a look
+/// that worked: its games stay with their copies and history, shown as not installed
+/// ([`Library::set_provider_active`]), until a later scan finds the store again. Any
+/// other failure is temporary: what is shown stays, and the scan is tried again.
+pub(crate) fn scan_store(
+    store: &Store,
+    provider: &dyn LibraryProvider,
+    host: &dyn asobia_api::HostApi,
+    log: &Log,
+    library: &Library,
+) -> bool {
+    let started = Instant::now();
+    let name = provider.descriptor().id.0;
+    match sync_store(store, provider, host) {
+        Err(crate::library::SyncError::Provider(asobia_api::ProviderError::StoreNotFound)) => {
+            log.line(&format!(
+                "{name}: its data folder is not there now; its games show as not installed"
+            ));
+            library.set_provider_active(&name, false);
+            true
+        }
+        Ok(s) => {
+            library.set_provider_active(&name, true);
+            log.line(&format!(
+                "{name} scan: {} games, {} skipped, {} removed, {} issues, health {:?}, {} ms",
+                s.games,
+                s.skipped,
+                s.removed,
+                s.issues,
+                s.health,
+                started.elapsed().as_millis()
+            ));
+            true
+        }
+        Err(e) => {
+            log.line(&format!("{name} scan failed: {}", e.key()));
+            false
+        }
+    }
+}
+
 /// One Steam scan into the store, read-only towards Steam; what Steam Cloud and the
 /// accounts say goes to the save sources. Logs one line without paths or titles. Used by
 /// the first scan and by every rescan (`live.rs`). False when the scan failed.
@@ -478,6 +554,14 @@ pub(crate) fn scan_steam(
     true
 }
 
+/// What the first scan scans: Steam, the other stores (Epic), and where it puts the stamp
+/// the library watch starts from.
+type ScannedStores = (
+    Arc<dyn LibraryProvider>,
+    Vec<Arc<dyn LibraryProvider>>,
+    Arc<OnceLock<Option<u64>>>,
+);
+
 /// The first scan, on its own thread: listings wait for it (up to
 /// `methods::FIRST_SCAN_WAIT`) while the channel already answers. Before the scan it takes
 /// the change stamp the library watch starts from (`first_stamp`). `after` runs on the
@@ -488,7 +572,7 @@ pub(crate) fn scan_steam(
 )]
 fn spawn_scan(
     store: Store,
-    (steam, first_stamp): (Arc<dyn LibraryProvider>, Arc<OnceLock<Option<u64>>>),
+    (steam, others, first_stamp): ScannedStores,
     host: LocalHost,
     manual: Arc<ManualGames>,
     library: Arc<Library>,
@@ -500,10 +584,13 @@ fn spawn_scan(
     let scan_log = Arc::clone(&log);
     let scan_library = Arc::clone(&library);
     let spawned = thread::Builder::new()
-        .name("steam scan".into())
+        .name("store scan".into())
         .spawn(move || {
             let stamp = steam_stamp(steam.as_ref(), &host);
-            let scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
+            let mut scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
+            for other in &others {
+                scanned &= scan_store(&store, other.as_ref(), &host, &scan_log, &scan_library);
+            }
             // The games added by hand (the games file), and their old icons.
             match manual.sync(&scan_library) {
                 Ok(s) => scan_log.line(&format!(
@@ -771,5 +858,69 @@ impl Connections {
         self.changed
             .wait_timeout_while(state, timeout, |s| !s.open.is_empty())
             .is_ok_and(|(state, _)| state.open.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asobia_api::fake_host::FakeHost;
+    use asobia_api::{HostOs, KnownDir};
+
+    use super::*;
+
+    const MANIFESTS: &str = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+
+    fn fake_epic() -> FakeHost {
+        let mut host = FakeHost::new(HostOs::Windows);
+        host.set_known_dir(KnownDir::ProgramData, r"C:\ProgramData");
+        host.set_known_dir(KnownDir::Home, r"C:\Profiles\u");
+        let item = serde_json::json!({
+            "AppName": "one",
+            "DisplayName": "One",
+            "InstallLocation": r"D:\Games\One",
+            "AppCategories": ["games"],
+            "CatalogNamespace": "ns",
+            "CatalogItemId": "item",
+        });
+        host.add_file(&format!(r"{MANIFESTS}\1.item"), item.to_string());
+        host.add_dir(r"D:\Games\One");
+        host
+    }
+
+    /// A store confirmed absent (its data folder gone) is a look that worked: its games
+    /// stay, shown as not installed, until it is back. A failure on the way is
+    /// temporary: what is shown stays, and the scan reports a failure to retry.
+    #[test]
+    fn an_absent_store_hides_its_installs_and_a_failure_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let log = Log::open(dir.path(), false);
+        let epic = asobia_provider_epic::EpicProvider::default();
+        let mut host = fake_epic();
+        let library = Library::new(store.clone(), Arc::new(host.clone()));
+        let installed = |library: &Library| {
+            library.refresh().unwrap_or_else(|e| panic!("{e}"));
+            let view = library.view();
+            assert_eq!(view.games.len(), 1, "the game stays listed");
+            view.games[0].installed
+        };
+        assert!(scan_store(&store, &epic, &host, &log, &library));
+        assert!(installed(&library));
+
+        // Access refused on the way: temporary, nothing changes.
+        host.deny(MANIFESTS);
+        assert!(!scan_store(&store, &epic, &host, &log, &library));
+        assert!(installed(&library));
+
+        // The data folder gone: confirmed absent.
+        let mut gone = FakeHost::new(HostOs::Windows);
+        gone.set_known_dir(KnownDir::ProgramData, r"C:\ProgramData");
+        gone.add_dir(r"D:\Games\One");
+        assert!(scan_store(&store, &epic, &gone, &log, &library));
+        assert!(!installed(&library));
+
+        // Back again.
+        assert!(scan_store(&store, &epic, &fake_epic(), &log, &library));
+        assert!(installed(&library));
     }
 }

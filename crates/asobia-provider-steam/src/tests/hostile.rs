@@ -238,3 +238,81 @@ proptest! {
         prop_assert!(report.is_ok());
     }
 }
+
+/// A host whose listing of one folder fails with `error`; everything else is the fake
+/// computer's.
+struct FailingList {
+    inner: FakeHost,
+    folder: String,
+    error: HostError,
+}
+
+impl asobia_api::HostApi for FailingList {
+    fn os(&self) -> asobia_api::HostOs {
+        self.inner.os()
+    }
+    fn known_dir(&self, which: asobia_api::KnownDir) -> Result<asobia_api::HostPath, HostError> {
+        self.inner.known_dir(which)
+    }
+    fn stat(&self, path: &asobia_api::HostPath) -> Result<asobia_api::FsStat, HostError> {
+        self.inner.stat(path)
+    }
+    fn list_dir(
+        &self,
+        dir: &asobia_api::HostPath,
+        max_entries: u32,
+    ) -> Result<Vec<asobia_api::DirEntry>, HostError> {
+        let os = asobia_api::HostOs::Windows;
+        if dir.comparison_key(os) == asobia_api::HostPath::new(&self.folder).comparison_key(os) {
+            return Err(self.error);
+        }
+        self.inner.list_dir(dir, max_entries)
+    }
+    fn read_file(&self, path: &asobia_api::HostPath, max_bytes: u64) -> Result<Vec<u8>, HostError> {
+        self.inner.read_file(path, max_bytes)
+    }
+    fn read_registry(
+        &self,
+        key: &asobia_api::RegistryKey,
+    ) -> Result<Option<asobia_api::RegistryValue>, HostError> {
+        self.inner.read_registry(key)
+    }
+}
+
+/// A library whose `steamapps` cannot be listed (an I/O error, too many entries), or a
+/// manifest the host cannot read, makes the scan incomplete: the caller must not take
+/// the games it did not see as gone (same shape as Epic's).
+#[test]
+fn a_library_or_manifest_that_cannot_be_read_makes_the_scan_incomplete() {
+    let host = windows_host();
+    let whole = scan(&host);
+    assert!(!whole.incomplete);
+    assert!(ids(&whole).contains(&"20"));
+    for error in [HostError::Io, HostError::TooManyEntries] {
+        let failing = FailingList {
+            inner: windows_host(),
+            folder: format!(r"{}\steamapps", super::LIBRARY_D),
+            error,
+        };
+        let report = SteamProvider::default()
+            .scan(&failing, &ScanRequest::default())
+            .unwrap();
+        assert!(report.incomplete, "{error:?}");
+        assert!(!ids(&report).contains(&"20"), "{error:?}");
+    }
+    let mut host = windows_host();
+    host.deny(&format!(
+        r"{}\steamapps\appmanifest_20.acf",
+        super::LIBRARY_D
+    ));
+    let report = scan(&host);
+    assert!(report.incomplete);
+    // A manifest that is garbage is no read failure: the scan is complete.
+    let mut host = windows_host();
+    put(
+        &mut host,
+        r"steamapps\appmanifest_10.acf",
+        b"\"AppState\" {".to_vec(),
+    );
+    assert!(!scan(&host).incomplete);
+}

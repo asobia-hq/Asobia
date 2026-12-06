@@ -41,7 +41,7 @@ use asobia_api::{
 };
 use asobia_platform::game_file::{self, GameFile, Program, Refusal};
 use asobia_provider_manual::games_file::{
-    GAMES_FILE, GameEntry, GamesFile, GamesFileError, ICONS_DIR, LaunchEntry,
+    GAMES_FILE, GameEntry, GamesFile, GamesFileError, ICONS_DIR, LaunchEntry, is_store_key,
 };
 use asobia_provider_manual::{MANUAL_PROVIDER_ID, ManualProvider};
 use asobia_rpc::RpcError;
@@ -167,9 +167,17 @@ impl ManualGames {
             .map(|(key, entry)| (key.clone(), entry.external_ids()))
             .collect();
         let now = Timestamp::now();
+        // Entries under a store's key that say how they start are refused (left out of
+        // the manual games, `games_file::STORE_KEY_PREFIXES`): counted as skipped.
+        let refused = file
+            .games
+            .iter()
+            .filter(|(key, entry)| is_store_key(key) && entry.launch.is_some())
+            .count();
         let mut summary = SyncSummary {
             issues: report.health.issues.len(),
             health: Some(report.health.state),
+            skipped: refused,
             ..SyncSummary::default()
         };
         let summary = self

@@ -413,8 +413,8 @@
             <translation>还没有游戏</translation>
         </message>
         <message id="library.empty.none_body">
-            <source>Games from Steam and the games you add yourself will show up here.</source>
-            <translation>Steam 里的游戏和你自己添加的游戏会显示在这里。</translation>
+            <source>Games from Steam, Epic Games and the games you add yourself will show up here.</source>
+            <translation>Steam 和 Epic Games 里的游戏，以及你自己添加的游戏会显示在这里。</translation>
         </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
@@ -1013,8 +1013,8 @@
             <translation>添加游戏：选它的 .exe 或快捷方式，或者拖到窗口上</translation>
         </message>
         <message id="library.empty.none_body_drag">
-            <source>Steam's games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
-            <translation>Steam 的游戏会自动出现在这里。把游戏的 .exe 或快捷方式拖到窗口上，我也会把它加进来。</translation>
+            <source>Games from Steam and Epic Games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
+            <translation>Steam 和 Epic Games 的游戏会自动出现在这里。把游戏的 .exe 或快捷方式拖到窗口上，我也会把它加进来。</translation>
         </message>
         <message id="add.one_at_a_time">
             <source>One game at a time: drag a single .exe or shortcut</source>
@@ -1855,6 +1855,10 @@
         <message id="format.pattern.date_time">
             <source>%1, %2</source>
             <translation>%1 %2</translation>
+        </message>
+        <message id="launch.error.plan_changed">
+            <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
+            <translation>我准备期间，“%1”在它的商店里发生了变化（比如更新或移动了）。请再按一次“开始游戏”。</translation>
         </message>
     </context>
 </TS>

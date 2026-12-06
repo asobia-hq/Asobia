@@ -1,0 +1,30 @@
+[package]
+name = "asobia-plugin-epic"
+description = "The Epic provider in its own process: asobia-provider-epic served over the plugin protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "asobia-plugin-epic"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+asobia-plugin.workspace = true
+asobia-provider-epic.workspace = true
+
+# The tests run the real program on made-up Epic folders, through the
+# daemon's real host and plugin process code. Tests only.
+[dev-dependencies]
+asobia-api.workspace = true
+asobia-core.workspace = true
+asobia-daemon.workspace = true
+asobia-platform.workspace = true
+asobia-store.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

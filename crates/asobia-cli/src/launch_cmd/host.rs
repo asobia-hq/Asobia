@@ -53,15 +53,15 @@ impl HostApi for StatOnlyHost {
         } else {
             EntryKind::Other
         };
-        let modified_unix = meta
+        let since = meta
             .modified()
             .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .and_then(|d| i64::try_from(d.as_secs()).ok());
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok());
         Ok(FsStat {
             kind,
             size: if meta.is_file() { meta.len() } else { 0 },
-            modified_unix,
+            modified_unix: since.and_then(|d| i64::try_from(d.as_secs()).ok()),
+            modified_nanos: since.map(|d| d.subsec_nanos()),
         })
     }
 

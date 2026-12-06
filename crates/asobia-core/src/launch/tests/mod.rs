@@ -102,6 +102,8 @@ pub(super) struct Launch {
     pub words: Vec<(u64, asobia_api::ClientSays)>,
     /// How many reads of those words fail first (see `FakeProvider`).
     pub failing_reads: u32,
+    /// The plan gate (see `FakeGate`).
+    pub gate: fakes::FakeGate,
 }
 
 impl Launch {
@@ -115,6 +117,7 @@ impl Launch {
             cancel,
             words: Vec::new(),
             failing_reads: 0,
+            gate: fakes::FakeGate::default(),
         }
     }
 
@@ -139,7 +142,7 @@ impl Launch {
             events: &mut events,
             provider: &provider,
             host: &host,
-            plans: &fakes::FakeGate,
+            plans: &self.gate,
         };
         let request = LaunchRequest {
             game: GameId("local-fake".to_owned()),

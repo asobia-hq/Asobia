@@ -55,6 +55,8 @@ $global:AsobiaDaemonExe = Join-Path $env:CARGO_TARGET_DIR 'release\asobia-daemon
 # The Steam provider in its own process (docs/spec/plugins.md): the daemon looks for it next to
 # itself, and runs Steam inside itself when it is not there.
 $global:AsobiaSteamPluginExe = Join-Path $env:CARGO_TARGET_DIR 'release\asobia-plugin-steam.exe'
+# The Epic provider, the same way (the daemon starts it only when Epic's data folder is there).
+$global:AsobiaEpicPluginExe = Join-Path $env:CARGO_TARGET_DIR 'release\asobia-plugin-epic.exe'
 # The fake daemon gives a few games our synthetic trailers (src/fake_daemon.rs); a folder set
 # beforehand wins.
 if ($null -eq $env:ASOBIA_FAKE_TRAILERS) {

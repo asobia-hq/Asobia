@@ -36,6 +36,13 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The file system's identity of `path` as text (volume and file index on Windows,
+/// device and inode on Unix), links followed; `None` when it cannot be opened. Two
+/// paths with the same identity are one file or folder. Opaque: only for comparing.
+pub fn identity(path: &Path) -> Option<String> {
+    os::identity(path).map(|id| format!("{id:?}"))
+}
+
 #[cfg(windows)]
 mod os {
     use std::fs::OpenOptions;

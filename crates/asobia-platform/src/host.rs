@@ -154,6 +154,12 @@ fn unix_secs(time: Option<std::time::SystemTime>) -> Option<i64> {
         .and_then(|d| i64::try_from(d.as_secs()).ok())
 }
 
+/// The nanoseconds within the second of `time`, where the system gives them.
+fn sub_second(time: Option<std::time::SystemTime>) -> Option<u32> {
+    time.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.subsec_nanos())
+}
+
 /// A walk's failure in the host's words: a link or a name that is not
 /// plain is an invalid path, as the plain calls say for a link.
 fn plain_error(error: PlainDirError) -> HostError {
@@ -190,11 +196,7 @@ impl HostApi for LocalHost {
         } else {
             EntryKind::Other
         };
-        let modified_unix = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .and_then(|d| i64::try_from(d.as_secs()).ok());
+        let modified = meta.modified().ok();
         Ok(FsStat {
             kind,
             size: if kind == EntryKind::File {
@@ -202,7 +204,8 @@ impl HostApi for LocalHost {
             } else {
                 0
             },
-            modified_unix,
+            modified_unix: unix_secs(modified),
+            modified_nanos: sub_second(modified),
         })
     }
 
@@ -247,6 +250,7 @@ impl HostApi for LocalHost {
                 kind: EntryKind::Dir,
                 size: 0,
                 modified_unix: None,
+                modified_nanos: None,
             });
         };
         let parent = PlainDir::open_beneath(root, parents).map_err(plain_error)?;
@@ -257,6 +261,7 @@ impl HostApi for LocalHost {
                     kind: EntryKind::File,
                     size: meta.len(),
                     modified_unix: unix_secs(meta.modified().ok()),
+                    modified_nanos: sub_second(meta.modified().ok()),
                 })
             }
             Err(PlainDirError::WrongKind) => {
@@ -265,6 +270,7 @@ impl HostApi for LocalHost {
                     kind: EntryKind::Dir,
                     size: 0,
                     modified_unix: None,
+                    modified_nanos: None,
                 })
             }
             Err(e) => Err(plain_error(e)),
@@ -571,9 +577,25 @@ mod os {
         Ok(())
     }
 
-    /// Follows links, like opening the path would (`~/.steam/steam`).
+    /// A final link is not followed (`InvalidPath`), as on Windows: what `stat` says
+    /// is the path itself, never where a link would lead. Links on the way to it are
+    /// the system's (`~/.steam/steam/steamapps` is reached through `steam`).
+    ///
+    /// The last name is the path's last real part: `link/` and `link/.` would make the
+    /// system follow `link`, so trailing separators and `.` parts are dropped first
+    /// (`Path::components` does that), and a path that ends in `..` is refused.
     pub(super) fn stat(path: &Path) -> Result<fs::Metadata, HostError> {
-        fs::metadata(path).map_err(|e| io_error(&e))
+        use std::path::Component;
+        let clean: PathBuf = path.components().collect();
+        match clean.components().next_back() {
+            Some(Component::Normal(_)) | Some(Component::RootDir) => {}
+            _ => return Err(HostError::InvalidPath),
+        }
+        let meta = fs::symlink_metadata(&clean).map_err(|e| io_error(&e))?;
+        if meta.file_type().is_symlink() {
+            return Err(HostError::InvalidPath);
+        }
+        Ok(meta)
     }
 
     pub(super) fn entry_kind(entry: &fs::DirEntry) -> EntryKind {
@@ -818,6 +840,24 @@ mod tests {
             host.read_file(&path(&link), 10),
             Err(HostError::InvalidPath)
         );
+        // `stat` does not follow a final link either; the real file answers.
+        assert_eq!(host.stat(&path(&link)), Err(HostError::InvalidPath));
+        assert_eq!(host.stat(&path(&real)).unwrap().kind, EntryKind::File);
+        // A link to a folder, spelled with a trailing `/` or `/.`: still not followed.
+        let real_dir = dir.path().join("real-dir");
+        fs::create_dir(&real_dir).unwrap();
+        let dir_link = dir.path().join("dir-link");
+        std::os::unix::fs::symlink(&real_dir, &dir_link).unwrap();
+        let spelled = |tail: &str| HostPath::new(format!("{}{tail}", dir_link.to_str().unwrap()));
+        for tail in ["", "/", "/.", "//", "/./"] {
+            assert_eq!(
+                host.stat(&spelled(tail)),
+                Err(HostError::InvalidPath),
+                "{tail:?}"
+            );
+        }
+        assert_eq!(host.stat(&spelled("/..")), Err(HostError::InvalidPath));
+        assert_eq!(host.stat(&path(&real_dir)).unwrap().kind, EntryKind::Dir);
         let fifo = dir.path().join("fifo");
         let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: a NUL-terminated path.

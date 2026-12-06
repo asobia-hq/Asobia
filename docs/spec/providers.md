@@ -9,7 +9,9 @@ Code: `crates/asobia-api` (the contract), `crates/asobia-provider-steam`
 (the built-in Steam provider), `crates/asobia-provider-manual` (games
 added by hand), `crates/asobia-provider-epic` (installed Epic games, read-only: `docs/spec/provider-epic.md`).
 The daemon runs the Steam provider in its own process
-(`asobia-plugin-steam`) by default: `docs/spec/plugins.md`.
+(`asobia-plugin-steam`) by default, and the Epic provider too
+(`asobia-plugin-epic`) when Epic's data folder is there:
+`docs/spec/plugins.md`.
 
 ## The contract
 
@@ -22,7 +24,7 @@ A provider never touches the operating system itself. It asks a
 |---|---|
 | `os` | which system this is (Windows, Linux, macOS) |
 | `known_dir` | a well-known folder: home, `Program Files (x86)`, `Program Files`, `ProgramData` |
-| `stat` | what is at a path (file, folder), following links |
+| `stat` | what is at a path (file, folder); a last part that is a link is `invalid_path` |
 | `list_dir` | the entries of a folder, links shown as links; with a limit on the count |
 | `read_file` | a whole file, with a limit on the size |
 | `read_registry` | one registry value (Windows only) |
@@ -71,7 +73,9 @@ computer), so on top of the shared check it:
   (and the user's credentials with it) or to a pipe that never answers
   (red team H2, M1);
 - Unix: opens a file with `O_NOFOLLOW | O_NONBLOCK` and keeps only a
-  regular file; `stat` follows links (`~/.steam/steam` is one);
+  regular file; `stat` does not follow a last part that is a link
+  (`InvalidPath`), but links on the way are the system's
+  (`~/.steam/steam/steamapps` goes through the `steam` link);
 - reads at most one byte past the limit, and only local disk files, so no
   read waits on another program.
 
@@ -109,7 +113,10 @@ provider in its own process gets every host call checked against them
 (`docs/spec/plugins.md`, "Permissions"); one inside the daemon is trusted
 to keep to them. Besides `read_registry`, `known_dirs` and
 `read_store_folders` there is `read_folders` with roots (a known folder and
-a path below it), for providers that know their folders in advance.
+a path below it), for providers that know their folders in advance, and
+`stat_paths`: `stat` of any local path, without listing or reading it (the
+Epic provider: its manifests name install folders on any drive, and it
+only needs to know they are there).
 
 Be plain about what `ReadStoreFolders` means: the provider may read any
 path that the store's own files name, not only the store's install
@@ -135,7 +142,13 @@ translates:
 
 Everything partial is an answer with a health and a list of issues. A
 game must never disappear without a word, so every file or entry the
-provider skipped is an issue.
+provider skipped is an issue. A scan that could not look at every entry
+whole (a file the host could not read, garbage, more entries than a limit)
+also says `incomplete: true`: a copy it did not see may still be there, and
+the daemon then marks nothing removed. Epic sets it for a manifest it
+could not read or that reads as garbage; Steam for a library whose
+`steamapps` could not be listed or a manifest the host could not read (a
+garbage manifest of Steam's keeps its game as `unavailable` instead).
 
 | Health | Meaning |
 |---|---|
@@ -559,6 +572,14 @@ only with `stat`.
   manual provider as the games file says at each call (`ManualLaunches`
   in `crates/asobia-daemon/src/manual.rs`), so a game added a moment ago
   plays; their save rules come from the same file.
+- **Reserved keys.** Keys starting with a store's prefix (`steam-`,
+  `epic-`: `games_file::STORE_KEY_PREFIXES`) belong to that store's games.
+  The window never makes such keys (it makes `local-*`); only the command
+  line or a hand-edited games file has them. An entry under a reserved key
+  gives its save rules to the store's game of that key (as `launch add`
+  and `rules` on `steam-10` always did), and its `launch`, if any, is
+  ignored: the entry never becomes a game added by hand, and the daemon's
+  log counts it as skipped. It is not renamed.
 
 ## How the CLI and the core call it
 

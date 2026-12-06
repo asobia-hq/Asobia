@@ -417,8 +417,8 @@
             <translation>Noch keine Spiele</translation>
         </message>
         <message id="library.empty.none_body">
-            <source>Games from Steam and the games you add yourself will show up here.</source>
-            <translation>Spiele aus Steam und Spiele, die du selbst hinzufügst, erscheinen hier.</translation>
+            <source>Games from Steam, Epic Games and the games you add yourself will show up here.</source>
+            <translation>Spiele aus Steam, Epic Games und Spiele, die du selbst hinzufügst, erscheinen hier.</translation>
         </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
@@ -1021,8 +1021,8 @@
             <translation>Spiel hinzufügen: Wähl seine .exe oder Verknüpfung aus oder zieh sie ins Fenster</translation>
         </message>
         <message id="library.empty.none_body_drag">
-            <source>Steam's games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
-            <translation>Steam-Spiele erscheinen hier von selbst. Zieh die .exe eines Spiels oder seine Verknüpfung ins Fenster, dann füge ich es auch hinzu.</translation>
+            <source>Games from Steam and Epic Games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
+            <translation>Spiele aus Steam und Epic Games erscheinen hier von selbst. Zieh die .exe eines Spiels oder seine Verknüpfung ins Fenster, dann füge ich es auch hinzu.</translation>
         </message>
         <message id="add.one_at_a_time">
             <source>One game at a time: drag a single .exe or shortcut</source>
@@ -1873,6 +1873,10 @@
         <message id="format.pattern.date_time">
             <source>%1, %2</source>
             <translation>%1, %2</translation>
+        </message>
+        <message id="launch.error.plan_changed">
+            <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
+            <translation>„%1“ hat sich in seinem Store geändert, während ich es vorbereitet habe (ein Update oder ein Umzug zum Beispiel). Drück noch einmal auf Spielen.</translation>
         </message>
     </context>
 </TS>

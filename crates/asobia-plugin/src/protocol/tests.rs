@@ -154,6 +154,7 @@ fn every_host_call_and_answer_survives_the_trip() {
                 kind: EntryKind::Dir,
                 size: 0,
                 modified_unix: Some(-5),
+                modified_nanos: Some(7),
             }),
         ),
         (

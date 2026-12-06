@@ -420,8 +420,8 @@
             <translation>Игр пока нет</translation>
         </message>
         <message id="library.empty.none_body">
-            <source>Games from Steam and the games you add yourself will show up here.</source>
-            <translation>Здесь появятся игры из Steam и те, что добавишь вручную.</translation>
+            <source>Games from Steam, Epic Games and the games you add yourself will show up here.</source>
+            <translation>Здесь появятся игры из Steam, Epic Games и те, что добавишь вручную.</translation>
         </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
@@ -1032,8 +1032,8 @@
             <translation>Добавить игру: выбери её .exe или ярлык или перетащи в окно</translation>
         </message>
         <message id="library.empty.none_body_drag">
-            <source>Steam&apos;s games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</source>
-            <translation>Игры из Steam появятся здесь сами. Перетащи в окно .exe игры или её ярлык, и я добавлю и её.</translation>
+            <source>Games from Steam and Epic Games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</source>
+            <translation>Игры из Steam и Epic Games появятся здесь сами. Перетащи в окно .exe игры или её ярлык, и я добавлю и её.</translation>
         </message>
         <message id="add.one_at_a_time">
             <source>One game at a time: drag a single .exe or shortcut</source>
@@ -1894,6 +1894,10 @@
         <message id="format.pattern.date_time">
             <source>%1, %2</source>
             <translation>%1, %2</translation>
+        </message>
+        <message id="launch.error.plan_changed">
+            <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
+            <translation>Пока шла подготовка к запуску, игра «%1» изменилась в своём магазине (обновилась или переехала, например). Нажми «Играть» ещё раз.</translation>
         </message>
     </context>
 </TS>

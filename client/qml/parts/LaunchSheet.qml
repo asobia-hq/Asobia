@@ -119,7 +119,7 @@ ModalDialog {
 
     function retryable(k) {
         return ["launch.busy", "launch.game_not_seen", "launch.game_not_seen.client_started",
-                "launch.store_refused.not_owned", "launch.store_refused.other",
+                "launch.store_refused.not_owned", "launch.store_refused.other", "launch.plan_changed",
                 "launch.pre_snapshot_failed", "launch.session_store_failed",
                 "launch.preflight_failed", "link.timeout", "link.disconnected",
                 "protocol.busy"].indexOf(k) >= 0
@@ -154,6 +154,8 @@ ModalDialog {
         case "launch.store_refused.not_installed": return qsTrId("launch.error.store_refused_not_installed").arg(n)
         //% "The store wouldn't start “%1”. Its window may say why."
         case "launch.store_refused.other": return qsTrId("launch.error.store_refused_other").arg(n)
+        //% "“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again."
+        case "launch.plan_changed": return qsTrId("launch.error.plan_changed").arg(n)
         //% "The game asks for administrator rights, and then I can't follow it. Start it from its store for now."
         case "launch.needs_elevation": return qsTrId("launch.error.needs_elevation")
         //% "The copy of the saves didn't work, so the game didn't start. Your saves are as they were."

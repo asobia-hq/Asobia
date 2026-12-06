@@ -117,6 +117,7 @@ impl Fixture {
         let announced = Arc::new(AtomicUsize::new(0));
         let world = SteamWorld {
             steam: Arc::new(steam),
+            others: Vec::new(),
             host,
             store,
             library: Arc::clone(&library),

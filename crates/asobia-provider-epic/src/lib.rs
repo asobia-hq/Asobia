@@ -14,6 +14,7 @@
 //! | `scan` | reads `Manifests/*.item` and `LauncherInstalled.dat`, builds copy records |
 //! | `item` | one manifest: JSON in, checked [`InstalledGame`] out |
 //! | `launch` | the launch plan: the launcher's URL scheme, followed by install folder |
+//! | `stamp` | the change stamp: has anything a scan reads changed? |
 //! | `names` | refuses odd ids, network and device paths, odd folder names |
 //! | `limits` | size and count limits against hostile files |
 //! | `issues` | collects what went wrong |
@@ -34,17 +35,19 @@ mod launch;
 mod limits;
 mod names;
 mod scan;
+mod stamp;
 
 #[cfg(test)]
 mod tests;
 
 use asobia_api::{
-    AccountsReport, Capability, CopyRecord, EntryKind, HealthState, HostApi, HostError, HostPath,
-    Issue, IssueKind, KnownDir, LaunchPlan, LibraryProvider, Permission, ProviderDescriptor,
-    ProviderError, ProviderHealth, ProviderId, ScanReport, ScanRequest,
+    AccountsReport, Capability, CopyRecord, EntryKind, FolderRoot, HealthState, HostApi, HostError,
+    HostPath, Issue, IssueKind, KnownDir, LaunchPlan, LibraryProvider, Permission,
+    ProviderDescriptor, ProviderError, ProviderHealth, ProviderId, ScanReport, ScanRequest,
 };
 
 pub use crate::item::InstalledGame;
+pub use crate::launch::LaunchCommand;
 
 use crate::issues::Issues;
 use crate::names::is_safe_folder_path;
@@ -102,12 +105,83 @@ impl EpicProvider {
     pub fn list_installed(&self, host: &dyn HostApi) -> Result<InstalledList, ProviderError> {
         let root = self.find_epic(host)?;
         let mut issues = Issues::default();
-        let games = scan::read_installed(host, &root, &mut issues);
+        let games = scan::read_installed(host, &root, &mut issues)
+            .map_err(|cause| ProviderError::Host { cause })?
+            .games;
         Ok(InstalledList {
             games,
             health: ProviderHealth::from_issues(issues.into_vec()),
         })
     }
+}
+
+impl EpicProvider {
+    /// The launcher's command for the installed game `app_name`, from its
+    /// manifest read again now: the launcher's program and the launch URL.
+    /// `not_launchable` when the game is not there, not complete, not a
+    /// game, or one of its ids is not valid. The daemon builds this with
+    /// its own host to admit a plugin's plan (`docs/spec/provider-epic.md`).
+    pub fn launch_command(
+        &self,
+        host: &dyn HostApi,
+        app_name: &str,
+    ) -> Result<LaunchCommand, ProviderError> {
+        let game = self.installed_game(host, app_name)?;
+        launch::launch_command(host, &self.config, &game)
+    }
+
+    /// The install folder of `app_name` as its manifest says it now, if the
+    /// folder is there. The daemon takes it as the game's `<base>` instead
+    /// of a plugin's word.
+    pub fn install_folder(
+        &self,
+        host: &dyn HostApi,
+        app_name: &str,
+    ) -> Result<Option<HostPath>, ProviderError> {
+        let game = self.installed_game(host, app_name)?;
+        match host.stat(&game.install_location) {
+            Ok(stat) if stat.kind == EntryKind::Dir => Ok(Some(game.install_location)),
+            Ok(_) | Err(HostError::NotFound) => Ok(None),
+            Err(cause) => Err(ProviderError::Host { cause }),
+        }
+    }
+
+    /// Whether Epic's data folder (its manifest folder) is on this computer.
+    pub fn is_present(&self, host: &dyn HostApi) -> bool {
+        self.find_epic(host).is_ok()
+    }
+
+    /// The manifest of `app_name`, read again now.
+    fn installed_game(
+        &self,
+        host: &dyn HostApi,
+        app_name: &str,
+    ) -> Result<InstalledGame, ProviderError> {
+        self.list_installed(host)?
+            .games
+            .into_iter()
+            .find(|game| game.app_name == app_name)
+            .ok_or(ProviderError::NotLaunchable)
+    }
+}
+
+/// The permissions the provider needs, and no more (`docs/spec/provider-epic.md`,
+/// "Permissions"): where the known folders are; Epic's data folder under
+/// `ProgramData` to read (walked by handle when it runs as a plugin); and
+/// `stat` anywhere, for the install folders the manifests name (on any
+/// drive) and the launcher's program. No listing or reading outside Epic's
+/// data folder, no registry, no network.
+pub fn permissions() -> Vec<Permission> {
+    vec![
+        Permission::KnownDirs,
+        Permission::ReadFolders {
+            roots: vec![FolderRoot {
+                known: KnownDir::ProgramData,
+                path: "Epic".into(),
+            }],
+        },
+        Permission::StatPaths,
+    ]
 }
 
 /// The answer of [`EpicProvider::list_installed`].
@@ -122,8 +196,8 @@ impl LibraryProvider for EpicProvider {
     fn descriptor(&self) -> ProviderDescriptor {
         ProviderDescriptor {
             id: ProviderId(EPIC_PROVIDER_ID.to_owned()),
-            capabilities: vec![Capability::Launch],
-            permissions: vec![Permission::KnownDirs, Permission::ReadStoreFolders],
+            capabilities: vec![Capability::Launch, Capability::ChangeStamp],
+            permissions: permissions(),
         }
     }
 
@@ -156,8 +230,12 @@ impl LibraryProvider for EpicProvider {
     ) -> Result<ScanReport, ProviderError> {
         let root = self.find_epic(host)?;
         let mut issues = Issues::default();
-        let games = scan::read_installed(host, &root, &mut issues);
-        let copies = games
+        // A manifest folder that cannot be listed fails the scan: an empty
+        // answer would say every Epic game is gone.
+        let installed = scan::read_installed(host, &root, &mut issues)
+            .map_err(|cause| ProviderError::Host { cause })?;
+        let copies = installed
+            .games
             .iter()
             .map(|game| scan::copy_of(host, game, &mut issues))
             .collect();
@@ -167,6 +245,7 @@ impl LibraryProvider for EpicProvider {
             store_user_ids: Vec::new(),
             accounts_left_out: Vec::new(),
             health: ProviderHealth::from_issues(issues.into_vec()),
+            incomplete: !installed.complete,
         })
     }
 
@@ -177,13 +256,15 @@ impl LibraryProvider for EpicProvider {
         host: &dyn HostApi,
         copy: &CopyRecord,
     ) -> Result<LaunchPlan, ProviderError> {
-        let installed = self.list_installed(host)?;
-        let game = installed
-            .games
-            .iter()
-            .find(|game| game.app_name == copy.external_id.0)
-            .ok_or(ProviderError::NotLaunchable)?;
-        launch::launch_plan(host, &self.config, copy, game)
+        let game = self.installed_game(host, &copy.external_id.0)?;
+        launch::launch_plan(host, &self.config, copy, &game)
+    }
+
+    /// The manifest folder's listing and each manifest's size and time, and
+    /// the install list's (`stamp.rs`): no file is read.
+    fn change_stamp(&self, host: &dyn HostApi) -> Result<u64, ProviderError> {
+        let root = self.find_epic(host)?;
+        Ok(stamp::stamp(host, &root))
     }
 }
 

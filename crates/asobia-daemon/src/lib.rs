@@ -75,7 +75,7 @@ pub mod settings;
 pub mod trailers;
 pub mod trust;
 
-pub use config::{Config, SteamRuns};
+pub use config::{Config, EpicRuns, SteamRuns};
 pub use launch::LaunchWorld;
 pub use quiet::NoQuiet;
 pub use serve::{Outcome, Outside, run, run_until, run_with, run_with_launch};

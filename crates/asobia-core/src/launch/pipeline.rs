@@ -161,6 +161,15 @@ impl<'a> Run<'a> {
             LaunchStep::ClientCommand { .. } => self.client_news(None).map(|(cursor, _)| cursor),
             _ => None,
         };
+        // The last thing before the start: what the step was admitted from still holds.
+        // The store may have rewritten the game's files while the "before" copy was made
+        // (minutes) or the client was heard. A refusal starts nothing; the session row
+        // just written is closed by the caller (`end_session`, nothing played), so no
+        // session is left open.
+        self.ports
+            .plans
+            .still_holds(&self.request.copy)
+            .map_err(|what| LaunchError::PlanChanged { what })?;
         let tracker = match self.ports.processes.start(&checked.step, &checked.watch) {
             Ok(tracker) => tracker,
             Err(e) if e.kind == PortErrorKind::NeedsElevation => {

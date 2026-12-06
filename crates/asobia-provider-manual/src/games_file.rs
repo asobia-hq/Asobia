@@ -35,9 +35,18 @@ use crate::ManualGame;
 pub const GAMES_FILE: &str = "games.json";
 /// The one format this build reads and writes.
 pub const GAMES_FORMAT: u32 = 1;
-/// Keys of the games of a store provider (`steam-<app id>`): never games
-/// of the manual provider, whatever the file says about them.
-pub const STORE_KEY_PREFIXES: &[&str] = &["steam-"];
+/// Keys of the games of a store provider (`steam-<app id>`, `epic-<AppName>`):
+/// never games of the manual provider, whatever the file says about them. An
+/// entry under such a key that says how it starts (written by an older build,
+/// or by hand) is refused, not renamed: it is left out of the manual games
+/// (the daemon's log counts it), so the store's game of that key stays the
+/// store's, and the entry's save rules still apply to it, as for Steam.
+pub const STORE_KEY_PREFIXES: &[&str] = &["steam-", "epic-"];
+
+/// Whether `key` is reserved for a store's games ([`STORE_KEY_PREFIXES`]).
+pub fn is_store_key(key: &str) -> bool {
+    STORE_KEY_PREFIXES.iter().any(|p| key.starts_with(p))
+}
 /// The folder of the data folder the icons are kept in (`icon` names a
 /// file there).
 pub const ICONS_DIR: &str = "icons";
@@ -174,7 +183,7 @@ impl GamesFile {
     pub fn manual_games(&self, icon_path: impl Fn(&str) -> Option<HostPath>) -> Vec<ManualGame> {
         self.games
             .iter()
-            .filter(|(key, _)| !STORE_KEY_PREFIXES.iter().any(|p| key.starts_with(p)))
+            .filter(|(key, _)| !is_store_key(key))
             .filter_map(|(key, entry)| {
                 let launch = entry.launch.as_ref()?;
                 Some(ManualGame {
@@ -319,6 +328,10 @@ mod tests {
         let mut steam = GameEntry::titled("steam-20");
         steam.launch = Some(launch(r"C:\Games\Twenty\twenty.exe"));
         file.games.insert("steam-20".into(), steam);
+        // The same for Epic's keys.
+        let mut epic = GameEntry::titled("epic-thing");
+        epic.launch = Some(launch(r"C:\Games\Thing\thing.exe"));
+        file.games.insert("epic-thing".into(), epic);
         let mut one = GameEntry::titled("One");
         one.launch = Some(launch(r"C:\Games\One\one.exe"));
         one.icon = Some("one.png".into());

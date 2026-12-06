@@ -1,9 +1,9 @@
-//! The library the daemon serves: what a Steam scan finds goes into the
+//! The library the daemon serves: what the stores' scans find goes into the
 //! store, and the store becomes the list `library.list` pages through.
 //!
 //! ```text
-//! the Steam provider's scan (in its own process or in the daemon; through LocalHost, read-only)
-//!   -> sync_steam: games, copies, accounts, Steam's play time -> asobia.db
+//! a store provider's scan (Steam, Epic; in its own process or in the daemon; through LocalHost, read-only)
+//!   -> sync_store: games, copies, accounts, the store's play time -> asobia.db
 //!   -> Library::refresh: asobia.db -> View { version, games }
 //!   -> library.list pages over the View
 //! ```
@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 
 use asobia_api::{
     AssetKind, CloudInfo, EntryKind, HealthState, HostApi, InstallState, LibraryProvider,
-    LocalAsset, ProviderError, ProviderId, ScanRequest, StoreUserId,
+    LocalAsset, ProviderError, ScanRequest, StoreUserId,
 };
+use asobia_provider_epic::EPIC_PROVIDER_ID;
 use asobia_provider_steam::STEAM_PROVIDER_ID;
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
@@ -41,8 +42,55 @@ use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
 
-/// The namespace of Steam app ids in a game's external ids.
-const STEAM_NAMESPACE: &str = "steam";
+/// The name the window shows for a store, by provider id. A provider not
+/// listed here shows its id (the window has words of its own for some).
+fn store_name(provider: &str) -> Option<String> {
+    match provider {
+        STEAM_PROVIDER_ID => Some("Steam".to_owned()),
+        EPIC_PROVIDER_ID => Some("Epic Games".to_owned()),
+        _ => None,
+    }
+}
+
+/// The key of a store's game: `<provider>-<id>` when the id is made of
+/// lower case letters and digits only (Steam's `steam-730`), else the id
+/// made readable (lower case, other characters as `-`, at most 40) and a
+/// hash of the exact id, so two ids that differ only in case or
+/// punctuation (Epic's `AppName`s may) never share a key:
+/// `epic-fortnite-1a2b3c4d5e6f7a8b`. The key names the game's folder in
+/// the vault, so it never changes for the same id.
+pub fn store_game_key(provider: &str, id: &str) -> Option<GameKey> {
+    let plain = !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if plain {
+        return GameKey::new(format!("{provider}-{id}")).ok();
+    }
+    let readable: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .take(40)
+        .collect();
+    let readable = readable.trim_matches('-');
+    let hash = blake3::hash(id.as_bytes());
+    let mut short = String::with_capacity(16);
+    for byte in &hash.as_bytes()[..8] {
+        short.push_str(&format!("{byte:02x}"));
+    }
+    let text = if readable.is_empty() {
+        format!("{provider}-{short}")
+    } else {
+        format!("{provider}-{readable}-{short}")
+    };
+    GameKey::new(text).ok()
+}
 
 /// What `library.list` pages over. A new version whenever the games
 /// change; cursors carry the version, so a listing that spans a change
@@ -73,6 +121,9 @@ pub struct Library {
     /// id: `known` (they know where the saves are) or `online` (played only with others);
     /// any other game without a copy is `unknown_paths`.
     save_states: RwLock<HashMap<String, Protection>>,
+    /// Providers whose copies are kept but not served this run (Epic turned off, or its
+    /// data folder gone): their copies show as not installed, never as playable.
+    inactive: RwLock<std::collections::HashSet<String>>,
 }
 
 impl Library {
@@ -91,6 +142,30 @@ impl Library {
             secret: std::sync::OnceLock::new(),
             seeds: RwLock::new(HashMap::new()),
             save_states: RwLock::new(HashMap::new()),
+            inactive: RwLock::new(std::collections::HashSet::new()),
+        }
+    }
+
+    /// One provider served or not from now on (its data folder came back, or went), for
+    /// the next [`Library::refresh`].
+    pub fn set_provider_active(&self, provider: &str, active: bool) {
+        let mut kept = match self.inactive.write() {
+            Ok(kept) => kept,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if active {
+            kept.remove(provider);
+        } else {
+            kept.insert(provider.to_owned());
+        }
+    }
+
+    /// The providers whose copies this run keeps but does not serve (see the field),
+    /// for the next [`Library::refresh`].
+    pub fn set_inactive_providers(&self, providers: std::collections::HashSet<String>) {
+        match self.inactive.write() {
+            Ok(mut kept) => *kept = providers,
+            Err(poisoned) => *poisoned.into_inner() = providers,
         }
     }
 
@@ -137,9 +212,13 @@ impl Library {
             Ok(states) => states.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
+        let inactive = match self.inactive.read() {
+            Ok(inactive) => inactive.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
         let games = self
             .store
-            .read(|r| build_games(r, host.as_ref(), secret, &seeds, &states))?;
+            .read(|r| build_games(r, host.as_ref(), secret, (&seeds, &states), &inactive))?;
         let count = games.len();
         let mut view = match self.view.write() {
             Ok(view) => view,
@@ -195,9 +274,19 @@ impl Library {
         }
         let key = GameKey::new(id.0.clone()).map_err(|_| None)?;
         let copies = self.store.read(|r| r.copies_of_game(&key)).map_err(Some)?;
+        // A copy of a store not served now has no folder to open, as it has no Play: the
+        // database's path may be stale (the card says "not installed" too).
+        let inactive = match self.inactive.read() {
+            Ok(inactive) => inactive.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
         Ok(copies
             .iter()
-            .filter(|c| c.removed_at.is_none() && c.record.kind.is_playable())
+            .filter(|c| {
+                c.removed_at.is_none()
+                    && c.record.kind.is_playable()
+                    && !inactive.contains(&c.provider.0)
+            })
             .find_map(|c| match &c.record.install {
                 InstallState::Installed(install) => Some(install.dir.as_str().to_owned()),
                 _ => None,
@@ -426,7 +515,7 @@ pub struct SteamApp {
     pub installed: bool,
 }
 
-/// What one Steam sync did, in numbers (for the log).
+/// What one store sync did, in numbers (for the log).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncSummary {
     /// Playable copies written (one game each).
@@ -467,20 +556,33 @@ impl SyncError {
     }
 }
 
-/// Scans Steam and writes what it found into the store, in one
-/// transaction. Read-only towards Steam: the provider only reads, through
-/// `host`.
+/// Scans Steam and writes what it found into the store ([`sync_store`]).
 pub fn sync_steam(
     store: &Store,
     steam: &dyn LibraryProvider,
     host: &dyn HostApi,
 ) -> Result<SyncSummary, SyncError> {
+    sync_store(store, steam, host)
+}
+
+/// Scans one store (Steam, Epic) and writes what it found into the store,
+/// in one transaction. Read-only towards the store: the provider only
+/// reads, through `host`. Each playable copy is a game of its own, keyed
+/// by [`store_game_key`], with the copy's id under the provider's id in
+/// the game's external ids. Copies of this provider the scan no longer
+/// saw are marked removed; other providers' are not touched.
+pub fn sync_store(
+    store: &Store,
+    provider: &dyn LibraryProvider,
+    host: &dyn HostApi,
+) -> Result<SyncSummary, SyncError> {
+    let provider_id = provider.descriptor().id;
     let request = ScanRequest {
         include_not_installed: true,
     };
-    let report = steam.scan(host, &request).map_err(SyncError::Provider)?;
-    // Without Steam's own counts the library still works.
-    let playtime = steam.playtime(host).ok();
+    let report = provider.scan(host, &request).map_err(SyncError::Provider)?;
+    // Without the store's own counts the library still works (Epic has none).
+    let playtime = provider.playtime(host).ok();
     let now = Timestamp::now();
     let mut summary = SyncSummary {
         issues: report.health.issues.len(),
@@ -490,7 +592,7 @@ pub fn sync_steam(
     };
     store
         .write(move |w| {
-            let provider = ProviderId(STEAM_PROVIDER_ID.to_owned());
+            let provider = provider_id;
             for account in &report.accounts {
                 match w.put_account(&provider, account, now) {
                     Ok(()) => summary.accounts += 1,
@@ -505,7 +607,7 @@ pub fn sync_steam(
                         crate::trust::sane_cloud(&copy.cloud),
                     );
                 }
-                let Ok(key) = GameKey::new(format!("steam-{}", copy.external_id.0)) else {
+                let Some(key) = store_game_key(&provider.0, &copy.external_id.0) else {
                     summary.skipped += 1;
                     continue;
                 };
@@ -517,6 +619,24 @@ pub fn sync_steam(
                     .map_or_else(|| key.as_str().to_owned(), str::to_owned);
                 let mut game = match w.reader().game(&key)? {
                     Some(mut game) => {
+                        // A row is reused only when it is this very game: no other id of
+                        // this store under the key (two ids whose readable keys and
+                        // hashes met), and no copy of another provider (a game added
+                        // by hand under the key before it was reserved). Otherwise the
+                        // copy is skipped, never merged into someone else's history.
+                        let other_id = game
+                            .ext
+                            .get(&provider.0)
+                            .is_some_and(|id| *id != copy.external_id.0);
+                        let other_copies = w
+                            .reader()
+                            .copies_of_game(&key)?
+                            .iter()
+                            .any(|c| c.provider != provider);
+                        if other_id || other_copies {
+                            summary.skipped += 1;
+                            continue;
+                        }
                         if !game.title_by_user {
                             game.title = title;
                         }
@@ -525,7 +645,7 @@ pub fn sync_steam(
                     None => Game::new(key.clone(), title, now),
                 };
                 game.ext
-                    .insert(STEAM_NAMESPACE.to_owned(), copy.external_id.0.clone());
+                    .insert(provider.0.clone(), copy.external_id.0.clone());
                 if let Err(e) = w.put_game(&game) {
                     if skippable(&e) {
                         summary.skipped += 1;
@@ -539,7 +659,11 @@ pub fn sync_steam(
                     Err(e) => return Err(e),
                 }
             }
-            summary.removed = w.mark_unseen_copies_removed(&provider, now, now)?;
+            // Only a complete scan says a copy it did not see is gone: after an incomplete
+            // one (a manifest unreadable, half-written, over a limit) nothing is removed.
+            if !report.incomplete {
+                summary.removed = w.mark_unseen_copies_removed(&provider, now, now)?;
+            }
             for record in playtime.iter().flat_map(|p| &p.records) {
                 match w.put_playtime_import(&provider, record, now) {
                     Ok(()) => summary.playtimes += 1,
@@ -566,9 +690,13 @@ fn build_games(
     r: &Reader<'_>,
     host: &dyn HostApi,
     secret: [u8; 32],
-    seeds: &HashMap<String, String>,
-    save_states: &HashMap<String, Protection>,
+    (seeds, save_states): (&HashMap<String, String>, &HashMap<String, Protection>),
+    inactive: &std::collections::HashSet<String>,
 ) -> Result<Vec<GameSummary>, StoreError> {
+    // A copy of a provider not served this run is kept, but never shown as playable.
+    let playable_now = |c: &StoredCopy| {
+        matches!(c.record.install, InstallState::Installed(_)) && !inactive.contains(&c.provider.0)
+    };
     let mut out = Vec::new();
     // The setting is an array of account keys; one that is not (never stored) hides nobody.
     let hidden = r
@@ -584,7 +712,7 @@ fn build_games(
             .filter(|c| c.removed_at.is_none() && c.record.kind.is_playable())
             .collect();
         // Installed copies first: the card shows the copy one can play.
-        live.sort_by_key(|c| !matches!(c.record.install, InstallState::Installed(_)));
+        live.sort_by_key(|c| !playable_now(c));
         let has_snapshots = r.latest_snapshot(&game.key)?.is_some();
         if live.is_empty() && !copies.is_empty() && !has_snapshots {
             continue;
@@ -598,9 +726,7 @@ fn build_games(
                 .cloned()
                 .unwrap_or_else(|| "manual".to_owned()),
         };
-        let installed = live
-            .iter()
-            .any(|c| matches!(c.record.install, InstallState::Installed(_)));
+        let installed = live.iter().any(|c| playable_now(c));
         let game_accounts = accounts.of_game(r, &game.key)?;
         // Not installed and only accounts the user signed out of have it: not theirs now.
         if !installed && game_accounts.only_unnamed && !has_snapshots {
@@ -617,7 +743,7 @@ fn build_games(
             id: GameId(game.key.as_str().to_owned()),
             sort_title: sort_title(&game.title),
             title: game.title.clone(),
-            provider_name: (provider == STEAM_PROVIDER_ID).then(|| "Steam".to_owned()),
+            provider_name: store_name(&provider),
             provider,
             installed,
             playtime_s: playtime.shown_seconds(),
@@ -703,7 +829,7 @@ fn random_version() -> u64 {
 mod tests {
     use super::*;
     use asobia_api::fake_host::FakeHost;
-    use asobia_api::{HostOs, HostPath};
+    use asobia_api::{HostOs, HostPath, ProviderId};
 
     fn asset(language: Option<&str>, high_res: bool, path: &str) -> LocalAsset {
         LocalAsset {
@@ -778,6 +904,164 @@ mod tests {
             None,
             "a share only"
         );
+    }
+
+    /// A fake Epic with the given installed games (`AppName`, folder).
+    fn fake_epic(games: &[(&str, &str)]) -> FakeHost {
+        let mut host = FakeHost::new(HostOs::Windows);
+        host.set_known_dir(asobia_api::KnownDir::ProgramData, r"C:\ProgramData");
+        host.set_known_dir(asobia_api::KnownDir::Home, r"C:\Profiles\u");
+        let manifests = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+        host.add_dir(manifests);
+        for (i, (app, dir)) in games.iter().enumerate() {
+            let item = serde_json::json!({
+                "AppName": app,
+                "DisplayName": format!("Game {app}"),
+                "InstallLocation": dir,
+                "AppCategories": ["games"],
+                "CatalogNamespace": "ns",
+                "CatalogItemId": "item",
+            });
+            host.add_file(&format!(r"{manifests}\{i}.item"), item.to_string());
+            host.add_dir(dir);
+        }
+        host
+    }
+
+    /// A store not served this run (Epic off, or its data folder gone): its games stay
+    /// with their copies, shown as not installed, and installed again once it is served.
+    #[test]
+    fn a_store_not_served_shows_its_games_as_not_installed() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let host = fake_epic(&[("one", r"D:\Games\One")]);
+        sync_store(
+            &store,
+            &asobia_provider_epic::EpicProvider::default(),
+            &host,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let library = Library::new(store, Arc::new(host));
+        let installed = |library: &Library| {
+            library.refresh().unwrap_or_else(|e| panic!("{e}"));
+            let view = library.view();
+            assert_eq!(view.games.len(), 1, "the game stays listed");
+            view.games[0].installed
+        };
+        assert!(installed(&library));
+        let id = library.view().games[0].id.clone();
+        assert!(matches!(library.install_dir(&id), Ok(Some(_))));
+        library.set_inactive_providers(["epic".to_owned()].into_iter().collect());
+        assert!(!installed(&library));
+        // No folder to open either: the database's path is not offered.
+        assert!(matches!(library.install_dir(&id), Ok(None)));
+        library.set_inactive_providers(std::collections::HashSet::new());
+        assert!(installed(&library));
+    }
+
+    /// Only a complete scan removes copies: a manifest the host cannot read now (or one
+    /// caught half-written) leaves its game in the library, and a folder that cannot be
+    /// listed fails the sync without touching anything.
+    #[test]
+    fn an_incomplete_scan_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let provider = asobia_provider_epic::EpicProvider::default();
+        let mut host = fake_epic(&[("one", r"D:\Games\One"), ("two", r"D:\Games\Two")]);
+        let first = sync_store(&store, &provider, &host).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(first.games, 2);
+        host.deny(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests\1.item");
+        let second = sync_store(&store, &provider, &host).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((second.games, second.removed), (1, 0), "{second:?}");
+        let two = store_game_key("epic", "two").unwrap_or_else(|| panic!("key"));
+        let copies = store
+            .read(move |r| r.copies_of_game(&two))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(copies.iter().all(|c| c.removed_at.is_none()), "still there");
+        // Once the manifest reads again and is gone for real, the copy goes.
+        let host = fake_epic(&[("one", r"D:\Games\One")]);
+        let third = sync_store(&store, &provider, &host).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(third.removed, 1);
+    }
+
+    /// A key a store's game would take is already used by another game: by another id
+    /// of the same store (its hash met), or by a game added by hand before the key was
+    /// reserved. The store's copy is skipped, never merged into that game.
+    #[test]
+    fn a_store_game_never_merges_into_another_game_under_its_key() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let now = Timestamp::now();
+        let epic = ProviderId(EPIC_PROVIDER_ID.into());
+        let collided = store_game_key("epic", "ThingApp").unwrap_or_else(|| panic!("key"));
+        let by_hand = store_game_key("epic", "plain").unwrap_or_else(|| panic!("key"));
+        let (c, h) = (collided.clone(), by_hand.clone());
+        store
+            .write(move |w| {
+                // Another id under the key the scan computes for `ThingApp`.
+                let mut other = Game::new(c.clone(), "Other", now);
+                other.ext.insert("epic".into(), "OtherApp".into());
+                w.put_game(&other)?;
+                // A game added by hand as `epic-plain`, with its copy.
+                w.put_game(&Game::new(h.clone(), "Mine", now))?;
+                let mut record = asobia_api::CopyRecord {
+                    external_id: asobia_api::ExternalId("epic-plain".into()),
+                    account: None,
+                    title: None,
+                    kind: asobia_api::AppKind::Game,
+                    install: InstallState::NotInstalled,
+                    save_roots: asobia_api::SaveRoots::default(),
+                    local_assets: Vec::new(),
+                    cloud: CloudInfo::default(),
+                    flags: asobia_api::CopyFlags::default(),
+                };
+                record.title = Some("Mine".into());
+                w.put_copy(&h, &ProviderId("manual".into()), &record, now)?;
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let host = fake_epic(&[
+            ("ThingApp", r"D:\Games\Thing"),
+            ("plain", r"D:\Games\Plain"),
+        ]);
+        let provider = asobia_provider_epic::EpicProvider::default();
+        let summary = sync_store(&store, &provider, &host).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((summary.games, summary.skipped), (0, 2), "{summary:?}");
+        let (other, mine, copies) = store
+            .read(move |r| {
+                Ok((
+                    r.game(&collided)?,
+                    r.game(&by_hand)?,
+                    (r.copies_of_game(&collided)?, r.copies_of_game(&by_hand)?),
+                ))
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let other = other.unwrap_or_else(|| panic!("kept"));
+        assert_eq!(other.title, "Other");
+        assert_eq!(other.ext.get("epic").map(String::as_str), Some("OtherApp"));
+        assert!(copies.0.is_empty(), "no Epic copy under another id's game");
+        assert_eq!(mine.unwrap_or_else(|| panic!("kept")).title, "Mine");
+        assert!(copies.1.iter().all(|c| c.provider != epic));
+    }
+
+    #[test]
+    fn store_keys_are_plain_for_plain_ids_and_never_shared_otherwise() {
+        let key =
+            |provider: &str, id: &str| store_game_key(provider, id).map(|k| k.as_str().to_owned());
+        assert_eq!(key("steam", "730").as_deref(), Some("steam-730"));
+        assert_eq!(key("epic", "fn").as_deref(), Some("epic-fn"));
+        let upper = key("epic", "Fortnite").unwrap();
+        let lower = key("epic", "fortnite").unwrap();
+        let dotted = key("epic", "Fort.nite").unwrap();
+        assert!(upper.starts_with("epic-fortnite-") && upper.len() == "epic-fortnite-".len() + 16);
+        assert_ne!(upper, lower);
+        assert_ne!(upper, dotted);
+        assert!(dotted.starts_with("epic-fort-nite-"));
+        // The same id always gives the same key (it names the vault's folder).
+        assert_eq!(key("epic", "Fortnite").unwrap(), upper);
+        let odd = key("epic", "__").unwrap();
+        assert_eq!(odd.len(), "epic-".len() + 16);
+        assert!(key("epic", &"A".repeat(64)).is_some());
     }
 
     #[test]

@@ -225,6 +225,7 @@ impl HostApi for FakeHost {
             kind,
             size,
             modified_unix: None,
+            modified_nanos: None,
         })
     }
 

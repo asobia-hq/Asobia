@@ -63,6 +63,11 @@ pub enum Permission {
     /// narrow form of [`Permission::ReadStoreFolders`], for a provider that
     /// knows its folders in advance.
     ReadFolders { roots: Vec<FolderRoot> },
+    /// Ask what any local path is (`stat` only: kind, size, time), within
+    /// the host's rules. No listing and no contents: for a provider whose
+    /// store files name folders anywhere (Epic's install folders) and that
+    /// only needs to know whether they are there.
+    StatPaths,
 }
 
 /// A folder a provider may read in, named without an absolute path: a
@@ -99,6 +104,12 @@ pub struct ScanReport {
     /// not empty.
     pub accounts_left_out: Vec<AccountId>,
     pub health: ProviderHealth,
+    /// Some entries could not be looked at whole (a file the host could not
+    /// read, garbage, more entries than a limit): a copy missing from
+    /// `copies` may still be there. The caller must not take a copy it does
+    /// not see as gone. Absent from older answers (false).
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 /// The answer to [`LibraryProvider::accounts`].

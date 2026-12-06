@@ -427,6 +427,7 @@ Every failed call answers with this error object:
 | 3016 | `launch.store_not_found` | no | the game's store client (Steam) is not on this computer |
 | 3017 | `launch.busy` | yes | another Asobia program holds the game now (a restore, a launch from the command line) |
 | 3018 | `launch.store_refused` | yes | 1.6: the store's client said it will not start the game; `params.reason`: `not_owned` (the account signed in to the client does not own it), `not_installed` or `other`. Nothing started |
+| 3019 | `launch.plan_changed` | yes | what the launch was checked against changed before the start: the store's files now name another command or folder (an Epic game updated or moved while the copy before it was made); `params.what`. Nothing started |
 
 Ranges: 1xxx protocol and core (14xx settings, 15xx adding games), 2xxx saves, 3xxx launch, 4xxx providers,
 5xxx plugins. A code never changes meaning once released.
@@ -1475,8 +1476,12 @@ answer far below the frame limit.
 
 A restore is always two calls, so the user sees what changes before saying
 yes: `saves.restore.plan`, then `saves.restore` with the plan's token. The
-daemon scans again before restoring; if the files no longer match the plan
-it refuses with `saves.plan_changed` and the window plans again. Undo puts
+daemon scans again before restoring; if the files no longer match the plan,
+or a folder the game's rules start from is now another one (`<base>` after
+the game moved, `<root>`; compared by path and, where the system gives it,
+by the folder's identity), it refuses with `saves.plan_changed` and the
+window plans again. Whether the game runs is asked of the game's folder as
+the daemon resolves it at that moment, not as the last scan stored it. Undo puts
 back the `pre_restore` snapshot of the last restore of the game that really
 ran (the rules of `docs/cli.md`, "undo"); the window shows its own
 confirmation first.

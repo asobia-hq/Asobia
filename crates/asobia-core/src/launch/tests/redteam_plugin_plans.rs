@@ -40,3 +40,51 @@ fn rt10_a_plugin_plan_runs_any_program_outside_the_games_folder() {
         assert_eq!(out.report.error, Some(LaunchError::PlanInvalid { what }));
     }
 }
+
+/// The caller's own reading of the game's folder is followed, not the plan's word.
+#[test]
+fn the_gates_own_folder_is_followed_not_the_plans() {
+    let mut plan = client_plan();
+    plan.tracking = asobia_api::TrackingHint::InstallDir {
+        dirs: vec![HostPath::new(r"C:\Windows")],
+        exclude: Vec::new(),
+    };
+    let mut launch = Launch::new(World::new(tree_for(30)), plan);
+    launch.gate.dirs = Some(vec![HostPath::new(GAME_DIR)]);
+    let out = launch.run();
+    assert_eq!(
+        out.report.state,
+        SessionState::Finished,
+        "{:?}",
+        out.report.error
+    );
+    let watch = out.world.game.borrow().last_watch.clone().unwrap();
+    assert_eq!(watch.dirs, vec![HostPath::new(GAME_DIR)]);
+}
+
+/// What the gate admitted changed before the start (the store rewrote the game's files
+/// while the "before" copy was made): nothing starts, the error says so.
+#[test]
+fn a_plan_that_changed_before_the_start_starts_nothing() {
+    let mut launch = Launch::new(World::new(tree_for(30)), client_plan());
+    launch.gate.changed = true;
+    let out = launch.run();
+    assert_eq!(out.report.state, SessionState::Failed);
+    assert_eq!(
+        out.report.error,
+        Some(LaunchError::PlanChanged { what: "command" })
+    );
+    assert_eq!(out.world.game.borrow().started, 0);
+    assert!(out.world.game.borrow().last_step.is_none());
+    // Checked after the session row was written: it is closed, nothing played.
+    let db = out.world.db.borrow();
+    assert!(
+        db.rows.iter().all(|r| r.ended.is_some() && r.played_s == 0),
+        "no session left running"
+    );
+    assert_eq!(
+        db.rows.len(),
+        1,
+        "the row was written before the last check"
+    );
+}

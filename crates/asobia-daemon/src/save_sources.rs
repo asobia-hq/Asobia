@@ -271,6 +271,38 @@ impl SaveSources {
         located
     }
 
+    /// The guessed rules of a game of a store that keeps no save locations on this
+    /// computer (Epic): the manifest's entry for its title, else for its install folder's
+    /// name, both compared loosely, with the rules that apply here and in `store`. Taken
+    /// only when the lookup gives exactly one entry: a store's title is the game's own
+    /// name, but a folder name or a short title may fit several games, and a wrong guess
+    /// would copy (and on a restore, write) another game's files. Empty otherwise, or
+    /// before the manifest is read.
+    pub fn guessed_by_store(
+        &self,
+        title: &str,
+        install_folder: Option<&str>,
+        store: &Store,
+    ) -> Located {
+        let mut located = Located::default();
+        let Some(manifest) = self.manifest() else {
+            return located;
+        };
+        let one = |entries: Vec<asobia_saves::ludusavi::GameEntry>| {
+            let mut entries = entries;
+            (entries.len() == 1).then(|| entries.remove(0))
+        };
+        let entry = one(manifest.games_by_loose_name(title)).or_else(|| {
+            install_folder
+                .filter(|folder| !folder.trim().is_empty())
+                .and_then(|folder| one(manifest.games_by_install_dir(folder)))
+        });
+        if let Some(entry) = entry {
+            self.add_entry(&mut located, &entry, Some(store));
+        }
+        located
+    }
+
     /// The manifest's rules of `entry` that apply here (and in `store`), with the values of
     /// `<game>` when any rule was taken.
     fn add_entry(
@@ -435,6 +467,63 @@ Some Game:
         );
         assert!(sources.guessed_by_hand(Some("11"), None).is_empty());
         assert!(sources.guessed_by_hand(None, None).is_empty());
+    }
+
+    /// An Epic game: the manifest's entry for its title, else its install folder's name,
+    /// only when exactly one entry fits; rules for Epic or for any store, never Steam's.
+    #[test]
+    fn a_stores_game_gets_the_one_entry_its_title_or_folder_names() {
+        const TWO: &str = "\
+Some Game:
+  files:
+    <winDocuments>/My Games/Some Game: {}
+    <base>/epic-only: {when: [{store: epic}]}
+    <base>/steam-only: {when: [{store: steam}]}
+  installDir:
+    SomeGame: {}
+Twin One:
+  files:
+    <base>/a: {}
+  installDir:
+    Twin: {}
+Twin Two:
+  files:
+    <base>/b: {}
+  installDir:
+    Twin: {}
+";
+        let sources = SaveSources::new(HostOs::Windows);
+        let epic = Store::Epic;
+        assert!(
+            sources
+                .guessed_by_store("Some Game", Some("SomeGame"), &epic)
+                .is_empty(),
+            "no manifest yet"
+        );
+        sources.set_manifest(Arc::new(ManifestIndex::for_tests(TWO)));
+        let texts = |located: &Located| -> Vec<String> {
+            located
+                .rules
+                .iter()
+                .map(|r| r.rule.as_str().to_owned())
+                .collect()
+        };
+        let expected = ["<winDocuments>/My Games/Some Game", "<base>/epic-only"];
+        assert_eq!(
+            texts(&sources.guessed_by_store("SOME GAME", None, &epic)),
+            expected
+        );
+        // A title the manifest does not know: the folder's name.
+        let by_folder = sources.guessed_by_store("Some Game: Deluxe", Some("SomeGame"), &epic);
+        assert_eq!(texts(&by_folder), expected);
+        assert_eq!(by_folder.game_values, ["SomeGame"]);
+        // A folder two entries install into: no guess.
+        assert!(
+            sources
+                .guessed_by_store("Unknown", Some("Twin"), &epic)
+                .is_empty()
+        );
+        assert!(sources.guessed_by_store("Unknown", None, &epic).is_empty());
     }
 
     #[test]

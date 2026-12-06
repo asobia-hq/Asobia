@@ -25,6 +25,11 @@ pub enum LaunchError {
     /// part (`exe`, `cwd`, `client`, `tracking dir`).
     #[error("the launch plan names a path that cannot be used: {what}")]
     PlanInvalid { what: &'static str },
+    /// What the plan was admitted from changed between the check and the start (the
+    /// store's files now name another command or folder). `what` says which part.
+    /// Nothing was started; planning again is safe.
+    #[error("the game's launch changed while it was being prepared: {what}")]
+    PlanChanged { what: &'static str },
     /// A check before the launch could not be made (the process list, the
     /// launch lock).
     #[error("could not check the game before launching: {message}")]
@@ -86,6 +91,7 @@ impl LaunchError {
             LaunchError::PostSnapshotFailed { .. } => 3013,
             LaunchError::PlanInvalid { .. } => 3014,
             LaunchError::StoreRefused { .. } => 3018,
+            LaunchError::PlanChanged { .. } => 3019,
         }
     }
 
@@ -107,6 +113,7 @@ impl LaunchError {
             LaunchError::PostSnapshotFailed { .. } => "launch.post_snapshot_failed",
             LaunchError::PlanInvalid { .. } => "launch.plan_invalid",
             LaunchError::StoreRefused { .. } => "launch.store_refused",
+            LaunchError::PlanChanged { .. } => "launch.plan_changed",
         }
     }
 

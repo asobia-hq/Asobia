@@ -44,6 +44,10 @@ pub(crate) struct LibraryManifests {
     /// Every app id with a manifest file, good or not. An app the library
     /// lists but that is not here has lost its manifest.
     pub(crate) files: BTreeSet<u32>,
+    /// False when the library's `steamapps` could not be listed, or a
+    /// manifest there could not be read (the host failed): a game missing
+    /// from `manifests` may still be installed.
+    pub(crate) complete: bool,
 }
 
 /// Every readable manifest of one reachable library. A manifest that
@@ -53,12 +57,16 @@ pub(crate) fn read_manifests(
     library: &Library,
     issues: &mut Issues,
 ) -> LibraryManifests {
-    let mut out = LibraryManifests::default();
+    let mut out = LibraryManifests {
+        complete: true,
+        ..LibraryManifests::default()
+    };
     let steamapps = library.path.join("steamapps");
     let entries = match host.list_dir(&steamapps, MAX_DIR_ENTRIES) {
         Ok(entries) => entries,
         Err(error) => {
             issues.host(error, library.subject("steamapps"));
+            out.complete = false;
             return out;
         }
     };
@@ -71,7 +79,14 @@ pub(crate) fn read_manifests(
         }) {
             Ok(Some(manifest)) => out.manifests.push(manifest),
             Ok(None) => issues.push(Issue::new(IssueKind::EntrySkipped, subject).for_game(game)),
-            Err(problem) => issues.push(problem.issue(subject).for_game(game)),
+            Err(problem) => {
+                // Read failed (not "gone since the listing"): the game may be there.
+                if matches!(problem, crate::issues::FileProblem::Host(error) if error != asobia_api::HostError::NotFound)
+                {
+                    out.complete = false;
+                }
+                issues.push(problem.issue(subject).for_game(game));
+            }
         }
     }
     out

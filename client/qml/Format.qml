@@ -178,8 +178,11 @@ QtObject {
         if (id === "manual")
             //% "Added by hand"
             return qsTrId("provider.manual")
+        // Store names are brands: the same in every language.
         if (id === "steam")
             return "Steam"
+        if (id === "epic")
+            return "Epic Games"
         return name || id
     }
 

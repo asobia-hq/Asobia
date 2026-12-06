@@ -761,6 +761,18 @@ const GAMES: &[Row] = &[
         Some("#3a5fc2"),
         Protection::Off,
     ),
+    // A game of the Epic launcher (its key as the daemon makes it: the `AppName` made
+    // readable and a hash of it).
+    (
+        "epic-willowpass-5c0f3a9d1e2b4c67",
+        "Willow Pass",
+        "epic",
+        true,
+        6,
+        Some(24 * 5),
+        Some("#b5483b"),
+        Protection::Known,
+    ),
 ];
 
 /// The games with a trailer and its clip in `ASOBIA_FAKE_TRAILERS`.
@@ -900,7 +912,11 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 title: title.into(),
                 sort_title: sort_title(title),
                 provider: provider.into(),
-                provider_name: (provider == "steam").then(|| "Steam".into()),
+                provider_name: match provider {
+                    "steam" => Some("Steam".into()),
+                    "epic" => Some("Epic Games".into()),
+                    _ => None,
+                },
                 installed,
                 playtime_s: hours * 3600,
                 last_played: since

@@ -40,8 +40,9 @@ pub enum KnownDir {
     ProgramData,
 }
 
-/// What a directory entry is. A listing reports links as links; `stat`
-/// follows them (on Linux, `~/.steam/steam` itself is a link).
+/// What a directory entry is. A listing reports links as links; `stat` of
+/// a path whose last part is a link answers `InvalidPath` (links on the way
+/// to it are followed: on Linux, `~/.steam/steam` itself is a link).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
@@ -70,6 +71,11 @@ pub struct FsStat {
     pub size: u64,
     /// Last change, seconds since the Unix epoch, if the host knows it.
     pub modified_unix: Option<i64>,
+    /// The nanoseconds within that second, where the system keeps them (NTFS and most
+    /// Linux file systems do): two writes within one second differ here. Absent from
+    /// older hosts' answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_nanos: Option<u32>,
 }
 
 /// A registry hive. Only the user's own hive is needed in v0.1.
@@ -175,8 +181,9 @@ pub trait HostApi: Send + Sync {
     /// has no such folder (`ProgramFilesX86` on Linux).
     fn known_dir(&self, which: KnownDir) -> Result<HostPath, HostError>;
 
-    /// What is at `path`. Follows links, like opening the path would.
-    /// `InvalidPath` for a path that is not local and absolute.
+    /// What is at `path`. A last part that is a link is not followed
+    /// (`InvalidPath`); links on the way to it are. `InvalidPath` for a
+    /// path that is not local and absolute.
     fn stat(&self, path: &HostPath) -> Result<FsStat, HostError>;
 
     /// The entries of a folder. `TooManyEntries` if it has more than

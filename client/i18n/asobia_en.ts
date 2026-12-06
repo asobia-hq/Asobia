@@ -416,8 +416,8 @@
             <translation>No games yet</translation>
         </message>
         <message id="library.empty.none_body">
-            <source>Games from Steam and the games you add yourself will show up here.</source>
-            <translation>Games from Steam and the games you add yourself will show up here.</translation>
+            <source>Games from Steam, Epic Games and the games you add yourself will show up here.</source>
+            <translation>Games from Steam, Epic Games and the games you add yourself will show up here.</translation>
         </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
@@ -1024,8 +1024,8 @@
             <translation>Add a game: pick its .exe or shortcut, or drag it onto the window</translation>
         </message>
         <message id="library.empty.none_body_drag">
-            <source>Steam&apos;s games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</source>
-            <translation>Steam&apos;s games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</translation>
+            <source>Games from Steam and Epic Games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</source>
+            <translation>Games from Steam and Epic Games show up here by themselves. Drag a game&apos;s .exe or its shortcut onto the window, and I&apos;ll add it too.</translation>
         </message>
         <message id="add.one_at_a_time">
             <source>One game at a time: drag a single .exe or shortcut</source>
@@ -1876,6 +1876,10 @@
         <message id="format.pattern.date_time">
             <source>%1, %2</source>
             <translation>%1, %2</translation>
+        </message>
+        <message id="launch.error.plan_changed">
+            <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
+            <translation>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</translation>
         </message>
     </context>
 </TS>

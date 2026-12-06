@@ -1,11 +1,13 @@
 //! The providers that run in their own process (`docs/spec/plugins.md`):
-//! today the Steam provider, `asobia-plugin-steam`.
+//! the Steam provider, `asobia-plugin-steam`, and the Epic provider,
+//! `asobia-plugin-epic`.
 //!
-//! The daemon decides here where Steam runs (`ASOBIA_STEAM_PROVIDER`,
-//! `config.rs`), what the plugin is allowed (its manifest: the permissions
-//! the Steam provider declares, nothing more) and how its program starts
-//! (`asobia-platform`'s plugin process: pipes, no window, a Job Object).
-//! Everything else in the daemon sees only `Arc<dyn LibraryProvider>`.
+//! The daemon decides here where each runs (`ASOBIA_STEAM_PROVIDER`,
+//! `ASOBIA_EPIC_PROVIDER`, `config.rs`), what a plugin is allowed (its
+//! manifest: the permissions its provider declares, nothing more) and how
+//! its program starts (`asobia-platform`'s plugin process: pipes, no
+//! window, a Job Object). Everything else in the daemon sees only
+//! `Arc<dyn LibraryProvider>`.
 
 use std::ffi::OsString;
 use std::io;
@@ -13,20 +15,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use asobia_api::{HostPath, LibraryProvider, ProviderId};
-use asobia_launch_host::{ArgRule, OsPlanGate, SpawnRule, TrustedClient};
+use asobia_api::{CopyRecord, HostPath, LibraryProvider, ProviderId};
+use asobia_launch_host::{ArgRule, OsPlanGate, ProgramMatch, SpawnRule, TrustedClient};
 use asobia_platform::LocalHost;
 use asobia_platform::processes::{PLUGIN_MEMORY_LIMIT, PluginProcess};
 use asobia_plugin::{
     Limits, PluginChild, PluginManifest, PluginSetup, ProcessProvider, Provides, Runtime, Spawn,
     Spawned, Timing,
 };
+use asobia_provider_epic::{EPIC_PROVIDER_ID, EpicProvider};
+// The Epic settings the gates and the trusted roots take (tests point them at made-up folders).
+pub use asobia_provider_epic::EpicConfig;
 use asobia_provider_manual::MANUAL_PROVIDER_ID;
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamConfig, SteamProvider};
 use serde_json::{Map, Value};
 
-use crate::config::SteamRuns;
-use crate::launch::PlanGates;
+use crate::config::{EpicRuns, SteamRuns};
+use crate::launch::{Admission, Bound, PlanGates};
 use crate::log::Log;
 use crate::serve::SERVER_NAME;
 
@@ -38,6 +43,10 @@ pub const STEAM_PLUGIN_PROGRAM: &str = "asobia-plugin-steam";
 /// `initialize`).
 pub const STEAM_DIR_SETTING: &str = "steam_dir";
 
+/// The Epic plugin's program, without the system's ending. The plugin's
+/// crate checks that it names itself the same.
+pub const EPIC_PLUGIN_PROGRAM: &str = "asobia-plugin-epic";
+
 /// The Steam provider as the config says: in its own process, or inside the
 /// daemon. One log line says which, and why when it is not the one asked for.
 pub fn steam_provider(
@@ -48,13 +57,16 @@ pub fn steam_provider(
     steam_parts(runs, steam_dir, log).provider
 }
 
-/// The Steam provider, and its plugin when it runs as one: the daemon's
+/// A store's provider, and its plugin when it runs as one: the daemon's
 /// shutdown ends the plugin first ([`ProcessProvider::shutdown`]), so a
 /// stuck plugin never holds the daemon up.
-pub struct Steam {
+pub struct Parts {
     pub provider: Arc<dyn LibraryProvider>,
     pub plugin: Option<Arc<ProcessProvider>>,
 }
+
+/// The Steam provider's parts.
+pub type Steam = Parts;
 
 /// [`steam_provider`] with the plugin's handle.
 pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -> Steam {
@@ -93,9 +105,63 @@ pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -
     if let Some(dir) = steam_dir {
         settings.insert(STEAM_DIR_SETTING.into(), Value::String(dir.into_string()));
     }
+    plugin_parts(steam_manifest(&in_process), settings, program, log)
+}
+
+/// The Epic provider as the config says, or `None` when Epic is off or its
+/// data folder is not on this computer (looked for once, by the daemon
+/// itself, through `host`: an Epic installed later shows at the next
+/// start). One log line says which, and why.
+pub fn epic_parts(runs: &EpicRuns, host: &LocalHost, log: &Arc<Log>) -> Option<Parts> {
+    let in_process = EpicProvider::new(EpicConfig::default());
+    let inside = |provider: EpicProvider| Parts {
+        provider: Arc::new(provider),
+        plugin: None,
+    };
+    let dir = match runs {
+        EpicRuns::Off => {
+            log.line("epic: off (ASOBIA_EPIC_PROVIDER)");
+            return None;
+        }
+        _ if !in_process.is_present(host) => {
+            log.line("epic: its data folder is not on this computer; no Epic games");
+            return None;
+        }
+        EpicRuns::InProcess => {
+            log.line("epic: the provider runs inside the daemon (ASOBIA_EPIC_PROVIDER)");
+            return Some(inside(in_process));
+        }
+        EpicRuns::Plugin { dir } => dir.clone().or_else(own_folder),
+    };
+    let program = dir
+        .map(|dir| dir.join(program_file(EPIC_PLUGIN_PROGRAM)))
+        .filter(|program| program.is_file());
+    let Some(program) = program else {
+        log.line("epic: the plugin program is not there; the provider runs inside the daemon");
+        return Some(inside(in_process));
+    };
+    log.line("epic: the provider runs in its own process");
+    Some(epic_plugin(program, log))
+}
+
+/// The Epic plugin, `program`, under the Epic manifest. It gets no settings:
+/// it finds Epic's folders through the host's known folders, the only
+/// places its manifest lets it look.
+pub fn epic_plugin(program: PathBuf, log: &Arc<Log>) -> Parts {
+    let manifest = epic_manifest(&EpicProvider::new(EpicConfig::default()));
+    plugin_parts(manifest, Map::new(), program, log)
+}
+
+/// A provider in its own process: `program`, under `manifest`.
+fn plugin_parts(
+    manifest: PluginManifest,
+    settings: Map<String, Value>,
+    program: PathBuf,
+    log: &Arc<Log>,
+) -> Parts {
     let line_log = Arc::clone(log);
     let plugin = Arc::new(ProcessProvider::new(PluginSetup {
-        manifest: steam_manifest(&in_process),
+        manifest,
         settings,
         host_name: SERVER_NAME.into(),
         host_version: env!("CARGO_PKG_VERSION").into(),
@@ -107,7 +173,7 @@ pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -
         timing: Timing::default(),
         limits: Limits::default(),
     }));
-    Steam {
+    Parts {
         provider: Arc::clone(&plugin) as Arc<dyn LibraryProvider>,
         plugin: Some(plugin),
     }
@@ -121,34 +187,108 @@ pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -
 ///   Steam client the daemon finds itself, through its own host and the
 ///   provider inside it, with exactly `-silent steam://rungameid/<the copy's
 ///   id>`, as the daemon builds it; never a `Spawn`;
+/// - Epic (a plugin, or the same provider inside the daemon): only the
+///   Epic launcher the daemon finds itself, with exactly the launch URL the
+///   daemon builds for this copy from the game's manifest, read again by
+///   the provider inside the daemon through the daemon's own host
+///   (`EpicProvider::launch_command`: the three ids checked as plain ids,
+///   the game complete and its folder there); never a `Spawn`;
 /// - any other provider: nothing yet (a plugin's `Spawn` is stage 2).
 ///
-/// The Steam client is looked up at each launch (Steam may have moved).
-pub fn plan_gates(steam_dir: Option<&Path>, host: LocalHost) -> PlanGates {
+/// The clients are looked up at each launch (Steam may have moved, Epic
+/// may have updated or moved the game).
+/// `epic`: `None` when Epic is not served this run: its copies are admitted nothing, and
+/// its files are never read.
+pub fn plan_gates(
+    steam_dir: Option<&Path>,
+    epic: Option<EpicConfig>,
+    host: LocalHost,
+) -> PlanGates {
     let steam = SteamProvider::new(SteamConfig {
         steam_dir: steam_dir.and_then(Path::to_str).map(HostPath::new),
     });
-    Arc::new(move |provider: &ProviderId| match provider.0.as_str() {
-        MANUAL_PROVIDER_ID => OsPlanGate {
-            spawn: SpawnRule::Anywhere,
-            clients: Vec::new(),
+    let epic = epic.map(|config| Arc::new(EpicProvider::new(config)));
+    Arc::new(
+        move |provider: &ProviderId, copy: &CopyRecord| match provider.0.as_str() {
+            MANUAL_PROVIDER_ID => Admission::plain(OsPlanGate {
+                spawn: SpawnRule::Anywhere,
+                clients: Vec::new(),
+            }),
+            STEAM_PROVIDER_ID => Admission::plain(OsPlanGate {
+                spawn: SpawnRule::Never,
+                clients: steam
+                    .client(&host)
+                    .map(|client| TrustedClient {
+                        program: PathBuf::from(client.into_string()),
+                        args: vec![
+                            ArgRule::Exact("-silent".into()),
+                            ArgRule::ThenGameId("steam://rungameid/".into()),
+                        ],
+                        matched_by: ProgramMatch::SameFile,
+                    })
+                    .into_iter()
+                    .collect(),
+            }),
+            EPIC_PROVIDER_ID => match &epic {
+                Some(epic) => epic_admission(epic, host, &copy.external_id.0),
+                None => Admission::plain(OsPlanGate::default()),
+            },
+            _ => Admission::plain(OsPlanGate::default()),
         },
-        STEAM_PROVIDER_ID => OsPlanGate {
+    )
+}
+
+/// Epic's admission: one reading of the game's manifest gives the command the gate
+/// lets through, the folder the game is followed by and its `<base>`; right before the
+/// start the manifest is read again the same way, and a launch whose reading changed
+/// (an update, a move) is refused (`launch.plan_changed`).
+///
+/// Not chased further: the launcher's program is compared by the file system when
+/// admitted and run by path a moment later. A program swapped in between needs write
+/// access to the launcher's folder, and whoever has that owns the user already.
+fn epic_admission(epic: &Arc<EpicProvider>, host: LocalHost, app: &str) -> Admission {
+    let Ok(command) = epic.launch_command(&host, app) else {
+        // No command: the gate admits nothing, and the launch fails at its check.
+        return Admission::plain(OsPlanGate::default());
+    };
+    // The command and the folder as text, and the folder's identity in the file system
+    // (one handle opened): a folder replaced by another of the same name is a change.
+    let read = |c: &asobia_provider_epic::LaunchCommand| {
+        vec![
+            c.launcher.as_str().to_owned(),
+            c.url.clone(),
+            c.install_folder.as_str().to_owned(),
+            asobia_platform::same_place::identity(Path::new(c.install_folder.as_str()))
+                .unwrap_or_default(),
+        ]
+    };
+    let again = {
+        let epic = Arc::clone(epic);
+        let app = app.to_owned();
+        Box::new(move || epic.launch_command(&host, &app).ok().map(|c| read(&c)))
+    };
+    Admission {
+        gate: OsPlanGate {
             spawn: SpawnRule::Never,
-            clients: steam
-                .client(&host)
-                .map(|client| TrustedClient {
-                    program: PathBuf::from(client.into_string()),
-                    args: vec![
-                        ArgRule::Exact("-silent".into()),
-                        ArgRule::ThenGameId("steam://rungameid/".into()),
-                    ],
-                })
-                .into_iter()
-                .collect(),
+            clients: vec![TrustedClient {
+                program: PathBuf::from(command.launcher.as_str()),
+                args: vec![ArgRule::Exact(command.url.clone())],
+                // The plugin finds the launcher by the same steps through the same
+                // known folders: the same path, compared without opening anything.
+                matched_by: ProgramMatch::SamePath,
+            }],
         },
-        _ => OsPlanGate::default(),
-    })
+        bound: Some(Bound {
+            dirs: vec![command.install_folder.clone()],
+            roots: asobia_api::SaveRoots {
+                root: None,
+                base: Some(command.install_folder.clone()),
+                store_game_id: None,
+            },
+            read: read(&command),
+            again,
+        }),
+    }
 }
 
 /// The Steam plugin's manifest: exactly what the built-in provider declares
@@ -163,6 +303,25 @@ pub fn steam_manifest(steam: &SteamProvider) -> PluginManifest {
         license: "MIT OR Apache-2.0".into(),
         runtime: Runtime::Process {
             program: STEAM_PLUGIN_PROGRAM.into(),
+        },
+        provides: vec![Provides::Library],
+        capabilities: descriptor.capabilities,
+        permissions: descriptor.permissions,
+    }
+}
+
+/// The Epic plugin's manifest: exactly what the provider declares (Epic's
+/// data folder to read, `stat` anywhere, the known folders; no registry,
+/// no network), as for Steam.
+pub fn epic_manifest(epic: &EpicProvider) -> PluginManifest {
+    let descriptor = epic.descriptor();
+    PluginManifest {
+        id: descriptor.id.0,
+        name: "Epic Games".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        license: "MIT OR Apache-2.0".into(),
+        runtime: Runtime::Process {
+            program: EPIC_PLUGIN_PROGRAM.into(),
         },
         provides: vec![Provides::Library],
         capabilities: descriptor.capabilities,
@@ -235,8 +394,7 @@ mod tests {
         std::fs::write(steam.join("steam.sh"), b"not Steam").unwrap();
         std::fs::write(dir.path().join("cmd.exe"), b"not cmd").unwrap();
         let host = LocalHost::new();
-        let gates = plan_gates(Some(&steam), host);
-        let gate = gates(&ProviderId(STEAM_PROVIDER_ID.into()));
+        let gates = plan_gates(Some(&steam), None, host);
         let provider = SteamProvider::new(SteamConfig {
             steam_dir: Some(HostPath::new(steam.to_str().unwrap())),
         });
@@ -257,6 +415,7 @@ mod tests {
             cloud: asobia_api::CloudInfo::default(),
             flags: asobia_api::CopyFlags::default(),
         };
+        let gate = gates(&ProviderId(STEAM_PROVIDER_ID.into()), &copy);
         let plan = provider.launch_plan(&host, &copy).unwrap();
         let Some(LaunchStep::ClientCommand { client, args }) = plan.single_step().cloned() else {
             panic!("not a client command");
@@ -282,7 +441,7 @@ mod tests {
         };
         assert_eq!(gate.admit(&spawn, &copy), Err("exe"));
         // Games added by hand run the user's own program.
-        let manual = gates(&ProviderId(MANUAL_PROVIDER_ID.into()));
+        let manual = gates(&ProviderId(MANUAL_PROVIDER_ID.into()), &copy);
         assert_eq!(manual.admit(&spawn, &copy), Ok(spawn.clone()));
     }
 

@@ -16,6 +16,7 @@ members = [
     "crates/asobia-net",
     "crates/asobia-plugin",
     "crates/asobia-plugin-steam",
+    "crates/asobia-plugin-epic",
     "xtask",
 ]
 

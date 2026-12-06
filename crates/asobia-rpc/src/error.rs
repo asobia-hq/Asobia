@@ -195,6 +195,10 @@ pub mod codes {
     /// `not_owned` (the account signed in to it does not own the game), `not_installed`
     /// or `other`. Retryable: signed in to another account, the same call may go.
     pub const LAUNCH_STORE_REFUSED: Code = code(3018, "launch.store_refused", true);
+    /// What the game's launch was checked against changed before the start (its store's
+    /// files now name another command or folder): `params.what`. Nothing started;
+    /// retryable, the next launch plans again.
+    pub const LAUNCH_PLAN_CHANGED: Code = code(3019, "launch.plan_changed", true);
 
     /// Every code above, in table order.
     pub const ALL: &[Code] = &[
@@ -265,6 +269,7 @@ pub mod codes {
         LAUNCH_STORE_NOT_FOUND,
         LAUNCH_BUSY,
         LAUNCH_STORE_REFUSED,
+        LAUNCH_PLAN_CHANGED,
     ];
 }
 

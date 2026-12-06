@@ -69,6 +69,10 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             "asobia-core",
             "asobia-launch-host",
             "asobia-provider-steam",
+            // Epic, layer A: the daemon reads Epic's files itself (with its
+            // own host) to check what the Epic plugin's plans run and where
+            // its games are, as it does for Steam.
+            "asobia-provider-epic",
             // The games added by hand: the provider and the games file's
             // format, shared with the command line.
             "asobia-provider-manual",
@@ -95,6 +99,18 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             PLATFORM,
             STORE,
             "asobia-rpc",
+        ]),
+        // The Epic provider in its own process, as the Steam one. The
+        // daemon, the core, the platform and the store are for its tests
+        // only (dev-dependencies).
+        "asobia-plugin-epic" => Allowed::Only(&[
+            API,
+            PLUGIN,
+            "asobia-provider-epic",
+            "asobia-daemon",
+            "asobia-core",
+            PLATFORM,
+            STORE,
         ]),
         // The network module is a leaf: HTTPS and nothing of Asobia's own,
         // so what it may do is all in one small crate.

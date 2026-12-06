@@ -184,6 +184,7 @@ mod tests {
                 state: HealthState::Degraded,
                 issues,
             },
+            incomplete: false,
         };
         let json = serde_json::to_string(&report).unwrap_or_default();
         assert!(

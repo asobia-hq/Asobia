@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 
 use asobia_api::LaunchStep;
 use asobia_core::launch::{Clock, PortError, Processes, Sample, Timings, Tracker, Watch};
-use asobia_daemon::{Config, LaunchWorld, NoQuiet, Outcome, Outside, SteamRuns, run_with_launch};
+use asobia_daemon::{
+    Config, EpicRuns, LaunchWorld, NoQuiet, Outcome, Outside, SteamRuns, run_with_launch,
+};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::opener::{Opener, StoreLink};
@@ -249,6 +251,8 @@ fn setup(tag: &str, with_program: bool) -> Setup {
         hello_within: Duration::from_secs(5),
         max_connections: 16,
         steam_runs: SteamRuns::InProcess,
+        // Never the computer's own Epic.
+        epic_runs: EpicRuns::Off,
     };
     Setup {
         _root: root,
@@ -1005,6 +1009,75 @@ fn an_unfinished_restore_is_settled_when_the_daemon_starts() {
             .is_empty()
     );
     assert!(!folder.join(format!("{op}.json")).exists());
+}
+
+/// The game's folder moves between the plan and the restore (the store's files now name
+/// another folder, as Epic's manifest does after a move): the plan "add this file" reads
+/// the same in both folders, but the user said yes to the first. The token is refused and
+/// nothing is written to the new folder.
+#[test]
+fn a_restore_whose_game_folder_moved_since_the_plan_is_refused() {
+    let s = setup("moved", true);
+    add_rules(&s, "steam-10", "Fake Ten", &["<base>/saves/*.sav"]);
+    let fake = FakeGame::default();
+    let (stop_flag, daemon) = start(&s, fake.world());
+    let (client, events) = connect(&s.config.channel);
+    let mut heard = Heard::default();
+    let ten = GameId("steam-10".into());
+
+    let made = client
+        .call::<SavesSnapshot>(&SnapshotParams {
+            game: ten.clone(),
+            label: None,
+        })
+        .unwrap();
+    let end = job_end(&mut heard, &events, &made.job);
+    assert_eq!(end.state, JobState::Done, "{:?}", end.error);
+    let copy = client
+        .call::<SavesList>(&game("steam-10"))
+        .unwrap()
+        .snapshots[0]
+        .id
+        .clone();
+    let old_save = s.steam.join("steamapps/common/Fake Ten/saves/slot1.sav");
+    std::fs::remove_file(&old_save).unwrap();
+    let target = RestoreTarget {
+        game: ten.clone(),
+        snapshot: copy.clone(),
+    };
+    let plan = client.call::<SavesRestorePlan>(&target).unwrap();
+    assert_eq!(plan.totals.add, 1, "{plan:?}");
+
+    // The game moves: Steam's manifest names another folder, which has no save either.
+    let moved = s.steam.join("steamapps/common/Fake Ten Moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    write(
+        &s.steam.join("steamapps/appmanifest_10.acf"),
+        "\"AppState\"\n{\n\t\"appid\"\t\t\"10\"\n\t\"name\"\t\t\"Fake Ten\"\n\
+         \t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"Fake Ten Moved\"\n\t\"SizeOnDisk\"\t\t\"1000\"\n}\n",
+    );
+    let again = client.call::<SavesRestorePlan>(&target).unwrap();
+    assert_eq!(
+        (again.totals.add, &again.changes),
+        (1, &plan.changes),
+        "the same plan in the new folder"
+    );
+    assert_ne!(again.plan, plan.plan, "but another token");
+
+    let stale = client
+        .call::<SavesRestore>(&RestoreParams {
+            game: ten.clone(),
+            snapshot: copy,
+            plan: plan.plan.clone(),
+        })
+        .unwrap();
+    let end = job_end(&mut heard, &events, &stale.job);
+    assert_eq!(end.state, JobState::Failed);
+    assert_eq!(end.error.unwrap().kind, "saves.plan_changed");
+    assert!(!moved.join("saves/slot1.sav").exists());
+    assert!(!old_save.exists());
+    client.close();
+    stop(&stop_flag, daemon);
 }
 
 /// A game no longer in the library (uninstalled, never played here) still has its copies

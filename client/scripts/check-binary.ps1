@@ -4,7 +4,7 @@
 #
 # Usage: .\scripts\check-binary.ps1 [-Path <exe or dll>]
 #   default: the release asobia-ui.exe and, when built (try.ps1 builds them), asobia-daemon.exe
-#   and asobia-plugin-steam.exe
+#   and the plugins asobia-plugin-steam.exe and asobia-plugin-epic.exe
 # Exit code 0 when clean; otherwise the hits are listed (with the profile folder shown as
 # <profile>) and the exit code is 1.
 param([string]$Path)
@@ -16,6 +16,7 @@ if ($Path) {
     $paths = @($AsobiaUiExe)
     if (Test-Path $AsobiaDaemonExe) { $paths += $AsobiaDaemonExe }
     if (Test-Path $AsobiaSteamPluginExe) { $paths += $AsobiaSteamPluginExe }
+    if (Test-Path $AsobiaEpicPluginExe) { $paths += $AsobiaEpicPluginExe }
 }
 
 function Test-Binary([string]$file) {

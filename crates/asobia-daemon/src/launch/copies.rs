@@ -50,9 +50,9 @@ use asobia_rpc::methods::saves::{
 };
 use asobia_rpc::methods::{GameId, SnapshotId};
 use asobia_saves::{
-    GameKey, ManifestRef, NewSnapshot, ReadOptions, RestoreOptions, RestorePlan, SavesError,
-    ScanReport, ScanWarning, SnapshotKind as VaultKind, SnapshotManifest, StdFs, StoreClient,
-    Vault,
+    Anchor, GameKey, ManifestRef, NewSnapshot, ReadOptions, RestoreOptions, RestorePlan,
+    SavesError, ScanReport, ScanWarning, SnapshotKind as VaultKind, SnapshotManifest, StdFs,
+    StoreClient, Vault,
 };
 use asobia_store::{RestoreRecord, RestoreState, StoredCopy};
 use jiff::Timestamp;
@@ -337,7 +337,13 @@ impl Launcher {
         self.settle_unfinished(&key, &work, &vault);
         let options = self.restore_options(&work);
         let (report, plan) = work.scan_and_plan(&vault, &target, options, &self.setup.log)?;
-        Ok(wire_plan(&params.game, &params.snapshot, &report, &plan))
+        Ok(wire_plan(
+            &params.game,
+            &params.snapshot,
+            &report,
+            &plan,
+            &roots_binding(&work),
+        ))
     }
 
     /// `saves.restore`: the job; the checks that answer at once come first.
@@ -573,11 +579,19 @@ impl Launcher {
         if need_rules && located.is_empty() {
             return Err(RpcError::new(codes::UNKNOWN_PATHS));
         }
-        // Not under a running game, even one Asobia did not start.
+        // Not under a running game, even one Asobia did not start. The game's folder as
+        // the daemon resolved it just now (`<base>`: Steam's and Epic's own files read
+        // again), not the one the last scan stored: a game moved since would otherwise be
+        // looked for in its old folder. Without a checked base, the stored folder.
         let dirs: Vec<_> = copy
             .as_ref()
-            .and_then(|c| c.record.install.installation())
-            .map(|i| i.dir.clone())
+            .and_then(|c| {
+                c.record
+                    .save_roots
+                    .base
+                    .clone()
+                    .or_else(|| c.record.install.installation().map(|i| i.dir.clone()))
+            })
             .into_iter()
             .filter(|d| usable_dir(d, os))
             .collect();
@@ -696,7 +710,7 @@ impl Launcher {
         self.settle_unfinished(key, &work, &vault);
         let (report, plan) = work.scan_and_plan(&vault, target, options, log)?;
         if let Some(token) = token
-            && plan_token(&report, &plan) != *token
+            && plan_token(&report, &plan, &roots_binding(&work)) != *token
         {
             return Err(RpcError::new(codes::PLAN_CHANGED));
         }
@@ -920,13 +934,36 @@ fn wire_kind(kind: VaultKind) -> SnapshotKind {
     }
 }
 
-/// A digest of what the plan was made from: the plan itself and the times and sizes
-/// of the files the scan found now. Equal tokens: nothing changed in between.
-fn plan_token(report: &ScanReport, plan: &RestorePlan) -> PlanToken {
+/// A digest of what the plan was made from: the plan itself, the times and sizes of the
+/// files the scan found now, and where the placeholders point (`roots`, from
+/// [`roots_binding`]). Equal tokens: nothing changed in between. The roots matter on
+/// their own: a game whose folder moved from A to B (Epic rewrites its manifest) can
+/// give the very same plan ("add these files") in both, and the user said yes to A.
+fn plan_token(report: &ScanReport, plan: &RestorePlan, roots: &[String]) -> PlanToken {
     let mut hasher = blake3::Hasher::new();
     hasher.update(format!("{plan:?}").as_bytes());
     hasher.update(format!("{:?}", asobia_saves::fingerprint(&StdFs, report)).as_bytes());
+    for line in roots {
+        hasher.update(line.as_bytes());
+        hasher.update(b"\n");
+    }
     PlanToken(hasher.finalize().to_hex()[..32].to_owned())
+}
+
+/// What the restore's placeholders stand for now (every folder and value), and the file
+/// system's identity of the store's two folders (`<root>`, `<base>`) where it can be
+/// had: a folder replaced by another of the same name is another folder. Only for the
+/// token's digest: it holds paths.
+fn roots_binding(work: &Work) -> Vec<String> {
+    let places = work.home.places();
+    let mut out = places.binding();
+    for anchor in [Anchor::Root, Anchor::Base] {
+        if let Some(dir) = places.folder(anchor) {
+            let identity = asobia_platform::same_place::identity(dir).unwrap_or_default();
+            out.push(format!("identity {} {identity}", anchor.name()));
+        }
+    }
+    out
 }
 
 fn wire_plan(
@@ -934,6 +971,7 @@ fn wire_plan(
     snapshot: &SnapshotId,
     report: &ScanReport,
     plan: &RestorePlan,
+    roots: &[String],
 ) -> WirePlan {
     let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     let mut changes = Vec::new();
@@ -951,7 +989,7 @@ fn wire_plan(
     WirePlan {
         game: game.clone(),
         snapshot: snapshot.clone(),
-        plan: plan_token(report, plan),
+        plan: plan_token(report, plan, roots),
         totals: PlanTotals {
             replace: count(plan.replace.len()),
             add: count(plan.add.len()),
