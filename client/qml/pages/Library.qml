@@ -631,9 +631,9 @@ Item {
         //% "No games yet"
         title: qsTrId("library.empty.none_title")
         body: page.backend.canAddGames
-              //% "Steam's games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too."
+              //% "Games from Steam and Epic Games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too."
               ? qsTrId("library.empty.none_body_drag")
-              //% "Games from Steam and the games you add yourself will show up here."
+              //% "Games from Steam, Epic Games and the games you add yourself will show up here."
               : qsTrId("library.empty.none_body")
         action: page.backend.canAddGames ? qsTrId("library.add_game") : ""
         onActionTriggered: page.shell.addGame.pick()

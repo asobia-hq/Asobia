@@ -994,7 +994,7 @@ Item {
             if (smoke.ordinary)
                 tabsProbe.start()
             if (smoke.fake === "hostile")
-                smoke.check("duplicate id dropped: " + b.total, b.total === 12)
+                smoke.check("duplicate id dropped: " + b.total, b.total === 13)
             if (smoke.fake === "big") {
                 const want = parseInt(b.env("ASOBIA_FAKE_GAMES") || "30000")
                 smoke.check("big library complete: " + b.total, b.total === want)

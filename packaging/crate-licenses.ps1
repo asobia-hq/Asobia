@@ -18,7 +18,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 
 # The programs and the workspace each one belongs to: the window has a workspace of its own.
 $groups = @(
-    @{ Dir = $repo; Packages = @('asobia-daemon', 'asobia-plugin-steam', 'asobia-cli') },
+    @{ Dir = $repo; Packages = @('asobia-daemon', 'asobia-plugin-steam', 'asobia-plugin-epic', 'asobia-cli') },
     @{ Dir = (Join-Path $repo 'client'); Packages = @('asobia-ui') }
 )
 
