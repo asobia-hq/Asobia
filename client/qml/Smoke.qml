@@ -3857,6 +3857,23 @@ import Asobia.App
                     shell.closeDetail()
                 },
                 1200,
+                // An Epic game: its tall cover and its wide hero come as local files the daemon
+                // downloaded from the store's pictures (the window never goes to the network).
+                () => { if (smoke.ordinary) shell.openDetail(shell.cardOf("epic-willowpass-5c0f3a9d1e2b4c67")) },
+                1500,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const d = detail
+                    const cover = smoke.backend.gameCover("epic-willowpass-5c0f3a9d1e2b4c67")
+                    smoke.check("page of an Epic game: its cover is a local file and the hero art loads ("
+                                + d.playButton.label + ")",
+                                cover.indexOf("file:") === 0 && cover.indexOf("epic-tall.png") > 0
+                                && d.detailsKnown && d.heroArt.status === Image.Ready && !d.logoImage.visible)
+                    smoke.shot("-page-epic")
+                    shell.closeDetail()
+                },
+                1200,
                 // Less motion: a short crossfade; nothing grows, scales or blurs.
                 () => {
                     if (!smoke.ordinary)
