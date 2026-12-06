@@ -148,6 +148,18 @@ All of these are checked before the first file is written anywhere:
 Every target path is built with `RelPath::under` from the root folder,
 and checked once more to start with the root folder.
 
+**Threat model of the confirmation (review of 06.12.2026).** The token the
+window confirms (`saves.restore.plan`, then `saves.restore`) is bound to
+what the user saw: the plan, the files' sizes and times, every folder and
+value the placeholders resolve to, and the file system identity of
+`<root>` and `<base>` (`asobia-daemon`'s `launch/copies.rs`). That catches
+the legitimate changes in between: the game moved (Epic rewrote its
+manifest), its store's folder moved, a save changed. It does **not** defend
+against a program of the same user replacing a folder at the same path
+between the plan and the confirmation, or between the token check and the
+writes: such a program can already write those saves directly, so this is
+not a boundary Asobia defends.
+
 ### Store client folders (invariant 12)
 
 Restore never writes into, or removes from, the `<root>` placeholder.

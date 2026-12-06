@@ -572,6 +572,14 @@ only with `stat`.
   manual provider as the games file says at each call (`ManualLaunches`
   in `crates/asobia-daemon/src/manual.rs`), so a game added a moment ago
   plays; their save rules come from the same file.
+- **Reserved keys.** Keys starting with a store's prefix (`steam-`,
+  `epic-`: `games_file::STORE_KEY_PREFIXES`) belong to that store's games.
+  The window never makes such keys (it makes `local-*`); only the command
+  line or a hand-edited games file has them. An entry under a reserved key
+  gives its save rules to the store's game of that key (as `launch add`
+  and `rules` on `steam-10` always did), and its `launch`, if any, is
+  ignored: the entry never becomes a game added by hand, and the daemon's
+  log counts it as skipped. It is not renamed.
 
 ## How the CLI and the core call it
 

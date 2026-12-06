@@ -570,6 +570,15 @@ Not built. Until it is, only Asobia's own plugins run.
   file system (`same_file`), because its two sources spell the path
   differently.
 
+- **The profile as a game's folder, by file id.** Epic's install folder
+  is refused when it is the user's home or a folder above it, compared as
+  text (`HostPath::comparison_key`) after each part was checked as a plain
+  name. A spelling that names the same folder otherwise (an 8.3 short name
+  of the profile, `C:\PROGRA~1`-style) passes that check. The fix is on the
+  host side: compare the folder with the profile and its parents by file id
+  (`same_place::identity`). Until then the text check plus the name check
+  are the documented limit.
+
 ## Not done yet
 
 - **CPU of the poll.** A change stamp through the plugin is one host call
