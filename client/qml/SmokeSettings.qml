@@ -170,6 +170,43 @@ Item {
                 }
             },
             400,
+            // ---- the rail opens while the sheet stands beside the screen: a window just wide
+            // enough for it beside the collapsed rail but not beside the expanded one. The sheet
+            // grows to the whole pane on a spring, not in one frame (the author, 06.12.2026).
+            () => {
+                const rail = shell.navRail
+                shell.width = shell.settingsSheet.fullWidth + Theme.paneFixedLarge + rail.collapsedWidth + 12
+                              + (rail.expandedWidth - rail.collapsedWidth) / 2
+            },
+            () => waitUntil(() => !shell.settingsSheet.moving && !shell.navRail.moving, 3000),
+            () => {
+                const layer = shell.settingsSheet
+                smoke.check("rail: the sheet stands beside the screen (" + Math.round(layer.sheet.width) + ")",
+                            layer.beside && Math.abs(layer.sheet.width - layer.fullWidth) < 1)
+                shell.navRail.expanded = true
+            },
+            40,
+            () => {
+                const layer = shell.settingsSheet
+                smoke.check("rail: opening it, the sheet grows instead of jumping (" + Math.round(layer.sheet.width)
+                            + " of " + Math.round(layer.width) + ")",
+                            !layer.beside && (Theme.reducedMotion || layer.sheet.width < layer.width - 24))
+            },
+            () => waitUntil(() => !shell.settingsSheet.moving && !shell.navRail.moving, 3000),
+            () => {
+                const layer = shell.settingsSheet
+                smoke.check("rail: then it takes the whole pane and covers it (" + Math.round(layer.sheet.width) + ")",
+                            Math.abs(layer.sheet.width - layer.width) < 1 && layer.covers)
+                shell.navRail.expanded = false
+            },
+            () => waitUntil(() => !shell.settingsSheet.moving && !shell.navRail.moving, 3000),
+            () => {
+                const layer = shell.settingsSheet
+                smoke.check("rail: closing it, the sheet is beside the screen again",
+                            layer.beside && Math.abs(layer.sheet.width - layer.fullWidth) < 1)
+                shell.width = s.startWidth
+            },
+            400,
             // ---- the search
             () => { page.search.typeIntoSearch(qsTrId("settings.cache")) },
             300,
