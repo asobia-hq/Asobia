@@ -36,8 +36,12 @@
 //! **Budgets.** A pass takes at most [`PASS_REQUESTS`] requests and [`PASS_BYTES`] new
 //! bytes, both counted (and the bytes reserved, at the largest a picture may be) right
 //! before a real request goes out, after the cache, the failures' waits and the wait for a
-//! place are behind it: a picture that is not asked for costs nothing. A request's
-//! reservation is given back, down to the file's size, when it ends.
+//! place and the preparing of its file are behind it: a picture that is not asked for, or
+//! that a fault of this computer stops first, costs nothing. A request's reservation is
+//! given back, down to the file's real size, when it ends. A request that does not fit only
+//! because other requests are still out is not refused for good: it goes back in the line
+//! (without a place held) until they have given their reservations back; the pass is over
+//! only when what has already come leaves no room.
 //!
 //! **A set that does not fit the cache.** One URL named as a cover by one copy and a hero by
 //! another is a cover. Covers are pinned (the cache's trim never takes them); heroes are
@@ -183,11 +187,15 @@ impl StoreMedia {
         let hosts = hosts
             .into_iter()
             .filter(|host| !asobia_net::is_ipv4_host(host))
+            // The most hosts, counted after the filter: an address named first does not
+            // take the place of a name named later.
+            .take(asobia_plugin::MAX_MEDIA_HOSTS)
             .collect();
         lock(&self.hosts).insert(provider.to_owned(), hosts);
     }
 
-    fn mark_interrupted(&self, provider: &str) {
+    /// Remembers that `provider`'s pictures were not all asked for, to be resumed.
+    pub fn mark_interrupted(&self, provider: &str) {
         lock(&self.interrupted).insert(provider.to_owned());
     }
 
@@ -256,8 +264,9 @@ impl StoreMedia {
             })
     }
 
-    /// Downloads what `jobs` list and the cache lacks, for `provider`; the
-    /// number of pictures newly kept. Blocks until done: run it on a thread of
+    /// Downloads what `jobs` list and the cache lacks, for `provider`; the number of changes
+    /// to the cache, the pictures newly kept and the files the trim took away (not 0: what
+    /// the window shows may have changed). Blocks until done: run it on a thread of
     /// its own ([`StoreMedia::begin`]).
     pub fn fetch(&self, provider: &str, jobs: &[Job]) -> usize {
         if !self.allowed() {
@@ -330,71 +339,119 @@ impl StoreMedia {
                 set_bytes = set_bytes.saturating_add(len);
             }
         }
+        let evicted_before = loader.evicted();
         loader.pin(pinned);
         // The pinned set changed: the cache is trimmed to its size now, also when nothing
         // is to be fetched.
         loader.trim(None);
+        // What the pass changed in the cache besides what it kept: files the trim took away
+        // (the window may still hold the path of one).
+        let changed = |loader: &Pictures| (loader.evicted() - evicted_before) as usize;
         let work: Vec<(HttpsUrl, AssetKind)> = covers
             .into_iter()
             .map(|url| (url, AssetKind::Cover))
             .chain(heroes.into_iter().map(|url| (url, AssetKind::Hero)))
             .collect();
         if work.is_empty() {
-            return 0;
+            return changed(&loader);
         }
 
         let reserve = self.caps.full_bytes;
         let budget = Mutex::new(Budget {
             requests: 0,
-            reserved: 0,
+            taken: 0,
+            in_flight: 0,
             set_bytes,
         });
-        // A budget that ran out ends the pass for every worker.
-        let exhausted = AtomicBool::new(false);
+        let verdict = |kind: AssetKind| {
+            let used = lock(&budget);
+            if used.requests >= self.pass_requests
+                || used.taken.saturating_add(reserve) > self.pass_bytes
+                || used.set_bytes >= cache
+            {
+                // What has come already leaves no room: over for everyone.
+                Verdict::Done
+            } else if kind == AssetKind::Hero && used.set_bytes >= cache / 2 {
+                Verdict::Skip
+            } else if used
+                .taken
+                .saturating_add(used.in_flight)
+                .saturating_add(reserve)
+                > self.pass_bytes
+            {
+                // Room only if the requests still out give theirs back.
+                Verdict::Wait
+            } else {
+                Verdict::Go
+            }
+        };
+        // A budget that ran out, or a switch or a game, ends the pass for every worker.
+        let over = AtomicBool::new(false);
         let next = AtomicUsize::new(0);
+        // Pictures that had to wait for room: they go back in the line.
+        let again: Mutex<Vec<usize>> = Mutex::new(Vec::new());
         let kept = AtomicUsize::new(0);
         let worker = || {
             loop {
-                if exhausted.load(Ordering::Acquire) {
+                if over.load(Ordering::Acquire) {
                     break;
                 }
-                let at = next.fetch_add(1, Ordering::AcqRel);
+                let at = lock(&again)
+                    .pop()
+                    .unwrap_or_else(|| next.fetch_add(1, Ordering::AcqRel));
                 let Some((url, kind)) = work.get(at) else {
                     break;
                 };
                 if !self.allowed() {
                     self.mark_interrupted(provider);
+                    over.store(true, Ordering::Release);
                     break;
                 }
-                // Heroes stop at half the cache.
-                if *kind == AssetKind::Hero && lock(&budget).set_bytes >= cache / 2 {
-                    continue;
+                // A look before a place is taken (the gate below decides for good).
+                match verdict(*kind) {
+                    Verdict::Done => {
+                        over.store(true, Ordering::Release);
+                        break;
+                    }
+                    Verdict::Skip => continue,
+                    Verdict::Wait => {
+                        lock(&again).push(at);
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    Verdict::Go => {}
                 }
                 // Three at once across providers, not three per provider.
-                let Some(_place) = self.take_place() else {
+                let Some(place) = self.take_place() else {
                     break;
                 };
+                // Pinned before the file can exist: a neighbour's trim must not meet it
+                // unpinned between its arrival and the pin.
+                loader.pin_add(Pictures::stem(OWNER, url));
                 let reserved = std::cell::Cell::new(false);
-                // Asked right before the request, with the place already ours: the
-                // switch and the games once more, then the pass's budget, reserved.
+                let refused = std::cell::Cell::new(None);
+                // Asked right before the request, with the place ours and the file ready:
+                // the switch and the games once more, then the budget, for good.
                 let gate = || {
                     if !self.allowed() {
                         self.mark_interrupted(provider);
-                        exhausted.store(true, Ordering::Release);
+                        refused.set(Some(Verdict::Done));
+                        over.store(true, Ordering::Release);
                         return false;
                     }
-                    let mut used = lock(&budget);
-                    if used.requests >= self.pass_requests
-                        || used.reserved.saturating_add(reserve) > self.pass_bytes
-                        || used.set_bytes >= cache
-                    {
-                        exhausted.store(true, Ordering::Release);
-                        return false;
+                    match verdict(*kind) {
+                        Verdict::Go => {
+                            let mut used = lock(&budget);
+                            used.requests += 1;
+                            used.in_flight = used.in_flight.saturating_add(reserve);
+                            reserved.set(true);
+                            true
+                        }
+                        other => {
+                            refused.set(Some(other));
+                            false
+                        }
                     }
-                    used.requests += 1;
-                    used.reserved = used.reserved.saturating_add(reserve);
-                    reserved.set(true);
-                    true
                 };
                 let got = loader.get_with(
                     OWNER,
@@ -409,21 +466,28 @@ impl StoreMedia {
                     Ok(_) => loader.cached_len(OWNER, url, MediaSize::Full).unwrap_or(0),
                     Err(_) => 0,
                 };
-                {
+                if reserved.get() {
+                    // The reservation is given back, and what really came is counted.
                     let mut used = lock(&budget);
-                    if reserved.get() {
-                        // The reservation shrinks to the file's size (nothing, if none came).
-                        used.reserved = used.reserved.saturating_sub(reserve).saturating_add(len);
-                    }
-                    if got.is_ok() {
-                        used.set_bytes = used.set_bytes.saturating_add(len);
-                    }
+                    used.in_flight = used.in_flight.saturating_sub(reserve);
+                    used.taken = used.taken.saturating_add(len);
+                    used.set_bytes = used.set_bytes.saturating_add(len);
                 }
                 if got.is_ok() {
                     kept.fetch_add(1, Ordering::AcqRel);
-                    if *kind == AssetKind::Hero {
-                        loader.pin_add(Pictures::stem(OWNER, url));
+                }
+                // The place goes back before anything waits.
+                drop(place);
+                match refused.get() {
+                    Some(Verdict::Done) => {
+                        over.store(true, Ordering::Release);
+                        break;
                     }
+                    Some(Verdict::Wait) => {
+                        lock(&again).push(at);
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    _ => {}
                 }
             }
         };
@@ -447,7 +511,7 @@ impl StoreMedia {
             "store media ({provider}): {kept} of {} pictures kept",
             work.len()
         ));
-        kept
+        kept + changed(&loader)
     }
 
     /// A place among the [`WORKERS`] downloads of all providers, waited for
@@ -521,10 +585,32 @@ impl StoreMedia {
 struct Budget {
     /// Requests that went out.
     requests: usize,
-    /// New bytes: the files that came, and the largest a request in flight may bring.
-    reserved: u64,
+    /// New bytes that came.
+    taken: u64,
+    /// What the requests still out may yet bring, each at the largest a picture may be.
+    in_flight: u64,
     /// The bytes of the pass's pinned set in the cache: what was there, and what came.
     set_bytes: u64,
+}
+
+/// Whether a thing held by a weak hand is busy: when the thing is gone (the daemon is
+/// stopping) pictures are not asked for, as for a game running.
+pub fn busy_when_gone<T>(held: &std::sync::Weak<T>, busy: impl Fn(&T) -> bool) -> bool {
+    held.upgrade().is_none_or(|thing| busy(&thing))
+}
+
+/// What the budget says of one more request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// Go ahead.
+    Go,
+    /// Not now: the room is only held by requests still out.
+    Wait,
+    /// Not this one (a hero past half the cache).
+    Skip,
+    /// The pass is over: what has come leaves no room, or the requests are spent, or the
+    /// switch or a game stopped it.
+    Done,
 }
 
 /// One of the [`WORKERS`] places, given back when dropped.

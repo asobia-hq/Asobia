@@ -41,8 +41,11 @@ pub struct PluginManifest {
     pub media_hosts: Vec<String>,
 }
 
-/// The most media hosts a manifest may name.
+/// The most media hosts a plugin may have once the addresses are left out.
 pub const MAX_MEDIA_HOSTS: usize = 8;
+
+/// The most entries of `media_hosts` read at all, so a long list costs nothing.
+pub const MAX_MEDIA_HOSTS_READ: usize = 64;
 
 /// How the plugin runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,15 +77,16 @@ impl PluginManifest {
     }
 
     /// The hosts the plugin's pictures may be downloaded from, lower case:
-    /// the valid entries of `media_hosts` (see [`is_media_host`]), at most
-    /// [`MAX_MEDIA_HOSTS`]. An entry that is not a plain host name is left
-    /// out, never fixed.
+    /// the valid entries of `media_hosts` (see [`is_media_host`]), the first
+    /// [`MAX_MEDIA_HOSTS_READ`] of them. An entry that is not a plain host name
+    /// is left out, never fixed. The daemon drops the addresses among them and
+    /// keeps the first [`MAX_MEDIA_HOSTS`] that are left (`StoreMedia::set_hosts`).
     pub fn media_hosts(&self) -> Vec<String> {
         self.media_hosts
             .iter()
             .filter(|h| is_media_host(h))
             .map(|h| h.to_ascii_lowercase())
-            .take(MAX_MEDIA_HOSTS)
+            .take(MAX_MEDIA_HOSTS_READ)
             .collect()
     }
 
@@ -235,6 +239,9 @@ mod tests {
         .to_vec();
         assert_eq!(m.media_hosts(), ["cdn1.epicgames.com", "img.itch.zone"]);
         m.media_hosts = (0..20).map(|i| format!("h{i}.example.com")).collect();
-        assert_eq!(m.media_hosts().len(), MAX_MEDIA_HOSTS);
+        // All of them are read (up to a bound): the daemon applies the 8 after dropping addresses.
+        assert_eq!(m.media_hosts().len(), 20);
+        m.media_hosts = (0..200).map(|i| format!("h{i}.example.com")).collect();
+        assert_eq!(m.media_hosts().len(), MAX_MEDIA_HOSTS_READ);
     }
 }

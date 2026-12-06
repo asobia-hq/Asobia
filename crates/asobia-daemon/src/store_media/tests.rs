@@ -40,11 +40,17 @@ struct Cdn {
     running: AtomicUsize,
     most_running: AtomicUsize,
     slow: AtomicBool,
+    /// Runs when a request arrives, before it is answered.
+    on_get: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl Cdn {
     fn put(&self, url: &str, body: Vec<u8>) {
         self.files.lock().unwrap().insert(url.to_owned(), body);
+    }
+
+    fn during_get(&self, hook: Box<dyn Fn() + Send>) {
+        *self.on_get.lock().unwrap() = Some(hook);
     }
 
     fn asked(&self) -> Vec<String> {
@@ -55,6 +61,9 @@ impl Cdn {
 impl Fetch for Cdn {
     fn get(&self, url: &HttpsUrl, max: u64) -> Result<Vec<u8>, NetError> {
         self.asked.lock().unwrap().push(url.as_str().to_owned());
+        if let Some(hook) = self.on_get.lock().unwrap().as_ref() {
+            hook();
+        }
         let now = self.running.fetch_add(1, Ordering::AcqRel) + 1;
         self.most_running.fetch_max(now, Ordering::AcqRel);
         if self.slow.load(Ordering::Acquire) {
@@ -167,12 +176,25 @@ fn covers_are_asked_before_heroes() {
     }
     assert_eq!(s.media.fetch("epic", &jobs), 8);
     let asked = s.cdn.asked();
-    // Three run at once, so the order is by start: the first four starts are covers.
-    let first_four: Vec<&String> = asked.iter().take(4).collect();
+    // Three run at once, so the order of arrival is only by start: the first three requests
+    // are the three the workers took first, covers all (a hero is the fifth in the line, taken
+    // after a cover has been; two requests of neighbours may swap).
+    let first_three: Vec<&String> = asked.iter().take(3).collect();
     assert!(
-        first_four.iter().all(|u| u.ends_with("tall.jpg")),
+        first_three.iter().all(|u| u.ends_with("tall.jpg")),
         "{asked:?}"
     );
+    let covers_before_the_last_hero =
+        asked
+            .iter()
+            .rposition(|u| u.ends_with("wide.jpg"))
+            .map(|at| {
+                asked[..at]
+                    .iter()
+                    .filter(|u| u.ends_with("tall.jpg"))
+                    .count()
+            });
+    assert_eq!(covers_before_the_last_hero, Some(4), "{asked:?}");
 }
 
 #[test]
@@ -677,28 +699,39 @@ fn the_budget_in_bytes_is_reserved_before_the_request() {
 
 #[test]
 fn a_new_games_cover_makes_room_by_evicting_a_hero() {
-    // Room for four pictures of 1000: two games with a cover and a hero fill it.
+    // Room for four pictures of 1000, filled by hand: two games, a cover and a hero each,
+    // no matter what order a pass would have fetched them in.
     let (dir, cdn, media) = small(4000, 1000);
     let old: Vec<Job> = (0..2).map(|n| game(&cdn, n, true)).collect();
-    assert_eq!(media.fetch("epic", &old), 4);
+    let folder = dir.path().join("cache").join("store-media").join("epic");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (_, assets) in &old {
+        for a in assets {
+            let url = HttpsUrl::new(&a.url, &[HOST]).unwrap();
+            let name = format!("{}.jpg", Pictures::stem(OWNER, &url));
+            std::fs::write(folder.join(name), jpeg(1000)).unwrap();
+        }
+    }
     assert_eq!(files_under(dir.path(), "epic").len(), 4);
     // A third game is installed: its cover must come.
-    std::thread::sleep(Duration::from_millis(20));
     let mut all = old.clone();
     all.push(game(&cdn, 2, true));
     let kept = media.fetch("epic", &all);
-    assert!(kept >= 1, "{kept} kept");
+    assert!(kept >= 1, "{kept} changes");
     for (_, assets) in &all {
         assert!(
             media.picture("epic", assets, AssetKind::Cover).is_some(),
             "every cover is there"
         );
     }
-    let heroes = all
+    // The covers are 3000; one hero fits beside them, the other went to make room, and the
+    // new game's hero is not asked for (a hero stops at half the cache).
+    let heroes: Vec<bool> = all
         .iter()
-        .filter(|(_, a)| media.picture("epic", a, AssetKind::Hero).is_some())
-        .count();
-    assert!(heroes < 3, "a hero went to make room ({heroes} left)");
+        .map(|(_, a)| media.picture("epic", a, AssetKind::Hero).is_some())
+        .collect();
+    assert_eq!(heroes.iter().filter(|h| **h).count(), 1, "{heroes:?}");
+    assert!(!heroes[2], "the new game's hero was not fetched");
 }
 
 #[test]
@@ -734,7 +767,8 @@ fn the_cache_is_trimmed_when_the_pinned_set_changes_even_with_nothing_to_fetch()
     media.fetch("epic", &jobs);
     // One game goes: the pass for the other two has nothing to fetch, yet frees the third.
     let left = &jobs[..2];
-    media.fetch("epic", left);
+    let changed = media.fetch("epic", left);
+    assert!(changed > 0, "the trim took a file away: the pass says so");
     let files = files_under(dir.path(), "epic");
     assert!(files.len() <= 2, "{files:?}");
     for (_, assets) in left {
@@ -803,6 +837,93 @@ fn a_host_that_is_an_address_in_any_notation_is_dropped_from_a_providers_hosts()
         s.media.hosts_of("epic"),
         ["cdn1.epicgames.com", "images.0xface"]
     );
+}
+
+#[test]
+fn a_request_waiting_for_other_reservations_is_not_the_end_of_the_pass() {
+    // A picture may be 1000 bytes; a pass may take 2500; the pictures are 100. Two requests
+    // out hold 2000 in reserve, so a third waits for room, and goes on when they are back.
+    let (_dir, cdn, media) = small(1_000_000, 1000);
+    let media = media.with_pass_limits(100, 2500);
+    cdn.slow.store(true, Ordering::Release);
+    let jobs: Vec<Job> = (0..6)
+        .map(|n| {
+            let url = format!("https://{HOST}/s{n}.jpg");
+            cdn.put(&url, jpeg(100));
+            (format!("game{n}"), vec![asset(AssetKind::Cover, &url)])
+        })
+        .collect();
+    assert_eq!(
+        media.fetch("epic", &jobs),
+        6,
+        "all six, though never three at once"
+    );
+    assert!(
+        cdn.most_running.load(Ordering::Acquire) <= 2,
+        "reservations kept to two"
+    );
+}
+
+#[test]
+fn a_hero_in_flight_is_pinned_before_the_request_and_after() {
+    let (_dir, cdn, media) = small(1_000_000, 1000);
+    let url = format!("https://{HOST}/lone-hero.jpg");
+    cdn.put(&url, jpeg(300));
+    let jobs = vec![("a".to_owned(), vec![asset(AssetKind::Hero, &url)])];
+    let stem = Pictures::stem(OWNER, &HttpsUrl::new(&url, &[HOST]).unwrap());
+    let loader = media.loader("epic").unwrap();
+    let seen = Arc::new(AtomicBool::new(false));
+    let (probe, flag) = (Arc::clone(&loader), Arc::clone(&seen));
+    cdn.during_get(Box::new(move || {
+        // The request is out: the file is not there yet, and its name is already pinned.
+        flag.store(probe.is_pinned(&stem), Ordering::Release);
+    }));
+    assert_eq!(media.fetch("epic", &jobs), 1);
+    assert!(
+        seen.load(Ordering::Acquire),
+        "pinned while the request was out"
+    );
+}
+
+#[test]
+fn a_list_of_jobs_that_cannot_be_read_leaves_the_pass_to_be_resumed() {
+    let s = setup();
+    let store = Store::open(&s.dir.path().join("asobia.db")).unwrap();
+    let library = Arc::new(Library::new(
+        store.clone(),
+        Arc::new(FakeHost::new(HostOs::Windows)),
+    ));
+    library.set_store_media(Arc::clone(&s.media));
+    store.close().unwrap();
+    library.fetch_store_media("epic");
+    wait_for("the pass to end", || s.media.begin("epic").is_some());
+    assert_eq!(s.media.take_resumable(), ["epic"], "not lost");
+}
+
+#[test]
+fn a_thing_that_is_gone_counts_as_busy() {
+    let held = Arc::new(AtomicBool::new(false));
+    let weak = Arc::downgrade(&held);
+    assert!(!busy_when_gone(&weak, |b| b.load(Ordering::Acquire)));
+    held.store(true, Ordering::Release);
+    assert!(busy_when_gone(&weak, |b| b.load(Ordering::Acquire)));
+    drop(held);
+    assert!(
+        busy_when_gone(&weak, |_| false),
+        "the daemon is stopping: no downloads"
+    );
+}
+
+#[test]
+fn the_most_hosts_are_counted_after_the_addresses_are_left_out() {
+    let s = setup();
+    let mut hosts: Vec<String> = (1..=6).map(|n| format!("10.0.0.{n}")).collect();
+    hosts.extend((0..10).map(|n| format!("h{n}.example.com")));
+    s.media.set_hosts("epic", hosts);
+    let kept = s.media.hosts_of("epic");
+    assert_eq!(kept.len(), asobia_plugin::MAX_MEDIA_HOSTS);
+    assert!(kept.iter().all(|h| h.ends_with(".example.com")), "{kept:?}");
+    assert_eq!(kept[0], "h0.example.com");
 }
 
 #[test]

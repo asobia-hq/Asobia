@@ -393,7 +393,8 @@ decimal, octal or `0x` hex, one trailing dot ignored: `0x7f.0x1`, `1.0x1`,
 which the URL type of `asobia-net` and the daemon's list of a provider's hosts
 both use (the manifest type checks the shape only: `asobia-plugin` cannot see
 the network crate, which stays a leaf). A name with a number-looking label among
-names (`images.0xface`) is a name.
+names (`images.0xface`) is a name. At most 8 hosts a plugin may have are counted
+after the addresses are left out (the manifest type reads up to 64 entries).
 
 **Before third-party plugins** (their manifests are not in the daemon's code,
 as Steam's and Epic's are), two conditions: the hosts are shown to the user

@@ -605,6 +605,15 @@ impl Pictures {
         *self.pinned.lock().unwrap_or_else(|p| p.into_inner()) = stems;
     }
 
+    /// Whether the trim keeps the file named by `stem` (tests).
+    #[cfg(test)]
+    pub fn is_pinned(&self, stem: &str) -> bool {
+        self.pinned
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(stem)
+    }
+
     /// Keeps one more picture from the trim (a hero a pass has just taken in).
     pub fn pin_add(&self, stem: String) {
         self.pinned

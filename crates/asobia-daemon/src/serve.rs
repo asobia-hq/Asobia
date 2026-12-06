@@ -248,7 +248,7 @@ pub fn run_with_launch(
         // store media this closure; a strong one would be a ring that is never freed.
         let playing = Arc::downgrade(&launcher);
         store_media.set_busy(Arc::new(move || {
-            playing.upgrade().is_some_and(|launcher| launcher.busy())
+            crate::store_media::busy_when_gone(&playing, |launcher| launcher.busy())
         }));
     }
     // Taken before the first scan, so a change that lands during it is seen afterwards. The

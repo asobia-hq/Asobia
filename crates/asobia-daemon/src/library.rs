@@ -186,24 +186,34 @@ impl Library {
         };
         let library = Arc::clone(self);
         let named = provider.to_owned();
+        let remembered = Arc::clone(&media);
         // The pass moves into the thread; if the thread cannot start it is dropped with the
-        // closure, which gives the provider its next pass back.
-        let _ = std::thread::Builder::new()
+        // closure, which gives the provider its next pass back, and the pass is remembered
+        // to be started again, not lost.
+        let spawned = std::thread::Builder::new()
             .name("store media".into())
             .spawn(move || {
                 loop {
-                    let jobs = library.store_media_jobs(&named).unwrap_or_default();
-                    if media.fetch(&named, &jobs) > 0 {
-                        // The new files are in the covers of the next view.
-                        if library.refresh().is_ok() {
-                            media.announce();
+                    // A list of jobs that cannot be read is no list: nothing is fetched, and
+                    // the pass is remembered for the next try.
+                    match library.store_media_jobs(&named) {
+                        // Pictures kept, and files the trim took away, both change what the
+                        // window may show: the view is built again from what is in the cache.
+                        Ok(jobs) => {
+                            if media.fetch(&named, &jobs) > 0 && library.refresh().is_ok() {
+                                media.announce();
+                            }
                         }
+                        Err(_) => media.mark_interrupted(&named),
                     }
                     if !pass.again() {
                         break;
                     }
                 }
             });
+        if spawned.is_err() {
+            remembered.mark_interrupted(provider);
+        }
     }
 
     /// Starts again, for every provider whose pass stopped for the network switch or a game,

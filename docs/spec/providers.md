@@ -236,13 +236,20 @@ daemon does, and the provider's word is only a proposal:
   or `VP8X`); the sizes a store lists are not believed. The header must hold
   together: a JPEG frame's declared length fits its components, a PNG's `IHDR`
   is 13 bytes with a right CRC, a WebP's chunks lie inside the file and a
-  `VP8X` canvas has a frame after it; a picture whose header does not is not
+  `VP8X` canvas has a frame after it that fits in the canvas, a PNG has image
+  data, a JPEG's scan names no more components than its frame has; a picture whose header does not is not
   kept (and a file found in the cache that fails the same rule is taken
   away). A body whose `Content-Length` (as the HTTP library reads it) is over
   the size limit is refused before it is read;
 - a pass that stops for the switch or for a game is remembered, and goes on at
   the first poll of the library watch after pictures may be asked for again,
-  not at the next scan.
+  not at the next scan. A list of jobs that cannot be read, or a thread that
+  cannot start, leaves the pass remembered the same way. When a pass is
+  stopped by the daemon going away (the launcher is gone), pictures are not
+  asked for.
+- the pass's result tells whether the cache changed (a picture kept, or a file
+  the trim took away): the view is built again and the windows told, so none
+  keeps the path of a picture that is gone.
 
 The loader is `asobia-daemon`'s `store_media.rs`, built on the picture
 cache of `game.media` (`trailers/pictures.rs`): https only, the checks
@@ -256,17 +263,24 @@ installed copy that has them, not when a card is shown).
   changes (a file is named by its URL's hash) or the daemon restarts; a success
   ends the run; the table of failures gives up its oldest entry, one at a time,
   when it is full. A "too large" failure belongs to the limit it was asked with,
-  not to the URL: the same URL asked for in another size is not held back.
+  not to the URL: the same URL asked for in another size is not held back, and
+  a success clears the wait of every limit the file fits. A file found in the
+  cache that the size rule refuses is only looked at by readers; the ask that
+  fetches the picture takes it away, under the picture's lock.
 - **Budgets.** One pass of one provider takes at most 400 requests and
   128 MiB of new files. Both are counted right before a request goes out (after
-  the cache, the wait of a failure and the wait for a place), the bytes
-  reserved at the largest a picture may be and settled to the file's size: a
-  picture that is only waiting costs nothing.
+  the cache, the wait of a failure, the wait for a place and the preparing of
+  the file: a fault of this computer before that costs no request), the bytes
+  reserved at the largest a picture may be and settled to the file's real size.
+  A picture that does not fit only because other requests are still out goes
+  back in the line, without a place held, until they give their reservations
+  back; the pass is over when what has already come leaves no room.
 - **A set that does not fit the cache.** A URL named a cover by one copy and a
   hero by another is a cover. Covers are pinned: the trim of the cache never
   takes them. Heroes are pinned only while they fit beside the covers (those
   still to come counted at the largest size), the others can be evicted, so a
-  new game's cover always finds room. Past half the cache no hero is
+  new game's cover always finds room. The picture about to be asked for is
+  pinned before the request, so a neighbouring trim never meets it unpinned. Past half the cache no hero is
   downloaded, past all of it nothing is (pictures already in flight may pass it
   by at most two). The trim runs whenever the pinned set changes.
 - **Where the window's trust ends.** The daemon checks a file when it puts it
