@@ -3789,6 +3789,14 @@ import Asobia.App
                     // Hollow Bell Station: no cover, no hero, no logo, never played.
                     smoke.check("page without a hero, a logo or a cover: the game's colours and the title in words",
                                 d.detailsKnown && !d.coverFieldShown && d.titleText.visible && !d.logoImage.visible)
+                    // The title in words keeps to the logo's box: its drawn top stays a spacer
+                    // below the back button (it ran under it, the design review 06.12.2026).
+                    const t = d.titleText, b = d.backButton
+                    const titleTop = t.mapToItem(d, 0, t.height - t.contentHeight).y
+                    const backBottom = b.mapToItem(d, 0, b.height).y
+                    smoke.check("page: the title in words stays clear of the back button (top " + Math.round(titleTop)
+                                + ", button " + Math.round(backBottom) + ")",
+                                titleTop >= backBottom + Theme.space200 - 1 && t.contentHeight <= t.height + 1)
                     smoke.check("page: a game nobody played lists no accounts and no snapshots ("
                                 + d.accounts.length + ", " + d.snapshots + ")",
                                 !d.accountsShown && d.snapshots === 0)

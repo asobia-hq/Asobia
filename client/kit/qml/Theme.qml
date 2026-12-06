@@ -319,6 +319,7 @@ QtObject {
     readonly property real pageTitleSize: 44           // "Library" headline
     readonly property real gameTitleMinSize: 40        // game page title, small windows
     readonly property real gameTitleMaxSize: 76        // game page title, large windows
+    readonly property real gameTitleFitMinSize: 28     // game page title squeezed into a low hero
     // The game page's logo is sized by its area, its transparent margins cut off: as big as
     // the reference logo (286 x 145, the author's pick, 25.11.2026), within these limits (and
     // never wider than 45 % of the page).

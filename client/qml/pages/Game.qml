@@ -400,11 +400,12 @@ FocusScope {
                                                                             height - Theme.heroBelowRoom)))
             readonly property real infoW: Math.round(Math.min(560, width * 0.42))
             readonly property real logoW: Math.round(Math.min(440, width * 0.32))
-            // A lower hero (a short window, Theme.heroBelowRoom) has a smaller logo: it stays clear
-            // of the back button above it (the buttons and the meta line stand under it, with
-            // their spacers of 28 and 22 px).
+            // A lower hero (a short window, Theme.heroBelowRoom) has a smaller logo: it stays a
+            // spacer clear of the back button above it (the buttons and the meta line stand under
+            // it, with their spacers of 28 and 22 px). The title in words keeps to the same box
+            // (titleText), so it never runs under the button either.
             readonly property real logoH: Math.round(Math.max(64, Math.min(180, height * 0.19,
-                heroH * 0.92 - (28 + actions.height + 22 + meta.height) - (back.y + back.height + Theme.space100))))
+                heroH * 0.92 - (28 + actions.height + 22 + meta.height) - (back.y + back.height + Theme.space200))))
             readonly property real ledgerW: panes.supportingWidth
             // The light theme's art is a dark island: it ends in its own rounded edge instead of
             // fading into the light page, and what stands on it is light, as in the dark theme
@@ -1008,14 +1009,18 @@ FocusScope {
                                 Accessible.role: Accessible.Heading
                                 Accessible.name: detail.game ? detail.game.name : ""
                             }
+                            // The title in words fills the logo's box and no more: its size follows
+                            // the window's width, and where two lines of it would not fit the box
+                            // (a low hero), it shrinks until they do. It grew upwards out of the box
+                            // before and ran under the back button (the design review, 06.12.2026).
                             M3Text {
                                 id: titleText
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
+                                anchors.fill: parent
                                 visible: detail.detailsKnown && !logoBox.logoShown
                                 role: "displayLarge"
                                 sizeOverride: Math.round(Math.max(Theme.gameTitleMinSize, Math.min(Theme.gameTitleMaxSize, page.width * 0.045)))
+                                fontSizeMode: Text.Fit
+                                minimumPixelSize: Theme.gameTitleFitMinSize
                                 weight: Theme.weightGameTitle
                                 widthAxis: 112
                                 text: detail.game ? detail.game.name : ""
