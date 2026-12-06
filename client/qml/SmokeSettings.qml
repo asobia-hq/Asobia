@@ -43,6 +43,10 @@ Item {
     property bool reloaded: false
     property real startWidth: 0
     property string startLanguage: ""
+    // A binding that names a month and translates no words, like the History calendar's: it
+    // must follow a language switch too (Qt.locale(Format.localeName)).
+    readonly property string monthWitness: Qt.locale(Format.localeName).standaloneMonthName(8, Locale.ShortFormat)
+    property string monthBefore: ""
 
     Connections {
         target: s.prefs
@@ -614,6 +618,7 @@ Item {
                             && letters[3] === "E\u0301" && letters[4] === "\ud83d\ude00")
                 // ---- the language: the row opens a dialog with every language
                 s.titleBefore = qsTrId("nav.settings")
+                s.monthBefore = s.monthWitness
                 const lang = entryOf("ui.language")
                 smoke.check("language: the row shows the current one (" + lang.languageButton.label + ")",
                             lang !== null && lang.kind === "language"
@@ -662,6 +667,10 @@ Item {
                 smoke.check("language: Enter picks it, the dialog closes and the words change live",
                             !sheet.open && prefs.values["ui.language"] === picked
                             && qsTrId("nav.settings") !== s.titleBefore)
+                smoke.check("language: month names in bindings follow the switch (" + s.monthBefore + " -> "
+                            + s.monthWitness + ")",
+                            s.monthWitness === Qt.locale(picked).standaloneMonthName(8, Locale.ShortFormat)
+                            && s.monthWitness !== s.monthBefore)
                 smoke.check("language: the focus is back on the row, showing the choice",
                             lang !== null && lang.languageButton.activeFocus
                             && lang.languageButton.label === (picked === "ru" ? "Русский" : "English"))
@@ -669,7 +678,8 @@ Item {
             },
             400,
             () => {
-                smoke.check("language: back to the start language", qsTrId("nav.settings") === s.titleBefore)
+                smoke.check("language: back to the start language", qsTrId("nav.settings") === s.titleBefore
+                            && s.monthWitness === s.monthBefore)
                 click(entryOf("ui.language").languageButton)
             },
             400,

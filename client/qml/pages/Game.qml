@@ -72,7 +72,7 @@ FocusScope {
     // Brazil's), and the daemon picks by it.
     readonly property string tabLang: {
         const chosen = shell && shell.prefs ? shell.prefs.language : ""
-        const tag = (chosen !== "" ? chosen : Qt.locale().name).replace("_", "-")
+        const tag = (chosen !== "" ? chosen : Format.localeName).replace("_", "-")
         const primary = tag.split("-")[0].toLowerCase()
         if (["zh", "es", "pt"].indexOf(primary) >= 0)
             return tag
