@@ -356,6 +356,16 @@ Item {
                             && tl.y >= detail.heroItem.height * 0.9
                             && (pn.sideBySide ? Math.abs(tl.x + tl.width + pn.spacer - lg.x) < 0.5
                                               : lg.y >= tl.y + tl.height))
+                // Beside the tabs, the ledger's first row stands level with their labels (the
+                // design review: it started higher, beside the art).
+                if (pn.sideBySide) {
+                    const label = tabs.tabAt(0).labelItem, first = lg.children[1]
+                    // Where they settle (the opening's rise moves both for a moment).
+                    const labelMid = tl.y + label.mapToItem(tl.item, 0, label.height / 2).y
+                    const rowMid = lg.y + first.y + first.height / 2
+                    smoke.check("tabs: the ledger starts on the tabs' line (" + Math.round(labelMid) + ", "
+                                + Math.round(rowMid) + ")", Math.abs(labelMid - rowMid) <= 2)
+                }
                 smoke.check("tabs: a store's game opens on About", tabs.current === "about")
                 smoke.check("tabs: the tab row is one tab stop with the tab list role",
                             tabs.bar.activeFocusOnTab && tabs.bar.Accessible.role === Accessible.PageTabList
@@ -367,7 +377,12 @@ Item {
                 const ru = detail.tabLang === "ru"
                 smoke.check("tabs: the indicator stands under About", indicatorUnder(0))
                 smoke.check("about: the store's text in the window's language (" + detail.tabLang + ")",
-                            a.phase === "ready" && a.descriptionItem.text.indexOf(ru ? "выдуманная" : "made-up") >= 0)
+                            a.phase === "ready" && a.descriptionItem.full.indexOf(ru ? "выдуманная" : "made-up") >= 0)
+                // Shown short, it ends with a word and "…", never with a full stop before it.
+                smoke.check("about: a short description ends on a word (\"" + a.descriptionItem.text.slice(-24) + "\")",
+                            !a.descriptionCut || (a.descriptionItem.text.endsWith("…")
+                                                  && !/[.,;:!?]\s*…$/.test(a.descriptionItem.text)
+                                                  && a.descriptionItem.text.length < a.descriptionItem.full.length))
                 smoke.check("about: genres, makers and both requirements are shown",
                             a.info.genres.length === 3 && a.facts.length === 3 && a.requirementsItem.visible
                             && a.minLines.length === 5 && a.recLines.length === 5)
@@ -494,6 +509,12 @@ Item {
                             && h.chipRepeater.itemAt(1).selected && !h.chipRepeater.itemAt(0).selected)
                 smoke.check("calendar: the tiles follow the period (" + h.periodStats.count + ")",
                             h.periodStats.count === 40 && h.periodStats.total > s.weeksTotal)
+                // The chips stay on the leading edge whatever the period (the design review:
+                // they followed the grid's right edge and jumped about).
+                const firstChip = h.chipRepeater.itemAt(0)
+                smoke.check("calendar: the period's chips start on the leading edge ("
+                            + Math.round(firstChip.mapToItem(h.overviewItem, 0, 0).x) + ")",
+                            Math.abs(firstChip.mapToItem(h.overviewItem, 0, 0).x) < 0.5)
                 const bad = textsBehave(h)
                 smoke.check("calendar: the text stays inside the tabs" + (bad.length ? " (" + bad[0] + ")" : ""), bad.length === 0)
                 const played = h.cal.days.find(d => d.n > 0)
@@ -518,6 +539,12 @@ Item {
                 smoke.check("calendar: pointed at, a day says what was played (" + h.tipItem.text + ")",
                             h.calendarItem.hoverIndex === s.pick && h.tipItem.visible
                             && h.tipItem.text === h.dayText(h.cal.days[s.pick]))
+                // Its words never cover the months' names over the grid.
+                const tipBottom = h.tipItem.mapToItem(h.calendarItem, 0, h.tipItem.height).y
+                const tipTop = h.tipItem.mapToItem(h.calendarItem, 0, 0).y
+                smoke.check("calendar: a day's words stay clear of the months' names (" + Math.round(tipTop) + " to "
+                            + Math.round(tipBottom) + ")",
+                            tipBottom <= 0.5 || tipTop >= h.calendarItem.monthsH - 0.5)
                 // A click on the oldest played day: its sessions are past the first 30 listed.
                 const oldest = h.sessions[h.sessions.length - 1]
                 s.pickKey = h.dayKey(new Date(oldest.started_at))
@@ -880,7 +907,7 @@ Item {
                                         + " px of its pictures show on the first screen (" + Math.round(sc.height - ribbonTop)
                                         + " px, a long description of " + content("about").descriptionItem.lineCount + " lines)",
                                         head >= 0 && ribbonTop >= 0 && sc.height - ribbonTop >= carouselPeek
-                                        && content("about").descriptionItem.truncated)
+                                        && content("about").descriptionCut)
                         }
                         const bad = carouselBad()
                         smoke.check("layout " + tag + ": the carousel stands under the words and the ledger, across the "
@@ -1926,7 +1953,7 @@ smoke.check("viewer: its full picture is in, laid inside the window",
             () => {
                 const a = content("about")
                 smoke.check("hostile about: markup stays plain text", a.phase === "ready"
-                            && a.descriptionItem.text.indexOf("<b>") >= 0
+                            && a.descriptionItem.full.indexOf("<b>") >= 0
                             && a.descriptionItem.textFormat === Text.PlainText)
                 a.expanded = true
             },

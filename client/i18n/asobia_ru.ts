@@ -152,7 +152,7 @@
             <translation>Служба Asobia не отвечает, поэтому настройка сработает только в этом окне.</translation>
         </message>
         <message id="error.no_cache">
-            <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
+            <source>The Asobia service does not answer, so the downloaded trailers can't be counted or cleared now.</source>
             <translation>Служба Asobia не отвечает, поэтому скачанные трейлеры сейчас не посчитать и не удалить.</translation>
         </message>
         <message id="error.setting_invalid">
@@ -224,7 +224,7 @@
             <translation>Сохранения под защитой</translation>
         </message>
         <message id="soon.saves.body">
-            <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
+            <source>A copy of the saves before every launch, putting one back in one click and moving between computers through your own drive.</source>
             <translation>Копия перед каждым запуском, возврат в одно нажатие и перенос между компьютерами через твой собственный диск.</translation>
         </message>
         <message id="game.back">
@@ -276,7 +276,7 @@
             <translation>Аккаунты</translation>
         </message>
         <message id="game.ledger_count" numerus="yes">
-            <source>%n snapshot(s)</source>
+            <source>%n copies</source>
             <translation>
                 <numerusform>%n копия</numerusform>
                 <numerusform>%n копии</numerusform>
@@ -304,7 +304,7 @@
             </translation>
         </message>
         <message id="game.snapshots">
-            <source>Save snapshots</source>
+            <source>Copies of the saves</source>
             <translation>Копии сохранений</translation>
         </message>
         <message id="game.folder">
@@ -470,6 +470,10 @@
                 <numerusform>Фильтры, включено %n</numerusform>
                 <numerusform>Фильтры, включено %n</numerusform>
             </translation>
+        </message>
+        <message id="library.filter_off">
+            <source>Take this filter off</source>
+            <translation>Убрать этот фильтр</translation>
         </message>
         <message id="filters.title">
             <source>Filters</source>
@@ -756,7 +760,7 @@
             <translation>Сохранения</translation>
         </message>
         <message id="settings.saves.body">
-            <source>Snapshots and rollback</source>
+            <source>Copies and putting them back</source>
             <translation>Копии и возврат</translation>
         </message>
         <message id="settings.saves.soon">
@@ -764,7 +768,7 @@
             <translation>Скоро</translation>
         </message>
         <message id="settings.saves.soon.body">
-            <source>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</source>
+            <source>A copy before every launch, putting one back in one click and how long copies are kept will be set here. Nothing to set yet.</source>
             <translation>Здесь будут копия перед каждым запуском, возврат в одно нажатие и то, сколько хранить копии. Пока настраивать нечего.</translation>
         </message>
         <message id="settings.about">

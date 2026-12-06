@@ -150,8 +150,8 @@
             <translation>The Asobia service is not reachable, so the setting applies to this window only.</translation>
         </message>
         <message id="error.no_cache">
-            <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
-            <translation>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</translation>
+            <source>The Asobia service does not answer, so the downloaded trailers can't be counted or cleared now.</source>
+            <translation>The Asobia service does not answer, so the downloaded trailers can't be counted or cleared now.</translation>
         </message>
         <message id="error.setting_invalid">
             <source>This value does not fit the setting.</source>
@@ -222,8 +222,8 @@
             <translation>Saves under protection</translation>
         </message>
         <message id="soon.saves.body">
-            <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
-            <translation>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</translation>
+            <source>A copy of the saves before every launch, putting one back in one click and moving between computers through your own drive.</source>
+            <translation>A copy of the saves before every launch, putting one back in one click and moving between computers through your own drive.</translation>
         </message>
         <message id="game.back">
             <source>Back to the library</source>
@@ -274,10 +274,10 @@
             <translation>Accounts</translation>
         </message>
         <message id="game.ledger_count" numerus="yes">
-            <source>%n snapshot(s)</source>
+            <source>%n copies</source>
             <translation>
-                <numerusform>%n snapshot</numerusform>
-                <numerusform>%n snapshots</numerusform>
+                <numerusform>%n copy</numerusform>
+                <numerusform>%n copies</numerusform>
             </translation>
         </message>
         <message id="game.ledger_latest">
@@ -300,8 +300,8 @@
             </translation>
         </message>
         <message id="game.snapshots">
-            <source>Save snapshots</source>
-            <translation>Save snapshots</translation>
+            <source>Copies of the saves</source>
+            <translation>Copies of the saves</translation>
         </message>
         <message id="game.folder">
             <source>Game folder</source>
@@ -465,6 +465,10 @@
                 <numerusform>Filters, %n on</numerusform>
                 <numerusform>Filters, %n on</numerusform>
             </translation>
+        </message>
+        <message id="library.filter_off">
+            <source>Take this filter off</source>
+            <translation>Take this filter off</translation>
         </message>
         <message id="filters.title">
             <source>Filters</source>
@@ -750,16 +754,16 @@
             <translation>Saves</translation>
         </message>
         <message id="settings.saves.body">
-            <source>Snapshots and rollback</source>
-            <translation>Snapshots and rollback</translation>
+            <source>Copies and putting them back</source>
+            <translation>Copies and putting them back</translation>
         </message>
         <message id="settings.saves.soon">
             <source>Coming soon</source>
             <translation>Coming soon</translation>
         </message>
         <message id="settings.saves.soon.body">
-            <source>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</source>
-            <translation>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</translation>
+            <source>A copy before every launch, putting one back in one click and how long copies are kept will be set here. Nothing to set yet.</source>
+            <translation>A copy before every launch, putting one back in one click and how long copies are kept will be set here. Nothing to set yet.</translation>
         </message>
         <message id="settings.about">
             <source>About</source>

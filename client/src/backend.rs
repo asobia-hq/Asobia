@@ -3297,9 +3297,9 @@ impl qobject::Backend {
                     // The rows stay sorted by name, as `library_rows::rows` gives them; the
                     // shown rows' indices after it move up by one (the same games, so the
                     // model does not change).
-                    let at = r
-                        .rows
-                        .partition_point(|old| old.sort_title <= row.sort_title);
+                    let at = r.rows.partition_point(|old| {
+                        library_rows::name_order(&old.sort_title, &row.sort_title).is_le()
+                    });
                     r.rows.insert(at, row);
                     for shown in r.visible.iter_mut().filter(|i| **i >= at) {
                         *shown += 1;

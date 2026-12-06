@@ -2,7 +2,8 @@
 // What the game page draws over its art (and trailer), in one pass, dithered:
 //
 // 1. The spot under the logo, the buttons and the meta line: the art itself, blurred, in a
-//    soft ellipse around them (`blur` of it: 0 leaves the art as it is), with a veil of
+//    soft ellipse centred on the art's leading bottom corner that reaches past them (the page
+//    sets it, Game.qml spotCentre; `blur` of it: 0 leaves the art as it is), with a veil of
 //    `veilColor` over it (`veil`). Both amounts come from the app's src/hero_shade.rs: the blur
 //    only for art crowded with small sharp details, the veil only as strong as the text on it
 //    needs. The edge is long, most of a radius: a short one drew a box on light art.

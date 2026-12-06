@@ -33,6 +33,8 @@ FocusScope {
 
     visible: open || rise.value > 0.001 || fade.value > 0.002
     enabled: open
+    // Fading out after it closed: off already, but its buttons keep their look (kit Button).
+    readonly property bool modalClosing: !open && visible
 
     onOpenChanged: {
         if (open) {

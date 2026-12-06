@@ -3,13 +3,16 @@ import QtQuick.Shapes
 
 // M3 filter chip: 32 px, small corners, outline when off; when on it fills with secondary
 // container and a check mark springs in from the leading edge (the chip widens to make
-// room). A leading round picture (an account's avatar) takes the icon's place.
+// room). A leading round picture (an account's avatar) takes the icon's place, over the first
+// letter of its name (`monogram`) until it is decoded, or for good when there is none.
 Item {
     id: chip
 
     property string label: ""
     property string icon: ""        // leading icon while unselected (optional)
     property string avatar: ""     // leading round picture while unselected (optional, a file: URL)
+    property string monogram: ""   // the letter in its place while there is no picture (an account)
+    readonly property bool hasFace: avatar !== "" || monogram !== ""
     property bool selected: false
     signal toggled()
 
@@ -67,8 +70,8 @@ Item {
         x: 8
         anchors.verticalCenter: parent.verticalCenter
         height: 18
-        width: chip.icon !== "" || chip.avatar !== "" ? 18 : 18 * Math.max(0, sel.value)
-        clip: chip.icon === "" && chip.avatar === ""
+        width: chip.icon !== "" || chip.hasFace ? 18 : 18 * Math.max(0, sel.value)
+        clip: chip.icon === "" && !chip.hasFace
         Icon {
             anchors.centerIn: parent
             name: "check"
@@ -86,17 +89,36 @@ Item {
             scale: 1 - Math.max(0, Math.min(1, sel.value))
             color: Theme.contentSurfaceVariant
         }
-        // An account's face, fading out the way the icon does.
-        RoundedImage {
+        // An account's face, fading out the way the icon does: its picture, or the first
+        // letter of its name on a round tile (every account chip then starts alike).
+        Rectangle {
             anchors.centerIn: parent
-            visible: chip.avatar !== "" && sel.value < 0.99
-            source: chip.avatar
+            visible: chip.hasFace && sel.value < 0.99
             width: Theme.iconExtraSmall
             height: Theme.iconExtraSmall
-            radius: Theme.iconExtraSmall / 2
-            decodeWidth: Math.ceil(Theme.iconExtraSmall)
+            radius: width / 2
+            antialiasing: true
+            color: Theme.secondaryContainer
             scale: 1 - Math.max(0, Math.min(1, sel.value))
-            Accessible.ignored: true
+            M3Text {
+                anchors.centerIn: parent
+                visible: !face.shown
+                role: "labelSmall"
+                emphasized: true
+                text: chip.monogram
+                color: Theme.contentSecondaryContainer
+                Accessible.ignored: true
+            }
+            RoundedImage {
+                id: face
+                readonly property bool shown: status === Image.Ready
+                anchors.fill: parent
+                visible: chip.avatar !== ""
+                source: chip.avatar
+                radius: width / 2
+                decodeWidth: Math.ceil(Theme.iconExtraSmall)
+                Accessible.ignored: true
+            }
         }
     }
     M3Text {

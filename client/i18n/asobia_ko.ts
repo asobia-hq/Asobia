@@ -149,7 +149,7 @@
             <translation>Asobia 서비스에 연결할 수 없어서 이 설정은 이 창에만 적용돼요.</translation>
         </message>
         <message id="error.no_cache">
-            <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
+            <source>The Asobia service does not answer, so the downloaded trailers can't be counted or cleared now.</source>
             <translation>Asobia 서비스가 응답하지 않아서 트레일러 파일을 확인하거나 지울 수 없어요.</translation>
         </message>
         <message id="error.setting_invalid">
@@ -221,7 +221,7 @@
             <translation>세이브 데이터 보호</translation>
         </message>
         <message id="soon.saves.body">
-            <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
+            <source>A copy of the saves before every launch, putting one back in one click and moving between computers through your own drive.</source>
             <translation>실행 전 복사본, 클릭 한 번으로 되돌리기, 내 드라이브를 통한 컴퓨터 간 옮기기를 준비 중이에요.</translation>
         </message>
         <message id="game.back">
@@ -273,7 +273,7 @@
             <translation>계정</translation>
         </message>
         <message id="game.ledger_count" numerus="yes">
-            <source>%n snapshot(s)</source>
+            <source>%n copies</source>
             <translation>
                 <numerusform>복사본 %n개</numerusform>
             </translation>
@@ -297,7 +297,7 @@
             </translation>
         </message>
         <message id="game.snapshots">
-            <source>Save snapshots</source>
+            <source>Copies of the saves</source>
             <translation>세이브 복사본</translation>
         </message>
         <message id="game.folder">
@@ -745,7 +745,7 @@
             <translation>세이브 데이터</translation>
         </message>
         <message id="settings.saves.body">
-            <source>Snapshots and rollback</source>
+            <source>Copies and putting them back</source>
             <translation>복사본과 되돌리기</translation>
         </message>
         <message id="settings.saves.soon">
@@ -753,7 +753,7 @@
             <translation>곧 만나요</translation>
         </message>
         <message id="settings.saves.soon.body">
-            <source>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</source>
+            <source>A copy before every launch, putting one back in one click and how long copies are kept will be set here. Nothing to set yet.</source>
             <translation>실행 전 복사본, 클릭 한 번으로 되돌리기, 복사본 보관 기간을 여기서 설정하게 될 거예요. 아직 설정할 건 없어요.</translation>
         </message>
         <message id="settings.about">

@@ -400,11 +400,12 @@ FocusScope {
                                                                             height - Theme.heroBelowRoom)))
             readonly property real infoW: Math.round(Math.min(560, width * 0.42))
             readonly property real logoW: Math.round(Math.min(440, width * 0.32))
-            // A lower hero (a short window, Theme.heroBelowRoom) has a smaller logo: it stays clear
-            // of the back button above it (the buttons and the meta line stand under it, with
-            // their spacers of 28 and 22 px).
+            // A lower hero (a short window, Theme.heroBelowRoom) has a smaller logo: it stays a
+            // spacer clear of the back button above it (the buttons and the meta line stand under
+            // it, with their spacers of 28 and 22 px). The title in words keeps to the same box
+            // (titleText), so it never runs under the button either.
             readonly property real logoH: Math.round(Math.max(64, Math.min(180, height * 0.19,
-                heroH * 0.92 - (28 + actions.height + 22 + meta.height) - (back.y + back.height + Theme.space100))))
+                heroH * 0.92 - (28 + actions.height + 22 + meta.height) - (back.y + back.height + Theme.space200))))
             readonly property real ledgerW: panes.supportingWidth
             // The light theme's art is a dark island: it ends in its own rounded edge instead of
             // fading into the light page, and what stands on it is light, as in the dark theme
@@ -421,11 +422,15 @@ FocusScope {
                 epsilon: 0.001
                 target: page.island ? 1 : 0
             }
-            // Low enough that the art has faded out behind it (text over the art's last details
-            // read badly); on the island, below the art.
-            readonly property real ledgerTop: Math.round(detail.lerp(heroH * 0.95, heroH + 28, islandT))
-            // The tabs: clear of the meta line and of the art's end, beside the ledger.
-            readonly property real tabsTop: Math.round(Math.max(heroH * 0.92 + 36, ledgerTop - 10))
+            // The tabs: clear of the meta line, and low enough that the art has faded out behind
+            // the ledger beside them (text over the art's last details read badly); on the
+            // island, below the art.
+            readonly property real tabsTop: Math.round(Math.max(heroH * 0.92 + 36,
+                                                                detail.lerp(heroH * 0.95, heroH + 28, islandT) - 9))
+            // The ledger on the tabs' line: its first row's words level with the tabs' labels
+            // (the tab row is 48 high, a ledger row 30). It started higher in the dark theme,
+            // beside the art (the design review, 06.12.2026).
+            readonly property real ledgerTop: tabsTop + (48 - ledger.rowH) / 2
             // The ledger reflowed: under the tabs' content, one spacer below it.
             readonly property real ledgerBelowY: Math.round(tabsTop + tabsLoader.height + panes.spacer)
             // A reflow moves the ledger to its new place on a spring (at once with less
@@ -504,10 +509,17 @@ FocusScope {
             }
 
             // ---- the spot under the logo, the buttons and the meta line (fades below)
-            // Their box on the hero, and the spot's: a little larger, its soft edge beyond.
+            // Their box on the hero. The spot is a soft shade that grows out of the hero's
+            // leading bottom corner, as the art's own light falls off there: its core an ellipse
+            // centred on that corner, its radii a little past the box's far corner (the box padded
+            // by Theme.heroSpotPad, the radii Theme.heroSpotReach of that), its soft edge beyond.
+            // An ellipse around the text itself floated on the art as a dark blot, which read as
+            // dirt on light art (the design review, 06.12.2026).
             readonly property rect infoBox: Qt.rect(info.x, info.y, Math.max(logoBox.width, actions.width, meta.width), info.height)
-            readonly property rect spotBox: Qt.rect(infoBox.x - Theme.heroSpotPad, infoBox.y - Theme.heroSpotPad,
-                                                    infoBox.width + 2 * Theme.heroSpotPad, infoBox.height + 2 * Theme.heroSpotPad)
+            readonly property point spotCentre: Qt.point(0, heroH)
+            readonly property size spotHalf: Qt.size(
+                Math.max(1, (infoBox.x + infoBox.width + Theme.heroSpotPad) * Theme.heroSpotReach),
+                Math.max(1, (heroH - infoBox.y + Theme.heroSpotPad) * Theme.heroSpotReach))
             // The art as painted (cropped to fill the hero): its size and its top-left corner.
             readonly property real artW: Math.max(1, heroImage.paintedWidth)
             readonly property real artH: Math.max(1, heroImage.paintedHeight)
@@ -560,12 +572,12 @@ FocusScope {
                     box = Qt.rect(left, top, Math.max(box.x + box.width, info.x + logoBox.x + titleText.contentWidth) - left,
                                   box.y + box.height - top)
                 }
-                const sb = spotBox
+                const c = spotCentre, r = spotHalf
                 // The bottom fade where it settles (on the island: none).
                 const geometry = [(box.x - artX) / artW, (box.y - artY) / artH,
                                   (box.x + box.width - artX) / artW, (box.y + box.height - artY) / artH,
-                                  (sb.x + sb.width / 2 - artX) / artW, (sb.y + sb.height / 2 - artY) / artH,
-                                  sb.width / 2 / artW, sb.height / 2 / artH, Theme.heroSpotEdge,
+                                  (c.x - artX) / artW, (c.y - artY) / artH,
+                                  r.width / artW, r.height / artH, Theme.heroSpotEdge,
                                   box.y / fades.height, (box.y + box.height) / fades.height,
                                   island ? 2 : 0.5, island ? 3 : 0.97]
                 return detail.backend.heroShade(g.gameId, geometry, text, veilColour,
@@ -779,9 +791,9 @@ FocusScope {
                             ShaderEffectSource {
                                 id: spotSource
                                 readonly property rect area: {
-                                    const b = page.spotBox, e = Theme.heroSpotEdge
-                                    const cx = b.x + b.width / 2, cy = b.y + b.height / 2
-                                    const hx = b.width / 2 * e, hy = b.height / 2 * e
+                                    const e = Theme.heroSpotEdge
+                                    const cx = page.spotCentre.x, cy = page.spotCentre.y
+                                    const hx = page.spotHalf.width * e, hy = page.spotHalf.height * e
                                     const x0 = Math.max(0, Math.floor(cx - hx)), y0 = Math.max(0, Math.floor(cy - hy))
                                     const x1 = Math.min(hero.width, Math.ceil(cx + hx))
                                     const y1 = Math.min(hero.height, Math.ceil(cy + hy))
@@ -807,9 +819,8 @@ FocusScope {
                                 property vector4d spotRect: Qt.vector4d(spotSource.area.x + 1, spotSource.area.y,
                                                                         spotSource.area.width, spotSource.area.height)
                                 property size size: Qt.size(width, height)
-                                property point spotCenter: Qt.point(page.spotBox.x + 1 + page.spotBox.width / 2,
-                                                                    page.spotBox.y + page.spotBox.height / 2)
-                                property size spotHalf: Qt.size(page.spotBox.width / 2, page.spotBox.height / 2)
+                                property point spotCenter: Qt.point(page.spotCentre.x + 1, page.spotCentre.y)
+                                property size spotHalf: page.spotHalf
                                 property real spotEdge: Theme.heroSpotEdge
                                 property real blur: fades.blur
                                 property real veil: fades.veil
@@ -1008,14 +1019,18 @@ FocusScope {
                                 Accessible.role: Accessible.Heading
                                 Accessible.name: detail.game ? detail.game.name : ""
                             }
+                            // The title in words fills the logo's box and no more: its size follows
+                            // the window's width, and where two lines of it would not fit the box
+                            // (a low hero), it shrinks until they do. It grew upwards out of the box
+                            // before and ran under the back button (the design review, 06.12.2026).
                             M3Text {
                                 id: titleText
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
+                                anchors.fill: parent
                                 visible: detail.detailsKnown && !logoBox.logoShown
                                 role: "displayLarge"
                                 sizeOverride: Math.round(Math.max(Theme.gameTitleMinSize, Math.min(Theme.gameTitleMaxSize, page.width * 0.045)))
+                                fontSizeMode: Text.Fit
+                                minimumPixelSize: Theme.gameTitleFitMinSize
                                 weight: Theme.weightGameTitle
                                 widthAxis: 112
                                 text: detail.game ? detail.game.name : ""
@@ -1149,6 +1164,7 @@ FocusScope {
                                 delegate: LedgerRow {
                                     required property var modelData
                                     avatar: modelData.avatar || ""
+                                    monogram: Format.firstLetter(label)
                                     label: modelData.name !== "" ? modelData.name : qsTrId("game.account_unnamed")
                                     value: modelData.played
                                            ? Format.playtime(modelData.playtime)
@@ -1172,7 +1188,7 @@ FocusScope {
                                 height: 26
                                 role: "labelMedium"
                                 color: Theme.contentSurfaceVariant
-                                //% "Save snapshots"
+                                //% "Copies of the saves"
                                 text: qsTrId("game.snapshots")
                                 Accessible.role: Accessible.Heading
                                 Accessible.name: text
@@ -1184,7 +1200,7 @@ FocusScope {
                             // No copies yet: the protection line above already says so.
                             LedgerRow {
                                 visible: detail.snapshots > 0
-                                //% "%n snapshot(s)"
+                                //% "%n copies"
                                 label: qsTrId("game.ledger_count", detail.snapshots)
                                 value: ""
                             }
@@ -1465,28 +1481,50 @@ FocusScope {
         id: row
         property string label: ""
         property string value: ""
-        // An account's avatar (a `file:` URL), shown round before the label.
+        // An account's avatar (a `file:` URL) and the first letter of its name, shown round
+        // before the label: the letter where there is no picture (as in the settings), so every
+        // account's name starts on the same line (the design review, 06.12.2026).
         property string avatar: ""
+        property string monogram: ""
+        readonly property bool hasFace: avatar !== "" || monogram !== ""
         width: parent ? parent.width : 0
         height: 30
         Accessible.role: Accessible.StaticText
         Accessible.name: value !== "" ? label + ": " + value : label
-        // The account's face, when the daemon has it; the name says it too.
-        RoundedImage {
+        // The account's face; the name says it too.
+        Rectangle {
             id: face
-            visible: row.avatar !== ""
+            visible: row.hasFace
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.iconSmall
             height: Theme.iconSmall
-            radius: Theme.iconSmall / 2
-            source: row.avatar
-            decodeWidth: Math.ceil(Theme.iconSmall)
-            Accessible.ignored: true
+            radius: width / 2
+            antialiasing: true
+            color: Theme.secondaryContainer
+            M3Text {
+                anchors.centerIn: parent
+                visible: !picture.shown
+                role: "labelSmall"
+                emphasized: true
+                text: row.monogram
+                color: Theme.contentSecondaryContainer
+                Accessible.ignored: true
+            }
+            RoundedImage {
+                id: picture
+                readonly property bool shown: status === Image.Ready
+                anchors.fill: parent
+                visible: row.avatar !== ""
+                radius: width / 2
+                source: row.avatar
+                decodeWidth: Math.ceil(Theme.iconSmall)
+                Accessible.ignored: true
+            }
         }
         M3Text {
             anchors.left: parent.left
-            anchors.leftMargin: row.avatar !== "" ? face.width + 8 : 0
+            anchors.leftMargin: row.hasFace ? face.width + 8 : 0
             anchors.right: valueText.left
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter

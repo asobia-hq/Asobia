@@ -1004,6 +1004,8 @@ Item {
             if (smoke.fake === "fail" && !smoke.retried) {
                 smoke.check("failure reported: status " + b.status, b.status === "failed")
                 smoke.check("failure shown on the page with Try again", smoke.page.failureShown)
+                smoke.check("failure: no \"0 games\", no sorting and no filters over the note",
+                            smoke.page.loadFailed && !smoke.page.filtersButton.visible)
                 smoke.check("failure told in words, not as a key",
                             Format.errorKind(b.errorKind) !== b.errorKind && Format.errorKind(b.errorKind) !== "")
                 smoke.check("scrollbar: none while nothing scrolls", !smoke.page.scrollBar.visible)
@@ -1190,10 +1192,25 @@ Item {
                 smoke.check("installed filter hides games: " + b.count, b.count > 0 && b.count < b.total)
                 smoke.check("the Filters button counts the filters in force: badge " + smoke.page.filtersButton.badge,
                             smoke.page.filtersButton.badge === "1")
-                smoke.shell.resetFilters()
+                {
+                    // The filter in force stands beside the button as a chip; a click on it
+                    // takes the filter off.
+                    const shown = smoke.page.activeFilters
+                    const item = shown && shown.count === 1 ? shown.itemAt(0) : null
+                    smoke.check("the filter in force is a chip beside the button ("
+                                + (item ? item.chip.label : "none") + ")",
+                                item !== null && item.chip.selected && item.chip.label === qsTrId("filters.installed"))
+                    if (item !== null)
+                        item.chip.toggled()
+                    else
+                        smoke.shell.resetFilters()
+                }
                 break
             case 7:
-                smoke.check("reset shows all games again", b.count === b.total)
+                smoke.check("its chip took the filter off: all games again, no chip (" + b.count + " of " + b.total + ")",
+                            b.count === b.total && smoke.shell.filters.length === 0
+                            && smoke.page.activeFilters !== null && smoke.page.activeFilters.count === 0)
+                smoke.shell.resetFilters()
                 smoke.shell.openDetail(grid.itemAtIndex(0))
                 break
             case 8: {
@@ -2511,8 +2528,22 @@ import Asobia.App
                     smoke.check("launch: nothing starts before the answer",
                                 smoke.shell.playStateOf("local-0193a5e2-0001") === "idle")
                     smoke.shot("-launch-no-saves")
+                    return undefined
+                },
+                // The picture is taken on the next frame: the answer waits for it (clicked at
+                // once, the picture caught the dialog closing, its buttons greyed out).
+                300,
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
                     sawStarting = false
                     sheet.goButton.clicked()
+                    // On its way out the dialog takes no clicks, but its buttons keep their
+                    // colours (greyed out, Launch looked unavailable: the design review).
+                    smoke.check("launch: the closing question's buttons are off but keep their look",
+                                !sheet.open && !sheet.goButton.enabled && sheet.goButton.looksEnabled
+                                && sheet.cancelButton.looksEnabled)
                     return waitFor(() => {
                         sawStarting = sawStarting || smoke.shell.playStateOf("local-0193a5e2-0001") === "launching"
                         return smoke.shell.playStateOf("local-0193a5e2-0001") === "running"
@@ -2563,6 +2594,13 @@ import Asobia.App
                                 && sheet.body().indexOf("2") >= 0 && sheet.body().indexOf("Saltwind Harbor") >= 0
                                 && sheet.goButton.label === qsTrId("launch.go"))
                     smoke.shot("-launch-incomplete")
+                    return undefined
+                },
+                300,
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
                     // The keyboard's way out: Esc keeps everything as it was.
                     Theme.keyboard = true
                     sheet.focusFirst()
@@ -3789,6 +3827,14 @@ import Asobia.App
                     // Hollow Bell Station: no cover, no hero, no logo, never played.
                     smoke.check("page without a hero, a logo or a cover: the game's colours and the title in words",
                                 d.detailsKnown && !d.coverFieldShown && d.titleText.visible && !d.logoImage.visible)
+                    // The title in words keeps to the logo's box: its drawn top stays a spacer
+                    // below the back button (it ran under it, the design review 06.12.2026).
+                    const t = d.titleText, b = d.backButton
+                    const titleTop = t.mapToItem(d, 0, t.height - t.contentHeight).y
+                    const backBottom = b.mapToItem(d, 0, b.height).y
+                    smoke.check("page: the title in words stays clear of the back button (top " + Math.round(titleTop)
+                                + ", button " + Math.round(backBottom) + ")",
+                                titleTop >= backBottom + Theme.space200 - 1 && t.contentHeight <= t.height + 1)
                     smoke.check("page: a game nobody played lists no accounts and no snapshots ("
                                 + d.accounts.length + ", " + d.snapshots + ")",
                                 !d.accountsShown && d.snapshots === 0)
@@ -4804,6 +4850,13 @@ import Asobia.App
                                     ok && sheet.mode === "no_saves" && sheet.noSavesButton.visible
                                     && sheet.noSavesButton.label === qsTrId("game.no_saves"))
                         smoke.shot("-launch-no-saves-choice")
+                    },
+                    // The picture first (it is taken on the next frame), then the answer.
+                    300,
+                    () => {
+                        if (!ready)
+                            return
+                        const sheet = shell.launchSheet
                         sawStarting = false
                         sheet.noSavesButton.clicked()
                         return waitFor(() => {

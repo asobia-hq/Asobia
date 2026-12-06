@@ -363,8 +363,41 @@ pub fn rows(games: &[GameSummary]) -> (Vec<Row>, usize) {
         .map(Row::new)
         .collect();
     let duplicates = games.len() - rows.len();
-    rows.sort_by(|a, b| a.sort_title.cmp(&b.sort_title));
+    rows.sort_by(|a, b| name_order(&a.sort_title, &b.sort_title));
     (rows, duplicates)
+}
+
+/// The order of two sort titles as a person sorts names: a run of digits counts as the number
+/// it is, so "Garden 2" comes before "Garden 10" and "102" before "1014" (a plain comparison put
+/// part 10 before part 2, the design review 06.12.2026). Equal numbers written differently
+/// ("7" and "007") fall back to the plain comparison, so the order is total and stable.
+pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a, b);
+    while let (Some(cx), Some(cy)) = (x.chars().next(), y.chars().next()) {
+        if cx.is_ascii_digit() && cy.is_ascii_digit() {
+            let run_x = x.len() - x.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let run_y = y.len() - y.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let (num_x, num_y) = (
+                x[..run_x].trim_start_matches('0'),
+                y[..run_y].trim_start_matches('0'),
+            );
+            // More digits (leading zeros left out) is a bigger number; as many, the digits say.
+            let order = num_x.len().cmp(&num_y.len()).then_with(|| num_x.cmp(num_y));
+            if order != Ordering::Equal {
+                return order;
+            }
+            x = &x[run_x..];
+            y = &y[run_y..];
+        } else {
+            if cx != cy {
+                return cx.cmp(&cy);
+            }
+            x = &x[cx.len_utf8()..];
+            y = &y[cy.len_utf8()..];
+        }
+    }
+    x.len().cmp(&y.len()).then_with(|| a.cmp(b))
 }
 
 /// The filters of the library: flags ([`FILTER_INSTALLED`], [`FILTER_RECENT`],
@@ -719,6 +752,44 @@ mod tests {
     use asobia_rpc::methods::GameId;
     use asobia_rpc::methods::library::GameAccount;
     use jiff::Timestamp;
+
+    #[test]
+    fn names_sort_with_numbers_as_numbers() {
+        let mut names = vec![
+            "clockwork garden 1014",
+            "clockwork garden 102",
+            "clockwork garden 2",
+            "clockwork garden",
+            "clockwork garden 10",
+            "clockwork garden 007",
+            "clockwork garden 7",
+            "ёлка 2",
+            "ёлка 10",
+            "a2b10",
+            "a2b9",
+        ];
+        names.sort_by(|a, b| name_order(a, b));
+        assert_eq!(
+            names,
+            [
+                "a2b9",
+                "a2b10",
+                "clockwork garden",
+                "clockwork garden 2",
+                "clockwork garden 007",
+                "clockwork garden 7",
+                "clockwork garden 10",
+                "clockwork garden 102",
+                "clockwork garden 1014",
+                "ёлка 2",
+                "ёлка 10",
+            ]
+        );
+        // A total order: equal only for the same text.
+        assert_eq!(name_order("x 7", "x 007"), name_order("x 7", "x 007"));
+        assert_ne!(name_order("x 7", "x 007"), std::cmp::Ordering::Equal);
+        assert_eq!(name_order("x 7", "x 7"), std::cmp::Ordering::Equal);
+    }
 
     fn game(
         id: &str,

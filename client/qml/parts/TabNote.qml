@@ -47,8 +47,12 @@ Item {
         y: 4
         width: Math.max(0, note.width - x)
         spacing: 4
+        // The title is a heading, not running text: it may run past the sentence's reading
+        // width, up to the tab's own width, to stay one line (it left a lone last word on a
+        // line of its own, "yet", the design review 06.12.2026). Longer still, it wraps.
         M3Text {
-            width: parent.width
+            readonly property real room: Math.max(parent.width, (note.parent ? note.parent.width : note.width) - note.x - texts.x)
+            width: implicitWidth <= room ? implicitWidth : parent.width
             role: "titleLarge"
             text: note.title
             wrapMode: Text.Wrap

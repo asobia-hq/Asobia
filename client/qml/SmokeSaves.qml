@@ -92,6 +92,12 @@ Item {
                             + shell.snackbar.message + ")",
                             page.steamWait !== null && page.steamWait.files === 1
                             && shell.snackbar.message === qsTrId("saves.close_steam"))
+                // The message stands at the bottom leading corner, clear of the rows' trailing
+                // buttons (in the middle it lay on "Put back", the design review 06.12.2026).
+                const bar = shell.snackbar
+                smoke.check("saves: the message stands at the bottom leading corner, clear of the rows' buttons",
+                            bar.shown && bar.mapToItem(null, 0, 0).x < shell.width / 2
+                            && bar.mapToItem(null, bar.width, 0).x <= shell.width / 2 + 280)
                 smoke.shot("-saves-steam")
                 page.retrySteam()
                 return waitUntil(() => page.plan !== null, 5000)
