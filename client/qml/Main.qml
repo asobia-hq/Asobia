@@ -30,9 +30,13 @@ Window {
     // platform is the exception: it grabs the scene, which needs the window shown (there, on no
     // screen), at its true size whatever the monitor; so are the settings sheet's probe and walk
     // (its window shortcuts need a shown window).
+    // ASOBIA_PROBE_HIDDEN=1 keeps the layout probe's window hidden on the offscreen platform too:
+    // with QT_QUICK_BACKEND=rhi its pictures are then the graphics API's (Backend.smokeGrab), at
+    // ASOBIA_WINDOW's size whatever the monitor, one per run (ASOBIA_PROBE_ONLY).
     visible: !(smoke && appBackend.env("ASOBIA_PROBE") !== "")
              || (["layout", "overlay", "overlaywalk"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0
-                 && Qt.platform.pluginName === "offscreen")
+                 && Qt.platform.pluginName === "offscreen"
+                 && !(appBackend.env("ASOBIA_PROBE") === "layout" && appBackend.env("ASOBIA_PROBE_HIDDEN") === "1"))
     color: Theme.surfaceContainer
     title: "Asobia"
 
@@ -343,13 +347,22 @@ Window {
         // whenever that card's row moves.
         const focusWas = activeFocusItem
         allowReflow()
+        // No current card while the rows are replaced. A reset keeps the old current index,
+        // and the grid then builds the cards around that row too, far from where it is going
+        // (a second view of cards, 40 or so, thrown away at once).
+        grid.currentIndex = -1
         sortChanging = true
         appBackend.setFilter(libraryPage.search.query, flagsOf(filters), storesOf(filters), accountsOf(filters), sort)
         sortChanging = false
         if (!onCards || focused) {
             const row = appBackend.indexOf(current)
+            // The grid follows the card by the jump below, not by the glide its current-card
+            // handler would start (it built the cards at the new place, went back to the
+            // old one, and the jump built them again).
+            grid.jumping = true
             if (row >= 0 && grid.currentIndex !== row)
                 grid.currentIndex = row
+            grid.jumping = false
         }
         // Lay the grid out now, so the cards that come into view know they arrive. The view
         // jumps: a glide through games of the old order would show nothing of the new one.
@@ -1100,7 +1113,7 @@ Window {
                         shape: "cookie12", icon: "cloud_sync",
                         //% "Saves under protection"
                         title: qsTrId("soon.saves.title"),
-                        //% "A snapshot before every launch, rollback in one click and moving between computers through your own drive."
+                        //% "A copy of the saves before every launch, putting one back in one click and moving between computers through your own drive."
                         body: qsTrId("soon.saves.body")
                     },
                 ]
@@ -1253,9 +1266,13 @@ Window {
                 }
             }
 
+            // At the bottom leading corner, on the page's margin, as M3 places it on a large
+            // screen: in the middle it lay over the trailing buttons of a row ("Put back" of a
+            // copy, the design review 06.12.2026), and rows keep their actions at their end.
             Snackbar {
                 id: snackbar
-                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.left: parent.left
+                anchors.leftMargin: pane.side
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 24
                 z: 60

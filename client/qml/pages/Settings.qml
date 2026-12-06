@@ -150,11 +150,21 @@ Item {
 
     // The languages the window speaks, in one list the language row and its dialog are built
     // from (parts/LanguageSheet.qml): "System" first, each language then in its own words.
-    // Adding a language is one entry here, and one value in the daemon's allowlist.
+    // Adding a language is one entry here, one value in the daemon's allowlist, one in `LANGUAGES` of
+    // src/main.rs and of build.rs, and its i18n/asobia_<code>.ts.
     readonly property var languages: [
         { value: "system", label: qsTrId("settings.theme.system") },
         { value: "en", label: "English" },
-        { value: "ru", label: "Русский" }
+        { value: "ru", label: "Русский" },
+        // The rest are machine drafts that wait for a native speaker's review (README.md,
+        // "Translations"). The codes are Qt locale names, the daemon's allowlist's too.
+        { value: "zh_CN", label: "简体中文" },
+        { value: "es", label: "Español" },
+        { value: "pt_BR", label: "Português (Brasil)" },
+        { value: "de", label: "Deutsch" },
+        { value: "fr", label: "Français" },
+        { value: "ja", label: "日本語" },
+        { value: "ko", label: "한국어" }
     ]
     // The quick picks of "My colour" (the row of kind "color"): hand-picked, well apart on
     // the hue wheel and mid in tone, so the Material 3 scheme each seeds stays calm and
@@ -367,14 +377,14 @@ Item {
                 id: "saves", icon: "cloud_sync", shape: "softBurst",
                 //% "Saves"
                 title: qsTrId("settings.saves"),
-                //% "Snapshots and rollback"
+                //% "Copies and putting them back"
                 supporting: qsTrId("settings.saves.body"),
                 rows: [
                     {
                         kind: "soon", icon: "cloud_sync",
                         //% "Coming soon"
                         title: qsTrId("settings.saves.soon"),
-                        //% "A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet."
+                        //% "A copy before every launch, putting one back in one click and how long copies are kept will be set here. Nothing to set yet."
                         supporting: qsTrId("settings.saves.soon.body"),
                         keywords: "saves snapshot backup rollback restore сейвы сохранения снимки копии бэкап откат возврат"
                     }
@@ -455,35 +465,10 @@ Item {
         ]
     }
 
-    // The first letter of a name for its monogram: a whole code point (an emoji is not cut
-    // in half) with the marks, selectors and joined characters that follow it (é, a skin
-    // tone, a family emoji), or a pair of regional indicators (a flag).
+    // The first letter of a name for its monogram (Format.firstLetter: one rule for every
+    // account's monogram in the window).
     function firstLetter(name) {
-        // Code points with their place in the UTF-16 text (no Array.from or regular
-        // expressions with the u flag: plain character codes work in every engine).
-        const points = []
-        for (let i = 0; i < name.length && points.length < 16; ) {
-            const hi = name.charCodeAt(i)
-            const lo = i + 1 < name.length ? name.charCodeAt(i + 1) : 0
-            const pair = hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff
-            points.push({ cp: pair ? (hi - 0xd800) * 0x400 + (lo - 0xdc00) + 0x10000 : hi, end: i + (pair ? 2 : 1) })
-            i += pair ? 2 : 1
-        }
-        if (points.length === 0)
-            return ""
-        const regional = cp => cp >= 0x1f1e6 && cp <= 0x1f1ff
-        const follows = cp => (cp >= 0x300 && cp <= 0x36f) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)
-                              || (cp >= 0x1f3fb && cp <= 0x1f3ff) || (cp >= 0xe0020 && cp <= 0xe007f)
-        let n = 1
-        if (regional(points[0].cp) && points.length > 1 && regional(points[1].cp)) {
-            n = 2
-        } else {
-            while (n < points.length && follows(points[n].cp)) {
-                // A joiner glues the next character on too.
-                n += points[n].cp === 0x200d && n + 1 < points.length ? 2 : 1
-            }
-        }
-        return name.substring(0, points[n - 1].end).toLocaleUpperCase()
+        return Format.firstLetter(name)
     }
 
     // Every word of the search is in the row (its words, its search words, its section).
@@ -696,6 +681,9 @@ Item {
             widthAxis: 112
             font.letterSpacing: Theme.pageTitleTracking
             width: parent.width
+            // A longer word ("Einstellungen") gets smaller type before it is cut.
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: Theme.pageTitleSize * 0.6
             elide: Text.ElideRight
             text: qsTrId("nav.settings")
             Accessible.role: Accessible.Heading

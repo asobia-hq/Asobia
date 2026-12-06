@@ -194,6 +194,8 @@ Item {
     }
 
     readonly property bool loadingShown: loading.visible
+    // The library could not be had, and there is nothing from before to show.
+    readonly property bool loadFailed: backend.status === "failed" && backend.total === 0
     readonly property bool failureShown: failure.visible
     readonly property bool noGamesShown: noGames.visible
 
@@ -203,6 +205,7 @@ Item {
     readonly property real headerHeight: cards.headerItem ? cards.headerItem.height : 0
     readonly property Item headerControls: cards.headerItem ? cards.headerItem.controls : null
     readonly property Item filtersButton: cards.headerItem ? cards.headerItem.filtersButton : null
+    readonly property Item activeFilters: cards.headerItem ? cards.headerItem.activeFilters : null
     // Add a game (parts/AddGame.qml): the system's file dialog for a program or a shortcut.
     readonly property Item addButton: cards.headerItem ? cards.headerItem.addButton : null
     readonly property alias noGamesState: noGames
@@ -348,6 +351,8 @@ Item {
         cellHeight: cardH + gap + 8
         model: page.backend
         reuseItems: true
+        // A sort change is moving the current card and the view by itself (Main.qml, setSort).
+        property bool jumping: false
         cacheBuffer: Math.round(cellHeight)
         boundsBehavior: Flickable.StopAtBounds
         // A drag or a flick of the grid takes over from a glide.
@@ -373,6 +378,7 @@ Item {
             id: header
             readonly property alias controls: controls
             readonly property alias filtersButton: filtersButton
+            readonly property alias activeFilters: activeFilters
             readonly property alias addButton: addButton
             width: page.width - 2 * page.side
             height: controls.y + controls.height + 36
@@ -395,8 +401,11 @@ Item {
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
                 }
+                // How many games: only once the library is known. While it loads, or when it
+                // could not be had, "0 games" said something untrue (the design review).
                 M3Text {
                     anchors.baseline: title.baseline
+                    visible: page.backend.total > 0 || page.backend.status === "ready"
                     role: "titleLarge"
                     color: Theme.contentSurfaceVariant
                     text: Format.games(page.backend.count)
@@ -407,7 +416,11 @@ Item {
                 y: 72
                 width: parent.width
                 spacing: 12
+                // Sorting and filters have nothing to work on when the library could not be
+                // had at all (its note below offers Try again).
                 ButtonGroup {
+                    visible: !page.loadFailed
+                    maxWidth: controls.width
                     options: [
                         //% "By name"
                         { icon: "sort_by_alpha", label: qsTrId("library.sort.name") },
@@ -423,6 +436,7 @@ Item {
                 // ones in force.
                 Button {
                     id: filtersButton
+                    visible: !page.loadFailed
                     variant: "tonal"
                     icon: "tune"
                     //% "Filters"
@@ -433,6 +447,40 @@ Item {
                                      ? qsTrId("library.filters_on", page.shell.filters.length)
                                      : label
                     onClicked: page.shell.openFilters()
+                }
+                // The filters in force, each a chip beside the button: they are seen without
+                // opening the sheet, and a click on one takes it off (a count on the button alone
+                // said which filters were on to nobody, the design review 06.12.2026).
+                Repeater {
+                    id: activeFilters
+                    model: page.loadFailed ? [] : page.shell.filters.map(key => page.shell.filterSheet.option(key))
+                                                                    .filter(o => o !== null)
+                    delegate: Item {
+                        id: activeFilter
+                        required property var modelData
+                        readonly property alias chip: chip
+                        // As tall as the buttons, the chip in its middle.
+                        width: chip.width
+                        height: 40
+                        FilterChip {
+                            id: chip
+                            anchors.verticalCenter: parent.verticalCenter
+                            selected: true
+                            label: activeFilter.modelData.label
+                            icon: activeFilter.modelData.icon
+                            avatar: activeFilter.modelData.avatar || ""
+                            monogram: activeFilter.modelData.monogram || ""
+                            //% "Take this filter off"
+                            Accessible.description: qsTrId("library.filter_off")
+                            onToggled: {
+                                const key = activeFilter.modelData.key
+                                // The chip goes with its filter: the keyboard goes back to the button.
+                                if (chip.activeFocus)
+                                    filtersButton.forceActiveFocus()
+                                page.shell.applyFilters(page.shell.filters.filter(k => k !== key))
+                            }
+                        }
+                    }
                 }
                 // A game of your own: a program or its shortcut (it can be dragged onto the
                 // window too, parts/AddGame.qml).
@@ -465,7 +513,7 @@ Item {
             const before = page.focusBefore
             if (currentItem && page.focusNow === currentItem && before && page.inHeader(before))
                 before.forceActiveFocus()
-            if (Theme.keyboard && currentItem && currentItem.activeFocus)
+            if (Theme.keyboard && !jumping && currentItem && currentItem.activeFocus)
                 ensureVisible(currentIndex)
         }
         // Scrolls the card at `i` into view on a spring, or at once with `jump`.

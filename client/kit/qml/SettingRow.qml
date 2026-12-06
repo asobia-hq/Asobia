@@ -30,6 +30,11 @@ Item {
     property string tone: "secondary"
     property string title: ""
     property string supporting: ""
+    // Shorter forms of `supporting`, best first: given, the line stays one line and shows the
+    // first form that fits (Qt's multi-length text), the last one cut with "…". For a line of
+    // facts whose last ones may go (a copy's: when, files, size); wrapped, its last word fell
+    // on a line of its own and rows stood at different heights (the design review, 06.12.2026).
+    property var supportingFits: []
     property string match: ""
     property bool first: true
     property bool last: true
@@ -170,7 +175,8 @@ Item {
             id: highlight
             readonly property int index: row.match.length > 0
                                          ? row.title.toLocaleLowerCase().indexOf(row.match.toLocaleLowerCase()) : -1
-            visible: index >= 0 && matched.advanceWidth > 0
+            // The match is drawn on the first line only (a wrapped title has none).
+            visible: index >= 0 && matched.advanceWidth > 0 && titleText.lineCount === 1
             x: Math.min(before.advanceWidth, titleText.width) - 2
             y: titleText.y + (titleText.height - height) / 2
             width: Math.min(matched.advanceWidth, titleText.width - x) + 4
@@ -183,6 +189,9 @@ Item {
             width: parent.width
             role: "titleMedium"
             text: row.title
+            // A longer language's title takes a second line before it is cut.
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
             elide: Text.ElideRight
         }
         M3Text {
@@ -191,9 +200,10 @@ Item {
             width: parent.width
             visible: row.supporting !== ""
             role: "bodyMedium"
-            text: row.supporting
+            text: row.supportingFits.length > 0 ? [row.supporting].concat(row.supportingFits).join("") : row.supporting
             color: Theme.contentSurfaceVariant
-            wrapMode: Text.WordWrap
+            wrapMode: row.supportingFits.length > 0 ? Text.NoWrap : Text.WordWrap
+            elide: row.supportingFits.length > 0 ? Text.ElideRight : Text.ElideNone
             lineHeightMode: Text.ProportionalHeight
             lineHeight: 1.15
         }

@@ -348,25 +348,33 @@ Item {
             opacity: Math.max(0, Math.min(1, tone.value))
             visible: opacity > 0.005
         }
-        StateLayer {
-            anchors.fill: undefined
-            x: container.x
-            y: container.y
-            width: container.width
-            height: container.height
-            radius: container.radius
-            color: Theme.contentSecondaryContainer
-            hovered: card.active && !card.keyboardCurrent
-            pressed: tap.pressed
-            pressX: tap.point.pressPosition.x - container.x
-            pressY: tap.point.pressPosition.y - container.y
-        }
-        FocusRing {
-            target: container
-            x: container.x - gap - thickness
-            y: container.y - gap - thickness
-            targetRadius: container.radius
-            shown: card.keyboardCurrent
+        // The ripple and the focus ring exist only while the card is lit, or fading out of it
+        // (a grid of a few dozen cards is made again on every sort change: what only a lit card
+        // shows is not made for the rest).
+        Loader {
+            active: card.lit || tone.value > 0.005 || tap.pressed
+            sourceComponent: Item {
+                StateLayer {
+                    anchors.fill: undefined
+                    x: container.x
+                    y: container.y
+                    width: container.width
+                    height: container.height
+                    radius: container.radius
+                    color: Theme.contentSecondaryContainer
+                    hovered: card.active && !card.keyboardCurrent
+                    pressed: tap.pressed
+                    pressX: tap.point.pressPosition.x - container.x
+                    pressY: tap.point.pressPosition.y - container.y
+                }
+                FocusRing {
+                    target: container
+                    x: container.x - gap - thickness
+                    y: container.y - gap - thickness
+                    targetRadius: container.radius
+                    shown: card.keyboardCurrent
+                }
+            }
         }
         // The mark of the card whose menu is open: the lit container outlined in the
         // primary colour.
@@ -440,33 +448,41 @@ Item {
                     epsilon: 0.003
                     target: quickTap.pressed ? 2 : (quick.hot ? 1 : 0)
                 }
-                RectangularShadow {
+                // What the button draws is made when it first shows (a hovered card), and
+                // dropped when it is gone again.
+                Loader {
                     anchors.fill: parent
-                    radius: width / 2
-                    offset.y: 3
-                    blur: 12
-                    color: Theme.alpha(Theme.shadow, 0.35)
-                }
-                MorphShape {
-                    anchors.fill: parent
-                    from: quickMorph.value <= 1 ? "circle" : "cookie9"
-                    to: quickMorph.value <= 1 ? "cookie9" : "sunny"
-                    progress: Math.max(0, quickMorph.value <= 1 ? quickMorph.value : quickMorph.value - 1)
-                    rotationDeg: quickMorph.value * 24
-                    color: Theme.primaryContainer
-                }
-                // Download instead of Play for a game that is not installed (the shell's play
-                // opens the store's download then).
-                Icon {
-                    anchors.centerIn: parent
-                    name: Format.playIcon(card.playState, card.installed)
-                    filled: true
-                    size: Theme.iconPlay
-                    color: Theme.contentPrimaryContainer
-                }
-                Tooltip {
-                    text: Format.playLabel(card.playState, card.installed)
-                    shown: quick.hot
+                    active: quick.visible
+                    sourceComponent: Item {
+                        RectangularShadow {
+                            anchors.fill: parent
+                            radius: width / 2
+                            offset.y: 3
+                            blur: 12
+                            color: Theme.alpha(Theme.shadow, 0.35)
+                        }
+                        MorphShape {
+                            anchors.fill: parent
+                            from: quickMorph.value <= 1 ? "circle" : "cookie9"
+                            to: quickMorph.value <= 1 ? "cookie9" : "sunny"
+                            progress: Math.max(0, quickMorph.value <= 1 ? quickMorph.value : quickMorph.value - 1)
+                            rotationDeg: quickMorph.value * 24
+                            color: Theme.primaryContainer
+                        }
+                        // Download instead of Play for a game that is not installed (the shell's play
+                        // opens the store's download then).
+                        Icon {
+                            anchors.centerIn: parent
+                            name: Format.playIcon(card.playState, card.installed)
+                            filled: true
+                            size: Theme.iconPlay
+                            color: Theme.contentPrimaryContainer
+                        }
+                        Tooltip {
+                            text: Format.playLabel(card.playState, card.installed)
+                            shown: quick.hot
+                        }
+                    }
                 }
             }
             // What the pointer hits: the button's resting circle, which neither pops nor

@@ -253,11 +253,23 @@ QtObject {
     }
     function when(time) {
         const d = new Date(time)
-        return Format.lastPlayed(d.getTime() / 1000) + ", " + d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
+        return Format.dateTime(Format.lastPlayed(d.getTime() / 1000), d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
     }
     function copyLine(copy) {
-        //% "%n file(s)"
-        let line = when(copy.created_at) + " · " + qsTrId("saves.files", copy.files) + " · " + Format.bytes(copy.bytes)
+        return copyLineOf(copy, true, true)
+    }
+    // The same line, shorter, for a narrow row: without the number of files, then without the
+    // size too (when it was made and a missing file always stay).
+    function copyLineFits(copy) {
+        return [copyLineOf(copy, false, true), copyLineOf(copy, false, false)]
+    }
+    function copyLineOf(copy, files, size) {
+        let line = when(copy.created_at)
+        if (files)
+            //% "%n file(s)"
+            line += " · " + qsTrId("saves.files", copy.files)
+        if (size)
+            line += " · " + Format.bytes(copy.bytes)
         if (!copy.complete)
             //% "some files are missing"
             line += " · " + qsTrId("saves.incomplete")

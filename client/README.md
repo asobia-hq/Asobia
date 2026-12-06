@@ -93,7 +93,7 @@ client/
                             the brand mark
     assets/fonts/           Roboto Flex (OFL-1.1), Material Symbols Rounded (Apache-2.0), subset
   assets/trailers/          synthetic trailers for the fake daemon and the smoke test
-  i18n/asobia_{en,ru}.ts    translations (strings are qsTrId ids)
+  i18n/asobia_<lang>.ts     translations (strings are qsTrId ids): en, ru, zh_CN, es, pt_BR, de, fr, ja, ko
   scripts/                  env.ps1, smoke.ps1, check-binary.ps1, update-translations.ps1,
                             make-trailers.ps1, frame-probe.ps1 (the Alt+Tab check)
 ```
@@ -168,8 +168,8 @@ daemon sends the path of the picture Steam keeps on disk, the window shows it as
 URL and accepts nothing else (no URLs, no network shares, no device names); a game without one
 gets the generated cover.
 
-Settings by environment: `ASOBIA_LANG=ru|en` (default: the system language; also what the
-language setting's "System" means), `ASOBIA_THEME=light|dark` (what the theme setting's
+Settings by environment: `ASOBIA_LANG=<code>` (a language of the list under "Translations", or
+`pseudo`; default: the system language; also what the language setting's "System" means), `ASOBIA_THEME=light|dark` (what the theme setting's
 "System" means; default: the system's), `ASOBIA_WINDOW=1280x800`, `ASOBIA_LOG=<file>` (log lines also go there),
 `ASOBIA_FRAME=system` (the system title bar instead of the window's own, Windows),
 `ASOBIA_WINDOW_AWAY=1` (the window far off-screen, cloaked and never activated: the frame
@@ -497,6 +497,16 @@ of the hidden window can come out without the Shapes (the buttons, the brand mar
 to keep. Set `ASOBIA_FAKE_COVERS` to the folder `smoke.ps1` makes (`smoke-covers-v1` in the
 build folder) for the heroes and logos.
 
+`ASOBIA_PROBE=layout` saves every page at `ASOBIA_WINDOW`'s size, at the top and scrolled
+(`-layout-library`, `-layout-saves`, `-layout-settings`, `-layout-game-about`, ... see
+`qml/Smoke.qml`). On the offscreen platform the window is "shown" there and grabbed with
+`grabToImage`; a pause after each picture keeps the next step (a scroll, a tab) out of it.
+`ASOBIA_PROBE_HIDDEN=1` keeps that window hidden instead, so with `QT_QUICK_BACKEND=rhi` each
+picture is the graphics API's (`Backend.smokeGrab`) at the exact size whatever the monitor:
+one picture per run (`ASOBIA_PROBE_ONLY`), as for `page`. Pictures of a hidden window are
+taken without its animations running, so a viewer or a dialog that opens with a motion is
+caught at its start: take those with the visible window.
+
 `ASOBIA_PROBE=video` and `ASOBIA_PROBE=videobench` (same environment) check clipped video on the
 GPU. The software renderer draws no video, and a grab of a hidden window makes a new graphics
 device every time, so these render `qml/VideoBench.qml` (four card-sized videos: at rest, lit,
@@ -514,12 +524,52 @@ width, card width, columns). With `QT_LOGGING_RULES=qt.scenegraph.time.renderloo
 its polish, sync and render times of the same frames. The offscreen platform renders in
 software: render times are higher than on a GPU, the JavaScript and layout work is the same.
 
+`ASOBIA_BENCH=sort` (with the big library: `ASOBIA_FAKE=big`) changes the sort again and again,
+with the keyboard on a card and with the mouse, and logs `bench sort <sort> <keyboard|mouse> <ms>`
+per change: what a change costs the person waiting. `ASOBIA_BENCH=parts` makes 100 of each part
+of a card (the cover, the play button, the ripple...) and logs `bench parts <part> <ms each>`
+(the figures include compiling the part's text, so read them against `nothing`): where a card's
+cost is. Cards are made again on every sort change (a reset), so what a card costs to make is
+what the change costs.
+
 ### Translations
 
 Strings in QML are `qsTrId("area.name")` with the English text in a `//%` comment above it.
 `scripts/update-translations.ps1` (Qt's `lupdate`) adds new ids to `i18n/*.ts`; translate them
 there. `build.rs` compiles the `.ts` files with Qt's `lrelease` into the exe. Both tools only
 run at build time.
+
+**Languages.** The first wave (decision of 22.11.2026): English (`en`, the source), Russian
+(`ru`), Simplified Chinese (`zh_CN`), Spanish (`es`, one text for Spain and Latin America:
+"tú", no regional words), Brazilian Portuguese (`pt_BR`), German (`de`), French (`fr`),
+Japanese (`ja`) and Korean (`ko`). The codes are Qt locale names, and the same ones the
+language setting stores (`ui.language`, the daemon's allowlist in
+`crates/asobia-rpc/src/methods/settings.rs`, `LANGUAGES` in `src/main.rs` and `build.rs`, the
+list in `qml/pages/Settings.qml`). A system language without a file of its own is found by its
+language (Portuguese outside Brazil reads `pt_BR`, Chinese outside Traditional reads `zh_CN`);
+else English. English is always installed under the chosen language, so a string that a file
+has not got yet shows in English, never as its id. The window's voice (informal "you": du,
+tu, tú, você, 你, and polite-friendly です/ます and 해요 forms) is in `AGENTS.md`.
+
+**Everything but English and Russian is a machine-made draft that needs review by a native
+speaker.** Each such file says so in a comment at its top. Fonts for Chinese, Japanese and
+Korean are not embedded: Qt falls back to the system's.
+
+**Dates, numbers, plurals.** Month and day names, times and numbers come from the locale
+(`Qt.locale()`, set with the language), plural forms from `%n` messages (the `.ts` file's
+`language` gives Qt the rule: one form for zh, ja and ko, two for de, es, fr, pt_BR, three for
+ru). The little that a locale cannot give, a date without a year in the language's order
+("6. Juni", "6 de junio", "6月6日") and a date joined with a time, is a translated pattern in
+Qt's date format (`format.pattern.*` ids, `qml/Format.qml`).
+
+**Pseudo-language.** `build.rs` makes `pseudo` from the English file: every word accented,
+a third longer, bracketed (`[Ĥéļļö ŵöŕļð ~~~]`), never offered in the window. The smoke test
+with `ASOBIA_LANG=pseudo` (`scripts/smoke.ps1 -Lang pseudo`) reads the texts of the window at
+each picture it takes (`qml/TextAudit.qml`) and fails on a text without brackets (a hard-coded
+string; the fake daemon's games and store text are named in `qml/Smoke.qml` as data), a text
+that spills or is cut, and reports a text that elides (`I18N ...` lines in the log). A new
+string only needs its English words: the id, `//%` comment and (for en) a line in
+`i18n/asobia_en.ts`.
 
 ## Changing the look live
 
@@ -642,7 +692,7 @@ What each one does:
 | Theme: System, Light, Dark | `Theme.setDark`; System follows the system's light or dark live (`Qt.styleHints.colorScheme`, or `ASOBIA_THEME`). The rail's theme button and Ctrl+T set it too. |
 | Window colour: Game cover, Asobia | the brand scheme always, or the game's colours as before |
 | Less motion | `Theme.reducedMotion` on top of the system's own setting (no shape morphs, no trailers) |
-| Language: System, English, Русский | live, without a restart: the new translation replaces the old and the QML engine evaluates every `qsTrId` again (`QQmlEngine::retranslate`, `cpp/translations.cpp`) |
+| Language: System and the nine languages of "Translations", each in its own words | live, without a restart: the new translation replaces the old and the QML engine evaluates every `qsTrId` again (`QQmlEngine::retranslate`, `cpp/translations.cpp`) |
 | Games that are not installed | the library hides them (`Backend.setLibraryBase`) |
 | A store account's switch | the library hides the games only hidden accounts have |
 | Trailers | `Theme.trailersOn` (`Theme.videoAllowed`) |

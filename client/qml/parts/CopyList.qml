@@ -82,6 +82,7 @@ Column {
                 tone: modelData.pinned ? "primary" : "secondary"
                 title: list.copies.kindTitle(modelData.kind) + (modelData.label ? " · " + modelData.label : "")
                 supporting: list.copies.copyLine(modelData)
+                supportingFits: list.copies.copyLineFits(modelData)
                 first: index === 0
                 last: index === list.copies.copies.length - 1
                 belowShown: asking
@@ -123,7 +124,7 @@ Column {
                               : (list.copies.plan.changes.length === 0
                                  //% "Your files already match this copy."
                                  ? qsTrId("saves.plan_nothing")
-                                 //% "I'll replace %1, add %2 and remove %3 file(s). First I'll make a copy of the saves as they are now, so you can always undo it."
+                                 //% "Files: %1 to replace, %2 to add, %3 to remove. First I'll make a copy of the saves as they are now, so you can always undo it."
                                  : qsTrId("saves.plan_text").arg(list.copies.plan.totals.replace)
                                    .arg(list.copies.plan.totals.add).arg(list.copies.plan.totals.remove))
                     }

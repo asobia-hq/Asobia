@@ -80,7 +80,33 @@ Item {
 
     // ASOBIA_SMOKE_SHOT=<file.png>: also save what the window shows (rendered offscreen),
     // with `suffix` added before ".png".
+    // The text audit of the pseudo-language (ASOBIA_LANG=pseudo, qml/TextAudit.qml): every
+    // picture the walk takes is also a moment to read the window's texts, so the audit sees
+    // every page and sheet the walk opens. Words that are the fake daemon's data are not the
+    // window's.
+    readonly property bool pseudo: backend.env("ASOBIA_LANG") === "pseudo"
+    TextAudit {
+        id: textAudit
+        log: line => smoke.backend.log(line)
+        // The fake daemon's games, accounts and store text (src/fake_daemon.rs, fake_tabs.rs),
+        // programs and licenses, the languages' own names, a key hint.
+        data: ["Steam", "Asobia", "Lantern Tide", "Paper Comet", "Saltwind", "Quiet Orbit", "Clockwork",
+               "Hollow Bell", "Moss and Iron", "Ninth Lighthouse", "Starfall", "Ember Tide", "Kitsune", "Mori",
+               "made-up", "Made-up", "Paper Lantern Works", "Adventure", "Indie", "Cozy", "Windows 1",
+               "Processor", "Memory", "Graphics", "GB RAM", "LGPL", "OFL", "Apache", "FFmpeg", "Roboto",
+               "Material", "Ctrl+", "English", "Espa", "Portugu", "Deutsch", "Fran"]
+        dataPatterns: [/^((Mon|Tues?|Wed(nes)?|Thu(rs)?|Fri|Sat(ur)?|Sun)[a-z]*,? )?(\d{1,2} )?(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(,? \d{4})?$/,
+                       /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/]
+    }
+    function auditText(state) {
+        const name = state === "" ? "-main" : state
+        const hard = textAudit.run(shell.contentItem, name)
+        check("i18n text " + name + " (" + hard + " hard findings)", hard === 0)
+    }
+
     function shot(suffix) {
+        if (pseudo)
+            auditText(suffix)
         const path = backend.env("ASOBIA_SMOKE_SHOT")
         if (path !== "")
             shell.contentItem.grabToImage(r => r.saveToFile(path.replace(/\.png$/, suffix + ".png")))
@@ -526,8 +552,13 @@ Item {
     Item {
         id: layoutProbe
         property var steps: []
-        readonly property bool soft: Qt.platform.pluginName === "offscreen"
+        readonly property bool soft: Qt.platform.pluginName === "offscreen" && smoke.backend.env("ASOBIA_PROBE_HIDDEN") !== "1"
         readonly property var detail: smoke.shell.gamePage
+        // A pause after each picture before the next step changes the page. On the offscreen
+        // platform grabToImage takes the picture at the next frame, after the step that follows
+        // it in the same turn (a scroll, a tab): without the pause the "top" pictures came out
+        // scrolled (06.12.2026).
+        readonly property int afterGrab: 300
         TextMetrics {
             id: probeMetrics
         }
@@ -584,7 +615,7 @@ Item {
         function gameTab(key) {
             return [
                 () => { detail.scroller.contentY = 0; detail.tab = key },
-                1500, () => grab("-layout-game-" + key),
+                1500, () => grab("-layout-game-" + key), layoutProbe.afterGrab,
                 () => scrollGame(),
                 700, () => grab("-layout-game-" + key + "-scrolled")
             ]
@@ -594,28 +625,28 @@ Item {
             Theme.reducedMotion = false
             const shell = smoke.shell
             steps = [
-                800, () => grab("-layout-library"),
+                800, () => grab("-layout-library"), layoutProbe.afterGrab,
                 () => { smoke.page.grid.contentY = smoke.page.scrollTop + 560 },
-                700, () => grab("-layout-library-scrolled"),
+                700, () => grab("-layout-library-scrolled"), layoutProbe.afterGrab,
                 () => { smoke.page.scrollToTop(); shell.navRail.navigate(1) },
                 1200, () => {
                     const sp = shell.savesPage
                     if (sp.games.length > 0)
                         sp.toggle(sp.games[0].game)
                 },
-                1500, () => grab("-layout-saves"),
+                1500, () => grab("-layout-saves"), layoutProbe.afterGrab,
                 () => {
                     const v = shell.savesPage.view
                     v.contentY = Math.max(0, Math.min(v.contentHeight - v.height, 360))
                 },
-                700, () => grab("-layout-saves-scrolled"),
+                700, () => grab("-layout-saves-scrolled"), layoutProbe.afterGrab,
                 () => shell.openSettings(),
-                1200, () => grab("-layout-settings"),
+                1200, () => grab("-layout-settings"), layoutProbe.afterGrab,
                 () => {
                     const v = shell.settingsPage.view
                     v.contentY = Math.max(0, Math.min(v.contentHeight - v.height, 700))
                 },
-                700, () => grab("-layout-settings-scrolled"),
+                700, () => grab("-layout-settings-scrolled"), layoutProbe.afterGrab,
                 () => { shell.closeSettings(); shell.navRail.navigate(0) },
                 900, () => {
                     detail.tab = "about"
@@ -973,6 +1004,8 @@ Item {
             if (smoke.fake === "fail" && !smoke.retried) {
                 smoke.check("failure reported: status " + b.status, b.status === "failed")
                 smoke.check("failure shown on the page with Try again", smoke.page.failureShown)
+                smoke.check("failure: no \"0 games\", no sorting and no filters over the note",
+                            smoke.page.loadFailed && !smoke.page.filtersButton.visible)
                 smoke.check("failure told in words, not as a key",
                             Format.errorKind(b.errorKind) !== b.errorKind && Format.errorKind(b.errorKind) !== "")
                 smoke.check("scrollbar: none while nothing scrolls", !smoke.page.scrollBar.visible)
@@ -1007,6 +1040,10 @@ Item {
                 pickerBench.begin()
             else if (b.env("ASOBIA_BENCH") === "tint")
                 tintBench.start()
+            else if (b.env("ASOBIA_BENCH") === "sort")
+                sortBench.start()
+            else if (b.env("ASOBIA_BENCH") === "parts")
+                partsBench.run()
             else
                 walk.start()
         }
@@ -1155,10 +1192,25 @@ Item {
                 smoke.check("installed filter hides games: " + b.count, b.count > 0 && b.count < b.total)
                 smoke.check("the Filters button counts the filters in force: badge " + smoke.page.filtersButton.badge,
                             smoke.page.filtersButton.badge === "1")
-                smoke.shell.resetFilters()
+                {
+                    // The filter in force stands beside the button as a chip; a click on it
+                    // takes the filter off.
+                    const shown = smoke.page.activeFilters
+                    const item = shown && shown.count === 1 ? shown.itemAt(0) : null
+                    smoke.check("the filter in force is a chip beside the button ("
+                                + (item ? item.chip.label : "none") + ")",
+                                item !== null && item.chip.selected && item.chip.label === qsTrId("filters.installed"))
+                    if (item !== null)
+                        item.chip.toggled()
+                    else
+                        smoke.shell.resetFilters()
+                }
                 break
             case 7:
-                smoke.check("reset shows all games again", b.count === b.total)
+                smoke.check("its chip took the filter off: all games again, no chip (" + b.count + " of " + b.total + ")",
+                            b.count === b.total && smoke.shell.filters.length === 0
+                            && smoke.page.activeFilters !== null && smoke.page.activeFilters.count === 0)
+                smoke.shell.resetFilters()
                 smoke.shell.openDetail(grid.itemAtIndex(0))
                 break
             case 8: {
@@ -1541,6 +1593,84 @@ Item {
                 stop()
                 Qt.exit(0)
             }
+        }
+    }
+
+    // ---- ASOBIA_BENCH=sort: what a sort change costs, over and over
+    //
+    // Most played, by name, recent, by name, ... with the keyboard on a card (the grid then
+    // follows the current card to its new row) and with the mouse. Logs "bench sort <sort>
+    // <keyboard|mouse> <ms>" for each change, once the cards of the one before have settled.
+    // Best on the big library (smoke.ps1 big, or ASOBIA_FAKE=big).
+    Timer {
+        id: sortBench
+        property int step: 0
+        // ASOBIA_BENCH_SORT_MS: the wait between changes (a card that is lit for long enough
+        // plays its trailer, and the change then has that to take down too).
+        interval: parseInt(smoke.backend.env("ASOBIA_BENCH_SORT_MS") || "500")
+        repeat: true
+        onTriggered: {
+            const order = [2, 0, 1, 0]
+            const keyboard = (step / 8 | 0) % 2 === 0
+            const s = order[step % order.length]
+            if (step >= 32) {
+                stop()
+                Qt.exit(0)
+                return
+            }
+            Theme.keyboard = keyboard
+            smoke.page.focusCards()
+            const t0 = Date.now()
+            smoke.shell.setSort(s)
+            smoke.backend.log("bench sort " + ["by name", "recent", "most played"][s] + " " + (keyboard ? "keyboard" : "mouse") + " " + (Date.now() - t0))
+            step += 1
+        }
+    }
+
+    // ---- ASOBIA_BENCH=parts: what it costs to make one of the card's parts
+    //
+    // Makes each part 100 times, one at a time, and logs "bench parts <part> <ms each>".
+    Item {
+        id: partsBench
+        visible: false
+        function run() {
+            const parts = {
+                "nothing": "Item {}",
+                "Surface": "Surface {}",
+                "StateLayer": "StateLayer {}",
+                "FocusRing": "FocusRing {}",
+                "MorphShape": "MorphShape { from: 'circle'; to: 'cookie9' }",
+                "Icon": "Icon { name: 'play_arrow' }",
+                "Tooltip": "Item { Tooltip { text: 'Play' } }",
+                "Marquee": "Marquee { width: 150; text: 'A game title' }",
+                "M3Text": "M3Text { text: 'A game title' }",
+                "Spring": "Spring {}",
+                "VideoSurface": "VideoSurface {}",
+                "RoundedImage": "RoundedImage { width: 220; height: 330 }",
+                "FallbackCover": "FallbackCover { width: 220; height: 330; name: 'A game title' }",
+                "RectangularShadow": "RectangularShadow { width: 48; height: 48 }",
+                "TapHandler": "Item { TapHandler {} HoverHandler {} }",
+                "gradient": "Rectangle { width: 220; height: 330; radius: 16; antialiasing: true; gradient: Gradient { GradientStop { position: 0; color: Theme.fallbackTop(0.3) } GradientStop { position: 1; color: Theme.fallbackBottom(0.3) } } }",
+                "plain rect": "Rectangle { width: 220; height: 330; radius: 16; antialiasing: true; color: 'red' }",
+                "wrapped title": "M3Text { width: 192; role: 'headlineSmall'; sizeOverride: 27; weight: Theme.weightFallbackTitle; widthAxis: 110; text: 'A rather long game title 123'; wrapMode: Text.WordWrap; maximumLineCount: 4; elide: Text.ElideRight; lineHeightMode: Text.ProportionalHeight; lineHeight: 0.95; verticalAlignment: Text.AlignBottom; anchors.bottom: parent ? parent.bottom : undefined }",
+                "wrapped title+lines": "M3Text { property var _l: []; width: 192; role: 'headlineSmall'; sizeOverride: 27; weight: Theme.weightFallbackTitle; widthAxis: 110; text: 'A rather long game title 123'; wrapMode: Text.WordWrap; maximumLineCount: 4; elide: Text.ElideRight; lineHeightMode: Text.ProportionalHeight; lineHeight: 0.95; verticalAlignment: Text.AlignBottom; onLineLaidOut: line => { _l.push(line.y) } }"
+            }
+            for (const name in parts) {
+                const src = "import QtQuick
+import QtQuick.Effects
+import Asobia.Kit
+import Asobia.App
+" + parts[name]
+                let list = []
+                const t0 = Date.now()
+                for (let i = 0; i < 100; i++)
+                    list.push(Qt.createQmlObject(src, partsBench, "bench"))
+                const ms = (Date.now() - t0) / 100
+                smoke.backend.log("bench parts " + name + " " + ms.toFixed(3))
+                for (const o of list)
+                    o.destroy()
+            }
+            Qt.exit(0)
         }
     }
 
@@ -2398,8 +2528,22 @@ Item {
                     smoke.check("launch: nothing starts before the answer",
                                 smoke.shell.playStateOf("local-0193a5e2-0001") === "idle")
                     smoke.shot("-launch-no-saves")
+                    return undefined
+                },
+                // The picture is taken on the next frame: the answer waits for it (clicked at
+                // once, the picture caught the dialog closing, its buttons greyed out).
+                300,
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
                     sawStarting = false
                     sheet.goButton.clicked()
+                    // On its way out the dialog takes no clicks, but its buttons keep their
+                    // colours (greyed out, Launch looked unavailable: the design review).
+                    smoke.check("launch: the closing question's buttons are off but keep their look",
+                                !sheet.open && !sheet.goButton.enabled && sheet.goButton.looksEnabled
+                                && sheet.cancelButton.looksEnabled)
                     return waitFor(() => {
                         sawStarting = sawStarting || smoke.shell.playStateOf("local-0193a5e2-0001") === "launching"
                         return smoke.shell.playStateOf("local-0193a5e2-0001") === "running"
@@ -2450,6 +2594,13 @@ Item {
                                 && sheet.body().indexOf("2") >= 0 && sheet.body().indexOf("Saltwind Harbor") >= 0
                                 && sheet.goButton.label === qsTrId("launch.go"))
                     smoke.shot("-launch-incomplete")
+                    return undefined
+                },
+                300,
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
                     // The keyboard's way out: Esc keeps everything as it was.
                     Theme.keyboard = true
                     sheet.focusFirst()
@@ -3676,6 +3827,14 @@ Item {
                     // Hollow Bell Station: no cover, no hero, no logo, never played.
                     smoke.check("page without a hero, a logo or a cover: the game's colours and the title in words",
                                 d.detailsKnown && !d.coverFieldShown && d.titleText.visible && !d.logoImage.visible)
+                    // The title in words keeps to the logo's box: its drawn top stays a spacer
+                    // below the back button (it ran under it, the design review 06.12.2026).
+                    const t = d.titleText, b = d.backButton
+                    const titleTop = t.mapToItem(d, 0, t.height - t.contentHeight).y
+                    const backBottom = b.mapToItem(d, 0, b.height).y
+                    smoke.check("page: the title in words stays clear of the back button (top " + Math.round(titleTop)
+                                + ", button " + Math.round(backBottom) + ")",
+                                titleTop >= backBottom + Theme.space200 - 1 && t.contentHeight <= t.height + 1)
                     smoke.check("page: a game nobody played lists no accounts and no snapshots ("
                                 + d.accounts.length + ", " + d.snapshots + ")",
                                 !d.accountsShown && d.snapshots === 0)
@@ -4691,6 +4850,13 @@ Item {
                                     ok && sheet.mode === "no_saves" && sheet.noSavesButton.visible
                                     && sheet.noSavesButton.label === qsTrId("game.no_saves"))
                         smoke.shot("-launch-no-saves-choice")
+                    },
+                    // The picture first (it is taken on the next frame), then the answer.
+                    300,
+                    () => {
+                        if (!ready)
+                            return
+                        const sheet = shell.launchSheet
                         sawStarting = false
                         sheet.noSavesButton.clicked()
                         return waitFor(() => {

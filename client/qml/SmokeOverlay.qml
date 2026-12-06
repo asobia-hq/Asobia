@@ -361,6 +361,10 @@ Item {
 
     // ---- ASOBIA_PROBE=overlay: the pictures
     readonly property bool soft: Qt.platform.pluginName === "offscreen"
+    // A pause after a picture before the next step changes the screen: on the offscreen
+    // platform grabToImage takes the picture at the next frame, after the step that follows it
+    // in the same turn (06.12.2026: the settings came out already closing).
+    readonly property int afterGrab: 300
     // The mid-slide picture: taken on the first frame the sheet is half in.
     property bool midWanted: false
     function grab(name) {
@@ -398,6 +402,7 @@ Item {
             () => waitUntil(() => s.sheetRests(), 5000),
             300,
             () => grab("-overlay-settings-game"),
+            s.afterGrab,
             () => shell.closeSettings(),
             900,
             () => shell.navRail.navigate(1),
@@ -412,11 +417,13 @@ Item {
             },
             1500,
             () => grab("-overlay-saves-from-game"),
+            s.afterGrab,
             () => shell.openSettings(),
             600,
             () => waitUntil(() => s.sheetRests(), 5000),
             300,
             () => grab("-overlay-settings-saves"),
+            s.afterGrab,
             () => shell.closeSettings(),
             900,
             () => shell.navRail.navigate(0),

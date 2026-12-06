@@ -217,7 +217,7 @@ Item {
             return qsTrId("format.today")
         if (key === dayKey(addDays(now, -1)))
             return qsTrId("format.yesterday")
-        return capital(d.toLocaleDateString(Qt.locale(), d.getFullYear() === now.getFullYear() ? "dddd, d MMMM" : "dddd, d MMMM yyyy"))
+        return capital(Format.date(d, "long", d.getFullYear() !== now.getFullYear()))
     }
     // One session's line: when it ran, or since when it runs.
     function span(s) {
@@ -237,8 +237,7 @@ Item {
         if (!day)
             return ""
         const d = new Date(day.t)
-        const date = capital(d.toLocaleDateString(Qt.locale(), d.getFullYear() === today.getFullYear()
-                                                  ? "ddd, d MMMM" : "ddd, d MMMM yyyy"))
+        const date = capital(Format.date(d, "short", d.getFullYear() !== today.getFullYear()))
         if (day.n === 0 && day.s <= 0)
             //% "%1: no play"
             return qsTrId("game.history.day_none").arg(date)
@@ -576,8 +575,8 @@ Item {
                 }
             }
 
-            // The period's chips in a row over the calendar, at its right edge, and the calendar as
-            // wide as the tiles above it. Chips beside the grid made a year's 53 weeks dots lower
+            // The period's chips in a row over the calendar, on its leading edge, and the calendar
+            // as wide as the tiles above it. Chips beside the grid made a year's 53 weeks dots lower
             // than the chips, or stood far from 3 months' narrow grid (the author, 03.12.2026); over
             // it, they stay put whatever the period.
             Item {
@@ -585,15 +584,12 @@ Item {
                 width: parent.width
                 height: calendar.y + calendar.height
 
-                // The period: a row of chips at the right edge (first: the
-                // keyboard reaches it before the calendar, as the eye does).
+                // The period: a row of chips on the leading edge, where the tiles above start
+                // (first: the keyboard reaches it before the calendar, as the eye does). At the
+                // right edge of the days as drawn, they jumped about with the period's width
+                // (the design review, 06.12.2026); M3 puts a filter row at the start.
                 Row {
                     id: chips
-                    // At the right edge of the days as drawn: a day's cell stops growing
-                    // (Theme.historyPitchMax), so on a wide pane the grid ends well before the
-                    // block does, and chips at the block's edge stood far from it. Wider than the
-                    // grid, they start on its left edge.
-                    x: Math.max(0, Math.min(calendarBlock.width, calendar.drawnWidth) - width)
                     spacing: 8
                     Repeater {
                         id: chipRepeater
@@ -787,6 +783,9 @@ Item {
                             text: tipAnchor.text
                             shown: tipAnchor.day !== null
                             above: true
+                            // Above the day, but never over the months' names: for the days of the
+                            // first rows it stands over the calendar instead (over the chips).
+                            y: tipAnchor.y - height - 6 >= calendar.monthsH ? -height - 6 : -tipAnchor.y - height - 4
                             // Kept within the calendar's block.
                             x: Math.max(-tipAnchor.x, Math.min(calendarBlock.width - tipAnchor.x - width,
                                                                Math.round((tipAnchor.width - width) / 2)))
@@ -927,6 +926,9 @@ Item {
                 widthAxis: 108
                 color: Theme.primary
                 text: stat.value
+                // A longer unit makes the number a little smaller, never cut.
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 14
                 elide: Text.ElideRight
                 Accessible.ignored: true
             }

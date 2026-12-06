@@ -14,7 +14,7 @@
 //! | `ui.color_source` | `"cover"`, `"custom"` | `"cover"` | the window: the colours of the game you look at, or its own seed |
 //! | `ui.color_seed` | `#rrggbb` | `#1e50a2` | the window: the seed of `"custom"` |
 //! | `ui.reduce_motion` | bool | `false` | the window (on top of the system's setting) |
-//! | `ui.language` | `"system"`, `"en"`, `"ru"` | `"system"` | the window |
+//! | `ui.language` | `"system"`, `"en"`, `"ru"`, `"zh_CN"`, `"es"`, `"pt_BR"`, `"de"`, `"fr"`, `"ja"`, `"ko"` | `"system"` | the window |
 //! | `library.show_not_installed` | bool | `true` | the window's library |
 //! | `library.hidden_accounts` | account keys | `[]` | the window's library: games only these accounts have are hidden; they and their hours are left out of a game's total and ledger |
 //! | `trailers.play` | bool | `true` | the window |
@@ -162,7 +162,11 @@ pub const SETTINGS: &[Spec] = &[
     Spec {
         key: keys::LANGUAGE,
         kind: Kind::Choice {
-            values: &["system", "en", "ru"],
+            // Qt locale names, as the window names its translation files; the window's
+            // own list (`client/src/main.rs`, `LANGUAGES`) must hold the same codes.
+            values: &[
+                "system", "en", "ru", "zh_CN", "es", "pt_BR", "de", "fr", "ja", "ko",
+            ],
             default: "system",
             legacy: &[],
         },
@@ -374,12 +378,18 @@ mod tests {
             json!(false)
         );
         assert!(check("play.quiet_steam", &json!("yes")).is_err());
+        // Every language of the window's first wave is a value; the codes are Qt locale names.
+        for lang in ["en", "ru", "zh_CN", "es", "pt_BR", "de", "fr", "ja", "ko"] {
+            assert_eq!(check("ui.language", &json!(lang)).unwrap(), json!(lang));
+        }
         for (key, bad) in [
             ("ui.theme", json!("purple")),
             ("ui.theme", json!(true)),
             ("ui.reduce_motion", json!("yes")),
             ("ui.reduce_motion", json!(1)),
             ("ui.language", json!("RU")),
+            ("ui.language", json!("pseudo")),
+            ("ui.language", json!("zh-CN")),
             // The colour source's own old name: kept in the database by an
             // older version, but no longer one to store.
             ("ui.color_source", json!("brand")),

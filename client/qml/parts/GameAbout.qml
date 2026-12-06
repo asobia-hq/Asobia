@@ -31,7 +31,7 @@ Item {
     // The window (Main.qml): its viewer shows the screenshots large.
     property var shell: null
     property string gameId: ""
-    // The language the text is asked in ("ru", "en": the window's).
+    // The language the text is asked in (a tag such as "en", "ru", "pt-BR": the window's).
     property string lang: "en"
     // Each ask of the daemon (the smoke test counts them).
     signal asked()
@@ -60,6 +60,8 @@ Item {
     // The description shows its first lines until "Show more".
     property bool expanded: false
     readonly property alias descriptionItem: description
+    // Shown short (its first lines, then "Show more").
+    readonly property bool descriptionCut: description.truncated || descriptionEnd.cut
     readonly property alias requirementsItem: requirements
     readonly property alias factsItem: factsFlow
     readonly property alias noteItem: note
@@ -284,19 +286,48 @@ Item {
                 visible: description.text !== ""
                 M3Text {
                     id: description
+                    readonly property string full: about.info && about.info.description ? about.info.description : ""
+                    // Three lines, two on a short page (the carousel's top shows below).
+                    readonly property int lines: about.expanded ? 1000 : (about.viewHeight < 850 ? 2 : 3)
                     // A comfortable line length (about 60 characters) on any window.
                     width: about.readingWidth
                     role: "bodyLarge"
-                    text: about.info && about.info.description ? about.info.description : ""
+                    text: descriptionEnd.cut ? descriptionEnd.shortText : full
                     wrapMode: Text.Wrap
-                    // Three lines, two on a short page (the carousel's top shows below).
-                    maximumLineCount: about.expanded ? 1000 : (about.viewHeight < 850 ? 2 : 3)
+                    maximumLineCount: lines
                     elide: Text.ElideRight
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: text
+                    Accessible.name: full
+                }
+                // Where the shown lines end, cut there by hand: Qt's own "…" came right after a
+                // sentence's full stop when a line ended with one ("store.…" read as four dots,
+                // the design review 06.12.2026). The same words laid out unseen (an editor's
+                // layout can say which character ends a line), and the shown text ends with the
+                // last whole word of the last line, without its punctuation, and an "…". Qt's
+                // own elision stays as a net for the rare line our cut makes a little longer.
+                TextEdit {
+                    id: descriptionEnd
+                    readonly property bool cut: !about.expanded && lineCount > description.lines && text !== ""
+                    readonly property string shortText: {
+                        if (!cut)
+                            return text
+                        const lineH = contentHeight / Math.max(1, lineCount)
+                        const end = positionAt(width, (description.lines - 0.5) * lineH)
+                        const words = text.substring(0, end).replace(/[\s.,;:!?…。、，！？]+$/, "")
+                        return words + "…"
+                    }
+                    visible: false
+                    width: description.width
+                    readOnly: true
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.Wrap
+                    renderType: description.renderType
+                    font: description.font
+                    text: description.full
+                    Accessible.ignored: true
                 }
                 Button {
-                    visible: description.truncated || about.expanded
+                    visible: about.descriptionCut || about.expanded
                     variant: "text"
                     label: about.expanded
                            //% "Show less"

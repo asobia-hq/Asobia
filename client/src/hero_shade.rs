@@ -1,10 +1,13 @@
 //! The spot under the game page's logo and buttons (`qml/pages/Game.qml`, drawn by
 //! `kit/shaders/herofade.frag`), and the logo's own size.
 //!
-//! The spot is the art itself, blurred, in a soft ellipse around the logo, the buttons and the
-//! meta line, and a veil over it (the author's pick, 25.11.2026: just under them, not half the
-//! screen; a rounded box with a short edge read as a grey box on light art, so its edge is long,
-//! as in the concept). Two numbers set it:
+//! The spot is the art itself, blurred, in a soft ellipse, and a veil over it (the author's
+//! pick, 25.11.2026: just under the logo, the buttons and the meta line, not half the screen; a
+//! rounded box with a short edge read as a grey box on light art, so its edge is long, as in the
+//! concept). Since 06.12.2026 the ellipse is centred on the hero's leading bottom corner and
+//! reaches just past them, a shade the art falls into there: centred on them, it floated on
+//! light art as a dark blot (the design review). The page gives its geometry ([`Query::spot`]);
+//! the mask is the same either way. Two numbers set it:
 //!
 //! - **blur**, from how busy the art is there ([`busyness`]): only art crowded with small,
 //!   sharp details (a battle painting, a town) gets blurred. Most art, a beautiful painted

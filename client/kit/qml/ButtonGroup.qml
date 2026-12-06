@@ -14,7 +14,23 @@ Item {
     property string name: ""
     property int current: 0
     readonly property real h: 40
+    // The most width the group may take (0: as much as it needs). Wider than that, the
+    // options that are not chosen show their icon only, so a language with longer words (or a
+    // narrow window) never pushes the group out of its place; the chosen one keeps its label.
+    property real maxWidth: 0
+    // What every option needs with its label (each segment reports its own).
+    property real fullWidth: 0
+    readonly property bool compact: maxWidth > 0 && fullWidth > maxWidth
     signal activated(int index)
+
+    function measure() {
+        let sum = Math.max(0, segments.count - 1) * row.spacing
+        for (let i = 0; i < segments.count; i++) {
+            const seg = segments.itemAt(i)
+            sum += seg ? seg.fullWidth : 0
+        }
+        fullWidth = sum
+    }
 
     implicitHeight: h
     implicitWidth: row.implicitWidth
@@ -38,6 +54,8 @@ Item {
         Repeater {
             id: segments
             model: group.options
+            onItemAdded: group.measure()
+            onItemRemoved: group.measure()
             delegate: Item {
                 id: seg
                 required property var modelData
@@ -49,7 +67,12 @@ Item {
                 readonly property real full: group.h / 2
                 readonly property real inner: pressed ? Theme.cornerExtraSmall : Theme.cornerSmall
 
-                width: segmentContent.implicitWidth + 32
+                // With the label (what `fullWidth` of the group adds up), or the icon alone.
+                readonly property real fullWidth: (seg.modelData.icon !== "" ? Theme.iconSmall + 8 : 0)
+                                                  + labelText.implicitWidth + 32
+                onFullWidthChanged: group.measure()
+                readonly property bool iconOnly: group.compact && !selected && modelData.icon !== ""
+                width: iconOnly ? Theme.iconSmall + 32 : segmentContent.implicitWidth + 32
                 Accessible.role: Accessible.RadioButton
                 Accessible.name: modelData.label
                 Accessible.checkable: true
@@ -119,7 +142,9 @@ Item {
                         color: seg.content
                     }
                     M3Text {
+                        id: labelText
                         anchors.verticalCenter: parent.verticalCenter
+                        visible: !seg.iconOnly
                         role: "labelLarge"
                         emphasized: seg.selected
                         text: seg.modelData.label

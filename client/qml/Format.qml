@@ -90,9 +90,44 @@ QtObject {
         if (days < 7)
             //% "%n day(s) ago"
             return qsTrId("format.days_ago", days)
-        return d.getFullYear() === now.getFullYear()
-               ? d.toLocaleDateString(Qt.locale(), "d MMMM")
-               : d.toLocaleDateString(Qt.locale(), "d MMMM yyyy")
+        return date(d, "none", d.getFullYear() !== now.getFullYear())
+    }
+
+    // A date as the language writes it: "6 June" (and "6 June 2025" when `withYear`), with the
+    // weekday before it when `weekday` is "long" ("Friday, 6 June") or "short" ("Fri, 6 June").
+    // The month and day names come from the locale (Qt.locale()), but Qt has no "day and month
+    // without the year" for a locale, and the order and the little words differ ("6. Juni",
+    // "6 de junio", "6月6日"), so the patterns are translated strings in Qt's date format
+    // (`d` day, `M` or `MMMM` month, `yyyy` year, `dddd` or `ddd` weekday, 'quoted' literals).
+    // The patterns are the translation's, and the pseudo-language leaves them alone.
+    function date(d, weekday, withYear) {
+        return d.toLocaleDateString(Qt.locale(), datePattern(weekday, withYear))
+    }
+    function datePattern(weekday, withYear) {
+        if (weekday === "long") {
+            if (withYear)
+                //% "dddd, d MMMM yyyy"
+                return qsTrId("format.pattern.weekday_date_year")
+            //% "dddd, d MMMM"
+            return qsTrId("format.pattern.weekday_date")
+        }
+        if (weekday === "short") {
+            if (withYear)
+                //% "ddd, d MMMM yyyy"
+                return qsTrId("format.pattern.weekday_short_date_year")
+            //% "ddd, d MMMM"
+            return qsTrId("format.pattern.weekday_short_date")
+        }
+        if (withYear)
+            //% "d MMMM yyyy"
+            return qsTrId("format.pattern.date_year")
+        //% "d MMMM"
+        return qsTrId("format.pattern.date")
+    }
+    // A date and a time of day joined: "Today, 14:05".
+    function dateTime(date, time) {
+        //% "%1, %2"
+        return qsTrId("format.pattern.date_time").arg(date).arg(time)
     }
 
     // The protection state of a game's saves, in words (the state is never colour only).
@@ -169,7 +204,7 @@ QtObject {
         case "settings.not_saved": return qsTrId("error.setting_not_saved")
         //% "The Asobia service is not reachable, so the setting applies to this window only."
         case "link.no_settings": return qsTrId("error.no_settings")
-        //% "The Asobia service does not answer, so the trailer cache cannot be read or cleared."
+        //% "The Asobia service does not answer, so the downloaded trailers can't be counted or cleared now."
         case "link.no_cache": return qsTrId("error.no_cache")
         //% "This value does not fit the setting."
         case "settings.invalid_value": return qsTrId("error.setting_invalid")
@@ -276,5 +311,36 @@ QtObject {
         case "user": return qsTrId("saves.source.user")
         }
         return ""
+    }
+
+    // The first letter of a name for its monogram: a whole code point (an emoji is not cut
+    // in half) with the marks, selectors and joined characters that follow it (é, a skin
+    // tone, a family emoji), or a pair of regional indicators (a flag).
+    function firstLetter(name) {
+        // Code points with their place in the UTF-16 text (no Array.from or regular
+        // expressions with the u flag: plain character codes work in every engine).
+        const points = []
+        for (let i = 0; i < name.length && points.length < 16; ) {
+            const hi = name.charCodeAt(i)
+            const lo = i + 1 < name.length ? name.charCodeAt(i + 1) : 0
+            const pair = hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff
+            points.push({ cp: pair ? (hi - 0xd800) * 0x400 + (lo - 0xdc00) + 0x10000 : hi, end: i + (pair ? 2 : 1) })
+            i += pair ? 2 : 1
+        }
+        if (points.length === 0)
+            return ""
+        const regional = cp => cp >= 0x1f1e6 && cp <= 0x1f1ff
+        const follows = cp => (cp >= 0x300 && cp <= 0x36f) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)
+                              || (cp >= 0x1f3fb && cp <= 0x1f3ff) || (cp >= 0xe0020 && cp <= 0xe007f)
+        let n = 1
+        if (regional(points[0].cp) && points.length > 1 && regional(points[1].cp)) {
+            n = 2
+        } else {
+            while (n < points.length && follows(points[n].cp)) {
+                // A joiner glues the next character on too.
+                n += points[n].cp === 0x200d && n + 1 < points.length ? 2 : 1
+            }
+        }
+        return name.substring(0, points[n - 1].end).toLocaleUpperCase()
     }
 }

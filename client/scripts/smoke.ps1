@@ -215,11 +215,11 @@ function Invoke-Smoke([string]$lang, [string]$fake) {
     }
     "=== $fake / $lang"
     "--- Qt messages (warnings and errors from QML) ---"
-    Get-Content "$log.stderr" -ErrorAction SilentlyContinue |
+    Get-Content "$log.stderr" -Encoding UTF8 -ErrorAction SilentlyContinue |
         Where-Object { $_ -notmatch '^\[ *[0-9.]+ ms\]' -and $_ -notmatch 'QFontDatabase|Qt no longer ships fonts' } |
         Select-Object -First 60
     "--- log ---"
-    Get-Content $log -ErrorAction SilentlyContinue
+    Get-Content $log -Encoding UTF8 -ErrorAction SilentlyContinue
     # QML's binding loops are warnings only, so the window runs on; the smoke run fails on any
     # (the game page's logo halo filled the author's log with one, 04.12.2026).
     $code = $p.ExitCode

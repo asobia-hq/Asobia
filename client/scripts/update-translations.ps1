@@ -9,7 +9,8 @@ $lupdate = Join-Path $env:ASOBIA_QT_DIR 'bin\lupdate.exe'
 $client = Split-Path $PSScriptRoot -Parent
 Push-Location $client
 try {
-    foreach ($lang in 'en', 'ru') {
+    # The same list as LANGUAGES in build.rs.
+    foreach ($lang in 'en', 'ru', 'zh_CN', 'es', 'pt_BR', 'de', 'fr', 'ja', 'ko') {
         # -no-obsolete: ids gone from the QML leave the .ts files too.
         & $lupdate -silent -no-obsolete -locations none -target-language $lang qml kit\qml -ts "i18n\asobia_$lang.ts"
         if ($LASTEXITCODE -ne 0) { throw "lupdate failed for $lang" }
