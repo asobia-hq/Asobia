@@ -176,34 +176,32 @@ impl Library {
         let Some(media) = self.store_media() else {
             return;
         };
-        if !media.begin(provider) {
+        let Some(mut pass) = media.begin(provider) else {
             return;
-        }
+        };
         let library = Arc::clone(self);
         let named = provider.to_owned();
-        let thread_media = Arc::clone(&media);
-        let spawned = std::thread::Builder::new()
+        // The pass moves into the thread; if the thread cannot start it is dropped with the
+        // closure, which gives the provider its next pass back.
+        let _ = std::thread::Builder::new()
             .name("store media".into())
             .spawn(move || {
                 loop {
                     let jobs = library.store_media_jobs(&named).unwrap_or_default();
-                    if thread_media.fetch(&named, &jobs) > 0 {
+                    if media.fetch(&named, &jobs) > 0 {
                         // The new files are in the covers of the next view.
                         if library.refresh().is_ok() {
-                            thread_media.announce();
+                            media.announce();
                         }
                     }
-                    if !thread_media.finish(&named) {
+                    if !pass.again() {
                         break;
                     }
                 }
             });
-        if spawned.is_err() {
-            media.finish(provider);
-        }
     }
 
-    /// The pictures of each live playable copy of `provider`, by the copy's id in the store.
+    /// The pictures of each live playable installed copy of `provider`, by the copy's id in the store.
     fn store_media_jobs(&self, provider: &str) -> Result<Vec<Job>, StoreError> {
         self.store.read(|r| {
             let mut jobs = Vec::new();
@@ -212,6 +210,7 @@ impl Library {
                     if copy.provider.0 == provider
                         && copy.removed_at.is_none()
                         && copy.record.kind.is_playable()
+                        && matches!(copy.record.install, InstallState::Installed(_))
                         && !copy.record.remote_assets.is_empty()
                     {
                         jobs.push((copy.record.external_id.0.clone(), copy.record.remote_assets));

@@ -27,6 +27,24 @@ use crate::quiet::QuietSteam;
 use crate::trailers::Trailers;
 use crate::trailers::hls::Quality;
 
+/// The stored network switch of trailers and store pictures: on when nothing is stored (the
+/// default, D11), off when what is stored is not a bool or cannot be read (fail closed).
+/// The daemon reads it **before the first scan**, so nothing goes out meanwhile.
+pub fn stored_downloads_on(store: &Store, log: &Log) -> bool {
+    match store.read(|r| r.setting::<Value>(keys::TRAILERS_DOWNLOAD)) {
+        Ok(None) => true,
+        Ok(Some(Value::Bool(on))) => on,
+        Ok(Some(_)) => {
+            log.line("settings: the stored trailer download switch is not a bool");
+            false
+        }
+        Err(e) => {
+            log.line(&format!("settings: cannot read them: {}", e.key()));
+            false
+        }
+    }
+}
+
 pub struct Settings {
     store: Store,
     trailers: Arc<Trailers>,
@@ -130,25 +148,7 @@ impl Settings {
     /// At start: the stored values the daemon acts on.
     pub fn apply_stored(&self) {
         let _writing = self.writing.lock().unwrap_or_else(|p| p.into_inner());
-        let raw = self
-            .store
-            .read(|r| r.setting::<Value>(keys::TRAILERS_DOWNLOAD));
-        let on = match raw {
-            // Nothing stored: the default (on, D11).
-            Ok(None) => true,
-            Ok(Some(Value::Bool(on))) => on,
-            // Something else, or nothing readable: off (fail closed).
-            Ok(Some(_)) => {
-                self.log
-                    .line("settings: the stored trailer download switch is not a bool");
-                false
-            }
-            Err(e) => {
-                self.log
-                    .line(&format!("settings: cannot read them: {}", e.key()));
-                false
-            }
-        };
+        let on = stored_downloads_on(&self.store, &self.log);
         self.trailers.set_downloads(on);
         if !on {
             self.log.line("settings: trailer downloads off");
@@ -288,6 +288,29 @@ mod tests {
         again.apply_stored();
         assert_eq!(trailers.quality(), Quality::P720);
         assert_eq!(again.get(&[]).unwrap()["trailers.quality"], json!("720"));
+    }
+
+    #[test]
+    fn the_stored_network_switch_reads_the_same_before_the_first_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = settings(dir.path());
+        let log = Log::open(dir.path(), false);
+        let read = || stored_downloads_on(&s.store, &log);
+        assert!(read(), "nothing stored: on");
+        for (value, on) in [
+            (json!(false), false),
+            (json!(true), true),
+            (json!("no"), false),
+            (json!(0), false),
+        ] {
+            s.store
+                .write({
+                    let value = value.clone();
+                    move |w| w.set_setting("trailers.download", &value, Timestamp::now())
+                })
+                .unwrap();
+            assert_eq!(read(), on, "{value}");
+        }
     }
 
     #[test]

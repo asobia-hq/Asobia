@@ -259,10 +259,9 @@ impl<'de> Visitor<'de> for Index {
             if let Some(ns) = namespace
                 && self.exact.contains(&(ns.clone(), id.clone()))
             {
-                gathered
-                    .exact
-                    .entry((ns, id.clone()))
-                    .or_insert(Item { images: images.0.clone() });
+                gathered.exact.entry((ns, id.clone())).or_insert(Item {
+                    images: images.0.clone(),
+                });
             }
             if self.id_only.contains(&id) {
                 let list = gathered.by_id.entry(id).or_default();

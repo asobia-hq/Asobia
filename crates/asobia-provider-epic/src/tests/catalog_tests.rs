@@ -408,7 +408,10 @@ fn the_same_id_in_two_namespaces_is_two_items_and_the_pair_picks_one() {
     let b = item(
         ITEM,
         other_ns,
-        vec![image("DieselGameBox", "https://cdn1.epicgames.com/item/other/wide.jpg")],
+        vec![image(
+            "DieselGameBox",
+            "https://cdn1.epicgames.com/item/other/wide.jpg",
+        )],
     );
     let file = encode(&[b, a]);
     let found = pictures_in(&file, &wanted()).unwrap();
@@ -434,7 +437,11 @@ fn without_a_namespace_only_a_single_item_of_that_id_will_do() {
     assert_eq!(pictures_in(&one, &no_ns).unwrap().len(), 1);
     let two = encode(&[
         good_item(),
-        item(ITEM, "ffffffffffffffffffffffffffffffff", vec![image("DieselGameBox", HERO)]),
+        item(
+            ITEM,
+            "ffffffffffffffffffffffffffffffff",
+            vec![image("DieselGameBox", HERO)],
+        ),
     ]);
     assert!(pictures_in(&two, &no_ns).unwrap().is_empty(), "ambiguous");
     // A game that names a namespace never takes an item that names none.

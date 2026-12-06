@@ -164,8 +164,10 @@ fn image_size<R: Read + Seek>(kind: Kind, file: &mut R, len: u64) -> Option<(u32
                 b"VP8 " => {
                     // Frame tag (3 bytes), start code 9D 01 2A, then 14 bits each.
                     (head.get(23..26)? == [0x9D, 0x01, 0x2A]).then_some(())?;
-                    let w = u32::from(u16::from_le_bytes([*head.get(26)?, *head.get(27)?]) & 0x3FFF);
-                    let h = u32::from(u16::from_le_bytes([*head.get(28)?, *head.get(29)?]) & 0x3FFF);
+                    let w =
+                        u32::from(u16::from_le_bytes([*head.get(26)?, *head.get(27)?]) & 0x3FFF);
+                    let h =
+                        u32::from(u16::from_le_bytes([*head.get(28)?, *head.get(29)?]) & 0x3FFF);
                     Some((w, h))
                 }
                 b"VP8L" => {
@@ -195,8 +197,7 @@ fn image_size<R: Read + Seek>(kind: Kind, file: &mut R, len: u64) -> Option<(u32
                     return None;
                 }
                 // A start of frame: C0..CF but the tables (C4, C8, CC).
-                if (0xC0..=0xCF).contains(&marker[1]) && !matches!(marker[1], 0xC4 | 0xC8 | 0xCC)
-                {
+                if (0xC0..=0xCF).contains(&marker[1]) && !matches!(marker[1], 0xC4 | 0xC8 | 0xCC) {
                     let mut frame = [0u8; 5];
                     file.read_exact(&mut frame).ok()?;
                     let h = u32::from(u16::from_be_bytes([frame[1], frame[2]]));
@@ -1629,7 +1630,6 @@ mod tests {
         assert_eq!(err.kind, codes::NET_RATE_LIMITED.kind);
     }
 
-
     /// A JPEG of the given size (a start of frame, then a scan).
     fn jpeg_sized(w: u16, h: u16) -> Vec<u8> {
         let mut v = vec![0xFF, 0xD8];
@@ -1645,7 +1645,9 @@ mod tests {
     }
 
     fn png_sized(w: u32, h: u32) -> Vec<u8> {
-        let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        let mut v = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        ];
         v.extend_from_slice(&w.to_be_bytes());
         v.extend_from_slice(&h.to_be_bytes());
         v.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);

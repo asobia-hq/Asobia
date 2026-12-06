@@ -595,7 +595,14 @@ mod tests {
 
     #[test]
     fn a_host_that_reads_as_a_number_is_never_a_name() {
-        let odd = ["0x7f.0x1", "1.0x1", "127.1", "0x7f000001", "10.0.0.1", "017700000001"];
+        let odd = [
+            "0x7f.0x1",
+            "1.0x1",
+            "127.1",
+            "0x7f000001",
+            "10.0.0.1",
+            "017700000001",
+        ];
         for host in odd {
             assert!(ends_in_a_number(host), "{host}");
             let raw = format!("https://{host}/a.jpg");

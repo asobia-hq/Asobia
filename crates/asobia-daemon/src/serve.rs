@@ -166,6 +166,10 @@ pub fn run_with_launch(
         ))
     };
     library.set_store_media(Arc::clone(&store_media));
+    // The first scan asks for pictures: the stored switch is in force before it starts, not
+    // after (it was read later, with the other settings, and a switch left off still let
+    // the first pass out).
+    trailers.set_downloads(crate::settings::stored_downloads_on(&store, &log));
     // In its own process unless the config says otherwise (`plugins.rs`).
     let crate::plugins::Steam {
         provider: steam,
@@ -238,6 +242,11 @@ pub fn run_with_launch(
     // Once the first scan is in (it brings the Steam account ids the placeholders need):
     // restores a crash cut off are settled, so no game stays refused.
     let recovering = Arc::clone(&launcher);
+    // No picture of a store is downloaded while a game runs.
+    {
+        let playing = Arc::clone(&launcher);
+        store_media.set_busy(Arc::new(move || playing.busy()));
+    }
     // Taken before the first scan, so a change that lands during it is seen afterwards. The
     // scan's thread takes it: Steam may be a plugin to start first, and the channel must
     // not wait for that.

@@ -26,15 +26,29 @@
 //! failed picture is not asked again for a minute. The window never sees
 //! a URL and never goes to the network.
 //!
-//! **Fair to the network.** Three downloads at once for the whole library,
-//! covers before heroes, and one pass at a time per provider: a scan that
-//! comes while a pass runs asks for one more pass after it, not for a second
-//! thread.
+//! **Fair to the network and to the player.** Three downloads at once for the whole
+//! library, covers before heroes, and one pass at a time per provider: a scan that
+//! comes while a pass runs asks for one more pass after it, not for a second thread.
+//! Before every picture a worker asks whether it may: the network switch is on, the
+//! daemon is not stopping, and **no game is running** (a download never competes with a
+//! game). A switch turned off, or a game started, ends a running pass at the next picture.
+//!
+//! **Budgets.** A pass takes at most [`PASS_REQUESTS`] requests and [`PASS_BYTES`] new
+//! bytes. The pictures a pass works on are pinned: the cache's trim never takes them. If
+//! the set does not fit the cache, covers matter more than heroes: past half the cache
+//! no hero is downloaded, past all of it nothing is.
+//!
+//! **Failures.** A picture that failed waits ten minutes, then an hour, then a day, until
+//! its URL changes (the file is named by the URL's hash) or the daemon restarts; the table
+//! of failures gives up its oldest entry, one at a time, when it is full. A body that says
+//! it is too large is refused before it is read, and a picture over 4096 pixels a side or
+//! 16 million in all (by its own header) is never kept.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use asobia_api::{AssetKind, RemoteAsset};
 use asobia_net::{Fetch, HttpsUrl};
@@ -45,6 +59,21 @@ use crate::trailers::pictures::{PictureCaps, Pictures};
 
 /// Downloads at once, for all providers together.
 pub const WORKERS: usize = 3;
+
+/// The most requests, and the most new bytes, one pass of one provider takes.
+pub const PASS_REQUESTS: usize = 400;
+pub const PASS_BYTES: u64 = 128 * 1024 * 1024;
+
+/// How long a failed picture waits: after the first failure, the second, and every one after.
+pub const FAIL_STEPS: [Duration; 3] = [
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(60 * 60),
+    Duration::from_secs(24 * 60 * 60),
+];
+
+/// The largest a stored picture may be once decoded, by its own header.
+pub const MAX_SIDE: u32 = 4096;
+pub const MAX_PIXELS: u64 = 16_000_000;
 
 /// The most pictures taken of one copy (the provider's own cap is the same).
 pub const MAX_ASSETS_PER_COPY: usize = 8;
@@ -68,6 +97,8 @@ pub struct StoreMedia {
     caps: PictureCaps,
     /// Whether the network switch is on.
     online: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Whether a game runs now (`Launcher::busy`): nothing is downloaded meanwhile.
+    busy: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     stopping: AtomicBool,
     /// The hosts each provider's manifest names.
     hosts: Mutex<HashMap<String, Vec<String>>>,
@@ -77,6 +108,9 @@ pub struct StoreMedia {
     announce: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Downloads running now, for [`WORKERS`] across providers.
     active: AtomicUsize,
+    /// The limits of one pass (tests make them small).
+    pass_requests: usize,
+    pass_bytes: u64,
 }
 
 impl StoreMedia {
@@ -88,7 +122,12 @@ impl StoreMedia {
         log: Arc<Log>,
         online: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
-        Self::with_caps(fetch, data_dir, log, online, PictureCaps::default())
+        let caps = PictureCaps {
+            max_side: MAX_SIDE,
+            max_pixels: MAX_PIXELS,
+            ..PictureCaps::default()
+        };
+        Self::with_caps(fetch, data_dir, log, online, caps)
     }
 
     pub fn with_caps(
@@ -104,19 +143,44 @@ impl StoreMedia {
             log,
             caps,
             online,
+            busy: Mutex::new(None),
             stopping: AtomicBool::new(false),
             hosts: Mutex::new(HashMap::new()),
             loaders: Mutex::new(HashMap::new()),
             passes: Mutex::new(HashMap::new()),
             announce: Mutex::new(None),
             active: AtomicUsize::new(0),
+            pass_requests: PASS_REQUESTS,
+            pass_bytes: PASS_BYTES,
         }
+    }
+
+    /// Smaller limits for one pass (tests).
+    pub fn with_pass_limits(mut self, requests: usize, bytes: u64) -> Self {
+        self.pass_requests = requests;
+        self.pass_bytes = bytes;
+        self
     }
 
     /// The hosts `provider`'s pictures may come from: its manifest's
     /// `media_hosts` (`PluginManifest::media_hosts`).
     pub fn set_hosts(&self, provider: &str, hosts: Vec<String>) {
         lock(&self.hosts).insert(provider.to_owned(), hosts);
+    }
+
+    /// Tells whether a game runs now; while one does, no picture is requested.
+    pub fn set_busy(&self, busy: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *lock(&self.busy) = Some(busy);
+    }
+
+    /// Whether a picture may be requested now: the switch is on, the daemon is not
+    /// stopping and no game runs. Asked before every picture.
+    fn allowed(&self) -> bool {
+        if !(self.online)() || self.stopping.load(Ordering::Acquire) {
+            return false;
+        }
+        let busy = lock(&self.busy).clone();
+        !busy.is_some_and(|busy| busy())
     }
 
     /// What runs when a pass kept new pictures (the daemon tells the windows
@@ -164,7 +228,7 @@ impl StoreMedia {
     /// number of pictures newly kept. Blocks until done: run it on a thread of
     /// its own ([`StoreMedia::begin`]).
     pub fn fetch(&self, provider: &str, jobs: &[Job]) -> usize {
-        if !(self.online)() || self.stopping.load(Ordering::Acquire) {
+        if !self.allowed() {
             return 0;
         }
         let Some(loader) = self.loader(provider) else {
@@ -175,6 +239,8 @@ impl StoreMedia {
         // Covers first (the card needs them at once), then heroes.
         let mut work: Vec<(HttpsUrl, AssetKind)> = Vec::new();
         let mut seen = HashSet::new();
+        let mut pinned = HashSet::new();
+        let mut kept_bytes = 0u64;
         for (_copy, assets) in jobs {
             for asset in assets.iter().take(MAX_ASSETS_PER_COPY) {
                 if !matches!(asset.kind, AssetKind::Cover | AssetKind::Hero) {
@@ -183,49 +249,88 @@ impl StoreMedia {
                 let Some(url) = checked_url(&asset.url, &hosts) else {
                     continue;
                 };
-                if loader.cached(OWNER, &url, MediaSize::Full).is_some()
-                    || !seen.insert(url.as_str().to_owned())
-                {
+                if !seen.insert(url.as_str().to_owned()) {
                     continue;
                 }
-                work.push((url, asset.kind));
+                // The set of this pass stays in the cache whatever its size says.
+                pinned.insert(Pictures::stem(OWNER, &url));
+                match loader.cached_len(OWNER, &url, MediaSize::Full) {
+                    Some(len) => kept_bytes = kept_bytes.saturating_add(len),
+                    None => work.push((url, asset.kind)),
+                }
             }
         }
+        loader.pin(pinned);
         work.sort_by_key(|(_, kind)| *kind != AssetKind::Cover);
         if work.is_empty() {
             return 0;
         }
+        let budget = Mutex::new(Budget {
+            requests: 0,
+            new_bytes: 0,
+            set_bytes: kept_bytes,
+        });
+        let cache = self.caps.cache_bytes;
         let next = AtomicUsize::new(0);
         let kept = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..WORKERS.min(work.len()) {
-                scope.spawn(|| {
-                    loop {
-                        let at = next.fetch_add(1, Ordering::AcqRel);
-                        let Some((url, _)) = work.get(at) else {
-                            break;
-                        };
-                        if !(self.online)() || self.stopping.load(Ordering::Acquire) {
-                            break;
-                        }
-                        // Three at once across providers, not three per provider.
-                        if !self.take_place() {
-                            break;
-                        }
-                        let got = loader.get(
-                            OWNER,
-                            url,
-                            MediaSize::Full,
-                            false,
-                            &|| (self.online)(),
-                            &|| self.stopping.load(Ordering::Acquire),
-                        );
-                        self.active.fetch_sub(1, Ordering::AcqRel);
-                        if got.is_ok() {
-                            kept.fetch_add(1, Ordering::AcqRel);
-                        }
+        let worker = || {
+            loop {
+                let at = next.fetch_add(1, Ordering::AcqRel);
+                let Some((url, kind)) = work.get(at) else {
+                    break;
+                };
+                if !self.allowed() {
+                    break;
+                }
+                {
+                    // The pass's own limits, and the cache's: heroes stop at half of it,
+                    // everything at all of it.
+                    let mut used = lock(&budget);
+                    if used.requests >= self.pass_requests
+                        || used.new_bytes >= self.pass_bytes
+                        || used.set_bytes >= cache
+                    {
+                        break;
                     }
-                });
+                    if *kind == AssetKind::Hero && used.set_bytes >= cache / 2 {
+                        continue;
+                    }
+                    used.requests += 1;
+                }
+                // Three at once across providers, not three per provider.
+                let Some(_place) = self.take_place() else {
+                    break;
+                };
+                let got = loader.get(
+                    OWNER,
+                    url,
+                    MediaSize::Full,
+                    false,
+                    &|| self.allowed(),
+                    &|| self.stopping.load(Ordering::Acquire),
+                );
+                if got.is_ok() {
+                    kept.fetch_add(1, Ordering::AcqRel);
+                    let len = loader.cached_len(OWNER, url, MediaSize::Full).unwrap_or(0);
+                    let mut used = lock(&budget);
+                    used.new_bytes = used.new_bytes.saturating_add(len);
+                    used.set_bytes = used.set_bytes.saturating_add(len);
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            let mut started = 0;
+            for _ in 0..WORKERS.min(work.len()) {
+                // A thread that cannot start is not a panic: the others (or this one) do the work.
+                let spawned = std::thread::Builder::new()
+                    .name("store media download".into())
+                    .spawn_scoped(scope, &worker);
+                if spawned.is_ok() {
+                    started += 1;
+                }
+            }
+            if started == 0 {
+                worker();
             }
         });
         let kept = kept.load(Ordering::Acquire);
@@ -237,8 +342,8 @@ impl StoreMedia {
     }
 
     /// A place among the [`WORKERS`] downloads of all providers, waited for
-    /// until the daemon stops; false when it stops.
-    fn take_place(&self) -> bool {
+    /// until the daemon stops (`None`). Given back when dropped, whatever ends the download.
+    fn take_place(&self) -> Option<Place<'_>> {
         loop {
             let now = self.active.load(Ordering::Acquire);
             if now < WORKERS
@@ -247,43 +352,31 @@ impl StoreMedia {
                     .compare_exchange(now, now + 1, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
             {
-                return true;
+                return Some(Place(&self.active));
             }
             if self.stopping.load(Ordering::Acquire) {
-                return false;
+                return None;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
-    /// Starts a pass for `provider`: true when the caller should run it, false
-    /// when one is running (it will run once more when it ends).
-    pub fn begin(&self, provider: &str) -> bool {
+    /// Starts a pass for `provider`: the pass to run, or `None` when one is running (it
+    /// will run once more when it ends). The pass is given up when dropped, however it ends.
+    pub fn begin(self: &Arc<Self>, provider: &str) -> Option<Pass> {
         let mut passes = lock(&self.passes);
         match passes.get_mut(provider) {
             Some(again) => {
                 *again = true;
-                false
+                None
             }
             None => {
                 passes.insert(provider.to_owned(), false);
-                true
-            }
-        }
-    }
-
-    /// A pass ended: true when another was asked meanwhile (run it), false when the
-    /// provider is idle again.
-    pub fn finish(&self, provider: &str) -> bool {
-        let mut passes = lock(&self.passes);
-        match passes.get_mut(provider) {
-            Some(again) if *again => {
-                *again = false;
-                true
-            }
-            _ => {
-                passes.remove(provider);
-                false
+                Some(Pass {
+                    media: Arc::clone(self),
+                    provider: provider.to_owned(),
+                    done: false,
+                })
             }
         }
     }
@@ -300,15 +393,70 @@ impl StoreMedia {
         }
         let mut loaders = lock(&self.loaders);
         let loader = loaders.entry(provider.to_owned()).or_insert_with(|| {
-            Arc::new(Pictures::in_folder(
-                Arc::clone(&self.fetch),
-                &self.data_dir,
-                &["cache", "store-media", provider],
-                self.caps,
-                Arc::clone(&self.log),
-            ))
+            Arc::new(
+                Pictures::in_folder(
+                    Arc::clone(&self.fetch),
+                    &self.data_dir,
+                    &["cache", "store-media", provider],
+                    self.caps,
+                    Arc::clone(&self.log),
+                )
+                .with_failure_steps(&FAIL_STEPS),
+            )
         });
         Some(Arc::clone(loader))
+    }
+}
+
+/// What a pass has used so far, shared by its workers.
+struct Budget {
+    requests: usize,
+    new_bytes: u64,
+    /// The bytes of the pass's set in the cache: what was there, and what came.
+    set_bytes: u64,
+}
+
+/// One of the [`WORKERS`] places, given back when dropped.
+struct Place<'a>(&'a AtomicUsize);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A provider's pass in progress ([`StoreMedia::begin`]). Dropping it, however the pass
+/// ends (a panic included), lets the provider have a pass again.
+pub struct Pass {
+    media: Arc<StoreMedia>,
+    provider: String,
+    done: bool,
+}
+
+impl Pass {
+    /// This pass ended: true when another was asked for meanwhile (run it), false when
+    /// the provider is idle again.
+    pub fn again(&mut self) -> bool {
+        let mut passes = lock(&self.media.passes);
+        match passes.get_mut(&self.provider) {
+            Some(again) if *again => {
+                *again = false;
+                true
+            }
+            _ => {
+                passes.remove(&self.provider);
+                self.done = true;
+                false
+            }
+        }
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        if !self.done {
+            lock(&self.media.passes).remove(&self.provider);
+        }
     }
 }
 

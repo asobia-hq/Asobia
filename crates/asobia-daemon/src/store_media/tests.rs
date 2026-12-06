@@ -17,12 +17,16 @@ const HOST: &str = "cdn.example.test";
 const COVER: &str = "https://cdn.example.test/g/tall.jpg";
 const HERO: &str = "https://cdn.example.test/g/wide.jpg";
 
-/// A JPEG the loader accepts: structure sound, ends as a JPEG does.
+/// A JPEG the loader accepts: a frame header that says 100 x 100, a scan, ends as a JPEG does.
 fn jpeg(len: usize) -> Vec<u8> {
-    let mut v = vec![
-        0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
-        0xFF, 0xDA, 0, 4, 0, 0,
-    ];
+    jpeg_sized(len, 100, 100)
+}
+
+fn jpeg_sized(len: usize, w: u16, h: u16) -> Vec<u8> {
+    let mut v = vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8];
+    v.extend_from_slice(&h.to_be_bytes());
+    v.extend_from_slice(&w.to_be_bytes());
+    v.extend_from_slice(&[1, 1, 0x11, 0, 0xFF, 0xDA, 0, 4, 0, 0]);
     v.resize(len.max(32) - 2, 7);
     v.extend_from_slice(&[0xFF, 0xD9]);
     v
@@ -378,13 +382,223 @@ fn other_kinds_are_not_downloaded() {
 #[test]
 fn a_pass_asked_for_while_one_runs_runs_once_more_not_twice_at_once() {
     let s = setup();
-    assert!(s.media.begin("epic"));
-    assert!(!s.media.begin("epic"));
-    assert!(!s.media.begin("epic"));
-    assert!(s.media.begin("other"), "another provider is its own");
-    assert!(s.media.finish("epic"), "one more pass");
-    assert!(!s.media.finish("epic"), "then idle");
-    assert!(s.media.begin("epic"));
+    let mut pass = s.media.begin("epic").unwrap();
+    assert!(s.media.begin("epic").is_none());
+    assert!(s.media.begin("epic").is_none());
+    let other = s.media.begin("other");
+    assert!(other.is_some(), "another provider is its own");
+    assert!(pass.again(), "one more pass");
+    assert!(!pass.again(), "then idle");
+    assert!(s.media.begin("epic").is_some());
+    // A pass dropped without ending (a panic, a thread that never started) frees the provider.
+    let lost = s.media.begin("third").unwrap();
+    assert!(s.media.begin("third").is_none());
+    drop(lost);
+    assert!(s.media.begin("third").is_some());
+}
+
+#[test]
+fn no_picture_is_asked_for_while_a_game_runs_and_a_running_pass_stops_at_the_next_one() {
+    let s = setup();
+    let playing = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&playing);
+    s.media
+        .set_busy(Arc::new(move || flag.load(Ordering::Acquire)));
+    let mut jobs = Vec::new();
+    for n in 0..12 {
+        let url = format!("https://{HOST}/g{n}.jpg");
+        s.cdn.put(&url, jpeg(40 + n));
+        jobs.push((format!("game{n}"), vec![asset(AssetKind::Cover, &url)]));
+    }
+    assert_eq!(s.media.fetch("epic", &jobs), 0, "a game runs");
+    assert!(s.cdn.asked().is_empty());
+    playing.store(false, Ordering::Release);
+    // The game starts while the pass runs: it ends before the next picture.
+    s.cdn.slow.store(true, Ordering::Release);
+    let flag = Arc::clone(&playing);
+    let starter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        flag.store(true, Ordering::Release);
+    });
+    let kept = s.media.fetch("epic", &jobs);
+    starter.join().unwrap();
+    assert!(kept < 12 && kept >= 1, "{kept} kept");
+    assert!(s.cdn.asked().len() < 12);
+}
+
+#[test]
+fn the_switch_turned_off_ends_a_running_pass_at_the_next_picture() {
+    let s = setup();
+    s.cdn.slow.store(true, Ordering::Release);
+    let mut jobs = Vec::new();
+    for n in 0..12 {
+        let url = format!("https://{HOST}/g{n}.jpg");
+        s.cdn.put(&url, jpeg(40 + n));
+        jobs.push((format!("game{n}"), vec![asset(AssetKind::Cover, &url)]));
+    }
+    let online = Arc::clone(&s.online);
+    let off = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        online.store(false, Ordering::Release);
+    });
+    let kept = s.media.fetch("epic", &jobs);
+    off.join().unwrap();
+    assert!(kept < 12 && s.cdn.asked().len() < 12, "{kept} kept");
+}
+
+#[test]
+fn a_pass_takes_no_more_requests_or_bytes_than_its_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdn = Arc::new(Cdn::default());
+    let log = Arc::new(Log::open(dir.path(), false));
+    let media = StoreMedia::new(cdn.clone(), dir.path(), log, Arc::new(|| true))
+        .with_pass_limits(5, u64::MAX);
+    media.set_hosts("epic", vec![HOST.to_owned()]);
+    let mut jobs = Vec::new();
+    for n in 0..20 {
+        let url = format!("https://{HOST}/g{n}.jpg");
+        cdn.put(&url, jpeg(300));
+        jobs.push((format!("game{n}"), vec![asset(AssetKind::Cover, &url)]));
+    }
+    assert!(media.fetch("epic", &jobs) <= 5 + WORKERS);
+    assert!(cdn.asked().len() <= 5 + WORKERS, "{}", cdn.asked().len());
+    // By bytes: stops once the pass has kept this much.
+    let dir = tempfile::tempdir().unwrap();
+    let cdn = Arc::new(Cdn::default());
+    let log = Arc::new(Log::open(dir.path(), false));
+    let media = StoreMedia::new(cdn.clone(), dir.path(), log, Arc::new(|| true))
+        .with_pass_limits(1000, 1000);
+    media.set_hosts("epic", vec![HOST.to_owned()]);
+    for (_, assets) in &jobs {
+        cdn.put(&assets[0].url, jpeg(300));
+    }
+    assert!(media.fetch("epic", &jobs) <= 4 + WORKERS);
+}
+
+#[test]
+fn when_the_set_does_not_fit_the_cache_covers_come_first_then_heroes_stop_then_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdn = Arc::new(Cdn::default());
+    let log = Arc::new(Log::open(dir.path(), false));
+    // A cache for about four 1000 byte pictures.
+    let caps = PictureCaps {
+        cache_bytes: 4000,
+        max_side: MAX_SIDE,
+        max_pixels: MAX_PIXELS,
+        ..PictureCaps::default()
+    };
+    let media = Arc::new(StoreMedia::with_caps(
+        cdn.clone(),
+        dir.path(),
+        log,
+        Arc::new(|| true),
+        caps,
+    ));
+    media.set_hosts("epic", vec![HOST.to_owned()]);
+    let mut jobs = Vec::new();
+    for n in 0..6 {
+        let (cover, hero) = (
+            format!("https://{HOST}/c{n}.jpg"),
+            format!("https://{HOST}/h{n}.jpg"),
+        );
+        cdn.put(&cover, jpeg(1000));
+        cdn.put(&hero, jpeg(1000));
+        jobs.push((
+            format!("game{n}"),
+            vec![
+                asset(AssetKind::Hero, &hero),
+                asset(AssetKind::Cover, &cover),
+            ],
+        ));
+    }
+    let kept = media.fetch("epic", &jobs);
+    let asked = cdn.asked();
+    let covers = asked.iter().filter(|u| u.contains("/c")).count();
+    let heroes = asked.iter().filter(|u| u.contains("/h")).count();
+    // Workers start before the first picture is counted: the cache may be passed by the
+    // pictures in flight (at most WORKERS - 1 more), never by more.
+    assert!((4..4 + WORKERS).contains(&covers), "{covers}: {asked:?}");
+    assert_eq!(heroes, 0, "no hero once half the cache is used");
+    assert_eq!(kept, covers);
+    // None of the set is taken by the trim.
+    let files = files_under(dir.path(), "epic");
+    assert_eq!(files.len(), covers, "{files:?}");
+}
+
+#[test]
+fn a_stale_picture_outside_the_set_goes_before_the_sets_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdn = Arc::new(Cdn::default());
+    let log = Arc::new(Log::open(dir.path(), false));
+    let caps = PictureCaps {
+        cache_bytes: 2500,
+        max_side: MAX_SIDE,
+        max_pixels: MAX_PIXELS,
+        ..PictureCaps::default()
+    };
+    let media = StoreMedia::with_caps(cdn.clone(), dir.path(), log, Arc::new(|| true), caps);
+    media.set_hosts("epic", vec![HOST.to_owned()]);
+    // An old picture of a game that is gone.
+    let old = format!("https://{HOST}/old.jpg");
+    cdn.put(&old, jpeg(1000));
+    media.fetch(
+        "epic",
+        &[("gone".into(), vec![asset(AssetKind::Cover, &old)])],
+    );
+    assert_eq!(files_under(dir.path(), "epic").len(), 1);
+    std::thread::sleep(Duration::from_millis(20));
+    let mut jobs = Vec::new();
+    for n in 0..2 {
+        let url = format!("https://{HOST}/new{n}.jpg");
+        cdn.put(&url, jpeg(1000));
+        jobs.push((format!("game{n}"), vec![asset(AssetKind::Cover, &url)]));
+    }
+    media.fetch("epic", &jobs);
+    for (_, assets) in &jobs {
+        assert!(media.picture("epic", assets, AssetKind::Cover).is_some());
+    }
+    assert!(
+        media
+            .picture("epic", &[asset(AssetKind::Cover, &old)], AssetKind::Cover)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_huge_picture_by_its_own_header_is_never_kept() {
+    let s = setup();
+    let mut assets = Vec::new();
+    for (n, (w, h)) in [(60000u16, 60000u16), (4097, 10), (4096, 4096)]
+        .iter()
+        .enumerate()
+    {
+        let url = format!("https://{HOST}/big{n}.jpg");
+        s.cdn.put(&url, jpeg_sized(200, *w, *h));
+        assets.push(asset(AssetKind::Cover, &url));
+    }
+    // 4096 x 4096 is 16.7 million pixels: over the limit too.
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    let ok = format!("https://{HOST}/fine.jpg");
+    s.cdn.put(&ok, jpeg_sized(200, 4000, 4000));
+    assert_eq!(
+        s.media
+            .fetch("epic", &[("a".into(), vec![asset(AssetKind::Cover, &ok)])]),
+        1
+    );
+}
+
+#[test]
+fn a_failure_is_remembered_for_minutes_not_a_minute() {
+    let s = setup();
+    let assets = vec![asset(AssetKind::Cover, COVER)];
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert_eq!(s.cdn.asked().len(), 1);
+    // The server has it now; the daemon still waits.
+    s.cdn.put(COVER, jpeg(60));
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    assert_eq!(s.cdn.asked().len(), 1);
+    assert!(FAIL_STEPS[0] >= Duration::from_secs(600));
+    assert!(FAIL_STEPS[2] >= Duration::from_secs(24 * 3600));
 }
 
 #[test]
@@ -517,13 +731,7 @@ fn a_catalog_that_points_elsewhere_gives_no_cover_and_asks_nobody() {
     .unwrap();
     library.fetch_store_media("epic");
     // Idle again: the pass has ended.
-    wait_for("the pass to end", || {
-        let idle = s.media.begin("epic");
-        if idle {
-            s.media.finish("epic");
-        }
-        idle
-    });
+    wait_for("the pass to end", || s.media.begin("epic").is_some());
     library.refresh().unwrap();
     assert_eq!(library.view().games[0].cover, None);
     assert!(s.cdn.asked().is_empty());
