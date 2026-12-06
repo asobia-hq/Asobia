@@ -32,6 +32,9 @@ Item {
     required property real side
     property string findHint: ""
     property real trailingInset: 0
+    // Room the shell keeps free at the bottom for its snackbar (Main.qml): the page at its end
+    // glides its last rows up above it.
+    property real bottomInset: 0
 
     readonly property alias search: search
     readonly property alias view: view
@@ -702,12 +705,19 @@ Item {
         }
     }
 
+    ScrollEnd {
+        view: page.view
+        body: page.view.body
+        room: page.bottomInset
+    }
+
     Flickable {
         id: view
         anchors.fill: parent
         anchors.topMargin: Theme.topBarHeight
         contentWidth: width
-        contentHeight: column.y + column.height + 64
+        readonly property real body: column.y + column.height + 64
+        contentHeight: body + page.bottomInset
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         flickDeceleration: 2600

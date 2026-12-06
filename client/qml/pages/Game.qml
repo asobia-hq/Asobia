@@ -36,6 +36,9 @@ FocusScope {
     property var shell
     // Room kept free at the trailing end of the top bar: the window's own buttons stand there.
     property real trailingInset: 0
+    // Room the shell keeps free at the bottom for its snackbar (Main.qml): the page at its end
+    // glides its last rows up above it.
+    property real bottomInset: 0
     // The window's Backend: the art's left fade asks it how strong to be (heroShade).
     required property var backend
     // The trailer the daemon found online for this game ("" for none, or not yet): set by the
@@ -648,8 +651,11 @@ FocusScope {
                 anchors.fill: parent
                 property real contentY: 0
                 readonly property real contentWidth: width
-                readonly property real contentHeight: Math.max(height, tabsLoader.y + tabsLoader.height + page.side,
-                                                               ledger.restY + ledger.height + page.side)
+                // Where the content ends; with the snackbar's room under it once it reaches the
+                // page's bottom.
+                readonly property real body: Math.max(tabsLoader.y + tabsLoader.height + page.side,
+                                                      ledger.restY + ledger.height + page.side)
+                readonly property real contentHeight: Math.max(height, body + detail.bottomInset)
                 readonly property bool interactive: contentHeight > height + 0.5
                 readonly property alias contentItem: scrolled
                 // Shorter content (another tab): stay within it.
@@ -1284,6 +1290,12 @@ FocusScope {
                         }
                     }
                 }
+            }
+
+            ScrollEnd {
+                view: scroller
+                body: scroller.body
+                room: detail.bottomInset
             }
 
             // ---- scrolling by the wheel and to what takes the keyboard focus

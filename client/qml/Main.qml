@@ -91,6 +91,9 @@ Window {
     property bool entranceOpen: true
     readonly property alias grid: libraryPage.grid
     readonly property alias snackbar: snackbar
+    // The room the pages keep free at their bottom while the snackbar shows (it comes and goes
+    // on a spring): the message, its margin and a spacer above it.
+    readonly property real snackbarRoom: Math.max(0, snackRoom.value)
     readonly property alias gamePage: detail
     readonly property Item libraryView: libraryPage
     readonly property int destination: rail.current
@@ -1072,6 +1075,7 @@ Window {
                 backend: appBackend
                 side: pane.side
                 layoutWidth: pane.restWidth
+                bottomInset: app.snackbarRoom
                 findHint: findShortcut.nativeText
                 trailingInset: windowControls.visible ? windowControls.width + 16 : 0
                 // While a game page grows over it, the library steps back towards the pressed
@@ -1135,6 +1139,7 @@ Window {
                 backend: appBackend
                 side: pane.side
                 trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                bottomInset: app.snackbarRoom
                 // Alive under the settings too: they come over it, it stays as it was.
                 active: rail.current === 1
                 opacity: savesFade.value
@@ -1161,6 +1166,7 @@ Window {
                 onClosed: app.flyingId = ""
                 // Its top bar's Play keeps clear of the window's buttons.
                 trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                bottomInset: app.snackbarRoom
                 // The library's destination: a page left open there while another one is shown
                 // fades with the library and takes no input; it comes back as it was. It stays
                 // enabled while it is still seen fading out, so its buttons do not grey out on
@@ -1281,6 +1287,7 @@ Window {
                         side: pane.side
                         findHint: findShortcut.nativeText
                         trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                        bottomInset: app.snackbarRoom
                     }
                 }
             }
@@ -1288,13 +1295,23 @@ Window {
             // At the bottom leading corner, on the page's margin, as M3 places it on a large
             // screen: in the middle it lay over the trailing buttons of a row ("Put back" of a
             // copy, the design review 06.12.2026), and rows keep their actions at their end.
+            // While it shows, the pages keep room for it at their bottom (`snackbarRoom`): a
+            // list at its end glides its last rows up above it instead of leaving their start
+            // under it (kit ScrollEnd), and back down when it goes.
             Snackbar {
                 id: snackbar
                 anchors.left: parent.left
                 anchors.leftMargin: pane.side
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 24
+                anchors.bottomMargin: Theme.space300
                 z: 60
+            }
+            Spring {
+                id: snackRoom
+                motion: "spatialDefault"
+                epsilon: 0.5
+                target: snackbar.shown ? snackbar.height + 2 * Theme.space300 : 0
+                onTargetChanged: if (Theme.reducedMotion) snap()
             }
         }
 

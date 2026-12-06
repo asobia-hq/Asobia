@@ -47,6 +47,7 @@ const COMPONENTS: &[&str] = &[
     "qml/ImageWindow.qml",
     "qml/PaneLayout.qml",
     "qml/TopBar.qml",
+    "qml/ScrollEnd.qml",
     "qml/FocusReveal.qml",
 ];
 

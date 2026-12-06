@@ -19,7 +19,8 @@ import Asobia.App
 // detail level with the first game, the detail's section heads quieter than the name; every
 // game shows a cover or its stand-in; Down and Up choose the next and the one before; at
 // 960x600 one column (the accordion) across the content, the open game's row round at its end
-// and the next one round at its start.
+// and the next one round at its start. The snackbar at the end of the list: its last row glides
+// up clear of the message, and back when the message goes.
 //
 // Screenshots: ASOBIA_SMOKE_SHOT adds "-saves-open", "-saves-ask" and "-saves-steam".
 Item {
@@ -32,6 +33,7 @@ Item {
     property var steps: []
     property var done: null
     property int stepFrom: 0
+    property real endWas: 0
     property string steamGame: ""
     property var sizeWas: [1600, 900]
 
@@ -243,6 +245,36 @@ Item {
                             && entry !== null && entry.open && entry.row.last && (next === null || next.row.first)
                             && entry.row.thumbnailShown)
                 smoke.shot("-saves-narrow")
+                // ---- the message at the end of a list: scrolled to its end, the list glides
+                // its last rows up above the message, and back when it goes.
+                shell.snackbar.shown = false
+                const v = page.listView
+                v.contentY = Math.max(0, v.contentHeight - v.height)
+            },
+            900,
+            () => {
+                const v = page.listView
+                s.endWas = v.contentY
+                shell.notify(qsTrId("saves.copied"), "check")
+            },
+            900,
+            () => {
+                const v = page.listView, bar = shell.snackbar
+                const last = page.accordionRepeater.itemAt(page.accordionRepeater.count - 1).row
+                const r = last.mapToItem(null, 0, 0, last.width, last.height)
+                const b = bar.mapToItem(null, 0, 0, bar.width, bar.height)
+                smoke.check("snackbar: at the end of a list its last row glides up clear of the message (row ends "
+                            + Math.round(r.y + r.height) + ", message from " + Math.round(b.y) + ", room "
+                            + Math.round(shell.snackbarRoom) + ")",
+                            bar.shown && r.y + r.height <= b.y && Math.abs(v.contentY - (v.contentHeight - v.height)) < 1
+                            && v.contentY > s.endWas)
+                bar.shown = false
+            },
+            900,
+            () => {
+                const v = page.listView
+                smoke.check("snackbar: gone, the list is back at its end with no room left (" + Math.round(v.contentY) + ")",
+                            shell.snackbarRoom < 0.5 && Math.abs(v.contentY - Math.max(0, v.contentHeight - v.height)) < 1)
                 shell.width = s.sizeWas[0]
                 shell.height = s.sizeWas[1]
                 shell.navRail.current = 0

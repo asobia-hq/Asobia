@@ -39,6 +39,9 @@ Item {
     required property var backend
     required property real side
     property real trailingInset: 0
+    // Room the shell keeps free at the bottom for its snackbar (Main.qml): each pane at its
+    // end glides its last rows up above it.
+    property real bottomInset: 0
     // The page is in view: it asks for fresh data each time this turns true.
     property bool active: false
 
@@ -187,7 +190,8 @@ Item {
         width: page.twoPane ? panes.contentX + panes.fixedWidth + panes.spacer / 2 : page.width
         height: page.height - y
         contentWidth: width
-        contentHeight: column.y + column.height + Theme.space800
+        readonly property real body: column.y + column.height + Theme.space800
+        contentHeight: body + page.bottomInset
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         visible: page.ready
@@ -301,7 +305,8 @@ Item {
         width: page.width - x
         height: page.height - y
         contentWidth: width
-        contentHeight: detailColumn.y + detailColumn.height + Theme.space800
+        readonly property real body: detailColumn.y + detailColumn.height + Theme.space800
+        contentHeight: body + page.bottomInset
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         visible: page.ready && page.twoPane
@@ -322,6 +327,17 @@ Item {
             heading: true
             transform: Translate { y: (1 - Math.max(0, Math.min(1, detailIn.value))) * Theme.space300 }
         }
+    }
+
+    ScrollEnd {
+        view: listView
+        body: listView.body
+        room: page.bottomInset
+    }
+    ScrollEnd {
+        view: detailView
+        body: detailView.body
+        room: page.bottomInset
     }
 
     // One game in the list: its cover, its name, how many copies, when and how big.

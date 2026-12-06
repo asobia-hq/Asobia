@@ -81,6 +81,7 @@ client/
     qml/Surface.qml         every pane and container
     qml/PaneLayout.qml      a page's breakpoint, margins and panes (Material 3's layout of May 2026)
     qml/TopBar.qml          a page's top bar: back, title, actions; a surface once content scrolls under it
+    qml/ScrollEnd.qml       keeps a list at its end when room comes at its bottom (the snackbar's)
     qml/VideoSurface.qml    muted looping video clipped to a rounded shape (trailers)
     qml/ImageWindow.qml     a picture at a fixed size seen through a rounded window that may morph
     qml/VideoLayer.qml      its player, loaded on demand (the kit's only Qt Multimedia import)
