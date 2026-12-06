@@ -256,6 +256,13 @@ the provider's `media_hosts` and keeps the files in its cache folder. A scan
 overwrites the column, so a picture the store drops is dropped here at the
 next scan. Everything else is as in version 4.
 
+**Going back to an older daemon.** An older daemon refuses a database of a
+newer version (`store.newer_schema`), by design: it would not know the new column.
+The index can be thrown away and rebuilt from the vault (`rebuild.rs`), so
+the way back is to delete `asobia.db` (the copy made before migrating,
+`asobia.db.v4-*.bak`, is next to it) and let the older daemon scan again. The
+vault, with the snapshots, is untouched either way.
+
 ## Sessions and playtime
 
 - A session is opened once per id (`store.duplicate` for an id that was

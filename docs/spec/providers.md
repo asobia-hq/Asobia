@@ -222,18 +222,42 @@ daemon does, and the provider's word is only a proposal:
   is already in the cache, in the same `cover` and `hero` fields a store's
   own local pictures fill (a local file wins when both exist: it needs no
   network);
-- the setting "pictures from stores" (`trailers.download`) is the one
-  switch: off, nothing is downloaded and the pictures already kept still
-  show.
+- the setting "pictures and trailers from stores" (`trailers.download`) is
+  the one switch for Steam's and every other store's downloads: off, nothing
+  is downloaded and the pictures already kept still show. The stored value is
+  read **before the first scan**, so a switch left off never lets a first pass
+  out; turned off while a pass runs, the pass ends at its next picture;
+- no download runs while a game runs: a worker asks before each picture, as
+  it asks about the switch;
+- only copies that are `installed` are looked at: a copy that is not there
+  gets no download;
+- a picture is kept only when its own header says at most 4096 pixels a side
+  and 16 million in all (JPEG start of frame, PNG `IHDR`, WebP `VP8 `, `VP8L`
+  or `VP8X`); the sizes a store lists are not believed; a body whose
+  `Content-Length` is over the size limit is refused before it is read.
 
 The loader is `asobia-daemon`'s `store_media.rs`, built on the picture
 cache of `game.media` (`trailers/pictures.rs`): https only, the checks
 above, a size limit (8 MiB), a plain-file cache
 `cache/store-media/<provider>/` with the oldest files taken away past
-256 MiB, no links in the folder, a failed picture not asked again for a
-minute, a "try again" at most every 5 seconds, and at most 3 downloads at
-once for the whole library (covers are fetched in the background after a
-scan, for every copy that has them, not when a card is shown). The
+256 MiB, no links in the folder, and at most 3 downloads at once for the
+whole library (covers are fetched in the background after a scan, for every
+installed copy that has them, not when a card is shown).
+
+- **Failures** wait ten minutes, then an hour, then a day, until the URL
+  changes (a file is named by its URL's hash) or the daemon restarts; the table
+  of failures gives up its oldest entry, one at a time, when it is full.
+- **Budgets.** One pass of one provider takes at most 400 requests and
+  128 MiB of new files. The pictures the pass works on are pinned: the trim of
+  the cache never takes them. When that set does not fit the cache, covers
+  matter more than heroes: past half the cache no hero is downloaded, past all
+  of it nothing is (pictures already in flight may pass it by at most two).
+- **Where the window's trust ends.** The daemon checks a file when it puts it
+  in the window's answer; the window opens it by path afterwards. A program
+  that runs as the same user could swap the cache folder for a junction in
+  between. That is the same border as Steam's pictures and `restore.md`: what
+  runs as the user can already do everything the user can, so this is not
+  defended against. The
 addresses are kept in the database (`game_copy.remote_assets_json`,
 `store.md`, schema 5), so a start shows the covers of the last run before
 the first scan ends.
