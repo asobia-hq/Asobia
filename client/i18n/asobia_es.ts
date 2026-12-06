@@ -727,12 +727,12 @@
             <translation>De momento los tráileres no tienen sonido. Llegará más adelante.</translation>
         </message>
         <message id="settings.trailers.download">
-            <source>Download trailers from Steam</source>
-            <translation>Descargar tráileres de Steam</translation>
+            <source>Pictures and trailers from stores</source>
+            <translation>Imágenes y tráileres de las tiendas</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
-            <translation>El servicio de Asobia los pide a la tienda de Steam y los guarda en este equipo. Desactivado: sin red para los tráileres.</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
+            <translation>Pido a las tiendas (Steam, Epic) las portadas, las imágenes y los tráileres y los guardo en este equipo. Desactivado: no descargo nada de las tiendas.</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>

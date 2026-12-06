@@ -721,12 +721,12 @@
             <translation>今のところトレーラーは無音です。音は後で対応します。</translation>
         </message>
         <message id="settings.trailers.download">
-            <source>Download trailers from Steam</source>
-            <translation>Steamからトレーラーをダウンロード</translation>
+            <source>Pictures and trailers from stores</source>
+            <translation>ストアの画像とトレーラー</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
-            <translation>AsobiaのサービスがSteamストアに問い合わせて、このパソコンに保存します。オフにすると、トレーラーのための通信はしません。</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
+            <translation>ストア（Steam、Epic）からカバー画像や画像、トレーラーをもらって、このパソコンに保存します。オフにすると、ストアからは何もダウンロードしません。</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>

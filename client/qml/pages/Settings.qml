@@ -345,11 +345,11 @@ Item {
                     },
                     {
                         kind: "switch", key: "trailers.download", icon: "download",
-                        //% "Download trailers from Steam"
+                        //% "Pictures and trailers from stores"
                         title: qsTrId("settings.trailers.download"),
-                        //% "Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers."
+                        //% "I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores."
                         supporting: qsTrId("settings.trailers.download.body"),
-                        keywords: "network internet online offline сеть интернет steam"
+                        keywords: "network internet online offline pictures covers images сеть интернет картинки обложки steam epic"
                     }
                 ].concat(page.backend.canTrailerQuality ? [
                     // The quality the service takes (protocol 1.10): for the cards, the game

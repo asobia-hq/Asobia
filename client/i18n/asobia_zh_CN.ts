@@ -721,12 +721,12 @@
             <translation>预告片暂时没有声音，之后会加上。</translation>
         </message>
         <message id="settings.trailers.download">
-            <source>Download trailers from Steam</source>
-            <translation>从 Steam 下载预告片</translation>
+            <source>Pictures and trailers from stores</source>
+            <translation>商店的图片和预告片</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
-            <translation>Asobia 服务会向 Steam 商店要预告片，并存在这台电脑上。关闭后，预告片不会联网。</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
+            <translation>我会向商店（Steam、Epic）要封面、图片和预告片，并存在这台电脑上。关闭后，我不会从商店下载任何东西。</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>

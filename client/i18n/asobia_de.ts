@@ -727,12 +727,12 @@
             <translation>Trailer sind vorerst stumm. Der Ton kommt später.</translation>
         </message>
         <message id="settings.trailers.download">
-            <source>Download trailers from Steam</source>
-            <translation>Trailer von Steam laden</translation>
+            <source>Pictures and trailers from stores</source>
+            <translation>Bilder und Trailer aus den Stores</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
-            <translation>Der Dienst von Asobia fragt den Steam-Store danach und speichert sie auf diesem Computer. Aus: kein Netzwerk für Trailer.</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
+            <translation>Ich hole Cover, Bilder und Trailer bei den Stores (Steam, Epic) und speichere sie auf diesem Computer. Aus: Ich lade nichts aus den Stores herunter.</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
