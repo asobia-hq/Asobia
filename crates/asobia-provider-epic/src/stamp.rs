@@ -9,6 +9,11 @@
 //! LauncherInstalled.dat its size and last change (or "not there")
 //! ```
 //!
+//! Times count to the nanosecond where the system keeps them. What a stamp
+//! still cannot see (a rewrite of the same size within the same instant, a
+//! system without sub-second times) the daemon's periodic rescan catches
+//! (`asobia-daemon`'s `live.rs`, the backstop).
+//!
 //! A game's install folder appearing or going (a drive plugged in) does not
 //! move it: the launcher rewrites its manifest when it installs, moves or
 //! removes a game, and an unplugged drive shows at the next scan anyway.
@@ -49,6 +54,9 @@ fn add_stat(hash: &mut Fnv, stat: Result<FsStat, HostError>) {
         Ok(stat) => {
             hash.add(&stat.size.to_le_bytes());
             hash.add(&stat.modified_unix.unwrap_or(i64::MIN).to_le_bytes());
+            // Two rewrites of one size within a second differ here, where the
+            // system keeps sub-second times.
+            hash.add(&stat.modified_nanos.unwrap_or(u32::MAX).to_le_bytes());
         }
         Err(error) => hash.add(error_mark(error)),
     }

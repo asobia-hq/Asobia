@@ -37,7 +37,7 @@ use asobia_store::Store;
 use crate::config::Config;
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
 use crate::library::{Library, sync_steam, sync_store};
-use crate::live::{Live, LiveTiming, SteamWorld, library_stamp};
+use crate::live::{Live, LiveTiming, SteamWorld, steam_stamp};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
@@ -561,7 +561,7 @@ fn spawn_scan(
     let spawned = thread::Builder::new()
         .name("store scan".into())
         .spawn(move || {
-            let stamp = library_stamp(steam.as_ref(), &others, &host);
+            let stamp = steam_stamp(steam.as_ref(), &host);
             let mut scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
             for other in &others {
                 scanned &= scan_store(&store, other.as_ref(), &host, &scan_log);

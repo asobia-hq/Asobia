@@ -47,8 +47,10 @@ refused by the daemon before it reaches the computer.
 ## Noticing changes
 
 Capability `change_stamp`: one listing of the manifest folder and a `stat`
-of each `.item` (size, time) and of `LauncherInstalled.dat`, hashed
-(FNV-1a, stable across runs). No file is read. A game's folder appearing
+of each `.item` (size, time with the nanoseconds where the host gives
+them) and of `LauncherInstalled.dat`, hashed (FNV-1a, stable across
+runs). No file is read. The daemon also rescans Epic every 5 minutes
+whatever the stamp says (a backstop). A game's folder appearing
 or going does not move it: the launcher rewrites the manifest when it
 installs, moves or removes a game, and an unplugged drive shows at the
 next scan anyway. With no Epic data folder the call fails

@@ -114,11 +114,14 @@ daemon, as Steam does. The daemon never needs the plugin to admit a launch
 or to find a game's folder: it reads Epic's files itself for those (below),
 so `asobia-provider-epic` stays a dependency of the daemon.
 
-Epic's games are scanned with Steam's: at the first scan, and at every
-rescan of the library watch. Epic's change stamp (the manifest folder's
-listing and each manifest's size and time) is joined into Steam's, so a
-game installed or removed in Epic shows without a restart. An Epic stamp
-that cannot be had joins as a fixed mark and holds nothing back.
+Epic's games are scanned with Steam's at the first scan. After that the
+library watch follows each store on its own (`live.rs`): Epic's change
+stamp (the manifest folder's listing and each manifest's size and time, to
+the nanosecond where the system keeps it) has its own settle wait, gap and
+retries, and a change rescans Epic alone. Steam giving no stamp, or its
+scans failing, never holds Epic's changes (or their `library.changed`)
+back, nor the other way round. Epic is also rescanned every 5 minutes
+whatever its stamp says, as a backstop for what file times cannot show.
 
 ## Messages
 

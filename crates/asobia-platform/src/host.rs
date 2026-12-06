@@ -154,6 +154,12 @@ fn unix_secs(time: Option<std::time::SystemTime>) -> Option<i64> {
         .and_then(|d| i64::try_from(d.as_secs()).ok())
 }
 
+/// The nanoseconds within the second of `time`, where the system gives them.
+fn sub_second(time: Option<std::time::SystemTime>) -> Option<u32> {
+    time.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.subsec_nanos())
+}
+
 /// A walk's failure in the host's words: a link or a name that is not
 /// plain is an invalid path, as the plain calls say for a link.
 fn plain_error(error: PlainDirError) -> HostError {
@@ -190,11 +196,7 @@ impl HostApi for LocalHost {
         } else {
             EntryKind::Other
         };
-        let modified_unix = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .and_then(|d| i64::try_from(d.as_secs()).ok());
+        let modified = meta.modified().ok();
         Ok(FsStat {
             kind,
             size: if kind == EntryKind::File {
@@ -202,7 +204,8 @@ impl HostApi for LocalHost {
             } else {
                 0
             },
-            modified_unix,
+            modified_unix: unix_secs(modified),
+            modified_nanos: sub_second(modified),
         })
     }
 
@@ -247,6 +250,7 @@ impl HostApi for LocalHost {
                 kind: EntryKind::Dir,
                 size: 0,
                 modified_unix: None,
+                modified_nanos: None,
             });
         };
         let parent = PlainDir::open_beneath(root, parents).map_err(plain_error)?;
@@ -257,6 +261,7 @@ impl HostApi for LocalHost {
                     kind: EntryKind::File,
                     size: meta.len(),
                     modified_unix: unix_secs(meta.modified().ok()),
+                    modified_nanos: sub_second(meta.modified().ok()),
                 })
             }
             Err(PlainDirError::WrongKind) => {
@@ -265,6 +270,7 @@ impl HostApi for LocalHost {
                     kind: EntryKind::Dir,
                     size: 0,
                     modified_unix: None,
+                    modified_nanos: None,
                 })
             }
             Err(e) => Err(plain_error(e)),

@@ -70,6 +70,11 @@ pub struct FsStat {
     pub size: u64,
     /// Last change, seconds since the Unix epoch, if the host knows it.
     pub modified_unix: Option<i64>,
+    /// The nanoseconds within that second, where the system keeps them (NTFS and most
+    /// Linux file systems do): two writes within one second differ here. Absent from
+    /// older hosts' answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_nanos: Option<u32>,
 }
 
 /// A registry hive. Only the user's own hive is needed in v0.1.

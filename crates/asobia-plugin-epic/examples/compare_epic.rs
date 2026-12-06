@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! cargo build --release -p asobia-plugin-epic
-//! cargo run --release -p asobia-plugin-epic --example compare
+//! cargo run --release -p asobia-plugin-epic --example compare_epic
 //! ```
 //!
 //! Nothing is started but the plugin itself: a launch plan is plain data,

@@ -9,9 +9,12 @@
 //! rescan: Steam scan, then the other stores' -> store -> view;  version moved? ── yes ──> library.changed
 //! ```
 //!
-//! The other stores (Epic) ride on Steam's watch: their stamps are joined into Steam's
-//! ([`library_stamp`]), and a rescan scans every store. One store that cannot give a
-//! stamp counts as "no stamp" in the join, so it never holds the others' changes back.
+//! The other stores (Epic) are watched beside Steam, each on its own: its own stamp, its
+//! own settle wait, gap and retries, and a rescan of that store only. One store that
+//! gives no stamp, or whose scans fail, never holds another's changes (or the
+//! `library.changed` they bring) back. A store may also ask for a periodic rescan
+//! whatever its stamp says ([`LiveWorld::other_backstop`]): Epic's stamp is made of
+//! file times, and a backstop catches a change those times cannot show.
 //!
 //! Why a poll and not the system's folder watch (`ReadDirectoryChangesW`, inotify):
 //! the folders to watch are not known in advance (Steam's library folders are read from
@@ -83,6 +86,31 @@ pub trait LiveWorld: Send + Sync {
     /// Scans again and, when the library changed, says so (`library.changed`). False when
     /// the scan failed: the change is then still waiting, and is tried again later.
     fn rescan(&self) -> bool;
+
+    /// How many other stores are watched beside the first (Epic). Each has a stamp, a
+    /// rescan and retries of its own.
+    fn others(&self) -> usize {
+        0
+    }
+
+    /// The stamp of other store `i`, `None` when it gave none.
+    fn other_stamp(&self, i: usize) -> Option<u64> {
+        let _ = i;
+        None
+    }
+
+    /// Scans other store `i` alone and, when the library changed, says so. False when
+    /// the scan failed.
+    fn other_rescan(&self, i: usize) -> bool {
+        let _ = i;
+        false
+    }
+
+    /// How often other store `i` is scanned again even when its stamp did not move.
+    fn other_backstop(&self, i: usize) -> Option<Duration> {
+        let _ = i;
+        None
+    }
 }
 
 /// When to scan: a stamp that differs from the last scanned one, once it has stopped
@@ -167,11 +195,27 @@ impl Settle {
     pub fn paused(&mut self) {
         self.pending = None;
     }
+
+    /// Whether the backstop is due: the last scan (or failed try) was `every` ago or
+    /// more, and the failures' gap is kept. Never before a first scan: until then the
+    /// stamp decides.
+    pub fn backstop_due(&self, now: Instant, every: Duration) -> bool {
+        let gap = self
+            .timing
+            .min_gap
+            .saturating_mul(1 << self.failures.min(5));
+        self.last_scan.is_some_and(|at| {
+            let since = now.saturating_duration_since(at);
+            since >= every && since >= gap
+        })
+    }
 }
 
-/// The watch's state between polls.
+/// The watch's state between polls: one [`Settle`] for the first store and one for each
+/// other store.
 pub struct Watch {
     settle: Settle,
+    others: Vec<Settle>,
     timing: LiveTiming,
 }
 
@@ -179,7 +223,32 @@ impl Watch {
     pub fn new(timing: LiveTiming, known: Option<u64>) -> Self {
         Self {
             settle: Settle::new(timing, known),
+            others: Vec::new(),
             timing,
+        }
+    }
+
+    /// The other stores' turn of one poll: each looked at, and scanned when its stamp
+    /// moved and settled or its backstop is due, on its own.
+    fn tick_others(&mut self, now: Instant, world: &dyn LiveWorld) {
+        let count = world.others();
+        // Nothing seen yet for a store: its first stamp is a change (one cheap scan).
+        self.others
+            .resize_with(count, || Settle::new(self.timing, None));
+        for (i, settle) in self.others.iter_mut().enumerate() {
+            let Some(stamp) = world.other_stamp(i) else {
+                continue;
+            };
+            let backstop = world
+                .other_backstop(i)
+                .is_some_and(|every| settle.backstop_due(now, every));
+            if settle.observe(now, stamp) || backstop {
+                if world.other_rescan(i) {
+                    settle.scanned(now, stamp);
+                } else {
+                    settle.failed(now);
+                }
+            }
         }
     }
 
@@ -190,8 +259,12 @@ impl Watch {
         }
         if world.playing() {
             self.settle.paused();
+            for settle in &mut self.others {
+                settle.paused();
+            }
             return self.timing.poll_playing;
         }
+        self.tick_others(now, world);
         let Some(stamp) = world.stamp() else {
             return self.timing.poll;
         };
@@ -210,7 +283,7 @@ impl Watch {
 pub struct SteamWorld {
     /// In its own process or in the daemon (`ASOBIA_STEAM_PROVIDER`, `config.rs`).
     pub steam: Arc<dyn LibraryProvider>,
-    /// The other stores on this computer (Epic), scanned along with Steam.
+    /// The other stores on this computer (Epic), each watched on its own.
     pub others: Vec<Arc<dyn LibraryProvider>>,
     pub host: LocalHost,
     pub store: Store,
@@ -234,24 +307,51 @@ impl LiveWorld for SteamWorld {
     }
 
     fn stamp(&self) -> Option<u64> {
-        library_stamp(self.steam.as_ref(), &self.others, &self.host)
+        steam_stamp(self.steam.as_ref(), &self.host)
     }
 
     fn rescan(&self) -> bool {
         let before = self.library.view().version;
-        let mut scanned = scan_steam(
+        let scanned = scan_steam(
             &self.store,
             self.steam.as_ref(),
             &self.host,
             &self.sources,
             &self.log,
         );
-        for other in &self.others {
-            scanned &= scan_store(&self.store, other.as_ref(), &self.host, &self.log);
-        }
-        if !scanned {
+        scanned && self.publish(before)
+    }
+
+    fn others(&self) -> usize {
+        self.others.len()
+    }
+
+    fn other_stamp(&self, i: usize) -> Option<u64> {
+        self.others.get(i)?.change_stamp(&self.host).ok()
+    }
+
+    fn other_rescan(&self, i: usize) -> bool {
+        let Some(other) = self.others.get(i) else {
             return false;
-        }
+        };
+        let before = self.library.view().version;
+        scan_store(&self.store, other.as_ref(), &self.host, &self.log) && self.publish(before)
+    }
+
+    fn other_backstop(&self, _i: usize) -> Option<Duration> {
+        Some(OTHER_BACKSTOP)
+    }
+}
+
+/// How often another store (Epic) is scanned again whatever its stamp says: a backstop
+/// for what file times cannot show. A scan of Epic reads a few small files.
+pub const OTHER_BACKSTOP: Duration = Duration::from_secs(5 * 60);
+
+impl SteamWorld {
+    /// After a scan that worked: the save states, the view, and `library.changed` when the
+    /// games differ from `before` (the view's version then). False when the view could
+    /// not be read.
+    fn publish(&self, before: u64) -> bool {
         note_known_saves(&self.store, &self.data_dir, &self.sources, &self.library);
         if let Err(e) = self.library.refresh() {
             self.log
@@ -270,43 +370,6 @@ impl LiveWorld for SteamWorld {
 /// The Steam provider's stamp; `None` when it gave none.
 pub fn steam_stamp(steam: &dyn LibraryProvider, host: &LocalHost) -> Option<u64> {
     steam.change_stamp(host).ok()
-}
-
-/// Steam's stamp joined with the other stores': `None` when Steam gave none (as before
-/// the other stores), else one number that moves when any of them moves. A store that
-/// gave no stamp joins as a fixed mark, so it neither blocks the watch nor looks like a
-/// change at every poll.
-pub fn library_stamp(
-    steam: &dyn LibraryProvider,
-    others: &[Arc<dyn LibraryProvider>],
-    host: &LocalHost,
-) -> Option<u64> {
-    let mut joined = steam_stamp(steam, host)?;
-    for other in others {
-        let stamp = other.change_stamp(host).ok();
-        joined = join_stamps(joined, stamp);
-    }
-    Some(joined)
-}
-
-/// One step of [`library_stamp`]: mixes `next` (or the "no stamp" mark) into `joined`.
-fn join_stamps(joined: u64, next: Option<u64>) -> u64 {
-    // FNV-1a over the two numbers' bytes and a tag for "none": stable within a run, which
-    // is all a stamp needs.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut add = |byte: u8| {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    };
-    joined.to_le_bytes().into_iter().for_each(&mut add);
-    match next {
-        Some(stamp) => {
-            add(1);
-            stamp.to_le_bytes().into_iter().for_each(&mut add);
-        }
-        None => add(0),
-    }
-    hash
 }
 
 /// A flag the watch's thread sleeps on, so stopping does not wait for a poll.
@@ -516,6 +579,114 @@ mod tests {
         );
         let after = scans(&world);
         assert_eq!(after, failed + 1, "one good scan, then quiet");
+    }
+
+    /// Steam (the first store) and one other store (Epic), each with its own stamp and
+    /// scans; Steam may give no stamp, or fail every scan.
+    #[derive(Default)]
+    struct TwoStores {
+        steam: World,
+        steam_silent: AtomicBool,
+        epic_stamp: AtomicU64,
+        epic_scans: AtomicUsize,
+        epic_failing: AtomicBool,
+        backstop: Option<Duration>,
+    }
+
+    impl LiveWorld for TwoStores {
+        fn ready(&self) -> bool {
+            true
+        }
+        fn playing(&self) -> bool {
+            self.steam.playing()
+        }
+        fn stamp(&self) -> Option<u64> {
+            if self.steam_silent.load(Ordering::Relaxed) {
+                return None;
+            }
+            self.steam.stamp()
+        }
+        fn rescan(&self) -> bool {
+            self.steam.rescan()
+        }
+        fn others(&self) -> usize {
+            1
+        }
+        fn other_stamp(&self, _i: usize) -> Option<u64> {
+            Some(self.epic_stamp.load(Ordering::Relaxed))
+        }
+        fn other_rescan(&self, _i: usize) -> bool {
+            self.epic_scans.fetch_add(1, Ordering::Relaxed);
+            !self.epic_failing.load(Ordering::Relaxed)
+        }
+        fn other_backstop(&self, _i: usize) -> Option<Duration> {
+            self.backstop
+        }
+    }
+
+    fn poll_two(watch: &mut Watch, world: &TwoStores, start: Instant, from: u64, to: u64) {
+        let mut t = from;
+        while t <= to {
+            watch.tick(start + Duration::from_secs(t), world);
+            t += 5;
+        }
+    }
+
+    /// One store failing, or giving no stamp, never holds another's changes back.
+    #[test]
+    fn each_store_is_watched_on_its_own() {
+        let start = Instant::now();
+        // Steam gives no stamp at all: Epic's change is still scanned once.
+        let world = TwoStores::default();
+        world.steam_silent.store(true, Ordering::Relaxed);
+        let mut watch = Watch::new(timing(), Some(0));
+        poll_two(&mut watch, &world, start, 0, 60);
+        let first = world.epic_scans.load(Ordering::Relaxed);
+        assert_eq!(first, 1, "the first stamp of a store is a change");
+        world.epic_stamp.store(7, Ordering::Relaxed);
+        poll_two(&mut watch, &world, start, 65, 200);
+        assert_eq!(world.epic_scans.load(Ordering::Relaxed), 2);
+
+        // Steam's scans keep failing (its retries back off): Epic's change goes through
+        // on Epic's own time.
+        let world = TwoStores::default();
+        world.steam.failing.store(true, Ordering::Relaxed);
+        world.steam.stamp.store(1, Ordering::Relaxed);
+        let mut watch = Watch::new(timing(), Some(0));
+        poll_two(&mut watch, &world, start, 0, 60);
+        world.epic_stamp.store(9, Ordering::Relaxed);
+        poll_two(&mut watch, &world, start, 65, 100);
+        assert_eq!(world.epic_scans.load(Ordering::Relaxed), 2);
+        assert!(scans(&world.steam) >= 1);
+
+        // Epic failing does not stop Steam.
+        let world = TwoStores::default();
+        world.epic_failing.store(true, Ordering::Relaxed);
+        let mut watch = Watch::new(timing(), Some(0));
+        poll_two(&mut watch, &world, start, 0, 30);
+        world.steam.stamp.store(3, Ordering::Relaxed);
+        poll_two(&mut watch, &world, start, 35, 60);
+        assert_eq!(scans(&world.steam), 1);
+    }
+
+    /// A store with a backstop is scanned again every so often, whatever its stamp.
+    #[test]
+    fn the_backstop_rescans_a_quiet_store_now_and_then() {
+        let start = Instant::now();
+        let world = TwoStores {
+            backstop: Some(Duration::from_secs(300)),
+            ..TwoStores::default()
+        };
+        let mut watch = Watch::new(timing(), Some(0));
+        poll_two(&mut watch, &world, start, 0, 3600);
+        let scans = world.epic_scans.load(Ordering::Relaxed);
+        // The first stamp, then one every 5 minutes for an hour.
+        assert!((11..=13).contains(&scans), "{scans}");
+        // Without one, a quiet store is scanned once.
+        let world = TwoStores::default();
+        let mut watch = Watch::new(timing(), Some(0));
+        poll_two(&mut watch, &world, start, 0, 3600);
+        assert_eq!(world.epic_scans.load(Ordering::Relaxed), 1);
     }
 
     #[test]
