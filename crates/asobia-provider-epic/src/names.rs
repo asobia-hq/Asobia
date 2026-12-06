@@ -34,8 +34,10 @@ pub(crate) fn is_epic_id(text: &str) -> bool {
 }
 
 /// Whether `path` is a folder path the provider may hand to the host: a
-/// local absolute path whose every part after the drive or root is a plain
-/// name. One trailing separator is fine.
+/// local absolute path with at least one name after the drive or root, and
+/// every such part a plain name. One trailing separator is fine. A drive
+/// root (`C:\`) or the file system's root (`/`) is never a game's folder:
+/// as `<base>` its saves would be the whole drive.
 pub(crate) fn is_safe_folder_path(path: &HostPath, os: HostOs) -> bool {
     if !path.is_local_absolute(os) {
         return false;
@@ -44,7 +46,17 @@ pub(crate) fn is_safe_folder_path(path: &HostPath, os: HostOs) -> bool {
     let text = path.as_str();
     let text = text.strip_suffix(separators).unwrap_or(text);
     // The first part is the drive (`C:`) or the empty root of `/...`.
-    text.split(separators).skip(1).all(is_plain_name)
+    let mut names = text.split(separators).skip(1).peekable();
+    names.peek().is_some() && names.all(is_plain_name)
+}
+
+/// Whether `path` is the user's home folder or a folder that holds it
+/// (the folder that holds every profile): never a game's folder, for the same reason as a drive
+/// root. Compared as the system compares names.
+pub(crate) fn is_home_or_above(path: &HostPath, home: &HostPath, os: HostOs) -> bool {
+    let path = path.comparison_key(os);
+    let home = home.comparison_key(os);
+    home == path || home.starts_with(&format!("{}/", path.trim_end_matches('/')))
 }
 
 /// A path inside an install folder (`Game/Binaries/Win64/Game.exe`):
@@ -147,6 +159,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn roots_and_the_home_are_never_a_games_folder() {
+        let win = HostOs::Windows;
+        for root in [r"C:\", "C:/", r"D:\"] {
+            assert!(!is_safe_folder_path(&HostPath::new(root), win), "{root}");
+        }
+        assert!(!is_safe_folder_path(&HostPath::new("/"), HostOs::Linux));
+        assert!(is_safe_folder_path(&HostPath::new(r"D:\Games"), win));
+        assert!(is_safe_folder_path(&HostPath::new("/games"), HostOs::Linux));
+        let home = HostPath::new(r"C:\Profiles\Someone");
+        for refused in [
+            r"C:\Profiles\Someone",
+            r"c:\profiles\someone\",
+            r"C:\Profiles",
+            r"C:\",
+        ] {
+            assert!(
+                is_home_or_above(&HostPath::new(refused), &home, win),
+                "{refused}"
+            );
+        }
+        for fine in [
+            r"C:\Profiles\Someone\Games\X",
+            r"C:\Profiles\SomeoneElse",
+            r"D:\Games",
+        ] {
+            assert!(
+                !is_home_or_above(&HostPath::new(fine), &home, win),
+                "{fine}"
+            );
+        }
+        let home = HostPath::new("/profiles/someone");
+        assert!(is_home_or_above(
+            &HostPath::new("/profiles"),
+            &home,
+            HostOs::Linux
+        ));
+        assert!(is_home_or_above(
+            &HostPath::new("/profiles/someone"),
+            &home,
+            HostOs::Linux
+        ));
+        assert!(!is_home_or_above(
+            &HostPath::new("/profiles/someone/games"),
+            &home,
+            HostOs::Linux
+        ));
+    }
+
+    #[test]
     fn only_plain_ids_may_reach_a_url() {
         for good in [
             "Sugar",
@@ -169,7 +230,7 @@ mod tests {
     fn only_safe_folder_paths_pass() {
         let ok = |p: &str, os| is_safe_folder_path(&HostPath::new(p), os);
         let w = HostOs::Windows;
-        for good in [r"D:\Games\Thing", r"D:\Games\Thing\", "c:/games/x", r"D:\"] {
+        for good in [r"D:\Games\Thing", r"D:\Games\Thing\", "c:/games/x"] {
             assert!(ok(good, w), "{good}");
         }
         for bad in [
@@ -185,6 +246,8 @@ mod tests {
             r"D:\Games.\x",
             "D:\\Games\\a\u{202E}b",
             "",
+            // A drive root is never a game's folder.
+            r"D:\",
         ] {
             assert!(!ok(bad, w), "{bad}");
         }

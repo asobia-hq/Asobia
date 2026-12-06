@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use asobia_api::{
     CloudInfo, CopyFlags, CopyRecord, EntryKind, ExternalId, HostApi, HostError, HostPath,
-    InstallState, Installation, Issue, IssueKind, SaveRoots,
+    InstallState, Installation, Issue, IssueKind, KnownDir, SaveRoots,
 };
 use serde_json::Value;
 
@@ -24,7 +24,7 @@ use crate::limits::{
     MAX_DIR_ENTRIES, MAX_INSTALLED_LIST_BYTES, MAX_INSTALLED_LIST_ENTRIES, MAX_ITEM_BYTES,
     MAX_ITEMS,
 };
-use crate::names::{is_epic_id, is_plain_name, parent_of};
+use crate::names::{is_epic_id, is_home_or_above, is_plain_name, parent_of};
 
 /// The manifest folder under the Epic data folder (`ProgramData\Epic`).
 pub(crate) fn manifests_dir(epic_root: &HostPath) -> HostPath {
@@ -67,6 +67,8 @@ pub(crate) fn read_installed(
     }
 
     let os = host.os();
+    // The user's home, to refuse it (and the folders above it) as a game's folder.
+    let home = host.known_dir(KnownDir::Home).ok();
     let mut games: Vec<InstalledGame> = Vec::new();
     let mut seen = BTreeSet::new();
     for (name, kind) in files {
@@ -84,6 +86,13 @@ pub(crate) fn read_installed(
             }
         };
         match parse_item(&bytes, os) {
+            Ok(game)
+                if home
+                    .as_ref()
+                    .is_some_and(|home| is_home_or_above(&game.install_location, home, os)) =>
+            {
+                issues.add(IssueKind::RefusedPath, subject);
+            }
             Ok(game) => {
                 // Two manifests for one `AppName` (a leftover): the first
                 // by file name wins, so two scans of one disk agree.

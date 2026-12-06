@@ -63,6 +63,35 @@ fn hostile_install_locations_are_refused_and_never_opened() {
     }
 }
 
+/// A drive root, and the user's home or a folder above it, are never a game's folder:
+/// as `<base>` its saves would be the whole drive or the whole profile. The game is
+/// refused in the scan, so no launch, base or install folder comes from it either.
+#[test]
+fn a_drive_root_or_the_home_as_install_location_is_refused() {
+    for bad in [
+        r"C:\",
+        r"D:\",
+        r"C:\Profiles\Someone",
+        r"c:\profiles\someone\",
+        r"C:\Profiles",
+    ] {
+        let mut host = windows_host();
+        host.set_known_dir(asobia_api::KnownDir::Home, r"C:\Profiles\Someone");
+        host.add_dir(r"C:\Profiles\Someone");
+        let item = super::game_item_with(|v| v["InstallLocation"] = serde_json::json!(bad));
+        host.add_file(&format!(r"{MANIFESTS}\A1B2C3D4.item"), item);
+        let report = scan(&host);
+        assert!(
+            report.copies.iter().all(|c| c.external_id.0 != "ThingApp"),
+            "{bad}"
+        );
+        assert!(kinds(&report).contains(&IssueKind::RefusedPath), "{bad}");
+        let epic = crate::EpicProvider::default();
+        assert!(epic.install_folder(&host, "ThingApp").is_err(), "{bad}");
+        assert!(epic.launch_command(&host, "ThingApp").is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn an_oversized_manifest_is_too_large_not_read() {
     let mut host = windows_host();

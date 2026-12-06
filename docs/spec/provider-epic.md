@@ -187,7 +187,11 @@ nothing in them is trusted.
   plain name: no network share (`\\server\share`), no device or verbatim
   path (`\\?\`, `\\.\`), no relative path, no `..`, no names Windows
   rewrites (`NUL`, trailing dot or space), no control or invisible
-  characters. A refused location is a `refused_path` issue and no copy.
+  characters, and never a drive root or `/`, the user's home folder or a
+  folder above it (the one that holds every profile): as `<base>` such a
+  folder would make the whole drive or profile the game's saves. A refused
+  location is a `refused_path` issue and no copy, so no launch command,
+  `<base>` or install folder comes from it either.
 - **`LaunchExecutable`** must be a relative path of plain names, or it is
   dropped.
 - **Sizes and counts:** a manifest over 1 MiB, a folder over 20 000
