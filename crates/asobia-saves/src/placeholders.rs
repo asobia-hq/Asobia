@@ -128,6 +128,31 @@ impl Placeholders {
         Ok(())
     }
 
+    /// What every placeholder stands for now, one line each in a stable order: the
+    /// folders, the folders known to be unavailable, the values. Two equal bindings
+    /// resolve every rule to the same places. A restore's confirmation is bound to it,
+    /// so a folder that moved between the plan and the restore makes the plan stale
+    /// (`docs/spec/restore.md`). Holds absolute paths: never for a log or a message.
+    pub fn binding(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (anchor, dir) in &self.folders {
+            out.push(format!(
+                "folder {} {}",
+                anchor.name(),
+                dir.to_string_lossy()
+            ));
+        }
+        for anchor in &self.unavailable {
+            out.push(format!("unavailable {}", anchor.name()));
+        }
+        for (var, values) in &self.values {
+            for value in values {
+                out.push(format!("value {} {value}", var.name()));
+            }
+        }
+        out
+    }
+
     /// Says that this computer has the folder, but it cannot be found now.
     /// Rules starting there are then unresolved as a failure: their saves
     /// may exist and were not looked at.
@@ -235,7 +260,7 @@ impl Placeholders {
 
     /// The folder a folder placeholder stands for, if it was given. Restore
     /// writes below it, so it reads the folder the scan read.
-    pub(crate) fn folder(&self, anchor: Anchor) -> Option<&Path> {
+    pub fn folder(&self, anchor: Anchor) -> Option<&Path> {
         self.folders.get(&anchor).map(PathBuf::as_path)
     }
 }
@@ -447,6 +472,33 @@ mod tests {
             sensitive.rule_for_folder(&upper).unwrap().as_str(),
             "<home>/APPDATA/roaming/Game"
         );
+    }
+
+    /// A restore's confirmation is bound to what the placeholders stand for: a folder
+    /// that moved (or went, or a value that changed) gives another binding; the same
+    /// places set in another order give the same one.
+    #[test]
+    fn the_binding_changes_with_any_folder_or_value_and_only_then() {
+        let mut a = places();
+        a.set_folder(Anchor::Base, abs("games/A")).unwrap();
+        let mut same = Placeholders::new(NameCase::Insensitive);
+        same.set_folder(Anchor::Base, abs("games/A")).unwrap();
+        same.set_folder(Anchor::Root, abs("steam")).unwrap();
+        same.set_folder(Anchor::WinAppData, abs("home/AppData/Roaming"))
+            .unwrap();
+        same.set_folder(Anchor::Home, abs("home")).unwrap();
+        assert_eq!(a.binding(), same.binding());
+
+        let mut moved = a.clone();
+        moved.set_folder(Anchor::Base, abs("games/B")).unwrap();
+        assert_ne!(a.binding(), moved.binding(), "the base moved");
+        let mut gone = a.clone();
+        gone.set_unavailable(Anchor::Base);
+        assert_ne!(a.binding(), gone.binding(), "the base is not there now");
+        let mut valued = a.clone();
+        valued.add_value(Var::Game, "Thing").unwrap();
+        assert_ne!(a.binding(), valued.binding(), "a value more");
+        assert_eq!(a.binding(), a.clone().binding());
     }
 
     #[test]

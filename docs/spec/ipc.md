@@ -1475,8 +1475,12 @@ answer far below the frame limit.
 
 A restore is always two calls, so the user sees what changes before saying
 yes: `saves.restore.plan`, then `saves.restore` with the plan's token. The
-daemon scans again before restoring; if the files no longer match the plan
-it refuses with `saves.plan_changed` and the window plans again. Undo puts
+daemon scans again before restoring; if the files no longer match the plan,
+or a folder the game's rules start from is now another one (`<base>` after
+the game moved, `<root>`; compared by path and, where the system gives it,
+by the folder's identity), it refuses with `saves.plan_changed` and the
+window plans again. Whether the game runs is asked of the game's folder as
+the daemon resolves it at that moment, not as the last scan stored it. Undo puts
 back the `pre_restore` snapshot of the last restore of the game that really
 ran (the rules of `docs/cli.md`, "undo"); the window shows its own
 confirmation first.
