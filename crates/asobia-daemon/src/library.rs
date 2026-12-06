@@ -128,6 +128,11 @@ pub struct Library {
     /// The pictures stores publish at an address, downloaded by the daemon
     /// (`store_media.rs`); `None` until the daemon hands them in.
     store_media: RwLock<Option<Arc<StoreMedia>>>,
+    /// Tickets of the views being built, in the order the builds began, and the newest
+    /// ticket published: a build that began earlier never replaces one that began later
+    /// (its snapshot of the store is older).
+    tickets: std::sync::atomic::AtomicU64,
+    published: std::sync::atomic::AtomicU64,
 }
 
 impl Library {
@@ -148,6 +153,8 @@ impl Library {
             save_states: RwLock::new(HashMap::new()),
             inactive: RwLock::new(std::collections::HashSet::new()),
             store_media: RwLock::new(None),
+            tickets: std::sync::atomic::AtomicU64::new(0),
+            published: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -269,7 +276,14 @@ impl Library {
 
     /// Builds the view again from the store; returns how many games it
     /// has. The version moves only when the games changed.
+    ///
+    /// Two refreshes may run at once (a scan and a pass of store pictures): the one that
+    /// began first is dropped if the other published before it did, so the view never goes
+    /// back to an older state of the store.
     pub fn refresh(&self) -> Result<usize, StoreError> {
+        use std::sync::atomic::Ordering;
+        // Before the state is read: whatever is read later belongs to a later ticket.
+        let ticket = self.tickets.fetch_add(1, Ordering::AcqRel) + 1;
         let host = Arc::clone(&self.host);
         let secret = match self.secret.get() {
             Some(secret) => *secret,
@@ -303,17 +317,28 @@ impl Library {
             )
         })?;
         let count = games.len();
+        self.publish(ticket, games);
+        Ok(count)
+    }
+
+    /// Makes `games`, built under `ticket`, the view, unless a build that began later has
+    /// published already. The version moves only when the games changed.
+    fn publish(&self, ticket: u64, games: Vec<GameSummary>) {
+        use std::sync::atomic::Ordering;
         let mut view = match self.view.write() {
             Ok(view) => view,
             Err(poisoned) => poisoned.into_inner(),
         };
+        if ticket < self.published.load(Ordering::Acquire) {
+            return;
+        }
+        self.published.store(ticket, Ordering::Release);
         if view.games != games {
             *view = Arc::new(View {
                 version: view.version.wrapping_add(1),
                 games,
             });
         }
-        Ok(count)
     }
 
     /// The first scan is in (or failed): listings stop waiting for it.
@@ -1164,6 +1189,49 @@ mod tests {
         let odd = key("epic", "__").unwrap();
         assert_eq!(odd.len(), "epic-".len() + 16);
         assert!(key("epic", &"A".repeat(64)).is_some());
+    }
+
+    #[test]
+    fn a_view_built_from_an_older_state_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let library = Library::new(store, Arc::new(fake_epic(&[])));
+        let game = |title: &str| {
+            let mut g = library_test_game(title);
+            g.id = GameId(title.to_owned());
+            g
+        };
+        // Two builds begin (tickets 1 and 2); the later one publishes first.
+        library.publish(2, vec![game("new")]);
+        let version = library.view().version;
+        library.publish(1, vec![game("old")]);
+        let view = library.view();
+        assert_eq!(view.games[0].title, "new", "the older build is dropped");
+        assert_eq!(view.version, version);
+        // In order, both go in.
+        library.publish(3, vec![game("newer")]);
+        assert_eq!(library.view().games[0].title, "newer");
+    }
+
+    fn library_test_game(title: &str) -> GameSummary {
+        GameSummary {
+            id: GameId(String::new()),
+            sort_title: title.to_owned(),
+            title: title.to_owned(),
+            provider: "epic".into(),
+            provider_name: None,
+            installed: true,
+            playtime_s: 0,
+            last_played: None,
+            cover: None,
+            seed_color: None,
+            protection: Protection::Off,
+            trailer: None,
+            accounts: Vec::new(),
+            icon: None,
+            state: PlayState::Idle,
+            hidden: false,
+        }
     }
 
     #[test]
