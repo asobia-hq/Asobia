@@ -16,6 +16,11 @@
 // The level is a bias on texture() (drawn about 1:1, the bias is the level), and the texel size
 // comes from QML: GLSL ES 100, one of the targets, has neither textureLod nor textureSize.
 //
+// Clipped to the art's own rounded corners (the same rounded box as kit/shaders/roundclip.frag,
+// which clips the art): drawn as a rectangle, the spot's blurred art and its veil showed past
+// the page's round top-leading corner, half see-through over the window (the author, on light
+// art, 06.12.2026). The straight edges keep their one pixel past the art.
+//
 // Dithered: from a near-black art to a dark page there are only about 16 colour values, so a
 // fade came out in bands some 20 px wide (the author saw them, 25.11.2026). Half a colour value
 // of noise (interleaved gradient noise, per device pixel) is added to the premultiplied colour
@@ -48,6 +53,10 @@ layout(std140, binding = 0) uniform buf {
     // Where the bottom fade starts and where it is full, 0..1 of the item's height.
     float bottomFrom;
     float bottomTo;
+    // The art's rectangle in item units (x, y, width, height) and its corner radii: bottom
+    // right, top right, bottom left, top left (as roundclip.frag).
+    vec4 artRect;
+    vec4 artRadii;
 };
 
 layout(binding = 1) uniform sampler2D spotTex;
@@ -56,6 +65,31 @@ layout(binding = 1) uniform sampler2D spotTex;
 float noise(vec2 pixel)
 {
     return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+}
+
+float roundedBox(vec2 p, vec2 halfSize, vec4 r)
+{
+    // y grows downwards: p.y > 0 is the bottom half.
+    r.xy = (p.x > 0.0) ? r.xy : r.zw;
+    r.x = (p.y > 0.0) ? r.x : r.y;
+    vec2 q = abs(p) - halfSize + r.x;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r.x;
+}
+
+// How much of this fragment is within the art: its rounded corners antialiased over one device
+// pixel; along the straight edges one item unit more, as the item is wider than the art.
+float artCoverage(vec2 p)
+{
+    vec2 halfSize = artRect.zw * 0.5;
+    vec2 c = p - artRect.xy - halfSize;
+    float d = roundedBox(c, halfSize, artRadii);
+    vec4 r = artRadii;
+    float corner = (c.x > 0.0) ? ((c.y > 0.0) ? r.x : r.y) : ((c.y > 0.0) ? r.z : r.w);
+    bool inCorner = abs(c.x) > halfSize.x - corner && abs(c.y) > halfSize.y - corner && corner > 0.0;
+    if (!inCorner)
+        d -= 1.0;
+    float aa = max(fwidth(d), 1e-4);
+    return clamp(0.5 - d / aa, 0.0, 1.0);
 }
 
 vec3 blurred(vec2 p)
@@ -99,5 +133,5 @@ void main()
     // full (the page's colour stays exact where the art has ended).
     float n = (noise(gl_FragCoord.xy) - 0.5) / 255.0 * clamp(a * 32.0, 0.0, 1.0)
               * clamp((1.0 - a) * 32.0, 0.0, 1.0);
-    fragColor = vec4(max(rgb + n, vec3(0.0)), a) * qt_Opacity;
+    fragColor = vec4(max(rgb + n, vec3(0.0)), a) * (artCoverage(p) * qt_Opacity);
 }

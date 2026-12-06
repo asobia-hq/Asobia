@@ -43,6 +43,10 @@ Item {
     property bool reloaded: false
     property real startWidth: 0
     property string startLanguage: ""
+    // A binding that names a month and translates no words, like the History calendar's: it
+    // must follow a language switch too (Qt.locale(Format.localeName)).
+    readonly property string monthWitness: Qt.locale(Format.localeName).standaloneMonthName(8, Locale.ShortFormat)
+    property string monthBefore: ""
 
     Connections {
         target: s.prefs
@@ -168,6 +172,43 @@ Item {
                     smoke.check("accounts: a row without an avatar keeps its monogram",
                                 accounts.some(e => e.row.key !== kitsune && !e.avatarShown && e.monogram !== ""))
                 }
+            },
+            400,
+            // ---- the rail opens while the sheet stands beside the screen: a window just wide
+            // enough for it beside the collapsed rail but not beside the expanded one. The sheet
+            // grows to the whole pane on a spring, not in one frame (the author, 06.12.2026).
+            () => {
+                const rail = shell.navRail
+                shell.width = shell.settingsSheet.fullWidth + Theme.paneFixedLarge + rail.collapsedWidth + 12
+                              + (rail.expandedWidth - rail.collapsedWidth) / 2
+            },
+            () => waitUntil(() => !shell.settingsSheet.moving && !shell.navRail.moving, 3000),
+            () => {
+                const layer = shell.settingsSheet
+                smoke.check("rail: the sheet stands beside the screen (" + Math.round(layer.sheet.width) + ")",
+                            layer.beside && Math.abs(layer.sheet.width - layer.fullWidth) < 1)
+                shell.navRail.expanded = true
+            },
+            40,
+            () => {
+                const layer = shell.settingsSheet
+                smoke.check("rail: opening it, the sheet grows instead of jumping (" + Math.round(layer.sheet.width)
+                            + " of " + Math.round(layer.width) + ")",
+                            !layer.beside && (Theme.reducedMotion || layer.sheet.width < layer.width - 24))
+            },
+            () => waitUntil(() => !shell.settingsSheet.moving && !shell.navRail.moving, 3000),
+            () => {
+                const layer = shell.settingsSheet
+                smoke.check("rail: then it takes the whole pane and covers it (" + Math.round(layer.sheet.width) + ")",
+                            Math.abs(layer.sheet.width - layer.width) < 1 && layer.covers)
+                shell.navRail.expanded = false
+            },
+            () => waitUntil(() => !shell.settingsSheet.moving && !shell.navRail.moving, 3000),
+            () => {
+                const layer = shell.settingsSheet
+                smoke.check("rail: closing it, the sheet is beside the screen again",
+                            layer.beside && Math.abs(layer.sheet.width - layer.fullWidth) < 1)
+                shell.width = s.startWidth
             },
             400,
             // ---- the search
@@ -577,6 +618,7 @@ Item {
                             && letters[3] === "E\u0301" && letters[4] === "\ud83d\ude00")
                 // ---- the language: the row opens a dialog with every language
                 s.titleBefore = qsTrId("nav.settings")
+                s.monthBefore = s.monthWitness
                 const lang = entryOf("ui.language")
                 smoke.check("language: the row shows the current one (" + lang.languageButton.label + ")",
                             lang !== null && lang.kind === "language"
@@ -625,6 +667,10 @@ Item {
                 smoke.check("language: Enter picks it, the dialog closes and the words change live",
                             !sheet.open && prefs.values["ui.language"] === picked
                             && qsTrId("nav.settings") !== s.titleBefore)
+                smoke.check("language: month names in bindings follow the switch (" + s.monthBefore + " -> "
+                            + s.monthWitness + ")",
+                            s.monthWitness === Qt.locale(picked).standaloneMonthName(8, Locale.ShortFormat)
+                            && s.monthWitness !== s.monthBefore)
                 smoke.check("language: the focus is back on the row, showing the choice",
                             lang !== null && lang.languageButton.activeFocus
                             && lang.languageButton.label === (picked === "ru" ? "Русский" : "English"))
@@ -632,7 +678,8 @@ Item {
             },
             400,
             () => {
-                smoke.check("language: back to the start language", qsTrId("nav.settings") === s.titleBefore)
+                smoke.check("language: back to the start language", qsTrId("nav.settings") === s.titleBefore
+                            && s.monthWitness === s.monthBefore)
                 click(entryOf("ui.language").languageButton)
             },
             400,

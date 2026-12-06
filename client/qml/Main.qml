@@ -502,6 +502,9 @@ Window {
         // A cover still sinking under a press opens nothing under the settings.
         cancelPress()
         settingsReturnFocus = activeFocusItem
+        // Unseen, it takes its width at once: it slides in already as wide as it will stay.
+        if (!settingsLayer.visible)
+            settingsLayer.settleWidth()
         settingsOpen = true
         settingsPage.opened()
         settingsPage.focusStart()
@@ -1182,14 +1185,19 @@ Window {
                 readonly property real fullWidth: settingsPage.fullWidth
                 // Beside it, the screen it came over stays in view.
                 readonly property bool beside: pane.restWidth - fullWidth >= Theme.paneFixedLarge
-                readonly property real sheetWidth: beside ? fullWidth : pane.width
+                // Between the two (0 beside, 1 the whole pane): when the rail opens or the window
+                // narrows past the line while it is in, it grows to the whole pane on a spring
+                // instead of jumping (the author, 06.12.2026: "it jerks to fill the pane").
+                readonly property real whole: Theme.reducedMotion ? (beside ? 0 : 1)
+                                                                  : Math.max(0, Math.min(1, wholeMix.value))
+                readonly property real sheetWidth: Math.min(pane.width, fullWidth + (pane.width - fullWidth) * whole)
                 // How far in it is (0 out, 1 in), and how strong the scrim is.
                 readonly property real shown: Theme.reducedMotion ? 1 : app.settle(slide.value)
                 readonly property real fade: sheetFade.value
-                readonly property bool moving: slide.moving || sheetFade.moving
+                readonly property bool moving: slide.moving || sheetFade.moving || wholeMix.moving
                 // It covers the whole pane and stands still: nothing under it needs drawing.
                 readonly property bool covers: app.settingsOpen && !beside && !moving
-                                               && sheetFade.value > 0.999
+                                               && sheetFade.value > 0.999 && whole > 0.999
                 readonly property alias sheet: sheet
                 visible: app.settingsOpen || moving || sheetFade.value > 0.002
                 Spring {
@@ -1197,6 +1205,15 @@ Window {
                     motion: "spatialDefault"
                     epsilon: 0.001
                     target: app.settingsOpen ? 1 : 0
+                }
+                Spring {
+                    id: wholeMix
+                    motion: "spatialDefault"
+                    epsilon: 0.001
+                    target: settingsLayer.beside ? 0 : 1
+                }
+                function settleWidth() {
+                    wholeMix.snap()
                 }
                 Spring {
                     id: sheetFade
