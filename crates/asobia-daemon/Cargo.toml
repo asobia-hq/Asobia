@@ -39,4 +39,5 @@ uuid.workspace = true
 asobia-api = { workspace = true, features = ["fake-host"] }
 asobia-platform = { workspace = true, features = ["test-support"] }
 asobia-provider-steam = { workspace = true, features = ["test-support"] }
+base64.workspace = true
 tempfile.workspace = true

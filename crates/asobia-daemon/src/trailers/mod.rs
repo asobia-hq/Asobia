@@ -300,6 +300,12 @@ impl Trailers {
             .unwrap_or(Quality::DEFAULT)
     }
 
+    /// The fetcher behind the network switch (`trailers.download`): what every download of
+    /// pictures goes through, so a switch that is off stops them all (`store_media.rs`).
+    pub fn gated_fetch(&self) -> Arc<dyn Fetch> {
+        Arc::clone(&self.fetch)
+    }
+
     pub fn downloads_on(&self) -> bool {
         self.online.load(Ordering::Acquire)
     }

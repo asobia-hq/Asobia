@@ -1,0 +1,579 @@
+//! The store media on a fake network: what is asked, what is kept, what is shown.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use asobia_api::fake_host::FakeHost;
+use asobia_api::{AssetKind, HostOs, KnownDir, RemoteAsset};
+use asobia_net::{Fetch, HttpsUrl, NetError};
+use asobia_store::Store;
+
+use super::*;
+use crate::library::{Library, sync_store};
+
+const HOST: &str = "cdn.example.test";
+const COVER: &str = "https://cdn.example.test/g/tall.jpg";
+const HERO: &str = "https://cdn.example.test/g/wide.jpg";
+
+/// A JPEG the loader accepts: structure sound, ends as a JPEG does.
+fn jpeg(len: usize) -> Vec<u8> {
+    let mut v = vec![
+        0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+        0xFF, 0xDA, 0, 4, 0, 0,
+    ];
+    v.resize(len.max(32) - 2, 7);
+    v.extend_from_slice(&[0xFF, 0xD9]);
+    v
+}
+
+/// Answers by URL; remembers what was asked and how many asks ran at once.
+#[derive(Default)]
+struct Cdn {
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    asked: Mutex<Vec<String>>,
+    running: AtomicUsize,
+    most_running: AtomicUsize,
+    slow: AtomicBool,
+}
+
+impl Cdn {
+    fn put(&self, url: &str, body: Vec<u8>) {
+        self.files.lock().unwrap().insert(url.to_owned(), body);
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Fetch for Cdn {
+    fn get(&self, url: &HttpsUrl, max: u64) -> Result<Vec<u8>, NetError> {
+        self.asked.lock().unwrap().push(url.as_str().to_owned());
+        let now = self.running.fetch_add(1, Ordering::AcqRel) + 1;
+        self.most_running.fetch_max(now, Ordering::AcqRel);
+        if self.slow.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        self.running.fetch_sub(1, Ordering::AcqRel);
+        match self.files.lock().unwrap().get(url.as_str()).cloned() {
+            Some(b) if b.len() as u64 > max => Err(NetError::TooLarge),
+            Some(b) => Ok(b),
+            None => Err(NetError::Status(404)),
+        }
+    }
+}
+
+struct Setup {
+    dir: tempfile::TempDir,
+    cdn: Arc<Cdn>,
+    online: Arc<AtomicBool>,
+    media: Arc<StoreMedia>,
+}
+
+fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let cdn = Arc::new(Cdn::default());
+    let online = Arc::new(AtomicBool::new(true));
+    let log = Arc::new(Log::open(dir.path(), false));
+    let switch = Arc::clone(&online);
+    let media = Arc::new(StoreMedia::new(
+        cdn.clone(),
+        dir.path(),
+        log,
+        Arc::new(move || switch.load(Ordering::Acquire)),
+    ));
+    media.set_hosts("epic", vec![HOST.to_owned()]);
+    Setup {
+        dir,
+        cdn,
+        online,
+        media,
+    }
+}
+
+fn asset(kind: AssetKind, url: &str) -> RemoteAsset {
+    RemoteAsset {
+        kind,
+        url: url.to_owned(),
+        language: None,
+        width: None,
+        height: None,
+    }
+}
+
+fn files_under(dir: &std::path::Path, provider: &str) -> Vec<String> {
+    let folder = dir.join("cache").join("store-media").join(provider);
+    let Ok(read) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = read
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn standard_assets() -> Vec<RemoteAsset> {
+    vec![asset(AssetKind::Hero, HERO), asset(AssetKind::Cover, COVER)]
+}
+
+#[test]
+fn covers_and_heroes_are_downloaded_kept_by_their_bytes_and_shown_as_local_files() {
+    let s = setup();
+    s.cdn.put(COVER, jpeg(60));
+    s.cdn.put(HERO, jpeg(80));
+    let assets = standard_assets();
+    assert_eq!(s.media.picture("epic", &assets, AssetKind::Cover), None);
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 2);
+    let cover = s.media.picture("epic", &assets, AssetKind::Cover).unwrap();
+    let hero = s.media.picture("epic", &assets, AssetKind::Hero).unwrap();
+    assert_ne!(cover, hero);
+    assert_eq!(std::fs::read(&cover).unwrap(), jpeg(60));
+    assert_eq!(std::fs::read(&hero).unwrap(), jpeg(80));
+    assert!(
+        cover.contains("store-media") && cover.ends_with(".jpg"),
+        "{cover}"
+    );
+    // Nothing is asked twice: the second pass finds both in the cache.
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    assert_eq!(s.cdn.asked().len(), 2);
+    assert_eq!(files_under(s.dir.path(), "epic").len(), 2);
+}
+
+#[test]
+fn covers_are_asked_before_heroes() {
+    let s = setup();
+    let mut jobs = Vec::new();
+    for n in 0..4 {
+        let (cover, hero) = (
+            format!("https://{HOST}/g{n}/tall.jpg"),
+            format!("https://{HOST}/g{n}/wide.jpg"),
+        );
+        s.cdn.put(&cover, jpeg(40 + n));
+        s.cdn.put(&hero, jpeg(50 + n));
+        jobs.push((
+            format!("game{n}"),
+            vec![
+                asset(AssetKind::Hero, &hero),
+                asset(AssetKind::Cover, &cover),
+            ],
+        ));
+    }
+    assert_eq!(s.media.fetch("epic", &jobs), 8);
+    let asked = s.cdn.asked();
+    // Three run at once, so the order is by start: the first four starts are covers.
+    let first_four: Vec<&String> = asked.iter().take(4).collect();
+    assert!(
+        first_four.iter().all(|u| u.ends_with("tall.jpg")),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn no_request_leaves_the_manifests_hosts() {
+    let s = setup();
+    let hostile = [
+        "http://cdn.example.test/a.jpg",
+        "https://evil.test/a.jpg",
+        "https://cdn.example.test.evil.test/a.jpg",
+        "https://cdn.example.test@evil.test/a.jpg",
+        "https://user:pw@cdn.example.test/a.jpg",
+        "https://cdn.example.test:8443/a.jpg",
+        "https://127.0.0.1/a.jpg",
+        "https://[::1]/a.jpg",
+        "file:///C:/Windows/win.ini",
+        "\\\\attacker\\share\\a.jpg",
+        "https://cdn.example.test/a b.jpg",
+        "https://cdn.example.test/\u{43f}.jpg",
+    ];
+    let long = format!("https://cdn.example.test/{}", "a".repeat(3000));
+    let mut assets: Vec<RemoteAsset> = hostile.iter().map(|u| asset(AssetKind::Cover, u)).collect();
+    assets.push(asset(AssetKind::Hero, &long));
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert_eq!(s.cdn.asked(), Vec::<String>::new());
+    assert_eq!(s.media.picture("epic", &assets, AssetKind::Cover), None);
+}
+
+#[test]
+fn a_provider_without_hosts_or_with_an_odd_id_gets_no_request_and_no_folder() {
+    let s = setup();
+    let assets = standard_assets();
+    s.cdn.put(COVER, jpeg(60));
+    for provider in [
+        "steam",
+        "unknown",
+        "",
+        "..",
+        "EPIC",
+        "a/b",
+        "a\\b",
+        "epic.",
+        &"x".repeat(40),
+    ] {
+        s.media.set_hosts(
+            provider,
+            if provider == "steam" {
+                Vec::new()
+            } else {
+                vec![HOST.into()]
+            },
+        );
+        let before = s.cdn.asked().len();
+        let got = s.media.fetch(provider, &[("a".into(), assets.clone())]);
+        if provider == "unknown" {
+            // A plain id with hosts is a provider: it is asked, and its folder is its own.
+            assert_eq!(got, 1);
+        } else {
+            assert_eq!(got, 0, "{provider:?}");
+            assert_eq!(s.cdn.asked().len(), before, "{provider:?}");
+        }
+    }
+    // Only the folder of the plain provider exists.
+    let root = s.dir.path().join("cache").join("store-media");
+    let made: Vec<String> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(made, ["unknown"]);
+}
+
+#[test]
+fn what_the_server_sends_is_judged_by_its_bytes() {
+    let s = setup();
+    let mut cut = jpeg(80);
+    cut.truncate(60);
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "a",
+            b"<html><script>alert(1)</script> and more text here</html>".to_vec(),
+        ),
+        ("b", cut),
+        ("c", vec![b'x'; 40]),
+        ("d", vec![0; 4]),
+        ("e", jpeg(9 * 1024 * 1024)),
+    ];
+    let mut assets = Vec::new();
+    for (name, body) in cases {
+        let url = format!("https://{HOST}/{name}.jpg");
+        s.cdn.put(&url, body);
+        assets.push(asset(AssetKind::Cover, &url));
+    }
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert!(
+        files_under(s.dir.path(), "epic")
+            .iter()
+            .all(|n| !n.ends_with(".jpg"))
+    );
+    for a in &assets {
+        let one = std::slice::from_ref(a);
+        assert_eq!(s.media.picture("epic", one, AssetKind::Cover), None);
+    }
+}
+
+#[test]
+fn a_failed_picture_is_not_asked_again_at_once_and_a_missing_one_is_no_failure_of_others() {
+    let s = setup();
+    s.cdn.put(HERO, jpeg(60));
+    // The cover is not on the server (404); the hero is.
+    let assets = standard_assets();
+    let jobs = [("a".to_owned(), assets.clone())];
+    assert_eq!(s.media.fetch("epic", &jobs), 1);
+    assert_eq!(s.cdn.asked().len(), 2);
+    assert_eq!(s.media.fetch("epic", &jobs), 0);
+    assert_eq!(s.cdn.asked().len(), 2, "the failed cover waits a minute");
+}
+
+#[test]
+fn the_switch_off_asks_for_nothing_and_what_is_kept_still_shows() {
+    let s = setup();
+    s.cdn.put(COVER, jpeg(60));
+    let assets = vec![asset(AssetKind::Cover, COVER)];
+    s.online.store(false, Ordering::Release);
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert!(s.cdn.asked().is_empty());
+    s.online.store(true, Ordering::Release);
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 1);
+    s.online.store(false, Ordering::Release);
+    assert!(s.media.picture("epic", &assets, AssetKind::Cover).is_some());
+    // Switched off again: a new picture is not fetched either.
+    s.cdn.put(HERO, jpeg(70));
+    let more = standard_assets();
+    assert_eq!(s.media.fetch("epic", &[("a".into(), more)]), 0);
+    assert_eq!(s.cdn.asked().len(), 1);
+}
+
+#[test]
+fn three_downloads_at_once_and_one_url_is_one_download() {
+    let s = setup();
+    s.cdn.slow.store(true, Ordering::Release);
+    let mut jobs = Vec::new();
+    for n in 0..9 {
+        let url = format!("https://{HOST}/g{n}.jpg");
+        s.cdn.put(&url, jpeg(40 + n));
+        jobs.push((format!("game{n}"), vec![asset(AssetKind::Cover, &url)]));
+    }
+    // Two copies naming one URL: one download.
+    jobs.push(("again".into(), jobs[0].1.clone()));
+    jobs.push(("again2".into(), jobs[0].1.clone()));
+    assert_eq!(s.media.fetch("epic", &jobs), 11 - 2);
+    assert_eq!(s.cdn.asked().len(), 9);
+    let most = s.cdn.most_running.load(Ordering::Acquire);
+    assert!((2..=WORKERS).contains(&most), "{most} at once");
+}
+
+#[test]
+fn two_providers_share_the_three_places() {
+    let s = setup();
+    s.media.set_hosts("other", vec![HOST.into()]);
+    s.cdn.slow.store(true, Ordering::Release);
+    let mut by_provider = Vec::new();
+    for provider in ["epic", "other"] {
+        let mut jobs = Vec::new();
+        for n in 0..6 {
+            let url = format!("https://{HOST}/{provider}{n}.jpg");
+            s.cdn.put(&url, jpeg(40 + n));
+            jobs.push((format!("game{n}"), vec![asset(AssetKind::Cover, &url)]));
+        }
+        by_provider.push((provider, jobs));
+    }
+    std::thread::scope(|scope| {
+        for (provider, jobs) in &by_provider {
+            let media = &s.media;
+            scope.spawn(move || media.fetch(provider, jobs));
+        }
+    });
+    assert_eq!(s.cdn.asked().len(), 12);
+    let most = s.cdn.most_running.load(Ordering::Acquire);
+    assert!(most <= WORKERS, "{most} at once");
+}
+
+#[test]
+fn only_the_first_eight_pictures_of_a_copy_are_looked_at() {
+    let s = setup();
+    let assets: Vec<RemoteAsset> = (0..20)
+        .map(|n| {
+            let url = format!("https://{HOST}/p{n}.jpg");
+            s.cdn.put(&url, jpeg(40 + n));
+            asset(AssetKind::Cover, &url)
+        })
+        .collect();
+    assert_eq!(
+        s.media.fetch("epic", &[("a".into(), assets)]),
+        MAX_ASSETS_PER_COPY
+    );
+}
+
+#[test]
+fn other_kinds_are_not_downloaded() {
+    let s = setup();
+    let url = format!("https://{HOST}/logo.png");
+    s.cdn.put(&url, jpeg(60));
+    let assets = vec![asset(AssetKind::Logo, &url), asset(AssetKind::Icon, &url)];
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    assert!(s.cdn.asked().is_empty());
+}
+
+#[test]
+fn a_pass_asked_for_while_one_runs_runs_once_more_not_twice_at_once() {
+    let s = setup();
+    assert!(s.media.begin("epic"));
+    assert!(!s.media.begin("epic"));
+    assert!(!s.media.begin("epic"));
+    assert!(s.media.begin("other"), "another provider is its own");
+    assert!(s.media.finish("epic"), "one more pass");
+    assert!(!s.media.finish("epic"), "then idle");
+    assert!(s.media.begin("epic"));
+}
+
+#[test]
+fn a_stopped_daemon_starts_no_download() {
+    let s = setup();
+    s.cdn.put(COVER, jpeg(60));
+    s.media.shutdown();
+    let assets = vec![asset(AssetKind::Cover, COVER)];
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    assert!(s.cdn.asked().is_empty());
+}
+
+#[test]
+fn a_file_in_the_cache_that_was_swapped_for_another_is_not_shown() {
+    let s = setup();
+    s.cdn.put(COVER, jpeg(60));
+    let assets = vec![asset(AssetKind::Cover, COVER)];
+    s.media.fetch("epic", &[("a".into(), assets.clone())]);
+    let path = s.media.picture("epic", &assets, AssetKind::Cover).unwrap();
+    std::fs::write(&path, b"MZ this is not a picture at all, not even close").unwrap();
+    assert_eq!(s.media.picture("epic", &assets, AssetKind::Cover), None);
+}
+
+// ---- through the library: a scan of the fake Epic to a cover in the view ------
+
+const EPIC_COVER: &str = "https://cdn1.epicgames.com/item/made-up/tall.jpg";
+const EPIC_HERO: &str = "https://cdn1.epicgames.com/item/made-up/wide.jpg";
+const CATALOG: &str = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Catalog\catcache.bin";
+
+/// A fake Epic with one installed game `MadeUp` and a catalog cache naming its pictures.
+fn fake_epic_with_catalog(cover: &str, hero: &str) -> FakeHost {
+    use base64::Engine;
+    let mut host = FakeHost::new(HostOs::Windows);
+    host.set_known_dir(KnownDir::ProgramData, r"C:\ProgramData");
+    host.set_known_dir(KnownDir::Home, r"C:\Profiles\u");
+    let manifests = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+    host.add_dir(manifests);
+    host.add_dir(r"D:\Games\MadeUp");
+    let item = serde_json::json!({
+        "AppName": "MadeUp", "DisplayName": "Made Up", "InstallLocation": r"D:\Games\MadeUp",
+        "AppCategories": ["games"], "CatalogNamespace": "ns1", "CatalogItemId": "item1",
+    });
+    host.add_file(&format!(r"{manifests}\0.item"), item.to_string());
+    let catalog = serde_json::json!([{
+        "id": "item1", "namespace": "ns1",
+        "keyImages": [
+            {"type": "DieselGameBoxTall", "url": cover, "width": 1200, "height": 1600},
+            {"type": "DieselGameBox", "url": hero, "width": 1920, "height": 1080},
+        ],
+    }]);
+    host.add_file(
+        CATALOG,
+        base64::engine::general_purpose::STANDARD.encode(catalog.to_string()),
+    );
+    host
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < until, "waited for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_scan_of_epic_brings_the_cover_and_the_hero_into_the_library_in_the_background() {
+    let s = setup();
+    s.media.set_hosts(
+        "epic",
+        asobia_provider_epic::MEDIA_HOSTS.map(String::from).to_vec(),
+    );
+    s.cdn.put(EPIC_COVER, jpeg(60));
+    s.cdn.put(EPIC_HERO, jpeg(90));
+    let host = fake_epic_with_catalog(EPIC_COVER, EPIC_HERO);
+    let store = Store::open(&s.dir.path().join("asobia.db")).unwrap();
+    let library = Arc::new(Library::new(store.clone(), Arc::new(host.clone())));
+    library.set_store_media(Arc::clone(&s.media));
+    let announced = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&announced);
+    s.media.set_announce(Arc::new(move || {
+        counter.fetch_add(1, Ordering::AcqRel);
+    }));
+
+    sync_store(
+        &store,
+        &asobia_provider_epic::EpicProvider::default(),
+        &host,
+    )
+    .unwrap();
+    library.refresh().unwrap();
+    let game = library.view().games[0].clone();
+    assert_eq!(game.cover, None, "nothing downloaded yet");
+
+    library.fetch_store_media("epic");
+    wait_for("the cover", || {
+        library
+            .view()
+            .games
+            .first()
+            .is_some_and(|g| g.cover.is_some())
+    });
+    wait_for("the announcement", || {
+        announced.load(Ordering::Acquire) >= 1
+    });
+    let view = library.view();
+    let cover = view.games[0].cover.clone().unwrap();
+    assert_eq!(std::fs::read(&cover).unwrap(), jpeg(60));
+    assert!(cover.contains("store-media"), "{cover}");
+    // The game's page: the hero is the wide picture.
+    let details = library.details(&view.games[0].id).unwrap();
+    let hero = details.hero.unwrap();
+    assert_eq!(std::fs::read(hero).unwrap(), jpeg(90));
+    assert_eq!(details.logo, None, "the catalog cache has no logo");
+}
+
+#[test]
+fn a_catalog_that_points_elsewhere_gives_no_cover_and_asks_nobody() {
+    let s = setup();
+    // The made-up CDN is not Epic's: the provider drops both, and the daemon would too.
+    let host = fake_epic_with_catalog("https://evil.test/a.jpg", "http://cdn.example.test/b.jpg");
+    let store = Store::open(&s.dir.path().join("asobia.db")).unwrap();
+    let library = Arc::new(Library::new(store.clone(), Arc::new(host.clone())));
+    library.set_store_media(Arc::clone(&s.media));
+    sync_store(
+        &store,
+        &asobia_provider_epic::EpicProvider::default(),
+        &host,
+    )
+    .unwrap();
+    library.fetch_store_media("epic");
+    // Idle again: the pass has ended.
+    wait_for("the pass to end", || {
+        let idle = s.media.begin("epic");
+        if idle {
+            s.media.finish("epic");
+        }
+        idle
+    });
+    library.refresh().unwrap();
+    assert_eq!(library.view().games[0].cover, None);
+    assert!(s.cdn.asked().is_empty());
+}
+
+#[test]
+fn a_provider_that_says_other_hosts_than_its_manifest_is_not_followed() {
+    // The catalog says a host the made-up provider's manifest does not list (the
+    // provider's own check is the Epic CDN; here the daemon's check alone).
+    let s = setup();
+    s.media.set_hosts("epic", vec!["cdn1.epicgames.com".into()]);
+    s.cdn.put(COVER, jpeg(60));
+    let assets = vec![asset(AssetKind::Cover, COVER)];
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    assert!(s.cdn.asked().is_empty());
+}
+
+#[test]
+fn what_the_database_keeps_of_remote_assets_is_cut_to_size() {
+    use asobia_api::{
+        AppKind, CloudInfo, CopyFlags, CopyRecord, ExternalId, InstallState, SaveRoots,
+    };
+    let long = format!("https://{HOST}/{}", "a".repeat(3000));
+    let mut assets: Vec<RemoteAsset> = (0..30)
+        .map(|n| asset(AssetKind::Cover, &format!("https://{HOST}/{n}.jpg")))
+        .collect();
+    assets.insert(0, asset(AssetKind::Cover, &long));
+    assets.insert(1, asset(AssetKind::Cover, "http://cdn.example.test/x.jpg"));
+    assets.insert(2, asset(AssetKind::Cover, "ftp://cdn.example.test/x.jpg"));
+    let mut odd_language = asset(AssetKind::Cover, COVER);
+    odd_language.language = Some("../../etc".into());
+    assets.insert(3, odd_language);
+    let copy = CopyRecord {
+        external_id: ExternalId("a".into()),
+        account: None,
+        title: None,
+        kind: AppKind::Game,
+        install: InstallState::NotInstalled,
+        save_roots: SaveRoots::default(),
+        local_assets: Vec::new(),
+        remote_assets: assets,
+        cloud: CloudInfo::default(),
+        flags: CopyFlags::default(),
+    };
+    let sane = crate::trust::with_sane_remote_assets(&copy);
+    assert_eq!(sane.remote_assets.len(), 8);
+    assert!(
+        sane.remote_assets
+            .iter()
+            .all(|a| a.url.starts_with("https://") && a.url.len() <= 2048)
+    );
+    assert!(sane.remote_assets.iter().all(|a| a.language.is_none()));
+}

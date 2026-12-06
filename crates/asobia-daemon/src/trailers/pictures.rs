@@ -271,6 +271,9 @@ pub struct Pictures {
     dir: PathBuf,
     /// The data folder, for the handle-based opens.
     data_dir: PathBuf,
+    /// The cache folder's names under the data folder: [`FOLDER`] for Steam's
+    /// pictures, `cache/store-media/<provider>` for a provider's.
+    folder_parts: Vec<String>,
     fetch: Arc<dyn Fetch>,
     caps: PictureCaps,
     log: Arc<Log>,
@@ -289,9 +292,24 @@ pub struct Pictures {
 
 impl Pictures {
     pub fn new(fetch: Arc<dyn Fetch>, data_dir: &Path, caps: PictureCaps, log: Arc<Log>) -> Self {
+        Self::in_folder(fetch, data_dir, &FOLDER, caps, log)
+    }
+
+    /// The same cache in another folder under the data folder (`parts`: plain folder names,
+    /// the caller's to check). The store media of a provider (`store_media.rs`) uses one.
+    pub fn in_folder(
+        fetch: Arc<dyn Fetch>,
+        data_dir: &Path,
+        parts: &[&str],
+        caps: PictureCaps,
+        log: Arc<Log>,
+    ) -> Self {
+        let mut dir = data_dir.to_path_buf();
+        dir.extend(parts);
         Self {
-            dir: data_dir.join(FOLDER[0]).join(FOLDER[1]),
+            dir,
             data_dir: data_dir.to_path_buf(),
+            folder_parts: parts.iter().map(|p| (*p).to_owned()).collect(),
             fetch,
             caps,
             log,
@@ -323,10 +341,11 @@ impl Pictures {
     /// when its path is swapped for a link meanwhile. A folder that another ask made between
     /// the look and the make (they race the first time) is taken when it is plain.
     fn folder(&self, create: bool) -> Result<PlainDir, NotKept> {
+        let parts: Vec<&str> = self.folder_parts.iter().map(String::as_str).collect();
         let opened = if create {
-            PlainDir::create_beneath(&self.data_dir, &FOLDER)
+            PlainDir::create_beneath(&self.data_dir, &parts)
         } else {
-            PlainDir::open_beneath(&self.data_dir, &FOLDER)
+            PlainDir::open_beneath(&self.data_dir, &parts)
         };
         opened.map_err(|e| match e {
             PlainDirError::Link | PlainDirError::WrongKind => NotKept::LINK,

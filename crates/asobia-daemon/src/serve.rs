@@ -44,6 +44,7 @@ use crate::methods::{self, Services};
 use crate::quiet::QuietSteam;
 use crate::save_sources::SaveSources;
 use crate::settings::Settings;
+use crate::store_media::StoreMedia;
 use crate::trailers::Trailers;
 
 /// The database file in the data folder, shared with the command line.
@@ -146,10 +147,30 @@ pub fn run_with_launch(
     let host = LocalHost::new();
     let sources = Arc::new(SaveSources::new(asobia_platform::host_os()));
     let library = Arc::new(Library::new(store.clone(), Arc::new(host)));
+    // Before the first scan: it asks for the pictures stores list, and they go through the
+    // trailers' network switch.
+    let identify_fetch = Arc::clone(&outside.fetch);
+    let ludusavi_fetch = Arc::clone(&outside.fetch);
+    let trailers = Arc::new(Trailers::new(
+        outside.fetch,
+        Some(&config.data_dir),
+        Arc::clone(&log),
+    ));
+    let store_media = {
+        let switch = Arc::clone(&trailers);
+        Arc::new(StoreMedia::new(
+            trailers.gated_fetch(),
+            &config.data_dir,
+            Arc::clone(&log),
+            Arc::new(move || switch.downloads_on()),
+        ))
+    };
+    library.set_store_media(Arc::clone(&store_media));
     // In its own process unless the config says otherwise (`plugins.rs`).
     let crate::plugins::Steam {
         provider: steam,
         plugin: steam_plugin,
+        ..
     } = crate::plugins::steam_parts(&config.steam_runs, config.steam_dir.as_deref(), &log);
     // The other stores whose data folder is on this computer (Epic), each in its own
     // process as the config says (`plugins.rs`).
@@ -159,6 +180,9 @@ pub fn run_with_launch(
             .collect();
     let other_providers: Vec<Arc<dyn LibraryProvider>> =
         others.iter().map(|o| Arc::clone(&o.provider)).collect();
+    for other in &others {
+        store_media.set_hosts(&other.provider.descriptor().id.0, other.media_hosts.clone());
+    }
     let other_plugins: Vec<Arc<asobia_plugin::ProcessProvider>> =
         others.iter().filter_map(|o| o.plugin.clone()).collect();
     // Epic not served this run (off, or its data folder not there): its copies stay in
@@ -232,19 +256,13 @@ pub fn run_with_launch(
         Box::new(move || recovering.recover_unfinished_restores()),
     );
 
-    let identify_fetch = Arc::clone(&outside.fetch);
     spawn_ludusavi(
         config.data_dir.clone(),
-        Arc::clone(&outside.fetch),
+        ludusavi_fetch,
         Arc::clone(&sources),
         Arc::clone(&log),
         (store.clone(), Arc::clone(&library)),
     );
-    let trailers = Arc::new(Trailers::new(
-        outside.fetch,
-        Some(&config.data_dir),
-        Arc::clone(&log),
-    ));
     // Steam's helpers, quiet while a game runs; read from the setting just below.
     let quiet = Arc::new(QuietSteam::new(outside.quiet, Arc::clone(&log), true));
     let settings = Arc::new(Settings::new(
@@ -283,6 +301,10 @@ pub fn run_with_launch(
     // The library follows Steam from now on (`live.rs`); a change reaches the windows as
     // `library.changed`.
     let events = server.events();
+    let announced = events.clone();
+    store_media.set_announce(Arc::new(move || {
+        let _ = announced.emit::<LibraryChangedEvent>(LibraryChanged {});
+    }));
     let busy_launcher = Arc::clone(&launcher);
     let mut live = Live::start(
         Arc::new(SteamWorld {
@@ -318,6 +340,7 @@ pub fn run_with_launch(
     let Ok(accepting) = accepting else {
         log.line("cannot start the accept thread");
         quiet.shutdown();
+        store_media.shutdown();
         for plugin in steam_plugin.iter().chain(&other_plugins) {
             plugin.shutdown();
         }
@@ -356,6 +379,7 @@ pub fn run_with_launch(
     }
     // Steam's helpers are put back whatever the games did.
     quiet.shutdown();
+    store_media.shutdown();
     let _ = accepting.join();
     connections.close_all();
     if !connections.wait_empty(CLOSE_WAIT.min(left())) {
@@ -480,7 +504,7 @@ pub(crate) fn scan_store(
     provider: &dyn LibraryProvider,
     host: &dyn asobia_api::HostApi,
     log: &Log,
-    library: &Library,
+    library: &Arc<Library>,
 ) -> bool {
     let started = Instant::now();
     let name = provider.descriptor().id.0;
@@ -494,6 +518,8 @@ pub(crate) fn scan_store(
         }
         Ok(s) => {
             library.set_provider_active(&name, true);
+            // The pictures the store lists, in the background (`store_media.rs`).
+            library.fetch_store_media(&name);
             log.line(&format!(
                 "{name} scan: {} games, {} skipped, {} removed, {} issues, health {:?}, {} ms",
                 s.games,
@@ -897,7 +923,7 @@ mod tests {
         let log = Log::open(dir.path(), false);
         let epic = asobia_provider_epic::EpicProvider::default();
         let mut host = fake_epic();
-        let library = Library::new(store.clone(), Arc::new(host.clone()));
+        let library = Arc::new(Library::new(store.clone(), Arc::new(host.clone())));
         let installed = |library: &Library| {
             library.refresh().unwrap_or_else(|e| panic!("{e}"));
             let view = library.view();

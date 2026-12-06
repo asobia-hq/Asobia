@@ -41,6 +41,7 @@ use asobia_store::{Game, Reader, SnapshotRow, Store, StoreError, StoredCopy};
 use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
+use crate::store_media::{Job, StoreMedia};
 
 /// The name the window shows for a store, by provider id. A provider not
 /// listed here shows its id (the window has words of its own for some).
@@ -124,6 +125,9 @@ pub struct Library {
     /// Providers whose copies are kept but not served this run (Epic turned off, or its
     /// data folder gone): their copies show as not installed, never as playable.
     inactive: RwLock<std::collections::HashSet<String>>,
+    /// The pictures stores publish at an address, downloaded by the daemon
+    /// (`store_media.rs`); `None` until the daemon hands them in.
+    store_media: RwLock<Option<Arc<StoreMedia>>>,
 }
 
 impl Library {
@@ -143,7 +147,79 @@ impl Library {
             seeds: RwLock::new(HashMap::new()),
             save_states: RwLock::new(HashMap::new()),
             inactive: RwLock::new(std::collections::HashSet::new()),
+            store_media: RwLock::new(None),
         }
+    }
+
+    /// The store media of this run, for the covers and heroes of games whose store
+    /// publishes them (`CopyRecord::remote_assets`), from the next [`Library::refresh`].
+    pub fn set_store_media(&self, media: Arc<StoreMedia>) {
+        match self.store_media.write() {
+            Ok(mut kept) => *kept = Some(media),
+            Err(poisoned) => *poisoned.into_inner() = Some(media),
+        }
+    }
+
+    fn store_media(&self) -> Option<Arc<StoreMedia>> {
+        match self.store_media.read() {
+            Ok(kept) => kept.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Downloads, on a thread of its own, the pictures `provider`'s copies list and the
+    /// cache lacks; when new ones are kept the view is built again and the windows are
+    /// told (`StoreMedia::set_announce`). One pass at a time per provider: a call while
+    /// one runs asks for one more pass. Nothing happens without store media, a network
+    /// switch that is on, or hosts for the provider.
+    pub fn fetch_store_media(self: &Arc<Self>, provider: &str) {
+        let Some(media) = self.store_media() else {
+            return;
+        };
+        if !media.begin(provider) {
+            return;
+        }
+        let library = Arc::clone(self);
+        let named = provider.to_owned();
+        let thread_media = Arc::clone(&media);
+        let spawned = std::thread::Builder::new()
+            .name("store media".into())
+            .spawn(move || {
+                loop {
+                    let jobs = library.store_media_jobs(&named).unwrap_or_default();
+                    if thread_media.fetch(&named, &jobs) > 0 {
+                        // The new files are in the covers of the next view.
+                        if library.refresh().is_ok() {
+                            thread_media.announce();
+                        }
+                    }
+                    if !thread_media.finish(&named) {
+                        break;
+                    }
+                }
+            });
+        if spawned.is_err() {
+            media.finish(provider);
+        }
+    }
+
+    /// The pictures of each live playable copy of `provider`, by the copy's id in the store.
+    fn store_media_jobs(&self, provider: &str) -> Result<Vec<Job>, StoreError> {
+        self.store.read(|r| {
+            let mut jobs = Vec::new();
+            for game in r.games()? {
+                for copy in r.copies_of_game(&game.key)? {
+                    if copy.provider.0 == provider
+                        && copy.removed_at.is_none()
+                        && copy.record.kind.is_playable()
+                        && !copy.record.remote_assets.is_empty()
+                    {
+                        jobs.push((copy.record.external_id.0.clone(), copy.record.remote_assets));
+                    }
+                }
+            }
+            Ok(jobs)
+        })
     }
 
     /// One provider served or not from now on (its data folder came back, or went), for
@@ -216,9 +292,17 @@ impl Library {
             Ok(inactive) => inactive.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
-        let games = self
-            .store
-            .read(|r| build_games(r, host.as_ref(), secret, (&seeds, &states), &inactive))?;
+        let media = self.store_media();
+        let games = self.store.read(|r| {
+            build_games(
+                r,
+                host.as_ref(),
+                secret,
+                (&seeds, &states),
+                &inactive,
+                media.as_deref(),
+            )
+        })?;
         let count = games.len();
         let mut view = match self.view.write() {
             Ok(view) => view,
@@ -455,9 +539,11 @@ impl Library {
         // The copy the card shows first (installed ones), as for the cover.
         live.sort_by_key(|c| !matches!(c.record.install, InstallState::Installed(_)));
         let host = self.host.as_ref();
+        let media = self.store_media();
         let picture = |kind| {
             live.iter()
                 .find_map(|c| picture_of(&c.record.local_assets, kind, host))
+                .or_else(|| remote_picture(media.as_deref(), &live, kind))
         };
         let last_snapshot = snapshots
             .iter()
@@ -653,6 +739,7 @@ pub fn sync_store(
                     }
                     return Err(e);
                 }
+                let copy = &crate::trust::with_sane_remote_assets(copy);
                 match w.put_copy(&key, &provider, copy, now) {
                     Ok(_) => summary.games += 1,
                     Err(e) if skippable(&e) => summary.skipped += 1,
@@ -692,6 +779,7 @@ fn build_games(
     secret: [u8; 32],
     (seeds, save_states): (&HashMap<String, String>, &HashMap<String, Protection>),
     inactive: &std::collections::HashSet<String>,
+    media: Option<&StoreMedia>,
 ) -> Result<Vec<GameSummary>, StoreError> {
     // A copy of a provider not served this run is kept, but never shown as playable.
     let playable_now = |c: &StoredCopy| {
@@ -750,7 +838,8 @@ fn build_games(
             last_played: playtime.last_played_at,
             cover: live
                 .iter()
-                .find_map(|c| cover_of(&c.record.local_assets, host)),
+                .find_map(|c| cover_of(&c.record.local_assets, host))
+                .or_else(|| remote_picture(media, &live, AssetKind::Cover)),
             seed_color: seeds.get(game.key.as_str()).cloned(),
             // Not checked against the files yet: a snapshot is the best
             // sign there is; without one, the save layers say whether the
@@ -813,6 +902,19 @@ fn picture_of(assets: &[LocalAsset], kind: AssetKind, host: &dyn HostApi) -> Opt
         .into_iter()
         .find(|a| host.stat(&a.path).is_ok_and(|s| s.kind == EntryKind::File))
         .map(|a| a.path.as_str().to_owned())
+}
+
+/// The picture of `kind` a store publishes at an address, when the daemon has already
+/// downloaded it (never asks the network): a local file of a store's own wins over it.
+fn remote_picture(
+    media: Option<&StoreMedia>,
+    copies: &[&StoredCopy],
+    kind: AssetKind,
+) -> Option<String> {
+    let media = media?;
+    copies
+        .iter()
+        .find_map(|c| media.picture(&c.provider.0, &c.record.remote_assets, kind))
 }
 
 /// A random number to start the view's versions at.
@@ -1012,6 +1114,7 @@ mod tests {
                     install: InstallState::NotInstalled,
                     save_roots: asobia_api::SaveRoots::default(),
                     local_assets: Vec::new(),
+                    remote_assets: Vec::new(),
                     cloud: CloudInfo::default(),
                     flags: asobia_api::CopyFlags::default(),
                 };
