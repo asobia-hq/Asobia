@@ -197,11 +197,17 @@ fn plugin_parts(
 ///
 /// The clients are looked up at each launch (Steam may have moved, Epic
 /// may have updated or moved the game).
-pub fn plan_gates(steam_dir: Option<&Path>, epic: EpicConfig, host: LocalHost) -> PlanGates {
+/// `epic`: `None` when Epic is not served this run: its copies are admitted nothing, and
+/// its files are never read.
+pub fn plan_gates(
+    steam_dir: Option<&Path>,
+    epic: Option<EpicConfig>,
+    host: LocalHost,
+) -> PlanGates {
     let steam = SteamProvider::new(SteamConfig {
         steam_dir: steam_dir.and_then(Path::to_str).map(HostPath::new),
     });
-    let epic = Arc::new(EpicProvider::new(epic));
+    let epic = epic.map(|config| Arc::new(EpicProvider::new(config)));
     Arc::new(
         move |provider: &ProviderId, copy: &CopyRecord| match provider.0.as_str() {
             MANUAL_PROVIDER_ID => Admission::plain(OsPlanGate {
@@ -223,7 +229,10 @@ pub fn plan_gates(steam_dir: Option<&Path>, epic: EpicConfig, host: LocalHost) -
                     .into_iter()
                     .collect(),
             }),
-            EPIC_PROVIDER_ID => epic_admission(&epic, host, &copy.external_id.0),
+            EPIC_PROVIDER_ID => match &epic {
+                Some(epic) => epic_admission(epic, host, &copy.external_id.0),
+                None => Admission::plain(OsPlanGate::default()),
+            },
             _ => Admission::plain(OsPlanGate::default()),
         },
     )
@@ -381,7 +390,7 @@ mod tests {
         std::fs::write(steam.join("steam.sh"), b"not Steam").unwrap();
         std::fs::write(dir.path().join("cmd.exe"), b"not cmd").unwrap();
         let host = LocalHost::new();
-        let gates = plan_gates(Some(&steam), EpicConfig::default(), host);
+        let gates = plan_gates(Some(&steam), None, host);
         let provider = SteamProvider::new(SteamConfig {
             steam_dir: Some(HostPath::new(steam.to_str().unwrap())),
         });

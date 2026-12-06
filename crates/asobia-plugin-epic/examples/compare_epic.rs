@@ -74,8 +74,8 @@ fn main() {
         plugin.change_stamp(&host) == inside.change_stamp(&host)
     );
 
-    let gates = plan_gates(None, EpicConfig::default(), host);
-    let roots = asobia_daemon::trust::trusted_roots(None, EpicConfig::default(), host);
+    let gates = plan_gates(None, Some(EpicConfig::default()), host);
+    let roots = asobia_daemon::trust::trusted_roots(None, Some(EpicConfig::default()), host);
     let epic = ProviderId("epic".into());
     let (mut asked, mut passed, mut bases) = (0, 0, 0);
     for copy in &report.copies {

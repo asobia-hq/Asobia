@@ -121,6 +121,9 @@ pub struct Library {
     /// id: `known` (they know where the saves are) or `online` (played only with others);
     /// any other game without a copy is `unknown_paths`.
     save_states: RwLock<HashMap<String, Protection>>,
+    /// Providers whose copies are kept but not served this run (Epic turned off, or its
+    /// data folder gone): their copies show as not installed, never as playable.
+    inactive: RwLock<std::collections::HashSet<String>>,
 }
 
 impl Library {
@@ -139,6 +142,16 @@ impl Library {
             secret: std::sync::OnceLock::new(),
             seeds: RwLock::new(HashMap::new()),
             save_states: RwLock::new(HashMap::new()),
+            inactive: RwLock::new(std::collections::HashSet::new()),
+        }
+    }
+
+    /// The providers whose copies this run keeps but does not serve (see the field),
+    /// for the next [`Library::refresh`].
+    pub fn set_inactive_providers(&self, providers: std::collections::HashSet<String>) {
+        match self.inactive.write() {
+            Ok(mut kept) => *kept = providers,
+            Err(poisoned) => *poisoned.into_inner() = providers,
         }
     }
 
@@ -185,9 +198,13 @@ impl Library {
             Ok(states) => states.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
+        let inactive = match self.inactive.read() {
+            Ok(inactive) => inactive.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
         let games = self
             .store
-            .read(|r| build_games(r, host.as_ref(), secret, &seeds, &states))?;
+            .read(|r| build_games(r, host.as_ref(), secret, (&seeds, &states), &inactive))?;
         let count = games.len();
         let mut view = match self.view.write() {
             Ok(view) => view,
@@ -649,9 +666,13 @@ fn build_games(
     r: &Reader<'_>,
     host: &dyn HostApi,
     secret: [u8; 32],
-    seeds: &HashMap<String, String>,
-    save_states: &HashMap<String, Protection>,
+    (seeds, save_states): (&HashMap<String, String>, &HashMap<String, Protection>),
+    inactive: &std::collections::HashSet<String>,
 ) -> Result<Vec<GameSummary>, StoreError> {
+    // A copy of a provider not served this run is kept, but never shown as playable.
+    let playable_now = |c: &StoredCopy| {
+        matches!(c.record.install, InstallState::Installed(_)) && !inactive.contains(&c.provider.0)
+    };
     let mut out = Vec::new();
     // The setting is an array of account keys; one that is not (never stored) hides nobody.
     let hidden = r
@@ -667,7 +688,7 @@ fn build_games(
             .filter(|c| c.removed_at.is_none() && c.record.kind.is_playable())
             .collect();
         // Installed copies first: the card shows the copy one can play.
-        live.sort_by_key(|c| !matches!(c.record.install, InstallState::Installed(_)));
+        live.sort_by_key(|c| !playable_now(c));
         let has_snapshots = r.latest_snapshot(&game.key)?.is_some();
         if live.is_empty() && !copies.is_empty() && !has_snapshots {
             continue;
@@ -681,9 +702,7 @@ fn build_games(
                 .cloned()
                 .unwrap_or_else(|| "manual".to_owned()),
         };
-        let installed = live
-            .iter()
-            .any(|c| matches!(c.record.install, InstallState::Installed(_)));
+        let installed = live.iter().any(|c| playable_now(c));
         let game_accounts = accounts.of_game(r, &game.key)?;
         // Not installed and only accounts the user signed out of have it: not theirs now.
         if !installed && game_accounts.only_unnamed && !has_snapshots {
@@ -883,6 +902,33 @@ mod tests {
             host.add_dir(dir);
         }
         host
+    }
+
+    /// A store not served this run (Epic off, or its data folder gone): its games stay
+    /// with their copies, shown as not installed, and installed again once it is served.
+    #[test]
+    fn a_store_not_served_shows_its_games_as_not_installed() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let host = fake_epic(&[("one", r"D:\Games\One")]);
+        sync_store(
+            &store,
+            &asobia_provider_epic::EpicProvider::default(),
+            &host,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let library = Library::new(store, Arc::new(host));
+        let installed = |library: &Library| {
+            library.refresh().unwrap_or_else(|e| panic!("{e}"));
+            let view = library.view();
+            assert_eq!(view.games.len(), 1, "the game stays listed");
+            view.games[0].installed
+        };
+        assert!(installed(&library));
+        library.set_inactive_providers(["epic".to_owned()].into_iter().collect());
+        assert!(!installed(&library));
+        library.set_inactive_providers(std::collections::HashSet::new());
+        assert!(installed(&library));
     }
 
     /// Only a complete scan removes copies: a manifest the host cannot read now (or one

@@ -41,11 +41,17 @@ const MAX_TEXT: usize = 1024;
 
 /// The checks of the module docs, with Steam's and Epic's folders found by
 /// the daemon itself at each call (Steam may move, a game may be moved).
-pub fn trusted_roots(steam_dir: Option<&Path>, epic: EpicConfig, host: LocalHost) -> TrustedRoots {
+/// `epic`: `None` when Epic is not served this run (off, or its data folder not there):
+/// Epic copies then get no roots, and Epic's files are never read.
+pub fn trusted_roots(
+    steam_dir: Option<&Path>,
+    epic: Option<EpicConfig>,
+    host: LocalHost,
+) -> TrustedRoots {
     let steam = SteamProvider::new(SteamConfig {
         steam_dir: steam_dir.and_then(Path::to_str).map(HostPath::new),
     });
-    let epic = EpicProvider::new(epic);
+    let epic = epic.map(EpicProvider::new);
     Arc::new(move |provider: &ProviderId, copy: &CopyRecord| {
         let proposed = &copy.save_roots;
         match provider.0.as_str() {
@@ -64,8 +70,8 @@ pub fn trusted_roots(steam_dir: Option<&Path>, epic: EpicConfig, host: LocalHost
             EPIC_PROVIDER_ID => SaveRoots {
                 root: None,
                 base: epic
-                    .install_folder(&host, &copy.external_id.0)
-                    .ok()
+                    .as_ref()
+                    .and_then(|epic| epic.install_folder(&host, &copy.external_id.0).ok())
                     .flatten(),
                 store_game_id: None,
             },
@@ -160,7 +166,7 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let elsewhere = dir.path().join("Documents");
         std::fs::create_dir_all(&elsewhere).unwrap_or_else(|e| panic!("{e}"));
-        let trust = trusted_roots(Some(&steam), EpicConfig::default(), LocalHost::new());
+        let trust = trusted_roots(Some(&steam), None, LocalHost::new());
         let steam_id = ProviderId(STEAM_PROVIDER_ID.into());
 
         // A plugin that lies about both: the daemon's own answer stands.
@@ -223,7 +229,7 @@ mod tests {
             data_dir: Some(text(&data)),
             launcher_dir: None,
         };
-        let trust = trusted_roots(None, epic, LocalHost::new());
+        let trust = trusted_roots(None, Some(epic.clone()), LocalHost::new());
         let epic_id = ProviderId(EPIC_PROVIDER_ID.into());
         let lying = copy(
             dir.path(),
@@ -250,6 +256,9 @@ mod tests {
             ),
             SaveRoots::default()
         );
+        // Epic not served this run: no base, and its files are not read.
+        let off = trusted_roots(None, None, LocalHost::new());
+        assert_eq!(off(&epic_id, &lying), SaveRoots::default());
         std::fs::remove_dir(&game).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(trust(&epic_id, &lying), SaveRoots::default());
     }

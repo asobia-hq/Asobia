@@ -146,10 +146,6 @@ pub fn run_with_launch(
     let host = LocalHost::new();
     let sources = Arc::new(SaveSources::new(asobia_platform::host_os()));
     let library = Arc::new(Library::new(store.clone(), Arc::new(host)));
-    match library.refresh() {
-        Ok(n) => log.line(&format!("library from the last run: {n} games")),
-        Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
-    }
     // In its own process unless the config says otherwise (`plugins.rs`).
     let crate::plugins::Steam {
         provider: steam,
@@ -165,6 +161,25 @@ pub fn run_with_launch(
         others.iter().map(|o| Arc::clone(&o.provider)).collect();
     let other_plugins: Vec<Arc<asobia_plugin::ProcessProvider>> =
         others.iter().filter_map(|o| o.plugin.clone()).collect();
+    // Epic not served this run (off, or its data folder not there): its copies stay in
+    // the database with their history, show as not installed, launch nothing, and its
+    // files are never read for them.
+    let epic_served = other_providers
+        .iter()
+        .any(|p| p.descriptor().id.0 == asobia_provider_epic::EPIC_PROVIDER_ID);
+    let epic_config = epic_served.then(crate::plugins::EpicConfig::default);
+    if !epic_served {
+        library.set_inactive_providers(
+            [asobia_provider_epic::EPIC_PROVIDER_ID.to_owned()]
+                .into_iter()
+                .collect(),
+        );
+    }
+    // The last run's library, once it is known which stores this run serves.
+    match library.refresh() {
+        Ok(n) => log.line(&format!("library from the last run: {n} games")),
+        Err(e) => log.line(&format!("cannot read the library: {}", e.key())),
+    }
     let manual = Arc::new(ManualGames::new(
         &config.data_dir,
         store.clone(),
@@ -191,14 +206,10 @@ pub fn run_with_launch(
         log: Arc::clone(&log),
         plan_gates: crate::plugins::plan_gates(
             config.steam_dir.as_deref(),
-            crate::plugins::EpicConfig::default(),
+            epic_config.clone(),
             host,
         ),
-        save_roots: crate::trust::trusted_roots(
-            config.steam_dir.as_deref(),
-            crate::plugins::EpicConfig::default(),
-            host,
-        ),
+        save_roots: crate::trust::trusted_roots(config.steam_dir.as_deref(), epic_config, host),
     }));
     // Once the first scan is in (it brings the Steam account ids the placeholders need):
     // restores a crash cut off are settled, so no game stays refused.

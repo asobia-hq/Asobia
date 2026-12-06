@@ -114,6 +114,14 @@ daemon, as Steam does. The daemon never needs the plugin to admit a launch
 or to find a game's folder: it reads Epic's files itself for those (below),
 so `asobia-provider-epic` stays a dependency of the daemon.
 
+When Epic is not served in a run (`off`, or its data folder not there),
+its games stay in the database with their copies, copies of saves and
+play history: the library lists them as not installed (as an uninstalled
+game), Play is `launch.not_launchable`, and neither the plan gate nor the
+save roots read Epic's files for them (`plan_gates` and `trusted_roots`
+get no Epic setup). The next run that serves Epic shows them as they are
+again.
+
 Epic's games are scanned with Steam's at the first scan. After that the
 library watch follows each store on its own (`live.rs`): Epic's change
 stamp (the manifest folder's listing and each manifest's size and time, to

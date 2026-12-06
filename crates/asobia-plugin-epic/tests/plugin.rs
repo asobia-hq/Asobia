@@ -371,10 +371,10 @@ fn the_daemons_gate_admits_the_plugins_plan_as_it_builds_it_and_nothing_else() {
         .unwrap();
     let gates = asobia_daemon::plugins::plan_gates(
         None,
-        EpicConfig {
+        Some(EpicConfig {
             data_dir: Some(text(&epic.data)),
             launcher_dir: Some(text(&epic.launcher_dir)),
-        },
+        }),
         LocalHost::new(),
     );
     let epic_id = ProviderId("epic".into());

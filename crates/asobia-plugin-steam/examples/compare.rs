@@ -101,11 +101,7 @@ fn main() {
         println!("launch plans equal: {plans_equal} ({plans} copies asked)");
         // The daemon's plan gate on the plugin's plans: every plan of an
         // installed copy must pass, or "Play" would refuse it.
-        let gates = asobia_daemon::plugins::plan_gates(
-            steam_dir.as_deref(),
-            asobia_daemon::plugins::EpicConfig::default(),
-            host,
-        );
+        let gates = asobia_daemon::plugins::plan_gates(steam_dir.as_deref(), None, host);
         let (mut asked, mut passed) = (0, 0);
         for copy in &report.copies {
             let gate = gates(&asobia_api::ProviderId("steam".into()), copy);
@@ -126,11 +122,7 @@ fn main() {
         println!("plans the daemon's gate lets through: {passed} of {asked}");
         // The save roots the daemon puts itself: for every installed copy,
         // the install folder Steam's own files give must be the scan's.
-        let roots = asobia_daemon::trust::trusted_roots(
-            steam_dir.as_deref(),
-            asobia_daemon::plugins::EpicConfig::default(),
-            host,
-        );
+        let roots = asobia_daemon::trust::trusted_roots(steam_dir.as_deref(), None, host);
         let (mut installed, mut same) = (0, 0);
         for copy in &report.copies {
             if let Some(installation) = copy.install.installation()
