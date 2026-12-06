@@ -12,9 +12,10 @@
 
 use std::collections::BTreeSet;
 
+use crate::catalog::{Found, Wanted};
 use asobia_api::{
     CloudInfo, CopyFlags, CopyRecord, EntryKind, ExternalId, HostApi, HostError, HostPath,
-    InstallState, Installation, Issue, IssueKind, KnownDir, SaveRoots,
+    InstallState, Installation, Issue, IssueKind, KnownDir, RemoteAsset, SaveRoots,
 };
 use serde_json::Value;
 
@@ -170,6 +171,33 @@ fn check_installed_list(
     }
 }
 
+/// The games the catalog cache is asked about: the playable installed ones
+/// that name a catalog item.
+pub(crate) fn pictures_wanted(games: &[InstalledGame]) -> BTreeSet<Wanted> {
+    games
+        .iter()
+        .filter(|game| game.kind.is_playable())
+        .filter_map(|game| {
+            Some(Wanted {
+                item_id: game.catalog_item_id.clone()?,
+                namespace: game.catalog_namespace.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The pictures the catalog cache had for one installed game.
+pub(crate) fn pictures_of_game(found: &Found, game: &InstalledGame) -> Vec<RemoteAsset> {
+    if !game.kind.is_playable() {
+        return Vec::new();
+    }
+    game.catalog_item_id
+        .as_ref()
+        .and_then(|id| found.get(id))
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The copy record of one entry. Looks at the disk once: is the install
 /// folder there?
 pub(crate) fn copy_of(host: &dyn HostApi, game: &InstalledGame, issues: &mut Issues) -> CopyRecord {
@@ -220,6 +248,7 @@ pub(crate) fn copy_of(host: &dyn HostApi, game: &InstalledGame, issues: &mut Iss
             store_game_id: None,
         },
         local_assets: Vec::new(),
+        remote_assets: Vec::new(),
         cloud: CloudInfo::default(),
         flags: CopyFlags {
             anti_cheat: None,

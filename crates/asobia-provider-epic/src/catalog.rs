@@ -1,0 +1,455 @@
+//! The pictures of installed games, from the launcher's catalog cache:
+//!
+//! ```text
+//! <ProgramData>\Epic\EpicGamesLauncher\Data\Catalog\catcache.bin
+//!   base64( JSON array of catalog items { id, namespace, keyImages: [{type, url, width, height}] } )
+//! ```
+//!
+//! Only the pictures of games this scan found installed are taken: the
+//! item is found by the `CatalogItemId` of the game's manifest, and when
+//! both name a namespace they must agree. The cache is used for nothing
+//! else: what it lists beyond the installed games is not the user's
+//! library, so it is never turned into one.
+//!
+//! **The file is hostile.** Any program of the user may write the folder
+//! (as with the manifests), so: at most [`MAX_CATALOG_BYTES`] are read; the
+//! base64 is decoded once; the JSON is read by a typed reader that keeps
+//! only the three fields it needs (no tree is built, everything else is
+//! skipped as it streams past), keeps only items asked for, counts items
+//! and images, and reads nesting only as deep as `serde_json` allows (128);
+//! a field of the wrong type is a missing field. A picture is taken only
+//! when its address is `https://cdn1.epicgames.com/...` ([`MEDIA_HOSTS`]),
+//! with no space or odd character, so it names neither another host, nor a
+//! user, a port or an address. The daemon checks it again against the
+//! plugin's manifest before asking for anything.
+//!
+//! **Never read:** the launcher's browser cache,
+//! `%LOCALAPPDATA%\EpicGamesLauncher\Saved\webcache_*`. It holds the
+//! browser's cookies and session. The provider has no permission to look
+//! there and no code that names it (`docs/spec/provider-epic.md`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::marker::PhantomData;
+
+use asobia_api::{AssetKind, HostApi, HostError, HostPath, IssueKind, RemoteAsset};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT;
+use serde::Deserialize;
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+use crate::issues::Issues;
+use crate::limits::{
+    MAX_CATALOG_BYTES, MAX_CATALOG_ITEMS, MAX_IMAGES_PER_ITEM, MAX_PICTURES_PER_GAME, MAX_URL_CHARS,
+};
+
+/// The hosts the daemon may download this provider's pictures from: the
+/// manifest's `media_hosts`.
+pub const MEDIA_HOSTS: [&str; 1] = ["cdn1.epicgames.com"];
+
+const URL_PREFIX: &str = "https://cdn1.epicgames.com/";
+
+/// What the issues name: a label, never a path.
+const SUBJECT: &str = "Catalog/catcache.bin";
+
+pub(crate) fn catalog_file(epic_root: &HostPath) -> HostPath {
+    epic_root.join("EpicGamesLauncher/Data/Catalog/catcache.bin")
+}
+
+/// An installed game the pictures are wanted for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Wanted {
+    pub(crate) item_id: String,
+    pub(crate) namespace: Option<String>,
+}
+
+/// The pictures found, by catalog item id.
+pub(crate) type Found = BTreeMap<String, Vec<RemoteAsset>>;
+
+/// The pictures of `wanted` from the catalog cache under `epic_root`. No
+/// file, or nothing wanted, is an empty answer without a word; a file that
+/// cannot be used is an issue (without its path) and an empty answer.
+pub(crate) fn read_pictures(
+    host: &dyn HostApi,
+    epic_root: &HostPath,
+    wanted: &BTreeSet<Wanted>,
+    issues: &mut Issues,
+) -> Found {
+    if wanted.is_empty() {
+        return Found::new();
+    }
+    let bytes = match host.read_file(&catalog_file(epic_root), MAX_CATALOG_BYTES) {
+        Ok(bytes) => bytes,
+        Err(HostError::NotFound) => return Found::new(),
+        Err(error) => {
+            issues.host(error, SUBJECT);
+            return Found::new();
+        }
+    };
+    match pictures_in(&bytes, wanted) {
+        Some(found) => found,
+        None => {
+            issues.add(IssueKind::Malformed, SUBJECT);
+            Found::new()
+        }
+    }
+}
+
+/// The pictures of `wanted` in the text of a catalog cache, `None` when it
+/// is not a catalog cache (not base64, not JSON, not an array, too many
+/// items).
+pub(crate) fn pictures_in(file: &[u8], wanted: &BTreeSet<Wanted>) -> Option<Found> {
+    // Windows programs sometimes write a byte-order mark; base64 text may end
+    // with a line break.
+    let file = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(file);
+    let file = file.trim_ascii();
+    let json = STANDARD_PAD_INDIFFERENT.decode(file).ok()?;
+    let json = json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&json);
+    let mut reader = serde_json::Deserializer::from_slice(json);
+    let items = Items { wanted }.deserialize(&mut reader).ok()?;
+    reader.end().ok()?;
+    Some(
+        items
+            .into_iter()
+            .map(|(id, item)| (id, pictures_of(&item)))
+            .filter(|(_, pictures)| !pictures.is_empty())
+            .collect(),
+    )
+}
+
+/// The cover and the hero of an item: the first picture of each type that
+/// has an acceptable address. Other types (`Thumbnail`, `ESRB`, offer
+/// images, icons) are not used. At most [`MAX_PICTURES_PER_GAME`].
+fn pictures_of(item: &Item) -> Vec<RemoteAsset> {
+    let mut out: Vec<RemoteAsset> = Vec::new();
+    for (kind_word, kind) in [
+        ("DieselGameBoxTall", AssetKind::Cover),
+        ("DieselGameBox", AssetKind::Hero),
+    ] {
+        let picture = item
+            .images
+            .iter()
+            .filter(|i| i.kind.as_deref() == Some(kind_word))
+            .find_map(|i| {
+                let url = i.url.as_deref().filter(|u| is_cdn_url(u))?;
+                Some(RemoteAsset {
+                    kind,
+                    url: url.to_owned(),
+                    language: None,
+                    width: i.width,
+                    height: i.height,
+                })
+            });
+        if let Some(picture) = picture
+            && out.len() < MAX_PICTURES_PER_GAME
+        {
+            out.push(picture);
+        }
+    }
+    out
+}
+
+/// Whether `url` is `https://cdn1.epicgames.com/<path>`: visible ASCII
+/// only, none of the characters a request line may not carry, no fragment,
+/// not longer than [`MAX_URL_CHARS`]. The host is the fixed prefix, so a
+/// user part, a port or an address cannot be in it.
+pub(crate) fn is_cdn_url(url: &str) -> bool {
+    let Some(path) = url.strip_prefix(URL_PREFIX) else {
+        return false;
+    };
+    url.len() <= MAX_URL_CHARS
+        && !path.is_empty()
+        && path.bytes().all(|b| {
+            b.is_ascii_graphic()
+                && !matches!(
+                    b,
+                    b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}' | b'#'
+                )
+        })
+}
+
+// ---- the typed reader -------------------------------------------------------
+
+/// What is kept of one catalog item.
+#[derive(Default)]
+struct Item {
+    images: Vec<Image>,
+}
+
+#[derive(Default)]
+struct Image {
+    kind: Option<String>,
+    url: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+/// The array of items: keeps the asked-for ones (the first of an id), at
+/// most [`MAX_CATALOG_ITEMS`] looked at; one more is an error, so a file
+/// of a million items is refused instead of half read.
+struct Items<'a> {
+    wanted: &'a BTreeSet<Wanted>,
+}
+
+impl<'de> DeserializeSeed<'de> for Items<'_> {
+    type Value = BTreeMap<String, Item>;
+
+    fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Items<'_> {
+    type Value = BTreeMap<String, Item>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of catalog items")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut found = BTreeMap::new();
+        let mut seen = 0usize;
+        while let Some(entry) = seq.next_element::<Entry>()? {
+            seen += 1;
+            if seen > MAX_CATALOG_ITEMS {
+                return Err(de::Error::custom("too many items"));
+            }
+            let Entry {
+                id: Some(id),
+                namespace,
+                images,
+            } = entry
+            else {
+                continue;
+            };
+            let asked = self.wanted.iter().any(|w| {
+                w.item_id == id
+                    && match (&w.namespace, &namespace) {
+                        (Some(ours), Some(theirs)) => ours == theirs,
+                        _ => true,
+                    }
+            });
+            if asked {
+                found.entry(id).or_insert(Item { images: images.0 });
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// One catalog item as it is read: three fields, each lenient.
+#[derive(Default)]
+struct Entry {
+    id: Option<String>,
+    namespace: Option<String>,
+    images: Images,
+}
+
+/// The visit methods of a value that is none of what a reader asked for:
+/// read past, and an empty result.
+macro_rules! skip_scalars {
+    ($value:ty, $empty:expr) => {
+        fn visit_bool<E>(self, _: bool) -> Result<$value, E> {
+            Ok($empty)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<$value, E> {
+            Ok($empty)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<$value, E> {
+            Ok($empty)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<$value, E> {
+            Ok($empty)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<$value, E> {
+            Ok($empty)
+        }
+        fn visit_unit<E>(self) -> Result<$value, E> {
+            Ok($empty)
+        }
+    };
+}
+
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct EntryVisitor;
+
+        impl<'de> Visitor<'de> for EntryVisitor {
+            type Value = Entry;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a catalog item")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entry, A::Error> {
+                let mut entry = Entry::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "id" => entry.id = map.next_value::<Lenient<String>>()?.0,
+                        "namespace" => entry.namespace = map.next_value::<Lenient<String>>()?.0,
+                        "keyImages" => entry.images = map.next_value()?,
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(entry)
+            }
+
+            // An item that is not an object is an item without fields.
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Entry, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Entry::default())
+            }
+
+            skip_scalars!(Entry, Entry::default());
+        }
+
+        d.deserialize_any(EntryVisitor)
+    }
+}
+
+/// The images of an item: at most [`MAX_IMAGES_PER_ITEM`] are kept, the rest
+/// is read past. Not a list: no images.
+#[derive(Default)]
+struct Images(Vec<Image>);
+
+impl<'de> Deserialize<'de> for Images {
+    fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ImagesVisitor;
+
+        impl<'de> Visitor<'de> for ImagesVisitor {
+            type Value = Images;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a list of images")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Images, A::Error> {
+                let mut images = Vec::new();
+                while let Some(image) = seq.next_element::<Image>()? {
+                    if images.len() < MAX_IMAGES_PER_ITEM {
+                        images.push(image);
+                    }
+                }
+                Ok(Images(images))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Images, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Images::default())
+            }
+
+            skip_scalars!(Images, Images::default());
+        }
+
+        d.deserialize_any(ImagesVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for Image {
+    fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ImageVisitor;
+
+        impl<'de> Visitor<'de> for ImageVisitor {
+            type Value = Image;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an image")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Image, A::Error> {
+                let mut image = Image::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "type" => image.kind = map.next_value::<Lenient<String>>()?.0,
+                        "url" => image.url = map.next_value::<Lenient<String>>()?.0,
+                        "width" => image.width = map.next_value::<Lenient<u32>>()?.0,
+                        "height" => image.height = map.next_value::<Lenient<u32>>()?.0,
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(image)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Image, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Image::default())
+            }
+
+            skip_scalars!(Image, Image::default());
+        }
+
+        d.deserialize_any(ImageVisitor)
+    }
+}
+
+/// A value of the wanted type, or `None` for anything else (read past).
+struct Lenient<T>(Option<T>);
+
+/// Which values a [`Lenient`] takes: text for strings, numbers for numbers.
+trait Take: Sized {
+    fn text(_: &str) -> Option<Self> {
+        None
+    }
+    fn number(_: u64) -> Option<Self> {
+        None
+    }
+}
+
+impl Take for String {
+    fn text(text: &str) -> Option<Self> {
+        Some(text.to_owned())
+    }
+}
+
+impl Take for u32 {
+    fn number(number: u64) -> Option<Self> {
+        u32::try_from(number).ok()
+    }
+}
+
+impl<'de, T: Take> Deserialize<'de> for Lenient<T> {
+    fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct LenientVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Take> Visitor<'de> for LenientVisitor<T> {
+            type Value = Lenient<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any value")
+            }
+
+            fn visit_str<E>(self, text: &str) -> Result<Lenient<T>, E> {
+                Ok(Lenient(T::text(text)))
+            }
+            fn visit_u64<E>(self, number: u64) -> Result<Lenient<T>, E> {
+                Ok(Lenient(T::number(number)))
+            }
+            fn visit_i64<E>(self, number: i64) -> Result<Lenient<T>, E> {
+                Ok(Lenient(u64::try_from(number).ok().and_then(T::number)))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Lenient<T>, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Lenient<T>, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_unit<E>(self) -> Result<Lenient<T>, E> {
+                Ok(Lenient(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Lenient<T>, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Lenient(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Lenient<T>, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Lenient(None))
+            }
+        }
+
+        d.deserialize_any(LenientVisitor(PhantomData))
+    }
+}

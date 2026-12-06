@@ -32,3 +32,19 @@ pub(crate) const MAX_LIST_ENTRIES: usize = 64;
 
 /// Issues in one report; the rest is counted in one last issue.
 pub(crate) const MAX_ISSUES: usize = 256;
+
+/// The launcher's catalog cache, `Catalog/catcache.bin` (base64 of JSON; a
+/// real one measured in December 2026 is about 350 KiB for some 250 items).
+pub(crate) const MAX_CATALOG_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Catalog items looked at; one more and the file is refused.
+pub(crate) const MAX_CATALOG_ITEMS: usize = 50_000;
+
+/// Images kept of one catalog item (a real item has two to a dozen).
+pub(crate) const MAX_IMAGES_PER_ITEM: usize = 64;
+
+/// Pictures one game's copy record carries (it uses two).
+pub(crate) const MAX_PICTURES_PER_GAME: usize = 8;
+
+/// Longest picture address kept.
+pub(crate) const MAX_URL_CHARS: usize = 2048;
