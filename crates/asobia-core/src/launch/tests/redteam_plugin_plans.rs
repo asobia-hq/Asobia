@@ -76,4 +76,15 @@ fn a_plan_that_changed_before_the_start_starts_nothing() {
     );
     assert_eq!(out.world.game.borrow().started, 0);
     assert!(out.world.game.borrow().last_step.is_none());
+    // Checked after the session row was written: it is closed, nothing played.
+    let db = out.world.db.borrow();
+    assert!(
+        db.rows.iter().all(|r| r.ended.is_some() && r.played_s == 0),
+        "no session left running"
+    );
+    assert_eq!(
+        db.rows.len(),
+        1,
+        "the row was written before the last check"
+    );
 }

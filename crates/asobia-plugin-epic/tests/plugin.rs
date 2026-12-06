@@ -420,6 +420,14 @@ fn the_daemons_gate_admits_the_plugins_plan_as_it_builds_it_and_nothing_else() {
     let bound = gate.bound.as_ref().unwrap();
     assert_eq!(bound.roots.base, Some(text(&epic.game)));
     assert_eq!(gate.still_holds(copy), Ok(()));
+    // The folder replaced by another of the same name: refused.
+    let aside = epic.game.parent().unwrap().join("Thing Aside");
+    std::fs::rename(&epic.game, &aside).unwrap();
+    std::fs::create_dir_all(&epic.game).unwrap();
+    assert_eq!(gate.still_holds(copy), Err("command"));
+    std::fs::remove_dir(&epic.game).unwrap();
+    std::fs::rename(&aside, &epic.game).unwrap();
+    assert_eq!(gate.still_holds(copy), Ok(()));
     // The game moves before the start (Epic rewrites its manifest): refused.
     let moved = epic.game.parent().unwrap().join("Thing Moved");
     std::fs::create_dir_all(&moved).unwrap();

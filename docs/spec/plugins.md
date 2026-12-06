@@ -484,10 +484,13 @@ A plugin describes; the daemon decides what it believes.
   the command line at all; its plan only has to be that same command.
   That one reading of the manifest also gives the folder the game is
   followed by (`PlanGate::tracking_dirs`, instead of the plan's) and its
-  `<base>`. Right before the start, after the copy of the saves, the
-  manifest is read again the same way (`PlanGate::still_holds`); a
-  different command or folder ends the launch with `launch.plan_changed`
-  and nothing starts. The launcher's program itself is compared by the
+  `<base>`. As the last step before the start (after the copy of the
+  saves, the session row and the client's words), the manifest is read
+  again the same way (`PlanGate::still_holds`), with the install folder's
+  identity in the file system; a different command or folder, or a folder
+  replaced under the same name, ends the launch with
+  `launch.plan_changed`, nothing starts, and the session row is closed
+  with nothing played. The launcher's program itself is compared by the
   file system when admitted and run by path a moment later: a program
   swapped in between needs write access to the launcher's folder, and
   whoever has that owns the user already, so it is not chased further.

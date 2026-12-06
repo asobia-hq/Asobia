@@ -251,11 +251,15 @@ fn epic_admission(epic: &Arc<EpicProvider>, host: LocalHost, app: &str) -> Admis
         // No command: the gate admits nothing, and the launch fails at its check.
         return Admission::plain(OsPlanGate::default());
     };
+    // The command and the folder as text, and the folder's identity in the file system
+    // (one handle opened): a folder replaced by another of the same name is a change.
     let read = |c: &asobia_provider_epic::LaunchCommand| {
         vec![
             c.launcher.as_str().to_owned(),
             c.url.clone(),
             c.install_folder.as_str().to_owned(),
+            asobia_platform::same_place::identity(Path::new(c.install_folder.as_str()))
+                .unwrap_or_default(),
         ]
     };
     let again = {
