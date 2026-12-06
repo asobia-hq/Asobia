@@ -87,6 +87,17 @@ ModalDialog {
         const i = draft.indexOf(key)
         draft = i >= 0 ? draft.filter(k => k !== key) : draft.concat([key])
     }
+    // An option as the sheet offers it ({ key, label, icon, avatar, monogram }), by key, for the
+    // library's row of the filters in force; null when the sheet has no such option now.
+    function option(key) {
+        for (const s of sections) {
+            for (const o of s.options) {
+                if (o.key === key)
+                    return o
+            }
+        }
+        return null
+    }
     // The chip of an option, by key (for the smoke test), or null.
     function chip(key) {
         for (let s = 0; s < sectionList.count; s++) {

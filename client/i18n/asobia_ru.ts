@@ -471,6 +471,10 @@
                 <numerusform>Фильтры, включено %n</numerusform>
             </translation>
         </message>
+        <message id="library.filter_off">
+            <source>Take this filter off</source>
+            <translation>Убрать этот фильтр</translation>
+        </message>
         <message id="filters.title">
             <source>Filters</source>
             <translation>Фильтры</translation>

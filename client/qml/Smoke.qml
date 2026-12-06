@@ -1192,10 +1192,25 @@ Item {
                 smoke.check("installed filter hides games: " + b.count, b.count > 0 && b.count < b.total)
                 smoke.check("the Filters button counts the filters in force: badge " + smoke.page.filtersButton.badge,
                             smoke.page.filtersButton.badge === "1")
-                smoke.shell.resetFilters()
+                {
+                    // The filter in force stands beside the button as a chip; a click on it
+                    // takes the filter off.
+                    const shown = smoke.page.activeFilters
+                    const item = shown && shown.count === 1 ? shown.itemAt(0) : null
+                    smoke.check("the filter in force is a chip beside the button ("
+                                + (item ? item.chip.label : "none") + ")",
+                                item !== null && item.chip.selected && item.chip.label === qsTrId("filters.installed"))
+                    if (item !== null)
+                        item.chip.toggled()
+                    else
+                        smoke.shell.resetFilters()
+                }
                 break
             case 7:
-                smoke.check("reset shows all games again", b.count === b.total)
+                smoke.check("its chip took the filter off: all games again, no chip (" + b.count + " of " + b.total + ")",
+                            b.count === b.total && smoke.shell.filters.length === 0
+                            && smoke.page.activeFilters !== null && smoke.page.activeFilters.count === 0)
+                smoke.shell.resetFilters()
                 smoke.shell.openDetail(grid.itemAtIndex(0))
                 break
             case 8: {

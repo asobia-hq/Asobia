@@ -466,6 +466,10 @@
                 <numerusform>Filters, %n on</numerusform>
             </translation>
         </message>
+        <message id="library.filter_off">
+            <source>Take this filter off</source>
+            <translation>Take this filter off</translation>
+        </message>
         <message id="filters.title">
             <source>Filters</source>
             <translation>Filters</translation>
