@@ -470,16 +470,30 @@ fn spawn_ludusavi(
 /// One scan of another store (Epic) into the store, read-only towards it. Logs one line
 /// without paths or titles, named by the provider's id. Used by the first scan and by
 /// every rescan (`live.rs`). False when the scan failed.
+///
+/// A store confirmed absent (its data folder gone: `provider.store_not_found`) is a look
+/// that worked: its games stay with their copies and history, shown as not installed
+/// ([`Library::set_provider_active`]), until a later scan finds the store again. Any
+/// other failure is temporary: what is shown stays, and the scan is tried again.
 pub(crate) fn scan_store(
     store: &Store,
     provider: &dyn LibraryProvider,
-    host: &LocalHost,
+    host: &dyn asobia_api::HostApi,
     log: &Log,
+    library: &Library,
 ) -> bool {
     let started = Instant::now();
     let name = provider.descriptor().id.0;
     match sync_store(store, provider, host) {
+        Err(crate::library::SyncError::Provider(asobia_api::ProviderError::StoreNotFound)) => {
+            log.line(&format!(
+                "{name}: its data folder is not there now; its games show as not installed"
+            ));
+            library.set_provider_active(&name, false);
+            true
+        }
         Ok(s) => {
+            library.set_provider_active(&name, true);
             log.line(&format!(
                 "{name} scan: {} games, {} skipped, {} removed, {} issues, health {:?}, {} ms",
                 s.games,
@@ -575,7 +589,7 @@ fn spawn_scan(
             let stamp = steam_stamp(steam.as_ref(), &host);
             let mut scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
             for other in &others {
-                scanned &= scan_store(&store, other.as_ref(), &host, &scan_log);
+                scanned &= scan_store(&store, other.as_ref(), &host, &scan_log, &scan_library);
             }
             // The games added by hand (the games file), and their old icons.
             match manual.sync(&scan_library) {
@@ -844,5 +858,69 @@ impl Connections {
         self.changed
             .wait_timeout_while(state, timeout, |s| !s.open.is_empty())
             .is_ok_and(|(state, _)| state.open.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asobia_api::fake_host::FakeHost;
+    use asobia_api::{HostOs, KnownDir};
+
+    use super::*;
+
+    const MANIFESTS: &str = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+
+    fn fake_epic() -> FakeHost {
+        let mut host = FakeHost::new(HostOs::Windows);
+        host.set_known_dir(KnownDir::ProgramData, r"C:\ProgramData");
+        host.set_known_dir(KnownDir::Home, r"C:\Profiles\u");
+        let item = serde_json::json!({
+            "AppName": "one",
+            "DisplayName": "One",
+            "InstallLocation": r"D:\Games\One",
+            "AppCategories": ["games"],
+            "CatalogNamespace": "ns",
+            "CatalogItemId": "item",
+        });
+        host.add_file(&format!(r"{MANIFESTS}\1.item"), item.to_string());
+        host.add_dir(r"D:\Games\One");
+        host
+    }
+
+    /// A store confirmed absent (its data folder gone) is a look that worked: its games
+    /// stay, shown as not installed, until it is back. A failure on the way is
+    /// temporary: what is shown stays, and the scan reports a failure to retry.
+    #[test]
+    fn an_absent_store_hides_its_installs_and_a_failure_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let log = Log::open(dir.path(), false);
+        let epic = asobia_provider_epic::EpicProvider::default();
+        let mut host = fake_epic();
+        let library = Library::new(store.clone(), Arc::new(host.clone()));
+        let installed = |library: &Library| {
+            library.refresh().unwrap_or_else(|e| panic!("{e}"));
+            let view = library.view();
+            assert_eq!(view.games.len(), 1, "the game stays listed");
+            view.games[0].installed
+        };
+        assert!(scan_store(&store, &epic, &host, &log, &library));
+        assert!(installed(&library));
+
+        // Access refused on the way: temporary, nothing changes.
+        host.deny(MANIFESTS);
+        assert!(!scan_store(&store, &epic, &host, &log, &library));
+        assert!(installed(&library));
+
+        // The data folder gone: confirmed absent.
+        let mut gone = FakeHost::new(HostOs::Windows);
+        gone.set_known_dir(KnownDir::ProgramData, r"C:\ProgramData");
+        gone.add_dir(r"D:\Games\One");
+        assert!(scan_store(&store, &epic, &gone, &log, &library));
+        assert!(!installed(&library));
+
+        // Back again.
+        assert!(scan_store(&store, &epic, &fake_epic(), &log, &library));
+        assert!(installed(&library));
     }
 }

@@ -146,6 +146,20 @@ impl Library {
         }
     }
 
+    /// One provider served or not from now on (its data folder came back, or went), for
+    /// the next [`Library::refresh`].
+    pub fn set_provider_active(&self, provider: &str, active: bool) {
+        let mut kept = match self.inactive.write() {
+            Ok(kept) => kept,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if active {
+            kept.remove(provider);
+        } else {
+            kept.insert(provider.to_owned());
+        }
+    }
+
     /// The providers whose copies this run keeps but does not serve (see the field),
     /// for the next [`Library::refresh`].
     pub fn set_inactive_providers(&self, providers: std::collections::HashSet<String>) {

@@ -196,9 +196,22 @@ impl Settle {
         self.pending = None;
     }
 
+    /// A look that worked without a stamp to take as seen (a backstop scan while the
+    /// store gave none): the time counts for the gaps, what was seen stays.
+    pub fn looked(&mut self, now: Instant) {
+        self.last_scan = Some(now);
+        self.failures = 0;
+    }
+
+    /// The first poll of a store scanned at the daemon's start: its backstop counts
+    /// from now.
+    fn began(mut self, now: Instant) -> Self {
+        self.last_scan = Some(now);
+        self
+    }
+
     /// Whether the backstop is due: the last scan (or failed try) was `every` ago or
-    /// more, and the failures' gap is kept. Never before a first scan: until then the
-    /// stamp decides.
+    /// more, and the failures' gap is kept.
     pub fn backstop_due(&self, now: Instant, every: Duration) -> bool {
         let gap = self
             .timing
@@ -230,24 +243,33 @@ impl Watch {
 
     /// The other stores' turn of one poll: each looked at, and scanned when its stamp
     /// moved and settled or its backstop is due, on its own.
+    ///
+    /// The backstop runs also when the store gives no stamp (its data folder gone, its
+    /// plugin failing): the rescan then tells a store confirmed absent (its games shown
+    /// as not installed) from a failure to try again (`serve::scan_store`). The stores
+    /// are asked one after another on this one thread: every call into a plugin has its
+    /// own deadline (`docs/spec/plugins.md`, "Containment"), so a stuck store costs a
+    /// poll at most that long, and a thread per store is not needed.
     fn tick_others(&mut self, now: Instant, world: &dyn LiveWorld) {
         let count = world.others();
-        // Nothing seen yet for a store: its first stamp is a change (one cheap scan).
+        // Nothing seen yet for a store: its first stamp is a change (one cheap scan). It
+        // was scanned at the daemon's start, so its backstop counts from the first poll.
+        let timing = self.timing;
         self.others
-            .resize_with(count, || Settle::new(self.timing, None));
+            .resize_with(count, || Settle::new(timing, None).began(now));
         for (i, settle) in self.others.iter_mut().enumerate() {
-            let Some(stamp) = world.other_stamp(i) else {
-                continue;
-            };
+            let stamp = world.other_stamp(i);
             let backstop = world
                 .other_backstop(i)
                 .is_some_and(|every| settle.backstop_due(now, every));
-            if settle.observe(now, stamp) || backstop {
-                if world.other_rescan(i) {
-                    settle.scanned(now, stamp);
-                } else {
-                    settle.failed(now);
-                }
+            let moved = stamp.is_some_and(|stamp| settle.observe(now, stamp));
+            if !(moved || backstop) {
+                continue;
+            }
+            match (world.other_rescan(i), stamp) {
+                (true, Some(stamp)) => settle.scanned(now, stamp),
+                (true, None) => settle.looked(now),
+                (false, _) => settle.failed(now),
             }
         }
     }
@@ -335,7 +357,13 @@ impl LiveWorld for SteamWorld {
             return false;
         };
         let before = self.library.view().version;
-        scan_store(&self.store, other.as_ref(), &self.host, &self.log) && self.publish(before)
+        scan_store(
+            &self.store,
+            other.as_ref(),
+            &self.host,
+            &self.log,
+            &self.library,
+        ) && self.publish(before)
     }
 
     fn other_backstop(&self, _i: usize) -> Option<Duration> {
@@ -587,6 +615,7 @@ mod tests {
     struct TwoStores {
         steam: World,
         steam_silent: AtomicBool,
+        epic_silent: AtomicBool,
         epic_stamp: AtomicU64,
         epic_scans: AtomicUsize,
         epic_failing: AtomicBool,
@@ -613,6 +642,9 @@ mod tests {
             1
         }
         fn other_stamp(&self, _i: usize) -> Option<u64> {
+            if self.epic_silent.load(Ordering::Relaxed) {
+                return None;
+            }
             Some(self.epic_stamp.load(Ordering::Relaxed))
         }
         fn other_rescan(&self, _i: usize) -> bool {
@@ -687,6 +719,28 @@ mod tests {
         let mut watch = Watch::new(timing(), Some(0));
         poll_two(&mut watch, &world, start, 0, 3600);
         assert_eq!(world.epic_scans.load(Ordering::Relaxed), 1);
+        // A store that gives no stamp at all (its folder gone, its plugin failing) is
+        // still looked at by the backstop, so its absence (or return) is seen.
+        let world = TwoStores {
+            backstop: Some(Duration::from_secs(300)),
+            ..TwoStores::default()
+        };
+        world.epic_silent.store(true, Ordering::Relaxed);
+        let mut watch = Watch::new(timing(), Some(0));
+        poll_two(&mut watch, &world, start, 0, 3600);
+        let scans = world.epic_scans.load(Ordering::Relaxed);
+        assert!((11..=12).contains(&scans), "{scans}");
+        // Its scans failing: tried again, less often, never stuck.
+        let world = TwoStores {
+            backstop: Some(Duration::from_secs(300)),
+            ..TwoStores::default()
+        };
+        world.epic_silent.store(true, Ordering::Relaxed);
+        world.epic_failing.store(true, Ordering::Relaxed);
+        let mut watch = Watch::new(timing(), Some(0));
+        poll_two(&mut watch, &world, start, 0, 3600);
+        let tries = world.epic_scans.load(Ordering::Relaxed);
+        assert!((5..=12).contains(&tries), "{tries}");
     }
 
     #[test]

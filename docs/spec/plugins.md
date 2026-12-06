@@ -129,7 +129,15 @@ the nanosecond where the system keeps it) has its own settle wait, gap and
 retries, and a change rescans Epic alone. Steam giving no stamp, or its
 scans failing, never holds Epic's changes (or their `library.changed`)
 back, nor the other way round. Epic is also rescanned every 5 minutes
-whatever its stamp says, as a backstop for what file times cannot show.
+whatever its stamp says, as a backstop for what file times cannot show,
+and also while it gives no stamp at all. Such a rescan tells two things
+apart: Epic confirmed absent (its manifest folder gone,
+`provider.store_not_found`) is a look that worked, and its games then
+show as not installed, with their copies and history kept, until a later
+scan finds Epic again; any other failure is temporary, what is shown
+stays, and the scan is tried again with the usual growing gaps. The stores
+are asked one after another on the watch's one thread: every call into a
+plugin has its own deadline (above), so no store gets a thread of its own.
 
 ## Messages
 
