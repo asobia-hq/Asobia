@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 
 use asobia_api::LaunchStep;
 use asobia_core::launch::{Clock, PortError, Processes, Sample, Timings, Tracker, Watch};
-use asobia_daemon::{Config, LaunchWorld, NoQuiet, Outcome, Outside, SteamRuns, run_with_launch};
+use asobia_daemon::{
+    Config, EpicRuns, LaunchWorld, NoQuiet, Outcome, Outside, SteamRuns, run_with_launch,
+};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::opener::{Opener, StoreLink};
@@ -249,6 +251,8 @@ fn setup(tag: &str, with_program: bool) -> Setup {
         hello_within: Duration::from_secs(5),
         max_connections: 16,
         steam_runs: SteamRuns::InProcess,
+        // Never the computer's own Epic.
+        epic_runs: EpicRuns::Off,
     };
     Setup {
         _root: root,

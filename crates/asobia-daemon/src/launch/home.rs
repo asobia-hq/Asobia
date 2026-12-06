@@ -155,6 +155,15 @@ pub fn locate(
     let steam_app = info.ext.get(STEAM_NAMESPACE).map(String::as_str);
     let located = if key.as_str().starts_with(STEAM_KEY_PREFIX) {
         sources.guessed(steam_app)
+    } else if info.ext.contains_key(EPIC_NAMESPACE) {
+        // Epic keeps no save locations here: the manifest's entry for the game's title,
+        // else its install folder's name, when exactly one fits (`guessed_by_store`).
+        let folder = install_folder_name(store, key, EPIC_NAMESPACE);
+        sources.guessed_by_store(
+            &info.title,
+            folder.as_deref(),
+            &asobia_saves::ludusavi::Store::Epic,
+        )
     } else {
         // A game added by hand: only what the user said it is (the window's "Is it X?").
         sources.guessed_by_hand(
@@ -193,6 +202,27 @@ const STEAM_NAMESPACE: &str = "steam";
 const LUDUSAVI_NAMESPACE: &str = "ludusavi";
 /// The start of the keys of Steam's games.
 const STEAM_KEY_PREFIX: &str = "steam-";
+/// The namespace of Epic's `AppName`s in a game's external ids (the Epic provider's id).
+const EPIC_NAMESPACE: &str = "epic";
+
+/// The last name of the install folder of the game's live copy from `provider`, if one is
+/// installed (or being updated): a clue for the ludusavi manifest, never a path to use.
+fn install_folder_name(store: &Store, key: &GameKey, provider: &str) -> Option<String> {
+    let owned = key.clone();
+    let copies = store.read(move |r| r.copies_of_game(&owned)).ok()?;
+    copies
+        .iter()
+        .filter(|c| c.removed_at.is_none() && c.provider.0 == provider)
+        .find_map(|c| match &c.record.install {
+            asobia_api::InstallState::Installed(i) | asobia_api::InstallState::Incomplete(i) => i
+                .dir
+                .as_str()
+                .rsplit(['/', '\\'])
+                .find(|part| !part.is_empty())
+                .map(str::to_owned),
+            _ => None,
+        })
+}
 
 /// Rules a person gave: the database's rules, else the command line's games file.
 /// `Ok((info, None))`: nobody gave any; `Some(None)`: a rule the save engine cannot

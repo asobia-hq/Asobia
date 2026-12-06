@@ -21,6 +21,7 @@ asobia-launch-host.workspace = true
 asobia-net.workspace = true
 asobia-platform.workspace = true
 asobia-plugin.workspace = true
+asobia-provider-epic.workspace = true
 asobia-provider-manual.workspace = true
 asobia-provider-steam.workspace = true
 asobia-rpc.workspace = true

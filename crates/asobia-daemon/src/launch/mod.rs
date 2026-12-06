@@ -44,7 +44,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_api::{HostApi, HostPath, InstallState, LibraryProvider, ProviderId};
+use asobia_api::{CopyRecord, HostApi, HostPath, InstallState, LibraryProvider, ProviderId};
 use asobia_core::launch::{
     CancelFlag, Clock, EventKind, Events, GameId as CoreGameId, LaunchEvent, LaunchOptions,
     LaunchReport, LaunchRequest, Ports, PreSnapshot, Processes, SessionState, Timings, launch,
@@ -139,9 +139,9 @@ pub struct LaunchSetup {
     pub save_roots: TrustedRoots,
 }
 
-/// The plan gate for the copies of one provider, made when a launch starts (the store
-/// client is looked up then, by the daemon itself).
-pub type PlanGates = Arc<dyn Fn(&ProviderId) -> OsPlanGate + Send + Sync>;
+/// The plan gate for one copy of one provider, made when its launch starts (the store
+/// client, and for Epic the launch URL, are looked up then, by the daemon itself).
+pub type PlanGates = Arc<dyn Fn(&ProviderId, &CopyRecord) -> OsPlanGate + Send + Sync>;
 
 /// The daemon's launches; see the module docs.
 pub struct Launcher {
@@ -487,7 +487,7 @@ impl Launcher {
             game: launch_of.game.clone(),
             copies: launch_of.copies,
         };
-        let gate = (setup.plan_gates)(&launch_of.copy.provider);
+        let gate = (setup.plan_gates)(&launch_of.copy.provider, &launch_of.copy.record);
         let ports = Ports {
             clock: setup.world.clock.as_ref(),
             processes: &mut *processes,

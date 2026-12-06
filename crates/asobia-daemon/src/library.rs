@@ -1,9 +1,9 @@
-//! The library the daemon serves: what a Steam scan finds goes into the
+//! The library the daemon serves: what the stores' scans find goes into the
 //! store, and the store becomes the list `library.list` pages through.
 //!
 //! ```text
-//! the Steam provider's scan (in its own process or in the daemon; through LocalHost, read-only)
-//!   -> sync_steam: games, copies, accounts, Steam's play time -> asobia.db
+//! a store provider's scan (Steam, Epic; in its own process or in the daemon; through LocalHost, read-only)
+//!   -> sync_store: games, copies, accounts, the store's play time -> asobia.db
 //!   -> Library::refresh: asobia.db -> View { version, games }
 //!   -> library.list pages over the View
 //! ```
@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 
 use asobia_api::{
     AssetKind, CloudInfo, EntryKind, HealthState, HostApi, InstallState, LibraryProvider,
-    LocalAsset, ProviderError, ProviderId, ScanRequest, StoreUserId,
+    LocalAsset, ProviderError, ScanRequest, StoreUserId,
 };
+use asobia_provider_epic::EPIC_PROVIDER_ID;
 use asobia_provider_steam::STEAM_PROVIDER_ID;
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
@@ -41,8 +42,55 @@ use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
 
-/// The namespace of Steam app ids in a game's external ids.
-const STEAM_NAMESPACE: &str = "steam";
+/// The name the window shows for a store, by provider id. A provider not
+/// listed here shows its id (the window has words of its own for some).
+fn store_name(provider: &str) -> Option<String> {
+    match provider {
+        STEAM_PROVIDER_ID => Some("Steam".to_owned()),
+        EPIC_PROVIDER_ID => Some("Epic Games".to_owned()),
+        _ => None,
+    }
+}
+
+/// The key of a store's game: `<provider>-<id>` when the id is made of
+/// lower case letters and digits only (Steam's `steam-730`), else the id
+/// made readable (lower case, other characters as `-`, at most 40) and a
+/// hash of the exact id, so two ids that differ only in case or
+/// punctuation (Epic's `AppName`s may) never share a key:
+/// `epic-fortnite-1a2b3c4d5e6f7a8b`. The key names the game's folder in
+/// the vault, so it never changes for the same id.
+pub fn store_game_key(provider: &str, id: &str) -> Option<GameKey> {
+    let plain = !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if plain {
+        return GameKey::new(format!("{provider}-{id}")).ok();
+    }
+    let readable: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .take(40)
+        .collect();
+    let readable = readable.trim_matches('-');
+    let hash = blake3::hash(id.as_bytes());
+    let mut short = String::with_capacity(16);
+    for byte in &hash.as_bytes()[..8] {
+        short.push_str(&format!("{byte:02x}"));
+    }
+    let text = if readable.is_empty() {
+        format!("{provider}-{short}")
+    } else {
+        format!("{provider}-{readable}-{short}")
+    };
+    GameKey::new(text).ok()
+}
 
 /// What `library.list` pages over. A new version whenever the games
 /// change; cursors carry the version, so a listing that spans a change
@@ -426,7 +474,7 @@ pub struct SteamApp {
     pub installed: bool,
 }
 
-/// What one Steam sync did, in numbers (for the log).
+/// What one store sync did, in numbers (for the log).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncSummary {
     /// Playable copies written (one game each).
@@ -467,20 +515,33 @@ impl SyncError {
     }
 }
 
-/// Scans Steam and writes what it found into the store, in one
-/// transaction. Read-only towards Steam: the provider only reads, through
-/// `host`.
+/// Scans Steam and writes what it found into the store ([`sync_store`]).
 pub fn sync_steam(
     store: &Store,
     steam: &dyn LibraryProvider,
     host: &dyn HostApi,
 ) -> Result<SyncSummary, SyncError> {
+    sync_store(store, steam, host)
+}
+
+/// Scans one store (Steam, Epic) and writes what it found into the store,
+/// in one transaction. Read-only towards the store: the provider only
+/// reads, through `host`. Each playable copy is a game of its own, keyed
+/// by [`store_game_key`], with the copy's id under the provider's id in
+/// the game's external ids. Copies of this provider the scan no longer
+/// saw are marked removed; other providers' are not touched.
+pub fn sync_store(
+    store: &Store,
+    provider: &dyn LibraryProvider,
+    host: &dyn HostApi,
+) -> Result<SyncSummary, SyncError> {
+    let provider_id = provider.descriptor().id;
     let request = ScanRequest {
         include_not_installed: true,
     };
-    let report = steam.scan(host, &request).map_err(SyncError::Provider)?;
-    // Without Steam's own counts the library still works.
-    let playtime = steam.playtime(host).ok();
+    let report = provider.scan(host, &request).map_err(SyncError::Provider)?;
+    // Without the store's own counts the library still works (Epic has none).
+    let playtime = provider.playtime(host).ok();
     let now = Timestamp::now();
     let mut summary = SyncSummary {
         issues: report.health.issues.len(),
@@ -490,7 +551,7 @@ pub fn sync_steam(
     };
     store
         .write(move |w| {
-            let provider = ProviderId(STEAM_PROVIDER_ID.to_owned());
+            let provider = provider_id;
             for account in &report.accounts {
                 match w.put_account(&provider, account, now) {
                     Ok(()) => summary.accounts += 1,
@@ -505,7 +566,7 @@ pub fn sync_steam(
                         crate::trust::sane_cloud(&copy.cloud),
                     );
                 }
-                let Ok(key) = GameKey::new(format!("steam-{}", copy.external_id.0)) else {
+                let Some(key) = store_game_key(&provider.0, &copy.external_id.0) else {
                     summary.skipped += 1;
                     continue;
                 };
@@ -525,7 +586,7 @@ pub fn sync_steam(
                     None => Game::new(key.clone(), title, now),
                 };
                 game.ext
-                    .insert(STEAM_NAMESPACE.to_owned(), copy.external_id.0.clone());
+                    .insert(provider.0.clone(), copy.external_id.0.clone());
                 if let Err(e) = w.put_game(&game) {
                     if skippable(&e) {
                         summary.skipped += 1;
@@ -617,7 +678,7 @@ fn build_games(
             id: GameId(game.key.as_str().to_owned()),
             sort_title: sort_title(&game.title),
             title: game.title.clone(),
-            provider_name: (provider == STEAM_PROVIDER_ID).then(|| "Steam".to_owned()),
+            provider_name: store_name(&provider),
             provider,
             installed,
             playtime_s: playtime.shown_seconds(),
@@ -778,6 +839,26 @@ mod tests {
             None,
             "a share only"
         );
+    }
+
+    #[test]
+    fn store_keys_are_plain_for_plain_ids_and_never_shared_otherwise() {
+        let key =
+            |provider: &str, id: &str| store_game_key(provider, id).map(|k| k.as_str().to_owned());
+        assert_eq!(key("steam", "730").as_deref(), Some("steam-730"));
+        assert_eq!(key("epic", "fn").as_deref(), Some("epic-fn"));
+        let upper = key("epic", "Fortnite").unwrap();
+        let lower = key("epic", "fortnite").unwrap();
+        let dotted = key("epic", "Fort.nite").unwrap();
+        assert!(upper.starts_with("epic-fortnite-") && upper.len() == "epic-fortnite-".len() + 16);
+        assert_ne!(upper, lower);
+        assert_ne!(upper, dotted);
+        assert!(dotted.starts_with("epic-fort-nite-"));
+        // The same id always gives the same key (it names the vault's folder).
+        assert_eq!(key("epic", "Fortnite").unwrap(), upper);
+        let odd = key("epic", "__").unwrap();
+        assert_eq!(odd.len(), "epic-".len() + 16);
+        assert!(key("epic", &"A".repeat(64)).is_some());
     }
 
     #[test]

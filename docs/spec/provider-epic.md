@@ -9,8 +9,8 @@ a separate piece of work (`docs/research/epic-games-plugin.md`).
 
 Contract and host rules: `docs/spec/providers.md`. Code:
 `crates/asobia-provider-epic`. The provider talks to the computer only
-through `HostApi`, so it can later run as a plugin process unchanged (the
-loop test runs it through JSON to prove that).
+through `HostApi`, so it runs as a plugin process unchanged:
+`asobia-plugin-epic` (`docs/spec/plugins.md`, "Where Epic runs").
 
 ## Where it looks
 
@@ -29,6 +29,30 @@ launcher). `EpicConfig` can name another data folder or launcher folder
 Never read, on purpose: the launcher's login file
 (`GameUserSettings.ini` under `%LOCALAPPDATA%`). The provider has no
 reason to open it, and no code path does.
+
+## Permissions
+
+What the provider declares, and what the plugin's manifest grants
+(`permissions()`):
+
+| Permission | Why |
+|---|---|
+| `known_dirs` | to find `ProgramData` and the two `Program Files` folders |
+| `read_folders`: `ProgramData` + `Epic` | the manifests and `LauncherInstalled.dat`: listed and read, walked by handle |
+| `stat_paths` | whether an install folder (any drive) and the launcher's program are there. `stat` only: nothing outside Epic's data folder is listed or read |
+
+No registry, no network, no other folder. As a plugin, any other call is
+refused by the daemon before it reaches the computer.
+
+## Noticing changes
+
+Capability `change_stamp`: one listing of the manifest folder and a `stat`
+of each `.item` (size, time) and of `LauncherInstalled.dat`, hashed
+(FNV-1a, stable across runs). No file is read. A game's folder appearing
+or going does not move it: the launcher rewrites the manifest when it
+installs, moves or removes a game, and an unplugged drive shows at the
+next scan anyway. With no Epic data folder the call fails
+(`store_not_found`).
 
 ## What a manifest gives
 
@@ -126,6 +150,13 @@ How the plan is built:
 - No launcher program found is `store_not_found`. Not on Windows is
   `unsupported`.
 - The short URL with only the app name is deprecated by Epic and is not used.
+- The same checks and the same command are public as
+  `EpicProvider::launch_command(host, app_name)`: the daemon calls it with
+  its own host to build the only command its plan gate admits for an Epic
+  copy, so a plugin's plan runs only when it is exactly that command
+  (`docs/spec/plugins.md`, "What the daemon takes from a plugin's answers").
+  `EpicProvider::install_folder` gives the daemon the game's `<base>` the
+  same way.
 
 What a plan cannot do yet, and why it is fine for layer A: a game that
 runs without the launcher (`LaunchExecutable` directly) is not offered.
@@ -207,9 +238,32 @@ games; a manifest of a game with no `games` category; Epic data on a
 non-default drive or a launcher older than the files studied; Linux and
 macOS (Epic has no native launcher there, and Heroic's data is layer B).
 
-## Not wired yet
+## In the daemon
 
-The provider is not registered in the daemon. Wiring is the daemon's
-provider list (the plugin host decides how built-in and plugin providers
-are listed), a setting to turn it on, and the window's source list. The
-`asobia-cli` example `epic_scan` runs it against a real or copied folder.
+The daemon runs the provider as the plugin `asobia-plugin-epic` (or inside
+itself, `ASOBIA_EPIC_PROVIDER`), and only when Epic's data folder is on
+the computer (`docs/spec/plugins.md`, "Where Epic runs"). What it does
+with the answers:
+
+- **Library.** Each playable copy (`Game`, `Demo`) is a game of its own,
+  keyed `epic-<AppName>` when the `AppName` is lower case letters and
+  digits only, else `epic-<AppName made readable>-<16 hex of a BLAKE3 hash
+  of the exact AppName>` (keys allow only `a-z 0-9 -`, and two `AppName`s
+  differing only in case must not share a vault folder). The `AppName` is
+  kept under the external id `epic`. The window shows the store as "Epic
+  Games" (on the card's menu, the game page's "From" row, the filters).
+  A game owned on Steam and Epic is two games: nothing merges them yet.
+- **Saves.** `<base>` is the install folder the manifest names, read by
+  the daemon itself. Rules come from the ludusavi manifest: the entry for
+  the game's title, else for its install folder's name (both loosely),
+  only when exactly one entry fits, with the rules for Epic or for any
+  store (`docs/spec/save-paths.md`). No match: the launch asks "without a
+  copy?", as for any game with unknown saves.
+- **Launch.** Only the command the daemon builds itself
+  (`launch_command`), never a `Spawn`.
+- **Play time and accounts:** none (layer A has neither).
+
+Dragging an Epic game's `.exe` onto the window still adds it by hand as a
+second game: the window does not yet tell an Epic install from any other
+program. The `asobia-cli` example `epic_scan` runs the provider against a
+real or copied folder.

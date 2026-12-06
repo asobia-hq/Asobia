@@ -217,7 +217,7 @@ this order:
 |---|---|---|
 | `user` | the database's `save_config`, else the games file (`games.json`) | always, alone: rules a person wrote or picked are never mixed with guesses |
 | `steam_cloud` | `asobia_saves::steam_cloud`, from the copy's Steam Cloud setup in `appinfo` | for a Steam game without rules of the user's |
-| `ludusavi` | `asobia_saves::ludusavi`, the manifest downloaded on this computer | for a game without rules of the user's, found by its Steam app id |
+| `ludusavi` | `asobia_saves::ludusavi`, the manifest downloaded on this computer | for a game without rules of the user's: a Steam game by its app id; an Epic game by its title, else its install folder's name (both loosely), only when exactly one entry fits, with the rules for Epic or for any store; a game added by hand by what the user said it is |
 
 **How the two guessed layers merge.** Steam Cloud and ludusavi are joined,
 not ranked: the game gets every rule of both, each kept once (two rules

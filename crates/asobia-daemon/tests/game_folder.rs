@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_daemon::{Config, NoQuiet, Outcome, Outside, SteamRuns, run_with};
+use asobia_daemon::{Config, EpicRuns, NoQuiet, Outcome, Outside, SteamRuns, run_with};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::game_file::test_support::red_game;
@@ -148,6 +148,8 @@ fn setup(tag: &str) -> Setup {
         hello_within: Duration::from_secs(5),
         max_connections: 16,
         steam_runs: SteamRuns::InProcess,
+        // Never the computer's own Epic.
+        epic_runs: EpicRuns::Off,
     };
     Setup {
         root: root.path().to_path_buf(),

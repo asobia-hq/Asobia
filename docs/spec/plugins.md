@@ -8,7 +8,9 @@ computer itself.
 
 The first plugin is Asobia's own Steam provider, `asobia-plugin-steam`. It
 runs the same code as the built-in provider, so the two can be compared
-answer by answer (see "Parity").
+answer by answer (see "Parity"). The second is the Epic provider,
+`asobia-plugin-epic` (`docs/spec/provider-epic.md`), the first with a
+narrow grant: Epic's data folder to read, `stat` anywhere, nothing else.
 
 **What this protects against, and what not (stage 1).** The plugin host
 contains a plugin that is broken: one that crashes, hangs, stops reading,
@@ -17,12 +19,13 @@ granted. It does **not** contain a hostile one. A plugin still runs with
 the user's rights: it can read the user's files itself, and ask the system
 to start a program for it (WMI on Windows, `setsid` and a double fork on
 Linux), outside its job. The Job Object contains crashes and runaway
-children, not intent. That is acceptable for Asobia's own Steam plugin,
-built from this repository, and for nothing else: **third-party plugins
+children, not intent. That is acceptable for Asobia's own Steam and Epic
+plugins, built from this repository, and for nothing else: **third-party plugins
 are not enabled until stage 2** (an OS sandbox, below).
 
 Code: `crates/asobia-plugin` (the protocol, both sides, the permission
-check; no OS code), `crates/asobia-plugin-steam` (the program),
+check; no OS code), `crates/asobia-plugin-steam` and
+`crates/asobia-plugin-epic` (the programs),
 `crates/asobia-platform/src/processes/plugin.rs` (starting and ending the
 process), `crates/asobia-daemon/src/plugins.rs` (which provider runs where).
 
@@ -92,6 +95,30 @@ it), the daemon writes one line to its log and runs Steam inside itself.
 The log's first lines always say which way Steam runs. The switch stays
 until the plugin has proven itself in daily use; then the in-process path
 and the daemon's dependency on `asobia-provider-steam` go.
+
+## Where Epic runs
+
+| `ASOBIA_EPIC_PROVIDER` (or `--epic-provider`) | Epic provider |
+|---|---|
+| unset, empty, `plugin` | in `asobia-plugin-epic` |
+| `in-process` | inside the daemon |
+| `off` | not at all (the daemon's own tests: they must never see the computer's Epic) |
+| anything else | the daemon does not start |
+
+In every mode but `off`, the daemon first looks for Epic's data folder
+itself (`<ProgramData>\Epic\EpicGamesLauncher\Data\Manifests`, through
+its own host). When it is not there, Epic is left out: no provider, no
+plugin, one log line. An Epic installed while the daemon runs shows at its
+next start. When the plugin's program is not there, Epic runs inside the
+daemon, as Steam does. The daemon never needs the plugin to admit a launch
+or to find a game's folder: it reads Epic's files itself for those (below),
+so `asobia-provider-epic` stays a dependency of the daemon.
+
+Epic's games are scanned with Steam's: at the first scan, and at every
+rescan of the library watch. Epic's change stamp (the manifest folder's
+listing and each manifest's size and time) is joined into Steam's, so a
+game installed or removed in Epic shows without a restart. An Epic stamp
+that cannot be had joins as a fixed mark and holds nothing back.
 
 ## Messages
 
@@ -245,6 +272,7 @@ it before the real host sees it (`asobia-plugin`'s `GuardedHost`):
 | `host.known_dir` | `known_dirs` |
 | `host.read_registry` | `read_registry` with exactly that hive, key and value |
 | `host.stat`, `host.list_dir`, `host.read_file` | `read_store_folders` (any local path), or a `read_folders` root the path is in |
+| `host.stat` alone | also `stat_paths` (any local path: kind, size, time; no listing, no contents). A path inside a `read_folders` root is still walked from that root by handle |
 
 `read_folders` is `{"kind":"read_folders","roots":[{"known":"home","path":"Games/X"}]}`:
 a known folder and a path below it, never `..`. The root's names are
@@ -271,7 +299,18 @@ one log line per call that had refusals, with counts by kind only:
 `libraryfolders.vdf` names library folders on any drive. That is any local
 path, within the host's rules: the same reach the built-in provider has.
 Narrow roots (`read_folders`) are for plugins whose folders are known in
-advance; they are tested with fake plugins only.
+advance.
+
+**Epic's grant is narrow.** `known_dirs`; `read_folders` with one root,
+`ProgramData` + `Epic` (the manifests and `LauncherInstalled.dat`, walked by
+handle); and `stat_paths`, because the manifests name install folders on
+any drive and the launch plan names the launcher's program under
+`Program Files`: the plugin only asks whether they are there. It cannot
+list or read anything outside `ProgramData\Epic`, read the registry, or
+read the launcher's login file under `%LOCALAPPDATA%`. The plugin's own
+test runs the real program on made-up folders through this grant and
+checks that nothing it asks is refused, and that a file next to Epic's
+data folder is (`crates/asobia-plugin-epic/tests/plugin.rs`).
 
 ## The manifest
 
@@ -290,6 +329,20 @@ The fields are the start of the plugin manifest of milestone M5
 `runtime` (only `process` today), what it `provides` (only `library`). The
 Steam plugin's manifest is built by the daemon from the built-in provider's
 own descriptor, so the plugin gets exactly what Steam had inside the daemon.
+Epic's the same way:
+
+```json
+{"id":"epic","name":"Epic Games","version":"0.1.0","license":"MIT OR Apache-2.0",
+ "runtime":{"kind":"process","program":"asobia-plugin-epic"},
+ "provides":["library"],
+ "capabilities":["launch","change_stamp"],
+ "permissions":[{"kind":"known_dirs"},
+   {"kind":"read_folders","roots":[{"known":"program_data","path":"Epic"}]},
+   {"kind":"stat_paths"}]}
+```
+
+The Epic plugin gets no settings: it finds Epic's folders through the
+host's known folders, the only places its grant lets it look.
 Manifest files, the user's consent, repositories and signatures come with
 M5.
 
@@ -363,6 +416,17 @@ files). Every call must give the same answer both ways, and the daemon must
 build the same library from both. A real Steam folder is never read by
 tests, and Steam is never started.
 
+The Epic plugin has a test of its own
+(`crates/asobia-plugin-epic/tests/plugin.rs`): the real program, started
+as the daemon starts it, on made-up Epic folders (a game, its DLC, a game
+on a drive that is not plugged in, a broken manifest, the launcher), with
+the known folders moved into a temp folder so its narrow grant is the one
+checked. It must answer as the provider inside the daemon (descriptor,
+health, accounts, scan, launch plans, change stamp), be refused nothing,
+be unable to read next to Epic's data folder, give the library one game
+per Epic game named "Epic Games", and have its plan pass the daemon's gate
+only as built there.
+
 The containment table is tested with fake plugins on in-memory pipes
 (`crates/asobia-plugin/tests/host.rs`), with system programs as
 misbehaving plugins through the real process code
@@ -387,8 +451,19 @@ A plugin describes; the daemon decides what it believes.
   Steam: the `steam.exe` (`steam.sh`) the provider inside the daemon finds
   through the daemon's own host, and `-silent steam://rungameid/<id>`.
   Nothing of the plugin's text reaches the command line but that id.
+  For Epic: the `EpicGamesLauncher.exe` the provider inside the daemon
+  finds through the daemon's own host (under `Program Files (x86)`, then
+  `Program Files`, `Epic Games\Launcher\Portal\Binaries\Win64`, then
+  `Win32`), with exactly one argument,
+  `com.epicgames.launcher://apps/<namespace>%3A<item>%3A<app>?action=launch&silent=true`,
+  which the daemon builds for **this** copy (the gate is made per launch,
+  with the copy): it reads the game's manifest again, takes the three ids
+  only when each is a plain id (letters, digits, `-`, `_`, `.`), and only
+  for a complete, playable install whose folder is there
+  (`EpicProvider::launch_command`). Nothing of the plugin's text reaches
+  the command line at all; its plan only has to be that same command.
   A `Spawn` runs only for games added by hand (built in, the user picked
-  the program); a plugin's `Spawn`, Steam's included, is refused.
+  the program); a plugin's `Spawn`, Steam's and Epic's included, is refused.
 - **Where saves are** (`asobia-daemon`'s `trust.rs`). For a Steam copy the
   daemon does not take the plugin's `<root>` or `<base>` at all: `<root>`
   is the Steam folder the daemon finds itself, `<base>` the app's install
@@ -404,6 +479,17 @@ A plugin describes; the daemon decides what it believes.
   is the same trust as before the provider moved out (it read appinfo's
   `ufs` inside the daemon too); for a third-party plugin, reading such
   rules independently or asking the user is stage 2.
+  For an Epic copy the daemon takes none of the plugin's roots either:
+  `<base>` is the install folder the game's manifest names now, read by
+  the provider inside the daemon, when the folder is there; Epic has no
+  `<root>` and no `<storeGameId>`. Which rules apply comes from the
+  ludusavi manifest, by the game's title or install folder's name
+  (`docs/spec/save-paths.md`), never from the plugin.
+- **What the plugin says it is followed by.** The plan's `tracking` (for
+  Steam and Epic, the install folder) is still the plugin's: the daemon
+  does not check it against its own reading yet. A wrong folder can only
+  make the daemon watch the wrong processes (the session ends early or
+  late); it starts nothing.
 
 ## Stage 2: an OS sandbox before third-party plugins
 
@@ -440,6 +526,11 @@ Not built. Until it is, only Asobia's own plugins run.
   plugin names what to watch, and the daemon polls that itself.
 - **Concurrent calls**, notifications, `host.log` with fixed keys (so a
   plugin's own words can reach the log safely).
+- **Epic knowledge in the daemon:** the launch command and the install
+  folder are read by the provider inside the daemon (on purpose: the gate
+  and the save roots must not take the plugin's word), the key of an Epic
+  game and the store's name for the window (`library.rs`), and the ludusavi
+  lookup by title or folder (`launch/home.rs`, `save_sources.rs`).
 - **Steam knowledge still in the daemon:** reading Steam Cloud entries into
   save folders (`save_sources.rs`), `steam://install`, the store's web data
   (trailers, descriptions, `library.identify`), quieting Steam's helpers

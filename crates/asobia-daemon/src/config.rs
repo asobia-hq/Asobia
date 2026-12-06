@@ -8,6 +8,7 @@
 //! | | `ASOBIA_VAULT` | `vault` in the data folder (as for the command line): where launches keep the copies of the saves |
 //! | `--linger-ms <n>` | | 30000: how long the daemon stays without any client |
 //! | | `ASOBIA_STEAM_PROVIDER` | `plugin`: the Steam provider runs in its own process (`asobia-plugin-steam`, `docs/spec/plugins.md`); `in-process`: inside the daemon, as before |
+//! | `--epic-provider <mode>` | `ASOBIA_EPIC_PROVIDER` | `plugin`: Epic's installed games come from `asobia-plugin-epic` when Epic's data folder is on this computer; `in-process`: the same provider inside the daemon; `off`: no Epic |
 //! | | `ASOBIA_PLUGIN_DIR` | the daemon's own folder: where plugin programs are |
 //!
 //! Options win over variables. The window passes `--channel` only when it
@@ -43,6 +44,23 @@ pub struct Config {
     pub max_connections: usize,
     /// Where the Steam provider runs.
     pub steam_runs: SteamRuns,
+    /// Whether and where the Epic provider runs.
+    pub epic_runs: EpicRuns,
+}
+
+/// Whether and where the Epic provider runs (`ASOBIA_EPIC_PROVIDER`). In
+/// every mode but `Off` the daemon looks for Epic's data folder at its
+/// start, and leaves Epic out when it is not there (`plugins.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EpicRuns {
+    /// No Epic at all (tests that must not see the computer's own Epic).
+    Off,
+    /// Inside the daemon.
+    InProcess,
+    /// In its own process, `asobia-plugin-epic` in `dir` (or next to the
+    /// daemon's own program); inside the daemon when the program is not
+    /// there, as for Steam.
+    Plugin { dir: Option<PathBuf> },
 }
 
 /// Where the Steam provider runs (`ASOBIA_STEAM_PROVIDER`).
@@ -68,6 +86,8 @@ pub enum ConfigError {
     BadLinger,
     #[error("ASOBIA_STEAM_PROVIDER must be `plugin` or `in-process`")]
     BadSteamProvider,
+    #[error("ASOBIA_EPIC_PROVIDER must be `plugin`, `in-process` or `off`")]
+    BadEpicProvider,
     #[error("this computer does not say where the Asobia data folder is; use --data-dir")]
     NoDataDir,
     #[error("channel: {}", .0.kind())]
@@ -83,6 +103,7 @@ impl Config {
         let mut channel = None;
         let mut data_dir = None;
         let mut steam_dir = None;
+        let mut epic_provider = None;
         let mut linger = DEFAULT_LINGER;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -91,6 +112,7 @@ impl Config {
                 Some("--channel") => channel = Some(value()?),
                 Some("--data-dir") => data_dir = Some(value()?),
                 Some("--steam-dir") => steam_dir = Some(value()?),
+                Some("--epic-provider") => epic_provider = Some(value()?),
                 Some("--linger-ms") => {
                     let ms: u64 = value()?
                         .to_str()
@@ -118,18 +140,29 @@ impl Config {
             .filter(|dir| !dir.is_empty())
             .map(|dir| absolute(dir, "ASOBIA_VAULT"))
             .transpose()?;
+        let plugin_dir = || {
+            env("ASOBIA_PLUGIN_DIR")
+                .filter(|dir| !dir.is_empty())
+                .map(|dir| absolute(dir, "ASOBIA_PLUGIN_DIR"))
+                .transpose()
+        };
         let steam_runs = match env("ASOBIA_STEAM_PROVIDER")
             .as_ref()
             .and_then(|v| v.to_str())
         {
-            None | Some("") | Some("plugin") => SteamRuns::Plugin {
-                dir: env("ASOBIA_PLUGIN_DIR")
-                    .filter(|dir| !dir.is_empty())
-                    .map(|dir| absolute(dir, "ASOBIA_PLUGIN_DIR"))
-                    .transpose()?,
-            },
+            None | Some("") | Some("plugin") => SteamRuns::Plugin { dir: plugin_dir()? },
             Some("in-process") => SteamRuns::InProcess,
             Some(_) => return Err(ConfigError::BadSteamProvider),
+        };
+        let epic_runs = match epic_provider
+            .or_else(|| env("ASOBIA_EPIC_PROVIDER"))
+            .as_ref()
+            .and_then(|v| v.to_str())
+        {
+            None | Some("") | Some("plugin") => EpicRuns::Plugin { dir: plugin_dir()? },
+            Some("in-process") => EpicRuns::InProcess,
+            Some("off") => EpicRuns::Off,
+            Some(_) => return Err(ConfigError::BadEpicProvider),
         };
         Ok(Config {
             channel,
@@ -140,6 +173,7 @@ impl Config {
             hello_within: HELLO_WITHIN,
             max_connections: MAX_CONNECTIONS,
             steam_runs,
+            epic_runs,
         })
     }
 }
@@ -231,6 +265,50 @@ mod tests {
             with("plugin", Some("relative".into())),
             Err(ConfigError::NotAbsolute("ASOBIA_PLUGIN_DIR"))
         ));
+    }
+
+    #[test]
+    fn epic_runs_in_its_own_process_unless_told_otherwise() {
+        let dir = std::env::temp_dir();
+        let with = |provider: &'static str, plugins: Option<OsString>| {
+            let dir = dir.clone();
+            Config::from_args(
+                args(&["--data-dir", dir.to_str().unwrap()]),
+                move |name| match name {
+                    "ASOBIA_EPIC_PROVIDER" => Some(OsString::from(provider)),
+                    "ASOBIA_PLUGIN_DIR" => plugins.clone(),
+                    _ => None,
+                },
+            )
+        };
+        assert_eq!(with("off", None).unwrap().epic_runs, EpicRuns::Off);
+        assert_eq!(
+            with("in-process", None).unwrap().epic_runs,
+            EpicRuns::InProcess
+        );
+        assert_eq!(
+            with("", Some(dir.clone().into_os_string()))
+                .unwrap()
+                .epic_runs,
+            EpicRuns::Plugin {
+                dir: Some(dir.clone())
+            }
+        );
+        assert!(matches!(
+            with("yes", None),
+            Err(ConfigError::BadEpicProvider)
+        ));
+        // The option wins over the variable.
+        let option = Config::from_args(
+            args(&[
+                "--data-dir",
+                dir.to_str().unwrap(),
+                "--epic-provider",
+                "off",
+            ]),
+            |name| (name == "ASOBIA_EPIC_PROVIDER").then(|| OsString::from("in-process")),
+        );
+        assert_eq!(option.unwrap().epic_runs, EpicRuns::Off);
     }
 
     #[test]

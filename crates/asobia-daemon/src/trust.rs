@@ -10,6 +10,7 @@
 //! | `<root>` of a Steam copy | never: the daemon puts the Steam folder **it** finds (the provider inside the daemon, through the daemon's host) |
 //! | `<base>` of a Steam copy | never: the daemon puts the app's install folder as Steam's own files say it (the library `libraryfolders.vdf` lists it in, the app's `appmanifest_<id>.acf` and its `installdir`), read by the provider inside the daemon |
 //! | `<root>`, `<base>` of a game added by hand | always (built in: the user's own data) |
+//! | `<base>` of an Epic copy | never: the daemon puts the install folder the game's manifest names now (`Manifests/*.item`), read by the Epic provider inside the daemon through the daemon's host, when that folder is there. Epic has no `<root>` and no `<storeGameId>` |
 //! | `<root>`, `<base>` of any other provider | never, for now |
 //! | Steam Cloud entries (`CloudInfo`) | within the provider's own caps: at most 64 entries of each kind, 16 platforms or transforms each, 1 KiB a text; over a cap, no entries at all (`too_many_entries`, as the provider says it itself) |
 //! | `<storeUserId>` values | digits only, at most 20 |
@@ -25,6 +26,7 @@ use std::sync::Arc;
 
 use asobia_api::{CloudInfo, CopyRecord, HostPath, ProviderId, SaveRoots};
 use asobia_platform::LocalHost;
+use asobia_provider_epic::{EPIC_PROVIDER_ID, EpicConfig, EpicProvider};
 use asobia_provider_manual::MANUAL_PROVIDER_ID;
 use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamConfig, SteamProvider};
 
@@ -37,12 +39,13 @@ const MAX_ENTRIES: usize = 64;
 const MAX_LIST: usize = 16;
 const MAX_TEXT: usize = 1024;
 
-/// The checks of the module docs, with Steam's folders found by the
-/// daemon itself at each call (Steam may move, a game may be moved).
-pub fn trusted_roots(steam_dir: Option<&Path>, host: LocalHost) -> TrustedRoots {
+/// The checks of the module docs, with Steam's and Epic's folders found by
+/// the daemon itself at each call (Steam may move, a game may be moved).
+pub fn trusted_roots(steam_dir: Option<&Path>, epic: EpicConfig, host: LocalHost) -> TrustedRoots {
     let steam = SteamProvider::new(SteamConfig {
         steam_dir: steam_dir.and_then(Path::to_str).map(HostPath::new),
     });
+    let epic = EpicProvider::new(epic);
     Arc::new(move |provider: &ProviderId, copy: &CopyRecord| {
         let proposed = &copy.save_roots;
         match provider.0.as_str() {
@@ -58,6 +61,14 @@ pub fn trusted_roots(steam_dir: Option<&Path>, host: LocalHost) -> TrustedRoots 
                     store_game_id: Some(id.clone()),
                 }
             }
+            EPIC_PROVIDER_ID => SaveRoots {
+                root: None,
+                base: epic
+                    .install_folder(&host, &copy.external_id.0)
+                    .ok()
+                    .flatten(),
+                store_game_id: None,
+            },
             _ => SaveRoots::default(),
         }
     })
@@ -149,7 +160,7 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let elsewhere = dir.path().join("Documents");
         std::fs::create_dir_all(&elsewhere).unwrap_or_else(|e| panic!("{e}"));
-        let trust = trusted_roots(Some(&steam), LocalHost::new());
+        let trust = trusted_roots(Some(&steam), EpicConfig::default(), LocalHost::new());
         let steam_id = ProviderId(STEAM_PROVIDER_ID.into());
 
         // A plugin that lies about both: the daemon's own answer stands.
@@ -181,9 +192,66 @@ mod tests {
         let manual = ProviderId(MANUAL_PROVIDER_ID.into());
         assert_eq!(trust(&manual, &lying), lying.save_roots);
         assert_eq!(
-            trust(&ProviderId("epic".into()), &lying),
+            trust(&ProviderId("gog".into()), &lying),
             SaveRoots::default()
         );
+    }
+
+    #[test]
+    fn epics_base_is_the_folder_its_manifest_names_whatever_the_plugin_says() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let data = dir.path().join("Epic");
+        let manifests = data
+            .join("EpicGamesLauncher")
+            .join("Data")
+            .join("Manifests");
+        std::fs::create_dir_all(&manifests).unwrap_or_else(|e| panic!("{e}"));
+        let game = dir.path().join("Games").join("Thing");
+        std::fs::create_dir_all(&game).unwrap_or_else(|e| panic!("{e}"));
+        let item = serde_json::json!({
+            "AppName": "ThingApp",
+            "DisplayName": "Thing",
+            "InstallLocation": game.to_str().unwrap_or_default(),
+            "AppCategories": ["games"],
+            "CatalogNamespace": "ns1",
+            "CatalogItemId": "item1",
+        });
+        std::fs::write(manifests.join("A.item"), item.to_string())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let elsewhere = dir.path().join("Documents");
+        let epic = EpicConfig {
+            data_dir: Some(text(&data)),
+            launcher_dir: None,
+        };
+        let trust = trusted_roots(None, epic, LocalHost::new());
+        let epic_id = ProviderId(EPIC_PROVIDER_ID.into());
+        let lying = copy(
+            dir.path(),
+            "ThingApp",
+            SaveRoots {
+                root: Some(text(&elsewhere)),
+                base: Some(text(&elsewhere)),
+                store_game_id: Some("x".into()),
+            },
+        );
+        assert_eq!(
+            trust(&epic_id, &lying),
+            SaveRoots {
+                root: None,
+                base: Some(text(&game)),
+                store_game_id: None,
+            }
+        );
+        // A game the manifests do not have, or whose folder is gone: no base.
+        assert_eq!(
+            trust(
+                &epic_id,
+                &copy(dir.path(), "OtherApp", SaveRoots::default())
+            ),
+            SaveRoots::default()
+        );
+        std::fs::remove_dir(&game).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(trust(&epic_id, &lying), SaveRoots::default());
     }
 
     #[test]

@@ -36,8 +36,8 @@ use asobia_store::Store;
 
 use crate::config::Config;
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
-use crate::library::{Library, sync_steam};
-use crate::live::{Live, LiveTiming, SteamWorld, steam_stamp};
+use crate::library::{Library, sync_steam, sync_store};
+use crate::live::{Live, LiveTiming, SteamWorld, library_stamp};
 use crate::log::Log;
 use crate::manual::{ManualGames, ManualLaunches};
 use crate::methods::{self, Services};
@@ -155,17 +155,27 @@ pub fn run_with_launch(
         provider: steam,
         plugin: steam_plugin,
     } = crate::plugins::steam_parts(&config.steam_runs, config.steam_dir.as_deref(), &log);
+    // The other stores whose data folder is on this computer (Epic), each in its own
+    // process as the config says (`plugins.rs`).
+    let others: Vec<crate::plugins::Parts> =
+        crate::plugins::epic_parts(&config.epic_runs, &host, &log)
+            .into_iter()
+            .collect();
+    let other_providers: Vec<Arc<dyn LibraryProvider>> =
+        others.iter().map(|o| Arc::clone(&o.provider)).collect();
+    let other_plugins: Vec<Arc<asobia_plugin::ProcessProvider>> =
+        others.iter().filter_map(|o| o.plugin.clone()).collect();
     let manual = Arc::new(ManualGames::new(
         &config.data_dir,
         store.clone(),
         Arc::new(host),
     ));
     // The providers whose games the daemon launches: one line each.
-    let providers = Providers::new(vec![
-        Arc::clone(&steam),
-        // The games added by hand, as the games file says now.
-        Arc::new(ManualLaunches::new(Arc::clone(&manual))),
-    ]);
+    let mut launching: Vec<Arc<dyn LibraryProvider>> = vec![Arc::clone(&steam)];
+    launching.extend(other_providers.iter().cloned());
+    // The games added by hand, as the games file says now.
+    launching.push(Arc::new(ManualLaunches::new(Arc::clone(&manual))));
+    let providers = Providers::new(launching);
     let launcher = Arc::new(Launcher::new(LaunchSetup {
         store: store.clone(),
         library: Arc::clone(&library),
@@ -179,8 +189,16 @@ pub fn run_with_launch(
         world,
         sources: Arc::clone(&sources),
         log: Arc::clone(&log),
-        plan_gates: crate::plugins::plan_gates(config.steam_dir.as_deref(), host),
-        save_roots: crate::trust::trusted_roots(config.steam_dir.as_deref(), host),
+        plan_gates: crate::plugins::plan_gates(
+            config.steam_dir.as_deref(),
+            crate::plugins::EpicConfig::default(),
+            host,
+        ),
+        save_roots: crate::trust::trusted_roots(
+            config.steam_dir.as_deref(),
+            crate::plugins::EpicConfig::default(),
+            host,
+        ),
     }));
     // Once the first scan is in (it brings the Steam account ids the placeholders need):
     // restores a crash cut off are settled, so no game stays refused.
@@ -190,9 +208,10 @@ pub fn run_with_launch(
     // not wait for that.
     let first_stamp = Arc::new(OnceLock::new());
     let watched_steam = Arc::clone(&steam);
+    let watched_others = other_providers.clone();
     spawn_scan(
         store.clone(),
-        (steam, Arc::clone(&first_stamp)),
+        (steam, other_providers, Arc::clone(&first_stamp)),
         host,
         Arc::clone(&manual),
         Arc::clone(&library),
@@ -257,6 +276,7 @@ pub fn run_with_launch(
     let mut live = Live::start(
         Arc::new(SteamWorld {
             steam: watched_steam,
+            others: watched_others,
             host,
             store: store.clone(),
             library: Arc::clone(&library),
@@ -287,7 +307,7 @@ pub fn run_with_launch(
     let Ok(accepting) = accepting else {
         log.line("cannot start the accept thread");
         quiet.shutdown();
-        if let Some(plugin) = &steam_plugin {
+        for plugin in steam_plugin.iter().chain(&other_plugins) {
             plugin.shutdown();
         }
         if let Some(live) = live.as_mut() {
@@ -308,9 +328,9 @@ pub fn run_with_launch(
             .saturating_duration_since(Instant::now())
             .max(LAST_WAIT)
     };
-    // The plugin first: a call stuck in it would hold the library watch, and
+    // The plugins first: a call stuck in one would hold the library watch, and
     // the launches' plans, until its time ran out.
-    if let Some(plugin) = &steam_plugin {
+    for plugin in steam_plugin.iter().chain(&other_plugins) {
         plugin.shutdown();
     }
     if let Some(live) = live.as_mut()
@@ -436,6 +456,37 @@ fn spawn_ludusavi(
     }
 }
 
+/// One scan of another store (Epic) into the store, read-only towards it. Logs one line
+/// without paths or titles, named by the provider's id. Used by the first scan and by
+/// every rescan (`live.rs`). False when the scan failed.
+pub(crate) fn scan_store(
+    store: &Store,
+    provider: &dyn LibraryProvider,
+    host: &LocalHost,
+    log: &Log,
+) -> bool {
+    let started = Instant::now();
+    let name = provider.descriptor().id.0;
+    match sync_store(store, provider, host) {
+        Ok(s) => {
+            log.line(&format!(
+                "{name} scan: {} games, {} skipped, {} removed, {} issues, health {:?}, {} ms",
+                s.games,
+                s.skipped,
+                s.removed,
+                s.issues,
+                s.health,
+                started.elapsed().as_millis()
+            ));
+            true
+        }
+        Err(e) => {
+            log.line(&format!("{name} scan failed: {}", e.key()));
+            false
+        }
+    }
+}
+
 /// One Steam scan into the store, read-only towards Steam; what Steam Cloud and the
 /// accounts say goes to the save sources. Logs one line without paths or titles. Used by
 /// the first scan and by every rescan (`live.rs`). False when the scan failed.
@@ -478,6 +529,14 @@ pub(crate) fn scan_steam(
     true
 }
 
+/// What the first scan scans: Steam, the other stores (Epic), and where it puts the stamp
+/// the library watch starts from.
+type ScannedStores = (
+    Arc<dyn LibraryProvider>,
+    Vec<Arc<dyn LibraryProvider>>,
+    Arc<OnceLock<Option<u64>>>,
+);
+
 /// The first scan, on its own thread: listings wait for it (up to
 /// `methods::FIRST_SCAN_WAIT`) while the channel already answers. Before the scan it takes
 /// the change stamp the library watch starts from (`first_stamp`). `after` runs on the
@@ -488,7 +547,7 @@ pub(crate) fn scan_steam(
 )]
 fn spawn_scan(
     store: Store,
-    (steam, first_stamp): (Arc<dyn LibraryProvider>, Arc<OnceLock<Option<u64>>>),
+    (steam, others, first_stamp): ScannedStores,
     host: LocalHost,
     manual: Arc<ManualGames>,
     library: Arc<Library>,
@@ -500,10 +559,13 @@ fn spawn_scan(
     let scan_log = Arc::clone(&log);
     let scan_library = Arc::clone(&library);
     let spawned = thread::Builder::new()
-        .name("steam scan".into())
+        .name("store scan".into())
         .spawn(move || {
-            let stamp = steam_stamp(steam.as_ref(), &host);
-            let scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
+            let stamp = library_stamp(steam.as_ref(), &others, &host);
+            let mut scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
+            for other in &others {
+                scanned &= scan_store(&store, other.as_ref(), &host, &scan_log);
+            }
             // The games added by hand (the games file), and their old icons.
             match manual.sync(&scan_library) {
                 Ok(s) => scan_log.line(&format!(

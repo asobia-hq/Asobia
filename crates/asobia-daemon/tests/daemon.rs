@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use asobia_api::HostPath;
 use asobia_daemon::library::{Library, sync_steam};
-use asobia_daemon::{Config, NoQuiet, Outcome, Outside, SteamRuns, run_with};
+use asobia_daemon::{Config, EpicRuns, NoQuiet, Outcome, Outside, SteamRuns, run_with};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::LocalHost;
 use asobia_platform::background::{Background, spawn_background};
@@ -301,6 +301,8 @@ fn setup(tag: &str) -> Setup {
         hello_within: Duration::from_secs(5),
         max_connections: 16,
         steam_runs: SteamRuns::InProcess,
+        // Never the computer's own Epic.
+        epic_runs: EpicRuns::Off,
     };
     Setup {
         _root: root,
@@ -1486,6 +1488,9 @@ fn start_program(s: &Setup, linger_ms: u32) -> Child {
         s.data.clone().into(),
         "--steam-dir".into(),
         s.steam.clone().into(),
+        // Never the computer's own Epic.
+        "--epic-provider".into(),
+        "off".into(),
         "--linger-ms".into(),
         linger_ms.to_string().into(),
     ];
