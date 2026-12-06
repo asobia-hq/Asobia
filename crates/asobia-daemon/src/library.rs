@@ -274,9 +274,19 @@ impl Library {
         }
         let key = GameKey::new(id.0.clone()).map_err(|_| None)?;
         let copies = self.store.read(|r| r.copies_of_game(&key)).map_err(Some)?;
+        // A copy of a store not served now has no folder to open, as it has no Play: the
+        // database's path may be stale (the card says "not installed" too).
+        let inactive = match self.inactive.read() {
+            Ok(inactive) => inactive.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
         Ok(copies
             .iter()
-            .filter(|c| c.removed_at.is_none() && c.record.kind.is_playable())
+            .filter(|c| {
+                c.removed_at.is_none()
+                    && c.record.kind.is_playable()
+                    && !inactive.contains(&c.provider.0)
+            })
             .find_map(|c| match &c.record.install {
                 InstallState::Installed(install) => Some(install.dir.as_str().to_owned()),
                 _ => None,
@@ -939,8 +949,12 @@ mod tests {
             view.games[0].installed
         };
         assert!(installed(&library));
+        let id = library.view().games[0].id.clone();
+        assert!(matches!(library.install_dir(&id), Ok(Some(_))));
         library.set_inactive_providers(["epic".to_owned()].into_iter().collect());
         assert!(!installed(&library));
+        // No folder to open either: the database's path is not offered.
+        assert!(matches!(library.install_dir(&id), Ok(None)));
         library.set_inactive_providers(std::collections::HashSet::new());
         assert!(installed(&library));
     }

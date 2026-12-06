@@ -117,7 +117,8 @@ so `asobia-provider-epic` stays a dependency of the daemon.
 When Epic is not served in a run (`off`, or its data folder not there),
 its games stay in the database with their copies, copies of saves and
 play history: the library lists them as not installed (as an uninstalled
-game), Play is `launch.not_launchable`, and neither the plan gate nor the
+game), Play is `launch.not_launchable`, "Open folder" is
+`library.not_installed` (the stored path may be stale), and neither the plan gate nor the
 save roots read Epic's files for them (`plan_gates` and `trusted_roots`
 get no Epic setup). The next run that serves Epic shows them as they are
 again.
