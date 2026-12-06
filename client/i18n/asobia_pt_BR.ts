@@ -151,7 +151,7 @@
             <translation>Não consigo falar com o serviço do Asobia, então a configuração vale só para esta janela.</translation>
         </message>
         <message id="error.no_cache">
-            <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
+            <source>The Asobia service does not answer, so the downloaded trailers can't be counted or cleared now.</source>
             <translation>O serviço do Asobia não responde, então não dá para ver nem apagar os trailers baixados.</translation>
         </message>
         <message id="error.setting_invalid">
@@ -223,7 +223,7 @@
             <translation>Saves sob proteção</translation>
         </message>
         <message id="soon.saves.body">
-            <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
+            <source>A copy of the saves before every launch, putting one back in one click and moving between computers through your own drive.</source>
             <translation>Uma cópia antes de cada início, restauração com um clique e transferência entre computadores pelo seu próprio drive.</translation>
         </message>
         <message id="game.back">
@@ -275,7 +275,7 @@
             <translation>Contas</translation>
         </message>
         <message id="game.ledger_count" numerus="yes">
-            <source>%n snapshot(s)</source>
+            <source>%n copies</source>
             <translation>
                 <numerusform>%n cópia</numerusform>
                 <numerusform>%n cópias</numerusform>
@@ -301,7 +301,7 @@
             </translation>
         </message>
         <message id="game.snapshots">
-            <source>Save snapshots</source>
+            <source>Copies of the saves</source>
             <translation>Cópias dos saves</translation>
         </message>
         <message id="game.folder">
@@ -751,7 +751,7 @@
             <translation>Saves</translation>
         </message>
         <message id="settings.saves.body">
-            <source>Snapshots and rollback</source>
+            <source>Copies and putting them back</source>
             <translation>Cópias e restauração</translation>
         </message>
         <message id="settings.saves.soon">
@@ -759,7 +759,7 @@
             <translation>Em breve</translation>
         </message>
         <message id="settings.saves.soon.body">
-            <source>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</source>
+            <source>A copy before every launch, putting one back in one click and how long copies are kept will be set here. Nothing to set yet.</source>
             <translation>Aqui você vai definir a cópia antes de cada início, a restauração com um clique e por quanto tempo as cópias ficam guardadas. Ainda não há nada para ajustar.</translation>
         </message>
         <message id="settings.about">

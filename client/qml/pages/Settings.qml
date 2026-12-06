@@ -377,14 +377,14 @@ Item {
                 id: "saves", icon: "cloud_sync", shape: "softBurst",
                 //% "Saves"
                 title: qsTrId("settings.saves"),
-                //% "Snapshots and rollback"
+                //% "Copies and putting them back"
                 supporting: qsTrId("settings.saves.body"),
                 rows: [
                     {
                         kind: "soon", icon: "cloud_sync",
                         //% "Coming soon"
                         title: qsTrId("settings.saves.soon"),
-                        //% "A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet."
+                        //% "A copy before every launch, putting one back in one click and how long copies are kept will be set here. Nothing to set yet."
                         supporting: qsTrId("settings.saves.soon.body"),
                         keywords: "saves snapshot backup rollback restore сейвы сохранения снимки копии бэкап откат возврат"
                     }

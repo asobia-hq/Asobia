@@ -1188,7 +1188,7 @@ FocusScope {
                                 height: 26
                                 role: "labelMedium"
                                 color: Theme.contentSurfaceVariant
-                                //% "Save snapshots"
+                                //% "Copies of the saves"
                                 text: qsTrId("game.snapshots")
                                 Accessible.role: Accessible.Heading
                                 Accessible.name: text
@@ -1200,7 +1200,7 @@ FocusScope {
                             // No copies yet: the protection line above already says so.
                             LedgerRow {
                                 visible: detail.snapshots > 0
-                                //% "%n snapshot(s)"
+                                //% "%n copies"
                                 label: qsTrId("game.ledger_count", detail.snapshots)
                                 value: ""
                             }

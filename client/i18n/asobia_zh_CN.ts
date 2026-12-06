@@ -149,7 +149,7 @@
             <translation>连不上 Asobia 服务，所以这项设置只对这个窗口有效。</translation>
         </message>
         <message id="error.no_cache">
-            <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
+            <source>The Asobia service does not answer, so the downloaded trailers can't be counted or cleared now.</source>
             <translation>Asobia 服务没有响应，没法读取或清理预告片缓存。</translation>
         </message>
         <message id="error.setting_invalid">
@@ -221,7 +221,7 @@
             <translation>存档有人守着</translation>
         </message>
         <message id="soon.saves.body">
-            <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
+            <source>A copy of the saves before every launch, putting one back in one click and moving between computers through your own drive.</source>
             <translation>每次启动前备份一次，一键放回，还能通过你自己的网盘在电脑之间转移。</translation>
         </message>
         <message id="game.back">
@@ -273,7 +273,7 @@
             <translation>账号</translation>
         </message>
         <message id="game.ledger_count" numerus="yes">
-            <source>%n snapshot(s)</source>
+            <source>%n copies</source>
             <translation>
                 <numerusform>%n 份备份</numerusform>
             </translation>
@@ -297,7 +297,7 @@
             </translation>
         </message>
         <message id="game.snapshots">
-            <source>Save snapshots</source>
+            <source>Copies of the saves</source>
             <translation>存档备份</translation>
         </message>
         <message id="game.folder">
@@ -745,7 +745,7 @@
             <translation>存档</translation>
         </message>
         <message id="settings.saves.body">
-            <source>Snapshots and rollback</source>
+            <source>Copies and putting them back</source>
             <translation>存档备份和放回</translation>
         </message>
         <message id="settings.saves.soon">
@@ -753,7 +753,7 @@
             <translation>敬请期待</translation>
         </message>
         <message id="settings.saves.soon.body">
-            <source>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</source>
+            <source>A copy before every launch, putting one back in one click and how long copies are kept will be set here. Nothing to set yet.</source>
             <translation>每次启动前备份、一键放回，以及备份保留多久，都会在这里设置。现在还没有可设置的内容。</translation>
         </message>
         <message id="settings.about">

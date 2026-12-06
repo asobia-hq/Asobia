@@ -1113,7 +1113,7 @@ Window {
                         shape: "cookie12", icon: "cloud_sync",
                         //% "Saves under protection"
                         title: qsTrId("soon.saves.title"),
-                        //% "A snapshot before every launch, rollback in one click and moving between computers through your own drive."
+                        //% "A copy of the saves before every launch, putting one back in one click and moving between computers through your own drive."
                         body: qsTrId("soon.saves.body")
                     },
                 ]
@@ -1266,9 +1266,13 @@ Window {
                 }
             }
 
+            // At the bottom leading corner, on the page's margin, as M3 places it on a large
+            // screen: in the middle it lay over the trailing buttons of a row ("Put back" of a
+            // copy, the design review 06.12.2026), and rows keep their actions at their end.
             Snackbar {
                 id: snackbar
-                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.left: parent.left
+                anchors.leftMargin: pane.side
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 24
                 z: 60

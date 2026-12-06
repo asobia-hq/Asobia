@@ -149,7 +149,7 @@
             <translation>Asobiaのサービスに届かないので、この設定はこのウィンドウだけに反映されます。</translation>
         </message>
         <message id="error.no_cache">
-            <source>The Asobia service does not answer, so the trailer cache cannot be read or cleared.</source>
+            <source>The Asobia service does not answer, so the downloaded trailers can't be counted or cleared now.</source>
             <translation>Asobiaのサービスから返事がないため、トレーラーの保存データの確認や削除ができません。</translation>
         </message>
         <message id="error.setting_invalid">
@@ -221,7 +221,7 @@
             <translation>セーブデータをしっかり守ります</translation>
         </message>
         <message id="soon.saves.body">
-            <source>A snapshot before every launch, rollback in one click and moving between computers through your own drive.</source>
+            <source>A copy of the saves before every launch, putting one back in one click and moving between computers through your own drive.</source>
             <translation>起動のたびにコピーを作り、ワンクリックで元に戻せます。自分のドライブを使って、パソコン間の移動もできます。</translation>
         </message>
         <message id="game.back">
@@ -273,7 +273,7 @@
             <translation>アカウント</translation>
         </message>
         <message id="game.ledger_count" numerus="yes">
-            <source>%n snapshot(s)</source>
+            <source>%n copies</source>
             <translation>
                 <numerusform>コピー%n件</numerusform>
             </translation>
@@ -297,7 +297,7 @@
             </translation>
         </message>
         <message id="game.snapshots">
-            <source>Save snapshots</source>
+            <source>Copies of the saves</source>
             <translation>セーブデータのコピー</translation>
         </message>
         <message id="game.folder">
@@ -745,7 +745,7 @@
             <translation>セーブデータ</translation>
         </message>
         <message id="settings.saves.body">
-            <source>Snapshots and rollback</source>
+            <source>Copies and putting them back</source>
             <translation>コピーと元に戻す機能</translation>
         </message>
         <message id="settings.saves.soon">
@@ -753,7 +753,7 @@
             <translation>近日公開</translation>
         </message>
         <message id="settings.saves.soon.body">
-            <source>A snapshot before every launch, rollback in one click and how long snapshots are kept will be set here. Nothing to set yet.</source>
+            <source>A copy before every launch, putting one back in one click and how long copies are kept will be set here. Nothing to set yet.</source>
             <translation>起動前のコピー、ワンクリックで元に戻す機能、コピーを残す期間は、ここで設定できるようになります。今は設定できる項目はありません。</translation>
         </message>
         <message id="settings.about">
