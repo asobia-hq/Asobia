@@ -26,7 +26,7 @@ fn jpeg_sized(len: usize, w: u16, h: u16) -> Vec<u8> {
     let mut v = vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8];
     v.extend_from_slice(&h.to_be_bytes());
     v.extend_from_slice(&w.to_be_bytes());
-    v.extend_from_slice(&[1, 1, 0x11, 0, 0xFF, 0xDA, 0, 4, 0, 0]);
+    v.extend_from_slice(&[1, 1, 0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0x3F, 0]);
     v.resize(len.max(32) - 2, 7);
     v.extend_from_slice(&[0xFF, 0xD9]);
     v

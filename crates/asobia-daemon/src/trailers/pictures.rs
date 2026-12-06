@@ -102,6 +102,11 @@ impl NotKept {
         key: "media.io",
         local: true,
     };
+    /// The caller's gate said no right before the request: nothing was asked, nothing failed.
+    const GATE: Self = Self {
+        key: "media.gated",
+        local: true,
+    };
 
     fn source(key: &'static str) -> Self {
         Self { key, local: false }
@@ -149,6 +154,8 @@ fn image_size<R: Read + Seek>(kind: Kind, file: &mut R, len: u64) -> Option<(u32
 
 fn jpeg_size<R: Read + Seek>(file: &mut R, len: u64) -> Option<(u32, u32)> {
     let mut at = 2u64;
+    // The frame's size and component count, once its segment is read.
+    let mut frame: Option<((u32, u32), u64)> = None;
     for _ in 0..MAX_JPEG_SEGMENTS {
         let mut head = [0u8; 4];
         if at + 4 > len
@@ -165,25 +172,32 @@ fn jpeg_size<R: Read + Seek>(file: &mut R, len: u64) -> Option<(u32, u32)> {
         }
         // A start of frame: C0..CF but the tables (C4, C8, CC).
         if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-            // precision, height, width, component count, then 3 bytes a component.
-            let mut frame = [0u8; 6];
-            if size < 8 || file.read_exact(&mut frame).is_err() {
+            if frame.is_some() {
                 return None;
             }
-            let components = u64::from(frame[5]);
+            // precision, height, width, component count, then 3 bytes a component.
+            let mut data = [0u8; 6];
+            if size < 8 || file.read_exact(&mut data).is_err() {
+                return None;
+            }
+            let components = u64::from(data[5]);
             if !(1..=4).contains(&components)
                 || size != 8 + 3 * components
-                || !(2..=16).contains(&frame[0])
+                || !(2..=16).contains(&data[0])
             {
                 return None;
             }
-            let h = u32::from(u16::from_be_bytes([frame[1], frame[2]]));
-            let w = u32::from(u16::from_be_bytes([frame[3], frame[4]]));
-            return Some((w, h));
-        }
-        // The scan comes before any frame: the header never said.
-        if marker == 0xDA {
-            return None;
+            let h = u32::from(u16::from_be_bytes([data[1], data[2]]));
+            let w = u32::from(u16::from_be_bytes([data[3], data[4]]));
+            frame = Some(((w, h), components));
+        } else if marker == 0xDA {
+            // The scan: after the frame, with a length that fits the components it names
+            // (2 for the length, 1 for their count, 2 for each, 3 for the spectrum).
+            let ((w, h), components) = frame?;
+            let mut count = [0u8; 1];
+            file.read_exact(&mut count).ok()?;
+            let named = u64::from(count[0]);
+            return ((1..=components).contains(&named) && size == 6 + 2 * named).then_some((w, h));
         }
         at += 2 + size;
     }
@@ -204,10 +218,42 @@ fn png_size<R: Read + Seek>(file: &mut R, len: u64) -> Option<(u32, u32)> {
     if declared != 13 || &head[12..16] != b"IHDR" || crc32(&head[12..29]) != crc {
         return None;
     }
+    // And there is image data: a chunk `IDAT` before the end (chunk headers only, a few).
+    let mut at = 33u64;
+    let mut has_data = false;
+    for _ in 0..MAX_PNG_CHUNKS {
+        let mut chunk = [0u8; 8];
+        if at + 8 > len
+            || file.seek(SeekFrom::Start(at)).is_err()
+            || file.read_exact(&mut chunk).is_err()
+        {
+            break;
+        }
+        let size = u64::from(u32::from_be_bytes(chunk[..4].try_into().ok()?));
+        // The chunk, its CRC and the next header all lie inside the file.
+        if at + 12 + size > len {
+            return None;
+        }
+        match &chunk[4..8] {
+            b"IDAT" => {
+                has_data = true;
+                break;
+            }
+            b"IEND" => break,
+            _ => {}
+        }
+        at += 12 + size;
+    }
+    if !has_data {
+        return None;
+    }
     let w = u32::from_be_bytes(head[16..20].try_into().ok()?);
     let h = u32::from_be_bytes(head[20..24].try_into().ok()?);
     Some((w, h))
 }
+
+/// The most PNG chunks walked looking for the first image data.
+const MAX_PNG_CHUNKS: usize = 64;
 
 /// CRC-32 as PNG uses it (the reflected polynomial `EDB88320`).
 fn crc32(bytes: &[u8]) -> u32 {
@@ -249,42 +295,55 @@ fn webp_size<R: Read + Seek>(file: &mut R, len: u64) -> Option<(u32, u32)> {
         file.read_exact(&mut buffer).ok()?;
         Some(buffer)
     };
-    let (name, size) = chunk(file, 12)?;
-    match &name {
-        b"VP8 " if size >= 10 => {
-            let d = data(file, 12, 10)?;
-            // Frame tag (3 bytes), start code 9D 01 2A, then 14 bits each.
-            (d[3..6] == [0x9D, 0x01, 0x2A]).then_some(())?;
-            Some((
-                u32::from(u16::from_le_bytes([d[6], d[7]]) & 0x3FFF),
-                u32::from(u16::from_le_bytes([d[8], d[9]]) & 0x3FFF),
-            ))
-        }
-        b"VP8L" if size >= 5 => {
-            let d = data(file, 12, 5)?;
-            (d[0] == 0x2F).then_some(())?;
-            let bits = u32::from_le_bytes(d[1..5].try_into().ok()?);
-            Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
-        }
-        b"VP8X" if size >= 10 => {
-            let d = data(file, 12, 10)?;
-            let le24 = |at: usize| {
-                u32::from(d[at]) | u32::from(d[at + 1]) << 8 | u32::from(d[at + 2]) << 16
-            };
-            let canvas = (le24(4) + 1, le24(7) + 1);
-            // The canvas is nothing without a frame after it.
-            let mut at = 12 + 8 + size + (size & 1);
-            for _ in 0..MAX_WEBP_CHUNKS {
-                let (next, next_size) = chunk(file, at)?;
-                if matches!(&next, b"VP8 " | b"VP8L" | b"ANMF") {
-                    return Some(canvas);
-                }
-                at += 8 + next_size + (next_size & 1);
+    // The size of the frame a chunk holds: a lossy or lossless image, or an animation's frame.
+    let frame_size = |file: &mut R, at: u64, name: &[u8; 4], size: u64| -> Option<(u32, u32)> {
+        match name {
+            b"VP8 " if size >= 10 => {
+                let d = data(file, at, 10)?;
+                // Frame tag (3 bytes), start code 9D 01 2A, then 14 bits each.
+                (d[3..6] == [0x9D, 0x01, 0x2A]).then_some(())?;
+                Some((
+                    u32::from(u16::from_le_bytes([d[6], d[7]]) & 0x3FFF),
+                    u32::from(u16::from_le_bytes([d[8], d[9]]) & 0x3FFF),
+                ))
             }
-            None
+            b"VP8L" if size >= 5 => {
+                let d = data(file, at, 5)?;
+                (d[0] == 0x2F).then_some(())?;
+                let bits = u32::from_le_bytes(d[1..5].try_into().ok()?);
+                Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
+            }
+            b"ANMF" if size >= 16 => {
+                let d = data(file, at, 12)?;
+                let le24 = |i: usize| {
+                    u32::from(d[i]) | u32::from(d[i + 1]) << 8 | u32::from(d[i + 2]) << 16
+                };
+                Some((le24(6) + 1, le24(9) + 1))
+            }
+            _ => None,
         }
-        _ => None,
+    };
+    let (name, size) = chunk(file, 12)?;
+    if &name != b"VP8X" {
+        return frame_size(file, 12, &name, size);
     }
+    if size < 10 {
+        return None;
+    }
+    let d = data(file, 12, 10)?;
+    let le24 = |i: usize| u32::from(d[i]) | u32::from(d[i + 1]) << 8 | u32::from(d[i + 2]) << 16;
+    let canvas = (le24(4) + 1, le24(7) + 1);
+    // The canvas is nothing without a frame after it, and the frame fits in the canvas.
+    let mut at = 12 + 8 + size + (size & 1);
+    for _ in 0..MAX_WEBP_CHUNKS {
+        let (next, next_size) = chunk(file, at)?;
+        if matches!(&next, b"VP8 " | b"VP8L" | b"ANMF") {
+            let (w, h) = frame_size(file, at, &next, next_size)?;
+            return (w <= canvas.0 && h <= canvas.1).then_some(canvas);
+        }
+        at += 8 + next_size + (next_size & 1);
+    }
+    None
 }
 
 /// Whether a size is within the caps (0 caps: anything goes; a size of 0: never).
@@ -300,6 +359,14 @@ fn size_ok(caps: &PictureCaps, size: Option<(u32, u32)>) -> bool {
         && w <= caps.max_side
         && h <= caps.max_side
         && u64::from(w) * u64::from(h) <= caps.max_pixels
+}
+
+/// What one file of the cache is, when it is a whole picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Good,
+    /// Whole, but over the size rule (`PictureCaps::max_side`, `max_pixels`).
+    TooBig,
 }
 
 /// What a picture's first bytes say it is.
@@ -465,6 +532,8 @@ pub struct Pictures {
     fail_steps: Vec<Duration>,
     /// File stems the trim must keep (the pictures a pass is working on).
     pinned: Mutex<std::collections::HashSet<String>>,
+    /// Files the trim has taken away.
+    evicted: std::sync::atomic::AtomicU64,
     /// When each picture's last "try again" went out.
     retried: Mutex<HashMap<String, Instant>>,
     /// See [`RETRY_EVERY`] (tests shorten it).
@@ -501,6 +570,7 @@ impl Pictures {
             failed: Mutex::new(HashMap::new()),
             fail_steps: vec![FAILED_FOR],
             pinned: Mutex::new(std::collections::HashSet::new()),
+            evicted: std::sync::atomic::AtomicU64::new(0),
             retried: Mutex::new(HashMap::new()),
             retry_every: RETRY_EVERY,
             trimming: Mutex::new(()),
@@ -521,6 +591,12 @@ impl Pictures {
             self.fail_steps = steps.to_vec();
         }
         self
+    }
+
+    /// How many files the trim has taken away since this loader began: a caller that sees it
+    /// move knows what it showed may be gone.
+    pub fn evicted(&self) -> u64 {
+        self.evicted.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The pictures (by [`Pictures::stem`]) the trim keeps whatever the cache's size says:
@@ -594,39 +670,63 @@ impl Pictures {
         let stem = Self::stem(appid, url);
         KINDS.iter().find_map(|kind| {
             let name = format!("{stem}.{}", kind.extension());
-            // Opened by handle, and only when it is a plain file: a link would reach
-            // outside, a pipe would block.
-            let mut file = dir.open_file(&name).ok()?;
-            let len = file.metadata().ok()?.len();
-            if len < MIN_BYTES || len > self.cap_of(role) {
-                return None;
+            match self.look(&dir, &name, *kind, role) {
+                Some(Look::Good) => Some(self.dir.join(&name)),
+                _ => None,
             }
-            let mut head = [0u8; Sniff::<Vec<u8>>::HEAD];
-            let read = file.read(&mut head).ok()?;
-            if Kind::of(&head[..read]) != Some(*kind) {
-                return None;
-            }
-            // The end too: a file cut short (a crash, a full disk, a copy) is not a picture.
-            let tail_len = len.min(Sniff::<Vec<u8>>::TAIL as u64);
-            file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
-            let mut tail = vec![0u8; tail_len as usize];
-            file.read_exact(&mut tail).ok()?;
-            if !kind.complete(&head[..read], &tail, len) {
-                return None;
-            }
-            if *kind == Kind::Jpeg && !jpeg_structure_ok(&mut file, len) {
-                return None;
-            }
-            // The same size rule as at the download, by the handle already open: a file that
-            // came into the cache another way (an older run, a copy) is judged the same, and
-            // one that fails is taken away so its place is free.
-            if !size_ok(&self.caps, image_size(*kind, &mut file, len)) {
-                drop(file);
-                let _ = dir.remove_file(&name);
-                return None;
-            }
-            Some(self.dir.join(&name))
         })
+    }
+
+    /// What one file of the cache is, looked at through a handle opened for the purpose:
+    /// `None` when it is not there, not a plain file, or not a whole picture of its name's
+    /// format; [`Look::TooBig`] when it is a whole picture over the size rule.
+    fn look(&self, dir: &PlainDir, name: &str, kind: Kind, role: MediaSize) -> Option<Look> {
+        // Opened by handle, and only when it is a plain file: a link would reach
+        // outside, a pipe would block.
+        let mut file = dir.open_file(name).ok()?;
+        let len = file.metadata().ok()?.len();
+        if len < MIN_BYTES || len > self.cap_of(role) {
+            return None;
+        }
+        let mut head = [0u8; Sniff::<Vec<u8>>::HEAD];
+        let read = file.read(&mut head).ok()?;
+        if Kind::of(&head[..read]) != Some(kind) {
+            return None;
+        }
+        // The end too: a file cut short (a crash, a full disk, a copy) is not a picture.
+        let tail_len = len.min(Sniff::<Vec<u8>>::TAIL as u64);
+        file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
+        let mut tail = vec![0u8; tail_len as usize];
+        file.read_exact(&mut tail).ok()?;
+        if !kind.complete(&head[..read], &tail, len) {
+            return None;
+        }
+        if kind == Kind::Jpeg && !jpeg_structure_ok(&mut file, len) {
+            return None;
+        }
+        // The same size rule as at the download, by the handle already open: a file that came
+        // into the cache another way (an older run, a copy) is judged the same.
+        if !size_ok(&self.caps, image_size(kind, &mut file, len)) {
+            return Some(Look::TooBig);
+        }
+        Some(Look::Good)
+    }
+
+    /// Takes away the file of `url` that the size rule refuses, if there is one, so its place
+    /// is free. Only under the URL's own lock and after a second look (a reader that found
+    /// it refused a moment ago may meet the fresh replacement another ask has put there
+    /// since): never from [`Pictures::cached`], which only looks.
+    fn discard_too_big(&self, appid: u32, url: &HttpsUrl, role: MediaSize) {
+        let Ok(dir) = self.folder(false) else {
+            return;
+        };
+        let stem = Self::stem(appid, url);
+        for kind in KINDS {
+            let name = format!("{stem}.{}", kind.extension());
+            if self.look(&dir, &name, kind, role) == Some(Look::TooBig) {
+                let _ = dir.remove_file(&name);
+            }
+        }
     }
 
     /// The picture at `url`, downloaded when it is not in the cache. `retry`: the user's own
@@ -695,19 +795,22 @@ impl Pictures {
             if blocked() {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             }
+            self.discard_too_big(appid, url, role);
             ticket.start(cancelled)?;
-            // The place is ours: the last look before the request, for whoever counts it.
-            if !gate() {
-                return Err(RpcError::new(codes::NET_UNAVAILABLE));
-            }
             let waited = asked.elapsed();
             let started = Instant::now();
-            let result = self.download(&key, role, url);
-            if result.is_ok() {
-                // A success ends a run of failures: the next one starts the waits over.
+            let result = self.download(&key, role, url, gate);
+            if let Ok((path, _)) = &result {
+                // A success ends a run of failures: the next one starts the waits over, and
+                // the "too large" of every limit the file fits (it was no larger than that).
+                let size = std::fs::metadata(path).map_or(0, |m| m.len());
                 let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
                 failed.remove(&key);
-                failed.remove(&size_key);
+                for cap in [self.caps.thumb_bytes, self.caps.full_bytes] {
+                    if size <= cap {
+                        failed.remove(&format!("{key}@{cap}"));
+                    }
+                }
             }
             match &result {
                 // One line per picture, in numbers only: how long it took, and how long it
@@ -720,7 +823,9 @@ impl Pictures {
                     waited.as_millis()
                 )),
                 Err(why) => {
-                    self.log.line(&format!("picture: not kept: {}", why.key));
+                    if why.key != NotKept::GATE.key {
+                        self.log.line(&format!("picture: not kept: {}", why.key));
+                    }
                     // The switch's refusal and this computer's own trouble are not the picture's.
                     if online() && !why.local {
                         // Too large for this limit: a fact about the limit, not the URL.
@@ -799,6 +904,7 @@ impl Pictures {
         key: &str,
         role: MediaSize,
         url: &HttpsUrl,
+        gate: &dyn Fn() -> bool,
     ) -> Result<(PathBuf, u64), NotKept> {
         let dir = self.folder(true)?;
         let draft = format!("{key}.draft");
@@ -810,6 +916,13 @@ impl Pictures {
             Err(_) => return Err(NotKept::IO),
         }
         let file = dir.create_new_file(&draft).map_err(|_| NotKept::IO)?;
+        // The draft is ready: the last look before the request, for whoever counts requests
+        // (a pass's budget). A fault of this computer before here cost nobody a request.
+        if !gate() {
+            drop(file);
+            let _ = dir.remove_file(&draft);
+            return Err(NotKept::GATE);
+        }
         let mut sink = Sniff::new(file);
         let fetched = self.fetch.get_into(url, self.cap_of(role), &mut sink);
         let finished = fetched
@@ -917,6 +1030,8 @@ impl Pictures {
             // In use by another program: stays, and still counts.
             if let Ok(freed) = dir.remove_file(&entry.name) {
                 total = total.saturating_sub(freed);
+                self.evicted
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             }
         }
     }
@@ -1766,7 +1881,7 @@ mod tests {
         v.extend_from_slice(&h.to_be_bytes());
         v.extend_from_slice(&w.to_be_bytes());
         v.extend_from_slice(&[1, 1, 0x11, 0]);
-        v.extend_from_slice(&[0xFF, 0xDA, 0, 4, 0, 0]);
+        v.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0x3F, 0]);
         v.extend_from_slice(&[7; 20]);
         v.extend_from_slice(&[0xFF, 0xD9]);
         v
@@ -1780,6 +1895,8 @@ mod tests {
         ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
         v.extend_from_slice(&ihdr);
         v.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        // One chunk of image data (its CRC is not looked at), then the end.
+        v.extend_from_slice(&[0, 0, 0, 4, b'I', b'D', b'A', b'T', 1, 2, 3, 4, 0, 0, 0, 0]);
         v.extend_from_slice(&PNG_END);
         v
     }
@@ -1798,13 +1915,19 @@ mod tests {
 
     /// A `VP8X` canvas, and a frame after it when `frame`.
     fn webp_x(w: u32, h: u32, frame: bool) -> Vec<u8> {
+        webp_x_with(w, h, frame.then_some((1, 1)))
+    }
+
+    /// A `VP8X` canvas, and a lossless frame of the given size after it.
+    fn webp_x_with(w: u32, h: u32, frame: Option<(u32, u32)>) -> Vec<u8> {
         let mut p = vec![0, 0, 0, 0];
         p.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
         p.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
         let mut v = webp_chunk(b"VP8X", &p);
-        if frame {
+        if let Some((fw, fh)) = frame {
             let mut l = vec![0x2F];
-            l.extend_from_slice(&[0; 8]);
+            l.extend_from_slice(&((fw - 1) | ((fh - 1) << 14)).to_le_bytes());
+            l.extend_from_slice(&[0; 4]);
             let tail = webp_chunk(b"VP8L", &l);
             v.extend_from_slice(&tail[12..]);
         }
@@ -2002,18 +2125,128 @@ mod tests {
     }
 
     #[test]
-    fn a_file_already_in_the_cache_is_judged_by_the_same_size_rule_and_taken_away() {
-        let (dir, _cdn, p) = setup(sized_caps());
+    fn a_file_in_the_cache_over_the_size_rule_is_refused_by_a_look_and_taken_away_by_an_ask() {
+        let (dir, cdn, p) = setup(sized_caps());
         let folder = dir.path().join("cache/steam-media");
         std::fs::create_dir_all(&folder).unwrap();
         let u = url(U1);
         let stem = Pictures::stem(7, &u);
         let big = folder.join(format!("{stem}.jpg"));
         std::fs::write(&big, jpeg_sized(60000, 60000)).unwrap();
+        // A look only looks: two readers that meet the file must not delete a fresh
+        // replacement another ask put there between the look and the delete.
         assert_eq!(p.cached(7, &u, MediaSize::Full), None);
-        assert!(!big.exists(), "the refused file is gone");
-        std::fs::write(&big, jpeg_sized(1000, 1000)).unwrap();
-        assert!(p.cached(7, &u, MediaSize::Full).is_some());
+        assert!(big.exists(), "a look never deletes");
+        // An ask takes it away under the URL's lock, and puts the right one there.
+        put(&cdn, U1, &jpeg_sized(1000, 1000));
+        assert!(get(&p, MediaSize::Full, U1).is_ok());
+        assert_eq!(std::fs::read(&big).unwrap(), jpeg_sized(1000, 1000));
+    }
+
+    #[test]
+    fn a_local_fault_before_the_request_costs_the_gate_nothing() {
+        let (dir, cdn, p) = setup(PictureCaps::default());
+        put(&cdn, U1, &jpeg(40));
+        let folder = dir.path().join("cache/steam-media");
+        std::fs::create_dir_all(&folder).unwrap();
+        // A folder where the draft's file should be: the draft cannot be made.
+        let stem = Pictures::stem(7, &url(U1));
+        std::fs::create_dir(folder.join(format!("{stem}.draft"))).unwrap();
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let got = p.get_with(
+            7,
+            &url(U1),
+            MediaSize::Full,
+            false,
+            &|| true,
+            &|| false,
+            &|| {
+                asked.fetch_add(1, Ordering::AcqRel);
+                true
+            },
+        );
+        assert!(got.is_err());
+        assert_eq!(
+            asked.load(Ordering::Acquire),
+            0,
+            "the gate is asked after the draft"
+        );
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_success_clears_the_wait_of_every_limit_the_file_fits() {
+        let (_dir, cdn, p) = setup(PictureCaps {
+            thumb_bytes: 100,
+            full_bytes: 1000,
+            ..PictureCaps::default()
+        });
+        put(&cdn, U1, &jpeg(60));
+        let key = Pictures::stem(7, &url(U1));
+        p.remember_failure(&format!("{key}@100"));
+        p.remember_failure(&format!("{key}@1000"));
+        p.remember_failure(&key);
+        p.failed
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .for_each(|(_, v)| v.0 -= Duration::from_secs(7200));
+        // Retry past the waits (they ran out above): the file is 60 bytes, it fits both.
+        assert!(get(&p, MediaSize::Full, U1).is_ok());
+        assert!(p.failed.lock().unwrap().is_empty());
+        // A file larger than the small limit does not clear the small limit's wait.
+        let big = numbered(2);
+        put(&cdn, &big, &jpeg(500));
+        let key = Pictures::stem(7, &url(&big));
+        p.remember_failure(&format!("{key}@100"));
+        p.failed
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .for_each(|(_, v)| v.0 -= Duration::from_secs(7200));
+        assert!(get(&p, MediaSize::Full, &big).is_ok());
+        assert!(p.failed.lock().unwrap().contains_key(&format!("{key}@100")));
+    }
+
+    #[test]
+    fn cheap_header_checks_find_a_png_without_data_a_scan_that_lies_and_a_frame_over_its_canvas() {
+        let size = |kind: Kind, bytes: &[u8]| {
+            image_size(
+                kind,
+                &mut std::io::Cursor::new(bytes.to_vec()),
+                bytes.len() as u64,
+            )
+        };
+        // PNG: no image data before the end.
+        let mut no_data = png_sized(10, 20);
+        no_data.drain(33..49); // the IDAT chunk
+        assert_eq!(size(Kind::Png, &no_data), None);
+        assert_eq!(size(Kind::Png, &png_sized(10, 20)), Some((10, 20)));
+        // JPEG: a scan whose length does not fit the components it names.
+        let mut bad_scan = jpeg_sized(100, 50);
+        let at = bad_scan.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        bad_scan[at + 3] = 9;
+        assert_eq!(size(Kind::Jpeg, &bad_scan), None);
+        let mut too_many = jpeg_sized(100, 50);
+        too_many[at + 4] = 3;
+        assert_eq!(
+            size(Kind::Jpeg, &too_many),
+            None,
+            "three components named, one in the frame"
+        );
+        // WebP: the frame of a canvas is no larger than the canvas.
+        assert_eq!(
+            size(Kind::Webp, &webp_x_with(100, 100, Some((100, 100)))),
+            Some((100, 100))
+        );
+        assert_eq!(
+            size(Kind::Webp, &webp_x_with(100, 100, Some((101, 100)))),
+            None
+        );
+        assert_eq!(
+            size(Kind::Webp, &webp_x_with(100, 100, Some((16000, 16000)))),
+            None
+        );
     }
 
     #[test]
