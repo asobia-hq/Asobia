@@ -577,9 +577,15 @@ mod os {
         Ok(())
     }
 
-    /// Follows links, like opening the path would (`~/.steam/steam`).
+    /// A final link is not followed (`InvalidPath`), as on Windows: what `stat` says
+    /// is the path itself, never where a link would lead. Links on the way to it are
+    /// the system's (`~/.steam/steam/steamapps` is reached through `steam`).
     pub(super) fn stat(path: &Path) -> Result<fs::Metadata, HostError> {
-        fs::metadata(path).map_err(|e| io_error(&e))
+        let meta = fs::symlink_metadata(path).map_err(|e| io_error(&e))?;
+        if meta.file_type().is_symlink() {
+            return Err(HostError::InvalidPath);
+        }
+        Ok(meta)
     }
 
     pub(super) fn entry_kind(entry: &fs::DirEntry) -> EntryKind {
@@ -824,6 +830,9 @@ mod tests {
             host.read_file(&path(&link), 10),
             Err(HostError::InvalidPath)
         );
+        // `stat` does not follow a final link either; the real file answers.
+        assert_eq!(host.stat(&path(&link)), Err(HostError::InvalidPath));
+        assert_eq!(host.stat(&path(&real)).unwrap().kind, EntryKind::File);
         let fifo = dir.path().join("fifo");
         let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: a NUL-terminated path.

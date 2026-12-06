@@ -323,6 +323,15 @@ test runs the real program on made-up folders through this grant and
 checks that nothing it asks is refused, and that a file next to Epic's
 data folder is (`crates/asobia-plugin-epic/tests/plugin.rs`).
 
+**What `stat_paths` still tells.** It answers for any local path the
+user can read: whether it exists, whether it is a file or a folder, its
+size and its last change time. That is enough to learn which programs are
+installed, whether a document exists, or when a file was last touched.
+Epic needs it only for folders the daemon could name itself: the install
+folders its manifests list and the launcher's program. Narrowing it to
+those (a grant per folder, or the daemon answering "is it there" from its
+own reading) is a question for the author, and is not done yet.
+
 ## The manifest
 
 What the daemon knows about a plugin before it starts it:

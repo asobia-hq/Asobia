@@ -24,7 +24,7 @@ A provider never touches the operating system itself. It asks a
 |---|---|
 | `os` | which system this is (Windows, Linux, macOS) |
 | `known_dir` | a well-known folder: home, `Program Files (x86)`, `Program Files`, `ProgramData` |
-| `stat` | what is at a path (file, folder), following links |
+| `stat` | what is at a path (file, folder); a last part that is a link is `invalid_path` |
 | `list_dir` | the entries of a folder, links shown as links; with a limit on the count |
 | `read_file` | a whole file, with a limit on the size |
 | `read_registry` | one registry value (Windows only) |
@@ -73,7 +73,9 @@ computer), so on top of the shared check it:
   (and the user's credentials with it) or to a pipe that never answers
   (red team H2, M1);
 - Unix: opens a file with `O_NOFOLLOW | O_NONBLOCK` and keeps only a
-  regular file; `stat` follows links (`~/.steam/steam` is one);
+  regular file; `stat` does not follow a last part that is a link
+  (`InvalidPath`), but links on the way are the system's
+  (`~/.steam/steam/steamapps` goes through the `steam` link);
 - reads at most one byte past the limit, and only local disk files, so no
   read waits on another program.
 

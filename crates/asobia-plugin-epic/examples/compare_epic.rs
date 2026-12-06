@@ -15,10 +15,6 @@
     clippy::print_stdout,
     reason = "a tool run by hand: its output is the report"
 )]
-#![expect(
-    clippy::unwrap_used,
-    reason = "a tool run by hand: a panic is its error"
-)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,19 +25,20 @@ use asobia_daemon::plugins::{EpicConfig, epic_plugin, plan_gates};
 use asobia_platform::LocalHost;
 use asobia_provider_epic::EpicProvider;
 
-fn main() {
+/// The error, in words without paths (`main` prints it).
+fn main() -> Result<(), String> {
     let host = LocalHost::new();
     let inside = EpicProvider::new(EpicConfig::default());
     if !inside.is_present(&host) {
         println!("no Epic data folder on this computer");
-        return;
+        return Ok(());
     }
     // The program next to this example's own (the release folder), as the daemon finds it.
     let program: PathBuf = std::env::current_exe()
-        .unwrap()
+        .map_err(|_| "the example does not know its own folder".to_owned())?
         .parent()
         .and_then(|examples| examples.parent())
-        .unwrap()
+        .ok_or("the example does not know its own folder")?
         .join(format!(
             "asobia-plugin-epic{}",
             std::env::consts::EXE_SUFFIX
@@ -53,7 +50,9 @@ fn main() {
     let request = ScanRequest {
         include_not_installed: true,
     };
-    let report = plugin.scan(&host, &request).unwrap();
+    let report = plugin
+        .scan(&host, &request)
+        .map_err(|e| format!("the plugin's scan failed: {}", e.key()))?;
     println!(
         "scan equal: {}",
         inside.scan(&host, &request) == Ok(report.clone())
@@ -95,4 +94,5 @@ fn main() {
     println!("plans the daemon's gate lets through: {passed} of {asked}");
     println!("copies with a base folder the daemon read itself: {bases}");
     let _ = std::fs::remove_dir_all(&logs);
+    Ok(())
 }
