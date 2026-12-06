@@ -114,9 +114,10 @@ impl PluginManifest {
 /// Whether `host` is a plain DNS name a manifest may name as a media host:
 /// ASCII letters, digits and hyphens in labels of 1 to 63 characters
 /// separated by dots, at least two labels, no label that starts or ends
-/// with a hyphen, a last label that does not read as a number (decimal, or `0x`
-/// and hex digits: `0x7f.0x1` and `1.0x1` are addresses in disguise), at most 253
-/// characters. No port, user part, wildcard or path.
+/// with a hyphen, at most 253 characters. That is the shape only: whether a name is an
+/// IPv4 address in disguise (`0x7f.0x1`) is `asobia_net::is_ipv4_host`'s to say, which this
+/// crate cannot see (the network crate is a leaf): the daemon applies it
+/// (`StoreMedia::set_hosts`). No port, user part, wildcard or path.
 pub fn is_media_host(host: &str) -> bool {
     if host.len() > 253 || !host.is_ascii() {
         return false;
@@ -130,18 +131,6 @@ pub fn is_media_host(host: &str) -> bool {
                 && !l.ends_with('-')
                 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
-        && !ends_in_a_number(host)
-}
-
-/// Whether the last label reads as a number the way the URL standard reads one
-/// (decimal digits, or `0x` and hex digits). The same rule as `asobia_net`'s, kept as a
-/// small copy: this crate does not depend on the network crate.
-fn ends_in_a_number(host: &str) -> bool {
-    let last = host.rsplit('.').next().unwrap_or(host).to_ascii_lowercase();
-    match last.strip_prefix("0x") {
-        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        None => !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()),
-    }
 }
 
 /// How a plugin's descriptor goes beyond its manifest.
@@ -232,10 +221,6 @@ mod tests {
         let mut m = manifest();
         m.media_hosts = [
             "CDN1.Epicgames.com",
-            "10.0.0.1",
-            "0x7f.0x1",
-            "1.0x1",
-            "127.1",
             "cdn.example.com:8443",
             "user@cdn.example.com",
             "*.example.com",
