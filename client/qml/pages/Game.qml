@@ -830,6 +830,11 @@ FocusScope {
                                 property real lod: Theme.heroSpotBlurLod
                                 property real bottomFrom: fades.bottomFrom
                                 property real bottomTo: fades.bottomTo
+                                // The art's rectangle (one pixel in from this item's left) and its
+                                // corners, as its RoundClip has them: the shader keeps within them.
+                                property vector4d artRect: Qt.vector4d(1, 0, hero.width, hero.height)
+                                property vector4d artRadii: Qt.vector4d(page.artCornerBottom, Theme.cornerExtraLarge,
+                                                                        page.artCornerBottom, page.artCornerTL)
                                 fragmentShader: "qrc:/qt/qml/Asobia/Kit/shaders/herofade.frag.qsb"
                             }
 
