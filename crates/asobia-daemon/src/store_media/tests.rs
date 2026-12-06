@@ -422,7 +422,7 @@ fn no_picture_is_asked_for_while_a_game_runs_and_a_running_pass_stops_at_the_nex
     });
     let kept = s.media.fetch("epic", &jobs);
     starter.join().unwrap();
-    assert!(kept < 12 && kept >= 1, "{kept} kept");
+    assert!((1..12).contains(&kept), "{kept} kept");
     assert!(s.cdn.asked().len() < 12);
 }
 

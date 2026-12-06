@@ -324,7 +324,7 @@ impl StoreMedia {
                 // A thread that cannot start is not a panic: the others (or this one) do the work.
                 let spawned = std::thread::Builder::new()
                     .name("store media download".into())
-                    .spawn_scoped(scope, &worker);
+                    .spawn_scoped(scope, worker);
                 if spawned.is_ok() {
                     started += 1;
                 }
