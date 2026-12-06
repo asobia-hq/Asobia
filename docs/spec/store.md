@@ -153,7 +153,8 @@ game_copy(id INTEGER PRIMARY KEY, game_key -> game,
           title, kind, install_state, library_dir, install_dir,
           size_bytes, build, save_root, save_base, store_game_id,
           local_assets_json, store_cloud, anti_cheat, parent_external_id,
-          first_seen_at, last_seen_at, removed_at)
+          first_seen_at, last_seen_at, removed_at,
+          remote_assets_json)             -- schema 5
      UNIQUE (provider, ifnull(account, ''), external_id)
 
 save_config(game_key PRIMARY KEY -> game, ludusavi_entry, ludusavi_confirmed, updated_at)
@@ -244,6 +245,16 @@ the gone accounts and the ones the user hid (`library.hidden_accounts`).
 Nothing is deleted: the account row, its `playtime_import` rows, its
 saves and copies stay, and the account counts again when a scan finds it
 in the list. (`Reader::playtime` still counts every account.)
+
+## Schema version 5
+
+One change: `game_copy` grows `remote_assets_json` (a JSON array, `'[]'` by
+default): the pictures a store publishes at an address for the copy, as the
+provider said them in its last scan (`providers.md`, "Remote assets").
+Only addresses are kept, never pictures; the daemon downloads them under
+the provider's `media_hosts` and keeps the files in its cache folder. A scan
+overwrites the column, so a picture the store drops is dropped here at the
+next scan. Everything else is as in version 4.
 
 ## Sessions and playtime
 

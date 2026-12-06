@@ -33,6 +33,32 @@ use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamConfig, SteamProvider};
 /// The save roots of a copy the daemon accepts (see the module docs).
 pub type TrustedRoots = Arc<dyn Fn(&ProviderId, &CopyRecord) -> SaveRoots + Send + Sync>;
 
+/// The pictures by address kept of one copy, and the longest address
+/// (`docs/spec/providers.md`, "Remote assets").
+const MAX_REMOTE_ASSETS: usize = 8;
+const MAX_REMOTE_URL: usize = 2048;
+
+/// The copy with its `remote_assets` cut to what the database keeps: at most
+/// [`MAX_REMOTE_ASSETS`], each an `https:` address of at most [`MAX_REMOTE_URL`]
+/// characters, the language word short and plain. Which hosts may be asked is decided
+/// again when a picture is downloaded (`store_media.rs`), against the plugin's manifest.
+pub fn with_sane_remote_assets(copy: &CopyRecord) -> CopyRecord {
+    let mut copy = copy.clone();
+    copy.remote_assets.retain(|a| {
+        a.url.len() <= MAX_REMOTE_URL
+            && a.url
+                .get(..8)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+            && a.language.as_ref().is_none_or(|l| {
+                l.len() <= 32
+                    && l.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+    });
+    copy.remote_assets.truncate(MAX_REMOTE_ASSETS);
+    copy
+}
+
 /// The most entries of each kind, platforms or transforms per entry, and
 /// bytes per text: the Steam provider's own caps (`docs/spec/providers.md`).
 const MAX_ENTRIES: usize = 64;
@@ -138,6 +164,7 @@ mod tests {
             }),
             save_roots: roots,
             local_assets: Vec::new(),
+            remote_assets: Vec::new(),
             cloud: CloudInfo::default(),
             flags: asobia_api::CopyFlags::default(),
         }

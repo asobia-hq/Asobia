@@ -256,6 +256,7 @@ mod processes {
             provides: vec![Provides::Library],
             capabilities: vec![Capability::ChangeStamp],
             permissions: vec![Permission::KnownDirs],
+            media_hosts: Vec::new(),
         }
     }
 

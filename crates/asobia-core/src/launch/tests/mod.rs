@@ -52,6 +52,7 @@ pub(super) fn copy() -> CopyRecord {
         }),
         save_roots: SaveRoots::default(),
         local_assets: Vec::new(),
+        remote_assets: Vec::new(),
         cloud: CloudInfo::default(),
         flags: CopyFlags::default(),
     }

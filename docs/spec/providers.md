@@ -189,6 +189,10 @@ At most 256 issues are listed; one more says how many were left out.
   now, for example a drive that is not plugged in).
 - `save_roots`: the values of the save-rule placeholders (next section).
 - `local_assets`: pictures the store already keeps on disk.
+- `remote_assets` (optional, absent from an older plugin's answer): pictures
+  the store publishes at an address, each `{kind, url, language?, width?,
+  height?}` with `kind` one of `cover`, `hero`, `logo`, `header`, `icon`.
+  See "Remote assets" below.
 - `cloud`: whether the store syncs saves (`true`, `false`, unknown), and
   which files it syncs, as the store writes them (Steam: `ufs.savefiles`
   and `ufs.rootoverrides`; see "The Steam provider"). The database does not
@@ -199,6 +203,40 @@ At most 256 issues are listed; one more says how many were left out.
 `Debug` output never shows paths, persona names or account ids:
 `HostPath` prints only its length, and an account's name, id and
 `<storeUserId>` values are hidden (a SteamID leads to a public profile).
+
+### Remote assets
+
+A provider that knows where its store keeps a game's pictures (Epic: the
+launcher's catalog cache lists them) says so in `remote_assets`; it
+**never downloads anything itself** (no provider has network access). The
+daemon does, and the provider's word is only a proposal:
+
+- the URL must be `https:` and its host one of the provider's
+  `media_hosts` (`plugins.md`, "Media hosts"), else it is dropped without a
+  request; a provider with no `media_hosts` gets no download at all;
+- at most 8 per copy, each URL at most 2048 characters (the daemon keeps
+  only that much of an answer);
+- only a picture whose first bytes are JPEG, PNG or WebP and whose end is
+  the format's own is kept; the type the server says does not count;
+- the window never sees the URL. It gets the local file of a picture that
+  is already in the cache, in the same `cover` and `hero` fields a store's
+  own local pictures fill (a local file wins when both exist: it needs no
+  network);
+- the setting "pictures from stores" (`trailers.download`) is the one
+  switch: off, nothing is downloaded and the pictures already kept still
+  show.
+
+The loader is `asobia-daemon`'s `store_media.rs`, built on the picture
+cache of `game.media` (`trailers/pictures.rs`): https only, the checks
+above, a size limit (8 MiB), a plain-file cache
+`cache/store-media/<provider>/` with the oldest files taken away past
+256 MiB, no links in the folder, a failed picture not asked again for a
+minute, a "try again" at most every 5 seconds, and at most 3 downloads at
+once for the whole library (covers are fetched in the background after a
+scan, for every copy that has them, not when a card is shown). The
+addresses are kept in the database (`game_copy.remote_assets_json`,
+`store.md`, schema 5), so a start shows the covers of the last run before
+the first scan ends.
 
 ### Save roots: filling the placeholders
 

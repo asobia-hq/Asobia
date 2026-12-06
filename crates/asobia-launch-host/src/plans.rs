@@ -153,6 +153,7 @@ mod tests {
             install: InstallState::NotInstalled,
             save_roots: asobia_api::SaveRoots::default(),
             local_assets: Vec::new(),
+            remote_assets: Vec::new(),
             cloud: asobia_api::CloudInfo::default(),
             flags: asobia_api::CopyFlags::default(),
         }

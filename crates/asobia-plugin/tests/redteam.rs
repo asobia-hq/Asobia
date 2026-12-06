@@ -109,6 +109,7 @@ fn manifest() -> PluginManifest {
                 }],
             },
         ],
+        media_hosts: Vec::new(),
     }
 }
 

@@ -17,6 +17,7 @@ const FIXTURES: &[(i64, &str)] = &[
     (2, include_str!("../../migrations/fixtures/v2.sql")),
     (3, include_str!("../../migrations/fixtures/v3.sql")),
     (4, include_str!("../../migrations/fixtures/v4.sql")),
+    (5, include_str!("../../migrations/fixtures/v5.sql")),
 ];
 
 /// BLAKE3 of each migration that shipped. A migration is never edited
@@ -61,17 +62,17 @@ fn files_in(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Migration 5 for tests: adds a table. Not part of the product.
-const FAKE_V5: Migration = Migration {
-    version: 5,
+/// Migration 6 for tests: adds a table. Not part of the product.
+const FAKE_V6: Migration = Migration {
+    version: 6,
     sql: "CREATE TABLE extra (x INTEGER) STRICT;",
     rebuilds_tables: false,
 };
 
-/// Migration 5 for tests: rebuilds `game` the way SQLite changes a
+/// Migration 6 for tests: rebuilds `game` the way SQLite changes a
 /// column (new table, copy, drop, rename), adding a column.
-const REBUILD_GAME_V5: Migration = Migration {
-    version: 5,
+const REBUILD_GAME_V6: Migration = Migration {
+    version: 6,
     sql: "CREATE TABLE game_new (
               key TEXT PRIMARY KEY CHECK (key <> ''), title TEXT NOT NULL CHECK (title <> ''),
               sort_title TEXT NOT NULL,
@@ -282,13 +283,13 @@ fn a_file_is_copied_before_it_is_migrated() {
     migrate(&mut conn, &path).unwrap();
     conn.execute_batch(FIXTURES[0].1).unwrap();
 
-    let mut with_v5 = MIGRATIONS.to_vec();
-    with_v5.push(FAKE_V5);
-    let migrated = migrate_with(&mut conn, &path, &with_v5).unwrap().unwrap();
-    assert_eq!((migrated.from, migrated.to), (4, 5));
+    let mut with_v6 = MIGRATIONS.to_vec();
+    with_v6.push(FAKE_V6);
+    let migrated = migrate_with(&mut conn, &path, &with_v6).unwrap().unwrap();
+    assert_eq!((migrated.from, migrated.to), (5, 6));
     let backup = migrated.backup_file.unwrap();
     assert!(
-        backup.starts_with("asobia.db.v4-") && backup.ends_with(".bak"),
+        backup.starts_with("asobia.db.v5-") && backup.ends_with(".bak"),
         "{backup}"
     );
 
@@ -311,14 +312,14 @@ fn a_failing_migration_leaves_the_previous_version() {
 
     // The first statement works, the second fails: neither may stay.
     let broken = Migration {
-        version: 5,
+        version: 6,
         sql: "CREATE TABLE half (x INTEGER) STRICT; INSERT INTO no_such_table VALUES (1);",
         rebuilds_tables: false,
     };
-    let mut with_v5 = MIGRATIONS.to_vec();
-    with_v5.push(broken);
-    let err = migrate_with(&mut conn, &path, &with_v5).err().unwrap();
-    assert!(matches!(err, StoreError::Migration { to: 5, .. }), "{err}");
+    let mut with_v6 = MIGRATIONS.to_vec();
+    with_v6.push(broken);
+    let err = migrate_with(&mut conn, &path, &with_v6).err().unwrap();
+    assert!(matches!(err, StoreError::Migration { to: 6, .. }), "{err}");
     assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
     assert!(!table_names(&conn).contains(&"half".to_owned()));
 }
@@ -331,7 +332,7 @@ fn a_migration_another_process_already_ran_is_skipped() {
     // The version moved on under our feet (another process migrated).
     conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
         .unwrap();
-    assert!(!apply(&mut conn, &FAKE_V5).unwrap());
+    assert!(!apply(&mut conn, &FAKE_V6).unwrap());
     assert!(!table_names(&conn).contains(&"extra".to_owned()));
 }
 
@@ -344,9 +345,9 @@ fn a_table_rebuild_keeps_every_child_row() {
         "the fixture fills every table: {before:?}"
     );
 
-    let mut with_v5 = MIGRATIONS.to_vec();
-    with_v5.push(REBUILD_GAME_V5);
-    migrate_with(&mut conn, &path, &with_v5).unwrap();
+    let mut with_v6 = MIGRATIONS.to_vec();
+    with_v6.push(REBUILD_GAME_V6);
+    migrate_with(&mut conn, &path, &with_v6).unwrap();
 
     assert_eq!(children(&conn), before);
     assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION + 1);
@@ -381,13 +382,13 @@ fn a_table_rebuild_that_breaks_foreign_keys_is_rolled_back() {
                   hidden, no_save, added_at FROM game WHERE key <> 'steam-1245620';
               DROP TABLE game;
               ALTER TABLE game_new RENAME TO game;",
-        ..REBUILD_GAME_V5
+        ..REBUILD_GAME_V6
     };
-    let mut with_v5 = MIGRATIONS.to_vec();
-    with_v5.push(lossy);
-    let err = migrate_with(&mut conn, &path, &with_v5).err().unwrap();
+    let mut with_v6 = MIGRATIONS.to_vec();
+    with_v6.push(lossy);
+    let err = migrate_with(&mut conn, &path, &with_v6).err().unwrap();
     assert!(
-        matches!(err, StoreError::MigrationBrokeKeys { to: 5 }),
+        matches!(err, StoreError::MigrationBrokeKeys { to: 6 }),
         "{err}"
     );
     assert_eq!(err.code(), 1120);
@@ -464,9 +465,9 @@ fn a_copy_is_made_in_a_folder_with_any_letters() {
     let path = sub.join("asobia.db");
     let mut conn = open_writer(&path).unwrap();
     migrate(&mut conn, &path).unwrap();
-    let mut with_v5 = MIGRATIONS.to_vec();
-    with_v5.push(FAKE_V5);
-    let migrated = migrate_with(&mut conn, &path, &with_v5).unwrap().unwrap();
+    let mut with_v6 = MIGRATIONS.to_vec();
+    with_v6.push(FAKE_V6);
+    let migrated = migrate_with(&mut conn, &path, &with_v6).unwrap().unwrap();
     let backup = migrated.backup_file.unwrap();
     assert!(sub.join(&backup).exists(), "{backup}");
 }
@@ -575,9 +576,9 @@ fn a_table_rebuild_is_not_blamed_for_orphans_that_were_already_there() {
     conn.pragma_update(None, "foreign_keys", true).unwrap();
     let before = children(&conn);
 
-    let mut with_v5 = MIGRATIONS.to_vec();
-    with_v5.push(REBUILD_GAME_V5);
-    migrate_with(&mut conn, &path, &with_v5).unwrap();
+    let mut with_v6 = MIGRATIONS.to_vec();
+    with_v6.push(REBUILD_GAME_V6);
+    migrate_with(&mut conn, &path, &with_v6).unwrap();
     assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION + 1);
     assert_eq!(children(&conn), before);
 
@@ -599,13 +600,13 @@ fn a_table_rebuild_is_not_blamed_for_orphans_that_were_already_there() {
                   hidden, no_save, added_at FROM game WHERE key <> 'steam-1245620';
               DROP TABLE game;
               ALTER TABLE game_new RENAME TO game;",
-        ..REBUILD_GAME_V5
+        ..REBUILD_GAME_V6
     };
-    let mut with_v5 = MIGRATIONS.to_vec();
-    with_v5.push(lossy);
-    let err = migrate_with(&mut conn, &path, &with_v5).err().unwrap();
+    let mut with_v6 = MIGRATIONS.to_vec();
+    with_v6.push(lossy);
+    let err = migrate_with(&mut conn, &path, &with_v6).err().unwrap();
     assert!(
-        matches!(err, StoreError::MigrationBrokeKeys { to: 5 }),
+        matches!(err, StoreError::MigrationBrokeKeys { to: 6 }),
         "{err}"
     );
 }

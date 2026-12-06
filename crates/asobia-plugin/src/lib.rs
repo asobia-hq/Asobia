@@ -35,4 +35,4 @@ pub mod protocol;
 
 pub use guard::{Grants, GuardedHost};
 pub use host::{Limits, LogFn, PluginChild, PluginSetup, ProcessProvider, Spawn, Spawned, Timing};
-pub use manifest::{PluginManifest, Provides, Runtime};
+pub use manifest::{MAX_MEDIA_HOSTS, PluginManifest, Provides, Runtime, is_media_host};

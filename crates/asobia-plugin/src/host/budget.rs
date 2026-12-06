@@ -149,6 +149,7 @@ mod tests {
                     store_game_id: Some(format!("{}", 100_000 + i)),
                 },
                 local_assets: Vec::new(),
+                remote_assets: Vec::new(),
                 cloud: CloudInfo {
                     store_cloud: Some(true),
                     ..CloudInfo::default()
