@@ -580,8 +580,18 @@ mod os {
     /// A final link is not followed (`InvalidPath`), as on Windows: what `stat` says
     /// is the path itself, never where a link would lead. Links on the way to it are
     /// the system's (`~/.steam/steam/steamapps` is reached through `steam`).
+    ///
+    /// The last name is the path's last real part: `link/` and `link/.` would make the
+    /// system follow `link`, so trailing separators and `.` parts are dropped first
+    /// (`Path::components` does that), and a path that ends in `..` is refused.
     pub(super) fn stat(path: &Path) -> Result<fs::Metadata, HostError> {
-        let meta = fs::symlink_metadata(path).map_err(|e| io_error(&e))?;
+        use std::path::Component;
+        let clean: PathBuf = path.components().collect();
+        match clean.components().next_back() {
+            Some(Component::Normal(_)) | Some(Component::RootDir) => {}
+            _ => return Err(HostError::InvalidPath),
+        }
+        let meta = fs::symlink_metadata(&clean).map_err(|e| io_error(&e))?;
         if meta.file_type().is_symlink() {
             return Err(HostError::InvalidPath);
         }
@@ -833,6 +843,21 @@ mod tests {
         // `stat` does not follow a final link either; the real file answers.
         assert_eq!(host.stat(&path(&link)), Err(HostError::InvalidPath));
         assert_eq!(host.stat(&path(&real)).unwrap().kind, EntryKind::File);
+        // A link to a folder, spelled with a trailing `/` or `/.`: still not followed.
+        let real_dir = dir.path().join("real-dir");
+        fs::create_dir(&real_dir).unwrap();
+        let dir_link = dir.path().join("dir-link");
+        std::os::unix::fs::symlink(&real_dir, &dir_link).unwrap();
+        let spelled = |tail: &str| HostPath::new(format!("{}{tail}", dir_link.to_str().unwrap()));
+        for tail in ["", "/", "/.", "//", "/./"] {
+            assert_eq!(
+                host.stat(&spelled(tail)),
+                Err(HostError::InvalidPath),
+                "{tail:?}"
+            );
+        }
+        assert_eq!(host.stat(&spelled("/..")), Err(HostError::InvalidPath));
+        assert_eq!(host.stat(&path(&real_dir)).unwrap().kind, EntryKind::Dir);
         let fifo = dir.path().join("fifo");
         let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: a NUL-terminated path.
