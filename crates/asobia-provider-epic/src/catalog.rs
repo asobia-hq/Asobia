@@ -6,8 +6,10 @@
 //! ```
 //!
 //! Only the pictures of games this scan found installed are taken: the
-//! item is found by the `CatalogItemId` of the game's manifest, and when
-//! both name a namespace they must agree. The cache is used for nothing
+//! item is found by the manifest's `(CatalogNamespace, CatalogItemId)` pair,
+//! looked up in an index of the wanted pairs. A game whose manifest names no
+//! namespace is matched by its item id alone, and only when exactly one item
+//! of the catalog has that id. The cache is used for nothing
 //! else: what it lists beyond the installed games is not the user's
 //! library, so it is never turned into one.
 //!
@@ -19,8 +21,9 @@
 //! and images, and reads nesting only as deep as `serde_json` allows (128);
 //! a field of the wrong type is a missing field. A picture is taken only
 //! when its address is `https://cdn1.epicgames.com/...` ([`MEDIA_HOSTS`]),
-//! with no space or odd character, so it names neither another host, nor a
-//! user, a port or an address. The daemon checks it again against the
+//! with no space or odd character and no query or fragment (the real cache
+//! has none), so it names neither another host, nor a user, a port or an
+//! address. The daemon checks it again against the
 //! plugin's manifest before asking for anything.
 //!
 //! **Never read:** the launcher's browser cache,
@@ -28,7 +31,7 @@
 //! browser's cookies and session. The provider has no permission to look
 //! there and no code that names it (`docs/spec/provider-epic.md`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -57,14 +60,14 @@ pub(crate) fn catalog_file(epic_root: &HostPath) -> HostPath {
 }
 
 /// An installed game the pictures are wanted for.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Wanted {
     pub(crate) item_id: String,
     pub(crate) namespace: Option<String>,
 }
 
-/// The pictures found, by catalog item id.
-pub(crate) type Found = BTreeMap<String, Vec<RemoteAsset>>;
+/// The pictures found, by the wanted pair.
+pub(crate) type Found = BTreeMap<Wanted, Vec<RemoteAsset>>;
 
 /// The pictures of `wanted` from the catalog cache under `epic_root`. No
 /// file, or nothing wanted, is an empty answer without a word; a file that
@@ -106,15 +109,35 @@ pub(crate) fn pictures_in(file: &[u8], wanted: &BTreeSet<Wanted>) -> Option<Foun
     let json = STANDARD_PAD_INDIFFERENT.decode(file).ok()?;
     let json = json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&json);
     let mut reader = serde_json::Deserializer::from_slice(json);
-    let items = Items { wanted }.deserialize(&mut reader).ok()?;
-    reader.end().ok()?;
-    Some(
-        items
-            .into_iter()
-            .map(|(id, item)| (id, pictures_of(&item)))
-            .filter(|(_, pictures)| !pictures.is_empty())
+    let index = Index {
+        exact: wanted
+            .iter()
+            .filter_map(|w| Some((w.namespace.clone()?, w.item_id.clone())))
             .collect(),
-    )
+        id_only: wanted
+            .iter()
+            .filter(|w| w.namespace.is_none())
+            .map(|w| w.item_id.clone())
+            .collect(),
+    };
+    let gathered = index.deserialize(&mut reader).ok()?;
+    reader.end().ok()?;
+    let mut found = Found::new();
+    for w in wanted {
+        let item = match &w.namespace {
+            Some(ns) => gathered.exact.get(&(ns.clone(), w.item_id.clone())),
+            // No namespace to tell two items of one id apart: only a single one will do.
+            None => match gathered.by_id.get(&w.item_id).map(Vec::as_slice) {
+                Some([only]) => Some(only),
+                _ => None,
+            },
+        };
+        let pictures = item.map(pictures_of).unwrap_or_default();
+        if !pictures.is_empty() {
+            found.insert(w.clone(), pictures);
+        }
+    }
+    Some(found)
 }
 
 /// The cover and the hero of an item: the first picture of each type that
@@ -150,8 +173,8 @@ fn pictures_of(item: &Item) -> Vec<RemoteAsset> {
 }
 
 /// Whether `url` is `https://cdn1.epicgames.com/<path>`: visible ASCII
-/// only, none of the characters a request line may not carry, no fragment,
-/// not longer than [`MAX_URL_CHARS`]. The host is the fixed prefix, so a
+/// only, none of the characters a request line may not carry, no query and no
+/// fragment (the real cache has neither), not longer than [`MAX_URL_CHARS`]. The host is the fixed prefix, so a
 /// user part, a port or an address cannot be in it.
 pub(crate) fn is_cdn_url(url: &str) -> bool {
     let Some(path) = url.strip_prefix(URL_PREFIX) else {
@@ -163,7 +186,7 @@ pub(crate) fn is_cdn_url(url: &str) -> bool {
             b.is_ascii_graphic()
                 && !matches!(
                     b,
-                    b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}' | b'#'
+                    b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}' | b'#' | b'?'
                 )
         })
 }
@@ -176,7 +199,7 @@ struct Item {
     images: Vec<Image>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Image {
     kind: Option<String>,
     url: Option<String>,
@@ -184,30 +207,41 @@ struct Image {
     height: Option<u32>,
 }
 
-/// The array of items: keeps the asked-for ones (the first of an id), at
-/// most [`MAX_CATALOG_ITEMS`] looked at; one more is an error, so a file
-/// of a million items is refused instead of half read.
-struct Items<'a> {
-    wanted: &'a BTreeSet<Wanted>,
+/// The wanted pairs, as indexes: `(namespace, id)` for a game that names its namespace,
+/// the id alone for one that does not.
+struct Index {
+    exact: HashSet<(String, String)>,
+    id_only: HashSet<String>,
 }
 
-impl<'de> DeserializeSeed<'de> for Items<'_> {
-    type Value = BTreeMap<String, Item>;
+/// What the array held of the wanted items.
+#[derive(Default)]
+struct Gathered {
+    exact: HashMap<(String, String), Item>,
+    /// By id, for the games without a namespace: at most two are kept (two is already
+    /// "not one").
+    by_id: HashMap<String, Vec<Item>>,
+}
+
+impl<'de> DeserializeSeed<'de> for Index {
+    type Value = Gathered;
 
     fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
         d.deserialize_seq(self)
     }
 }
 
-impl<'de> Visitor<'de> for Items<'_> {
-    type Value = BTreeMap<String, Item>;
+impl<'de> Visitor<'de> for Index {
+    type Value = Gathered;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a list of catalog items")
     }
 
+    /// At most [`MAX_CATALOG_ITEMS`] items are looked at; one more is an error, so a file
+    /// of a million items is refused instead of half read.
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut found = BTreeMap::new();
+        let mut gathered = Gathered::default();
         let mut seen = 0usize;
         while let Some(entry) = seq.next_element::<Entry>()? {
             seen += 1;
@@ -222,18 +256,22 @@ impl<'de> Visitor<'de> for Items<'_> {
             else {
                 continue;
             };
-            let asked = self.wanted.iter().any(|w| {
-                w.item_id == id
-                    && match (&w.namespace, &namespace) {
-                        (Some(ours), Some(theirs)) => ours == theirs,
-                        _ => true,
-                    }
-            });
-            if asked {
-                found.entry(id).or_insert(Item { images: images.0 });
+            if let Some(ns) = namespace
+                && self.exact.contains(&(ns.clone(), id.clone()))
+            {
+                gathered
+                    .exact
+                    .entry((ns, id.clone()))
+                    .or_insert(Item { images: images.0.clone() });
+            }
+            if self.id_only.contains(&id) {
+                let list = gathered.by_id.entry(id).or_default();
+                if list.len() < 2 {
+                    list.push(Item { images: images.0 });
+                }
             }
         }
-        Ok(found)
+        Ok(gathered)
     }
 }
 
@@ -327,9 +365,15 @@ impl<'de> Deserialize<'de> for Images {
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Images, A::Error> {
                 let mut images = Vec::new();
-                while let Some(image) = seq.next_element::<Image>()? {
-                    if images.len() < MAX_IMAGES_PER_ITEM {
-                        images.push(image);
+                loop {
+                    // Past the limit an image is read past, never built.
+                    if images.len() >= MAX_IMAGES_PER_ITEM {
+                        while seq.next_element::<IgnoredAny>()?.is_some() {}
+                        break;
+                    }
+                    match seq.next_element::<Image>()? {
+                        Some(image) => images.push(image),
+                        None => break,
                     }
                 }
                 Ok(Images(images))

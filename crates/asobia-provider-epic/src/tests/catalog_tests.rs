@@ -53,11 +53,15 @@ fn encode(items: &[Value]) -> Vec<u8> {
         .into_bytes()
 }
 
-fn wanted() -> BTreeSet<Wanted> {
-    BTreeSet::from([Wanted {
+fn key() -> Wanted {
+    Wanted {
         item_id: ITEM.into(),
         namespace: Some(NAMESPACE.into()),
-    }])
+    }
+}
+
+fn wanted() -> BTreeSet<Wanted> {
+    BTreeSet::from([key()])
 }
 
 fn host_with(file: impl Into<Vec<u8>>) -> FakeHost {
@@ -193,7 +197,7 @@ fn nesting_without_end_is_read_past_without_a_deep_stack_or_a_tree() {
         })
         .unwrap();
     let (found, broken) = run.join().unwrap();
-    assert_eq!(found.unwrap()[ITEM].len(), 1, "the hero is still found");
+    assert_eq!(found.unwrap()[&key()].len(), 1, "the hero is still found");
     assert!(broken.is_none());
 }
 
@@ -241,7 +245,10 @@ fn only_https_addresses_on_the_epic_cdn_are_taken() {
         assert!(!is_cdn_url(bad), "{bad:?}");
     }
     assert!(is_cdn_url(COVER));
-    assert!(is_cdn_url("https://cdn1.epicgames.com/a/b.jpg?w=1&h=2"));
+    assert!(is_cdn_url("https://cdn1.epicgames.com/a/b.jpg"));
+    // The real cache has no query; one would be a way to a parameter of the server's.
+    assert!(!is_cdn_url("https://cdn1.epicgames.com/a/b.jpg?w=1&h=2"));
+    assert!(!is_cdn_url("https://cdn1.epicgames.com/a/b.jpg?"));
     assert!(!is_cdn_url(&format!(
         "https://cdn1.epicgames.com/{}",
         "a".repeat(2100)
@@ -271,8 +278,8 @@ fn a_bad_first_picture_does_not_hide_a_good_later_one() {
         ],
     );
     let found = pictures_in(&encode(&[it]), &wanted()).unwrap();
-    assert_eq!(found[ITEM].len(), 1);
-    assert_eq!(found[ITEM][0].url, COVER);
+    assert_eq!(found[&key()].len(), 1);
+    assert_eq!(found[&key()][0].url, COVER);
 }
 
 #[test]
@@ -297,7 +304,7 @@ fn unknown_types_and_odd_fields_are_skipped_and_never_an_error() {
         ]},
     ]);
     let found = pictures_in(STANDARD.encode(weird.to_string()).as_bytes(), &wanted()).unwrap();
-    let pictures = &found[ITEM];
+    let pictures = &found[&key()];
     assert_eq!(pictures.len(), 2);
     assert_eq!((pictures[0].width, pictures[0].height), (None, None));
     assert_eq!((pictures[1].width, pictures[1].height), (None, None));
@@ -314,7 +321,7 @@ fn ten_thousand_pictures_give_at_most_the_two_this_provider_uses() {
         })
         .collect();
     let found = pictures_in(&encode(&[item(ITEM, NAMESPACE, images)]), &wanted()).unwrap();
-    assert_eq!(found[ITEM].len(), 1, "one cover");
+    assert_eq!(found[&key()].len(), 1, "one cover");
     // The first 64 are looked at; a hero after that is not found.
     let mut images: Vec<Value> = (0..100)
         .map(|n| image("Other", &format!("https://cdn1.epicgames.com/p/{n}.jpg")))
@@ -392,4 +399,55 @@ fn the_pictures_survive_the_trip_through_the_plugin_protocol_json() {
         LoopbackProvider::new(EpicProvider::default()).scan(&host, &ScanRequest::default());
     assert_eq!(direct, looped);
     assert_eq!(game_of(&direct.unwrap()).remote_assets.len(), 2);
+}
+
+#[test]
+fn the_same_id_in_two_namespaces_is_two_items_and_the_pair_picks_one() {
+    let other_ns = "ffffffffffffffffffffffffffffffff";
+    let a = item(ITEM, NAMESPACE, vec![image("DieselGameBox", HERO)]);
+    let b = item(
+        ITEM,
+        other_ns,
+        vec![image("DieselGameBox", "https://cdn1.epicgames.com/item/other/wide.jpg")],
+    );
+    let file = encode(&[b, a]);
+    let found = pictures_in(&file, &wanted()).unwrap();
+    assert_eq!(found[&key()][0].url, HERO);
+    let theirs = BTreeSet::from([Wanted {
+        item_id: ITEM.into(),
+        namespace: Some(other_ns.into()),
+    }]);
+    let found = pictures_in(&file, &theirs).unwrap();
+    assert_eq!(
+        found.values().next().unwrap()[0].url,
+        "https://cdn1.epicgames.com/item/other/wide.jpg"
+    );
+}
+
+#[test]
+fn without_a_namespace_only_a_single_item_of_that_id_will_do() {
+    let no_ns = BTreeSet::from([Wanted {
+        item_id: ITEM.into(),
+        namespace: None,
+    }]);
+    let one = encode(&[good_item()]);
+    assert_eq!(pictures_in(&one, &no_ns).unwrap().len(), 1);
+    let two = encode(&[
+        good_item(),
+        item(ITEM, "ffffffffffffffffffffffffffffffff", vec![image("DieselGameBox", HERO)]),
+    ]);
+    assert!(pictures_in(&two, &no_ns).unwrap().is_empty(), "ambiguous");
+    // A game that names a namespace never takes an item that names none.
+    let bare = json!({"id": ITEM, "keyImages": [image("DieselGameBox", HERO)]});
+    assert!(pictures_in(&encode(&[bare]), &wanted()).unwrap().is_empty());
+}
+
+#[test]
+fn images_past_the_limit_are_read_past_not_built() {
+    let mut images: Vec<Value> = (0..200_000)
+        .map(|_| json!({"type": "Other", "url": "x"}))
+        .collect();
+    images.insert(0, image("DieselGameBox", HERO));
+    let found = pictures_in(&encode(&[item(ITEM, NAMESPACE, images)]), &wanted()).unwrap();
+    assert_eq!(found[&key()].len(), 1);
 }

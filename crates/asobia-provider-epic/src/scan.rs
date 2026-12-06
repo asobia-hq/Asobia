@@ -191,9 +191,14 @@ pub(crate) fn pictures_of_game(found: &Found, game: &InstalledGame) -> Vec<Remot
     if !game.kind.is_playable() {
         return Vec::new();
     }
-    game.catalog_item_id
-        .as_ref()
-        .and_then(|id| found.get(id))
+    let Some(item_id) = game.catalog_item_id.clone() else {
+        return Vec::new();
+    };
+    found
+        .get(&Wanted {
+            item_id,
+            namespace: game.catalog_namespace.clone(),
+        })
         .cloned()
         .unwrap_or_default()
 }
