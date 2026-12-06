@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asobia_api::{CopyRecord, HostPath, LibraryProvider, ProviderId};
-use asobia_launch_host::{ArgRule, OsPlanGate, SpawnRule, TrustedClient};
+use asobia_launch_host::{ArgRule, OsPlanGate, ProgramMatch, SpawnRule, TrustedClient};
 use asobia_platform::LocalHost;
 use asobia_platform::processes::{PLUGIN_MEMORY_LIMIT, PluginProcess};
 use asobia_plugin::{
@@ -218,6 +218,7 @@ pub fn plan_gates(steam_dir: Option<&Path>, epic: EpicConfig, host: LocalHost) -
                             ArgRule::Exact("-silent".into()),
                             ArgRule::ThenGameId("steam://rungameid/".into()),
                         ],
+                        matched_by: ProgramMatch::SameFile,
                     })
                     .into_iter()
                     .collect(),
@@ -259,6 +260,9 @@ fn epic_admission(epic: &Arc<EpicProvider>, host: LocalHost, app: &str) -> Admis
             clients: vec![TrustedClient {
                 program: PathBuf::from(command.launcher.as_str()),
                 args: vec![ArgRule::Exact(command.url.clone())],
+                // The plugin finds the launcher by the same steps through the same
+                // known folders: the same path, compared without opening anything.
+                matched_by: ProgramMatch::SamePath,
             }],
         },
         bound: Some(Bound {

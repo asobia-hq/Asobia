@@ -37,6 +37,22 @@ pub struct TrustedClient {
     pub program: PathBuf,
     /// One rule per argument, in order; the plan must have exactly these.
     pub args: Vec<ArgRule>,
+    /// How the plan's program is matched with [`TrustedClient::program`].
+    pub matched_by: ProgramMatch,
+}
+
+/// How a plan's program is matched with the one the caller found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramMatch {
+    /// The file system says they are one file (`same_place::same_file`): any spelling
+    /// of it passes (Steam's path from its registry value and its own files differ in
+    /// case and separators). Opens both: file I/O on the caller's thread.
+    SameFile,
+    /// The same path, compared as this system compares names (letter case on Windows),
+    /// without opening anything: for a client the caller found by the very same steps
+    /// the provider takes (Epic's launcher under `Program Files`), so a plan that
+    /// spells it otherwise is wrong anyway. No file I/O.
+    SamePath,
 }
 
 /// Whether a provider's `Spawn` steps run.
@@ -81,7 +97,19 @@ impl TrustedClient {
     /// client's command for `copy`.
     fn admit(&self, client: &Path, args: &[String], copy: &CopyRecord) -> Option<LaunchStep> {
         let built = self.build_args(copy)?;
-        if built != args || !same_place::same_file(client, &self.program) {
+        // The arguments first: they cost no file I/O.
+        if built != args {
+            return None;
+        }
+        let same = match self.matched_by {
+            ProgramMatch::SameFile => same_place::same_file(client, &self.program),
+            ProgramMatch::SamePath => {
+                let os = asobia_platform::host_os();
+                let key = |p: &Path| p.to_str().map(|t| HostPath::new(t).comparison_key(os));
+                key(client).is_some() && key(client) == key(&self.program)
+            }
+        };
+        if !same {
             return None;
         }
         Some(LaunchStep::ClientCommand {
@@ -156,6 +184,7 @@ mod tests {
                     ArgRule::Exact("-silent".into()),
                     ArgRule::ThenGameId("steam://rungameid/".into()),
                 ],
+                matched_by: ProgramMatch::SameFile,
             }],
         };
         let args = |id: &str| vec!["-silent".to_owned(), format!("steam://rungameid/{id}")];
@@ -187,6 +216,37 @@ mod tests {
         more.push("-console".into());
         assert_eq!(
             gate.admit(&command(&steam, more), &copy("730")),
+            Err("client")
+        );
+    }
+
+    /// A client matched by path is admitted without opening anything: a launcher that
+    /// is not even on the disk passes when the path and the arguments are the caller's;
+    /// another path or other arguments are refused.
+    #[test]
+    fn a_client_matched_by_path_needs_no_file_io() {
+        let program = if asobia_platform::host_os() == asobia_api::HostOs::Windows {
+            PathBuf::from(r"C:\Nowhere\Epic Games\Launcher\EpicGamesLauncher.exe")
+        } else {
+            PathBuf::from("/nowhere/epic/EpicGamesLauncher")
+        };
+        let gate = OsPlanGate {
+            spawn: SpawnRule::Never,
+            clients: vec![TrustedClient {
+                program: program.clone(),
+                args: vec![ArgRule::Exact("url".into())],
+                matched_by: ProgramMatch::SamePath,
+            }],
+        };
+        let step = command(&program, vec!["url".to_owned()]);
+        assert_eq!(gate.admit(&step, &copy("x")), Ok(step.clone()));
+        let other = program.with_file_name("Other.exe");
+        assert_eq!(
+            gate.admit(&command(&other, vec!["url".to_owned()]), &copy("x")),
+            Err("client")
+        );
+        assert_eq!(
+            gate.admit(&command(&program, vec!["other".to_owned()]), &copy("x")),
             Err("client")
         );
     }

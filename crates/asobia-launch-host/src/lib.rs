@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use asobia_core::launch::Clock;
 use jiff::Timestamp;
 
-pub use plans::{ArgRule, OsPlanGate, SpawnRule, TrustedClient};
+pub use plans::{ArgRule, OsPlanGate, ProgramMatch, SpawnRule, TrustedClient};
 pub use processes::OsProcesses;
 pub use saves::{GameSaves, Gap, LastRestore, SaveHome, VaultSaves};
 pub use sessions::{LockRefused, StoreSessions, take_game_lock};

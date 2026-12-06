@@ -526,6 +526,17 @@ Not built. Until it is, only Asobia's own plugins run.
   that does not answer holds its thread until the read ends. The daemon's
   stop no longer waits for it (the library watch is let go after the close
   wait), but the thread stays until the disk answers.
+  The host calls also run on the thread that keeps the call's deadline
+  (`asobia-plugin`'s `host/mod.rs`, `exchange`): a `stat` or a read held by
+  such a disk holds the deadline with it, so the plugin is killed only once
+  the read returns. Moving the host calls to a thread of their own, with
+  the deadline kept beside it, changes the broker's whole loop and is left
+  for this stage (review of 06.12.2026). What was done meanwhile: the plan
+  gate no longer opens files where it need not; Epic's launcher is matched
+  by its path as the daemon found it (`ProgramMatch::SamePath`), without
+  file I/O, after the arguments matched. Steam's is still matched by the
+  file system (`same_file`), because its two sources spell the path
+  differently.
 
 ## Not done yet
 
