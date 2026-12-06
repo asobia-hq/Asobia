@@ -24,7 +24,8 @@
 //! `net.rate_limited`, so a slow download cannot take all of a connection's
 //! request slots. Two asks for one picture make one download. A failure of the
 //! source (the network, a status, not a picture, cut short, too large) is
-//! remembered for [`FAILED_FOR`], so a broken picture is not asked again at
+//! remembered for [`FAILED_FOR`] (or the steps of `with_failure_steps`, growing with each
+//! failure in a row), so a broken picture is not asked again at
 //! once, also by asks that were already waiting. A failure of this computer
 //! (the cache folder, the disk) is not: nothing was asked of the store, and the
 //! next ask tries again. A user's own "try again" (`game.media`'s `retry`,
@@ -113,6 +114,11 @@ pub struct PictureCaps {
     pub thumb_bytes: u64,
     pub full_bytes: u64,
     pub cache_bytes: u64,
+    /// The most pixels along either side, and in all, a picture may have once decoded, read
+    /// from the file's own header (never from what a store says of it). 0: not checked
+    /// (the pictures of `game.media`, which Steam's CDN sizes).
+    pub max_side: u32,
+    pub max_pixels: u64,
 }
 
 impl Default for PictureCaps {
@@ -121,8 +127,106 @@ impl Default for PictureCaps {
             thumb_bytes: 300 * 1024,
             full_bytes: 8 * 1024 * 1024,
             cache_bytes: 256 * 1024 * 1024,
+            max_side: 0,
+            max_pixels: 0,
         }
     }
+}
+
+/// The first bytes of a WebP are enough for its size.
+const WEBP_HEAD: usize = 40;
+
+/// The width and height a picture's own header gives: JPEG's first start-of-frame
+/// segment (found by walking the segments), PNG's `IHDR`, WebP's `VP8 `, `VP8L` or `VP8X`
+/// chunk. `None` when the header does not say (or does not make sense): such a picture is
+/// not taken where a size is checked.
+fn image_size<R: Read + Seek>(kind: Kind, file: &mut R, len: u64) -> Option<(u32, u32)> {
+    match kind {
+        Kind::Png => {
+            let mut head = [0u8; 24];
+            file.seek(SeekFrom::Start(0)).ok()?;
+            file.read_exact(&mut head).ok()?;
+            (&head[12..16] == b"IHDR").then_some(())?;
+            let w = u32::from_be_bytes(head[16..20].try_into().ok()?);
+            let h = u32::from_be_bytes(head[20..24].try_into().ok()?);
+            Some((w, h))
+        }
+        Kind::Webp => {
+            let mut head = [0u8; WEBP_HEAD];
+            file.seek(SeekFrom::Start(0)).ok()?;
+            let read = file.read(&mut head).ok()?;
+            let head = &head[..read];
+            let le24 = |at: usize| -> Option<u32> {
+                let b = head.get(at..at + 3)?;
+                Some(u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16)
+            };
+            match head.get(12..16)? {
+                b"VP8 " => {
+                    // Frame tag (3 bytes), start code 9D 01 2A, then 14 bits each.
+                    (head.get(23..26)? == [0x9D, 0x01, 0x2A]).then_some(())?;
+                    let w = u32::from(u16::from_le_bytes([*head.get(26)?, *head.get(27)?]) & 0x3FFF);
+                    let h = u32::from(u16::from_le_bytes([*head.get(28)?, *head.get(29)?]) & 0x3FFF);
+                    Some((w, h))
+                }
+                b"VP8L" => {
+                    (*head.get(20)? == 0x2F).then_some(())?;
+                    let bits = u32::from_le_bytes(head.get(21..25)?.try_into().ok()?);
+                    Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
+                }
+                b"VP8X" => Some((le24(24)? + 1, le24(27)? + 1)),
+                _ => None,
+            }
+        }
+        Kind::Jpeg => {
+            let mut at = 2u64;
+            for _ in 0..MAX_JPEG_SEGMENTS {
+                let mut marker = [0u8; 2];
+                if at + 4 > len
+                    || file.seek(SeekFrom::Start(at)).is_err()
+                    || file.read_exact(&mut marker).is_err()
+                    || marker[0] != 0xFF
+                {
+                    return None;
+                }
+                let mut size = [0u8; 2];
+                file.read_exact(&mut size).ok()?;
+                let size = u64::from(u16::from_be_bytes(size));
+                if size < 2 {
+                    return None;
+                }
+                // A start of frame: C0..CF but the tables (C4, C8, CC).
+                if (0xC0..=0xCF).contains(&marker[1]) && !matches!(marker[1], 0xC4 | 0xC8 | 0xCC)
+                {
+                    let mut frame = [0u8; 5];
+                    file.read_exact(&mut frame).ok()?;
+                    let h = u32::from(u16::from_be_bytes([frame[1], frame[2]]));
+                    let w = u32::from(u16::from_be_bytes([frame[3], frame[4]]));
+                    return Some((w, h));
+                }
+                // The scan comes before any frame: the header never said.
+                if marker[1] == 0xDA {
+                    return None;
+                }
+                at += 2 + size;
+            }
+            None
+        }
+    }
+}
+
+/// Whether a size is within the caps (0 caps: anything goes; a size of 0: never).
+fn size_ok(caps: &PictureCaps, size: Option<(u32, u32)>) -> bool {
+    if caps.max_side == 0 && caps.max_pixels == 0 {
+        return true;
+    }
+    let Some((w, h)) = size else {
+        return false;
+    };
+    w > 0
+        && h > 0
+        && w <= caps.max_side
+        && h <= caps.max_side
+        && u64::from(w) * u64::from(h) <= caps.max_pixels
 }
 
 /// What a picture's first bytes say it is.
@@ -281,7 +385,13 @@ pub struct Pictures {
     asking: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// (downloading now, waiting).
     load: Mutex<(usize, usize)>,
-    failed: Mutex<HashMap<String, Instant>>,
+    /// Pictures that failed: when, and how many times in a row (the wait grows with it).
+    failed: Mutex<HashMap<String, (Instant, usize)>>,
+    /// How long a failed picture is not asked again: one entry per strike, the last one
+    /// repeats. `[FAILED_FOR]` for the pictures of `game.media`.
+    fail_steps: Vec<Duration>,
+    /// File stems the trim must keep (the pictures a pass is working on).
+    pinned: Mutex<std::collections::HashSet<String>>,
     /// When each picture's last "try again" went out.
     retried: Mutex<HashMap<String, Instant>>,
     /// See [`RETRY_EVERY`] (tests shorten it).
@@ -316,6 +426,8 @@ impl Pictures {
             asking: Mutex::new(HashMap::new()),
             load: Mutex::new((0, 0)),
             failed: Mutex::new(HashMap::new()),
+            fail_steps: vec![FAILED_FOR],
+            pinned: Mutex::new(std::collections::HashSet::new()),
             retried: Mutex::new(HashMap::new()),
             retry_every: RETRY_EVERY,
             trimming: Mutex::new(()),
@@ -329,8 +441,30 @@ impl Pictures {
         }
     }
 
+    /// How long a failed picture waits before it is asked again: `steps[n]` after the
+    /// n+1st failure in a row, the last step for every one after. At least one step.
+    pub fn with_failure_steps(mut self, steps: &[Duration]) -> Self {
+        if !steps.is_empty() {
+            self.fail_steps = steps.to_vec();
+        }
+        self
+    }
+
+    /// The pictures (by [`Pictures::stem`]) the trim keeps whatever the cache's size says:
+    /// the set a pass is working on. Replaces the last set; an empty one frees them.
+    pub fn pin(&self, stems: std::collections::HashSet<String>) {
+        *self.pinned.lock().unwrap_or_else(|p| p.into_inner()) = stems;
+    }
+
+    /// The size on disk of the picture at `url` when it is in the cache.
+    pub fn cached_len(&self, appid: u32, url: &HttpsUrl, role: MediaSize) -> Option<u64> {
+        self.cached(appid, url, role)
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+    }
+
     /// `<appid>-<16 hex of the URL's hash>`: the same URL is the same file.
-    fn stem(appid: u32, url: &HttpsUrl) -> String {
+    pub fn stem(appid: u32, url: &HttpsUrl) -> String {
         let hash = blake3::hash(url.as_str().as_bytes()).to_hex();
         format!("{appid}-{}", &hash.as_str()[..HASH_CHARS])
     }
@@ -485,23 +619,33 @@ impl Pictures {
     }
 
     fn recently_failed(&self, key: &str) -> bool {
-        let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
-        match failed.get(key) {
-            Some(at) if at.elapsed() < FAILED_FOR => true,
-            Some(_) => {
-                failed.remove(key);
-                false
-            }
-            None => false,
-        }
+        let failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        failed
+            .get(key)
+            .is_some_and(|(at, strikes)| at.elapsed() < self.wait_after(*strikes))
     }
 
+    /// The wait after `strikes` failures in a row.
+    fn wait_after(&self, strikes: usize) -> Duration {
+        let at = strikes.saturating_sub(1).min(self.fail_steps.len() - 1);
+        self.fail_steps[at]
+    }
+
+    /// Notes a failure. The table keeps at most [`MAX_FAILED`] pictures: a new one past
+    /// that takes the place of the one that failed longest ago, only that one.
     fn remember_failure(&self, key: &str) {
         let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
-        if failed.len() >= MAX_FAILED {
-            failed.clear();
+        let strikes = failed.get(key).map_or(0, |(_, n)| *n);
+        if strikes == 0 && failed.len() >= MAX_FAILED {
+            let oldest = failed
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                failed.remove(&oldest);
+            }
         }
-        failed.insert(key.to_owned(), Instant::now());
+        failed.insert(key.to_owned(), (Instant::now(), strikes.saturating_add(1)));
     }
 
     /// Counts an ask as waiting; `net.rate_limited` when [`MAX_WAITING`]
@@ -573,6 +717,16 @@ impl Pictures {
             let _ = dir.remove_file(&draft);
             return Err(NotKept::source("media.cut_short"));
         }
+        // The size the file's own header gives, where a size is asked for.
+        if !size_ok(
+            &self.caps,
+            dir.open_file(&draft)
+                .ok()
+                .and_then(|mut f| image_size(kind, &mut f, written)),
+        ) {
+            let _ = dir.remove_file(&draft);
+            return Err(NotKept::source("media.too_many_pixels"));
+        }
         let name = format!("{key}.{}", kind.extension());
         if dir.rename_file(&draft, &name).is_err() {
             let _ = dir.remove_file(&draft);
@@ -596,6 +750,11 @@ impl Pictures {
             return;
         };
         let keep_name = keep.and_then(|p| p.file_name()).and_then(|n| n.to_str());
+        let pinned = self
+            .pinned
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let now = SystemTime::now();
         let mut files = Vec::new();
         for entry in entries.iter().filter(|e| e.kind == EntryKind::File) {
@@ -618,7 +777,12 @@ impl Pictures {
             if total <= self.caps.cache_bytes {
                 break;
             }
-            if Some(entry.name.as_str()) == keep_name {
+            if Some(entry.name.as_str()) == keep_name
+                || entry
+                    .name
+                    .rsplit_once('.')
+                    .is_some_and(|(stem, _)| pinned.contains(stem))
+            {
                 continue;
             }
             // In use by another program: stays, and still counts.
@@ -909,6 +1073,7 @@ mod tests {
             thumb_bytes: 100,
             full_bytes: 1000,
             cache_bytes: u64::MAX,
+            ..PictureCaps::default()
         };
         let (dir, cdn, p) = setup(caps);
         put(&cdn, U1, &jpeg(101));
@@ -1160,6 +1325,7 @@ mod tests {
             thumb_bytes: 1000,
             full_bytes: 1000,
             cache_bytes: 250,
+            ..PictureCaps::default()
         };
         let (dir, cdn, p) = setup(caps);
         let mut paths = Vec::new();
@@ -1461,6 +1627,182 @@ mod tests {
         p.load.lock().unwrap().1 = MAX_WAITING;
         let err = get(&p, MediaSize::Thumb, &numbered(2)).unwrap_err();
         assert_eq!(err.kind, codes::NET_RATE_LIMITED.kind);
+    }
+
+
+    /// A JPEG of the given size (a start of frame, then a scan).
+    fn jpeg_sized(w: u16, h: u16) -> Vec<u8> {
+        let mut v = vec![0xFF, 0xD8];
+        // A start of frame: length 11, precision 8, height, width, one component.
+        v.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8]);
+        v.extend_from_slice(&h.to_be_bytes());
+        v.extend_from_slice(&w.to_be_bytes());
+        v.extend_from_slice(&[1, 1, 0x11, 0]);
+        v.extend_from_slice(&[0xFF, 0xDA, 0, 4, 0, 0]);
+        v.extend_from_slice(&[7; 20]);
+        v.extend_from_slice(&[0xFF, 0xD9]);
+        v
+    }
+
+    fn png_sized(w: u32, h: u32) -> Vec<u8> {
+        let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        v.extend_from_slice(&w.to_be_bytes());
+        v.extend_from_slice(&h.to_be_bytes());
+        v.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        v.extend_from_slice(&PNG_END);
+        v
+    }
+
+    fn webp_chunk(chunk: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut v = b"RIFF".to_vec();
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(b"WEBP");
+        v.extend_from_slice(chunk);
+        v.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        v.extend_from_slice(payload);
+        let size = (v.len() - 8) as u32;
+        v[4..8].copy_from_slice(&size.to_le_bytes());
+        v
+    }
+
+    fn webp_sized(kind: &str, w: u32, h: u32) -> Vec<u8> {
+        match kind {
+            "vp8" => {
+                let mut p = vec![0, 0, 0, 0x9D, 0x01, 0x2A];
+                p.extend_from_slice(&(w as u16).to_le_bytes());
+                p.extend_from_slice(&(h as u16).to_le_bytes());
+                p.extend_from_slice(&[0; 8]);
+                webp_chunk(b"VP8 ", &p)
+            }
+            "vp8l" => {
+                let bits = (w - 1) | ((h - 1) << 14);
+                let mut p = vec![0x2F];
+                p.extend_from_slice(&bits.to_le_bytes());
+                p.extend_from_slice(&[0; 8]);
+                webp_chunk(b"VP8L", &p)
+            }
+            _ => {
+                let mut p = vec![0, 0, 0, 0];
+                p.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
+                p.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
+                p.extend_from_slice(&[0; 8]);
+                webp_chunk(b"VP8X", &p)
+            }
+        }
+    }
+
+    fn sized_caps() -> PictureCaps {
+        PictureCaps {
+            max_side: 4096,
+            max_pixels: 16_000_000,
+            ..PictureCaps::default()
+        }
+    }
+
+    #[test]
+    fn the_size_comes_from_the_files_own_header_and_a_big_one_is_refused() {
+        let (dir, cdn, p) = setup(sized_caps());
+        let cases: Vec<(&str, Vec<u8>, bool)> = vec![
+            ("a", jpeg_sized(1920, 1080), true),
+            ("b", jpeg_sized(4096, 3900), true),
+            ("c", jpeg_sized(4097, 100), false),
+            ("d", jpeg_sized(4000, 4000), true),
+            ("e", jpeg_sized(60000, 60000), false),
+            ("f", jpeg_sized(0, 100), false),
+            ("g", png_sized(1200, 1600), true),
+            ("h", png_sized(5000, 10), false),
+            ("i", png_sized(u32::MAX, u32::MAX), false),
+            ("j", webp_sized("vp8", 1200, 800), true),
+            ("k", webp_sized("vp8l", 1200, 800), true),
+            ("l", webp_sized("vp8x", 1200, 800), true),
+            ("m", webp_sized("vp8l", 16384, 16384), false),
+            ("n", webp_sized("vp8x", 4097, 10), false),
+            // No header that says: the old test JPEG has no frame, so it is not taken.
+            ("o", jpeg(80), false),
+        ];
+        for (name, body, ok) in &cases {
+            let raw = format!("https://shared.akamai.steamstatic.com/a/{name}.img");
+            put(&cdn, &raw, body);
+            let got = get(&p, MediaSize::Full, &raw);
+            assert_eq!(got.is_ok(), *ok, "{name}");
+        }
+        // Nothing refused is left behind, not even a draft.
+        let left = names(dir.path());
+        assert_eq!(left.len(), cases.iter().filter(|c| c.2).count(), "{left:?}");
+    }
+
+    #[test]
+    fn a_picture_over_sixteen_million_pixels_is_refused_inside_the_side_limit() {
+        let caps = PictureCaps {
+            max_side: 4096,
+            max_pixels: 8_000_000,
+            ..PictureCaps::default()
+        };
+        let (_dir, cdn, p) = setup(caps);
+        put(&cdn, U1, &jpeg_sized(4000, 3000));
+        assert!(get(&p, MediaSize::Full, U1).is_err());
+        put(&cdn, &numbered(2), &jpeg_sized(3000, 2000));
+        assert!(get(&p, MediaSize::Full, &numbered(2)).is_ok());
+    }
+
+    #[test]
+    fn a_failure_waits_longer_each_time_and_the_table_gives_up_one_place_at_a_time() {
+        let steps = [
+            Duration::from_millis(30),
+            Duration::from_millis(90),
+            Duration::from_secs(3600),
+        ];
+        let (_dir, _cdn, p) = setup(PictureCaps::default());
+        let p = p.with_failure_steps(&steps);
+        assert!(!p.recently_failed("a"));
+        p.remember_failure("a");
+        assert!(p.recently_failed("a"));
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(!p.recently_failed("a"), "the first wait is over");
+        p.remember_failure("a");
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(p.recently_failed("a"), "the second wait is longer");
+        std::thread::sleep(Duration::from_millis(70));
+        assert!(!p.recently_failed("a"));
+        p.remember_failure("a");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(p.recently_failed("a"), "the third is an hour");
+        // A full table: a new picture takes the place of the oldest one only.
+        let (_dir, _cdn, q) = setup(PictureCaps::default());
+        let q = q.with_failure_steps(&[Duration::from_secs(3600)]);
+        for n in 0..MAX_FAILED {
+            q.remember_failure(&format!("k{n}"));
+        }
+        q.remember_failure("new");
+        assert!(q.recently_failed("new"));
+        assert!(!q.recently_failed("k0"), "the oldest went");
+        assert!(q.recently_failed("k1") && q.recently_failed(&format!("k{}", MAX_FAILED - 1)));
+        assert_eq!(q.failed.lock().unwrap().len(), MAX_FAILED);
+    }
+
+    #[test]
+    fn the_trim_never_takes_a_picture_that_is_pinned() {
+        let caps = PictureCaps {
+            cache_bytes: 100,
+            ..PictureCaps::default()
+        };
+        let (dir, cdn, p) = setup(caps);
+        let mut urls = Vec::new();
+        for n in 1..=4u32 {
+            let raw = numbered(n);
+            put(&cdn, &raw, &jpeg(80));
+            urls.push(url(&raw));
+        }
+        let first = get(&p, MediaSize::Full, &numbered(1)).unwrap();
+        p.pin(std::iter::once(Pictures::stem(7, &urls[0])).collect());
+        for n in 2..=4u32 {
+            get(&p, MediaSize::Full, &numbered(n)).unwrap();
+        }
+        assert!(first.exists(), "pinned: kept past the cap");
+        p.pin(std::collections::HashSet::new());
+        p.trim(None);
+        assert!(!first.exists(), "unpinned: the oldest goes");
+        let _ = dir;
     }
 
     #[test]
