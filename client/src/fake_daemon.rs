@@ -879,7 +879,11 @@ const PICTURES: &[(&str, Option<&str>, Option<&str>)] = &[
     ("steam-900003", Some("moss-hero.jpg"), None),
     ("steam-900005", None, Some("saltwind-logo.png")),
     // Epic's wide picture (16:9) as the hero, no logo (its catalog cache has none).
-    ("epic-willowpass-5c0f3a9d1e2b4c67", Some("epic-wide.jpg"), None),
+    (
+        "epic-willowpass-5c0f3a9d1e2b4c67",
+        Some("epic-wide.jpg"),
+        None,
+    ),
 ];
 
 /// The hero and the logo of a made-up game (`game.get`): paths in the `ASOBIA_FAKE_COVERS`
