@@ -170,7 +170,8 @@ Item {
             id: highlight
             readonly property int index: row.match.length > 0
                                          ? row.title.toLocaleLowerCase().indexOf(row.match.toLocaleLowerCase()) : -1
-            visible: index >= 0 && matched.advanceWidth > 0
+            // The match is drawn on the first line only (a wrapped title has none).
+            visible: index >= 0 && matched.advanceWidth > 0 && titleText.lineCount === 1
             x: Math.min(before.advanceWidth, titleText.width) - 2
             y: titleText.y + (titleText.height - height) / 2
             width: Math.min(matched.advanceWidth, titleText.width - x) + 4
@@ -183,6 +184,9 @@ Item {
             width: parent.width
             role: "titleMedium"
             text: row.title
+            // A longer language's title takes a second line before it is cut.
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
             elide: Text.ElideRight
         }
         M3Text {

@@ -1396,8 +1396,8 @@
             <translation>Твои файлы уже такие же, как в этой копии.</translation>
         </message>
         <message id="saves.plan_text">
-            <source>I&apos;ll replace %1, add %2 and remove %3 file(s). First I&apos;ll make a copy of the saves as they are now, so you can always undo it.</source>
-            <translation>Заменю файлов: %1, добавлю: %2, уберу: %3. Сначала сделаю копию сохранений как они есть сейчас, так что всё можно будет отменить.</translation>
+            <source>Files: %1 to replace, %2 to add, %3 to remove. First I'll make a copy of the saves as they are now, so you can always undo it.</source>
+            <translation>Файлов: заменить %1, добавить %2, убрать %3. Сначала сделаю копию сохранений как они есть сейчас, так что всё можно будет отменить.</translation>
         </message>
         <message id="saves.plan_client_owned" numerus="yes">
             <source>I don&apos;t touch %n file(s) in Steam&apos;s own folder: Steam Cloud brings those back.</source>
@@ -1862,6 +1862,34 @@
                 <numerusform>%n трейлера</numerusform>
                 <numerusform>%n трейлеров</numerusform>
             </translation>
+        </message>
+        <message id="format.pattern.date">
+            <source>d MMMM</source>
+            <translation>d MMMM</translation>
+        </message>
+        <message id="format.pattern.date_year">
+            <source>d MMMM yyyy</source>
+            <translation>d MMMM yyyy</translation>
+        </message>
+        <message id="format.pattern.weekday_date">
+            <source>dddd, d MMMM</source>
+            <translation>dddd, d MMMM</translation>
+        </message>
+        <message id="format.pattern.weekday_date_year">
+            <source>dddd, d MMMM yyyy</source>
+            <translation>dddd, d MMMM yyyy</translation>
+        </message>
+        <message id="format.pattern.weekday_short_date">
+            <source>ddd, d MMMM</source>
+            <translation>ddd, d MMMM</translation>
+        </message>
+        <message id="format.pattern.weekday_short_date_year">
+            <source>ddd, d MMMM yyyy</source>
+            <translation>ddd, d MMMM yyyy</translation>
+        </message>
+        <message id="format.pattern.date_time">
+            <source>%1, %2</source>
+            <translation>%1, %2</translation>
         </message>
     </context>
 </TS>

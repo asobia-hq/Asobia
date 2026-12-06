@@ -80,7 +80,33 @@ Item {
 
     // ASOBIA_SMOKE_SHOT=<file.png>: also save what the window shows (rendered offscreen),
     // with `suffix` added before ".png".
+    // The text audit of the pseudo-language (ASOBIA_LANG=pseudo, qml/TextAudit.qml): every
+    // picture the walk takes is also a moment to read the window's texts, so the audit sees
+    // every page and sheet the walk opens. Words that are the fake daemon's data are not the
+    // window's.
+    readonly property bool pseudo: backend.env("ASOBIA_LANG") === "pseudo"
+    TextAudit {
+        id: textAudit
+        log: line => smoke.backend.log(line)
+        // The fake daemon's games, accounts and store text (src/fake_daemon.rs, fake_tabs.rs),
+        // programs and licenses, the languages' own names, a key hint.
+        data: ["Steam", "Asobia", "Lantern Tide", "Paper Comet", "Saltwind", "Quiet Orbit", "Clockwork",
+               "Hollow Bell", "Moss and Iron", "Ninth Lighthouse", "Starfall", "Ember Tide", "Kitsune", "Mori",
+               "made-up", "Made-up", "Paper Lantern Works", "Adventure", "Indie", "Cozy", "Windows 1",
+               "Processor", "Memory", "Graphics", "GB RAM", "LGPL", "OFL", "Apache", "FFmpeg", "Roboto",
+               "Material", "Ctrl+", "English", "Espa", "Portugu", "Deutsch", "Fran"]
+        dataPatterns: [/^((Mon|Tues?|Wed(nes)?|Thu(rs)?|Fri|Sat(ur)?|Sun)[a-z]*,? )?(\d{1,2} )?(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(,? \d{4})?$/,
+                       /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/]
+    }
+    function auditText(state) {
+        const name = state === "" ? "-main" : state
+        const hard = textAudit.run(shell.contentItem, name)
+        check("i18n text " + name + " (" + hard + " hard findings)", hard === 0)
+    }
+
     function shot(suffix) {
+        if (pseudo)
+            auditText(suffix)
         const path = backend.env("ASOBIA_SMOKE_SHOT")
         if (path !== "")
             shell.contentItem.grabToImage(r => r.saveToFile(path.replace(/\.png$/, suffix + ".png")))

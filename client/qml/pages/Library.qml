@@ -410,6 +410,7 @@ Item {
                 width: parent.width
                 spacing: 12
                 ButtonGroup {
+                    maxWidth: controls.width
                     options: [
                         //% "By name"
                         { icon: "sort_by_alpha", label: qsTrId("library.sort.name") },

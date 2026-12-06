@@ -217,7 +217,7 @@ Item {
             return qsTrId("format.today")
         if (key === dayKey(addDays(now, -1)))
             return qsTrId("format.yesterday")
-        return capital(d.toLocaleDateString(Qt.locale(), d.getFullYear() === now.getFullYear() ? "dddd, d MMMM" : "dddd, d MMMM yyyy"))
+        return capital(Format.date(d, "long", d.getFullYear() !== now.getFullYear()))
     }
     // One session's line: when it ran, or since when it runs.
     function span(s) {
@@ -237,8 +237,7 @@ Item {
         if (!day)
             return ""
         const d = new Date(day.t)
-        const date = capital(d.toLocaleDateString(Qt.locale(), d.getFullYear() === today.getFullYear()
-                                                  ? "ddd, d MMMM" : "ddd, d MMMM yyyy"))
+        const date = capital(Format.date(d, "short", d.getFullYear() !== today.getFullYear()))
         if (day.n === 0 && day.s <= 0)
             //% "%1: no play"
             return qsTrId("game.history.day_none").arg(date)
@@ -927,6 +926,9 @@ Item {
                 widthAxis: 108
                 color: Theme.primary
                 text: stat.value
+                // A longer unit makes the number a little smaller, never cut.
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 14
                 elide: Text.ElideRight
                 Accessible.ignored: true
             }

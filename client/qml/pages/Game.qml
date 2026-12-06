@@ -65,10 +65,18 @@ FocusScope {
     // wants to see first), any other on History (nothing to say about it yet).
     property string tab: ""
     readonly property string shownTab: tab !== "" ? tab : (game && game.provider === "steam" ? "about" : "history")
-    // The language the store's text is asked in: the one the window speaks.
+    // The language the store's text is asked in: the one the window speaks, as a language tag
+    // ("de", "pt-BR"). A language the window has no words in reads as English, as the window's
+    // own words do. Only Chinese, Spanish and Portuguese keep their region: Steam has two
+    // texts for each (simplified and traditional, Spain's and Latin America's, Portugal's and
+    // Brazil's), and the daemon picks by it.
     readonly property string tabLang: {
         const chosen = shell && shell.prefs ? shell.prefs.language : ""
-        return (chosen !== "" ? chosen : Qt.locale().name).toLowerCase().indexOf("ru") === 0 ? "ru" : "en"
+        const tag = (chosen !== "" ? chosen : Qt.locale().name).replace("_", "-")
+        const primary = tag.split("-")[0].toLowerCase()
+        if (["zh", "es", "pt"].indexOf(primary) >= 0)
+            return tag
+        return ["ru", "de", "fr", "ja", "ko"].indexOf(primary) >= 0 ? primary : "en"
     }
     // Each ask of the daemon made by the tabs (the smoke test: none while the page is closed).
     property int tabAsks: 0

@@ -15,6 +15,7 @@ use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 const QML_FILES: &[&str] = &[
     "qml/Main.qml",
     "qml/Smoke.qml",
+    "qml/TextAudit.qml",
     "qml/VideoBench.qml",
     "qml/pages/Library.qml",
     "qml/pages/Game.qml",
@@ -56,8 +57,11 @@ const QML_FILES: &[&str] = &[
     "qml/SmokeTabs.qml",
 ];
 
-/// One `.ts` file per language; each becomes `asobia_<lang>.qm` under `:/i18n`.
-const LANGUAGES: &[&str] = &["en", "ru"];
+/// One `.ts` file per language; each becomes `asobia_<lang>.qm` under `:/i18n`. The names are
+/// Qt locale names, and the same codes the language setting stores (`ui.language`, the daemon's
+/// allowlist in `crates/asobia-rpc/src/methods/settings.rs`). Everything but `en` and `ru` is
+/// a machine draft that needs a native speaker's review (`README.md`, "Translations").
+const LANGUAGES: &[&str] = &["en", "ru", "zh_CN", "es", "pt_BR", "de", "fr", "ja", "ko"];
 
 /// Sizes of the logo PNGs (`assets/logo/icon/asobia-<size>.png`, made by
 /// `assets/logo/build-ico.py`); each goes to `:/icons/asobia-<size>.png` for the window icon.
@@ -165,12 +169,139 @@ fn compile_translations() -> PathBuf {
         }
         entries.push_str(&format!("    <file>{qm_name}</file>\n"));
     }
+    // The pseudo-language, made from the English file: for the smoke test's text audit, never
+    // a choice in the window (`ASOBIA_LANG=pseudo` only).
+    let pseudo_ts = out_dir.join("asobia_pseudo.ts");
+    let english = match std::fs::read_to_string("i18n/asobia_en.ts") {
+        Ok(text) => text,
+        Err(e) => panic!("cannot read i18n/asobia_en.ts: {e}"),
+    };
+    if let Err(e) = std::fs::write(&pseudo_ts, pseudo_ts_from(&english)) {
+        panic!("cannot write {}: {e}", pseudo_ts.display());
+    }
+    let status = Command::new(&lrelease)
+        .args(["-idbased", "-silent"])
+        .arg(&pseudo_ts)
+        .arg("-qm")
+        .arg(out_dir.join("asobia_pseudo.qm"))
+        .status();
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(s) => panic!("lrelease failed on the pseudo-language: {s}"),
+        Err(e) => panic!("cannot run lrelease ({}): {e}", lrelease.display()),
+    }
+    entries.push_str("    <file>asobia_pseudo.qm</file>\n");
     let qrc = out_dir.join("i18n.qrc");
     let text = format!("<RCC>\n  <qresource prefix=\"/i18n\">\n{entries}  </qresource>\n</RCC>\n");
     if let Err(e) = std::fs::write(&qrc, text) {
         panic!("cannot write {}: {e}", qrc.display());
     }
     qrc
+}
+
+/// The English `.ts` with every translation turned into pseudo-text (see `pseudo`).
+fn pseudo_ts_from(english: &str) -> String {
+    let mut out = String::with_capacity(english.len() * 2);
+    // The date patterns (`format.pattern.*`) are Qt format strings, not words: they stay as
+    // they are, or the pseudo-language would have no dates.
+    let mut keep = false;
+    for line in english.lines() {
+        if line.contains("<message id=") {
+            keep = line.contains("id=\"format.pattern.");
+        }
+        let mut rest = line;
+        // `lupdate` writes each translation on one line: `<translation>text</translation>` or
+        // `<numerusform>text</numerusform>`.
+        let mut done = false;
+        let tags: &[&str] = if keep {
+            &[]
+        } else {
+            &["translation", "numerusform"]
+        };
+        for tag in tags {
+            let close = format!("</{tag}>");
+            let open_at = rest.find(&format!("<{tag}"));
+            let close_at = rest.rfind(&close);
+            if let (Some(open_at), Some(close_at)) = (open_at, close_at)
+                && let Some(gt) = rest[open_at..].find('>')
+                && open_at + gt < close_at
+            {
+                let text_at = open_at + gt + 1;
+                out.push_str(&rest[..text_at]);
+                out.push_str(&pseudo(&rest[text_at..close_at]));
+                out.push_str(&rest[close_at..]);
+                done = true;
+                break;
+            }
+            rest = line;
+        }
+        if !done {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Pseudo-text for one translation (the text of the XML element, entities still escaped):
+/// every letter that has an accented twin is replaced by it, about a third of the length is
+/// added as `~~~` words, and the whole is bracketed: `[Ĥéļļö ŵöŕļð ~~~]`. Placeholders (`%1`,
+/// `%n`, `%L1`) and entities (`&amp;`) pass unchanged. Why: the smoke test's text audit
+/// (`qml/TextAudit.qml`) finds a hard-coded string by its missing bracket, clipped text by its
+/// missing end, and a layout that cannot take a longer language by the extra third.
+fn pseudo(text: &str) -> String {
+    const FROM: &str = "aceghijklnorstuwyzACDEGHIJKLNORSTUWYZd";
+    const TO: &str = "åçéğĥíĵķļñöŕšţüŵýžÅÇÐÉĞĤÍĴĶĻÑÖŔŠŢÜŴÝŽð";
+    let from: Vec<char> = FROM.chars().collect();
+    let to: Vec<char> = TO.chars().collect();
+    let chars: Vec<char> = text.chars().collect();
+    let mut body = String::new();
+    let mut shown = 0usize;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '&'
+            && let Some(end) = chars[i..].iter().position(|&x| x == ';')
+        {
+            body.extend(&chars[i..=i + end]);
+            shown += 1;
+            i += end + 1;
+        } else if c == '%' {
+            // `%1`, `%L1`, `%n`: kept whole.
+            let mut j = i + 1;
+            if chars.get(j) == Some(&'L') {
+                j += 1;
+            }
+            if chars
+                .get(j)
+                .is_some_and(|x| x.is_ascii_digit() || *x == 'n')
+            {
+                j += 1;
+            }
+            body.extend(&chars[i..j]);
+            shown += 2;
+            i = j;
+        } else {
+            match from.iter().position(|&x| x == c) {
+                Some(at) => body.push(to[at]),
+                None => body.push(c),
+            }
+            shown += 1;
+            i += 1;
+        }
+    }
+    let mut extra = (shown * 35).div_ceil(100).max(1);
+    body.push(' ');
+    while extra > 0 {
+        let word = extra.min(4);
+        body.push_str(&"~".repeat(word));
+        extra -= word;
+        if extra > 0 {
+            body.push(' ');
+            extra -= 1;
+        }
+    }
+    format!("[{body}]")
 }
 
 /// Copies the logo PNGs into `OUT_DIR` and writes a `.qrc` file that puts them under

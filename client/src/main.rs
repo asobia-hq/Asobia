@@ -177,6 +177,13 @@ pub fn log(message: &str) {
 
 static START_LANGUAGE: OnceLock<String> = OnceLock::new();
 
+/// The window's own languages: the codes the language setting stores (`ui.language`, besides
+/// "system"), which are also the names of `i18n/asobia_<code>.ts`. "pseudo" is the smoke
+/// test's accented test language (`build.rs`), not a choice for people.
+pub const LANGUAGES: [&str; 10] = [
+    "en", "ru", "zh_CN", "es", "pt_BR", "de", "fr", "ja", "ko", "pseudo",
+];
+
 /// The language the window starts in: `ASOBIA_LANG`, else the language the window showed
 /// last time (`look_cache`), else "" (the system's).
 pub fn start_language() -> &'static str {
@@ -188,7 +195,7 @@ pub fn start_language() -> &'static str {
         look_cache::read()
             .get("ui.language")
             .and_then(serde_json::Value::as_str)
-            .filter(|lang| matches!(*lang, "en" | "ru"))
+            .filter(|lang| LANGUAGES.contains(lang))
             .unwrap_or_default()
             .to_owned()
     })
