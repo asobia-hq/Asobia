@@ -230,8 +230,15 @@ the subset is made again with them.
 ### Saves
 
 The rail's Saves (`pages/Saves.qml`, `src/saves_link.rs`, protocol 1.6, feature `saves`):
-every game with copies, newest first, with how many copies and how big the newest is. A game
-opens in place (one at a time) with where its saves are, each place in words ("Documents ›
+every game with copies, newest first, with its cover standing up (its two tones and first
+letter without one), how many copies and how big the newest is. Laid out as Material 3's
+list-detail (kit `PaneLayout` with `fixedFirst`): the games are a fixed pane on the leading side
+(360 or 412 px), the chosen game's detail the flexible pane beside it, each scrolling on its
+own; a game is always chosen (the first at first), marked in the list (Up and Down choose
+another), and its name heads the detail, level with the first game, with the detail's section
+heads a step quieter. When the detail would be narrower than `Theme.panePrimaryMin` (a window
+under about 1150 px, or the rail open), the page is one column instead, and a game opens in
+place (one at a time). Either way the game shows where its saves are, each place in words ("Documents ›
 My Games › ...") with who said so ("from Steam Cloud", "from the ludusavi list", "set by
 you"; the ludusavi list names PCGamingWiki and its licence), and its copies: when and why
 (before playing, after playing, before putting a copy back...), files and size, Pin, and Put

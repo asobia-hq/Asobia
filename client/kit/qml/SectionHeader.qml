@@ -3,6 +3,8 @@ import QtQuick
 // The head of a section of a list (a settings page): the section's icon on an M3 Expressive
 // shape, a headline and an optional sentence under it. `active` (the section in view, say)
 // turns the shape a little and blends it towards `activeShape` on the spatial spring.
+// `quiet`: a step down (title large in its own weight, a smaller shape), for sections under a
+// heading of their own (a game's name in a detail pane), so they never speak louder than it.
 Item {
     id: header
 
@@ -12,6 +14,7 @@ Item {
     property string title: ""
     property string supporting: ""
     property bool active: false
+    property bool quiet: false
     readonly property alias titleItem: titleText
 
     implicitHeight: Math.max(mark.height, texts.height) + 16
@@ -28,8 +31,8 @@ Item {
     Item {
         id: mark
         y: 4
-        width: 48
-        height: 48
+        width: header.quiet ? 40 : 48
+        height: width
         MorphShape {
             anchors.fill: parent
             from: header.shape
@@ -54,8 +57,8 @@ Item {
         M3Text {
             id: titleText
             width: parent.width
-            role: "headlineSmall"
-            weight: Theme.weightEmptyTitle
+            role: header.quiet ? "titleLarge" : "headlineSmall"
+            weight: header.quiet ? -1 : Theme.weightEmptyTitle
             widthAxis: 108
             text: header.title
             elide: Text.ElideRight

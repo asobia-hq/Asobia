@@ -12,6 +12,8 @@ Column {
 
     // { rules: [{ rule, sources }], steam_partial }, null until known.
     property var places: null
+    // Its section head a step down (under a heading of its own: the Saves page's detail).
+    property bool quiet: false
     readonly property bool fromLudusavi: places !== null
                                          && places.rules.some(r => r.sources.indexOf("ludusavi") >= 0)
 
@@ -19,6 +21,7 @@ Column {
 
     SectionHeader {
         width: parent.width
+        quiet: where.quiet
         icon: "folder_open"
         //% "Where the saves are"
         title: qsTrId("saves.where")
