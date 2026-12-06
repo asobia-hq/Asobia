@@ -64,6 +64,7 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
 
     let mut copies: BTreeMap<u32, CopyRecord> = BTreeMap::new();
     let found = manifests_by_app(host, &libraries, &mut issues);
+    let incomplete = !found.complete;
     for (appid, found_in) in found.by_app {
         let broken = found.broken_where_listed.contains(&appid);
         if let Some(record) = pick_installed_copy(&shared, appid, found_in, broken, &mut issues) {
@@ -82,8 +83,9 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
         store_user_ids: user_ids.values,
         accounts_left_out: user_ids.left_out,
         health: ProviderHealth::from_issues(issues.into_vec()),
-        // Steam keeps marking unseen copies removed after any scan that worked.
-        incomplete: false,
+        // A library that could not be listed, or a manifest the host could not read:
+        // the caller must not take the games it did not see as gone.
+        incomplete,
     }
 }
 
@@ -94,6 +96,9 @@ struct FoundManifests<'l> {
     /// Apps whose manifest in the library that lists them is there but
     /// could not be read or trusted (an issue already names them).
     broken_where_listed: BTreeSet<u32>,
+    /// Every reachable library was listed and its manifests read (see
+    /// `LibraryManifests::complete`).
+    complete: bool,
 }
 
 /// The manifests of every reachable library. An app a library lists
@@ -106,9 +111,11 @@ fn manifests_by_app<'l>(
     let mut out = FoundManifests {
         by_app: BTreeMap::new(),
         broken_where_listed: BTreeSet::new(),
+        complete: true,
     };
     for library in libraries.iter().filter(|l| l.reachable) {
         let found = read_manifests(host, library, issues);
+        out.complete &= found.complete;
         for &appid in library.listed_apps.difference(&found.files) {
             let subject = library.subject(&format!("steamapps/appmanifest_{appid}.acf"));
             issues.push(Issue::new(IssueKind::Missing, subject).for_game(game(appid)));

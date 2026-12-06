@@ -145,8 +145,10 @@ game must never disappear without a word, so every file or entry the
 provider skipped is an issue. A scan that could not look at every entry
 whole (a file the host could not read, garbage, more entries than a limit)
 also says `incomplete: true`: a copy it did not see may still be there, and
-the daemon then marks nothing removed. The Epic provider sets it; Steam's
-scans do not yet.
+the daemon then marks nothing removed. Epic sets it for a manifest it
+could not read or that reads as garbage; Steam for a library whose
+`steamapps` could not be listed or a manifest the host could not read (a
+garbage manifest of Steam's keeps its game as `unavailable` instead).
 
 | Health | Meaning |
 |---|---|
