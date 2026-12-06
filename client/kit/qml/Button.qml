@@ -8,7 +8,8 @@ import QtQuick.Shapes
 // at rest; the corners spring towards a rounded square while pressed (the Expressive shape
 // morph). `badge`
 // puts an M3 badge on the top right corner (a count, say); empty hides it. Disabled
-// (`enabled: false`) it greys out in the M3 disabled colours and takes no input.
+// (`enabled: false`) it greys out in the M3 disabled colours and takes no input; in a modal
+// dialog or sheet that is fading out after an answer it keeps the colours it had (below).
 Item {
     id: btn
 
@@ -23,6 +24,25 @@ Item {
     signal clicked()
 
     readonly property bool medium: size === "medium"
+
+    // A modal dialog or sheet turns its controls off the moment it closes (`enabled: open`), so
+    // a click on the way out does nothing; its buttons still look as they did while it was
+    // open until it has faded out. Greyed out, the main button read as unavailable as the
+    // dialog left (the design review, 06.12.2026). `_modal`: the dialog or sheet the button
+    // stands in, if any; `_enabledOpen`: whether it was enabled while that stood open.
+    property Item _modal: null
+    property bool _enabledOpen: true
+    readonly property bool looksEnabled: enabled || (_modal !== null && _modal.modalClosing && _enabledOpen)
+    onEnabledChanged: if (_modal === null || _modal.open) _enabledOpen = enabled
+    Component.onCompleted: {
+        for (let p = parent; p; p = p.parent) {
+            if (p.modalClosing !== undefined) {
+                _modal = p
+                break
+            }
+        }
+        _enabledOpen = enabled
+    }
     // M3 paddings: 24 at the sides (16 before an icon); a text button 12 (16 after an icon).
     // Medium: 24, and 28 after the label.
     readonly property real leading: medium ? 24 : (variant === "text" ? 12 : (icon !== "" ? 16 : 24))
@@ -38,7 +58,7 @@ Item {
     Accessible.onPressAction: if (btn.enabled) btn.clicked()
 
     readonly property color containerColor: {
-        if (!enabled)
+        if (!looksEnabled)
             return variant === "text" ? "transparent" : Theme.alpha(Theme.contentSurface, 0.10)
         if (variant === "filled")
             return Theme.primary
@@ -49,7 +69,7 @@ Item {
         return "transparent"
     }
     readonly property color contentColor: {
-        if (!enabled)
+        if (!looksEnabled)
             return Theme.alpha(Theme.contentSurface, 0.38)
         if (variant === "filled")
             return Theme.contentPrimary

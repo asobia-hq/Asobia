@@ -38,6 +38,8 @@ FocusScope {
 
     visible: open || fade.value > 0.002
     enabled: open
+    // Fading out after it closed: off already, but its buttons keep their look (kit Button).
+    readonly property bool modalClosing: !open && visible
 
     // What had the focus when the dialog opened, for its return when there is no returnFocus.
     property Item _focusBefore: null

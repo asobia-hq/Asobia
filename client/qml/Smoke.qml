@@ -2511,8 +2511,22 @@ import Asobia.App
                     smoke.check("launch: nothing starts before the answer",
                                 smoke.shell.playStateOf("local-0193a5e2-0001") === "idle")
                     smoke.shot("-launch-no-saves")
+                    return undefined
+                },
+                // The picture is taken on the next frame: the answer waits for it (clicked at
+                // once, the picture caught the dialog closing, its buttons greyed out).
+                300,
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
                     sawStarting = false
                     sheet.goButton.clicked()
+                    // On its way out the dialog takes no clicks, but its buttons keep their
+                    // colours (greyed out, Launch looked unavailable: the design review).
+                    smoke.check("launch: the closing question's buttons are off but keep their look",
+                                !sheet.open && !sheet.goButton.enabled && sheet.goButton.looksEnabled
+                                && sheet.cancelButton.looksEnabled)
                     return waitFor(() => {
                         sawStarting = sawStarting || smoke.shell.playStateOf("local-0193a5e2-0001") === "launching"
                         return smoke.shell.playStateOf("local-0193a5e2-0001") === "running"
@@ -2563,6 +2577,13 @@ import Asobia.App
                                 && sheet.body().indexOf("2") >= 0 && sheet.body().indexOf("Saltwind Harbor") >= 0
                                 && sheet.goButton.label === qsTrId("launch.go"))
                     smoke.shot("-launch-incomplete")
+                    return undefined
+                },
+                300,
+                () => {
+                    if (!smoke.ordinary)
+                        return undefined
+                    const sheet = smoke.shell.launchSheet
                     // The keyboard's way out: Esc keeps everything as it was.
                     Theme.keyboard = true
                     sheet.focusFirst()
@@ -4812,6 +4833,13 @@ import Asobia.App
                                     ok && sheet.mode === "no_saves" && sheet.noSavesButton.visible
                                     && sheet.noSavesButton.label === qsTrId("game.no_saves"))
                         smoke.shot("-launch-no-saves-choice")
+                    },
+                    // The picture first (it is taken on the next frame), then the answer.
+                    300,
+                    () => {
+                        if (!ready)
+                            return
+                        const sheet = shell.launchSheet
                         sawStarting = false
                         sheet.noSavesButton.clicked()
                         return waitFor(() => {
