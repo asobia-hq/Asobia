@@ -387,9 +387,13 @@ least two labels, the last not all digits; no address, port, user part,
 wildcard or path); anything else is ignored, never repaired. At most 8
 entries are read. Whoever shows what a plugin may do shows these hosts next
 to the permissions. A plugin that has none has no pictures by address. A host
-whose last label reads as a number (decimal, or `0x` and hex digits:
-`0x7f.0x1`, `1.0x1`, `127.1`) is an address in disguise and is refused, here
-and by the URL type of `asobia-net`.
+that is an IPv4 address in any notation (every dot-separated part a number,
+decimal, octal or `0x` hex, one trailing dot ignored: `0x7f.0x1`, `1.0x1`,
+`127.1`, `0x7f000001`) is refused: by `asobia_net::is_ipv4_host`, the one check,
+which the URL type of `asobia-net` and the daemon's list of a provider's hosts
+both use (the manifest type checks the shape only: `asobia-plugin` cannot see
+the network crate, which stays a leaf). A name with a number-looking label among
+names (`images.0xface`) is a name.
 
 **Before third-party plugins** (their manifests are not in the daemon's code,
 as Steam's and Epic's are), two conditions: the hosts are shown to the user

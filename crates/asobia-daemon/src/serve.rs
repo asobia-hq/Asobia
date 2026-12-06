@@ -244,8 +244,12 @@ pub fn run_with_launch(
     let recovering = Arc::clone(&launcher);
     // No picture of a store is downloaded while a game runs.
     {
-        let playing = Arc::clone(&launcher);
-        store_media.set_busy(Arc::new(move || playing.busy()));
+        // A weak hand: the launcher holds the library, the library the store media, and the
+        // store media this closure; a strong one would be a ring that is never freed.
+        let playing = Arc::downgrade(&launcher);
+        store_media.set_busy(Arc::new(move || {
+            playing.upgrade().is_some_and(|launcher| launcher.busy())
+        }));
     }
     // Taken before the first scan, so a change that lands during it is seen afterwards. The
     // scan's thread takes it: Steam may be a plugin to start first, and the channel must

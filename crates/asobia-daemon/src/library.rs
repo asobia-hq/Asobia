@@ -128,11 +128,10 @@ pub struct Library {
     /// The pictures stores publish at an address, downloaded by the daemon
     /// (`store_media.rs`); `None` until the daemon hands them in.
     store_media: RwLock<Option<Arc<StoreMedia>>>,
-    /// Tickets of the views being built, in the order the builds began, and the newest
-    /// ticket published: a build that began earlier never replaces one that began later
-    /// (its snapshot of the store is older).
-    tickets: std::sync::atomic::AtomicU64,
-    published: std::sync::atomic::AtomicU64,
+    /// One refresh at a time, from reading what a view is built of to publishing it: two
+    /// that overlapped could publish in the order opposite to the one they read the store
+    /// in, and the view would go back to an older state.
+    refreshing: Mutex<()>,
 }
 
 impl Library {
@@ -153,8 +152,7 @@ impl Library {
             save_states: RwLock::new(HashMap::new()),
             inactive: RwLock::new(std::collections::HashSet::new()),
             store_media: RwLock::new(None),
-            tickets: std::sync::atomic::AtomicU64::new(0),
-            published: std::sync::atomic::AtomicU64::new(0),
+            refreshing: Mutex::new(()),
         }
     }
 
@@ -206,6 +204,17 @@ impl Library {
                     }
                 }
             });
+    }
+
+    /// Starts again, for every provider whose pass stopped for the network switch or a game,
+    /// once pictures may be asked for (`StoreMedia::take_resumable`). Cheap when none did.
+    pub fn resume_store_media(self: &Arc<Self>) {
+        let Some(media) = self.store_media() else {
+            return;
+        };
+        for provider in media.take_resumable() {
+            self.fetch_store_media(&provider);
+        }
     }
 
     /// The pictures of each live playable installed copy of `provider`, by the copy's id in the store.
@@ -277,13 +286,17 @@ impl Library {
     /// Builds the view again from the store; returns how many games it
     /// has. The version moves only when the games changed.
     ///
-    /// Two refreshes may run at once (a scan and a pass of store pictures): the one that
-    /// began first is dropped if the other published before it did, so the view never goes
-    /// back to an older state of the store.
+    /// Refreshes take turns (the field `refreshing`): one that comes while another runs
+    /// waits, and then reads the store as it is by then, so the view published last is
+    /// always built from the newest state.
     pub fn refresh(&self) -> Result<usize, StoreError> {
-        use std::sync::atomic::Ordering;
-        // Before the state is read: whatever is read later belongs to a later ticket.
-        let ticket = self.tickets.fetch_add(1, Ordering::AcqRel) + 1;
+        self.refresh_with(&|| {})
+    }
+
+    /// [`Library::refresh`], calling `after_read` once everything the view is built of has
+    /// been read and before it is published (tests hold a refresh there).
+    pub(crate) fn refresh_with(&self, after_read: &dyn Fn()) -> Result<usize, StoreError> {
+        let _turn = self.refreshing.lock().unwrap_or_else(|p| p.into_inner());
         let host = Arc::clone(&self.host);
         let secret = match self.secret.get() {
             Some(secret) => *secret,
@@ -317,22 +330,17 @@ impl Library {
             )
         })?;
         let count = games.len();
-        self.publish(ticket, games);
+        after_read();
+        self.publish(games);
         Ok(count)
     }
 
-    /// Makes `games`, built under `ticket`, the view, unless a build that began later has
-    /// published already. The version moves only when the games changed.
-    fn publish(&self, ticket: u64, games: Vec<GameSummary>) {
-        use std::sync::atomic::Ordering;
+    /// Makes `games` the view; the version moves only when they changed.
+    fn publish(&self, games: Vec<GameSummary>) {
         let mut view = match self.view.write() {
             Ok(view) => view,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if ticket < self.published.load(Ordering::Acquire) {
-            return;
-        }
-        self.published.store(ticket, Ordering::Release);
         if view.games != games {
             *view = Arc::new(View {
                 version: view.version.wrapping_add(1),
@@ -1191,47 +1199,56 @@ mod tests {
         assert!(key("epic", &"A".repeat(64)).is_some());
     }
 
+    /// Two refreshes overlap: the first has read the store and is held before it publishes,
+    /// the store changes, the second begins. The second waits its turn, reads the new state
+    /// and publishes last: the view ends as the store is, whichever way they interleave.
     #[test]
-    fn a_view_built_from_an_older_state_never_replaces_a_newer_one() {
+    fn overlapping_refreshes_take_turns_and_the_last_view_is_the_newest_state() {
+        use std::sync::mpsc;
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
-        let library = Library::new(store, Arc::new(fake_epic(&[])));
-        let game = |title: &str| {
-            let mut g = library_test_game(title);
-            g.id = GameId(title.to_owned());
-            g
-        };
-        // Two builds begin (tickets 1 and 2); the later one publishes first.
-        library.publish(2, vec![game("new")]);
-        let version = library.view().version;
-        library.publish(1, vec![game("old")]);
-        let view = library.view();
-        assert_eq!(view.games[0].title, "new", "the older build is dropped");
-        assert_eq!(view.version, version);
-        // In order, both go in.
-        library.publish(3, vec![game("newer")]);
-        assert_eq!(library.view().games[0].title, "newer");
-    }
+        let host = fake_epic(&[("one", r"D:\Games\One")]);
+        let library = Arc::new(Library::new(store.clone(), Arc::new(host.clone())));
+        let provider = asobia_provider_epic::EpicProvider::default();
+        sync_store(&store, &provider, &host).unwrap_or_else(|e| panic!("{e}"));
 
-    fn library_test_game(title: &str) -> GameSummary {
-        GameSummary {
-            id: GameId(String::new()),
-            sort_title: title.to_owned(),
-            title: title.to_owned(),
-            provider: "epic".into(),
-            provider_name: None,
-            installed: true,
-            playtime_s: 0,
-            last_played: None,
-            cover: None,
-            seed_color: None,
-            protection: Protection::Off,
-            trailer: None,
-            accounts: Vec::new(),
-            icon: None,
-            state: PlayState::Idle,
-            hidden: false,
-        }
+        let (read_tx, read_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let first = {
+            let library = Arc::clone(&library);
+            std::thread::spawn(move || {
+                library
+                    .refresh_with(&|| {
+                        // Read one game; now wait to be released.
+                        let _ = read_tx.send(());
+                        let _ = go_rx.recv();
+                    })
+                    .unwrap_or_else(|e| panic!("{e}"))
+            })
+        };
+        read_rx.recv().unwrap_or_else(|e| panic!("{e}"));
+        // The store changes after the first read, then a second refresh begins.
+        let two = fake_epic(&[("one", r"D:\Games\One"), ("two", r"D:\Games\Two")]);
+        sync_store(&store, &provider, &two).unwrap_or_else(|e| panic!("{e}"));
+        let second = {
+            let library = Arc::clone(&library);
+            std::thread::spawn(move || library.refresh().unwrap_or_else(|e| panic!("{e}")))
+        };
+        // The second cannot get in while the first holds its turn.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!second.is_finished(), "the second waits for the first");
+        go_tx.send(()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            first.join().unwrap_or_default(),
+            1,
+            "the first built the old state"
+        );
+        assert_eq!(second.join().unwrap_or_default(), 2);
+        assert_eq!(
+            library.view().games.len(),
+            2,
+            "the view is the newest state"
+        );
     }
 
     #[test]

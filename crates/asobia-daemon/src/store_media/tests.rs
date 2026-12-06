@@ -601,6 +601,210 @@ fn a_failure_is_remembered_for_minutes_not_a_minute() {
     assert!(FAIL_STEPS[2] >= Duration::from_secs(24 * 3600));
 }
 
+/// A media with a small cache and its own fake network, for the cache's tests.
+fn small(cache: u64, full: u64) -> (tempfile::TempDir, Arc<Cdn>, StoreMedia) {
+    let dir = tempfile::tempdir().unwrap();
+    let cdn = Arc::new(Cdn::default());
+    let log = Arc::new(Log::open(dir.path(), false));
+    let caps = PictureCaps {
+        cache_bytes: cache,
+        full_bytes: full,
+        max_side: MAX_SIDE,
+        max_pixels: MAX_PIXELS,
+        ..PictureCaps::default()
+    };
+    let media = StoreMedia::with_caps(cdn.clone(), dir.path(), log, Arc::new(|| true), caps);
+    media.set_hosts("epic", vec![HOST.to_owned()]);
+    (dir, cdn, media)
+}
+
+fn game(cdn: &Cdn, n: usize, hero: bool) -> Job {
+    let cover = format!("https://{HOST}/c{n}.jpg");
+    cdn.put(&cover, jpeg(1000));
+    let mut assets = vec![asset(AssetKind::Cover, &cover)];
+    if hero {
+        let url = format!("https://{HOST}/h{n}.jpg");
+        cdn.put(&url, jpeg(1000));
+        assets.push(asset(AssetKind::Hero, &url));
+    }
+    (format!("game{n}"), assets)
+}
+
+#[test]
+fn pictures_that_wait_out_a_failure_cost_no_request_of_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdn = Arc::new(Cdn::default());
+    let log = Arc::new(Log::open(dir.path(), false));
+    let media = StoreMedia::new(cdn.clone(), dir.path(), log, Arc::new(|| true))
+        .with_pass_limits(3, u64::MAX);
+    media.set_hosts("epic", vec![HOST.to_owned()]);
+    // Three pictures that are not on the server: they fail, and cost the whole budget.
+    let missing: Vec<Job> = (0..3)
+        .map(|n| {
+            (
+                format!("m{n}"),
+                vec![asset(
+                    AssetKind::Cover,
+                    &format!("https://{HOST}/missing{n}.jpg"),
+                )],
+            )
+        })
+        .collect();
+    assert_eq!(media.fetch("epic", &missing), 0);
+    assert_eq!(cdn.asked().len(), 3);
+    // The next pass lists them first and a good one last: the waiting ones are not asked
+    // and not counted, so the good one still gets its request.
+    let good = format!("https://{HOST}/good.jpg");
+    cdn.put(&good, jpeg(60));
+    let mut jobs = missing;
+    jobs.push(("good".into(), vec![asset(AssetKind::Cover, &good)]));
+    assert_eq!(media.fetch("epic", &jobs), 1);
+    assert_eq!(cdn.asked().len(), 4, "only the good one went out");
+}
+
+#[test]
+fn the_budget_in_bytes_is_reserved_before_the_request() {
+    // A picture may be up to 1000 bytes here; a pass may take 2500: the third request
+    // cannot be reserved while two are out or counted, whatever they turn out to weigh.
+    let (_dir, cdn, media) = small(1_000_000, 1000);
+    let media = media.with_pass_limits(100, 2500);
+    cdn.slow.store(true, Ordering::Release);
+    let jobs: Vec<Job> = (0..6).map(|n| game(&cdn, n, false)).collect();
+    let kept = media.fetch("epic", &jobs);
+    assert!(kept <= 2, "{kept} kept: 3 x 1000 reserved is over 2500");
+    assert!(cdn.asked().len() <= 2, "{:?}", cdn.asked());
+}
+
+#[test]
+fn a_new_games_cover_makes_room_by_evicting_a_hero() {
+    // Room for four pictures of 1000: two games with a cover and a hero fill it.
+    let (dir, cdn, media) = small(4000, 1000);
+    let old: Vec<Job> = (0..2).map(|n| game(&cdn, n, true)).collect();
+    assert_eq!(media.fetch("epic", &old), 4);
+    assert_eq!(files_under(dir.path(), "epic").len(), 4);
+    // A third game is installed: its cover must come.
+    std::thread::sleep(Duration::from_millis(20));
+    let mut all = old.clone();
+    all.push(game(&cdn, 2, true));
+    let kept = media.fetch("epic", &all);
+    assert!(kept >= 1, "{kept} kept");
+    for (_, assets) in &all {
+        assert!(
+            media.picture("epic", assets, AssetKind::Cover).is_some(),
+            "every cover is there"
+        );
+    }
+    let heroes = all
+        .iter()
+        .filter(|(_, a)| media.picture("epic", a, AssetKind::Hero).is_some())
+        .count();
+    assert!(heroes < 3, "a hero went to make room ({heroes} left)");
+}
+
+#[test]
+fn one_url_that_is_a_cover_for_a_game_and_a_hero_for_another_is_a_cover() {
+    let (dir, cdn, media) = small(1_000_000, 1000);
+    let url = format!("https://{HOST}/shared.jpg");
+    cdn.put(&url, jpeg(500));
+    let jobs = vec![
+        ("a".to_owned(), vec![asset(AssetKind::Hero, &url)]),
+        ("b".to_owned(), vec![asset(AssetKind::Cover, &url)]),
+    ];
+    assert_eq!(media.fetch("epic", &jobs), 1);
+    assert_eq!(cdn.asked().len(), 1);
+    assert_eq!(files_under(dir.path(), "epic").len(), 1);
+    // As a cover it is pinned: a trim to nothing leaves it.
+    let loader = media.loader("epic").unwrap();
+    assert_eq!(
+        loader.cached_len(
+            OWNER,
+            &HttpsUrl::new(&url, &[HOST]).unwrap(),
+            MediaSize::Full
+        ),
+        Some(500)
+    );
+}
+
+#[test]
+fn the_cache_is_trimmed_when_the_pinned_set_changes_even_with_nothing_to_fetch() {
+    let (dir, cdn, media) = small(2500, 1000);
+    // Three games' covers are in: 3000 over a cache of 2500 (the trim of the third
+    // download spared the pinned set).
+    let jobs: Vec<Job> = (0..3).map(|n| game(&cdn, n, false)).collect();
+    media.fetch("epic", &jobs);
+    // One game goes: the pass for the other two has nothing to fetch, yet frees the third.
+    let left = &jobs[..2];
+    media.fetch("epic", left);
+    let files = files_under(dir.path(), "epic");
+    assert!(files.len() <= 2, "{files:?}");
+    for (_, assets) in left {
+        assert!(media.picture("epic", assets, AssetKind::Cover).is_some());
+    }
+}
+
+#[test]
+fn a_game_that_starts_between_the_wait_and_the_request_stops_the_request() {
+    let s = setup();
+    s.cdn.put(COVER, jpeg(60));
+    // Asked in order: the start of the pass, the worker's look, then the gate right before
+    // the request: the game is "running" at the third.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    s.media.set_busy(Arc::new(move || {
+        counter.fetch_add(1, Ordering::AcqRel) == 2
+    }));
+    let assets = vec![asset(AssetKind::Cover, COVER)];
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert!(s.cdn.asked().is_empty(), "no request went out");
+    // The pass is remembered, and given back once the game is over.
+    assert_eq!(s.media.take_resumable(), ["epic"]);
+    assert!(s.media.take_resumable().is_empty(), "once");
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 1);
+}
+
+#[test]
+fn a_pass_stopped_by_the_switch_or_a_game_waits_to_be_resumed_not_for_the_next_scan() {
+    let s = setup();
+    s.cdn.put(COVER, jpeg(60));
+    let playing = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&playing);
+    s.media
+        .set_busy(Arc::new(move || flag.load(Ordering::Acquire)));
+    let jobs = vec![("a".to_owned(), vec![asset(AssetKind::Cover, COVER)])];
+    assert_eq!(s.media.fetch("epic", &jobs), 0);
+    assert!(s.media.take_resumable().is_empty(), "the game still runs");
+    playing.store(false, Ordering::Release);
+    s.online.store(false, Ordering::Release);
+    assert!(s.media.take_resumable().is_empty(), "the switch is off");
+    s.online.store(true, Ordering::Release);
+    assert_eq!(s.media.take_resumable(), ["epic"]);
+    // Nothing to fetch: nothing to resume.
+    assert_eq!(s.media.fetch("epic", &[]), 0);
+    assert!(s.media.take_resumable().is_empty());
+}
+
+#[test]
+fn a_host_that_is_an_address_in_any_notation_is_dropped_from_a_providers_hosts() {
+    let s = setup();
+    s.media.set_hosts(
+        "epic",
+        [
+            "0x7f.0x1",
+            "1.0x1",
+            "127.1",
+            "10.0.0.1",
+            "cdn1.epicgames.com",
+            "images.0xface",
+        ]
+        .map(String::from)
+        .to_vec(),
+    );
+    assert_eq!(
+        s.media.hosts_of("epic"),
+        ["cdn1.epicgames.com", "images.0xface"]
+    );
+}
+
 #[test]
 fn a_stopped_daemon_starts_no_download() {
     let s = setup();

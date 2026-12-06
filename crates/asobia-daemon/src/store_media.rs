@@ -34,9 +34,20 @@
 //! game). A switch turned off, or a game started, ends a running pass at the next picture.
 //!
 //! **Budgets.** A pass takes at most [`PASS_REQUESTS`] requests and [`PASS_BYTES`] new
-//! bytes. The pictures a pass works on are pinned: the cache's trim never takes them. If
-//! the set does not fit the cache, covers matter more than heroes: past half the cache
-//! no hero is downloaded, past all of it nothing is.
+//! bytes, both counted (and the bytes reserved, at the largest a picture may be) right
+//! before a real request goes out, after the cache, the failures' waits and the wait for a
+//! place are behind it: a picture that is not asked for costs nothing. A request's
+//! reservation is given back, down to the file's size, when it ends.
+//!
+//! **A set that does not fit the cache.** One URL named as a cover by one copy and a hero by
+//! another is a cover. Covers are pinned (the cache's trim never takes them); heroes are
+//! pinned only while they fit beside the covers, the others can be evicted, so a new game's
+//! cover always has room. Past half the cache no hero is downloaded, past all of it nothing
+//! is. The trim runs whenever the pinned set changes, also when there is nothing to fetch.
+//!
+//! **Interrupted.** A pass that stops because the switch went off or a game started is
+//! remembered; [`StoreMedia::take_resumable`] gives it back once pictures may be asked for
+//! again (the live watch asks at every poll), so it does not wait for the next scan.
 //!
 //! **Failures.** A picture that failed waits ten minutes, then an hour, then a day, until
 //! its URL changes (the file is named by the URL's hash) or the daemon restarts; the table
@@ -108,6 +119,8 @@ pub struct StoreMedia {
     announce: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Downloads running now, for [`WORKERS`] across providers.
     active: AtomicUsize,
+    /// Providers whose pass stopped for the switch or for a game (see the module docs).
+    interrupted: Mutex<HashSet<String>>,
     /// The limits of one pass (tests make them small).
     pass_requests: usize,
     pass_bytes: u64,
@@ -150,6 +163,7 @@ impl StoreMedia {
             passes: Mutex::new(HashMap::new()),
             announce: Mutex::new(None),
             active: AtomicUsize::new(0),
+            interrupted: Mutex::new(HashSet::new()),
             pass_requests: PASS_REQUESTS,
             pass_bytes: PASS_BYTES,
         }
@@ -165,7 +179,25 @@ impl StoreMedia {
     /// The hosts `provider`'s pictures may come from: its manifest's
     /// `media_hosts` (`PluginManifest::media_hosts`).
     pub fn set_hosts(&self, provider: &str, hosts: Vec<String>) {
+        // An IPv4 address in any notation is no host (`HttpsUrl::new` refuses it too).
+        let hosts = hosts
+            .into_iter()
+            .filter(|host| !asobia_net::is_ipv4_host(host))
+            .collect();
         lock(&self.hosts).insert(provider.to_owned(), hosts);
+    }
+
+    fn mark_interrupted(&self, provider: &str) {
+        lock(&self.interrupted).insert(provider.to_owned());
+    }
+
+    /// The providers whose pass was interrupted, once pictures may be asked for again
+    /// (the switch on, no game, not stopping); empty before. Each is given once.
+    pub fn take_resumable(&self) -> Vec<String> {
+        if !self.allowed() {
+            return Vec::new();
+        }
+        lock(&self.interrupted).drain().collect()
     }
 
     /// Tells whether a game runs now; while one does, no picture is requested.
@@ -229,6 +261,9 @@ impl StoreMedia {
     /// its own ([`StoreMedia::begin`]).
     pub fn fetch(&self, provider: &str, jobs: &[Job]) -> usize {
         if !self.allowed() {
+            if jobs.iter().any(|(_, assets)| !assets.is_empty()) {
+                self.mark_interrupted(provider);
+            }
             return 0;
         }
         let Some(loader) = self.loader(provider) else {
@@ -236,11 +271,12 @@ impl StoreMedia {
         };
         let hosts = self.hosts_of(provider);
         let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
-        // Covers first (the card needs them at once), then heroes.
-        let mut work: Vec<(HttpsUrl, AssetKind)> = Vec::new();
-        let mut seen = HashSet::new();
-        let mut pinned = HashSet::new();
-        let mut kept_bytes = 0u64;
+        let cache = self.caps.cache_bytes;
+        let reserve_each = self.caps.full_bytes;
+
+        // One URL, one role: a cover if any copy names it as one.
+        let mut roles: Vec<(HttpsUrl, AssetKind)> = Vec::new();
+        let mut at_url: HashMap<String, usize> = HashMap::new();
         for (_copy, assets) in jobs {
             for asset in assets.iter().take(MAX_ASSETS_PER_COPY) {
                 if !matches!(asset.kind, AssetKind::Cover | AssetKind::Hero) {
@@ -249,72 +285,145 @@ impl StoreMedia {
                 let Some(url) = checked_url(&asset.url, &hosts) else {
                     continue;
                 };
-                if !seen.insert(url.as_str().to_owned()) {
-                    continue;
-                }
-                // The set of this pass stays in the cache whatever its size says.
-                pinned.insert(Pictures::stem(OWNER, &url));
-                match loader.cached_len(OWNER, &url, MediaSize::Full) {
-                    Some(len) => kept_bytes = kept_bytes.saturating_add(len),
-                    None => work.push((url, asset.kind)),
+                match at_url.get(url.as_str()) {
+                    Some(&i) => {
+                        if asset.kind == AssetKind::Cover {
+                            roles[i].1 = AssetKind::Cover;
+                        }
+                    }
+                    None => {
+                        at_url.insert(url.as_str().to_owned(), roles.len());
+                        roles.push((url, asset.kind));
+                    }
                 }
             }
         }
+        // What is there, what is missing, and what the trim must leave alone.
+        let mut pinned = HashSet::new();
+        let mut set_bytes = 0u64;
+        let mut covers: Vec<HttpsUrl> = Vec::new();
+        let mut heroes: Vec<HttpsUrl> = Vec::new();
+        let mut cached_heroes: Vec<(String, u64)> = Vec::new();
+        for (url, kind) in roles {
+            let stem = Pictures::stem(OWNER, &url);
+            let len = loader.cached_len(OWNER, &url, MediaSize::Full);
+            match (kind, len) {
+                (AssetKind::Cover, Some(len)) => {
+                    pinned.insert(stem);
+                    set_bytes = set_bytes.saturating_add(len);
+                }
+                (AssetKind::Cover, None) => {
+                    pinned.insert(stem);
+                    covers.push(url);
+                }
+                (_, Some(len)) => cached_heroes.push((stem, len)),
+                (_, None) => heroes.push(url),
+            }
+        }
+        // Heroes stay while they fit beside the covers, those still to come counted at the
+        // largest a picture may be; the rest can make room.
+        let mut room = set_bytes.saturating_add(reserve_each.saturating_mul(covers.len() as u64));
+        for (stem, len) in cached_heroes {
+            if room.saturating_add(len) <= cache {
+                pinned.insert(stem);
+                room = room.saturating_add(len);
+                set_bytes = set_bytes.saturating_add(len);
+            }
+        }
         loader.pin(pinned);
-        work.sort_by_key(|(_, kind)| *kind != AssetKind::Cover);
+        // The pinned set changed: the cache is trimmed to its size now, also when nothing
+        // is to be fetched.
+        loader.trim(None);
+        let work: Vec<(HttpsUrl, AssetKind)> = covers
+            .into_iter()
+            .map(|url| (url, AssetKind::Cover))
+            .chain(heroes.into_iter().map(|url| (url, AssetKind::Hero)))
+            .collect();
         if work.is_empty() {
             return 0;
         }
+
+        let reserve = self.caps.full_bytes;
         let budget = Mutex::new(Budget {
             requests: 0,
-            new_bytes: 0,
-            set_bytes: kept_bytes,
+            reserved: 0,
+            set_bytes,
         });
-        let cache = self.caps.cache_bytes;
+        // A budget that ran out ends the pass for every worker.
+        let exhausted = AtomicBool::new(false);
         let next = AtomicUsize::new(0);
         let kept = AtomicUsize::new(0);
         let worker = || {
             loop {
+                if exhausted.load(Ordering::Acquire) {
+                    break;
+                }
                 let at = next.fetch_add(1, Ordering::AcqRel);
                 let Some((url, kind)) = work.get(at) else {
                     break;
                 };
                 if !self.allowed() {
+                    self.mark_interrupted(provider);
                     break;
                 }
-                {
-                    // The pass's own limits, and the cache's: heroes stop at half of it,
-                    // everything at all of it.
-                    let mut used = lock(&budget);
-                    if used.requests >= self.pass_requests
-                        || used.new_bytes >= self.pass_bytes
-                        || used.set_bytes >= cache
-                    {
-                        break;
-                    }
-                    if *kind == AssetKind::Hero && used.set_bytes >= cache / 2 {
-                        continue;
-                    }
-                    used.requests += 1;
+                // Heroes stop at half the cache.
+                if *kind == AssetKind::Hero && lock(&budget).set_bytes >= cache / 2 {
+                    continue;
                 }
                 // Three at once across providers, not three per provider.
                 let Some(_place) = self.take_place() else {
                     break;
                 };
-                let got = loader.get(
+                let reserved = std::cell::Cell::new(false);
+                // Asked right before the request, with the place already ours: the
+                // switch and the games once more, then the pass's budget, reserved.
+                let gate = || {
+                    if !self.allowed() {
+                        self.mark_interrupted(provider);
+                        exhausted.store(true, Ordering::Release);
+                        return false;
+                    }
+                    let mut used = lock(&budget);
+                    if used.requests >= self.pass_requests
+                        || used.reserved.saturating_add(reserve) > self.pass_bytes
+                        || used.set_bytes >= cache
+                    {
+                        exhausted.store(true, Ordering::Release);
+                        return false;
+                    }
+                    used.requests += 1;
+                    used.reserved = used.reserved.saturating_add(reserve);
+                    reserved.set(true);
+                    true
+                };
+                let got = loader.get_with(
                     OWNER,
                     url,
                     MediaSize::Full,
                     false,
                     &|| self.allowed(),
                     &|| self.stopping.load(Ordering::Acquire),
+                    &gate,
                 );
+                let len = match &got {
+                    Ok(_) => loader.cached_len(OWNER, url, MediaSize::Full).unwrap_or(0),
+                    Err(_) => 0,
+                };
+                {
+                    let mut used = lock(&budget);
+                    if reserved.get() {
+                        // The reservation shrinks to the file's size (nothing, if none came).
+                        used.reserved = used.reserved.saturating_sub(reserve).saturating_add(len);
+                    }
+                    if got.is_ok() {
+                        used.set_bytes = used.set_bytes.saturating_add(len);
+                    }
+                }
                 if got.is_ok() {
                     kept.fetch_add(1, Ordering::AcqRel);
-                    let len = loader.cached_len(OWNER, url, MediaSize::Full).unwrap_or(0);
-                    let mut used = lock(&budget);
-                    used.new_bytes = used.new_bytes.saturating_add(len);
-                    used.set_bytes = used.set_bytes.saturating_add(len);
+                    if *kind == AssetKind::Hero {
+                        loader.pin_add(Pictures::stem(OWNER, url));
+                    }
                 }
             }
         };
@@ -410,9 +519,11 @@ impl StoreMedia {
 
 /// What a pass has used so far, shared by its workers.
 struct Budget {
+    /// Requests that went out.
     requests: usize,
-    new_bytes: u64,
-    /// The bytes of the pass's set in the cache: what was there, and what came.
+    /// New bytes: the files that came, and the largest a request in flight may bring.
+    reserved: u64,
+    /// The bytes of the pass's pinned set in the cache: what was there, and what came.
     set_bytes: u64,
 }
 
