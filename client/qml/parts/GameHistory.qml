@@ -204,7 +204,7 @@ Item {
         return s >= 60 ? Format.playtime(s) : qsTrId("format.minutes").arg(s > 0 ? "<1" : "0")
     }
     function clock(time) {
-        return new Date(time).toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
+        return new Date(time).toLocaleTimeString(Qt.locale(Format.localeName), Locale.ShortFormat)
     }
     function capital(text) {
         return text.charAt(0).toLocaleUpperCase() + text.substring(1)
@@ -377,7 +377,7 @@ Item {
             if (months.length > 0)
                 months[months.length - 1].nextCol = col
             months.push({ col: col, month: d.getMonth(), nextCol: -1,
-                          name: Qt.locale().standaloneMonthName(d.getMonth(), Locale.ShortFormat) })
+                          name: Qt.locale(Format.localeName).standaloneMonthName(d.getMonth(), Locale.ShortFormat) })
         }
         for (let i = 0; ; ++i) {
             const d = addDays(cutoff, i)
@@ -398,7 +398,7 @@ Item {
         return { days: out, cols: Math.floor((offset + out.length - 1) / 7) + 1, offset: offset,
                  months: months, start: cutoff.getTime() }
     }
-    readonly property var cal: calendarOf(shownPeriod, today, perDay, Qt.locale().firstDayOfWeek, mostInADay)
+    readonly property var cal: calendarOf(shownPeriod, today, perDay, Qt.locale(Format.localeName).firstDayOfWeek, mostInADay)
     // The tiles' numbers within the period: the launches that started in it and the longest of
     // them, and the time played on its days.
     function statsOf(list, calendar) {
@@ -556,7 +556,7 @@ Item {
                     spacing: 12
                     Stat {
                         width: stats.cell
-                        value: Number(history.periodStats.count).toLocaleString(Qt.locale(), "f", 0)
+                        value: Number(history.periodStats.count).toLocaleString(Qt.locale(Format.localeName), "f", 0)
                         //% "launch(es)"
                         label: qsTrId("game.history.launches", history.periodStats.count)
                     }
@@ -725,7 +725,7 @@ Item {
                                 verticalAlignment: Text.AlignVCenter
                                 role: "labelSmall"
                                 color: Theme.contentSurfaceVariant
-                                text: Qt.locale().dayName((Qt.locale().firstDayOfWeek + index) % 7, Locale.ShortFormat)
+                                text: Qt.locale(Format.localeName).dayName((Qt.locale(Format.localeName).firstDayOfWeek + index) % 7, Locale.ShortFormat)
                                 opacity: calendar.pitch >= 16 || index % 2 === 1 ? 1 : 0
                                 Accessible.ignored: true
                             }

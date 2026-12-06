@@ -4,6 +4,20 @@ import QtQuick
 // Numbers and dates as people read them. Every word goes through qsTrId (translations in
 // i18n/), plural forms through %n; numbers and dates follow the locale.
 QtObject {
+    id: format
+
+    // The window's locale's name ("ru_RU"), for everything that names months and days or
+    // groups digits: Qt.locale(Format.localeName), never Qt.locale() alone. Qt.locale() is no
+    // binding's dependency, and a language switch (QQmlEngine::retranslate) evaluates again
+    // only the bindings that translate words, so a calendar's month names stayed in the old
+    // language (the author, 06.12.2026). Settings calls languageSwitched() after the switch,
+    // and every binding that read the name follows. (A name, not the locale itself: a locale
+    // kept in a `var` property read as undefined in the compiled window.)
+    property string localeName: Qt.locale().name
+    function languageSwitched() {
+        localeName = Qt.locale().name
+    }
+
     // "1 game", "3 games" (the count next to the Library headline).
     function games(n) {
         //% "%n game(s)"
@@ -19,8 +33,8 @@ QtObject {
             //% "%1 min"
             return qsTrId("format.minutes").arg(minutes)
         const hours = seconds / 3600
-        const text = hours < 10 ? Number(hours).toLocaleString(Qt.locale(), "f", 1)
-                                : Number(Math.round(hours)).toLocaleString(Qt.locale(), "f", 0)
+        const text = hours < 10 ? Number(hours).toLocaleString(Qt.locale(format.localeName), "f", 1)
+                                : Number(Math.round(hours)).toLocaleString(Qt.locale(format.localeName), "f", 0)
         //% "%1 h"
         return qsTrId("format.hours").arg(text)
     }
@@ -69,7 +83,7 @@ QtObject {
         if (mb < 1024)
             return qsTrId("format.megabytes").arg(Math.round(mb))
         //% "%1 GB"
-        return qsTrId("format.gigabytes").arg(Number(mb / 1024).toLocaleString(Qt.locale(), "f", 1))
+        return qsTrId("format.gigabytes").arg(Number(mb / 1024).toLocaleString(Qt.locale(format.localeName), "f", 1))
     }
 
     // Unix seconds as "Today", "Yesterday", "3 days ago" or a date; "" for never.
@@ -95,13 +109,13 @@ QtObject {
 
     // A date as the language writes it: "6 June" (and "6 June 2025" when `withYear`), with the
     // weekday before it when `weekday` is "long" ("Friday, 6 June") or "short" ("Fri, 6 June").
-    // The month and day names come from the locale (Qt.locale()), but Qt has no "day and month
+    // The month and day names come from the locale (`localeName` above), but Qt has no "day and month
     // without the year" for a locale, and the order and the little words differ ("6. Juni",
     // "6 de junio", "6月6日"), so the patterns are translated strings in Qt's date format
     // (`d` day, `M` or `MMMM` month, `yyyy` year, `dddd` or `ddd` weekday, 'quoted' literals).
     // The patterns are the translation's, and the pseudo-language leaves them alone.
     function date(d, weekday, withYear) {
-        return d.toLocaleDateString(Qt.locale(), datePattern(weekday, withYear))
+        return d.toLocaleDateString(Qt.locale(format.localeName), datePattern(weekday, withYear))
     }
     function datePattern(weekday, withYear) {
         if (weekday === "long") {

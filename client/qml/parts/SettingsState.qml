@@ -135,8 +135,10 @@ Item {
         case "ui.language": {
             const code = languageCode()
             if (code !== language) {
-                if (backend.setLanguage(code))
+                if (backend.setLanguage(code)) {
                     language = code
+                    Format.languageSwitched()
+                }
                 else
                     backend.log("settings: the language could not be switched")
             }
