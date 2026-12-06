@@ -1159,6 +1159,8 @@ Window {
                 shell: app
                 backend: appBackend
                 onClosed: app.flyingId = ""
+                // Its top bar's Play keeps clear of the window's buttons.
+                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
                 // The library's destination: a page left open there while another one is shown
                 // fades with the library and takes no input; it comes back as it was. It stays
                 // enabled while it is still seen fading out, so its buttons do not grey out on

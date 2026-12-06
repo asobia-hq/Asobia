@@ -21,6 +21,11 @@ import Asobia.App
 // History; with less motion a switch is instant; the page scrolls when History is long; and
 // a closed page keeps no tabs and asks nothing while the window is resized.
 //
+// The top bar (kit TopBar) at 960x600, 1600x900 and 2560x1440: at the top only Back over the
+// art, no surface; still none just before the hero has gone (the art keeps the top); once it
+// has, the bar's surface, the game's name and its own Play, the hero's Play under the bar, the
+// bar's Play clear of the window's buttons and of the name.
+//
 // About's trailers and screenshots (parts/GameShots.qml, parts/MediaViewer.qml): Lantern Tide's
 // carousel under the words and the ledger, across the content, its ribbon to the page's edge,
 // with its keylines (large 16:9 and rounder, medium, small ones, the last cut by the edge), its
@@ -737,7 +742,7 @@ Item {
                 tabs.go(1)
                 return close()
             },
-        ]).concat(layoutSteps()).concat([
+        ]).concat(layoutSteps()).concat(barSteps()).concat([
             // Moss and Iron: nothing played, nothing known.
             () => open("steam-900003"),
             () => settle("history"),
@@ -853,18 +858,22 @@ Item {
     }
     // What of the page stands under a floating control at this scroll position and shows
     // there: not hidden by the page's top edge (shown while the page is scrolled, solid down
-    // to just below the back button; the content fades out under it).
+    // to just below the back button; the content fades out under it) nor by the top bar's
+    // surface once it is wholly in.
     function overlapsAt(key) {
-        const edge = detail.topEdge
+        const edge = detail.topEdge, bar = detail.topBar
         const controls = [["back", detail.backButton]]
         if (shell.windowControls.visible)
             controls.push(["window buttons", shell.windowControls])
+        if (detail.barPlay.visible)
+            controls.push(["bar Play", detail.barPlay])
         const items = [["logo", detail.logoBoxItem], ["Play", detail.playButton], ["tab row", tabs.bar],
                        ["ledger", detail.ledgerItem], [key, tabs.currentPane]]
         const found = []
         for (const [cn, ci] of controls) {
             const cr = rectIn(ci)
-            const hidden = edge.visible && cr.y + cr.height <= edge.mapToItem(detail, 0, edge.solid).y + 0.5
+            const hidden = (edge.visible && cr.y + cr.height <= edge.mapToItem(detail, 0, edge.solid).y + 0.5)
+                           || (bar.shown > 0.999 && cr.y + cr.height <= bar.mapToItem(detail, 0, bar.height).y + 0.5)
             for (const [n, it] of items) {
                 if (!hidden && it && it.visible && it.opacity > 0.01 && overlaps(cr, rectIn(it)))
                     found.push(n + " under " + cn)
@@ -997,6 +1006,69 @@ Item {
             Theme.keyboard = false
             detail.scroller.contentY = 0
             // The walk goes on with the tab it had chosen.
+            detail.tab = s.tabWas
+            return close()
+        })
+        return steps
+    }
+    // ---- the top bar: nothing over the art while the hero is there; once it has gone, a bar
+    // with a surface, the game's name and Play.
+    function barSteps() {
+        const steps = [
+            () => {
+                s.tabWas = detail.tab
+                s.sizeWas = [shell.width, shell.height]
+                detail.tab = "history"
+                return open("steam-900001")
+            },
+            () => settle("history")
+        ]
+        for (const size of [[960, 600], [1600, 900], [2560, 1440]]) {
+            const tag = "bar " + size[0] + "x" + size[1]
+            steps.push(() => {
+                shell.width = size[0]
+                shell.height = size[1]
+                detail.scroller.contentY = 0
+            }, 700, () => {
+                layoutAll(detail.tabsLoader.item)
+                const bar = detail.topBar
+                smoke.check(tag + ": at the top only Back stands over the art, no surface, no name, no Play",
+                            !bar.raised && bar.shown < 0.01 && !bar.surfaceItem.visible && !bar.titleItem.visible
+                            && bar.backButton.visible && !detail.barPlay.visible)
+                smoke.check(tag + ": the bar comes before the tabs or the ledger reach it ("
+                            + Math.round(detail.barFrom) + " < " + Math.round(detail.tabsLoader.y - Theme.topBarHeight) + ")",
+                            detail.barFrom + Theme.topBarHeight < detail.tabsLoader.y
+                            && detail.barFrom + Theme.topBarHeight < detail.ledgerItem.y)
+                detail.scroller.contentY = Math.max(0, detail.barFrom - 1)
+            }, 600, () => {
+                const bar = detail.topBar, sc = detail.scroller
+                smoke.check(tag + ": just before the hero has gone, still no surface over the art",
+                            !bar.raised && bar.shown < 0.01)
+                sc.contentY = Math.min(Math.max(0, sc.contentHeight - sc.height), detail.barFrom + 40)
+            }, 900, () => {
+                const bar = detail.topBar, play = detail.barPlay, sc = detail.scroller
+                const barBottom = bar.mapToItem(detail, 0, bar.height).y
+                const heroPlay = rectIn(detail.playButton), bp = rectIn(play), title = rectIn(bar.titleItem)
+                const back = rectIn(bar.backButton)
+                const controls = shell.windowControls.visible ? rectIn(shell.windowControls) : null
+                smoke.check(tag + ": once the hero has gone, the bar's surface, the game's name and its own Play ("
+                            + bar.titleItem.text + ", " + play.label + ")",
+                            sc.contentY > detail.barFrom && bar.raised && bar.shown > 0.99 && bar.surfaceItem.visible
+                            && bar.titleItem.text === detail.game.name && play.visible && play.shown > 0.99
+                            && play.label === detail.playButton.label && play.icon === detail.playButton.icon)
+                smoke.check(tag + ": the hero's Play is under the bar (" + Math.round(heroPlay.y + heroPlay.height)
+                            + " <= " + Math.round(barBottom) + ")",
+                            heroPlay.y + heroPlay.height <= barBottom + 0.5)
+                smoke.check(tag + ": the name stands between Back and Play, Play clear of the window's buttons",
+                            title.x >= back.x + back.width && (bar.titleItem.width <= 0 || title.x + title.width <= bp.x)
+                            && (controls === null || bp.x + bp.width <= controls.x - 8))
+                smoke.shot("-bar-" + size[0])
+            })
+        }
+        steps.push(() => {
+            shell.width = s.sizeWas[0]
+            shell.height = s.sizeWas[1]
+            detail.scroller.contentY = 0
             detail.tab = s.tabWas
             return close()
         })

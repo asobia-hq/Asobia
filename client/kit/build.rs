@@ -46,6 +46,7 @@ const COMPONENTS: &[&str] = &[
     "qml/RoundClip.qml",
     "qml/ImageWindow.qml",
     "qml/PaneLayout.qml",
+    "qml/TopBar.qml",
     "qml/FocusReveal.qml",
 ];
 

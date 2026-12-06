@@ -80,6 +80,7 @@ client/
     qml/Spring.qml          the only way anything moves
     qml/Surface.qml         every pane and container
     qml/PaneLayout.qml      a page's breakpoint, margins and panes (Material 3's layout of May 2026)
+    qml/TopBar.qml          a page's top bar: back, title, actions; a surface once content scrolls under it
     qml/VideoSurface.qml    muted looping video clipped to a rounded shape (trailers)
     qml/ImageWindow.qml     a picture at a fixed size seen through a rounded window that may morph
     qml/VideoLayer.qml      its player, loaded on demand (the kit's only Qt Multimedia import)
@@ -272,7 +273,13 @@ only when it is first shown for a game, and an answer for another game is ignore
 exist only while the page shows (an asynchronous Loader), so a closed page costs
 nothing on a resize. The page scrolls when the tabs need more room (the hero goes up with
 them): the wheel glides on a spring from the page's own mouse area, so the header still drags
-the window, and a scrolled page is clipped to its round corners. Nothing known, nothing played
+the window, and a scrolled page is clipped to its round corners. While the hero is there, the
+art keeps the top of the page (only the back button floats over it), and what scrolls fades out
+under the back button and the window's buttons; once the hero has gone (just before the tabs
+or the ledger reach the top), a top bar comes in on a spring (kit `TopBar`: a surface a step
+off the window's frame, `surfaceContainerLow`, the game's name and its own Play), so nothing
+passes under those buttons and Play stays at hand. A control the keyboard moves to scrolls into view under the
+bar. Nothing known, nothing played
 or a failure is said calmly, with Try again where it helps. The smoke test walks the tabs
 (`qml/SmokeTabs.qml`); `ASOBIA_PROBE=tabs` takes GPU pictures of them (`-tabs-about-dark`,
 `-tabs-history-light`, `-tabs-calendar-dark`, `-tabs-media-dark`, `-viewer-dark`, ... see
