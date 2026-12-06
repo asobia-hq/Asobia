@@ -505,10 +505,17 @@ FocusScope {
             }
 
             // ---- the spot under the logo, the buttons and the meta line (fades below)
-            // Their box on the hero, and the spot's: a little larger, its soft edge beyond.
+            // Their box on the hero. The spot is a soft shade that grows out of the hero's
+            // leading bottom corner, as the art's own light falls off there: its core an ellipse
+            // centred on that corner, its radii a little past the box's far corner (the box padded
+            // by Theme.heroSpotPad, the radii Theme.heroSpotReach of that), its soft edge beyond.
+            // An ellipse around the text itself floated on the art as a dark blot, which read as
+            // dirt on light art (the design review, 06.12.2026).
             readonly property rect infoBox: Qt.rect(info.x, info.y, Math.max(logoBox.width, actions.width, meta.width), info.height)
-            readonly property rect spotBox: Qt.rect(infoBox.x - Theme.heroSpotPad, infoBox.y - Theme.heroSpotPad,
-                                                    infoBox.width + 2 * Theme.heroSpotPad, infoBox.height + 2 * Theme.heroSpotPad)
+            readonly property point spotCentre: Qt.point(0, heroH)
+            readonly property size spotHalf: Qt.size(
+                Math.max(1, (infoBox.x + infoBox.width + Theme.heroSpotPad) * Theme.heroSpotReach),
+                Math.max(1, (heroH - infoBox.y + Theme.heroSpotPad) * Theme.heroSpotReach))
             // The art as painted (cropped to fill the hero): its size and its top-left corner.
             readonly property real artW: Math.max(1, heroImage.paintedWidth)
             readonly property real artH: Math.max(1, heroImage.paintedHeight)
@@ -561,12 +568,12 @@ FocusScope {
                     box = Qt.rect(left, top, Math.max(box.x + box.width, info.x + logoBox.x + titleText.contentWidth) - left,
                                   box.y + box.height - top)
                 }
-                const sb = spotBox
+                const c = spotCentre, r = spotHalf
                 // The bottom fade where it settles (on the island: none).
                 const geometry = [(box.x - artX) / artW, (box.y - artY) / artH,
                                   (box.x + box.width - artX) / artW, (box.y + box.height - artY) / artH,
-                                  (sb.x + sb.width / 2 - artX) / artW, (sb.y + sb.height / 2 - artY) / artH,
-                                  sb.width / 2 / artW, sb.height / 2 / artH, Theme.heroSpotEdge,
+                                  (c.x - artX) / artW, (c.y - artY) / artH,
+                                  r.width / artW, r.height / artH, Theme.heroSpotEdge,
                                   box.y / fades.height, (box.y + box.height) / fades.height,
                                   island ? 2 : 0.5, island ? 3 : 0.97]
                 return detail.backend.heroShade(g.gameId, geometry, text, veilColour,
@@ -780,9 +787,9 @@ FocusScope {
                             ShaderEffectSource {
                                 id: spotSource
                                 readonly property rect area: {
-                                    const b = page.spotBox, e = Theme.heroSpotEdge
-                                    const cx = b.x + b.width / 2, cy = b.y + b.height / 2
-                                    const hx = b.width / 2 * e, hy = b.height / 2 * e
+                                    const e = Theme.heroSpotEdge
+                                    const cx = page.spotCentre.x, cy = page.spotCentre.y
+                                    const hx = page.spotHalf.width * e, hy = page.spotHalf.height * e
                                     const x0 = Math.max(0, Math.floor(cx - hx)), y0 = Math.max(0, Math.floor(cy - hy))
                                     const x1 = Math.min(hero.width, Math.ceil(cx + hx))
                                     const y1 = Math.min(hero.height, Math.ceil(cy + hy))
@@ -808,9 +815,8 @@ FocusScope {
                                 property vector4d spotRect: Qt.vector4d(spotSource.area.x + 1, spotSource.area.y,
                                                                         spotSource.area.width, spotSource.area.height)
                                 property size size: Qt.size(width, height)
-                                property point spotCenter: Qt.point(page.spotBox.x + 1 + page.spotBox.width / 2,
-                                                                    page.spotBox.y + page.spotBox.height / 2)
-                                property size spotHalf: Qt.size(page.spotBox.width / 2, page.spotBox.height / 2)
+                                property point spotCenter: Qt.point(page.spotCentre.x + 1, page.spotCentre.y)
+                                property size spotHalf: page.spotHalf
                                 property real spotEdge: Theme.heroSpotEdge
                                 property real blur: fades.blur
                                 property real veil: fades.veil
