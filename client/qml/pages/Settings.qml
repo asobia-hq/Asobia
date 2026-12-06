@@ -465,35 +465,10 @@ Item {
         ]
     }
 
-    // The first letter of a name for its monogram: a whole code point (an emoji is not cut
-    // in half) with the marks, selectors and joined characters that follow it (é, a skin
-    // tone, a family emoji), or a pair of regional indicators (a flag).
+    // The first letter of a name for its monogram (Format.firstLetter: one rule for every
+    // account's monogram in the window).
     function firstLetter(name) {
-        // Code points with their place in the UTF-16 text (no Array.from or regular
-        // expressions with the u flag: plain character codes work in every engine).
-        const points = []
-        for (let i = 0; i < name.length && points.length < 16; ) {
-            const hi = name.charCodeAt(i)
-            const lo = i + 1 < name.length ? name.charCodeAt(i + 1) : 0
-            const pair = hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff
-            points.push({ cp: pair ? (hi - 0xd800) * 0x400 + (lo - 0xdc00) + 0x10000 : hi, end: i + (pair ? 2 : 1) })
-            i += pair ? 2 : 1
-        }
-        if (points.length === 0)
-            return ""
-        const regional = cp => cp >= 0x1f1e6 && cp <= 0x1f1ff
-        const follows = cp => (cp >= 0x300 && cp <= 0x36f) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)
-                              || (cp >= 0x1f3fb && cp <= 0x1f3ff) || (cp >= 0xe0020 && cp <= 0xe007f)
-        let n = 1
-        if (regional(points[0].cp) && points.length > 1 && regional(points[1].cp)) {
-            n = 2
-        } else {
-            while (n < points.length && follows(points[n].cp)) {
-                // A joiner glues the next character on too.
-                n += points[n].cp === 0x200d && n + 1 < points.length ? 2 : 1
-            }
-        }
-        return name.substring(0, points[n - 1].end).toLocaleUpperCase()
+        return Format.firstLetter(name)
     }
 
     // Every word of the search is in the row (its words, its search words, its section).

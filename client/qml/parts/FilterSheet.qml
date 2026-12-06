@@ -45,7 +45,8 @@ ModalDialog {
                 key: "account:" + key,
                 label: sheet.backend.accountName(key) || qsTrId("game.account_unnamed"),
                 icon: "",
-                avatar: sheet.backend.accountAvatar(key)
+                avatar: sheet.backend.accountAvatar(key),
+                monogram: Format.firstLetter(sheet.backend.accountName(key) || qsTrId("game.account_unnamed"))
             }))
         },
         {
@@ -139,6 +140,7 @@ ModalDialog {
                         label: modelData.label
                         icon: modelData.icon
                         avatar: modelData.avatar || ""
+                        monogram: modelData.monogram || ""
                         selected: sheet.draft.indexOf(key) >= 0
                         onToggled: sheet.toggle(key)
                     }

@@ -356,6 +356,16 @@ Item {
                             && tl.y >= detail.heroItem.height * 0.9
                             && (pn.sideBySide ? Math.abs(tl.x + tl.width + pn.spacer - lg.x) < 0.5
                                               : lg.y >= tl.y + tl.height))
+                // Beside the tabs, the ledger's first row stands level with their labels (the
+                // design review: it started higher, beside the art).
+                if (pn.sideBySide) {
+                    const label = tabs.tabAt(0).labelItem, first = lg.children[1]
+                    // Where they settle (the opening's rise moves both for a moment).
+                    const labelMid = tl.y + label.mapToItem(tl.item, 0, label.height / 2).y
+                    const rowMid = lg.y + first.y + first.height / 2
+                    smoke.check("tabs: the ledger starts on the tabs' line (" + Math.round(labelMid) + ", "
+                                + Math.round(rowMid) + ")", Math.abs(labelMid - rowMid) <= 2)
+                }
                 smoke.check("tabs: a store's game opens on About", tabs.current === "about")
                 smoke.check("tabs: the tab row is one tab stop with the tab list role",
                             tabs.bar.activeFocusOnTab && tabs.bar.Accessible.role === Accessible.PageTabList

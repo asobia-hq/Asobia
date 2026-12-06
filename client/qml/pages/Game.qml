@@ -422,11 +422,15 @@ FocusScope {
                 epsilon: 0.001
                 target: page.island ? 1 : 0
             }
-            // Low enough that the art has faded out behind it (text over the art's last details
-            // read badly); on the island, below the art.
-            readonly property real ledgerTop: Math.round(detail.lerp(heroH * 0.95, heroH + 28, islandT))
-            // The tabs: clear of the meta line and of the art's end, beside the ledger.
-            readonly property real tabsTop: Math.round(Math.max(heroH * 0.92 + 36, ledgerTop - 10))
+            // The tabs: clear of the meta line, and low enough that the art has faded out behind
+            // the ledger beside them (text over the art's last details read badly); on the
+            // island, below the art.
+            readonly property real tabsTop: Math.round(Math.max(heroH * 0.92 + 36,
+                                                                detail.lerp(heroH * 0.95, heroH + 28, islandT) - 9))
+            // The ledger on the tabs' line: its first row's words level with the tabs' labels
+            // (the tab row is 48 high, a ledger row 30). It started higher in the dark theme,
+            // beside the art (the design review, 06.12.2026).
+            readonly property real ledgerTop: tabsTop + (48 - ledger.rowH) / 2
             // The ledger reflowed: under the tabs' content, one spacer below it.
             readonly property real ledgerBelowY: Math.round(tabsTop + tabsLoader.height + panes.spacer)
             // A reflow moves the ledger to its new place on a spring (at once with less
@@ -1160,6 +1164,7 @@ FocusScope {
                                 delegate: LedgerRow {
                                     required property var modelData
                                     avatar: modelData.avatar || ""
+                                    monogram: Format.firstLetter(label)
                                     label: modelData.name !== "" ? modelData.name : qsTrId("game.account_unnamed")
                                     value: modelData.played
                                            ? Format.playtime(modelData.playtime)
@@ -1476,28 +1481,50 @@ FocusScope {
         id: row
         property string label: ""
         property string value: ""
-        // An account's avatar (a `file:` URL), shown round before the label.
+        // An account's avatar (a `file:` URL) and the first letter of its name, shown round
+        // before the label: the letter where there is no picture (as in the settings), so every
+        // account's name starts on the same line (the design review, 06.12.2026).
         property string avatar: ""
+        property string monogram: ""
+        readonly property bool hasFace: avatar !== "" || monogram !== ""
         width: parent ? parent.width : 0
         height: 30
         Accessible.role: Accessible.StaticText
         Accessible.name: value !== "" ? label + ": " + value : label
-        // The account's face, when the daemon has it; the name says it too.
-        RoundedImage {
+        // The account's face; the name says it too.
+        Rectangle {
             id: face
-            visible: row.avatar !== ""
+            visible: row.hasFace
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.iconSmall
             height: Theme.iconSmall
-            radius: Theme.iconSmall / 2
-            source: row.avatar
-            decodeWidth: Math.ceil(Theme.iconSmall)
-            Accessible.ignored: true
+            radius: width / 2
+            antialiasing: true
+            color: Theme.secondaryContainer
+            M3Text {
+                anchors.centerIn: parent
+                visible: !picture.shown
+                role: "labelSmall"
+                emphasized: true
+                text: row.monogram
+                color: Theme.contentSecondaryContainer
+                Accessible.ignored: true
+            }
+            RoundedImage {
+                id: picture
+                readonly property bool shown: status === Image.Ready
+                anchors.fill: parent
+                visible: row.avatar !== ""
+                radius: width / 2
+                source: row.avatar
+                decodeWidth: Math.ceil(Theme.iconSmall)
+                Accessible.ignored: true
+            }
         }
         M3Text {
             anchors.left: parent.left
-            anchors.leftMargin: row.avatar !== "" ? face.width + 8 : 0
+            anchors.leftMargin: row.hasFace ? face.width + 8 : 0
             anchors.right: valueText.left
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
