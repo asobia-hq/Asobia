@@ -30,9 +30,13 @@ Window {
     // platform is the exception: it grabs the scene, which needs the window shown (there, on no
     // screen), at its true size whatever the monitor; so are the settings sheet's probe and walk
     // (its window shortcuts need a shown window).
+    // ASOBIA_PROBE_HIDDEN=1 keeps the layout probe's window hidden on the offscreen platform too:
+    // with QT_QUICK_BACKEND=rhi its pictures are then the graphics API's (Backend.smokeGrab), at
+    // ASOBIA_WINDOW's size whatever the monitor, one per run (ASOBIA_PROBE_ONLY).
     visible: !(smoke && appBackend.env("ASOBIA_PROBE") !== "")
              || (["layout", "overlay", "overlaywalk"].indexOf(appBackend.env("ASOBIA_PROBE")) >= 0
-                 && Qt.platform.pluginName === "offscreen")
+                 && Qt.platform.pluginName === "offscreen"
+                 && !(appBackend.env("ASOBIA_PROBE") === "layout" && appBackend.env("ASOBIA_PROBE_HIDDEN") === "1"))
     color: Theme.surfaceContainer
     title: "Asobia"
 
