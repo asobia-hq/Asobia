@@ -1874,5 +1874,9 @@
             <source>%1, %2</source>
             <translation>%1, %2</translation>
         </message>
+        <message id="launch.error.plan_changed">
+            <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
+            <translation>„%1“ hat sich in seinem Store geändert, während ich es vorbereitet habe (ein Update oder ein Umzug zum Beispiel). Drück noch einmal auf Spielen.</translation>
+        </message>
     </context>
 </TS>

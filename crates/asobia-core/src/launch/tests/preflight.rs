@@ -202,6 +202,7 @@ fn every_error_has_its_own_code_in_the_launch_range() {
             message: String::new(),
         },
         LaunchError::PlanInvalid { what: "exe" },
+        LaunchError::PlanChanged { what: "command" },
         LaunchError::StoreRefused {
             reason: asobia_api::ClientRefusal::NotOwned,
         },

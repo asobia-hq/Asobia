@@ -83,14 +83,19 @@ pub(crate) fn launch_plan(
     })
 }
 
-/// What starts one game: the launcher's program and the one argument it
-/// gets. The daemon builds this itself, with its own host, to check a
-/// plugin's plan against (`asobia-daemon`'s `plugins.rs`): a plan that
-/// asks anything else does not run.
+/// What starts one game, all from one reading of its manifest: the
+/// launcher's program, the one argument it gets, and the game's folder
+/// (where it is followed and where its saves start). The daemon builds
+/// this itself, with its own host, to check a plugin's plan against
+/// (`asobia-daemon`'s `plugins.rs`): a plan that asks anything else does
+/// not run. Two equal commands a moment apart: nothing of the game's
+/// launch changed in between.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchCommand {
     pub launcher: HostPath,
     pub url: String,
+    /// The install folder the manifest names; it was there when read.
+    pub install_folder: HostPath,
 }
 
 /// The command for `game`, whose manifest was read just now: a playable,
@@ -111,7 +116,11 @@ pub(crate) fn launch_command(
         Err(cause) => return Err(ProviderError::Host { cause }),
     }
     let launcher = find_launcher(host, config)?;
-    Ok(LaunchCommand { launcher, url })
+    Ok(LaunchCommand {
+        launcher,
+        url,
+        install_folder: game.install_location.clone(),
+    })
 }
 
 /// The launcher's program: in the folder the user chose, or in the usual

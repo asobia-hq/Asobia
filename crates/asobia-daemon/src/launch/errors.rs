@@ -27,6 +27,9 @@ pub fn rpc_error(error: &LaunchError, gap: Option<Gap>) -> RpcError {
         LaunchError::PlanInvalid { what } => {
             RpcError::new(codes::LAUNCH_PLAN_INVALID).with("what", *what)
         }
+        LaunchError::PlanChanged { what } => {
+            RpcError::new(codes::LAUNCH_PLAN_CHANGED).with("what", *what)
+        }
         LaunchError::Preflight { .. } => RpcError::new(codes::LAUNCH_PREFLIGHT_FAILED),
         LaunchError::UnknownSavePaths => RpcError::new(codes::LAUNCH_UNKNOWN_SAVE_PATHS),
         LaunchError::PreSnapshotIncomplete { snapshot } => {
@@ -77,6 +80,7 @@ mod tests {
             },
             LaunchError::UnsupportedPlan,
             LaunchError::PlanInvalid { what: "exe" },
+            LaunchError::PlanChanged { what: "command" },
             LaunchError::Preflight { message: message() },
             LaunchError::UnknownSavePaths,
             LaunchError::PreSnapshotIncomplete { snapshot: None },

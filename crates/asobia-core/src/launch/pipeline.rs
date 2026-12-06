@@ -152,6 +152,14 @@ impl<'a> Run<'a> {
             return Ok(SessionState::Cancelled);
         }
 
+        // Right before the start (no session is opened yet): what the step was admitted
+        // from still holds. The store may have rewritten the game's files while the
+        // "before" copy was made, which can take minutes.
+        self.ports
+            .plans
+            .still_holds(&self.request.copy)
+            .map_err(|what| LaunchError::PlanChanged { what })?;
+
         self.stage = Stage::Spawn;
         self.set_state(SessionState::Starting);
         self.open_session()?;

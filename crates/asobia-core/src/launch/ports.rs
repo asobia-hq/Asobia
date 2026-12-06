@@ -73,6 +73,24 @@ pub trait PlanGate {
     /// is refused (`"exe"`, `"client"`), which becomes
     /// [`LaunchError::PlanInvalid`](super::LaunchError::PlanInvalid).
     fn admit(&self, step: &LaunchStep, copy: &CopyRecord) -> Result<LaunchStep, &'static str>;
+
+    /// The folders to follow the game by, when the caller read them itself together
+    /// with what it admits (one reading of the store's files, for the command and the
+    /// folder alike). `None`: the plan's own `InstallDir` folders are followed, as
+    /// checked by the core. Only used for an `InstallDir` plan.
+    fn tracking_dirs(&self, copy: &CopyRecord) -> Option<Vec<HostPath>> {
+        let _ = copy;
+        None
+    }
+
+    /// Asked right before the step runs, after the "before" snapshot: whether what was
+    /// admitted still holds (the caller reads the store's files again and compares).
+    /// `Err` names what changed; nothing is started then
+    /// ([`LaunchError::PlanChanged`](super::LaunchError::PlanChanged)).
+    fn still_holds(&self, copy: &CopyRecord) -> Result<(), &'static str> {
+        let _ = copy;
+        Ok(())
+    }
 }
 
 /// Time, and waiting.

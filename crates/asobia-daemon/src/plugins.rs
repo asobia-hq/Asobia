@@ -31,7 +31,7 @@ use asobia_provider_steam::{STEAM_PROVIDER_ID, SteamConfig, SteamProvider};
 use serde_json::{Map, Value};
 
 use crate::config::{EpicRuns, SteamRuns};
-use crate::launch::PlanGates;
+use crate::launch::{Admission, Bound, PlanGates};
 use crate::log::Log;
 use crate::serve::SERVER_NAME;
 
@@ -201,14 +201,14 @@ pub fn plan_gates(steam_dir: Option<&Path>, epic: EpicConfig, host: LocalHost) -
     let steam = SteamProvider::new(SteamConfig {
         steam_dir: steam_dir.and_then(Path::to_str).map(HostPath::new),
     });
-    let epic = EpicProvider::new(epic);
+    let epic = Arc::new(EpicProvider::new(epic));
     Arc::new(
         move |provider: &ProviderId, copy: &CopyRecord| match provider.0.as_str() {
-            MANUAL_PROVIDER_ID => OsPlanGate {
+            MANUAL_PROVIDER_ID => Admission::plain(OsPlanGate {
                 spawn: SpawnRule::Anywhere,
                 clients: Vec::new(),
-            },
-            STEAM_PROVIDER_ID => OsPlanGate {
+            }),
+            STEAM_PROVIDER_ID => Admission::plain(OsPlanGate {
                 spawn: SpawnRule::Never,
                 clients: steam
                     .client(&host)
@@ -221,21 +221,57 @@ pub fn plan_gates(steam_dir: Option<&Path>, epic: EpicConfig, host: LocalHost) -
                     })
                     .into_iter()
                     .collect(),
-            },
-            EPIC_PROVIDER_ID => OsPlanGate {
-                spawn: SpawnRule::Never,
-                clients: epic
-                    .launch_command(&host, &copy.external_id.0)
-                    .map(|command| TrustedClient {
-                        program: PathBuf::from(command.launcher.into_string()),
-                        args: vec![ArgRule::Exact(command.url)],
-                    })
-                    .into_iter()
-                    .collect(),
-            },
-            _ => OsPlanGate::default(),
+            }),
+            EPIC_PROVIDER_ID => epic_admission(&epic, host, &copy.external_id.0),
+            _ => Admission::plain(OsPlanGate::default()),
         },
     )
+}
+
+/// Epic's admission: one reading of the game's manifest gives the command the gate
+/// lets through, the folder the game is followed by and its `<base>`; right before the
+/// start the manifest is read again the same way, and a launch whose reading changed
+/// (an update, a move) is refused (`launch.plan_changed`).
+///
+/// Not chased further: the launcher's program is compared by the file system when
+/// admitted and run by path a moment later. A program swapped in between needs write
+/// access to the launcher's folder, and whoever has that owns the user already.
+fn epic_admission(epic: &Arc<EpicProvider>, host: LocalHost, app: &str) -> Admission {
+    let Ok(command) = epic.launch_command(&host, app) else {
+        // No command: the gate admits nothing, and the launch fails at its check.
+        return Admission::plain(OsPlanGate::default());
+    };
+    let read = |c: &asobia_provider_epic::LaunchCommand| {
+        vec![
+            c.launcher.as_str().to_owned(),
+            c.url.clone(),
+            c.install_folder.as_str().to_owned(),
+        ]
+    };
+    let again = {
+        let epic = Arc::clone(epic);
+        let app = app.to_owned();
+        Box::new(move || epic.launch_command(&host, &app).ok().map(|c| read(&c)))
+    };
+    Admission {
+        gate: OsPlanGate {
+            spawn: SpawnRule::Never,
+            clients: vec![TrustedClient {
+                program: PathBuf::from(command.launcher.as_str()),
+                args: vec![ArgRule::Exact(command.url.clone())],
+            }],
+        },
+        bound: Some(Bound {
+            dirs: vec![command.install_folder.clone()],
+            roots: asobia_api::SaveRoots {
+                root: None,
+                base: Some(command.install_folder.clone()),
+                store_game_id: None,
+            },
+            read: read(&command),
+            again,
+        }),
+    }
 }
 
 /// The Steam plugin's manifest: exactly what the built-in provider declares

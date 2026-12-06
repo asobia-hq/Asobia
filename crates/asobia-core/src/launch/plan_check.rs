@@ -104,6 +104,9 @@ pub(super) fn check_plan(
             )
         }
         (_, TrackingHint::InstallDir { dirs, exclude }) => {
+            // The caller's own reading of the game's folder, when it has one (the same
+            // reading it admitted the step from), wins over the plan's word.
+            let dirs = &gate.tracking_dirs(copy).unwrap_or_else(|| dirs.clone());
             if dirs.is_empty() || dirs.iter().any(|dir| !usable_dir(dir, os)) {
                 return Err(LaunchError::PlanInvalid {
                     what: "tracking dir",

@@ -462,6 +462,15 @@ A plugin describes; the daemon decides what it believes.
   for a complete, playable install whose folder is there
   (`EpicProvider::launch_command`). Nothing of the plugin's text reaches
   the command line at all; its plan only has to be that same command.
+  That one reading of the manifest also gives the folder the game is
+  followed by (`PlanGate::tracking_dirs`, instead of the plan's) and its
+  `<base>`. Right before the start, after the copy of the saves, the
+  manifest is read again the same way (`PlanGate::still_holds`); a
+  different command or folder ends the launch with `launch.plan_changed`
+  and nothing starts. The launcher's program itself is compared by the
+  file system when admitted and run by path a moment later: a program
+  swapped in between needs write access to the launcher's folder, and
+  whoever has that owns the user already, so it is not chased further.
   A `Spawn` runs only for games added by hand (built in, the user picked
   the program); a plugin's `Spawn`, Steam's and Epic's included, is refused.
 - **Where saves are** (`asobia-daemon`'s `trust.rs`). For a Steam copy the

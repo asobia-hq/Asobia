@@ -1856,5 +1856,9 @@
             <source>%1, %2</source>
             <translation>%1 %2</translation>
         </message>
+        <message id="launch.error.plan_changed">
+            <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
+            <translation>준비하는 동안 스토어에서 "%1"이(가) 바뀌었어요(업데이트나 이동 등). 다시 플레이를 눌러 주세요.</translation>
+        </message>
     </context>
 </TS>

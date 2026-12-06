@@ -44,7 +44,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use asobia_api::{CopyRecord, HostApi, HostPath, InstallState, LibraryProvider, ProviderId};
+use asobia_api::{
+    CopyRecord, HostApi, HostPath, InstallState, LaunchStep, LibraryProvider, ProviderId,
+};
 use asobia_core::launch::{
     CancelFlag, Clock, EventKind, Events, GameId as CoreGameId, LaunchEvent, LaunchOptions,
     LaunchReport, LaunchRequest, Ports, PreSnapshot, Processes, SessionState, Timings, launch,
@@ -141,7 +143,54 @@ pub struct LaunchSetup {
 
 /// The plan gate for one copy of one provider, made when its launch starts (the store
 /// client, and for Epic the launch URL, are looked up then, by the daemon itself).
-pub type PlanGates = Arc<dyn Fn(&ProviderId, &CopyRecord) -> OsPlanGate + Send + Sync>;
+pub type PlanGates = Arc<dyn Fn(&ProviderId, &CopyRecord) -> Admission + Send + Sync>;
+
+/// What the daemon admits for one launch (`plugins.rs`): the gate of the step, and, for
+/// a store whose command, folder and save roots all come from one reading of the
+/// game's files (Epic's manifest), that reading, so the launch uses it for all three
+/// and checks it again right before the start.
+pub struct Admission {
+    pub gate: OsPlanGate,
+    pub bound: Option<Bound>,
+}
+
+/// One reading of a game's files: the step admitted from it, the folder to follow the
+/// game by, the save roots, and how to read them again.
+pub struct Bound {
+    /// The folders the game is followed by (`PlanGate::tracking_dirs`).
+    pub dirs: Vec<HostPath>,
+    /// The save roots of the same reading: they replace the trusted roots' own reading.
+    pub roots: asobia_api::SaveRoots,
+    /// What was read, as text to compare (paths and the command); never logged.
+    pub read: Vec<String>,
+    /// Reads the game's files again, the same way.
+    pub again: Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>,
+}
+
+impl Admission {
+    /// A gate with nothing bound (Steam, games added by hand, unknown providers).
+    pub fn plain(gate: OsPlanGate) -> Self {
+        Self { gate, bound: None }
+    }
+}
+
+impl asobia_core::launch::PlanGate for Admission {
+    fn admit(&self, step: &LaunchStep, copy: &CopyRecord) -> Result<LaunchStep, &'static str> {
+        self.gate.admit(step, copy)
+    }
+
+    fn tracking_dirs(&self, _copy: &CopyRecord) -> Option<Vec<HostPath>> {
+        self.bound.as_ref().map(|b| b.dirs.clone())
+    }
+
+    fn still_holds(&self, _copy: &CopyRecord) -> Result<(), &'static str> {
+        match &self.bound {
+            None => Ok(()),
+            Some(bound) if (bound.again)().as_ref() == Some(&bound.read) => Ok(()),
+            Some(_) => Err("command"),
+        }
+    }
+}
 
 /// The daemon's launches; see the module docs.
 pub struct Launcher {
@@ -465,9 +514,16 @@ impl Launcher {
     /// The launch thread: the pipeline to its end, then the news.
     fn run(self: Arc<Self>, launch_of: Prepared, bus: &EventBus) {
         let setup = &self.setup;
+        // One reading of the store's files for the step, the folder to follow and the
+        // save roots, when the store's gate has one (Epic); checked again right before
+        // the start.
+        let gate = (setup.plan_gates)(&launch_of.copy.provider, &launch_of.copy.record);
         // The roots the daemon checked, not the ones the provider said.
         let mut checked = launch_of.copy.record.clone();
-        checked.save_roots = (setup.save_roots)(&launch_of.copy.provider, &checked);
+        checked.save_roots = match &gate.bound {
+            Some(bound) => bound.roots.clone(),
+            None => (setup.save_roots)(&launch_of.copy.provider, &checked),
+        };
         let home = home::DaemonHome::new(
             setup.store.clone(),
             &setup.data_dir,
@@ -487,7 +543,6 @@ impl Launcher {
             game: launch_of.game.clone(),
             copies: launch_of.copies,
         };
-        let gate = (setup.plan_gates)(&launch_of.copy.provider, &launch_of.copy.record);
         let ports = Ports {
             clock: setup.world.clock.as_ref(),
             processes: &mut *processes,

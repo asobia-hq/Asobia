@@ -408,7 +408,7 @@ daemon's `jobs.cancel` sets the flag of a `game.launch` job.
 
 A launch that ends in `failed` carries one of these. The codes are in the
 3xxx range of the protocol (`docs/spec/ipc.md`; 3015 to 3017 are the
-daemon's own refusals, so the pipeline's newest is 3018). A test checks
+daemon's own refusals, so the pipeline's newest is 3019). A test checks
 this table against the code.
 
 | Code | Key | When | Started? |
@@ -428,6 +428,7 @@ this table against the code.
 | 3013 | `launch.post_snapshot_failed` | the "after" snapshot failed (also: the vault stayed busy for 2 minutes); the "before" one and the game's files are intact | yes |
 | 3014 | `launch.plan_invalid` | the plan names a path that cannot be used (see "Checking the paths of a plan") | no |
 | 3018 | `launch.store_refused` | the store client said it will not start the game (`reason`: not owned by the signed-in account, not installed, other) | no |
+| 3019 | `launch.plan_changed` | what the plan gate admitted no longer holds right before the start (`PlanGate::still_holds`: Epic's manifest read again names another command or folder); `what` | no |
 
 Messages from ports never hold a path; adapters keep them out (the save
 engine, the store and the process layer already do).

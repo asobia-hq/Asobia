@@ -414,4 +414,24 @@ fn the_daemons_gate_admits_the_plugins_plan_as_it_builds_it_and_nothing_else() {
         cwd: None,
     };
     assert_eq!(gate.admit(&spawn, copy), Err("exe"));
+
+    // One reading gives the step, the folder to follow and the base.
+    assert_eq!(gate.tracking_dirs(copy), Some(vec![text(&epic.game)]));
+    let bound = gate.bound.as_ref().unwrap();
+    assert_eq!(bound.roots.base, Some(text(&epic.game)));
+    assert_eq!(gate.still_holds(copy), Ok(()));
+    // The game moves before the start (Epic rewrites its manifest): refused.
+    let moved = epic.game.parent().unwrap().join("Thing Moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    write(
+        &epic.data.join("EpicGamesLauncher/Data/Manifests/A1.item"),
+        item(
+            "ThingApp",
+            "Thing: The Game",
+            &moved,
+            &["public", "games", "applications"],
+            None,
+        ),
+    );
+    assert_eq!(gate.still_holds(copy), Err("command"));
 }

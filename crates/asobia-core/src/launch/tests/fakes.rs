@@ -619,8 +619,14 @@ impl LibraryProvider for FakeProvider {
 }
 
 /// The plan gate of the tests, by spelling (no file system here): a program
-/// inside the copy's folder, and the fake Steam's own client.
-pub struct FakeGate;
+/// inside the copy's folder, and the fake Steam's own client. `dirs`: the
+/// folders it vouches for (its own reading); `changed`: what it admitted no
+/// longer holds at the start.
+#[derive(Default)]
+pub struct FakeGate {
+    pub dirs: Option<Vec<HostPath>>,
+    pub changed: bool,
+}
 
 /// The store client the fake caller found itself.
 pub const TRUSTED_CLIENT: &str = r"C:\Steam\steam.exe";
@@ -648,5 +654,13 @@ impl crate::launch::PlanGate for FakeGate {
             }
             _ => Err("exe"),
         }
+    }
+
+    fn tracking_dirs(&self, _copy: &CopyRecord) -> Option<Vec<HostPath>> {
+        self.dirs.clone()
+    }
+
+    fn still_holds(&self, _copy: &CopyRecord) -> Result<(), &'static str> {
+        if self.changed { Err("command") } else { Ok(()) }
     }
 }
