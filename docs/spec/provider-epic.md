@@ -257,6 +257,13 @@ with the answers:
   kept under the external id `epic`. The window shows the store as "Epic
   Games" (on the card's menu, the game page's "From" row, the filters).
   A game owned on Steam and Epic is two games: nothing merges them yet.
+  The `epic-` prefix is reserved like `steam-`: a game added by hand under
+  such a key (an older build, the games file edited by hand) is refused,
+  left out of the games added by hand and counted as skipped in the log;
+  its save rules in the games file still apply to the Epic game of that
+  key. A store's copy reuses a game row only when the row is that game (the
+  same `AppName` under `epic`, no copy of another provider); otherwise the
+  copy is skipped, never merged into another game's history.
 - **Saves.** `<base>` is the install folder the manifest names, read by
   the daemon itself. Rules come from the ludusavi manifest: the entry for
   the game's title, else for its install folder's name (both loosely),

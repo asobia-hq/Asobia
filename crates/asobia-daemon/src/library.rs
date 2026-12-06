@@ -578,6 +578,24 @@ pub fn sync_store(
                     .map_or_else(|| key.as_str().to_owned(), str::to_owned);
                 let mut game = match w.reader().game(&key)? {
                     Some(mut game) => {
+                        // A row is reused only when it is this very game: no other id of
+                        // this store under the key (two ids whose readable keys and
+                        // hashes met), and no copy of another provider (a game added
+                        // by hand under the key before it was reserved). Otherwise the
+                        // copy is skipped, never merged into someone else's history.
+                        let other_id = game
+                            .ext
+                            .get(&provider.0)
+                            .is_some_and(|id| *id != copy.external_id.0);
+                        let other_copies = w
+                            .reader()
+                            .copies_of_game(&key)?
+                            .iter()
+                            .any(|c| c.provider != provider);
+                        if other_id || other_copies {
+                            summary.skipped += 1;
+                            continue;
+                        }
                         if !game.title_by_user {
                             game.title = title;
                         }
@@ -764,7 +782,7 @@ fn random_version() -> u64 {
 mod tests {
     use super::*;
     use asobia_api::fake_host::FakeHost;
-    use asobia_api::{HostOs, HostPath};
+    use asobia_api::{HostOs, HostPath, ProviderId};
 
     fn asset(language: Option<&str>, high_res: bool, path: &str) -> LocalAsset {
         LocalAsset {
@@ -839,6 +857,88 @@ mod tests {
             None,
             "a share only"
         );
+    }
+
+    /// A fake Epic with the given installed games (`AppName`, folder).
+    fn fake_epic(games: &[(&str, &str)]) -> FakeHost {
+        let mut host = FakeHost::new(HostOs::Windows);
+        host.set_known_dir(asobia_api::KnownDir::ProgramData, r"C:\ProgramData");
+        host.set_known_dir(asobia_api::KnownDir::Home, r"C:\Profiles\u");
+        let manifests = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+        host.add_dir(manifests);
+        for (i, (app, dir)) in games.iter().enumerate() {
+            let item = serde_json::json!({
+                "AppName": app,
+                "DisplayName": format!("Game {app}"),
+                "InstallLocation": dir,
+                "AppCategories": ["games"],
+                "CatalogNamespace": "ns",
+                "CatalogItemId": "item",
+            });
+            host.add_file(&format!(r"{manifests}\{i}.item"), item.to_string());
+            host.add_dir(dir);
+        }
+        host
+    }
+
+    /// A key a store's game would take is already used by another game: by another id
+    /// of the same store (its hash met), or by a game added by hand before the key was
+    /// reserved. The store's copy is skipped, never merged into that game.
+    #[test]
+    fn a_store_game_never_merges_into_another_game_under_its_key() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let now = Timestamp::now();
+        let epic = ProviderId(EPIC_PROVIDER_ID.into());
+        let collided = store_game_key("epic", "ThingApp").unwrap_or_else(|| panic!("key"));
+        let by_hand = store_game_key("epic", "plain").unwrap_or_else(|| panic!("key"));
+        let (c, h) = (collided.clone(), by_hand.clone());
+        store
+            .write(move |w| {
+                // Another id under the key the scan computes for `ThingApp`.
+                let mut other = Game::new(c.clone(), "Other", now);
+                other.ext.insert("epic".into(), "OtherApp".into());
+                w.put_game(&other)?;
+                // A game added by hand as `epic-plain`, with its copy.
+                w.put_game(&Game::new(h.clone(), "Mine", now))?;
+                let mut record = asobia_api::CopyRecord {
+                    external_id: asobia_api::ExternalId("epic-plain".into()),
+                    account: None,
+                    title: None,
+                    kind: asobia_api::AppKind::Game,
+                    install: InstallState::NotInstalled,
+                    save_roots: asobia_api::SaveRoots::default(),
+                    local_assets: Vec::new(),
+                    cloud: CloudInfo::default(),
+                    flags: asobia_api::CopyFlags::default(),
+                };
+                record.title = Some("Mine".into());
+                w.put_copy(&h, &ProviderId("manual".into()), &record, now)?;
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let host = fake_epic(&[
+            ("ThingApp", r"D:\Games\Thing"),
+            ("plain", r"D:\Games\Plain"),
+        ]);
+        let provider = asobia_provider_epic::EpicProvider::default();
+        let summary = sync_store(&store, &provider, &host).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((summary.games, summary.skipped), (0, 2), "{summary:?}");
+        let (other, mine, copies) = store
+            .read(move |r| {
+                Ok((
+                    r.game(&collided)?,
+                    r.game(&by_hand)?,
+                    (r.copies_of_game(&collided)?, r.copies_of_game(&by_hand)?),
+                ))
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let other = other.unwrap_or_else(|| panic!("kept"));
+        assert_eq!(other.title, "Other");
+        assert_eq!(other.ext.get("epic").map(String::as_str), Some("OtherApp"));
+        assert!(copies.0.is_empty(), "no Epic copy under another id's game");
+        assert_eq!(mine.unwrap_or_else(|| panic!("kept")).title, "Mine");
+        assert!(copies.1.iter().all(|c| c.provider != epic));
     }
 
     #[test]
