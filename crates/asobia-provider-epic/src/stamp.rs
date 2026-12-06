@@ -1,0 +1,117 @@
+//! The change stamp (`LibraryProvider::change_stamp`): one number that
+//! moves when anything a scan reads may have changed, so the daemon scans
+//! again only then. Cheap on purpose: one listing and a `stat` per file,
+//! no file is read.
+//!
+//! ```text
+//! Manifests/            the names of the `.item` files, sorted
+//!   <name>.item         its size and last change
+//! LauncherInstalled.dat its size and last change (or "not there")
+//! ```
+//!
+//! A game's install folder appearing or going (a drive plugged in) does not
+//! move it: the launcher rewrites its manifest when it installs, moves or
+//! removes a game, and an unplugged drive shows at the next scan anyway.
+
+use asobia_api::{EntryKind, FsStat, HostApi, HostError, HostPath};
+
+use crate::limits::{MAX_DIR_ENTRIES, MAX_ITEMS};
+use crate::scan::{installed_list_file, is_item_name, manifests_dir};
+
+/// The stamp of the Epic data folder `epic_root`.
+pub(crate) fn stamp(host: &dyn HostApi, epic_root: &HostPath) -> u64 {
+    let mut hash = Fnv::new();
+    let dir = manifests_dir(epic_root);
+    match host.list_dir(&dir, MAX_DIR_ENTRIES) {
+        Ok(entries) => {
+            let mut names: Vec<&str> = entries
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::File && is_item_name(&entry.name))
+                .map(|entry| entry.name.as_str())
+                .collect();
+            names.sort_unstable();
+            names.truncate(MAX_ITEMS);
+            hash.add(b"items");
+            for name in names {
+                hash.add(name.as_bytes());
+                add_stat(&mut hash, host.stat(&dir.join(name)));
+            }
+        }
+        Err(error) => hash.add(error_mark(error)),
+    }
+    hash.add(b"list");
+    add_stat(&mut hash, host.stat(&installed_list_file(epic_root)));
+    hash.finish()
+}
+
+fn add_stat(hash: &mut Fnv, stat: Result<FsStat, HostError>) {
+    match stat {
+        Ok(stat) => {
+            hash.add(&stat.size.to_le_bytes());
+            hash.add(&stat.modified_unix.unwrap_or(i64::MIN).to_le_bytes());
+        }
+        Err(error) => hash.add(error_mark(error)),
+    }
+}
+
+/// A failure moves the stamp too (the folder became readable, or not).
+fn error_mark(error: HostError) -> &'static [u8] {
+    match error {
+        HostError::NotFound => b"not found",
+        _ => b"failed",
+    }
+}
+
+/// FNV-1a, 64 bits: stable across runs and builds (unlike the standard
+/// library's hasher), and plenty for "did anything change".
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    /// Adds `bytes` and a separator, so `ab`+`c` differs from `a`+`bc`.
+    fn add(&mut self, bytes: &[u8]) {
+        for byte in bytes.iter().chain(&[0xff]) {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asobia_api::LibraryProvider;
+
+    use crate::EpicProvider;
+    use crate::tests::{MANIFESTS, game_item_with, windows_host};
+
+    #[test]
+    fn the_stamp_stays_while_nothing_changes_and_moves_when_a_manifest_does() {
+        let mut host = windows_host();
+        let epic = EpicProvider::default();
+        let first = epic.change_stamp(&host).unwrap();
+        assert_eq!(epic.change_stamp(&host).unwrap(), first);
+        // A rewritten manifest (another size).
+        host.add_file(
+            &format!(r"{MANIFESTS}\A1B2C3D4.item"),
+            game_item_with(|v| v["DisplayName"] = "Thing 2".into()),
+        );
+        let second = epic.change_stamp(&host).unwrap();
+        assert_ne!(second, first);
+        // A manifest gone.
+        host.remove(&format!(r"{MANIFESTS}\E5F6A7B8.item"));
+        assert_ne!(epic.change_stamp(&host).unwrap(), second);
+    }
+
+    #[test]
+    fn no_epic_gives_no_stamp() {
+        let host = asobia_api::fake_host::FakeHost::new(asobia_api::HostOs::Windows);
+        assert!(EpicProvider::default().change_stamp(&host).is_err());
+    }
+}

@@ -66,20 +66,11 @@ pub(crate) fn launch_plan(
         // start an update or an install, not the game.
         return Err(ProviderError::NotLaunchable);
     };
-    if game.incomplete || !game.kind.is_playable() {
-        return Err(ProviderError::NotLaunchable);
-    }
-    let url = launch_url(game).ok_or(ProviderError::NotLaunchable)?;
-    match host.stat(&game.install_location) {
-        Ok(stat) if stat.kind == EntryKind::Dir => {}
-        Ok(_) | Err(HostError::NotFound) => return Err(ProviderError::NotLaunchable),
-        Err(cause) => return Err(ProviderError::Host { cause }),
-    }
-    let client = find_launcher(host, config)?;
+    let command = launch_command(host, config, game)?;
     Ok(LaunchPlan {
         steps: vec![LaunchStep::ClientCommand {
-            client,
-            args: vec![url],
+            client: command.launcher,
+            args: vec![command.url],
         }],
         tracking: TrackingHint::InstallDir {
             dirs: vec![game.install_location.clone()],
@@ -90,6 +81,37 @@ pub(crate) fn launch_plan(
             client_may_prompt: true,
         },
     })
+}
+
+/// What starts one game: the launcher's program and the one argument it
+/// gets. The daemon builds this itself, with its own host, to check a
+/// plugin's plan against (`asobia-daemon`'s `plugins.rs`): a plan that
+/// asks anything else does not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchCommand {
+    pub launcher: HostPath,
+    pub url: String,
+}
+
+/// The command for `game`, whose manifest was read just now: a playable,
+/// complete install whose folder is there, all three ids valid, and the
+/// launcher found.
+pub(crate) fn launch_command(
+    host: &dyn HostApi,
+    config: &EpicConfig,
+    game: &InstalledGame,
+) -> Result<LaunchCommand, ProviderError> {
+    if game.incomplete || !game.kind.is_playable() {
+        return Err(ProviderError::NotLaunchable);
+    }
+    let url = launch_url(game).ok_or(ProviderError::NotLaunchable)?;
+    match host.stat(&game.install_location) {
+        Ok(stat) if stat.kind == EntryKind::Dir => {}
+        Ok(_) | Err(HostError::NotFound) => return Err(ProviderError::NotLaunchable),
+        Err(cause) => return Err(ProviderError::Host { cause }),
+    }
+    let launcher = find_launcher(host, config)?;
+    Ok(LaunchCommand { launcher, url })
 }
 
 /// The launcher's program: in the folder the user chose, or in the usual

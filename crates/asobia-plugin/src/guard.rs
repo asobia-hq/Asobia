@@ -7,6 +7,7 @@
 //! | `known_dir` | [`Permission::KnownDirs`] |
 //! | `read_registry` | [`Permission::ReadRegistry`] for exactly that hive, key and value |
 //! | `stat`, `list_dir`, `read_file` | [`Permission::ReadStoreFolders`] (any local path), or a [`Permission::ReadFolders`] root the path is in (walked from the root by handle) |
+//! | `stat` alone | also [`Permission::StatPaths`] (any local path; no listing, no contents) |
 //!
 //! A refused call answers [`HostError::NotAllowed`] without touching the
 //! real host. The guard counts refusals by call, so the caller can log
@@ -42,6 +43,8 @@ pub struct Grants {
     known_dirs: bool,
     registry: Vec<RegistryKey>,
     any_local_path: bool,
+    /// `stat` of any local path ([`Permission::StatPaths`]).
+    stat_any_path: bool,
     /// The [`Permission::ReadFolders`] roots that could be resolved.
     roots: Vec<Root>,
 }
@@ -76,6 +79,7 @@ impl Grants {
                 Permission::KnownDirs => grants.known_dirs = true,
                 Permission::ReadRegistry { key } => grants.registry.push(key.clone()),
                 Permission::ReadStoreFolders => grants.any_local_path = true,
+                Permission::StatPaths => grants.stat_any_path = true,
                 Permission::ReadFolders { roots } => {
                     for root in roots {
                         if let Some(root) = resolve_root(host, os, root.known, &root.path) {
@@ -258,6 +262,17 @@ impl HostApi for GuardedHost<'_> {
     }
 
     fn stat(&self, path: &HostPath) -> Result<FsStat, HostError> {
+        // What a path is, without listing or reading it: any local path for
+        // a `stat_paths` grant, under the host's own rules. A path inside a
+        // `read_folders` root is still walked from that root by handle.
+        let os = self.inner.os();
+        if self.grants.stat_any_path
+            && let Access::Refused = self.grants.access(os, path)
+            && path.is_local_absolute(os)
+            && !names_a_stream(os, path)
+        {
+            return self.inner.stat(path);
+        }
         match self.access(path)? {
             Access::Within(root, rel) => self.within(self.inner.stat_within(root, &rel)),
             _ => self.inner.stat(path),
@@ -515,6 +530,67 @@ mod tests {
             Err(HostError::NotAllowed)
         );
         assert!(guarded.refusals().len() == 1);
+    }
+
+    #[test]
+    fn stat_paths_answer_stat_anywhere_and_nothing_else() {
+        let host = host();
+        let grants = Grants::resolve(&[Permission::StatPaths], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        assert_eq!(guarded.stat(&path(r"C:\Other\y.dat")).unwrap().size, 1);
+        assert_eq!(
+            guarded.read_file(&path(r"C:\Other\y.dat"), 10),
+            Err(HostError::NotAllowed)
+        );
+        assert_eq!(
+            guarded.list_dir(&path(r"C:\Other"), 10),
+            Err(HostError::NotAllowed)
+        );
+        for odd in [
+            r"\\server\share\x",
+            r"Other\y.dat",
+            r"C:\Other\y.dat:stream",
+        ] {
+            assert_eq!(
+                guarded.stat(&path(odd)),
+                Err(HostError::NotAllowed),
+                "{odd}"
+            );
+        }
+        assert_eq!(guarded.refusals(), vec![(Refused::Path, 5)]);
+    }
+
+    #[test]
+    fn stat_paths_keep_the_walk_by_handle_inside_a_root() {
+        let mut host = host();
+        host.add_link(r"C:\Profile\u\Games\out", r"C:\Other");
+        let grants = Grants::resolve(
+            &[
+                Permission::StatPaths,
+                Permission::ReadFolders {
+                    roots: vec![FolderRoot {
+                        known: KnownDir::Home,
+                        path: "Games".into(),
+                    }],
+                },
+            ],
+            &host,
+        );
+        let guarded = GuardedHost::new(&host, &grants);
+        // Inside the root the walk refuses the link, as without `stat_paths`.
+        assert_eq!(
+            guarded.stat(&path(r"C:\Profile\u\Games\out\y.dat")),
+            Err(HostError::InvalidPath)
+        );
+        assert!(
+            guarded
+                .read_file(&path(r"C:\Profile\u\Games\One\save.dat"), 10)
+                .is_ok()
+        );
+        assert_eq!(
+            guarded.read_file(&path(r"C:\Other\y.dat"), 10),
+            Err(HostError::NotAllowed)
+        );
     }
 
     #[test]

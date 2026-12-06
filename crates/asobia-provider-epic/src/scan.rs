@@ -31,7 +31,7 @@ pub(crate) fn manifests_dir(epic_root: &HostPath) -> HostPath {
     epic_root.join("EpicGamesLauncher/Data/Manifests")
 }
 
-fn installed_list_file(epic_root: &HostPath) -> HostPath {
+pub(crate) fn installed_list_file(epic_root: &HostPath) -> HostPath {
     epic_root.join("UnrealEngineLauncher/LauncherInstalled.dat")
 }
 
@@ -107,7 +107,7 @@ pub(crate) fn read_installed(
 }
 
 /// A manifest file name: `<plain name>.item`.
-fn is_item_name(name: &str) -> bool {
+pub(crate) fn is_item_name(name: &str) -> bool {
     name.len() > ".item".len()
         && name.to_ascii_lowercase().ends_with(".item")
         && is_plain_name(name)

@@ -9,7 +9,9 @@ Code: `crates/asobia-api` (the contract), `crates/asobia-provider-steam`
 (the built-in Steam provider), `crates/asobia-provider-manual` (games
 added by hand), `crates/asobia-provider-epic` (installed Epic games, read-only: `docs/spec/provider-epic.md`).
 The daemon runs the Steam provider in its own process
-(`asobia-plugin-steam`) by default: `docs/spec/plugins.md`.
+(`asobia-plugin-steam`) by default, and the Epic provider too
+(`asobia-plugin-epic`) when Epic's data folder is there:
+`docs/spec/plugins.md`.
 
 ## The contract
 
@@ -109,7 +111,10 @@ provider in its own process gets every host call checked against them
 (`docs/spec/plugins.md`, "Permissions"); one inside the daemon is trusted
 to keep to them. Besides `read_registry`, `known_dirs` and
 `read_store_folders` there is `read_folders` with roots (a known folder and
-a path below it), for providers that know their folders in advance.
+a path below it), for providers that know their folders in advance, and
+`stat_paths`: `stat` of any local path, without listing or reading it (the
+Epic provider: its manifests name install folders on any drive, and it
+only needs to know they are there).
 
 Be plain about what `ReadStoreFolders` means: the provider may read any
 path that the store's own files name, not only the store's install
