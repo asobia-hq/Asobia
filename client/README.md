@@ -262,10 +262,14 @@ Under the hero, beside the ledger (`parts/GameTabs.qml`, protocol 1.7): **About*
 text through `requestAbout`: description, genres, who made and published it, when it came
 out, minimum and recommended requirements, all plain text, asked in the window's language),
 **History** (`requestHistory`, up to 1000 sessions: a calendar of 12 weeks, 6 months or a year
-chosen with chips on its right, a cell a day tinted by the time played, a tooltip per day, a
+chosen with chips over it, a cell a day tinted by the time played, a tooltip per day, a
 click or Enter on a played day scrolls the list to it; the launches, the total and the longest
 within that period on tiles above; the sessions by day, thirty at a time; the period is kept
-while the window runs) and **Saves** (the game's copies with the
+while the window runs; on an extra-large window the tiles and the calendar stand on the left
+and the sessions on the right, and while the page scrolls through the sessions the left
+column sticks under the top bar, as the ledger beside History does at any width, each up to
+the end of its column, so the list never stands alone as a strip in an empty screen) and
+**Saves** (the game's copies with the
 Saves page's own pieces, `parts/SaveCopies.qml` and `parts/CopyList.qml`, so Put back asks
 first here too). A store's game opens on About, any other on History, until the player picks
 a tab: that choice is kept for every game while the window runs. Each tab asks the daemon

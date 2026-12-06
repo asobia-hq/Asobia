@@ -26,6 +26,11 @@ import Asobia.App
 // has, the bar's surface, the game's name and its own Play, the hero's Play under the bar, the
 // bar's Play clear of the window's buttons and of the name.
 //
+// History's columns at every layout size and scroll position: divided, the numbers and the
+// calendar stick one spacer under the top bar while the sessions go on beside them, and stop
+// with the list's end; the ledger beside History does the same against the tab's end; deep in
+// the list, the calendar is whole on screen beside it.
+//
 // About's trailers and screenshots (parts/GameShots.qml, parts/MediaViewer.qml): Lantern Tide's
 // carousel under the words and the ledger, across the content, its ribbon to the page's edge,
 // with its keylines (large 16:9 and rounder, medium, small ones, the last cut by the edge), its
@@ -938,11 +943,31 @@ Item {
                     for (let i = 0; i <= 24; ++i)
                         ys.push(end * i / 24)
                     let under = []
+                    let unstuck = []
                     for (const y of ys) {
                         detail.scroller.contentY = y
                         const o = overlapsAt(key)
                         if (o.length > 0 && under.length === 0)
                             under = [o[0] + " at " + Math.round(y)]
+                        const u = key === "history" ? stuckBad() : []
+                        if (u.length > 0 && unstuck.length === 0)
+                            unstuck = [u[0] + " at " + Math.round(y)]
+                    }
+                    if (key === "history") {
+                        const h = content("history")
+                        const sticking = (h.divided ? ["numbers and calendar"] : []).concat(pn.sideBySide ? ["ledger"] : [])
+                        smoke.check("layout " + tag + ": what sticks beside History's sessions ("
+                                    + (sticking.length ? sticking.join(", ") : "nothing at this width")
+                                    + ") stays under the top bar as they scroll"
+                                    + (unstuck.length ? " (" + unstuck[0] + ")" : ""), unstuck.length === 0)
+                        if (h.divided) {
+                            // Deep in the list (half way), the calendar is whole on screen beside it.
+                            detail.scroller.contentY = end / 2
+                            const c = h.calendarItem.mapToItem(detail.scroller, 0, 0, h.calendarItem.width, h.calendarItem.height)
+                            smoke.check("layout " + tag + ": half way down the sessions the calendar is on screen under the bar ("
+                                        + Math.round(c.y) + ".." + Math.round(c.y + c.height) + ")",
+                                        end <= 0 || (c.y >= Theme.topBarHeight && c.y + c.height <= detail.scroller.height))
+                        }
                     }
                     detail.scroller.contentY = 0
                     smoke.check("layout " + tag + ": nothing shows under the back button or the window's buttons"
@@ -1010,6 +1035,33 @@ Item {
             return close()
         })
         return steps
+    }
+    // Where History's sticking blocks stand at this scroll position, against where they should:
+    // as they would without sticking, but never above the line under the top bar, until the end
+    // of their column carries them up (the formula of Game.qml and GameHistory.qml, checked
+    // from the outside: positions on screen).
+    function stuckBad() {
+        const h = content("history"), sc = detail.scroller, line = detail.stickTop, bad = []
+        if (!h || h.phase !== "ready")
+            return bad
+        const want = (natural, height, end) => Math.max(natural, Math.min(line, end - height))
+        if (h.divided) {
+            const o = h.overviewItem, list = h.sessionsItem
+            const top = o.mapToItem(sc, 0, 0).y
+            const natural = o.parent.mapToItem(sc, 0, 0).y
+            const end = list.mapToItem(sc, 0, list.height).y
+            if (Math.abs(top - want(natural, o.height, end)) > 0.5 || top + o.height > end + 0.5)
+                bad.push("numbers at " + Math.round(top) + " not " + Math.round(want(natural, o.height, end)))
+        }
+        if (detail.panes.sideBySide) {
+            const lg = detail.ledgerItem, tl = detail.tabsLoader
+            const top = lg.mapToItem(sc, 0, 0).y
+            const natural = lg.restY - sc.contentY
+            const end = tl.mapToItem(sc, 0, tl.height).y
+            if (Math.abs(top - want(natural, lg.height, end)) > 0.5)
+                bad.push("ledger at " + Math.round(top) + " not " + Math.round(want(natural, lg.height, end)))
+        }
+        return bad
     }
     // ---- the top bar: nothing over the art while the hero is there; once it has gone, a bar
     // with a surface, the game's name and Play.

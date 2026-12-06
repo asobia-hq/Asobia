@@ -36,6 +36,9 @@ FocusScope {
     signal historyPeriodChosen(string key)
     // An item of a tab to scroll into view (the page's scroller does it).
     signal reveal(Item item)
+    // Where the page's top bar ends as the page scrolls (one spacer below it), in the tabs'
+    // coordinates: History's divided columns stick to it (GameHistory's `stickAt`).
+    property real stickAt: -1e9
     // The page divides each tab into two columns `gap` apart (extra-large, the page's
     // PaneLayout); otherwise every block spans the tabs' width.
     property bool divided: false
@@ -276,6 +279,7 @@ FocusScope {
                     gameId: historyPane.forGame
                     playState: tabs.playState
                     period: tabs.historyPeriod
+                    stickAt: tabs.stickAt - body.y
                     onAsked: tabs.asks += 1
                     onPeriodChosen: key => tabs.historyPeriodChosen(key)
                     onReveal: item => tabs.reveal(item)

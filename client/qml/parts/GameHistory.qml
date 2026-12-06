@@ -23,7 +23,10 @@ import Asobia.App
 // is not ours.
 //
 // Every block spans the tab. Divided into two columns (extra-large, `divided`): the numbers and
-// the calendar on the left, the sessions on the right.
+// the calendar on the left, the sessions on the right; while the page scrolls through the
+// sessions, the left column sticks under the page's top bar (`stickAt`), so the calendar stays
+// beside the days it points to and the screen never shows the list alone as a narrow strip
+// (the design review, 06.12.2026). It goes no further than the end of the list.
 //
 // Keyboard: the calendar is one tab stop; the arrows move between days (Left and Right a week,
 // Up and Down a day; Home, End), Enter or Space acts as a click; the period chips follow it.
@@ -47,6 +50,9 @@ Item {
     property bool divided: false
     property real gap: Theme.paneSpacer
     readonly property real columnWidth: divided ? Math.floor((width - gap) / 2) : width
+    // The page's line under its top bar, in this tab's coordinates (GameTabs): divided, the
+    // numbers and the calendar stick to it.
+    property real stickAt: -1e9
 
     // "loading", "ready", "empty" or "error" (errorKind says why).
     property string phase: "loading"
@@ -531,6 +537,8 @@ Item {
         // The numbers and the calendar.
         Column {
             id: overview
+            // Divided, it sticks under the top bar while the list goes on beside it.
+            y: history.divided ? Math.max(0, Math.min(history.stickAt, sessionList.height - height)) : 0
             width: history.columnWidth
             spacing: content.spacing
 

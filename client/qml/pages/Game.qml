@@ -1145,7 +1145,14 @@ FocusScope {
                         x: panes.supportingX
                         // Where it rests (beside the tabs, or below them).
                         readonly property real restY: panes.sideBySide ? page.ledgerTop : page.ledgerBelowY
-                        y: restY
+                        // Beside History, it sticks under the top bar while the sessions scroll
+                        // (the design review, 06.12.2026: scrolled, the list stood alone as a
+                        // narrow strip with empty sides), but never past the end of the tab.
+                        readonly property bool sticks: panes.sideBySide && detail.shownTab === "history"
+                        readonly property real stuck: sticks ? Math.max(0, Math.min(scroller.contentY + page.clearTop - restY,
+                                                                                    page.tabsTop + tabsLoader.height - height - restY))
+                                                             : 0
+                        y: restY + stuck
                         width: page.ledgerW
                         spacing: 0
                         opacity: riseLedger.value
@@ -1157,7 +1164,7 @@ FocusScope {
                         // Beside the tabs: the accounts that fit above the page's bottom margin
                         // (the rest as "+N"). Below them, the page scrolls to all of them.
                         readonly property int accountRoom: !panes.sideBySide ? Math.max(1, detail.accounts.length)
-                                                           : Math.max(1, Math.floor((page.height - page.side - y
+                                                           : Math.max(1, Math.floor((page.height - page.side - restY
                                                                                      - (savesGroup.visible ? savesGroup.height : 0)
                                                                                      - 2 * rowH - 40) / rowH) - 1)
 
@@ -1272,6 +1279,8 @@ FocusScope {
                             onHistoryPeriodChosen: key => detail.historyPeriod = key
                             onReveal: item => page.reveal(item)
                             onAsksChanged: detail.tabAsks += 1
+                            // The line under the top bar, in the tabs' coordinates.
+                            stickAt: scroller.contentY + page.clearTop - page.tabsTop
                         }
                     }
                 }
