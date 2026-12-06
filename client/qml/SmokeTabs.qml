@@ -504,6 +504,12 @@ Item {
                             && h.chipRepeater.itemAt(1).selected && !h.chipRepeater.itemAt(0).selected)
                 smoke.check("calendar: the tiles follow the period (" + h.periodStats.count + ")",
                             h.periodStats.count === 40 && h.periodStats.total > s.weeksTotal)
+                // The chips stay on the leading edge whatever the period (the design review:
+                // they followed the grid's right edge and jumped about).
+                const firstChip = h.chipRepeater.itemAt(0)
+                smoke.check("calendar: the period's chips start on the leading edge ("
+                            + Math.round(firstChip.mapToItem(h.overviewItem, 0, 0).x) + ")",
+                            Math.abs(firstChip.mapToItem(h.overviewItem, 0, 0).x) < 0.5)
                 const bad = textsBehave(h)
                 smoke.check("calendar: the text stays inside the tabs" + (bad.length ? " (" + bad[0] + ")" : ""), bad.length === 0)
                 const played = h.cal.days.find(d => d.n > 0)
@@ -528,6 +534,12 @@ Item {
                 smoke.check("calendar: pointed at, a day says what was played (" + h.tipItem.text + ")",
                             h.calendarItem.hoverIndex === s.pick && h.tipItem.visible
                             && h.tipItem.text === h.dayText(h.cal.days[s.pick]))
+                // Its words never cover the months' names over the grid.
+                const tipBottom = h.tipItem.mapToItem(h.calendarItem, 0, h.tipItem.height).y
+                const tipTop = h.tipItem.mapToItem(h.calendarItem, 0, 0).y
+                smoke.check("calendar: a day's words stay clear of the months' names (" + Math.round(tipTop) + " to "
+                            + Math.round(tipBottom) + ")",
+                            tipBottom <= 0.5 || tipTop >= h.calendarItem.monthsH - 0.5)
                 // A click on the oldest played day: its sessions are past the first 30 listed.
                 const oldest = h.sessions[h.sessions.length - 1]
                 s.pickKey = h.dayKey(new Date(oldest.started_at))
