@@ -39,22 +39,28 @@ fn game_id(app_name: &str) -> ExternalId {
     ExternalId(app_name.to_owned())
 }
 
-/// Every manifest that can be read and trusted, sorted by `AppName`.
-/// Everything else is an issue. A host failure to list the folder is an
-/// issue too and gives an empty list: the caller decides if that is fatal.
+/// What the manifest folder gave.
+pub(crate) struct Installed {
+    /// Every manifest that could be read and trusted, sorted by `AppName`.
+    pub(crate) games: Vec<InstalledGame>,
+    /// False when a manifest could not be looked at whole (a host failure,
+    /// garbage, more manifests than the limit): a game missing from `games`
+    /// may still be installed, so nobody may take it as gone.
+    pub(crate) complete: bool,
+}
+
+/// Every manifest that can be read and trusted, sorted by `AppName`;
+/// everything else is an issue. A folder that cannot be listed (a host
+/// failure, more entries than the limit) is an error, never an empty
+/// list: an empty answer would say every game is gone.
 pub(crate) fn read_installed(
     host: &dyn HostApi,
     epic_root: &HostPath,
     issues: &mut Issues,
-) -> Vec<InstalledGame> {
+) -> Result<Installed, HostError> {
     let dir = manifests_dir(epic_root);
-    let entries = match host.list_dir(&dir, MAX_DIR_ENTRIES) {
-        Ok(entries) => entries,
-        Err(error) => {
-            issues.host(error, "Manifests");
-            return Vec::new();
-        }
-    };
+    let entries = host.list_dir(&dir, MAX_DIR_ENTRIES)?;
+    let mut complete = true;
     let mut files: Vec<(&str, EntryKind)> = entries
         .iter()
         .filter(|entry| is_item_name(&entry.name))
@@ -64,6 +70,7 @@ pub(crate) fn read_installed(
     if files.len() > MAX_ITEMS {
         issues.add(IssueKind::TooLarge, "Manifests");
         files.truncate(MAX_ITEMS);
+        complete = false;
     }
 
     let os = host.os();
@@ -82,6 +89,7 @@ pub(crate) fn read_installed(
             Ok(bytes) => bytes,
             Err(error) => {
                 issues.host(error, subject);
+                complete = false;
                 continue;
             }
         };
@@ -104,7 +112,10 @@ pub(crate) fn read_installed(
                 }
             }
             Err(ItemError::Malformed | ItemError::NoInstallLocation) => {
+                // A manifest caught half-written (the launcher updating it) reads
+                // as garbage: its game may well still be there.
                 issues.add(IssueKind::Malformed, subject);
+                complete = false;
             }
             Err(ItemError::BadAppName) => issues.add(IssueKind::EntrySkipped, subject),
             Err(ItemError::RefusedInstallLocation) => issues.add(IssueKind::RefusedPath, subject),
@@ -112,7 +123,7 @@ pub(crate) fn read_installed(
     }
     games.sort_by(|a, b| a.app_name.cmp(&b.app_name));
     check_installed_list(host, epic_root, &games, issues);
-    games
+    Ok(Installed { games, complete })
 }
 
 /// A manifest file name: `<plain name>.item`.

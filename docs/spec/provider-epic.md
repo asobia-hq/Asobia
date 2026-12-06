@@ -227,6 +227,13 @@ Health: `needs_setup` when there is no manifest folder (no Epic launcher),
 `unavailable` when the host refuses access to it, `degraded` when anything
 above happened, else `ok`.
 
+A manifest folder that is there but cannot be listed (an I/O error, more
+than 20 000 entries) fails the scan with `provider.host_failed`, never an
+empty list. A manifest the host could not read, one that reads as garbage
+(a file caught half-written), or more manifests than the limit make the
+scan `incomplete`: the daemon then keeps every Epic copy it has, and marks
+copies removed only after a complete scan.
+
 ## What was checked, and what was not
 
 Checked (December 2026): the format against legendary's reading of the

@@ -104,6 +104,12 @@ pub struct ScanReport {
     /// not empty.
     pub accounts_left_out: Vec<AccountId>,
     pub health: ProviderHealth,
+    /// Some entries could not be looked at whole (a file the host could not
+    /// read, garbage, more entries than a limit): a copy missing from
+    /// `copies` may still be there. The caller must not take a copy it does
+    /// not see as gone. Absent from older answers (false).
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 /// The answer to [`LibraryProvider::accounts`].

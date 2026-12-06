@@ -105,7 +105,9 @@ impl EpicProvider {
     pub fn list_installed(&self, host: &dyn HostApi) -> Result<InstalledList, ProviderError> {
         let root = self.find_epic(host)?;
         let mut issues = Issues::default();
-        let games = scan::read_installed(host, &root, &mut issues);
+        let games = scan::read_installed(host, &root, &mut issues)
+            .map_err(|cause| ProviderError::Host { cause })?
+            .games;
         Ok(InstalledList {
             games,
             health: ProviderHealth::from_issues(issues.into_vec()),
@@ -228,8 +230,12 @@ impl LibraryProvider for EpicProvider {
     ) -> Result<ScanReport, ProviderError> {
         let root = self.find_epic(host)?;
         let mut issues = Issues::default();
-        let games = scan::read_installed(host, &root, &mut issues);
-        let copies = games
+        // A manifest folder that cannot be listed fails the scan: an empty
+        // answer would say every Epic game is gone.
+        let installed = scan::read_installed(host, &root, &mut issues)
+            .map_err(|cause| ProviderError::Host { cause })?;
+        let copies = installed
+            .games
             .iter()
             .map(|game| scan::copy_of(host, game, &mut issues))
             .collect();
@@ -239,6 +245,7 @@ impl LibraryProvider for EpicProvider {
             store_user_ids: Vec::new(),
             accounts_left_out: Vec::new(),
             health: ProviderHealth::from_issues(issues.into_vec()),
+            incomplete: !installed.complete,
         })
     }
 

@@ -140,7 +140,11 @@ translates:
 
 Everything partial is an answer with a health and a list of issues. A
 game must never disappear without a word, so every file or entry the
-provider skipped is an issue.
+provider skipped is an issue. A scan that could not look at every entry
+whole (a file the host could not read, garbage, more entries than a limit)
+also says `incomplete: true`: a copy it did not see may still be there, and
+the daemon then marks nothing removed. The Epic provider sets it; Steam's
+scans do not yet.
 
 | Health | Meaning |
 |---|---|

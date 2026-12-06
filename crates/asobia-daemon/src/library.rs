@@ -618,7 +618,11 @@ pub fn sync_store(
                     Err(e) => return Err(e),
                 }
             }
-            summary.removed = w.mark_unseen_copies_removed(&provider, now, now)?;
+            // Only a complete scan says a copy it did not see is gone: after an incomplete
+            // one (a manifest unreadable, half-written, over a limit) nothing is removed.
+            if !report.incomplete {
+                summary.removed = w.mark_unseen_copies_removed(&provider, now, now)?;
+            }
             for record in playtime.iter().flat_map(|p| &p.records) {
                 match w.put_playtime_import(&provider, record, now) {
                     Ok(()) => summary.playtimes += 1,
@@ -879,6 +883,31 @@ mod tests {
             host.add_dir(dir);
         }
         host
+    }
+
+    /// Only a complete scan removes copies: a manifest the host cannot read now (or one
+    /// caught half-written) leaves its game in the library, and a folder that cannot be
+    /// listed fails the sync without touching anything.
+    #[test]
+    fn an_incomplete_scan_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let provider = asobia_provider_epic::EpicProvider::default();
+        let mut host = fake_epic(&[("one", r"D:\Games\One"), ("two", r"D:\Games\Two")]);
+        let first = sync_store(&store, &provider, &host).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(first.games, 2);
+        host.deny(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests\1.item");
+        let second = sync_store(&store, &provider, &host).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((second.games, second.removed), (1, 0), "{second:?}");
+        let two = store_game_key("epic", "two").unwrap_or_else(|| panic!("key"));
+        let copies = store
+            .read(move |r| r.copies_of_game(&two))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(copies.iter().all(|c| c.removed_at.is_none()), "still there");
+        // Once the manifest reads again and is gone for real, the copy goes.
+        let host = fake_epic(&[("one", r"D:\Games\One")]);
+        let third = sync_store(&store, &provider, &host).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(third.removed, 1);
     }
 
     /// A key a store's game would take is already used by another game: by another id

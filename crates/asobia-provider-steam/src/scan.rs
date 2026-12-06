@@ -82,6 +82,8 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
         store_user_ids: user_ids.values,
         accounts_left_out: user_ids.left_out,
         health: ProviderHealth::from_issues(issues.into_vec()),
+        // Steam keeps marking unseen copies removed after any scan that worked.
+        incomplete: false,
     }
 }
 
