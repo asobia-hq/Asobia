@@ -1004,6 +1004,8 @@ Item {
             if (smoke.fake === "fail" && !smoke.retried) {
                 smoke.check("failure reported: status " + b.status, b.status === "failed")
                 smoke.check("failure shown on the page with Try again", smoke.page.failureShown)
+                smoke.check("failure: no \"0 games\", no sorting and no filters over the note",
+                            smoke.page.loadFailed && !smoke.page.filtersButton.visible)
                 smoke.check("failure told in words, not as a key",
                             Format.errorKind(b.errorKind) !== b.errorKind && Format.errorKind(b.errorKind) !== "")
                 smoke.check("scrollbar: none while nothing scrolls", !smoke.page.scrollBar.visible)

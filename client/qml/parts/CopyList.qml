@@ -82,6 +82,7 @@ Column {
                 tone: modelData.pinned ? "primary" : "secondary"
                 title: list.copies.kindTitle(modelData.kind) + (modelData.label ? " · " + modelData.label : "")
                 supporting: list.copies.copyLine(modelData)
+                supportingFits: list.copies.copyLineFits(modelData)
                 first: index === 0
                 last: index === list.copies.copies.length - 1
                 belowShown: asking

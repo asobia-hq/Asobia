@@ -194,6 +194,8 @@ Item {
     }
 
     readonly property bool loadingShown: loading.visible
+    // The library could not be had, and there is nothing from before to show.
+    readonly property bool loadFailed: backend.status === "failed" && backend.total === 0
     readonly property bool failureShown: failure.visible
     readonly property bool noGamesShown: noGames.visible
 
@@ -397,8 +399,11 @@ Item {
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
                 }
+                // How many games: only once the library is known. While it loads, or when it
+                // could not be had, "0 games" said something untrue (the design review).
                 M3Text {
                     anchors.baseline: title.baseline
+                    visible: page.backend.total > 0 || page.backend.status === "ready"
                     role: "titleLarge"
                     color: Theme.contentSurfaceVariant
                     text: Format.games(page.backend.count)
@@ -409,7 +414,10 @@ Item {
                 y: 72
                 width: parent.width
                 spacing: 12
+                // Sorting and filters have nothing to work on when the library could not be
+                // had at all (its note below offers Try again).
                 ButtonGroup {
+                    visible: !page.loadFailed
                     maxWidth: controls.width
                     options: [
                         //% "By name"
@@ -426,6 +434,7 @@ Item {
                 // ones in force.
                 Button {
                     id: filtersButton
+                    visible: !page.loadFailed
                     variant: "tonal"
                     icon: "tune"
                     //% "Filters"

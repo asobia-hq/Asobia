@@ -377,7 +377,12 @@ Item {
                 const ru = detail.tabLang === "ru"
                 smoke.check("tabs: the indicator stands under About", indicatorUnder(0))
                 smoke.check("about: the store's text in the window's language (" + detail.tabLang + ")",
-                            a.phase === "ready" && a.descriptionItem.text.indexOf(ru ? "выдуманная" : "made-up") >= 0)
+                            a.phase === "ready" && a.descriptionItem.full.indexOf(ru ? "выдуманная" : "made-up") >= 0)
+                // Shown short, it ends with a word and "…", never with a full stop before it.
+                smoke.check("about: a short description ends on a word (\"" + a.descriptionItem.text.slice(-24) + "\")",
+                            !a.descriptionCut || (a.descriptionItem.text.endsWith("…")
+                                                  && !/[.,;:!?]\s*…$/.test(a.descriptionItem.text)
+                                                  && a.descriptionItem.text.length < a.descriptionItem.full.length))
                 smoke.check("about: genres, makers and both requirements are shown",
                             a.info.genres.length === 3 && a.facts.length === 3 && a.requirementsItem.visible
                             && a.minLines.length === 5 && a.recLines.length === 5)
@@ -902,7 +907,7 @@ Item {
                                         + " px of its pictures show on the first screen (" + Math.round(sc.height - ribbonTop)
                                         + " px, a long description of " + content("about").descriptionItem.lineCount + " lines)",
                                         head >= 0 && ribbonTop >= 0 && sc.height - ribbonTop >= carouselPeek
-                                        && content("about").descriptionItem.truncated)
+                                        && content("about").descriptionCut)
                         }
                         const bad = carouselBad()
                         smoke.check("layout " + tag + ": the carousel stands under the words and the ledger, across the "
@@ -1948,7 +1953,7 @@ smoke.check("viewer: its full picture is in, laid inside the window",
             () => {
                 const a = content("about")
                 smoke.check("hostile about: markup stays plain text", a.phase === "ready"
-                            && a.descriptionItem.text.indexOf("<b>") >= 0
+                            && a.descriptionItem.full.indexOf("<b>") >= 0
                             && a.descriptionItem.textFormat === Text.PlainText)
                 a.expanded = true
             },

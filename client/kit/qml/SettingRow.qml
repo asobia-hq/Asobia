@@ -30,6 +30,11 @@ Item {
     property string tone: "secondary"
     property string title: ""
     property string supporting: ""
+    // Shorter forms of `supporting`, best first: given, the line stays one line and shows the
+    // first form that fits (Qt's multi-length text), the last one cut with "…". For a line of
+    // facts whose last ones may go (a copy's: when, files, size); wrapped, its last word fell
+    // on a line of its own and rows stood at different heights (the design review, 06.12.2026).
+    property var supportingFits: []
     property string match: ""
     property bool first: true
     property bool last: true
@@ -195,9 +200,10 @@ Item {
             width: parent.width
             visible: row.supporting !== ""
             role: "bodyMedium"
-            text: row.supporting
+            text: row.supportingFits.length > 0 ? [row.supporting].concat(row.supportingFits).join("") : row.supporting
             color: Theme.contentSurfaceVariant
-            wrapMode: Text.WordWrap
+            wrapMode: row.supportingFits.length > 0 ? Text.NoWrap : Text.WordWrap
+            elide: row.supportingFits.length > 0 ? Text.ElideRight : Text.ElideNone
             lineHeightMode: Text.ProportionalHeight
             lineHeight: 1.15
         }
