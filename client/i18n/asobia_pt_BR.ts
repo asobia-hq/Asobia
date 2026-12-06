@@ -417,8 +417,8 @@
             <translation>Ainda sem jogos</translation>
         </message>
         <message id="library.empty.none_body">
-            <source>Games from Steam and the games you add yourself will show up here.</source>
-            <translation>Os jogos da Steam e os que você adicionar aparecem aqui.</translation>
+            <source>Games from Steam, Epic Games and the games you add yourself will show up here.</source>
+            <translation>Os jogos da Steam, da Epic Games e os que você adicionar aparecem aqui.</translation>
         </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
@@ -1021,8 +1021,8 @@
             <translation>Adicionar um jogo: escolha o .exe ou o atalho, ou arraste para a janela</translation>
         </message>
         <message id="library.empty.none_body_drag">
-            <source>Steam's games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
-            <translation>Os jogos da Steam aparecem aqui sozinhos. Arraste o .exe de um jogo ou o atalho dele para a janela, e eu adiciono também.</translation>
+            <source>Games from Steam and Epic Games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
+            <translation>Os jogos da Steam e da Epic Games aparecem aqui sozinhos. Arraste o .exe de um jogo ou o atalho dele para a janela, e eu adiciono também.</translation>
         </message>
         <message id="add.one_at_a_time">
             <source>One game at a time: drag a single .exe or shortcut</source>

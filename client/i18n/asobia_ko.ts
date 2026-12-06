@@ -413,8 +413,8 @@
             <translation>아직 게임이 없어요</translation>
         </message>
         <message id="library.empty.none_body">
-            <source>Games from Steam and the games you add yourself will show up here.</source>
-            <translation>Steam 게임과 직접 추가한 게임이 여기에 나타나요.</translation>
+            <source>Games from Steam, Epic Games and the games you add yourself will show up here.</source>
+            <translation>Steam과 Epic Games 게임, 직접 추가한 게임이 여기에 나타나요.</translation>
         </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
@@ -1013,8 +1013,8 @@
             <translation>게임 추가: .exe나 바로가기를 고르거나 창에 끌어다 놓으세요</translation>
         </message>
         <message id="library.empty.none_body_drag">
-            <source>Steam's games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
-            <translation>Steam 게임은 저절로 나타나요. 게임의 .exe나 바로가기를 창에 끌어다 놓으면 그 게임도 추가할게요.</translation>
+            <source>Games from Steam and Epic Games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
+            <translation>Steam과 Epic Games 게임은 저절로 나타나요. 게임의 .exe나 바로가기를 창에 끌어다 놓으면 그 게임도 추가할게요.</translation>
         </message>
         <message id="add.one_at_a_time">
             <source>One game at a time: drag a single .exe or shortcut</source>

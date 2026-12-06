@@ -413,8 +413,8 @@
             <translation>ゲームはまだありません</translation>
         </message>
         <message id="library.empty.none_body">
-            <source>Games from Steam and the games you add yourself will show up here.</source>
-            <translation>Steamのゲームと、自分で追加したゲームがここに表示されます。</translation>
+            <source>Games from Steam, Epic Games and the games you add yourself will show up here.</source>
+            <translation>Steam と Epic Games のゲームと、自分で追加したゲームがここに表示されます。</translation>
         </message>
         <message id="library.search.placeholder">
             <source>Search the library</source>
@@ -1013,8 +1013,8 @@
             <translation>ゲームを追加: .exeかショートカットを選ぶか、ウィンドウにドラッグしてください</translation>
         </message>
         <message id="library.empty.none_body_drag">
-            <source>Steam's games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
-            <translation>Steamのゲームは自動でここに表示されます。ゲームの.exeかショートカットをウィンドウにドラッグすれば、それも追加します。</translation>
+            <source>Games from Steam and Epic Games show up here by themselves. Drag a game's .exe or its shortcut onto the window, and I'll add it too.</source>
+            <translation>Steam と Epic Games のゲームは自動でここに表示されます。ゲームの.exeかショートカットをウィンドウにドラッグすれば、それも追加します。</translation>
         </message>
         <message id="add.one_at_a_time">
             <source>One game at a time: drag a single .exe or shortcut</source>
