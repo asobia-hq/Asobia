@@ -1100,19 +1100,22 @@ Item {
             }, 900, () => {
                 const bar = detail.topBar, play = detail.barPlay, sc = detail.scroller
                 const barBottom = bar.mapToItem(detail, 0, bar.height).y
-                const heroPlay = rectIn(detail.playButton), bp = rectIn(play), title = rectIn(bar.titleItem)
+                const heroPlay = rectIn(detail.playButton), bp = rectIn(play), pill = detail.barTitle, title = rectIn(pill)
                 const back = rectIn(bar.backButton)
                 const controls = shell.windowControls.visible ? rectIn(shell.windowControls) : null
-                smoke.check(tag + ": once the hero has gone, the bar's surface, the game's name and its own Play ("
-                            + bar.titleItem.text + ", " + play.label + ")",
-                            sc.contentY > detail.barFrom && bar.raised && bar.shown > 0.99 && bar.surfaceItem.visible
-                            && bar.titleItem.text === detail.game.name && play.visible && play.shown > 0.99
+                smoke.check(tag + ": once the hero has gone, no surface (the content fades under the top edge), "
+                            + "the game's logo or name on its pill and the bar's own Play ("
+                            + (pill.logoShown ? "logo" : "name") + ", " + play.label + ")",
+                            sc.contentY > detail.barFrom && bar.raised && bar.shown > 0.99 && !bar.surfaceItem.visible
+                            && detail.topEdge.visible && pill.visible && pill.width > pill.height - 0.5
+                            && Math.abs(pill.height - bar.backButton.height) < 0.5 && !bar.titleItem.visible
+                            && bar.title === detail.game.name && play.visible && play.shown > 0.99
                             && play.label === detail.playButton.label && play.icon === detail.playButton.icon)
                 smoke.check(tag + ": the hero's Play is under the bar (" + Math.round(heroPlay.y + heroPlay.height)
                             + " <= " + Math.round(barBottom) + ")",
                             heroPlay.y + heroPlay.height <= barBottom + 0.5)
-                smoke.check(tag + ": the name stands between Back and Play, Play clear of the window's buttons",
-                            title.x >= back.x + back.width && (bar.titleItem.width <= 0 || title.x + title.width <= bp.x)
+                smoke.check(tag + ": the pill stands between Back and Play, Play clear of the window's buttons",
+                            title.x >= back.x + back.width && title.x + title.width <= bp.x
                             && (controls === null || bp.x + bp.width <= controls.x - 8))
                 smoke.shot("-bar-" + size[0])
             })

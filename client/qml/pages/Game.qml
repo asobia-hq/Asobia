@@ -148,6 +148,7 @@ FocusScope {
     readonly property alias backButton: topBar.backButton
     readonly property alias topEdge: topEdge
     readonly property alias topBar: topBar
+    readonly property alias barTitle: barTitle
     readonly property alias barPlay: barPlay
     // Where the top bar's surface comes in (the page's scroll, see page.barFrom), and where
     // what sticks under it stands (History's columns, the ledger beside them).
@@ -1376,8 +1377,8 @@ FocusScope {
                 id: topEdge
                 readonly property real solid: topBar.backButton.y + topBar.backButton.height + Theme.space50
                 readonly property real reach: solid + Theme.space300
-                // Not needed once the top bar's surface is wholly in over it.
-                readonly property bool shown: scroller.contentY > 0.5 && topBar.shown < 0.999
+                // The whole time the page is scrolled: the top bar is flat, it never covers it.
+                readonly property bool shown: scroller.contentY > 0.5
                 width: page.width
                 height: reach
                 visible: shown
@@ -1429,20 +1430,72 @@ FocusScope {
 
             // ---- the top bar (kit TopBar). At rest only its back button shows, floating over
             // the art at the top left on its own tonal tile (it reads on any art), its centre on
-            // the window buttons' line. Once the hero has gone (page.barFrom), the bar takes a
-            // surface of its own (M3: a container tone on scroll), the game's name and Play, so
-            // nothing that scrolls passes under the back button or the window's buttons any more,
-            // and Play is at hand however far down the page is. Its empty parts still drag the
-            // window.
+            // the window buttons' line. Once the hero has gone (page.barFrom), the game's logo on
+            // a pill (its name, without a logo) and Play come in beside it, so Play is at hand
+            // however far down the page is. The bar stays flat, with no surface (the author,
+            // 07.12.2026: a square strip under the pane's round corners looked wrong): what
+            // scrolls fades out under it (topEdge). Its empty parts still drag the window.
             TopBar {
                 id: topBar
                 width: page.width
+                flat: true
                 raised: scroller.contentY > page.barFrom
                 title: detail.game ? detail.game.name : ""
                 //% "Back to the library"
                 backTip: qsTrId("game.back")
                 trailingInset: page.side - Theme.space100 + detail.trailingInset
                 onBack: detail.shell.closeDetail()
+                // The logo on a pill as tall as the back button, the pill as wide as the logo
+                // (the author, 07.12.2026). The pill is the back button's tonal tile in the dark
+                // theme and dark in the light one: store logos are drawn for dark art (see
+                // page.island). Without a logo, the name in words on the same pill.
+                titleContent: [
+                    Surface {
+                        id: barTitle
+                        readonly property bool logoShown: logoBox.logoShown && logoImage.status === Image.Ready
+                        readonly property real pad: logoShown ? Theme.space200 : Theme.space250
+                        readonly property real room: Math.max(0, parent ? parent.width : 0)
+                        // The drawn part of the logo (page.logoFit), at most 32 high and 240 wide.
+                        readonly property real ratio: page.logoFit.w / Math.max(1, page.logoFit.h)
+                        readonly property real logoH: Math.min(32, Math.min(240, room - 2 * pad) / ratio)
+                        readonly property real logoW: Math.round(logoH * ratio)
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                        height: topBar.backButton.height
+                        width: Math.min(room, (logoShown ? logoW : barName.implicitWidth) + 2 * pad)
+                        radius: height / 2
+                        role: "secondaryContainer"
+                        color: page.mixColour(Theme.secondaryContainer, Theme.darkSurface, page.islandT)
+                        Item {
+                            x: barTitle.pad
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: barTitle.logoW
+                            height: Math.round(barTitle.logoH)
+                            clip: true
+                            visible: barTitle.logoShown
+                            Image {
+                                x: -page.logoFit.x0 * width
+                                y: -page.logoFit.y0 * height
+                                width: parent.width / page.logoFit.fx
+                                height: parent.height / page.logoFit.fy
+                                source: barTitle.logoShown ? detail.logo : ""
+                                fillMode: Image.Stretch
+                                asynchronous: true
+                                mipmap: true
+                            }
+                        }
+                        M3Text {
+                            id: barName
+                            x: barTitle.pad
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(0, barTitle.width - 2 * barTitle.pad)
+                            visible: !barTitle.logoShown
+                            role: "titleMedium"
+                            text: topBar.title
+                            elide: Text.ElideRight
+                            color: page.mixColour(Theme.contentSecondaryContainer, Theme.darkContentSurface, page.islandT)
+                        }
+                    }
+                ]
                 actions: [
                     Button {
                         id: barPlay

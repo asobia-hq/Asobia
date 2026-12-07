@@ -7,6 +7,11 @@ import QtQuick
 // scrolls ever shows under the back button, the actions or the window's buttons. The page
 // decides when that is: it knows where its content starts.
 //
+// A `flat` bar never takes a surface: the page fades what scrolls under it itself (the game
+// page, the author 07.12.2026: a square strip under the pane's round corners looked wrong).
+// Its title then comes in alone. `titleContent` puts something of the page's own in the
+// title's place (the game's logo on a pill), the title text stays for the screen reader.
+//
 // The bar takes no pointer itself, so its empty parts still move the window (WindowFrame);
 // only the buttons are controls. It keeps the hover from what is under it.
 Item {
@@ -15,6 +20,10 @@ Item {
     // Content has scrolled under the bar: its surface and its title show.
     property bool raised: false
     property string title: ""
+    // No surface ever, see above.
+    property bool flat: false
+    // In the title's place instead of the title in words, when set (`titleContent: Item {}`).
+    property alias titleContent: titleSlot.children
     // The back button's tooltip and name; no back button when "".
     property string backTip: ""
     // Room kept free at the trailing end: the window's own buttons stand there.
@@ -46,7 +55,7 @@ Item {
 
     HoverHandler {
         blocking: true
-        enabled: bar.raised
+        enabled: bar.raised && !bar.flat
     }
 
     Surface {
@@ -61,7 +70,7 @@ Item {
         topRightRadius: bar.radius
         bottomLeftRadius: 0
         bottomRightRadius: 0
-        opacity: bar.shown
+        opacity: bar.flat ? 0 : bar.shown
         visible: opacity > 0.01
     }
 
@@ -86,9 +95,21 @@ Item {
         text: bar.title
         elide: Text.ElideRight
         opacity: bar.shown
-        visible: opacity > 0.01 && text !== ""
+        visible: opacity > 0.01 && text !== "" && titleSlot.children.length === 0
         Accessible.role: Accessible.Heading
         Accessible.name: text
+    }
+
+    // The page's own title (titleContent), at the title's place, as tall as the bar.
+    Item {
+        id: titleSlot
+        x: titleText.x
+        width: titleText.width
+        height: parent.height
+        opacity: bar.shown
+        visible: opacity > 0.01 && children.length > 0
+        Accessible.role: Accessible.Heading
+        Accessible.name: bar.title
     }
 
     Row {
