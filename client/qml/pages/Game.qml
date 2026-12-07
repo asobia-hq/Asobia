@@ -1480,7 +1480,11 @@ FocusScope {
                                 source: barTitle.logoShown ? detail.logo : ""
                                 fillMode: Image.Stretch
                                 asynchronous: true
-                                mipmap: true
+                                // Decoded at the size it is drawn (a smooth scale on load): the
+                                // full logo squeezed to 32 px on the GPU came out jagged (the
+                                // author, 07.12.2026). The hero's copy stays full size.
+                                sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
+                                sourceSize.height: Math.ceil(height * Screen.devicePixelRatio)
                             }
                         }
                         M3Text {
