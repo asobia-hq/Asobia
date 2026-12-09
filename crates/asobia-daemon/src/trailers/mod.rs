@@ -55,6 +55,7 @@
 //! `hls.encrypted`), never which game or which address.
 
 pub mod cache_files;
+pub mod epic;
 pub mod hls;
 pub mod media;
 pub mod pictures;
@@ -166,6 +167,9 @@ pub struct Trailers {
     /// [`Quality::TAGS`]).
     quality: AtomicU8,
     cache_limit: u64,
+    /// The Epic store's pages of games without a Steam copy (`epic.rs`), behind the same
+    /// switch.
+    epic: Arc<epic::EpicStore>,
 }
 
 /// The network switch on the way out: while `online` is false every
@@ -245,6 +249,12 @@ impl Trailers {
         {
             log.line(&format!("trailer cache: not touched: {}", e.key()));
         }
+        let epic = Arc::new(epic::EpicStore::new(
+            Arc::clone(&fetch),
+            Arc::clone(&online),
+            data_dir,
+            Arc::clone(&log),
+        ));
         Self {
             store: StoreData::new(Arc::clone(&fetch), data_dir, Arc::clone(&log))
                 .with_switch(Arc::clone(&online)),
@@ -256,6 +266,7 @@ impl Trailers {
             online,
             quality: AtomicU8::new(Self::quality_index(Quality::DEFAULT)),
             cache_limit: caps.cache_bytes,
+            epic,
         }
     }
 
@@ -304,6 +315,12 @@ impl Trailers {
     /// pictures goes through, so a switch that is off stops them all (`store_media.rs`).
     pub fn gated_fetch(&self) -> Arc<dyn Fetch> {
         Arc::clone(&self.fetch)
+    }
+
+    /// The Epic store's pages (`game.about`, `game.media` and the logo of `game.get` for a
+    /// game with an Epic copy and no Steam copy).
+    pub fn epic(&self) -> &Arc<epic::EpicStore> {
+        &self.epic
     }
 
     pub fn downloads_on(&self) -> bool {

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use asobia_api::{
     AssetKind, CloudInfo, EntryKind, HealthState, HostApi, InstallState, LibraryProvider,
-    LocalAsset, ProviderError, ScanRequest, StoreUserId,
+    LocalAsset, ProviderError, ScanRequest, StorePageRef, StoreUserId,
 };
 use asobia_provider_epic::EPIC_PROVIDER_ID;
 use asobia_provider_steam::STEAM_PROVIDER_ID;
@@ -42,6 +42,7 @@ use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
 use crate::store_media::{Job, StoreMedia};
+use crate::trailers::epic::EpicStore;
 
 /// The name the window shows for a store, by provider id. A provider not
 /// listed here shows its id (the window has words of its own for some).
@@ -128,6 +129,9 @@ pub struct Library {
     /// The pictures stores publish at an address, downloaded by the daemon
     /// (`store_media.rs`); `None` until the daemon hands them in.
     store_media: RwLock<Option<Arc<StoreMedia>>>,
+    /// The Epic store's pages (`trailers/epic.rs`): the logo of a game with an Epic copy and
+    /// no Steam copy; `None` until the daemon hands them in.
+    epic_store: RwLock<Option<Arc<EpicStore>>>,
     /// One refresh at a time, from reading what a view is built of to publishing it: two
     /// that overlapped could publish in the order opposite to the one they read the store
     /// in, and the view would go back to an older state.
@@ -152,6 +156,7 @@ impl Library {
             save_states: RwLock::new(HashMap::new()),
             inactive: RwLock::new(std::collections::HashSet::new()),
             store_media: RwLock::new(None),
+            epic_store: RwLock::new(None),
             refreshing: Mutex::new(()),
         }
     }
@@ -162,6 +167,22 @@ impl Library {
         match self.store_media.write() {
             Ok(mut kept) => *kept = Some(media),
             Err(poisoned) => *poisoned.into_inner() = Some(media),
+        }
+    }
+
+    /// The Epic store's pages of this run, for the logo of a game whose only store page is
+    /// Epic's ([`Library::details`]).
+    pub fn set_epic_store(&self, epic: Arc<EpicStore>) {
+        match self.epic_store.write() {
+            Ok(mut kept) => *kept = Some(epic),
+            Err(poisoned) => *poisoned.into_inner() = Some(epic),
+        }
+    }
+
+    fn epic_store(&self) -> Option<Arc<EpicStore>> {
+        match self.epic_store.read() {
+            Ok(kept) => kept.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
 
@@ -448,6 +469,23 @@ impl Library {
         }))
     }
 
+    /// Where a game the window shows has its store page (`game.about`, `game.media`): Steam
+    /// when it has a Steam copy (as [`Library::steam_app`]), else Epic when it has an Epic
+    /// copy whose store page keys are known, else none. `Err(None)` for a game the library
+    /// does not show, `Err(Some(e))` when the store could not be read.
+    pub fn store_page(&self, id: &GameId) -> Result<StorePage, Option<StoreError>> {
+        if let Some(app) = self.steam_app(id)? {
+            return Ok(StorePage::Steam(app));
+        }
+        let key = GameKey::new(id.0.clone()).map_err(|_| None)?;
+        let copies = self.store.read(|r| r.copies_of_game(&key)).map_err(Some)?;
+        let live: Vec<&StoredCopy> = copies
+            .iter()
+            .filter(|c| c.removed_at.is_none() && c.record.kind.is_playable())
+            .collect();
+        Ok(epic_page(&live).map_or(StorePage::None, StorePage::Epic))
+    }
+
     /// A game's play sessions for its history tab (`game.sessions`): the
     /// newest `limit`, and the count, total and longest over all of them.
     /// `Err(None)` for a game the library does not show, `Err(Some(e))`
@@ -591,11 +629,21 @@ impl Library {
             .iter()
             .max_by_key(|s| s.created_at)
             .map(snapshot_summary);
+        // A copy's own logo first; for a game with no Steam copy, the Epic store page's when
+        // it is in the cache (never waited for: see `EpicStore::logo`).
+        let has_steam = live.iter().any(|c| c.provider.0 == STEAM_PROVIDER_ID);
+        let logo = picture(AssetKind::Logo).or_else(|| {
+            if has_steam {
+                return None;
+            }
+            let page = epic_page(&live)?;
+            self.epic_store()?.logo(&page)
+        });
         Ok(Details {
             snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
             last_snapshot,
             hero: picture(AssetKind::Hero),
-            logo: picture(AssetKind::Logo),
+            logo,
             game,
         })
     }
@@ -631,6 +679,23 @@ fn snapshot_summary(row: &SnapshotRow) -> SnapshotSummary {
         files: row.file_count,
         bytes: row.bytes,
     }
+}
+
+/// Where a game has its store page ([`Library::store_page`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorePage {
+    Steam(SteamApp),
+    /// The keys of the Epic copy's page (`CopyRecord::store_page`).
+    Epic(StorePageRef),
+    None,
+}
+
+/// The store page keys of the first Epic copy among `copies` that has them.
+fn epic_page(copies: &[&StoredCopy]) -> Option<StorePageRef> {
+    copies
+        .iter()
+        .filter(|c| c.provider.0 == EPIC_PROVIDER_ID)
+        .find_map(|c| c.record.store_page.clone())
 }
 
 /// A game's Steam app, as `game.install` and `game.trailer` need it.
@@ -1072,6 +1137,72 @@ mod tests {
             host.add_dir(dir);
         }
         host
+    }
+
+    /// An Epic game without a Steam copy has its store page from its manifest's keys, and
+    /// the page's logo once the Epic store has it in its cache (never waited for).
+    #[test]
+    fn an_epic_game_has_its_store_page_and_the_logo_of_the_epic_store() {
+        use crate::trailers::epic::tests::{API, CDN, FakeEpic, png, product, until};
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let host = fake_epic(&[("one", r"D:\Games\One")]);
+        sync_store(
+            &store,
+            &asobia_provider_epic::EpicProvider::default(),
+            &host,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let library = Library::new(store, Arc::new(host));
+        library.refresh().unwrap_or_else(|e| panic!("{e}"));
+        let id = library.view().games[0].id.clone();
+        let page = StorePageRef {
+            namespace: "ns".into(),
+            item_id: Some("item".into()),
+            app_name: Some("one".into()),
+        };
+        assert!(
+            matches!(library.store_page(&id), Ok(StorePage::Epic(ref p)) if *p == page),
+            "{:?}",
+            library.store_page(&id).ok()
+        );
+        assert!(matches!(
+            library.store_page(&GameId("epic-nothing".into())),
+            Err(None)
+        ));
+        // No Epic store handed in: no logo, nothing asked.
+        assert_eq!(library.details(&id).map(|d| d.logo).ok(), Some(None));
+        let fake = Arc::new(FakeEpic::default());
+        fake.put(
+            &format!("{API}/content/productmapping"),
+            Ok(br#"{"ns":"made-up-game"}"#.to_vec()),
+        );
+        fake.put(
+            &format!("{API}/en-US/content/products/made-up-game"),
+            // The made-up page of namespace `ns`, as `fake_epic` names it.
+            Ok(
+                String::from_utf8_lossy(&product("item", "one", "logo-2000x500-1.png"))
+                    .replace(r#""ns0001""#, r#""ns""#)
+                    .into_bytes(),
+            ),
+        );
+        fake.put(&format!("{CDN}/logo-2000x500-1.png"), Ok(png(2000, 500)));
+        let log = Arc::new(crate::log::Log::open(dir.path(), false));
+        let epic = Arc::new(EpicStore::new(
+            fake.clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            Some(dir.path()),
+            log,
+        ));
+        library.set_epic_store(epic);
+        // The first look starts the fetch and does not wait for it.
+        assert_eq!(library.details(&id).map(|d| d.logo).ok(), Some(None));
+        let mut logo = None;
+        assert!(until(|| {
+            logo = library.details(&id).ok().and_then(|d| d.logo);
+            logo.is_some()
+        }));
+        assert!(logo.is_some_and(|l| l.ends_with(".png")));
     }
 
     /// A store not served this run (Epic off, or its data folder gone): its games stay

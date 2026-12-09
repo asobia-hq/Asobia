@@ -686,6 +686,23 @@ impl Pictures {
         })
     }
 
+    /// The width and height the picture of `url` in the cache has by its own header (the
+    /// store page's logo, which must not be about square: `epic/page.rs`); `None` when it is
+    /// not in the cache whole, or its header does not say. Never touches the network.
+    pub fn cached_size(&self, appid: u32, url: &HttpsUrl, role: MediaSize) -> Option<(u32, u32)> {
+        let dir = self.folder(false).ok()?;
+        let stem = Self::stem(appid, url);
+        KINDS.iter().find_map(|kind| {
+            let name = format!("{stem}.{}", kind.extension());
+            if self.look(&dir, &name, *kind, role) != Some(Look::Good) {
+                return None;
+            }
+            let mut file = dir.open_file(&name).ok()?;
+            let len = file.metadata().ok()?.len();
+            image_size(*kind, &mut file, len)
+        })
+    }
+
     /// What one file of the cache is, looked at through a handle opened for the purpose:
     /// `None` when it is not there, not a plain file, or not a whole picture of its name's
     /// format; [`Look::TooBig`] when it is a whole picture over the size rule.

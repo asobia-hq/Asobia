@@ -166,6 +166,8 @@ pub fn run_with_launch(
         ))
     };
     library.set_store_media(Arc::clone(&store_media));
+    // The logo of a game whose only store page is Epic's (`trailers/epic.rs`).
+    library.set_epic_store(Arc::clone(trailers.epic()));
     // The first scan asks for pictures: the stored switch is in force before it starts, not
     // after (it was read later, with the other settings, and a switch left off still let
     // the first pass out).

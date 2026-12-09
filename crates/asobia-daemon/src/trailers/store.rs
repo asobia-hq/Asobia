@@ -231,7 +231,7 @@ impl StoreData {
         result
     }
 
-    fn hold<'a>(
+    pub(super) fn hold<'a>(
         lock: &'a Mutex<()>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<std::sync::MutexGuard<'a, ()>, RpcError> {
@@ -352,7 +352,7 @@ impl StoreData {
 /// never written through), and nothing is written when `dir` or the cache
 /// folder above it is a link or junction (Codex review, 02.12.2026: either
 /// would carry the write out of the cache).
-fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     std::fs::create_dir_all(dir)?;
     for folder in [Some(dir), dir.parent()].into_iter().flatten() {
@@ -463,7 +463,7 @@ fn strict_appid(text: &str) -> Option<u32> {
     digits.then(|| text.parse().ok()).flatten()
 }
 
-fn unix_now() -> u64 {
+pub(super) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())

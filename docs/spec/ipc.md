@@ -491,7 +491,7 @@ client does not know read as `unknown`.
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
-| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no Steam copy), `net.unavailable`, `net.rate_limited` |
+| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no store page: neither a Steam copy nor an Epic copy whose page is known), `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params`; the job fails with (1.7) `saves.no_saves_found` when no save file is there, or `saves.scan_incomplete` when none was found but not every place could be looked at |
@@ -879,8 +879,10 @@ with).
   file manager; the daemon logs that a folder was opened, never which.
 
 **About a game** (1.7, feature `about`). `game.about` gives a Steam game's
-store text for the game page's About tab. Only for a game with a Steam copy
-(the app id is the copy's); any other game answers `{}` (no `about`).
+store text for the game page's About tab. For a game with a Steam copy (the
+app id is the copy's) it is Steam's store, as below; for a game with an Epic
+copy and no Steam copy it is the Epic store's page (**Epic store page**,
+below), in the same answer; any other game answers `{}` (no `about`).
 
 1. **The request.** `https://store.steampowered.com/api/appdetails?appids=<id>&l=<language>`
    (no key, no cookies), through the same network module, pinned host,
@@ -965,7 +967,8 @@ turns an id into a local file the window only reads.
    (a screenshot) and `t<n>` (a movie's still; it has one size, `thumb` and
    `full` give the same picture) and nothing else: a sign, a leading zero, a
    path, a URL are `rpc.invalid_params`, as is an id the game's answer does
-   not list, and a game with no Steam copy. `lang` is the tag `game.about`
+   not list, and a game with no store page (for an Epic game: **Epic store
+   page**, below). `lang` is the tag `game.about`
    was asked with; it only picks which stored answer is looked in (the
    ids are the same in every language), and a missing one reads as English.
    If that answer is not in the cache, it is asked for as `game.about` does.
@@ -1032,6 +1035,81 @@ turns an id into a local file the window only reads.
    like the other store caches.
 5. **The log** gets no game, no id and no URL, only words such as
    `media.not_a_picture`.
+
+**Epic store page** (no new protocol: the same methods and answers). A game
+with an Epic copy and no Steam copy gets its About tab and its logo from the
+Epic store's public content API, which needs no sign-in. A game with a Steam
+copy keeps Steam's, unchanged. The API is not an official one: any failure
+or unexpected shape is "nothing to show" for that part, never a broken page.
+The store's GraphQL is behind a bot check and is never used, nor worked
+around.
+
+1. **Which page.** The Epic copy's store page keys (`providers.md`, "Store
+   page": the manifest's namespace, item id and app name). The store's map
+   of namespaces to products,
+   `GET https://store-content-ipv4.ak.epicgames.com/api/content/productmapping`
+   (some 70 KB, at most 1 MiB read, only plain entries kept), names the
+   product; its page is
+   `GET https://store-content-ipv4.ak.epicgames.com/api/<locale>/content/products/<product>`
+   (at most 2 MiB). `lang` picks the locale through the same reading as
+   Steam's language: `ru`, `de`, `fr`, `ja`, `ko`, `zh-CN`, `zh-Hant`,
+   `es-ES`, `es-MX` (the Latin American regions), `pt-BR` (every `pt`),
+   else `en-US`. The tag itself never goes into the URL.
+2. **This game's page only.** The answer's entry whose `_slug` is `home`
+   (not always the first). Its `item` may name a namespace, a catalog id and
+   an app name (often all empty): a page that names another namespace, or
+   names an item id or an app name of which neither is the copy's, is
+   another game's (one namespace may hold several games) and nothing is
+   shown. A page that names neither is taken on the namespace.
+3. **The text.** `about.shortDescription` (else `about.description`, whose
+   Markdown is made plain: headings lose their `#`, a link keeps its text, a
+   picture goes) is the `description`; `meta.developer` and
+   `meta.publisher` (else `about.developerAttribution` and
+   `publisherAttribution`) the lists; `meta.releaseDate` as `YYYY-MM-DD`
+   (else `meta.customReleaseDate`) the `release`; `requirements.systems`,
+   the `Windows` entry, gives `requirements_min` and `requirements_rec` as
+   "Label: value" lines. `meta.tags` are the store's machine words in every
+   language (`OPEN_WORLD`): they become `genres` ("Open World") in English
+   only. Everything goes through the same plain text and bounds as Steam's
+   text.
+4. **Screenshots.** `gallery.galleryImages[].src`, then the stills of the
+   carousel's videos (the `thumbnail` output of the video's recipes, a JSON
+   text inside the answer, read only up to 64 KiB) or the carousel item's own
+   picture, each URL once, at most 30, as `s<n>` in that order; `w` and `h`
+   from the file name (`...-1920x1080-....jpg`). Only `https` URLs on
+   `cdn2.unrealengine.com` with no query are kept. `game.media` gives the
+   full picture, or for `thumb` the store host's own resize of it
+   (`?resize=1&w=640&quality=medium`, some 30 to 60 KB), with the loader,
+   checks and limits of Steam's pictures, in `cache/epic-media/` (and the
+   size rule of the store media: 4096 pixels a side, 16 million in all).
+5. **No trailers.** The page lists videos (`video-hls` with an HLS
+   playlist on `media-cdn.epicgames.com` for newer games, only media ids
+   for older ones), but Epic's HLS is MPEG-TS pieces cut out of one file by
+   byte ranges (`EXT-X-BYTERANGE`), and its master lists an audio-only
+   variant and I-frame playlists. The trailer download takes fragmented MP4
+   pieces at URLs of their own and refuses byte ranges on purpose, and the
+   network module makes no ranged request. So `game.about` lists no movie
+   for such a game, `game.trailer` gives no trailer, and a movie id is
+   `rpc.invalid_params`; the videos' stills are among the screenshots.
+6. **The logo.** `hero.logoImage.src` (same host rule), unless its file name
+   says it is about square (many pages put a square icon there: `-400x400-`),
+   and never when the picture's own header says so once it is downloaded: a
+   logo is at least 1.3 times as wide as tall. `game.get` gives it as `logo`
+   when the copies have none, only once it is in the cache: `game.get` never
+   waits for the network. When it is not there (and the switch is on), the
+   page and the picture are fetched in the background, and the next
+   `game.get` (the next opening of the page) has it. The page looked in is
+   the one of the language the window last asked `game.about` in (English
+   before that).
+7. **Limits and cache.** The same network switch, a rate limit of its own
+   (a burst of 4, then one every 1.5 s), one request per thing asked at a
+   time. `cache/epic-store/productmapping.json` is used for a day (a
+   failure 10 minutes), `cache/epic-store/<product>-<locale>.json` for 14
+   days (a product with no page or nothing to show 1 day, a 404 too; a
+   failure 10 minutes); both are checked again when read. With the switch
+   off only what is in the cache is given (`game.about`: else `{}`;
+   `game.media`: else `net.unavailable`), and nothing is asked. The log
+   names no game, product, URL or text.
 
 **Trailer quality** (1.10, feature `trailer_quality`). The quality is
 the tallest picture the daemon takes: `"480"`, `"720"` or `"1080"` lines.
