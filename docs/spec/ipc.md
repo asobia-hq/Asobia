@@ -1124,8 +1124,9 @@ around.
    background work is one worker with a line of at most 64 namespaces (one
    entry each; more asks are dropped and come again with the next
    `game.get`), so a cold cache over a big library makes one thread, not one
-   per game. A logo held back by the rate limit waits one step of the limit
-   and tries again, six times at most, unless the switch goes off.
+   per game. A logo held back by the rate limit goes to the back of the line
+   with a time one step of the limit later (six tries at most) while the
+   others go on; the worker sleeps only when no job's time has come.
 7. **Limits and cache.** The same network switch, a rate limit of its own
    (a burst of 4, then one every 1.5 s), one request per thing asked at a
    time. `cache/epic-store/<product>-<locale>.json` is used for 14 days (a
@@ -1147,7 +1148,10 @@ around.
    the daemon's names are deleted (`<product>-<locale>.json` with one of the
    locales above, the map, the language file, their drafts), and a trim and
    a write never run at once. A folder with more than 8192 entries (someone
-   else's files) takes no new page until a trim can list it whole again.
+   else's files) takes no new page until a trim can list it whole again
+   (looked at again at most once a minute while pages are refused). A trim
+   deletes a file only when it is still the one it listed (same time and
+   size), under the lock a rename takes, one file at a time.
    With the switch off only what is in the cache is given (`game.about`:
    else `{}`; `game.media`: else `net.unavailable`), and nothing is asked.
    **The switch is one word** (on or off, and how often it was turned), so
@@ -1158,8 +1162,13 @@ around.
    a trailer's whole entry) only under the lock every turn takes, and only
    when the switch was not turned since: a turn waits for a publication under
    way, and one that came first refuses it (`net.switched_off`, never
-   remembered as a failure of the source). One state is taken for a whole
-   trailer, so a turn between two of its pieces is seen too. A streamed body
+   remembered as a failure of the source, and the answer is not given out
+   either: the caller answers from the cache). Under the lock only the
+   memory and the rename run: drafts are written before, trims after, and a
+   rename that must wait for a reader takes the lock for each try alone. One
+   state is taken for a whole trailer: each of its requests and each piece
+   put where playback sees it checks it, so a turn between two pieces stops
+   the download. A streamed body
    is also cut at its next piece after a turn; a buffered answer (the JSON,
    whole-request deadline 10 s) is not cut, only thrown away. A lookup the
    switch was turned under answers from the cache, as when it is off, also
