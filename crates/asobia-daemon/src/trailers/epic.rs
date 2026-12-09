@@ -50,7 +50,7 @@ pub mod page;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,11 +63,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::pictures::{PictureCaps, Pictures};
-use super::store::media_list::PictureId;
 use super::store::{StoreData, steam_language, unix_now};
+use super::switch::{Switch, Token};
 use crate::log::Log;
 use crate::trust::plain_page_key;
-use cache::{JsonCache, LOCALE_FILE, MAPPING_FILE};
+use cache::{JsonCache, LOCALE_FILE, LOCALES, MAPPING_FILE};
 use page::{Page, logo_shape_ok, page_of, thumb_url};
 
 pub use cache::FOLDER as CACHE_FOLDER;
@@ -114,15 +114,12 @@ const OWNER: u32 = 0;
 const TRIM_EVERY: usize = 64;
 /// The most logos waiting for the background worker.
 const MAX_QUEUE: usize = 64;
+/// How many times a logo held back by the rate limit is tried (one step of the limit apart).
+const MAX_LOGO_TRIES: usize = 6;
 
 /// The size rule of the pictures (as the store media's: `store_media.rs`).
 const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u64 = 16_000_000;
-
-/// Every locale [`epic_locale`] gives.
-const LOCALES: [&str; 11] = [
-    "en-US", "ru", "zh-CN", "zh-Hant", "es-ES", "es-MX", "pt-BR", "de", "fr", "ja", "ko",
-];
 
 /// The store's name of the language a window asks in (a BCP 47 tag), through the same
 /// reading as Steam's (`store::steam_language`); anything else is English.
@@ -259,8 +256,10 @@ fn mapping_of(body: &[u8]) -> Option<BTreeMap<String, String>> {
         .filter_map(|(ns, product)| Some((ns, product.as_str()?)))
         .filter(|(ns, product)| plain_page_key(ns) && plain_product(product))
         .map(|(ns, product)| (ns.clone(), product.to_owned()))
-        .collect();
-    Some(map)
+        .collect::<BTreeMap<_, _>>();
+    // A map with no product at all (`{"error": ...}` with a 200) is no map: the last good one
+    // stays (Codex review).
+    (!map.is_empty()).then_some(map)
 }
 
 /// How asking the store ended, when it gave no answer to keep.
@@ -287,7 +286,7 @@ struct Queue {
 pub struct EpicStore {
     /// Behind the network switch (`Trailers::gated_fetch`).
     fetch: Arc<dyn Fetch>,
-    online: Arc<AtomicBool>,
+    switch: Arc<Switch>,
     limit: RateLimit,
     /// `None`: no data folder (answers are kept in memory only, no pictures).
     cache: Option<JsonCache>,
@@ -299,16 +298,17 @@ pub struct EpicStore {
     asking: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     queue: Mutex<Queue>,
     /// The language the window last asked `game.about` in, kept across runs: the language of
-    /// a logo's page when no page of the product is kept yet.
-    last_locale: Mutex<&'static str>,
+    /// a logo's page when no page of the product is kept yet; and whether it is on disk
+    /// (written under this lock, so writes land in order; one that failed is tried again).
+    last_locale: Mutex<(&'static str, bool)>,
     log: Arc<Log>,
 }
 
 impl EpicStore {
-    /// `fetch` must be the gated one, `online` the switch it is behind.
+    /// `fetch` must be the gated one, `switch` the switch it is behind.
     pub fn new(
         fetch: Arc<dyn Fetch>,
-        online: Arc<AtomicBool>,
+        switch: Arc<Switch>,
         data_dir: Option<&Path>,
         log: Arc<Log>,
     ) -> Self {
@@ -324,7 +324,8 @@ impl EpicStore {
                 &PICTURE_FOLDER,
                 caps,
                 Arc::clone(&log),
-            );
+            )
+            .with_switch(Arc::clone(&switch));
             // At start: the cache keeps its size, drafts of a dead run go.
             pictures.trim(None);
             pictures
@@ -343,7 +344,7 @@ impl EpicStore {
         }
         Self {
             fetch,
-            online,
+            switch,
             limit: RateLimit::new(RATE_BURST, RATE_EVERY),
             cache,
             writes: AtomicUsize::new(0),
@@ -352,13 +353,13 @@ impl EpicStore {
             memo: Mutex::new(HashMap::new()),
             asking: Mutex::new(HashMap::new()),
             queue: Mutex::new(Queue::default()),
-            last_locale: Mutex::new(last_locale),
+            last_locale: Mutex::new((last_locale, true)),
             log,
         }
     }
 
     fn online(&self) -> bool {
-        self.online.load(Ordering::Acquire)
+        self.switch.on()
     }
 
     /// The store page's text and screenshots for `game.about`, in the window's language
@@ -374,10 +375,11 @@ impl EpicStore {
     ) -> Result<EpicAbout, RpcError> {
         let locale = epic_locale(lang);
         self.remember_locale(locale);
+        let state = self.switch.state();
         let found = match self.page_for(page, locale, self.online(), cancelled) {
             Ok(found) => found,
-            // Off (or turned off while the store was asked): only what the cache has.
-            Err(_) if !self.online() => {
+            // Off, or turned while the store was asked: only what the cache has.
+            Err(_) if self.switch.moved_since(state) => {
                 self.page_for(page, locale, false, cancelled).ok().flatten()
             }
             Err(e) => return Err(e),
@@ -388,17 +390,15 @@ impl EpicStore {
         }))
     }
 
-    /// Keeps the window's language for the logos, on disk when it changed.
+    /// Keeps the window's language for the logos, on disk when it changed (or when the last
+    /// write failed), under the lock: two asks in two languages land in their order.
     fn remember_locale(&self, locale: &'static str) {
-        let changed = {
-            let mut last = lock(&self.last_locale);
-            let changed = *last != locale;
-            *last = locale;
-            changed
-        };
-        if changed {
-            self.write(LOCALE_FILE, locale.as_bytes());
+        let mut last = lock(&self.last_locale);
+        if last.0 == locale && last.1 {
+            return;
         }
+        let saved = self.write(LOCALE_FILE, locale.as_bytes());
+        *last = (locale, saved);
     }
 
     /// A screenshot of the store page as a local file (`game.media`): `s<n>` only (the page
@@ -415,7 +415,7 @@ impl EpicStore {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<PathBuf, RpcError> {
         let invalid = || RpcError::new(codes::INVALID_PARAMS);
-        let Some(PictureId::Screenshot(n)) = PictureId::parse(id) else {
+        let Some(n) = page::shot_id(id) else {
             return Err(invalid());
         };
         let Some(pictures) = self.pictures.as_ref() else {
@@ -446,43 +446,54 @@ impl EpicStore {
     /// fetched in the background for the next ask.
     pub fn logo(self: &Arc<Self>, page: &StorePageRef) -> Option<String> {
         let pictures = self.pictures.as_ref()?;
-        let preferred = *lock(&self.last_locale);
+        let preferred = lock(&self.last_locale).0;
         let product = match self.product_of(&page.namespace, false, &|| false) {
             Ok(Some(product)) => Some(product),
             // A map that does not name it: no page to look in.
             Ok(None) => return None,
             Err(_) => None,
         };
-        let kept = product.as_deref().and_then(|product| {
-            let mut order = std::iter::once(preferred)
-                .chain(std::iter::once("en-US"))
-                .chain(LOCALES);
-            order.find_map(|locale| {
-                self.entry_cached(product, locale, unix_now())
-                    .map(|entry| (locale, entry))
-            })
-        });
-        // The page's language, once one is kept: the logo is fetched from it.
-        let mut locale = preferred;
-        match kept {
-            Some((kept_in, entry)) if entry.kind == Kind::Page => {
-                locale = kept_in;
-                // Another game's page, no logo, or a square one by its name: none.
-                let found = entry.page.filter(|p| Self::is_for(p, page))?;
-                let url = found.logo_url()?;
-                if let Some(path) = pictures.cached(OWNER, &url, MediaSize::Full) {
-                    let size = pictures.cached_size(OWNER, &url, MediaSize::Full);
-                    return logo_shape_ok(size)
-                        .then(|| path.to_str().map(str::to_owned))
-                        .flatten();
-                }
+        let Some(product) = product else {
+            // No map yet: the worker asks for it.
+            if self.online() {
+                self.fetch_logo_later(page, preferred);
             }
-            // No page of the product, or one of no use: nothing to fetch for now.
-            Some((_, entry)) if entry.kind != Kind::Failed => return None,
-            _ => {}
+            return None;
+        };
+        // Every language kept, the window's last first, then English: the first page of this
+        // game with a logo is the one (a page without one, another game's, a language the
+        // store has no page in or a failure do not end the search: Codex review).
+        let mut tried_preferred = false;
+        let order = std::iter::once(preferred)
+            .chain(std::iter::once("en-US"))
+            .chain(LOCALES);
+        for locale in order {
+            let Some(entry) = self.entry_cached(&product, locale, unix_now()) else {
+                continue;
+            };
+            tried_preferred |= locale == preferred && entry.kind != Kind::Failed;
+            let Some(url) = entry
+                .page
+                .filter(|p| entry.kind == Kind::Page && Self::is_for(p, page))
+                .and_then(|p| p.logo_url())
+            else {
+                continue;
+            };
+            if let Some(path) = pictures.cached(OWNER, &url, MediaSize::Full) {
+                let size = pictures.cached_size(OWNER, &url, MediaSize::Full);
+                return logo_shape_ok(size)
+                    .then(|| path.to_str().map(str::to_owned))
+                    .flatten();
+            }
+            if self.online() {
+                self.fetch_logo_later(page, locale);
+            }
+            return None;
         }
-        if self.online() {
-            self.fetch_logo_later(page, locale);
+        // No kept page has a logo: the window's language is asked once (when it has no
+        // answer yet).
+        if !tried_preferred && self.online() {
+            self.fetch_logo_later(page, preferred);
         }
         None
     }
@@ -537,23 +548,29 @@ impl EpicStore {
                 }
             };
             let (page, locale) = job;
-            // The switch turned off meanwhile: nothing goes out.
-            if self.online() {
-                self.fetch_logo(&page, locale);
+            // Held back by the rate limit: the job waits for a token (one step of the limit
+            // at a time, a few steps at most), unless the switch turns off meanwhile (Codex
+            // review: such jobs were dropped).
+            for _ in 0..MAX_LOGO_TRIES {
+                // The switch turned off meanwhile: nothing goes out.
+                if !self.online() || !self.fetch_logo(&page, locale) {
+                    break;
+                }
+                std::thread::sleep(RATE_EVERY);
             }
             lock(&self.queue).names.remove(&page.namespace);
         }
     }
 
-    fn fetch_logo(&self, page: &StorePageRef, locale: &'static str) {
-        let (Ok(Some(found)), Some(pictures)) = (
-            self.page_for(page, locale, true, &|| !self.online()),
-            self.pictures.as_ref(),
-        ) else {
-            return;
+    /// Fetches the page and its logo; true when the rate limit held it back (try again).
+    fn fetch_logo(&self, page: &StorePageRef, locale: &'static str) -> bool {
+        let found = match self.page_for(page, locale, true, &|| !self.online()) {
+            Ok(Some(found)) => found,
+            Err(e) => return e.kind == codes::NET_RATE_LIMITED.kind,
+            Ok(None) => return false,
         };
-        let Some(url) = found.logo_url() else {
-            return;
+        let (Some(url), Some(pictures)) = (found.logo_url(), self.pictures.as_ref()) else {
+            return false;
         };
         let got = pictures.get(
             OWNER,
@@ -568,6 +585,7 @@ impl EpicStore {
         } else {
             "epic store: logo not kept"
         });
+        matches!(got, Err(e) if e.kind == codes::NET_RATE_LIMITED.kind)
     }
 
     /// The page of the copy's game in `locale`: `Ok(None)` when the store has none, its
@@ -649,26 +667,37 @@ impl EpicStore {
                     None => Err(RpcError::new(codes::NET_RATE_LIMITED)),
                 };
             }
+            let Some(token) = self.switch.token() else {
+                return fallback(None);
+            };
+            // What the ask brought is kept only when the switch stayed on and untouched, under
+            // its lock; otherwise it is as if nothing was asked.
+            let failed_now = |unreadable: bool| {
+                self.switch
+                    .publish(token, || {
+                        lock(&self.mapping).failed = Some((unix_now(), unreadable));
+                    })
+                    .map_or_else(|| fallback(None), |()| fallback(Some((0, unreadable))))
+            };
             match self.ask_mapping() {
                 Asked::Got(mapping) => {
                     let mapping = Arc::new(mapping);
-                    {
-                        let mut state = lock(&self.mapping);
-                        state.good = Some(Arc::clone(&mapping));
-                        state.failed = None;
+                    let kept = self.switch.publish(token, || {
+                        {
+                            let mut state = lock(&self.mapping);
+                            state.good = Some(Arc::clone(&mapping));
+                            state.failed = None;
+                        }
+                        self.write_mapping(&mapping);
+                    });
+                    match kept {
+                        Some(()) => Ok(Some(mapping)),
+                        None => fallback(None),
                     }
-                    self.write_mapping(&mapping);
-                    Ok(Some(mapping))
                 }
                 Asked::SwitchedOff => fallback(None),
-                Asked::Unreadable => {
-                    lock(&self.mapping).failed = Some((unix_now(), true));
-                    fallback(Some((0, true)))
-                }
-                Asked::Failed => {
-                    lock(&self.mapping).failed = Some((unix_now(), false));
-                    fallback(Some((0, false)))
-                }
+                Asked::Unreadable => failed_now(true),
+                Asked::Failed => failed_now(false),
             }
         })
     }
@@ -758,11 +787,15 @@ impl EpicStore {
                 self.log.line("epic store: held back by the rate limit");
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
-            // Refused by the switch: no answer of the store's, nothing remembered.
-            let Some(entry) = self.ask_page(product, locale) else {
-                return Err(RpcError::new(codes::NET_UNAVAILABLE));
-            };
-            self.keep(product, locale, &entry);
+            let unavailable = || RpcError::new(codes::NET_UNAVAILABLE);
+            let token: Token = self.switch.token().ok_or_else(unavailable)?;
+            // Refused by the switch: no answer of the store's, nothing remembered. Kept (and
+            // answered) only when the switch stayed on and untouched since the ask began, under
+            // its lock (Codex review: a turn during the parsing was not seen).
+            let entry = self.ask_page(product, locale).ok_or_else(unavailable)?;
+            self.switch
+                .publish(token, || self.keep(product, locale, &entry))
+                .ok_or_else(unavailable)?;
             Ok(entry)
         })
     }
@@ -784,7 +817,8 @@ impl EpicStore {
             page: entry.page.map(Page::checked),
             ..entry
         };
-        if !entry.fresh(now) {
+        // A failure is remembered in memory only (one written by an older build is no answer).
+        if !entry.fresh(now) || matches!(entry.kind, Kind::Failed | Kind::Unreadable) {
             return None;
         }
         self.memorize(product, locale, &entry);
@@ -841,6 +875,11 @@ impl EpicStore {
     /// a cache that cannot be written, is skipped: memory still answers this run).
     fn keep(&self, product: &str, locale: &'static str, entry: &Entry) {
         self.memorize(product, locale, entry);
+        // A failure, or an answer of another shape, is for this run only (Codex review: one
+        // written to disk outlived a restart).
+        if matches!(entry.kind, Kind::Failed | Kind::Unreadable) {
+            return;
+        }
         let Ok(text) = serde_json::to_vec(entry) else {
             return;
         };
@@ -852,21 +891,23 @@ impl EpicStore {
         self.write(&Self::file_name(product, locale), &text);
     }
 
-    /// Writes a cache file; every [`TRIM_EVERY`] writes, the cache is trimmed.
-    fn write(&self, name: &str, bytes: &[u8]) {
+    /// Writes a cache file (true when it was written); every [`TRIM_EVERY`] writes, the
+    /// cache is trimmed.
+    fn write(&self, name: &str, bytes: &[u8]) -> bool {
         let Some(cache) = self.cache.as_ref() else {
-            return;
+            return false;
         };
         if let Err(e) = cache.write(name, bytes) {
             self.log.line(&format!(
                 "epic store: the cache could not be written: {}",
                 e.key()
             ));
-            return;
+            return false;
         }
         if self.writes.fetch_add(1, Ordering::AcqRel) % TRIM_EVERY == TRIM_EVERY - 1 {
             cache.trim();
         }
+        true
     }
 
     fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {
@@ -883,8 +924,10 @@ impl EpicStore {
     ) -> Result<T, RpcError> {
         let held = Arc::clone(lock(&self.asking).entry(key.clone()).or_default());
         let result = StoreData::hold(&held, cancelled).and_then(|_this_one| run());
+        // Its own hold goes first: the map's is then the only one when nobody else asks.
+        drop(held);
         let mut asking = lock(&self.asking);
-        if asking.get(&key).is_some_and(|l| Arc::strong_count(l) == 2) {
+        if asking.get(&key).is_some_and(|l| Arc::strong_count(l) == 1) {
             asking.remove(&key);
         }
         result

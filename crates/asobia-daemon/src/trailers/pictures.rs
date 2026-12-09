@@ -59,6 +59,7 @@ use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::tabs::MediaSize;
 
+use super::switch::Switch;
 use crate::log::Log;
 
 /// The folder of the pictures, under the data folder.
@@ -540,6 +541,9 @@ pub struct Pictures {
     retry_every: Duration,
     /// Two trims at once would both count the same overage.
     trimming: Mutex<()>,
+    /// The network switch the fetcher is behind: a picture is put in place only under the
+    /// token its download started with (`switch.rs`). `None`: no switch (tests).
+    switch: Option<Arc<Switch>>,
 }
 
 impl Pictures {
@@ -574,6 +578,7 @@ impl Pictures {
             retried: Mutex::new(HashMap::new()),
             retry_every: RETRY_EVERY,
             trimming: Mutex::new(()),
+            switch: None,
         }
     }
 
@@ -582,6 +587,13 @@ impl Pictures {
             MediaSize::Thumb => self.caps.thumb_bytes,
             MediaSize::Full => self.caps.full_bytes,
         }
+    }
+
+    /// The network switch the fetcher is behind: what a download brings is put in place only
+    /// when the switch stayed on and untouched since it started.
+    pub fn with_switch(mut self, switch: Arc<Switch>) -> Self {
+        self.switch = Some(switch);
+        self
     }
 
     /// How long a failed picture waits before it is asked again: `steps[n]` after the
@@ -932,6 +944,12 @@ impl Pictures {
         url: &HttpsUrl,
         gate: &dyn Fn() -> bool,
     ) -> Result<(PathBuf, u64), NotKept> {
+        // The switch's state the download starts in: what it brings is put in place under it.
+        let token = match self.switch.as_ref().map(|s| s.token()) {
+            Some(None) => return Err(NotKept::GATE),
+            Some(Some(token)) => Some(token),
+            None => None,
+        };
         let dir = self.folder(true)?;
         let draft = format!("{key}.draft");
         // A leftover draft, even a hard link to another file, is taken away first, and the
@@ -998,9 +1016,24 @@ impl Pictures {
             return Err(NotKept::source("media.too_many_pixels"));
         }
         let name = format!("{key}.{}", kind.extension());
-        if dir.rename_file(&draft, &name).is_err() {
-            let _ = dir.remove_file(&draft);
-            return Err(NotKept::IO);
+        // Put in place only when the switch stayed on and untouched (a turn waits for the
+        // rename; one that came first refuses it: Codex review).
+        let renamed = match (self.switch.as_ref(), token) {
+            (Some(switch), Some(token)) => switch
+                .publish(token, || dir.rename_file(&draft, &name))
+                .ok_or(NotKept::GATE),
+            _ => Ok(dir.rename_file(&draft, &name)),
+        };
+        match renamed {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                let _ = dir.remove_file(&draft);
+                return Err(NotKept::IO);
+            }
+            Err(why) => {
+                let _ = dir.remove_file(&draft);
+                return Err(why);
+            }
         }
         let path = self.dir.join(&name);
         self.trim(Some(&path));

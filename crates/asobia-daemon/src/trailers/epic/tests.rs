@@ -1,11 +1,11 @@
 //! The Epic store's pages on a fake store (made-up products, nothing from the network).
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
 
 use super::*;
+use crate::trailers::switch::Switch;
 
 pub(crate) const API: &str = "https://store-content-ipv4.ak.epicgames.com/api";
 pub(crate) const CDN: &str = "https://cdn2.unrealengine.com";
@@ -17,6 +17,8 @@ pub(crate) struct FakeEpic {
     asked: Mutex<Vec<String>>,
     /// Every answer takes this long (ms).
     delay_ms: std::sync::atomic::AtomicU64,
+    /// Turned off and on again while a page is fetched, when set.
+    flip: Mutex<Option<Arc<Switch>>>,
 }
 
 impl FakeEpic {
@@ -35,6 +37,12 @@ impl Fetch for FakeEpic {
         let delay = self.delay_ms.load(Ordering::Acquire);
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay));
+        }
+        if url.as_str().contains("/products/")
+            && let Some(switch) = self.flip.lock().unwrap().clone()
+        {
+            switch.set(false);
+            switch.set(true);
         }
         let body = self
             .answers
@@ -107,7 +115,7 @@ fn mapping() -> Vec<u8> {
 struct Setup {
     dir: tempfile::TempDir,
     fake: Arc<FakeEpic>,
-    online: Arc<AtomicBool>,
+    online: Arc<Switch>,
     epic: Arc<EpicStore>,
 }
 
@@ -134,7 +142,7 @@ fn setup() -> Setup {
             Ok(png(640, 360)),
         );
     }
-    let online = Arc::new(AtomicBool::new(true));
+    let online = Arc::new(Switch::new(true));
     let log = Arc::new(Log::open(dir.path(), false));
     let epic = Arc::new(EpicStore::new(
         fake.clone(),
@@ -347,7 +355,7 @@ fn a_failure_is_unavailable_and_remembered_and_odd_answers_show_nothing() {
 #[test]
 fn with_the_network_off_only_the_cache_answers() {
     let s = setup();
-    s.online.store(false, Ordering::Release);
+    s.online.set(false);
     assert_eq!(
         s.epic.about(&ours(), None, &|| false).unwrap(),
         EpicAbout::default()
@@ -368,7 +376,7 @@ fn with_the_network_off_only_the_cache_answers() {
     );
     assert!(s.epic.logo(&ours()).is_none());
     assert!(s.fake.asked().is_empty());
-    s.online.store(true, Ordering::Release);
+    s.online.set(true);
     s.epic.about(&ours(), None, &|| false).unwrap();
     let thumb = s
         .epic
@@ -381,7 +389,7 @@ fn with_the_network_off_only_the_cache_answers() {
             &|| false,
         )
         .unwrap();
-    s.online.store(false, Ordering::Release);
+    s.online.set(false);
     let asked = s.fake.asked().len();
     assert_eq!(
         s.epic
@@ -620,7 +628,7 @@ fn an_old_map_still_serves_offline_and_a_failed_refresh_keeps_it() {
     map["fetched_at"] = json!(unix_now() - 2 * 24 * 3600);
     std::fs::write(&file, map.to_string()).unwrap();
     let again = fresh_store(&s);
-    s.online.store(false, Ordering::Release);
+    s.online.set(false);
     assert!(
         again
             .about(&ours(), None, &|| false)
@@ -629,7 +637,7 @@ fn an_old_map_still_serves_offline_and_a_failed_refresh_keeps_it() {
             .is_some()
     );
     // On again, and the store fails: the old map still names the product.
-    s.online.store(true, Ordering::Release);
+    s.online.set(true);
     s.fake.put(
         &format!("{API}/content/productmapping"),
         Err(NetError::Timeout),
@@ -734,7 +742,7 @@ fn the_logo_comes_from_a_page_in_any_language_and_the_language_is_kept() {
         "ru"
     );
     let again = fresh_store(&s);
-    assert_eq!(*lock(&again.last_locale), "ru");
+    assert_eq!(lock(&again.last_locale).0, "ru");
     // A run whose window spoke English last, with only the Russian page kept: no English
     // page is asked for the logo.
     std::fs::write(
@@ -800,7 +808,7 @@ fn a_map_at_the_network_cap_is_read_back_from_its_file() {
         .put(&format!("{API}/content/productmapping"), Ok(body));
     s.epic.about(&ours(), None, &|| false).unwrap();
     let again = fresh_store(&s);
-    s.online.store(false, Ordering::Release);
+    s.online.set(false);
     assert!(
         again
             .about(&ours(), None, &|| false)
@@ -824,4 +832,131 @@ fn a_page_whose_answer_names_another_namespace_shows_nothing() {
         s.epic.about(&ours(), None, &|| false).unwrap(),
         EpicAbout::default()
     );
+}
+
+/// Codex review (fixes, 2): a page whose fetch the switch was turned under (off and on again)
+/// is neither answered nor kept: nothing in the cache, asked again next time.
+#[test]
+fn a_page_the_switch_was_turned_under_is_not_kept() {
+    let s = setup();
+    *s.fake.flip.lock().unwrap() = Some(Arc::clone(&s.online));
+    assert_eq!(
+        s.epic.about(&ours(), None, &|| false).unwrap(),
+        EpicAbout::default()
+    );
+    assert!(
+        !s.dir
+            .path()
+            .join("cache/epic-store/made-up-game-en-US.json")
+            .exists()
+    );
+    *s.fake.flip.lock().unwrap() = None;
+    assert!(
+        s.epic
+            .about(&ours(), None, &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+    assert_eq!(count(&s, "/products/"), 2);
+}
+
+/// Codex review (fixes, 7): a 200 with no product in it is no map: the last good one stays.
+#[test]
+fn an_answer_without_products_does_not_replace_the_map() {
+    let s = setup();
+    s.epic.about(&ours(), None, &|| false).unwrap();
+    let file = s.dir.path().join("cache/epic-store/productmapping.json");
+    let mut map: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    map["fetched_at"] = json!(unix_now() - 2 * 24 * 3600);
+    std::fs::write(&file, map.to_string()).unwrap();
+    s.fake.put(
+        &format!("{API}/content/productmapping"),
+        Ok(br#"{"error":true,"message":"Something went wrong","errorCode":5}"#.to_vec()),
+    );
+    let again = fresh_store(&s);
+    assert!(
+        again
+            .about(&ours(), None, &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept["map"]["ns0001"], json!("made-up-game"));
+}
+
+/// Codex review (fixes, 11): a failure is remembered in memory only.
+#[test]
+fn a_failure_is_not_written_to_disk() {
+    let s = setup();
+    s.fake.put(
+        &format!("{API}/en-US/content/products/made-up-game"),
+        Err(NetError::Timeout),
+    );
+    assert!(s.epic.about(&ours(), None, &|| false).is_err());
+    assert!(
+        !s.dir
+            .path()
+            .join("cache/epic-store/made-up-game-en-US.json")
+            .exists()
+    );
+    // A failure file of an older build is no answer either.
+    let folder = s.dir.path().join("cache/epic-store");
+    std::fs::write(
+        folder.join("made-up-game-de.json"),
+        json!({"v": 2, "fetched_at": unix_now(), "kind": "failed"}).to_string(),
+    )
+    .unwrap();
+    s.fake.put(
+        &format!("{API}/de/content/products/made-up-game"),
+        Ok(product("item0001", "MadeUpApp", "l.png")),
+    );
+    assert!(
+        fresh_store(&s)
+            .about(&ours(), Some("de"), &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+}
+
+/// Codex review (fixes, 13): a language the store has no page in does not end the search for
+/// the logo; the English page has one.
+#[test]
+fn a_language_without_a_page_does_not_hide_the_english_logo() {
+    let s = setup();
+    s.epic.about(&ours(), None, &|| false).unwrap();
+    // Russian: the store has none (404, the fake's default).
+    s.epic.about(&ours(), Some("ru"), &|| false).unwrap();
+    assert_eq!(lock(&s.epic.last_locale).0, "ru");
+    assert_eq!(s.epic.logo(&ours()), None);
+    assert!(until(|| s.epic.logo(&ours()).is_some()));
+}
+
+/// Codex review (fixes, 14): a logo held back by the rate limit waits for a token.
+#[test]
+fn a_logo_held_back_by_the_rate_limit_waits_for_a_token() {
+    let s = setup();
+    // The burst is spent elsewhere.
+    while s.epic.limit.try_take() {}
+    assert_eq!(s.epic.logo(&ours()), None);
+    assert!(until(|| s.epic.logo(&ours()).is_some()));
+}
+
+/// Codex review (fixes, 5): asks that end together leave no lock behind.
+#[test]
+fn asks_that_end_together_leave_no_lock_behind() {
+    let s = setup();
+    s.fake.delay_ms.store(50, Ordering::Release);
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let epic = Arc::clone(&s.epic);
+            std::thread::spawn(move || epic.about(&ours(), None, &|| false).is_ok())
+        })
+        .collect();
+    for t in threads {
+        assert!(t.join().unwrap());
+    }
+    assert!(lock(&s.epic.asking).is_empty());
 }

@@ -18,7 +18,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +27,7 @@ use asobia_rpc::error::codes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::switch::{Switch, Token};
 use crate::log::Log;
 
 mod about;
@@ -134,7 +134,7 @@ pub struct StoreData {
     about_memo: Mutex<HashMap<(u32, &'static str), about::Entry>>,
     /// The network switch (`trailers.download`), when there is one: a
     /// request it refused is no failure of the store's to remember.
-    switch: Option<Arc<AtomicBool>>,
+    switch: Option<Arc<Switch>>,
     log: Arc<Log>,
 }
 
@@ -155,19 +155,29 @@ impl StoreData {
     /// the switch refusing (turned off between the caller's look at it and
     /// the request), not the store: it is not remembered, so turning the
     /// network on again asks at once instead of after 10 minutes.
-    pub fn with_switch(mut self, on: Arc<AtomicBool>) -> Self {
-        self.switch = Some(on);
+    pub fn with_switch(mut self, switch: Arc<Switch>) -> Self {
+        self.switch = Some(switch);
         self
     }
 
-    /// Whether an answer of this kind is kept: not a failure while the
-    /// switch is off.
-    fn keeps(&self, failed: bool) -> bool {
-        !(failed
-            && self
-                .switch
-                .as_ref()
-                .is_some_and(|on| !on.load(Ordering::Acquire)))
+    /// The switch's token for an ask starting now: `Some(None)` while it is off (nothing the
+    /// ask brings is kept), `None` without a switch (everything is).
+    pub(super) fn token(&self) -> Option<Option<Token>> {
+        self.switch.as_ref().map(|s| s.token())
+    }
+
+    /// Keeps what an ask that started with `token` brought: only when the switch stayed on
+    /// and untouched meanwhile, under the switch's lock (a turn waits for it; one that came
+    /// first refuses it). A failure seen while the switch was off is the switch's, not the
+    /// store's, and is not remembered either.
+    pub(super) fn publish(&self, token: Option<Option<Token>>, keep: impl FnOnce()) {
+        match (&self.switch, token) {
+            (Some(switch), Some(Some(token))) => {
+                switch.publish(token, keep);
+            }
+            (None, _) => keep(),
+            _ => {}
+        }
     }
 
     /// [`StoreData::lookup`] that is never cancelled (tests).
@@ -200,13 +210,12 @@ impl StoreData {
                 self.log.line("store data: held back by the rate limit");
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
+            let token = self.token();
             // Refused by the switch: no answer of the store's, nothing remembered.
             let Some(entry) = self.ask_store(appid) else {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             };
-            if self.keeps(entry.outcome == Outcome::Failed) {
-                self.keep(appid, &entry);
-            }
+            self.publish(token, || self.keep(appid, &entry));
             answer(&entry)
         })
     }
@@ -226,9 +235,12 @@ impl StoreData {
             Arc::clone(asking.entry(key).or_default())
         };
         let result = Self::hold(&lock, cancelled).and_then(|_this_one| run());
-        // The last one out takes the lock away (the map stays small).
+        // The last one out takes the lock away (the map stays small): its own hold goes first,
+        // so the map's is the only one left when nobody else asks (Codex review: two that
+        // ended together each saw the other's and left it).
+        drop(lock);
         let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
-        if asking.get(&key).is_some_and(|l| Arc::strong_count(l) == 2) {
+        if asking.get(&key).is_some_and(|l| Arc::strong_count(l) == 1) {
             asking.remove(&key);
         }
         result

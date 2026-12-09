@@ -94,6 +94,7 @@ use asobia_platform::plain_dir::{EntryKind, PlainDir, PlainDirError};
 
 use super::cache_files::{self, Rule};
 use super::hls::{self, HlsError};
+use super::switch::Switch;
 
 pub(super) mod mp4;
 mod views;
@@ -473,6 +474,10 @@ pub struct MediaCache {
     /// the store's answer gone a request still finds the file it is bound to, whichever game
     /// or language downloaded it first.
     bindings: Mutex<Option<std::collections::BTreeMap<String, String>>>,
+    /// The network switch the fetcher is behind: a whole trailer is committed only when the
+    /// switch stayed on and untouched since its download started (`switch.rs`; one token for
+    /// every piece, so a turn between two pieces is seen). `None`: no switch (tests).
+    switch: Option<Arc<Switch>>,
 }
 
 impl MediaCache {
@@ -487,7 +492,14 @@ impl MediaCache {
             rate: Mutex::new(None),
             verified: Mutex::new(std::collections::HashSet::new()),
             bindings: Mutex::new(None),
+            switch: None,
         }
+    }
+
+    /// The network switch the fetcher is behind (see the field).
+    pub fn with_switch(mut self, switch: Arc<Switch>) -> Self {
+        self.switch = Some(switch);
+        self
     }
 
     pub(super) fn data_dir(&self) -> &Path {
@@ -811,6 +823,11 @@ impl MediaCache {
         source: &HttpsUrl,
         hosts: &[&str],
     ) -> Result<PathBuf, MediaError> {
+        let token = match self.switch.as_ref().map(|s| s.token()) {
+            Some(None) => return Err(MediaError::Net(NetError::SwitchedOff)),
+            Some(Some(token)) => Some(token),
+            None => None,
+        };
         let root = cache_files::make_root(&self.data_dir).map_err(|e| match e {
             PlainDirError::Link => MediaError::RootLink,
             _ => MediaError::Io,
@@ -839,9 +856,17 @@ impl MediaCache {
             max_bandwidth,
             quality,
         };
-        let result = download
-            .run(source)
-            .and_then(|entry| commit(&live.folder, &Entry { movie, ..entry }));
+        let result = download.run(source).and_then(|entry| {
+            let entry = Entry { movie, ..entry };
+            match (self.switch.as_ref(), token) {
+                // Committed under the switch's lock, only when it was not turned since the
+                // first piece (Codex review).
+                (Some(switch), Some(token)) => switch
+                    .publish(token, || commit(&live.folder, &entry))
+                    .unwrap_or(Err(MediaError::Net(NetError::SwitchedOff))),
+                _ => commit(&live.folder, &entry),
+            }
+        });
         let fetched = download.total;
         live.lock().ended = true;
         // Every view gets its end: a window playing one plays to the end of

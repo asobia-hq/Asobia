@@ -1083,10 +1083,13 @@ around.
    carousel's videos (the `thumbnail` output of the video's recipes, a JSON
    text inside the answer, read only up to 64 KiB) or the carousel item's own
    picture, each URL once, at most 30, in that order. The id `s<n>` is made
-   from the picture's URL (`n` is the first four bytes of its BLAKE3), so an
+   from the picture's URL (`n` is the first eight bytes of its BLAKE3, a
+   `u64` in plain digits, up to 20 of them), so an
    id names the same picture also after the page changed (a picture the
    store put in front moves no other id), and an id whose picture left the
-   page is `rpc.invalid_params`. (Steam's ids are the store's own numbers,
+   page is `rpc.invalid_params`. An answer that names an identity field
+   (the namespaces, the item id, the app name) that is not a plain id is
+   another game's page whatever the other fields say. (Steam's ids are the store's own numbers,
    which in practice count from 0 in the answer's order: the same change on
    Steam's side would move them; not changed here.) `w` and `h` come from
    the file name (`...-1920x1080-....jpg`). Only `https` URLs on
@@ -1113,35 +1116,54 @@ around.
    page and the picture are fetched in the background, and the next
    `game.get` (the next opening of the page) has it. The page looked in is
    any already kept for the product, in the language the window last asked
-   `game.about` in first, then English, then the others; with none, it is
+   `game.about` in first, then English, then the others (a language with no
+   page, a page without a logo or a failure does not end the search); with
+   none, it is
    fetched in that last language (kept across runs in
    `cache/epic-store/last-locale.txt`, English before the first ask). The
    background work is one worker with a line of at most 64 namespaces (one
    entry each; more asks are dropped and come again with the next
    `game.get`), so a cold cache over a big library makes one thread, not one
-   per game.
+   per game. A logo held back by the rate limit waits one step of the limit
+   and tries again, six times at most, unless the switch goes off.
 7. **Limits and cache.** The same network switch, a rate limit of its own
    (a burst of 4, then one every 1.5 s), one request per thing asked at a
    time. `cache/epic-store/<product>-<locale>.json` is used for 14 days (a
-   product with no page or nothing to show 1 day, a 404 too; an answer of
-   another shape or a failure 10 minutes); kept in memory too once read.
+   product with no page or nothing to show 1 day, a 404 too); kept in memory
+   too once read. An answer of another shape or a failure is remembered 10
+   minutes in memory only, never on disk (a file of an older build that
+   records one is not read).
    `cache/epic-store/productmapping.json` is the last map fetched whole:
    asked for again after a day, but never replaced by a failure: while a
    new one cannot be had (the switch off, a failure remembered 10 minutes in
-   memory, the rate limit) the last good map, of any age, still names the
-   products. Every file is checked again when read. The folder is opened by
+   memory, the rate limit, an answer with no product in it, such as
+   `{"error": true, ...}` with a 200) the last good map, of any age, still
+   names the products. Every file is checked again when read. The folder is opened by
    handle, `cache` and `epic-store` each refused when a link or junction,
    and every read, draft, rename and delete goes relative to it (as
    `cache/steam-media`). It holds at most 1024 answers and 16 MiB: at start
    and every 64 writes, answers older than 15 days and dead drafts go, then
-   the oldest answers while over (the map and the language file stay).
+   the oldest answers while over (the map and the language file stay). Only
+   the daemon's names are deleted (`<product>-<locale>.json` with one of the
+   locales above, the map, the language file, their drafts), and a trim and
+   a write never run at once. A folder with more than 8192 entries (someone
+   else's files) takes no new page until a trim can list it whole again.
    With the switch off only what is in the cache is given (`game.about`:
    else `{}`; `game.media`: else `net.unavailable`), and nothing is asked.
-   A request the switch refused, or that ran while it was turned (off, or
-   off and on again: `net.switched_off`, the same for every download behind
-   the switch, Steam's text, pictures and trailers included), is cut at its
-   next piece of body, its result is thrown away and nothing is remembered
-   of it. The log names no game, product, URL or text.
+   **The switch is one word** (on or off, and how often it was turned), so
+   it is never read halfway through a turn. Every download behind it
+   (Steam's text and movie lists, Steam's, Epic's and the stores' pictures,
+   trailers, Epic's pages and map) takes the switch's state when it starts,
+   and puts what it brought in place (a rename into a cache, a cache entry,
+   a trailer's whole entry) only under the lock every turn takes, and only
+   when the switch was not turned since: a turn waits for a publication under
+   way, and one that came first refuses it (`net.switched_off`, never
+   remembered as a failure of the source). One state is taken for a whole
+   trailer, so a turn between two of its pieces is seen too. A streamed body
+   is also cut at its next piece after a turn; a buffered answer (the JSON,
+   whole-request deadline 10 s) is not cut, only thrown away. A lookup the
+   switch was turned under answers from the cache, as when it is off, also
+   after a quick off and on. The log names no game, product, URL or text.
 8. **Not in the trailers' cache figures.** `cache/epic-media/` (256 MiB at
    most, trimmed by itself) is, like `cache/steam-media/`, a store picture
    cache: `trailers.cache.get` does not count it and `trailers.cache.clear`

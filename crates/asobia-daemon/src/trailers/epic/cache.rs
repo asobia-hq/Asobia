@@ -10,10 +10,16 @@
 //! [`STALE_AFTER`] is taken away (the freshest an answer is kept is 14 days), then the oldest
 //! ones while over a bound (Codex review 6). The map of products and the window's last
 //! language are kept whatever their age: they are what an offline start lives on. Only the
-//! daemon's own names are ever deleted.
+//! daemon's own names are ever deleted: `<product>-<locale>.json` with one of the store's
+//! locales, the map, the language file and their drafts. A trim and a write never run at once
+//! (one lock), so a trim never takes away a page that was just written in place of an old one.
+//! A folder with more entries than a trim lists (someone else's files) takes no new page until
+//! a trim succeeds again: it cannot grow past what is enforced.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use asobia_platform::plain_dir::{EntryKind, PlainDir, PlainDirError};
@@ -35,15 +41,26 @@ const STALE_DRAFT: Duration = Duration::from_secs(10 * 60);
 /// The most entries listed when the folder is trimmed.
 const MAX_LISTED: usize = 8 * MAX_FILES;
 
+/// The store's locales the daemon asks in (`epic_locale`).
+pub const LOCALES: [&str; 11] = [
+    "en-US", "ru", "zh-CN", "zh-Hant", "es-ES", "es-MX", "pt-BR", "de", "fr", "ja", "ko",
+];
+
 /// The cache folder of one daemon run.
 pub struct JsonCache {
     data_dir: PathBuf,
+    /// Held by every write and every trim.
+    busy: Mutex<()>,
+    /// The last trim could not list the folder whole: no new page is written.
+    full: AtomicBool,
 }
 
 impl JsonCache {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             data_dir: data_dir.to_path_buf(),
+            busy: Mutex::new(()),
+            full: AtomicBool::new(false),
         }
     }
 
@@ -66,6 +83,10 @@ impl JsonCache {
     /// Writes `bytes` as `name` whole: a new draft (a leftover one, even a hard link to
     /// another file, is taken away first, never written through), renamed over the old file.
     pub fn write(&self, name: &str, bytes: &[u8]) -> Result<(), PlainDirError> {
+        let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        if is_answer(name) && self.full.load(Ordering::Acquire) {
+            return Err(PlainDirError::TooMany);
+        }
         let dir = self.folder(true)?;
         let draft = format!("{name}.draft");
         match dir.remove_file(&draft) {
@@ -90,12 +111,20 @@ impl JsonCache {
     }
 
     pub(super) fn trim_at(&self, now: SystemTime) -> usize {
+        let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
         let Ok(dir) = self.folder(false) else {
             return 0;
         };
-        let Ok(entries) = dir.entries_up_to(MAX_LISTED) else {
-            return 0;
+        let entries = match dir.entries_up_to(MAX_LISTED) {
+            Ok(entries) => entries,
+            Err(e) => {
+                // Too many to list: no new page until a trim can see them all.
+                self.full
+                    .store(e == PlainDirError::TooMany, Ordering::Release);
+                return 0;
+            }
         };
+        self.full.store(false, Ordering::Release);
         let age = |e: &asobia_platform::plain_dir::DirEntry| {
             e.modified
                 .and_then(|m| now.duration_since(m).ok())
@@ -142,14 +171,26 @@ fn is_own(name: &str) -> bool {
     name == MAPPING_FILE || name == LOCALE_FILE || is_answer(name)
 }
 
-/// A page's answer: `<product>-<locale>.json`, lower case letters, digits, `-` and the
-/// locale's capitals (the map's and the locale's files are not answers).
-fn is_answer(name: &str) -> bool {
-    name != MAPPING_FILE
-        && name.len() <= 160
-        && name.strip_suffix(".json").is_some_and(|stem| {
-            !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+/// A page's answer: `<product>-<locale>.json`, the product lower case letters, digits and
+/// `-` (starting with a letter or digit), the locale one of [`LOCALES`].
+pub fn is_answer(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".json") else {
+        return false;
+    };
+    LOCALES.iter().any(|locale| {
+        stem.strip_suffix(locale)
+            .and_then(|rest| rest.strip_suffix('-'))
+            .is_some_and(|product| {
+                product.len() <= 96
+                    && product
+                        .bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    && product
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+    })
 }
 
 #[cfg(test)]
@@ -198,6 +239,28 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_too_full_to_list_takes_no_new_page_until_a_trim_sees_it_all() {
+        let (dir, cache) = cache();
+        let folder = dir.path().join("cache").join("epic-store");
+        std::fs::create_dir_all(&folder).unwrap();
+        for n in 0..=MAX_LISTED {
+            std::fs::write(folder.join(format!("foreign-{n}.txt")), b"").unwrap();
+        }
+        assert_eq!(cache.trim(), 0);
+        assert_eq!(
+            cache.write("a-en-US.json", b"{}"),
+            Err(PlainDirError::TooMany)
+        );
+        // The map still is written (it replaces itself, it does not add up).
+        cache.write(MAPPING_FILE, b"{}").unwrap();
+        for n in 0..=MAX_LISTED {
+            std::fs::remove_file(folder.join(format!("foreign-{n}.txt"))).unwrap();
+        }
+        cache.trim();
+        cache.write("a-en-US.json", b"{}").unwrap();
+    }
+
+    #[test]
     fn a_leftover_draft_linked_to_another_file_is_not_written_through() {
         let (dir, cache) = cache();
         let folder = dir.path().join("cache").join("epic-store");
@@ -227,6 +290,11 @@ mod tests {
         set_age(MAPPING_FILE, 200);
         cache.write(LOCALE_FILE, b"ru").unwrap();
         std::fs::write(folder.join("not-ours.txt"), b"x").unwrap();
+        // Looks like an answer, is not one: never deleted, however old.
+        for name in ["notes.json", "x-xx.json", "Upper-en-US.json"] {
+            std::fs::write(folder.join(name), b"{}").unwrap();
+            set_age(name, 30);
+        }
         for n in 0..MAX_FILES + 3 {
             cache.write(&format!("p{n}-en-US.json"), b"{}").unwrap();
         }
@@ -241,6 +309,9 @@ mod tests {
         assert!(folder.join("p3-en-US.json").exists());
         assert!(folder.join(MAPPING_FILE).exists() && folder.join(LOCALE_FILE).exists());
         assert!(folder.join("not-ours.txt").exists());
+        for name in ["notes.json", "x-xx.json", "Upper-en-US.json"] {
+            assert!(folder.join(name).exists(), "{name}");
+        }
         // Bytes count too.
         let (dir, cache) = super::tests::cache();
         let big = vec![b' '; (MAX_BYTES / 3) as usize];

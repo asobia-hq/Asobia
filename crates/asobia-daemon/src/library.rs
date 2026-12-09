@@ -1190,7 +1190,7 @@ mod tests {
         let log = Arc::new(crate::log::Log::open(dir.path(), false));
         let epic = Arc::new(EpicStore::new(
             fake.clone(),
-            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            Arc::new(crate::trailers::switch::Switch::new(true)),
             Some(dir.path()),
             log,
         ));

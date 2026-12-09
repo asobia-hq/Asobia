@@ -158,12 +158,15 @@ pub fn run_with_launch(
     ));
     let store_media = {
         let switch = Arc::clone(&trailers);
-        Arc::new(StoreMedia::new(
-            trailers.gated_fetch(),
-            &config.data_dir,
-            Arc::clone(&log),
-            Arc::new(move || switch.downloads_on()),
-        ))
+        Arc::new(
+            StoreMedia::new(
+                trailers.gated_fetch(),
+                &config.data_dir,
+                Arc::clone(&log),
+                Arc::new(move || switch.downloads_on()),
+            )
+            .with_switch(Arc::clone(trailers.switch())),
+        )
     };
     library.set_store_media(Arc::clone(&store_media));
     // The logo of a game whose only store page is Epic's (`trailers/epic.rs`).

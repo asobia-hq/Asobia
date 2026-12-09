@@ -513,3 +513,36 @@ fn dates_are_iso_dates_only() {
         assert_eq!(iso_date(bad), None, "{bad:?}");
     }
 }
+
+/// Codex review (fixes, 8): a malformed identity field is not masked by a matching one.
+#[test]
+fn a_bad_identity_field_is_not_masked_by_a_matching_one() {
+    let mut value = product();
+    value["pages"][1]["item"]["catalogId"] = json!(5);
+    let page = parse(&value, true).unwrap().unwrap();
+    assert!(!page.is_for("ns0001", Some("item0001"), Some("MadeUpApp")));
+    let mut value = product();
+    value["pages"][1]["item"]["appName"] = json!("../MadeUpApp");
+    let page = parse(&value, true).unwrap().unwrap();
+    assert!(!page.is_for("ns0001", Some("item0001"), Some("MadeUpApp")));
+}
+
+#[test]
+fn screenshot_ids_are_plain_numbers_of_64_bits() {
+    assert_eq!(shot_id("s0"), Some(0));
+    assert_eq!(shot_id("s18446744073709551615"), Some(u64::MAX));
+    for bad in [
+        "",
+        "s",
+        "s01",
+        "s-1",
+        "s18446744073709551616",
+        "t1",
+        "m1",
+        "s1 ",
+        "s1/..",
+        "S1",
+    ] {
+        assert_eq!(shot_id(bad), None, "{bad:?}");
+    }
+}

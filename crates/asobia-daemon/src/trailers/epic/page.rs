@@ -94,7 +94,7 @@ pub struct PageKeys {
 /// URL and the size its file name says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shot {
-    pub n: u32,
+    pub n: u64,
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub w: Option<u32>,
@@ -124,6 +124,17 @@ impl Page {
     /// 3, red team L3).
     pub fn is_for(&self, namespace: &str, item_id: Option<&str>, app_name: Option<&str>) -> bool {
         let keys = &self.keys;
+        // Any identity field that is not a plain id (or not text) and the page is no copy's,
+        // whatever the others say (Codex review: a matching app name passed a bad item id).
+        let fields = [
+            &keys.product_namespace,
+            &keys.namespace,
+            &keys.item_id,
+            &keys.app_name,
+        ];
+        if fields.iter().any(|k| k.as_deref() == Some(FOREIGN_KEY)) {
+            return false;
+        }
         let other = |ns: &Option<String>| ns.as_deref().is_some_and(|ns| ns != namespace);
         if other(&keys.product_namespace) || other(&keys.namespace) {
             return false;
@@ -150,7 +161,7 @@ impl Page {
     }
 
     /// The full picture of screenshot `n`, checked again.
-    pub fn shot_url(&self, n: u32) -> Option<HttpsUrl> {
+    pub fn shot_url(&self, n: u64) -> Option<HttpsUrl> {
         let shot = self.shots.iter().find(|s| s.n == n)?;
         picture_url(&shot.url).and_then(|u| HttpsUrl::new(&u, &[PICTURE_HOST]))
     }
@@ -209,13 +220,26 @@ pub fn logo_shape_ok(size: Option<(u32, u32)>) -> bool {
     size.is_none_or(|(w, h)| f64::from(w) >= f64::from(h) * LOGO_MIN_RATIO)
 }
 
-/// The number of a screenshot: the first four bytes of its URL's BLAKE3, so `s<n>` names the
+/// The number of a screenshot: the first eight bytes of its URL's BLAKE3, so `s<n>` names the
 /// same picture whatever the page put before it (Codex review 4: by position, a picture the
-/// store inserted at the front made `s0` another picture between two answers).
-pub fn shot_number(url: &str) -> u32 {
+/// store inserted at the front made `s0` another picture between two answers), and two of a
+/// page's 30 pictures do not share one by chance (eight bytes, not four: Codex review).
+pub fn shot_number(url: &str) -> u64 {
     let hash = blake3::hash(url.as_bytes());
-    let b = hash.as_bytes();
-    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&hash.as_bytes()[..8]);
+    u64::from_be_bytes(first)
+}
+
+/// The number of a screenshot id `s<digits>`: plain digits (no sign, no leading zero but `0`
+/// itself), at most 20, a `u64`; `None` for anything else (a `t<n>`, a movie, a path).
+pub fn shot_id(id: &str) -> Option<u64> {
+    let digits = id.strip_prefix('s')?;
+    let plain = !digits.is_empty()
+        && digits.len() <= 20
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'));
+    plain.then(|| digits.parse().ok()).flatten()
 }
 
 /// A product page's answer read; `None` when it is not the API's shape, `Some(None)` when

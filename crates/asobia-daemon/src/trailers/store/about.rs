@@ -180,13 +180,12 @@ impl StoreData {
                 self.log.line("store data: held back by the rate limit");
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
+            let token = self.token();
             // Refused by the switch: no answer of the store's, nothing remembered.
             let Some(entry) = self.ask_about(appid, language) else {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             };
-            if self.keeps(entry.kind == Kind::Failed) {
-                self.keep_about(appid, language, &entry);
-            }
+            self.publish(token, || self.keep_about(appid, language, &entry));
             answer(&entry)
         })
     }
@@ -742,7 +741,7 @@ mod tests {
         // Codex review, 02.12.2026: switched off between the caller's look and
         // the request, the refusal was kept as the store's failure for 10 min.
         let (dir, store, data) = setup();
-        let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let on = Arc::new(crate::trailers::switch::Switch::new(false));
         let data = data.with_switch(Arc::clone(&on));
         set(&store, "61", Err(NetError::Unreachable));
         assert!(ask(&data, "61", None).is_err());
@@ -752,7 +751,7 @@ mod tests {
                 .exists()
         );
         // On again: asked at once.
-        on.store(true, Ordering::Release);
+        on.set(true);
         set(&store, "61", Ok(answer_json(61)));
         assert!(ask(&data, "61", None).unwrap().is_some());
         // A failure while it is on is remembered as before.
