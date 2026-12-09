@@ -436,6 +436,28 @@ Item {
                         gapsEven = false
                 }
                 smoke.check("about: makers and release stand an even gap apart", gapsEven)
+                // Store dates written as the window writes dates; what is no date stays as it came.
+                const at = (y, m, d) => Format.date(new Date(y, m, d), "none", true)
+                const dates = [[Format.storeDate("Nov 16, 2004"), at(2004, 10, 16)],
+                               [Format.storeDate("16 Nov, 2004"), at(2004, 10, 16)],
+                               [Format.storeDate("16 ноя. 2004 г.", "ru_RU"), at(2004, 10, 16)],
+                               [Format.storeDate("5 мая. 2024 г.", "ru_RU"), at(2024, 4, 5)],
+                               [Format.storeDate("2004年11月16日"), at(2004, 10, 16)],
+                               [Format.storeDate("2004 年 11 月 16 日"), at(2004, 10, 16)],
+                               [Format.storeDate("31 Feb, 2004"), "31 Feb, 2004"],
+                               [Format.storeDate("Coming soon"), "Coming soon"],
+                               [Format.storeDate("Q3 2026"), "Q3 2026"],
+                               [Format.storeDate("2026"), "2026"]]
+                const wrong = dates.filter(p => p[0] !== p[1])
+                smoke.check("about: store dates in the window's own format (" + (wrong.length ? wrong[0][0] + " for " + wrong[0][1] : "all") + ")",
+                            wrong.length === 0)
+                const rel = facts.length === 3 ? facts[2] : null
+                smoke.check("about: the release date in the window's own format (" + (rel ? rel.modelData.value : "") + ")",
+                            rel !== null && rel.modelData.value === Format.storeDate(a.info.release) && /\d{4}/.test(rel.modelData.value))
+                smoke.check("about: Steam's clumsy genre name is renamed, others kept",
+                            Format.genre("Экшены") === qsTrId("game.about.genre_action") && Format.genre("Indie") === "Indie")
+                smoke.check("hero: the last launch is said in words (" + detail.lastPlayedItem.text + ")",
+                            !detail.lastPlayedItem.visible || detail.lastPlayedItem.text === Format.lastPlayedLine(detail.lastPlayed))
                 smoke.shot("-tabs-about")
                 // An answer for another game is not this page's.
                 backend.aboutReady("steam-900005", a.lang, "{\"error\":\"net.unavailable\"}")
@@ -734,7 +756,7 @@ Item {
                 const m = media(), t0 = m.itemAt(0), t1 = m.itemAt(1), t2 = m.itemAt(2)
                 smoke.check("media: three pictures are a large one, a medium one and a small one, no trailer title",
                             m.count === 3 && itemsShown(m) === 3 && t0.width > t1.width && t1.width > t2.width
-                            && m.header.visible && m.counter.text === qsTrId("game.viewer.counter").arg(1).arg(3)
+                            && m.header.visible && m.counter.text === "3"
                             && m.ribbon.Accessible.name.indexOf(qsTrId("game.media.shots")) === 0)
                 smoke.check("media: a picture that could not be had says so in words (" + t1.Accessible.name + ")",
                             t1.failed && t2.failed && m.pictures.error("s1", "thumb") === "net.unavailable"
@@ -1249,8 +1271,8 @@ Item {
                             big.isMovie && mid.isMovie && !small.isMovie && big.badge.visible && !small.badge.visible
                             && big.Accessible.name === Format.trailerName("Launch trailer")
                             && mid.Accessible.name === Format.trailerName("Gameplay: the lantern festival"))
-                smoke.check("media: its heading says where it is, previous off at the start (" + m.counter.text + ")",
-                            m.counter.text === qsTrId("game.viewer.counter").arg(1).arg(8) && !m.prevButton.enabled
+                smoke.check("media: its heading says how many there are, previous off at the start (" + m.counter.text + ")",
+                            m.counter.text === "8" && !m.prevButton.enabled
                             && m.nextButton.enabled && m.prevButton.Accessible.name === qsTrId("game.viewer.previous")
                             && m.nextButton.Accessible.name === qsTrId("game.viewer.next"))
                 smoke.check("media: the ribbon is one tab stop, a list named by the item in the large slot, the screenshots counted apart",
@@ -1329,7 +1351,7 @@ Item {
                 smoke.check("media: a touchpad's swipe follows the fingers, then settles on the nearest item (" + m.current + ")",
                             s.swipeFollowed && m.current === 3 && Math.abs(m.position - 3) < 0.001)
                 smoke.check("media: settled on a screenshot, its full picture is asked for",
-                            m.pictures.state("s1", "full") !== "" && m.counter.text === qsTrId("game.viewer.counter").arg(4).arg(8))
+                            m.pictures.state("s1", "full") !== "" && m.counter.text === "8")
                 // The arrows: only while the ribbon holds the keyboard.
                 Theme.keyboard = true
                 m.prevButton.forceActiveFocus(Qt.TabFocusReason)

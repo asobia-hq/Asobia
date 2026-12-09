@@ -1552,6 +1552,14 @@
             <source>Show less</source>
             <translation>閉じる</translation>
         </message>
+        <message id="game.last_played">
+            <source>Last played %1</source>
+            <translation>最終プレイ：%1</translation>
+        </message>
+        <message id="game.about.genre_action">
+            <source>Action</source>
+            <translation>アクション</translation>
+        </message>
         <message id="game.about.more">
             <source>Show more</source>
             <translation>もっと見る</translation>

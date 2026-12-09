@@ -1566,6 +1566,14 @@
             <source>Show less</source>
             <translation>Voir moins</translation>
         </message>
+        <message id="game.last_played">
+            <source>Last played %1</source>
+            <translation>Dernière partie : %1</translation>
+        </message>
+        <message id="game.about.genre_action">
+            <source>Action</source>
+            <translation>Action</translation>
+        </message>
         <message id="game.about.more">
             <source>Show more</source>
             <translation>Voir plus</translation>

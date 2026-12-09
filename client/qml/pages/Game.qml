@@ -149,6 +149,7 @@ FocusScope {
     readonly property alias topEdge: topEdge
     readonly property alias topBar: topBar
     readonly property alias barTitle: barTitle
+    readonly property alias lastPlayedItem: lastPlayedText
     readonly property alias barPlay: barPlay
     // Where the top bar's surface comes in (the page's scroll, see page.barFrom), and where
     // what sticks under it stands (History's columns, the ledger beside them).
@@ -1140,7 +1141,7 @@ FocusScope {
                                 visible: detail.lastPlayed > 0
                                 role: "bodyLarge"
                                 color: page.onArtQuiet
-                                text: Format.lastPlayed(detail.lastPlayed)
+                                text: Format.lastPlayedLine(detail.lastPlayed)
                             }
                         }
                     }
@@ -1206,7 +1207,10 @@ FocusScope {
                                     avatar: modelData.avatar || ""
                                     monogram: Format.firstLetter(label)
                                     label: modelData.name !== "" ? modelData.name : qsTrId("game.account_unnamed")
-                                    value: modelData.played
+                                    // One account: its time is the hero's, said once (the design
+                                    // review 10.12.2026); several: each its own.
+                                    value: detail.accounts.length < 2 ? ""
+                                           : modelData.played
                                            ? Format.playtime(modelData.playtime)
                                            : qsTrId("game.account_not_played")
                                 }
