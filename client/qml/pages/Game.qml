@@ -69,7 +69,10 @@ FocusScope {
     // every game. Until then a store's game opens on About (what the store says is what one
     // wants to see first), any other on History (nothing to say about it yet).
     property string tab: ""
-    readonly property string shownTab: tab !== "" ? tab : (game && game.provider === "steam" ? "about" : "history")
+    // Steam's and Epic's games have a store page (the daemon reads Epic's for a game with
+    // no Steam copy).
+    readonly property string shownTab: tab !== "" ? tab
+        : (game && (game.provider === "steam" || game.provider === "epic") ? "about" : "history")
     // The language the store's text is asked in: the one the window speaks, as a language tag
     // ("de", "pt-BR"). A language the window has no words in reads as English, as the window's
     // own words do. Only Chinese, Spanish and Portuguese keep their region: Steam has two

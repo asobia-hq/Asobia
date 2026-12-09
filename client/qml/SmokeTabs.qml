@@ -835,8 +835,11 @@ Item {
             },
             // Willow Pass (Epic): the Epic store page's text and screenshots (the daemon lists
             // no Epic trailer: Epic's are byte ranges of MPEG-TS it does not download).
-            () => { detail.tab = "about"; return open("epic-willowpass-5c0f3a9d1e2b4c67") },
-            () => settle("about"),
+            () => { detail.tab = ""; return open("epic-willowpass-5c0f3a9d1e2b4c67") },
+            () => {
+                smoke.check("tabs: an Epic game opens on About", tabs.current === "about")
+                return settle("about")
+            },
             () => {
                 const a = content("about"), m = a.mediaItem
                 const ru = detail.tabLang === "ru"
