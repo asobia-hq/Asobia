@@ -9,12 +9,14 @@
 //! | Moss and Iron (`steam-900003`) | none | none (`{}`, the store does not know it) |
 //! | `steam-900004` | one session that still runs (no `ended_at`) | text |
 //! | Saltwind Harbor (`steam-900005`) | three short sessions | `net.unavailable` |
+//! | Willow Pass (`epic-willowpass-...`, Epic) | three short sessions | text from the Epic store page (no genres, an ISO date); the hostile mode: none, as a daemon gives for a hostile page |
 //! | the other games | three short sessions | Steam games: text; others: none |
 //!
 //! | Game | `game.about` media | `game.media` | `game.trailer` with `movie` (1.9) |
 //! |---|---|---|---|
 //! | Lantern Tide | 6 screenshots (one ultrawide) and 2 trailers | all answer; `s2` after 1.5 s | `m1` plays (a growing stream of its own, else the dusk clip) at 720p; at 480 (the ember clip) or 1080 (the pattern clip, pending for its first 1.2 s, as a download) when asked so (1.10, the param or the setting); `m2` is `net.unavailable` |
 //! | Paper Comet | 3 screenshots, no trailer | `s1` is `net.unavailable`, `s2` `net.rate_limited` | `rpc.invalid_params` |
+//! | Willow Pass (Epic) | 4 screenshots, no trailer (a daemon lists no Epic trailer) | all answer | `rpc.invalid_params` |
 //! | the hostile mode's markup game | 30 screenshots and 10 trailers with odd names | all answer | a URL the window must not play |
 //! | the other games | none | `rpc.invalid_params` | `rpc.invalid_params` |
 //!
@@ -57,6 +59,8 @@ const RUNNING: &str = "steam-900004";
 const NO_ABOUT: &str = "steam-900003";
 /// The game whose text cannot be fetched.
 const ABOUT_FAILS: &str = "steam-900005";
+/// The Epic game: its text and screenshots come from the Epic store page.
+const EPIC_GAME: &str = "epic-willowpass-5c0f3a9d1e2b4c67";
 
 /// The games `game.open_folder` was asked about, in order (the smoke test reads them).
 static FOLDER_CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -210,9 +214,23 @@ fn sessions(id: &str, mode: Mode, now: Timestamp, limit: u32) -> GameSessionsRes
     }
 }
 
-/// `game.about`: made-up store text for a Steam game.
+/// `game.about`: made-up store text for a Steam game, and for the Epic game as a daemon
+/// gives it from the Epic store page.
 fn about(game: &GameSummary, mode: Mode, lang: Option<&str>) -> Result<GameAboutResult, RpcError> {
     let none = Ok(GameAboutResult::default());
+    if game.id.0 == EPIC_GAME {
+        // A hostile store page gives a daemon nothing to show.
+        if mode == Mode::Hostile {
+            return none;
+        }
+        let (screenshots, movies) = media_list(&game.id.0, mode);
+        return Ok(GameAboutResult {
+            about: Some(epic_text(&game.title, lang)),
+            pending: false,
+            screenshots,
+            movies,
+        });
+    }
     if game.provider != "steam" && game.id.0 != HOSTILE_MARKUP_ID {
         return none;
     }
@@ -287,6 +305,8 @@ fn media_list(id: &str, mode: Mode) -> (Vec<ScreenshotRef>, Vec<MovieRef>) {
             ],
         ),
         MEDIA_ERRORS => (shots(3), Vec::new()),
+        // The Epic store page's gallery and its videos' stills: screenshots only.
+        EPIC_GAME if mode != Mode::Hostile => (shots(4), Vec::new()),
         _ => (Vec::new(), Vec::new()),
     }
 }
@@ -380,6 +400,34 @@ fn media(id: &str, mode: Mode, params: &GameMediaParams) -> Result<GameMediaResu
     crate::fake_media::file(&params.id, n, shape, size)
         .map(|path| GameMediaResult { path })
         .ok_or_else(|| RpcError::new(codes::NET_UNAVAILABLE))
+}
+
+/// The Epic game's text, in the shape a daemon gives from the Epic store page: an ISO date,
+/// Windows' requirements as "Label: value" lines, genres in English only.
+fn epic_text(title: &str, lang: Option<&str>) -> AboutText {
+    let ru = lang.is_some_and(|l| l.to_ascii_lowercase().starts_with("ru"));
+    AboutText {
+        description: Some(if ru {
+            format!(
+                "{title}: выдуманная игра из Epic для проверки окна. Здесь нет текста магазина."
+            )
+        } else {
+            format!(
+                "{title} is a made-up Epic game the window shows while it is tested. Nothing \
+                 here is from a store."
+            )
+        }),
+        developers: vec!["Willow Made-Up Works".into()],
+        publishers: vec!["Willow Made-Up Works".into()],
+        release: Some("2025-03-19".into()),
+        genres: if ru {
+            Vec::new()
+        } else {
+            vec!["Open World".into(), "Puzzle".into()]
+        },
+        requirements_min: Some("OS: Windows 10 64-bit\nMemory: 8 GB".into()),
+        requirements_rec: Some("OS: Windows 11\nMemory: 16 GB".into()),
+    }
 }
 
 fn english_text(title: &str) -> AboutText {
@@ -549,5 +597,11 @@ mod tests {
                 .kind,
             "net.unavailable"
         );
+        // The Epic game: text and screenshots, no trailer; nothing from a hostile page.
+        let epic = about(&game(EPIC_GAME, "epic"), Mode::Normal, None).unwrap();
+        assert!(epic.about.unwrap().description.unwrap().contains("made-up"));
+        assert_eq!((epic.screenshots.len(), epic.movies.len()), (4, 0));
+        let hostile = about(&game(EPIC_GAME, "epic"), Mode::Hostile, None).unwrap();
+        assert!(hostile.about.is_none() && hostile.screenshots.is_empty());
     }
 }

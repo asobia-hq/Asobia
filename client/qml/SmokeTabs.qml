@@ -811,6 +811,35 @@ Item {
                             && a.noteItem.visible && a.noteItem.button.visible)
                 return close()
             },
+            // Willow Pass (Epic): the Epic store page's text and screenshots (the daemon lists
+            // no Epic trailer: Epic's are byte ranges of MPEG-TS it does not download).
+            () => { detail.tab = "about"; return open("epic-willowpass-5c0f3a9d1e2b4c67") },
+            () => settle("about"),
+            () => {
+                const a = content("about"), m = a.mediaItem
+                const ru = detail.tabLang === "ru"
+                let movies = 0
+                for (let i = 0; i < m.count; ++i)
+                    if (m.itemAt(i) && m.itemAt(i).isMovie)
+                        movies += 1
+                smoke.check("about: an Epic game shows the Epic store page's text, makers and requirements",
+                            a.phase === "ready" && a.descriptionItem.full.indexOf(ru ? "выдуманная" : "made-up") >= 0
+                            && a.facts.length === 3 && a.requirementsItem.visible
+                            && a.minLines.length === 2 && a.recLines.length === 2)
+                smoke.check("media: an Epic game's carousel holds its four screenshots and no trailer ("
+                            + m.count + ", " + movies + " trailers)",
+                            a.shots.length === 4 && m.visible && m.count === 4 && movies === 0)
+                const texts = textsBehave(a)
+                smoke.check("about: the Epic game's text stays inside the tabs" + (texts.length ? " (" + texts[0] + ")" : ""),
+                            texts.length === 0)
+                return waitUntil(() => ["s0", "s1"].every(id => m.pictures.state(id, "thumb") === "ready"), 4000)
+            },
+            () => {
+                const m = content("about").mediaItem
+                smoke.check("media: the Epic game's screenshots come as local files",
+                            ["s0", "s1"].every(id => m.pictures.state(id, "thumb") === "ready"))
+                return close()
+            },
             // A game added by hand, nothing chosen yet: History.
             () => { detail.tab = ""; return open("local-0193a5e2-0001") },
             () => {
@@ -2199,6 +2228,15 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 return waitUntil(viewerGone, 4000)
             },
             () => close(),
+            // A hostile Epic store page gives the daemon nothing to show: the tab says so calmly.
+            () => { detail.tab = "about"; return open("epic-willowpass-5c0f3a9d1e2b4c67") },
+            () => settle("about"),
+            () => {
+                const a = content("about")
+                smoke.check("hostile about: an Epic game whose store page gave nothing shows nothing, calmly",
+                            a.phase === "empty" && a.shots.length === 0 && !a.mediaItem.visible)
+                return close()
+            },
             () => s.walked()
         ]
     }

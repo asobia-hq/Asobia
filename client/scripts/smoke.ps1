@@ -127,7 +127,9 @@ function New-SmokePictures([string]$dir) {
     $logos = @(
         @{ Name = 'lantern-logo.png'; Text = "LANTERN`nTIDE"; Fill = '#ffe3a8'; Line = '#3a2412' },
         @{ Name = 'comet-logo.png'; Text = 'PAPER COMET'; Fill = '#fff4e6'; Line = '#5a1a26' },
-        @{ Name = 'saltwind-logo.png'; Text = 'SALTWIND HARBOR'; Fill = '#f7d27a'; Line = '#2b2208' }
+        @{ Name = 'saltwind-logo.png'; Text = 'SALTWIND HARBOR'; Fill = '#f7d27a'; Line = '#2b2208' },
+        # The Epic game's logo, as the daemon gives it from the Epic store page.
+        @{ Name = 'willow-logo.png'; Text = 'WILLOW PASS'; Fill = '#f4d9b8'; Line = '#3a1a1a' }
     )
     $color = { param($hex) [System.Drawing.ColorTranslator]::FromHtml($hex) }
     foreach ($h in $heroes | Where-Object { -not (Test-Path (Join-Path $dir $_.Name)) }) {
