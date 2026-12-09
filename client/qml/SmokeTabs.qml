@@ -141,6 +141,11 @@ Item {
         shell.closeDetail()
         return waitUntil(() => !detail.visible, 4000)
     }
+    // The source colour of the scheme of a game's hero, "" while it is not known.
+    function heroSource(id) {
+        const h = backend.requestHeroScheme(id)
+        return h === "" ? "" : h.split(",")[0]
+    }
     function pane(key) {
         return key === "about" ? tabs.aboutPane : (key === "history" ? tabs.historyPane : tabs.savesPane)
     }
@@ -380,6 +385,16 @@ Item {
                 smoke.check("tabs: the tab row is one tab stop with the tab list role",
                             tabs.bar.activeFocusOnTab && tabs.bar.Accessible.role === Accessible.PageTabList
                             && tabs.tabAt(1).Accessible.role === Accessible.PageTab)
+                // The page wears its banner's colour once it has read the hero (the author,
+                // 09.12.2026: the library the cover's, the page the banner's).
+                return waitUntil(() => backend.heroSampleId === "steam-900001"
+                                 && Theme.sourceColor === heroSource("steam-900001"), 4000)
+            },
+            () => {
+                const hero = heroSource("steam-900001"), cover = backend.requestScheme("steam-900001").split(",")[0]
+                smoke.check("tint: the game page wears its banner's colour (" + Theme.sourceColor + ", the banner's "
+                            + hero + ", the cover's " + cover + ")",
+                            hero !== "" && Theme.sourceColor === hero)
                 return settle("about")
             },
             () => {
@@ -686,6 +701,12 @@ Item {
                             tabs.historyPane.opacity === 1 && !tabs.aboutPane.visible)
                 Theme.reducedMotion = false
                 return close()
+            },
+            () => {
+                const cover = backend.requestScheme("steam-900001").split(",")[0]
+                smoke.check("tint: the library wears the cover's colour again once the page closed ("
+                            + Theme.sourceColor + ", the cover's " + cover + ")",
+                            shell.tintId !== "steam-900001" || Theme.sourceColor === cover)
             },
             // Paper Comet: one long session.
             () => open("steam-900002"),

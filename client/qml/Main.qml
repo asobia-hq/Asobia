@@ -230,6 +230,12 @@ Window {
             if (gameId === app.tintId)
                 app.applyTint()
         }
+        // The open page has read its hero: it now wears the banner's colour.
+        onHeroSampleIdChanged: {
+            if (app.detailOpen && app.selected && appBackend.heroSampleId === app.selected.gameId
+                    && appBackend.heroSampleId === app.tintId)
+                app.applyTint()
+        }
     }
 
     // The user's settings: their values and what each changes. The daemon's values arrive
@@ -396,6 +402,11 @@ Window {
 
     // ---- dynamic colour: the window wears the scheme of the game you are looking at
     //
+    // The library wears the colour of the game's cover, as its card shows it; the game page
+    // the colour of its hero, the banner it shows (the author, 09.12.2026: a green banner on a
+    // red page looked wrong). Until the page has read its hero, and for a game without one,
+    // the page keeps the cover's.
+    //
     // Calm on purpose. The window re-tints to the lit card's game only once the pointer has
     // stayed on it for Theme.tintDwell: lighting another card and every movement of the grid
     // (wheel, flick, scrollbar, keyboard) start the wait again, so a sweep across cards or a
@@ -457,10 +468,18 @@ Window {
     // The scheme of `tintId`, once it is known (see schemeReady above). With a colour of one's
     // own chosen in the settings (`ui.color_source`), the window wears it, never the game's.
     function applyTint() {
-        const s = prefs.customColours ? appBackend.seedScheme(prefs.colourSeed) : appBackend.requestScheme(tintId)
+        let s = ""
+        if (prefs.customColours)
+            s = appBackend.seedScheme(prefs.colourSeed)
+        else if (detailOpen && selected && selected.gameId === tintId)
+            s = appBackend.requestHeroScheme(tintId)
+        if (s === "" && !prefs.customColours)
+            s = appBackend.requestScheme(tintId)
         if (s !== "")
             Theme.setScheme(s, true)
     }
+    // The page closed: back to the cover's colour.
+    onDetailOpenChanged: if (!detailOpen && tintId !== "") applyTint()
     function cardActivated(card) {
         activeCard = card
         // Lit by the pointer coming onto it (the move arrives just before or just after), or
@@ -677,8 +696,9 @@ Window {
         detail.onlineState = ""
         detail.onlineProgress = -1
         tintRest.stop()
-        tintTo(card.gameId)
         detailOpen = true
+        // After the page counts as open: it wears its banner's colour when it is known.
+        tintTo(card.gameId)
         // After the page counts as open: an answer already in hand comes at once.
         appBackend.requestDetails(card.gameId)
         if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
