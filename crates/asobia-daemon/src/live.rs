@@ -87,6 +87,10 @@ pub trait LiveWorld: Send + Sync {
     /// the scan failed: the change is then still waiting, and is tried again later.
     fn rescan(&self) -> bool;
 
+    /// Called at every poll while no game runs: the pictures of a store whose download stopped
+    /// for a game or the network switch go on now, not at the next scan.
+    fn resume_media(&self) {}
+
     /// How many other stores are watched beside the first (Epic). Each has a stamp, a
     /// rescan and retries of its own.
     fn others(&self) -> usize {
@@ -286,6 +290,7 @@ impl Watch {
             }
             return self.timing.poll_playing;
         }
+        world.resume_media();
         self.tick_others(now, world);
         let Some(stamp) = world.stamp() else {
             return self.timing.poll;
@@ -342,6 +347,10 @@ impl LiveWorld for SteamWorld {
             &self.log,
         );
         scanned && self.publish(before)
+    }
+
+    fn resume_media(&self) {
+        self.library.resume_store_media();
     }
 
     fn others(&self) -> usize {

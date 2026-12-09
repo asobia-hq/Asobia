@@ -9,7 +9,8 @@ use std::path::PathBuf;
 
 use asobia_api::{
     Account, AccountId, AppKind, AssetKind, CloudInfo, CopyFlags, CopyRecord, ExternalId, HostPath,
-    InstallState, Installation, LocalAsset, ProviderId, SaveRoots, StoreUserId, UserIdForm,
+    InstallState, Installation, LocalAsset, ProviderId, RemoteAsset, SaveRoots, StoreUserId,
+    UserIdForm,
 };
 use asobia_saves::{
     GameInfo, GameKey, NewSnapshot, RelPath, RootInfo, RootToken, SkipReason, SnapshotKind,
@@ -114,6 +115,13 @@ pub fn installed_copy(app_id: &str) -> CopyRecord {
             high_res: true,
             path: HostPath::new("<steam>/appcache/librarycache/cover.jpg"),
         }],
+        remote_assets: vec![RemoteAsset {
+            kind: AssetKind::Hero,
+            url: "https://cdn.example/hero.jpg".into(),
+            language: None,
+            width: Some(1920),
+            height: Some(1080),
+        }],
         cloud: CloudInfo {
             store_cloud: Some(true),
             ..CloudInfo::default()
@@ -135,6 +143,7 @@ pub fn bare_copy(app_id: &str) -> CopyRecord {
         install: InstallState::NotInstalled,
         save_roots: SaveRoots::default(),
         local_assets: vec![],
+        remote_assets: vec![],
         cloud: CloudInfo::default(),
         flags: CopyFlags::default(),
     }

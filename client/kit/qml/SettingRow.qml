@@ -18,6 +18,13 @@ import QtQuick
 // - `monogram` instead of `icon`: a few letters in the circle (a language, an account).
 // - `below`: more content under the row (an in-row confirmation), shown on a spring as it
 //   comes and goes (`belowShown`).
+// - `clickable: true`: the whole row is one control that opens something (an item of a list
+//   whose detail stands beside it): a tab stop with the role of a list item; a click, Space or
+//   Enter emits `clicked`. `selected` fills it with the secondary container, as M3's
+//   list-detail marks the item whose detail is shown.
+// - `thumbnail`: a picture standing up in the leading place (2:3, as a game's cover) instead of
+//   the circle; without one (`thumbnailShown` alone) the place shows two tones of
+//   `thumbnailHue` with the monogram, or `thumbnailIcon`.
 Item {
     id: row
 
@@ -42,6 +49,12 @@ Item {
     property bool checked: false
     property bool stacked: false
     property bool belowShown: false
+    property bool clickable: false
+    property bool selected: false
+    property string thumbnail: ""
+    property string thumbnailIcon: ""
+    property real thumbnailHue: 0.6
+    property bool thumbnailShown: thumbnail !== ""
     default property alias trailing: trailingSlot.data
     property alias below: belowSlot.data
     readonly property bool hovered: hover.hovered
@@ -51,26 +64,41 @@ Item {
     readonly property bool avatarShown: face.shown
     readonly property real matchX: highlight.x
     signal toggled()
+    signal clicked()
+    // The whole row is one control (a switch, or something to open).
+    readonly property bool control: toggle || clickable
 
     readonly property real pad: 16
-    readonly property real lead: icon !== "" || monogram !== "" || avatar !== "" ? 40 + 16 : 0
+    readonly property real lead: icon !== "" || monogram !== "" || avatar !== "" || thumbnailShown ? Theme.listThumbnailWidth + 16 : 0
     readonly property real trailingWidth: toggle ? sw.width : trailingSlot.childrenRect.width
     readonly property real textWidth: Math.max(0, width - 2 * pad - lead - (stacked ? 0 : trailingWidth + (trailingWidth > 0 ? 16 : 0)))
     readonly property real textHeight: titleText.height + (supporting !== "" ? supportingText.height : 0)
-    readonly property real mainHeight: Math.max(supporting !== "" ? 72 : 56, textHeight + 24)
+    readonly property real mainHeight: Math.max(supporting !== "" ? 72 : 56, textHeight + 24,
+                                                thumbnailShown ? thumb.height + 16 : 0)
     readonly property real stackedRoom: stacked && trailingWidth > 0 ? trailingSlot.childrenRect.height + 16 : 0
 
     implicitHeight: mainHeight + stackedRoom + belowHeight.value
     clip: belowShown || belowHeight.value > 0.5
 
-    activeFocusOnTab: toggle && enabled
-    Accessible.role: toggle ? Accessible.CheckBox : Accessible.Grouping
+    activeFocusOnTab: control && enabled
+    Accessible.role: toggle ? Accessible.CheckBox : (clickable ? Accessible.ListItem : Accessible.Grouping)
     Accessible.name: title
     Accessible.description: supporting
     Accessible.checkable: toggle
     Accessible.checked: toggle && checked
+    Accessible.selectable: clickable
+    Accessible.selected: clickable && selected
     Accessible.onToggleAction: if (row.toggle && row.enabled) row.toggled()
-    Accessible.onPressAction: if (row.toggle && row.enabled) row.toggled()
+    Accessible.onPressAction: row.activate()
+
+    function activate() {
+        if (!row.enabled)
+            return
+        if (row.toggle)
+            row.toggled()
+        else if (row.clickable)
+            row.clicked()
+    }
 
     // Small corners between rows, a little rounder under the pointer and when pressed.
     readonly property real outer: Theme.cornerLargeIncreased
@@ -79,7 +107,7 @@ Item {
         id: inner
         motion: "spatialFast"
         epsilon: 0.05
-        target: !row.toggle ? row.innerRest
+        target: !row.control ? row.innerRest
                : (row.pressed ? Theme.cornerLarge : (row.hovered ? Theme.cornerSmall : row.innerRest))
     }
     Spring {
@@ -92,7 +120,8 @@ Item {
     Surface {
         id: box
         anchors.fill: parent
-        role: "surfaceContainer"
+        // Selected: the item of a list-detail whose detail is shown (M3: secondary container).
+        role: row.selected ? "secondaryContainer" : "surfaceContainer"
         topLeftRadius: row.first ? row.outer : inner.value
         topRightRadius: row.first ? row.outer : inner.value
         bottomLeftRadius: row.last ? row.outer : inner.value
@@ -103,16 +132,67 @@ Item {
         topRightRadius: box.topRightRadius
         bottomLeftRadius: box.bottomLeftRadius
         bottomRightRadius: box.bottomRightRadius
-        hovered: row.toggle && row.enabled && row.hovered
-        pressed: row.toggle && row.enabled && row.pressed
+        hovered: row.control && row.enabled && row.hovered
+        pressed: row.control && row.enabled && row.pressed
         pressX: tap.point.pressPosition.x
         pressY: tap.point.pressPosition.y
+    }
+
+    // The leading thumbnail: a picture standing up, or two tones with the monogram or an icon.
+    Item {
+        id: thumb
+        visible: row.thumbnailShown
+        x: row.pad
+        y: (row.mainHeight - height) / 2
+        width: Theme.listThumbnailWidth
+        height: Math.round(width * 1.5)
+        opacity: row.enabled ? 1 : 0.38
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.cornerSmall
+            antialiasing: true
+            visible: !cover.shown
+            gradient: Gradient {
+                GradientStop { position: 0; color: Theme.fallbackTop(row.thumbnailHue) }
+                GradientStop { position: 1; color: Theme.fallbackBottom(row.thumbnailHue) }
+            }
+        }
+        Image {
+            anchors.centerIn: parent
+            width: Math.round(parent.width * 0.6)
+            height: width
+            visible: !cover.shown && row.thumbnailIcon !== ""
+            source: visible ? row.thumbnailIcon : ""
+            sourceSize: Qt.size(96, 96)
+            fillMode: Image.PreserveAspectFit
+            asynchronous: true
+            smooth: true
+            mipmap: true
+        }
+        M3Text {
+            anchors.centerIn: parent
+            visible: !cover.shown && row.thumbnailIcon === ""
+            role: "titleMedium"
+            weight: Theme.weightFallbackTitle
+            text: row.monogram
+            color: Theme.fallbackText
+        }
+        RoundedImage {
+            id: cover
+            readonly property bool shown: status === Image.Ready
+            anchors.fill: parent
+            visible: row.thumbnail !== ""
+            source: row.thumbnail
+            radius: Theme.cornerSmall
+            decodeWidth: Math.ceil(Theme.listThumbnailWidth * 2 * Screen.devicePixelRatio)
+            Accessible.ignored: true
+        }
     }
 
     // The leading circle.
     Rectangle {
         id: badge
-        visible: row.lead > 0
+        visible: row.lead > 0 && !row.thumbnailShown
         x: row.pad
         y: (row.mainHeight - height) / 2
         width: 40
@@ -188,6 +268,7 @@ Item {
             id: titleText
             width: parent.width
             role: "titleMedium"
+            color: row.selected ? Theme.contentSecondaryContainer : Theme.contentSurface
             text: row.title
             // A longer language's title takes a second line before it is cut.
             wrapMode: Text.WordWrap
@@ -201,7 +282,7 @@ Item {
             visible: row.supporting !== ""
             role: "bodyMedium"
             text: row.supportingFits.length > 0 ? [row.supporting].concat(row.supportingFits).join("") : row.supporting
-            color: Theme.contentSurfaceVariant
+            color: row.selected ? Theme.contentSecondaryContainer : Theme.contentSurfaceVariant
             wrapMode: row.supportingFits.length > 0 ? Text.NoWrap : Text.WordWrap
             elide: row.supportingFits.length > 0 ? Text.ElideRight : Text.ElideNone
             lineHeightMode: Text.ProportionalHeight
@@ -249,20 +330,19 @@ Item {
     }
     HoverHandler {
         id: hover
-        enabled: row.toggle && row.enabled
+        enabled: row.control && row.enabled
         cursorShape: Qt.PointingHandCursor
     }
     TapHandler {
         id: tap
-        enabled: row.toggle && row.enabled
+        enabled: row.control && row.enabled
         // Takes the press for itself, like every kit control: nothing under the row reacts.
         gesturePolicy: TapHandler.ReleaseWithinBounds
-        onTapped: row.toggled()
+        onTapped: row.activate()
     }
     Keys.onPressed: event => {
-        if (row.toggle && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
-            if (row.enabled)
-                row.toggled()
+        if (row.control && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+            row.activate()
             event.accepted = true
         }
     }

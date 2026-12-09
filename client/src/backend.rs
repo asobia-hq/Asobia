@@ -633,6 +633,14 @@ pub mod qobject {
         #[cxx_name = "requestScheme"]
         fn request_scheme(self: Pin<&mut Backend>, id: &QString) -> QString;
 
+        /// Packed M3 scheme of the colour of game `id`'s hero (the game page's banner), "" while
+        /// it is not known: the page has not read its hero yet (`heroSampleId` follows), the
+        /// game has none, or it gave no colour. The game page wears it; the library wears the
+        /// cover's (`requestScheme`).
+        #[qinvokable]
+        #[cxx_name = "requestHeroScheme"]
+        fn request_hero_scheme(self: &Backend, id: &QString) -> QString;
+
         /// Where the game's colour comes from: "daemon", "cover", "hue" (its own hue: no cover,
         /// or the cover gave none), "pending" (the cover is on its way, or not asked for yet),
         /// "" for an unknown id.
@@ -1119,6 +1127,9 @@ pub struct BackendRust {
     /// (`hero_shade.rs`).
     hero_sample: Option<(String, cover_seed::Sample, cover_seed::Sample)>,
     hero_sample_id: QString,
+    /// Colours taken from heroes, by game id (`None`: the hero gave none). Kept past the page,
+    /// so a page opened again wears its banner's colour at once.
+    hero_seeds: HashMap<String, Option<Argb>>,
     /// The latest game page's logo, small, with its margins, and its game.
     logo_trim: Option<(String, cover_seed::Sample, [f64; 5])>,
     logo_trim_id: QString,
@@ -1186,6 +1197,7 @@ impl Default for BackendRust {
             seed_worker: None,
             hero_sample: None,
             hero_sample_id: QString::default(),
+            hero_seeds: HashMap::new(),
             logo_trim: None,
             logo_trim_id: QString::default(),
         }
@@ -1949,6 +1961,14 @@ impl qobject::Backend {
         QString::from(&scheme::pack(seed, &variant))
     }
 
+    pub fn request_hero_scheme(&self, id: &QString) -> QString {
+        let Some(Some(seed)) = self.hero_seeds.get(&id.to_string()) else {
+            return QString::default();
+        };
+        let variant = scheme::variant_by_name(&self.variant.to_string());
+        QString::from(&scheme::pack(*seed, &variant))
+    }
+
     pub fn seed_source(&self, id: &QString) -> QString {
         QString::from(match self.seed_of(&id.to_string()) {
             None => "",
@@ -2037,8 +2057,14 @@ impl qobject::Backend {
         id: String,
         small: cover_seed::Sample,
         full: cover_seed::Sample,
+        seed: Option<Argb>,
     ) {
         let qid = QString::from(&id);
+        let seeds = &mut self.as_mut().rust_mut().hero_seeds;
+        if seeds.len() >= MAX_COVER_SEEDS && !seeds.contains_key(&id) {
+            seeds.clear();
+        }
+        seeds.insert(id.clone(), seed);
         self.as_mut().rust_mut().hero_sample = Some((id, small, full));
         self.as_mut().set_hero_sample_id(qid);
     }
@@ -2716,13 +2742,18 @@ impl qobject::Backend {
                     let started = std::time::Instant::now();
                     match hero_shade::samples(&hero_url) {
                         Ok((small, full)) => {
+                            let read = started.elapsed();
+                            // The banner's colour, for the page to wear (the small sample is
+                            // plenty, as a cover's is).
+                            let seed = cover_seed::seed_from_pixels(&small.pixels);
                             crate::log(&format!(
-                                "hero shade: art read {}x{} in {:.1} ms",
+                                "hero shade: art read {}x{} in {:.1} ms, colour in {:.1} ms",
                                 full.width,
                                 full.height,
-                                started.elapsed().as_secs_f64() * 1e3
+                                read.as_secs_f64() * 1e3,
+                                started.elapsed().saturating_sub(read).as_secs_f64() * 1e3
                             ));
-                            let _ = qt.queue(move |this| this.hero_sampled(id, small, full));
+                            let _ = qt.queue(move |this| this.hero_sampled(id, small, full, seed));
                         }
                         // The kind only, never the path.
                         Err(e) => crate::log(&format!("hero shade: no sample ({})", e.kind())),

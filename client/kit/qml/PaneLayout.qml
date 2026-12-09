@@ -11,6 +11,9 @@ import QtQuick
 //   (360 at expanded, 412 at large and extra-large) stands beside it, one spacer away, at the
 //   trailing margin. When the primary pane would get narrower than Theme.panePrimaryMin, the
 //   supporting pane goes below it and spans the content (reflow).
+// - With `fixedFirst`, the fixed pane stands on the leading side and the flexible one after it
+//   (list-detail: the list is the fixed pane, the detail the flexible one). It reflows the
+//   same way; the page then shows one of the two (the Saves page: the list as an accordion).
 // - With `divisible`, at extra-large the primary pane divides into two columns one spacer
 //   apart, when each gets at least Theme.paneColumnMin (M3: extra width divides, it does not
 //   stretch one column).
@@ -28,6 +31,8 @@ QtObject {
     property bool supporting: false
     // The primary pane may divide into two columns at extra-large.
     property bool divisible: false
+    // The fixed pane comes first, on the leading side (list-detail).
+    property bool fixedFirst: false
 
     readonly property string breakpoint: windowWidth >= Theme.breakpointExtraLarge ? "extraLarge"
                                        : windowWidth >= Theme.breakpointLarge ? "large"
@@ -51,9 +56,9 @@ QtObject {
     // The supporting pane is wanted but stands below the primary one.
     readonly property bool reflowed: supporting && !sideBySide
 
-    readonly property real primaryX: contentX
     readonly property real primaryWidth: sideBySide ? contentWidth - spacer - fixedWidth : contentWidth
-    readonly property real supportingX: sideBySide ? primaryX + primaryWidth + spacer : contentX
+    readonly property real primaryX: sideBySide && fixedFirst ? contentX + fixedWidth + spacer : contentX
+    readonly property real supportingX: !sideBySide || fixedFirst ? contentX : primaryX + primaryWidth + spacer
     readonly property real supportingWidth: sideBySide ? fixedWidth : contentWidth
 
     // Two columns in the primary pane, in the pane's own coordinates.

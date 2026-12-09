@@ -727,12 +727,12 @@
             <translation>Por enquanto os trailers ficam mudos. O som vem depois.</translation>
         </message>
         <message id="settings.trailers.download">
-            <source>Download trailers from Steam</source>
-            <translation>Baixar trailers da Steam</translation>
+            <source>Pictures and trailers from stores</source>
+            <translation>Imagens e trailers das lojas</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
-            <translation>O serviço do Asobia pede os trailers à loja da Steam e guarda neste computador. Desligado: sem rede para trailers.</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
+            <translation>Peço às lojas (Steam, Epic) as capas, as imagens e os trailers e guardo tudo neste computador. Desligado: não baixo nada das lojas.</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
@@ -1565,6 +1565,14 @@
         <message id="game.about.less">
             <source>Show less</source>
             <translation>Mostrar menos</translation>
+        </message>
+        <message id="game.last_played">
+            <source>Last played %1</source>
+            <translation>Última partida: %1</translation>
+        </message>
+        <message id="game.about.genre_action">
+            <source>Action</source>
+            <translation>Ação</translation>
         </message>
         <message id="game.about.more">
             <source>Show more</source>

@@ -80,6 +80,8 @@ client/
     qml/Spring.qml          the only way anything moves
     qml/Surface.qml         every pane and container
     qml/PaneLayout.qml      a page's breakpoint, margins and panes (Material 3's layout of May 2026)
+    qml/TopBar.qml          a page's top bar: back, title, actions; a surface once content scrolls under it
+    qml/ScrollEnd.qml       keeps a list at its end when room comes at its bottom (the snackbar's)
     qml/VideoSurface.qml    muted looping video clipped to a rounded shape (trailers)
     qml/ImageWindow.qml     a picture at a fixed size seen through a rounded window that may morph
     qml/VideoLayer.qml      its player, loaded on demand (the kit's only Qt Multimedia import)
@@ -230,8 +232,15 @@ the subset is made again with them.
 ### Saves
 
 The rail's Saves (`pages/Saves.qml`, `src/saves_link.rs`, protocol 1.6, feature `saves`):
-every game with copies, newest first, with how many copies and how big the newest is. A game
-opens in place (one at a time) with where its saves are, each place in words ("Documents ›
+every game with copies, newest first, with its cover standing up (its two tones and first
+letter without one), how many copies and how big the newest is. Laid out as Material 3's
+list-detail (kit `PaneLayout` with `fixedFirst`): the games are a fixed pane on the leading side
+(360 or 412 px), the chosen game's detail the flexible pane beside it, each scrolling on its
+own; a game is always chosen (the first at first), marked in the list (Up and Down choose
+another), and its name heads the detail, level with the first game, with the detail's section
+heads a step quieter. When the detail would be narrower than `Theme.panePrimaryMin` (a window
+under about 1150 px, or the rail open), the page is one column instead, and a game opens in
+place (one at a time). Either way the game shows where its saves are, each place in words ("Documents ›
 My Games › ...") with who said so ("from Steam Cloud", "from the ludusavi list", "set by
 you"; the ludusavi list names PCGamingWiki and its licence), and its copies: when and why
 (before playing, after playing, before putting a copy back...), files and size, Pin, and Put
@@ -254,10 +263,14 @@ Under the hero, beside the ledger (`parts/GameTabs.qml`, protocol 1.7): **About*
 text through `requestAbout`: description, genres, who made and published it, when it came
 out, minimum and recommended requirements, all plain text, asked in the window's language),
 **History** (`requestHistory`, up to 1000 sessions: a calendar of 12 weeks, 6 months or a year
-chosen with chips on its right, a cell a day tinted by the time played, a tooltip per day, a
+chosen with chips over it, a cell a day tinted by the time played, a tooltip per day, a
 click or Enter on a played day scrolls the list to it; the launches, the total and the longest
 within that period on tiles above; the sessions by day, thirty at a time; the period is kept
-while the window runs) and **Saves** (the game's copies with the
+while the window runs; on an extra-large window the tiles and the calendar stand on the left
+and the sessions on the right, and while the page scrolls through the sessions the left
+column sticks under the top bar, as the ledger beside History does at any width, each up to
+the end of its column, so the list never stands alone as a strip in an empty screen) and
+**Saves** (the game's copies with the
 Saves page's own pieces, `parts/SaveCopies.qml` and `parts/CopyList.qml`, so Put back asks
 first here too). A store's game opens on About, any other on History, until the player picks
 a tab: that choice is kept for every game while the window runs. Each tab asks the daemon
@@ -265,7 +278,13 @@ only when it is first shown for a game, and an answer for another game is ignore
 exist only while the page shows (an asynchronous Loader), so a closed page costs
 nothing on a resize. The page scrolls when the tabs need more room (the hero goes up with
 them): the wheel glides on a spring from the page's own mouse area, so the header still drags
-the window, and a scrolled page is clipped to its round corners. Nothing known, nothing played
+the window, and a scrolled page is clipped to its round corners. While the hero is there, the
+art keeps the top of the page (only the back button floats over it), and what scrolls fades out
+under the back button and the window's buttons; once the hero has gone (just before the tabs
+or the ledger reach the top), a top bar comes in on a spring (kit `TopBar`: a surface a step
+off the window's frame, `surfaceContainerLow`, the game's name and its own Play), so nothing
+passes under those buttons and Play stays at hand. A control the keyboard moves to scrolls into view under the
+bar. Nothing known, nothing played
 or a failure is said calmly, with Try again where it helps. The smoke test walks the tabs
 (`qml/SmokeTabs.qml`); `ASOBIA_PROBE=tabs` takes GPU pictures of them (`-tabs-about-dark`,
 `-tabs-history-light`, `-tabs-calendar-dark`, `-tabs-media-dark`, `-viewer-dark`, ... see
@@ -697,7 +716,7 @@ What each one does:
 | A store account's switch | the library hides the games only hidden accounts have |
 | Trailers | `Theme.trailersOn` (`Theme.videoAllowed`) |
 | Trailer sound | shown as "later" and disabled: trailers have no audio output yet |
-| Download trailers from Steam | the daemon's network switch: off, `game.trailer` asks the network for nothing (trailers already downloaded still play) |
+| Pictures and trailers from stores | the daemon's network switch (`trailers.download`): off, nothing is downloaded from any store: `game.trailer`, `game.media` and the covers Epic's games get (`store_media.rs`) ask the network for nothing; what is already downloaded still shows |
 | Trailer quality: 480p, 720p, 1080p | the daemon's (protocol 1.10): the tallest picture it takes for the cards, the game page and the previews, and where the viewer starts; shown only by a daemon that has it |
 | Trailer cache | its size (`trailers.cache.get`) and Clear (`trailers.cache.clear`), behind a confirmation inside the row; a trailer played in the last 10 minutes and a running download stay |
 

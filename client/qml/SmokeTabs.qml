@@ -21,6 +21,16 @@ import Asobia.App
 // History; with less motion a switch is instant; the page scrolls when History is long; and
 // a closed page keeps no tabs and asks nothing while the window is resized.
 //
+// The top bar (kit TopBar) at 960x600, 1600x900 and 2560x1440: at the top only Back over the
+// art, no surface; still none just before the hero has gone (the art keeps the top); once it
+// has, the bar's surface, the game's name and its own Play, the hero's Play under the bar, the
+// bar's Play clear of the window's buttons and of the name.
+//
+// History's columns at every layout size and scroll position: divided, the numbers and the
+// calendar stick one spacer under the top bar while the sessions go on beside them, and stop
+// with the list's end; the ledger beside History does the same against the tab's end; deep in
+// the list, the calendar is whole on screen beside it.
+//
 // About's trailers and screenshots (parts/GameShots.qml, parts/MediaViewer.qml): Lantern Tide's
 // carousel under the words and the ledger, across the content, its ribbon to the page's edge,
 // with its keylines (large 16:9 and rounder, medium, small ones, the last cut by the edge), its
@@ -130,6 +140,11 @@ Item {
     function close() {
         shell.closeDetail()
         return waitUntil(() => !detail.visible, 4000)
+    }
+    // The source colour of the scheme of a game's hero, "" while it is not known.
+    function heroSource(id) {
+        const h = backend.requestHeroScheme(id)
+        return h === "" ? "" : h.split(",")[0]
     }
     function pane(key) {
         return key === "about" ? tabs.aboutPane : (key === "history" ? tabs.historyPane : tabs.savesPane)
@@ -370,6 +385,16 @@ Item {
                 smoke.check("tabs: the tab row is one tab stop with the tab list role",
                             tabs.bar.activeFocusOnTab && tabs.bar.Accessible.role === Accessible.PageTabList
                             && tabs.tabAt(1).Accessible.role === Accessible.PageTab)
+                // The page wears its banner's colour once it has read the hero (the author,
+                // 09.12.2026: the library the cover's, the page the banner's).
+                return waitUntil(() => backend.heroSampleId === "steam-900001"
+                                 && Theme.sourceColor === heroSource("steam-900001"), 4000)
+            },
+            () => {
+                const hero = heroSource("steam-900001"), cover = backend.requestScheme("steam-900001").split(",")[0]
+                smoke.check("tint: the game page wears its banner's colour (" + Theme.sourceColor + ", the banner's "
+                            + hero + ", the cover's " + cover + ")",
+                            hero !== "" && Theme.sourceColor === hero)
                 return settle("about")
             },
             () => {
@@ -411,6 +436,28 @@ Item {
                         gapsEven = false
                 }
                 smoke.check("about: makers and release stand an even gap apart", gapsEven)
+                // Store dates written as the window writes dates; what is no date stays as it came.
+                const at = (y, m, d) => Format.date(new Date(y, m, d), "none", true)
+                const dates = [[Format.storeDate("Nov 16, 2004"), at(2004, 10, 16)],
+                               [Format.storeDate("16 Nov, 2004"), at(2004, 10, 16)],
+                               [Format.storeDate("16 ноя. 2004 г.", "ru_RU"), at(2004, 10, 16)],
+                               [Format.storeDate("5 мая. 2024 г.", "ru_RU"), at(2024, 4, 5)],
+                               [Format.storeDate("2004年11月16日"), at(2004, 10, 16)],
+                               [Format.storeDate("2004 年 11 月 16 日"), at(2004, 10, 16)],
+                               [Format.storeDate("31 Feb, 2004"), "31 Feb, 2004"],
+                               [Format.storeDate("Coming soon"), "Coming soon"],
+                               [Format.storeDate("Q3 2026"), "Q3 2026"],
+                               [Format.storeDate("2026"), "2026"]]
+                const wrong = dates.filter(p => p[0] !== p[1])
+                smoke.check("about: store dates in the window's own format (" + (wrong.length ? wrong[0][0] + " for " + wrong[0][1] : "all") + ")",
+                            wrong.length === 0)
+                const rel = facts.length === 3 ? facts[2] : null
+                smoke.check("about: the release date in the window's own format (" + (rel ? rel.modelData.value : "") + ")",
+                            rel !== null && rel.modelData.value === Format.storeDate(a.info.release) && /\d{4}/.test(rel.modelData.value))
+                smoke.check("about: Steam's clumsy genre name is renamed, others kept",
+                            Format.genre("Экшены") === qsTrId("game.about.genre_action") && Format.genre("Indie") === "Indie")
+                smoke.check("hero: the last launch is said in words (" + detail.lastPlayedItem.text + ")",
+                            !detail.lastPlayedItem.visible || detail.lastPlayedItem.text === Format.lastPlayedLine(detail.lastPlayed))
                 smoke.shot("-tabs-about")
                 // An answer for another game is not this page's.
                 backend.aboutReady("steam-900005", a.lang, "{\"error\":\"net.unavailable\"}")
@@ -677,6 +724,12 @@ Item {
                 Theme.reducedMotion = false
                 return close()
             },
+            () => {
+                const cover = backend.requestScheme("steam-900001").split(",")[0]
+                smoke.check("tint: the library wears the cover's colour again once the page closed ("
+                            + Theme.sourceColor + ", the cover's " + cover + ")",
+                            shell.tintId !== "steam-900001" || Theme.sourceColor === cover)
+            },
             // Paper Comet: one long session.
             () => open("steam-900002"),
             () => {
@@ -703,7 +756,7 @@ Item {
                 const m = media(), t0 = m.itemAt(0), t1 = m.itemAt(1), t2 = m.itemAt(2)
                 smoke.check("media: three pictures are a large one, a medium one and a small one, no trailer title",
                             m.count === 3 && itemsShown(m) === 3 && t0.width > t1.width && t1.width > t2.width
-                            && m.header.visible && m.counter.text === qsTrId("game.viewer.counter").arg(1).arg(3)
+                            && m.header.visible && m.counter.text === "3"
                             && m.ribbon.Accessible.name.indexOf(qsTrId("game.media.shots")) === 0)
                 smoke.check("media: a picture that could not be had says so in words (" + t1.Accessible.name + ")",
                             t1.failed && t2.failed && m.pictures.error("s1", "thumb") === "net.unavailable"
@@ -737,7 +790,7 @@ Item {
                 tabs.go(1)
                 return close()
             },
-        ]).concat(layoutSteps()).concat([
+        ]).concat(layoutSteps()).concat(barSteps()).concat([
             // Moss and Iron: nothing played, nothing known.
             () => open("steam-900003"),
             () => settle("history"),
@@ -853,18 +906,22 @@ Item {
     }
     // What of the page stands under a floating control at this scroll position and shows
     // there: not hidden by the page's top edge (shown while the page is scrolled, solid down
-    // to just below the back button; the content fades out under it).
+    // to just below the back button; the content fades out under it) nor by the top bar's
+    // surface once it is wholly in.
     function overlapsAt(key) {
-        const edge = detail.topEdge
+        const edge = detail.topEdge, bar = detail.topBar
         const controls = [["back", detail.backButton]]
         if (shell.windowControls.visible)
             controls.push(["window buttons", shell.windowControls])
+        if (detail.barPlay.visible)
+            controls.push(["bar Play", detail.barPlay])
         const items = [["logo", detail.logoBoxItem], ["Play", detail.playButton], ["tab row", tabs.bar],
                        ["ledger", detail.ledgerItem], [key, tabs.currentPane]]
         const found = []
         for (const [cn, ci] of controls) {
             const cr = rectIn(ci)
-            const hidden = edge.visible && cr.y + cr.height <= edge.mapToItem(detail, 0, edge.solid).y + 0.5
+            const hidden = (edge.visible && cr.y + cr.height <= edge.mapToItem(detail, 0, edge.solid).y + 0.5)
+                           || (bar.shown > 0.999 && cr.y + cr.height <= bar.mapToItem(detail, 0, bar.height).y + 0.5)
             for (const [n, it] of items) {
                 if (!hidden && it && it.visible && it.opacity > 0.01 && overlaps(cr, rectIn(it)))
                     found.push(n + " under " + cn)
@@ -929,11 +986,31 @@ Item {
                     for (let i = 0; i <= 24; ++i)
                         ys.push(end * i / 24)
                     let under = []
+                    let unstuck = []
                     for (const y of ys) {
                         detail.scroller.contentY = y
                         const o = overlapsAt(key)
                         if (o.length > 0 && under.length === 0)
                             under = [o[0] + " at " + Math.round(y)]
+                        const u = key === "history" ? stuckBad() : []
+                        if (u.length > 0 && unstuck.length === 0)
+                            unstuck = [u[0] + " at " + Math.round(y)]
+                    }
+                    if (key === "history") {
+                        const h = content("history")
+                        const sticking = (h.divided ? ["numbers and calendar"] : []).concat(pn.sideBySide ? ["ledger"] : [])
+                        smoke.check("layout " + tag + ": what sticks beside History's sessions ("
+                                    + (sticking.length ? sticking.join(", ") : "nothing at this width")
+                                    + ") stays under the top bar as they scroll"
+                                    + (unstuck.length ? " (" + unstuck[0] + ")" : ""), unstuck.length === 0)
+                        if (h.divided) {
+                            // Deep in the list (half way), the calendar is whole on screen beside it.
+                            detail.scroller.contentY = end / 2
+                            const c = h.calendarItem.mapToItem(detail.scroller, 0, 0, h.calendarItem.width, h.calendarItem.height)
+                            smoke.check("layout " + tag + ": half way down the sessions the calendar is on screen under the bar ("
+                                        + Math.round(c.y) + ".." + Math.round(c.y + c.height) + ")",
+                                        end <= 0 || (c.y >= Theme.topBarHeight && c.y + c.height <= detail.scroller.height))
+                        }
                     }
                     detail.scroller.contentY = 0
                     smoke.check("layout " + tag + ": nothing shows under the back button or the window's buttons"
@@ -997,6 +1074,99 @@ Item {
             Theme.keyboard = false
             detail.scroller.contentY = 0
             // The walk goes on with the tab it had chosen.
+            detail.tab = s.tabWas
+            return close()
+        })
+        return steps
+    }
+    // Where History's sticking blocks stand at this scroll position, against where they should:
+    // as they would without sticking, but never above the line under the top bar, until the end
+    // of their column carries them up (the formula of Game.qml and GameHistory.qml, checked
+    // from the outside: positions on screen).
+    function stuckBad() {
+        const h = content("history"), sc = detail.scroller, line = detail.stickTop, bad = []
+        if (!h || h.phase !== "ready")
+            return bad
+        const want = (natural, height, end) => Math.max(natural, Math.min(line, end - height))
+        if (h.divided) {
+            const o = h.overviewItem, list = h.sessionsItem
+            const top = o.mapToItem(sc, 0, 0).y
+            const natural = o.parent.mapToItem(sc, 0, 0).y
+            const end = list.mapToItem(sc, 0, list.height).y
+            if (Math.abs(top - want(natural, o.height, end)) > 0.5 || top + o.height > end + 0.5)
+                bad.push("numbers at " + Math.round(top) + " not " + Math.round(want(natural, o.height, end)))
+        }
+        if (detail.panes.sideBySide) {
+            const lg = detail.ledgerItem, tl = detail.tabsLoader
+            const top = lg.mapToItem(sc, 0, 0).y
+            const natural = lg.restY - sc.contentY
+            const end = tl.mapToItem(sc, 0, tl.height).y
+            if (Math.abs(top - want(natural, lg.height, end)) > 0.5)
+                bad.push("ledger at " + Math.round(top) + " not " + Math.round(want(natural, lg.height, end)))
+        }
+        return bad
+    }
+    // ---- the top bar: nothing over the art while the hero is there; once it has gone, a bar
+    // with a surface, the game's name and Play.
+    function barSteps() {
+        const steps = [
+            () => {
+                s.tabWas = detail.tab
+                s.sizeWas = [shell.width, shell.height]
+                detail.tab = "history"
+                return open("steam-900001")
+            },
+            () => settle("history")
+        ]
+        for (const size of [[960, 600], [1600, 900], [2560, 1440]]) {
+            const tag = "bar " + size[0] + "x" + size[1]
+            steps.push(() => {
+                shell.width = size[0]
+                shell.height = size[1]
+                detail.scroller.contentY = 0
+            }, 700, () => {
+                layoutAll(detail.tabsLoader.item)
+                const bar = detail.topBar
+                smoke.check(tag + ": at the top only Back stands over the art, no surface, no name, no Play",
+                            !bar.raised && bar.shown < 0.01 && !bar.surfaceItem.visible && !bar.titleItem.visible
+                            && bar.backButton.visible && !detail.barPlay.visible)
+                smoke.check(tag + ": the bar comes before the tabs or the ledger reach it ("
+                            + Math.round(detail.barFrom) + " < " + Math.round(detail.tabsLoader.y - Theme.topBarHeight) + ")",
+                            detail.barFrom + Theme.topBarHeight < detail.tabsLoader.y
+                            && detail.barFrom + Theme.topBarHeight < detail.ledgerItem.y)
+                detail.scroller.contentY = Math.max(0, detail.barFrom - 1)
+            }, 600, () => {
+                const bar = detail.topBar, sc = detail.scroller
+                smoke.check(tag + ": just before the hero has gone, still no surface over the art",
+                            !bar.raised && bar.shown < 0.01)
+                sc.contentY = Math.min(Math.max(0, sc.contentHeight - sc.height), detail.barFrom + 40)
+            }, 900, () => {
+                const bar = detail.topBar, play = detail.barPlay, sc = detail.scroller
+                const barBottom = bar.mapToItem(detail, 0, bar.height).y
+                const heroPlay = rectIn(detail.playButton), bp = rectIn(play), pill = detail.barTitle, title = rectIn(pill)
+                const back = rectIn(bar.backButton)
+                const controls = shell.windowControls.visible ? rectIn(shell.windowControls) : null
+                smoke.check(tag + ": once the hero has gone, no surface (the content fades under the top edge), "
+                            + "the game's logo or name on its pill and the bar's own Play ("
+                            + (pill.logoShown ? "logo" : "name") + ", " + play.label + ")",
+                            sc.contentY > detail.barFrom && bar.raised && bar.shown > 0.99 && !bar.surfaceItem.visible
+                            && detail.topEdge.visible && pill.visible && pill.width > pill.height - 0.5
+                            && Math.abs(pill.height - bar.backButton.height) < 0.5 && !bar.titleItem.visible
+                            && bar.title === detail.game.name && play.visible && play.shown > 0.99
+                            && play.label === detail.playButton.label && play.icon === detail.playButton.icon)
+                smoke.check(tag + ": the hero's Play is under the bar (" + Math.round(heroPlay.y + heroPlay.height)
+                            + " <= " + Math.round(barBottom) + ")",
+                            heroPlay.y + heroPlay.height <= barBottom + 0.5)
+                smoke.check(tag + ": the pill stands between Back and Play, Play clear of the window's buttons",
+                            title.x >= back.x + back.width && title.x + title.width <= bp.x
+                            && (controls === null || bp.x + bp.width <= controls.x - 8))
+                smoke.shot("-bar-" + size[0])
+            })
+        }
+        steps.push(() => {
+            shell.width = s.sizeWas[0]
+            shell.height = s.sizeWas[1]
+            detail.scroller.contentY = 0
             detail.tab = s.tabWas
             return close()
         })
@@ -1072,8 +1242,8 @@ Item {
                             big.isMovie && mid.isMovie && !small.isMovie && big.badge.visible && !small.badge.visible
                             && big.Accessible.name === Format.trailerName("Launch trailer")
                             && mid.Accessible.name === Format.trailerName("Gameplay: the lantern festival"))
-                smoke.check("media: its heading says where it is, previous off at the start (" + m.counter.text + ")",
-                            m.counter.text === qsTrId("game.viewer.counter").arg(1).arg(8) && !m.prevButton.enabled
+                smoke.check("media: its heading says how many there are, previous off at the start (" + m.counter.text + ")",
+                            m.counter.text === "8" && !m.prevButton.enabled
                             && m.nextButton.enabled && m.prevButton.Accessible.name === qsTrId("game.viewer.previous")
                             && m.nextButton.Accessible.name === qsTrId("game.viewer.next"))
                 smoke.check("media: the ribbon is one tab stop, a list named by the item in the large slot, the screenshots counted apart",
@@ -1152,7 +1322,7 @@ Item {
                 smoke.check("media: a touchpad's swipe follows the fingers, then settles on the nearest item (" + m.current + ")",
                             s.swipeFollowed && m.current === 3 && Math.abs(m.position - 3) < 0.001)
                 smoke.check("media: settled on a screenshot, its full picture is asked for",
-                            m.pictures.state("s1", "full") !== "" && m.counter.text === qsTrId("game.viewer.counter").arg(4).arg(8))
+                            m.pictures.state("s1", "full") !== "" && m.counter.text === "8")
                 // The arrows: only while the ribbon holds the keyboard.
                 Theme.keyboard = true
                 m.prevButton.forceActiveFocus(Qt.TabFocusReason)

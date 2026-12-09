@@ -57,7 +57,8 @@
 //! The game page's pictures (`game.get`, protocol 1.3): from the same folder, where
 //! `scripts/smoke.ps1` also draws heroes and logos of its own (never store art). Lantern Tide
 //! and Paper Comet have both, Moss and Iron a hero only (the page writes its title), Saltwind
-//! Harbor a logo only (the page draws its header from the game's colour), the rest neither.
+//! Harbor a logo only (the page draws its header from the game's colour), the rest neither;
+//! Willow Pass (Epic) has a tall cover and a wide hero as the daemon's store media give them.
 //! The hostile mode answers a URL and a network share there, which the window must not load.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -834,6 +835,9 @@ fn accounts_for(game: &GameSummary) -> Vec<GameAccount> {
 const COVERS: &[(&str, &str)] = &[
     ("local-0193a5e2-0001", "orbit.jpg"),
     ("local-0193a5e2-0002", "garden.png"),
+    // Epic's tall picture (3:4, as the daemon's store media gives it); this game has a colour
+    // of its own, so the cover is only shown.
+    ("epic-willowpass-5c0f3a9d1e2b4c67", "epic-tall.png"),
 ];
 
 /// The cover of a made-up game: a path in the `ASOBIA_FAKE_COVERS` folder, if set.
@@ -874,6 +878,12 @@ const PICTURES: &[(&str, Option<&str>, Option<&str>)] = &[
     ),
     ("steam-900003", Some("moss-hero.jpg"), None),
     ("steam-900005", None, Some("saltwind-logo.png")),
+    // Epic's wide picture (16:9) as the hero, no logo (its catalog cache has none).
+    (
+        "epic-willowpass-5c0f3a9d1e2b4c67",
+        Some("epic-wide.jpg"),
+        None,
+    ),
 ];
 
 /// The hero and the logo of a made-up game (`game.get`): paths in the `ASOBIA_FAKE_COVERS`

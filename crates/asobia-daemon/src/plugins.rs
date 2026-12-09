@@ -63,6 +63,9 @@ pub fn steam_provider(
 pub struct Parts {
     pub provider: Arc<dyn LibraryProvider>,
     pub plugin: Option<Arc<ProcessProvider>>,
+    /// The hosts the daemon may download the provider's pictures from: its
+    /// manifest's `media_hosts` (`store_media.rs`). Empty: no pictures by address.
+    pub media_hosts: Vec<String>,
 }
 
 /// The Steam provider's parts.
@@ -73,6 +76,7 @@ pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -
     let inside = |provider: SteamProvider| Steam {
         provider: Arc::new(provider),
         plugin: None,
+        media_hosts: Vec::new(),
     };
     let steam_dir = match steam_dir.map(|dir| dir.to_str()) {
         None => None,
@@ -114,9 +118,13 @@ pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -
 /// start). One log line says which, and why.
 pub fn epic_parts(runs: &EpicRuns, host: &LocalHost, log: &Arc<Log>) -> Option<Parts> {
     let in_process = EpicProvider::new(EpicConfig::default());
-    let inside = |provider: EpicProvider| Parts {
-        provider: Arc::new(provider),
-        plugin: None,
+    let inside = |provider: EpicProvider| {
+        let media_hosts = epic_manifest(&provider).media_hosts();
+        Parts {
+            provider: Arc::new(provider),
+            plugin: None,
+            media_hosts,
+        }
     };
     let dir = match runs {
         EpicRuns::Off => {
@@ -159,6 +167,8 @@ fn plugin_parts(
     program: PathBuf,
     log: &Arc<Log>,
 ) -> Parts {
+    // The manifest's word, read once: a plugin cannot add to it.
+    let media_hosts = manifest.media_hosts();
     let line_log = Arc::clone(log);
     let plugin = Arc::new(ProcessProvider::new(PluginSetup {
         manifest,
@@ -176,6 +186,7 @@ fn plugin_parts(
     Parts {
         provider: Arc::clone(&plugin) as Arc<dyn LibraryProvider>,
         plugin: Some(plugin),
+        media_hosts,
     }
 }
 
@@ -307,12 +318,14 @@ pub fn steam_manifest(steam: &SteamProvider) -> PluginManifest {
         provides: vec![Provides::Library],
         capabilities: descriptor.capabilities,
         permissions: descriptor.permissions,
+        media_hosts: Vec::new(),
     }
 }
 
 /// The Epic plugin's manifest: exactly what the provider declares (Epic's
 /// data folder to read, `stat` anywhere, the known folders; no registry,
-/// no network), as for Steam.
+/// no network), as for Steam, and the one host its catalog pictures may be
+/// downloaded from by the daemon (`asobia_provider_epic::MEDIA_HOSTS`).
 pub fn epic_manifest(epic: &EpicProvider) -> PluginManifest {
     let descriptor = epic.descriptor();
     PluginManifest {
@@ -326,6 +339,10 @@ pub fn epic_manifest(epic: &EpicProvider) -> PluginManifest {
         provides: vec![Provides::Library],
         capabilities: descriptor.capabilities,
         permissions: descriptor.permissions,
+        media_hosts: asobia_provider_epic::MEDIA_HOSTS
+            .iter()
+            .map(|h| (*h).to_owned())
+            .collect(),
     }
 }
 
@@ -412,6 +429,7 @@ mod tests {
             }),
             save_roots: asobia_api::SaveRoots::default(),
             local_assets: Vec::new(),
+            remote_assets: Vec::new(),
             cloud: asobia_api::CloudInfo::default(),
             flags: asobia_api::CopyFlags::default(),
         };

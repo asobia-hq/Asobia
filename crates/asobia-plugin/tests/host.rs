@@ -119,6 +119,7 @@ fn manifest() -> PluginManifest {
         provides: vec![Provides::Library],
         capabilities: vec![Capability::ChangeStamp],
         permissions: permissions(),
+        media_hosts: Vec::new(),
     }
 }
 

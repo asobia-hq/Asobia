@@ -371,7 +371,37 @@ Epic's the same way:
 ```
 
 The Epic plugin gets no settings: it finds Epic's folders through the
-host's known folders, the only places its grant lets it look.
+host's known folders, the only places its grant lets it look. Its manifest
+also names the one host its pictures may come from:
+`"media_hosts":["cdn1.epicgames.com"]`.
+
+### Media hosts
+
+`media_hosts` (optional; absent from an older manifest, which is read as
+empty) lists the only hosts the daemon may download this plugin's
+`remote_assets` from (`providers.md`, "Remote assets"). It is the host's
+word, like the permissions: the plugin cannot add to it, and an answer's
+URL on any other host is dropped without a request. An entry must be a
+plain DNS name (letters, digits and hyphens in dot-separated labels, at
+least two labels, the last not all digits; no address, port, user part,
+wildcard or path); anything else is ignored, never repaired. At most 8
+entries are read. Whoever shows what a plugin may do shows these hosts next
+to the permissions. A plugin that has none has no pictures by address. A host
+that is an IPv4 address in any notation (every dot-separated part a number,
+decimal, octal or `0x` hex, one trailing dot ignored: `0x7f.0x1`, `1.0x1`,
+`127.1`, `0x7f000001`) is refused: by `asobia_net::is_ipv4_host`, the one check,
+which the URL type of `asobia-net` and the daemon's list of a provider's hosts
+both use (the manifest type checks the shape only: `asobia-plugin` cannot see
+the network crate, which stays a leaf). A name with a number-looking label among
+names (`images.0xface`) is a name. At most 8 hosts a plugin may have are counted
+after the addresses are left out (the manifest type reads up to 64 entries).
+
+**Before third-party plugins** (their manifests are not in the daemon's code,
+as Steam's and Epic's are), two conditions: the hosts are shown to the user
+when the plugin is installed, next to the permissions, and the daemon checks
+the address a host name resolves to (after DNS, at each connection) and
+refuses loopback, link-local and private ranges, so a plugin cannot aim the
+daemon at the user's own network through a name it controls.
 Manifest files, the user's consent, repositories and signatures come with
 M5.
 
@@ -526,6 +556,10 @@ A plugin describes; the daemon decides what it believes.
   `<root>` and no `<storeGameId>`. Which rules apply comes from the
   ludusavi manifest, by the game's title or install folder's name
   (`docs/spec/save-paths.md`), never from the plugin.
+- **Pictures by address** (`remote_assets`). The daemon downloads one only
+  when its URL is `https:` on a host of the manifest's `media_hosts`; the
+  provider never gets the network. What is downloaded must be a JPEG, PNG
+  or WebP by its bytes. The window gets the local file, never the URL.
 - **What the plugin says it is followed by.** The plan's `tracking` (for
   Steam and Epic, the install folder) is still the plugin's: the daemon
   does not check it against its own reading yet. A wrong folder can only

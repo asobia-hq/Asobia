@@ -736,12 +736,12 @@
             <translation>Пока трейлеры без звука. Звук появится позже.</translation>
         </message>
         <message id="settings.trailers.download">
-            <source>Download trailers from Steam</source>
-            <translation>Скачивать трейлеры из Steam</translation>
+            <source>Pictures and trailers from stores</source>
+            <translation>Картинки и трейлеры из магазинов</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
-            <translation>Asobia берёт их в магазине Steam и хранит на этом компьютере. Если выключить, за трейлерами в сеть не хожу.</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
+            <translation>Я беру обложки, картинки и трейлеры в магазинах (Steam, Epic) и храню их на этом компьютере. Если выключить, я ничего не качаю из магазинов.</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
@@ -1582,6 +1582,14 @@
         <message id="game.about.less">
             <source>Show less</source>
             <translation>Свернуть</translation>
+        </message>
+        <message id="game.last_played">
+            <source>Last played %1</source>
+            <translation>Последний запуск %1</translation>
+        </message>
+        <message id="game.about.genre_action">
+            <source>Action</source>
+            <translation>Экшен</translation>
         </message>
         <message id="game.about.more">
             <source>Show more</source>

@@ -117,7 +117,8 @@ impl HttpsUrl {
             && host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
-        if !plain_host || !hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+        if !plain_host || is_ipv4_host(host) || !hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
+        {
             return None;
         }
         let plain = |b: u8| {
@@ -178,6 +179,35 @@ impl HttpsUrl {
             .all(|part| !part.is_empty() && part != "." && part != "..");
         clean.then_some(url)
     }
+}
+
+/// Whether `host` is written as an IPv4 address, in any of the ways the URL standard reads
+/// one: every dot-separated part a number (decimal, octal with a leading `0`, or `0x` and hex
+/// digits), a single trailing dot ignored. `0x7f.0x1`, `1.0x1`, `127.1`, `0x7f000001` and
+/// `017700000001` are all 127.0.0.1. A name with a number-looking label among names
+/// (`images.0xface`, `a.123`) is not one. The one check of the daemon for "an address is not
+/// a host" (`HttpsUrl::new`, and the media hosts a plugin's manifest names).
+pub fn is_ipv4_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    !host.is_empty() && host.split('.').all(is_ipv4_number)
+}
+
+/// One part of an IPv4 address: `0x` and hex digits (none is 0), or decimal digits (octal
+/// when they start with a 0). Anything else (a letter among them) is a name's.
+fn is_ipv4_number(part: &str) -> bool {
+    if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+        return hex.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    // Decimal, or octal when it starts with a 0: digits either way. A part that has an 8 or
+    // a 9 after a leading 0 is no address in the standard, but a host of digits only is
+    // never a name, so it counts too.
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether an answer's `Content-Length` already says the body is over `max_bytes`:
+/// refused before a byte of it is read.
+fn declared_too_large(content_length: Option<u64>, max_bytes: u64) -> bool {
+    content_length.is_some_and(|declared| declared > max_bytes)
 }
 
 /// An HTTPS `GET` with a body limit. The daemon holds an `Arc<dyn Fetch>`:
@@ -378,6 +408,9 @@ impl Fetch for HttpsClient {
         if status != 200 {
             return Err(NetError::Status(status));
         }
+        if declared_too_large(response.body().content_length(), max_bytes) {
+            return Err(NetError::TooLarge);
+        }
         response
             .body_mut()
             .with_config()
@@ -401,6 +434,10 @@ impl Fetch for HttpsClient {
         let status = response.status().as_u16();
         if status != 200 {
             return Err(NetError::Status(status));
+        }
+        // A body that says it is too large is refused before it is read.
+        if declared_too_large(response.body().content_length(), max_bytes) {
+            return Err(NetError::TooLarge);
         }
         // ureq's own limit stays as a second fence (one byte over it is an error).
         let mut body = response
@@ -432,6 +469,9 @@ impl Fetch for HttpsClient {
             304 => return Ok(Freshness::NotModified),
             200 => {}
             status => return Err(NetError::Status(status)),
+        }
+        if declared_too_large(response.body().content_length(), max_bytes) {
+            return Err(NetError::TooLarge);
         }
         let header = |name: &str| {
             response
@@ -550,6 +590,50 @@ mod tests {
         assert!(HttpsUrl::new(&long, HOSTS).is_none());
         let url = HttpsUrl::new("https://store.example.com/secret-game", HOSTS).unwrap();
         assert!(!format!("{url:?}").contains("secret"));
+    }
+
+    #[test]
+    fn a_host_written_as_an_ipv4_address_is_never_a_name_but_a_name_with_digits_is() {
+        for host in [
+            "0x7f.0x1",
+            "1.0x1",
+            "127.1",
+            "0x7f000001",
+            "10.0.0.1",
+            "017700000001",
+            "0177.0.0.1",
+            "127.0.0.1.",
+            "0x.0x.0x.0x",
+            "999.999.999.999",
+            "1.2.3.4.5",
+        ] {
+            assert!(is_ipv4_host(host), "{host}");
+            let raw = format!("https://{host}/a.jpg");
+            assert!(HttpsUrl::new(&raw, &[host]).is_none(), "{host}");
+        }
+        for name in [
+            "cdn1.epicgames.com",
+            "images.0xface",
+            "a.0xyz",
+            "x.0x1g",
+            "a.123",
+            "img.itch.zone",
+            "123.example.com",
+            "0x7f.example.com",
+        ] {
+            assert!(!is_ipv4_host(name), "{name}");
+        }
+        let url = HttpsUrl::new("https://images.0xface/a.jpg", &["images.0xface"]);
+        assert!(url.is_some(), "a name with a hex-looking label is a name");
+        assert!(HttpsUrl::new("https://cdn1.epicgames.com/a", &["cdn1.epicgames.com"]).is_some());
+    }
+
+    #[test]
+    fn a_declared_length_over_the_limit_is_refused_before_the_body() {
+        assert!(declared_too_large(Some(1000), 999));
+        assert!(declared_too_large(Some(u64::MAX), 999));
+        assert!(!declared_too_large(Some(999), 999));
+        assert!(!declared_too_large(None, 999));
     }
 
     /// Red team L2: a pin list that itself names a port or a user part
@@ -745,12 +829,12 @@ mod tests {
         assert_eq!(HttpsClient::new().agent.config().max_redirects(), 0);
     }
 
-    /// The real client against nothing: an address that refuses at once.
+    /// The real client against nothing: a local name that refuses at once (an address cannot be a host).
     /// No request leaves the computer.
     #[test]
     fn a_refused_connection_is_unreachable_not_a_panic() {
         let client = HttpsClient::new();
-        let url = HttpsUrl::new("https://127.0.0.1/x", &["127.0.0.1"]).unwrap();
+        let url = HttpsUrl::new("https://localhost/x", &["localhost"]).unwrap();
         let err = client.get(&url, 1024).unwrap_err();
         assert!(
             matches!(

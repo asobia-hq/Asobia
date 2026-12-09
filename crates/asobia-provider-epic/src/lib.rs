@@ -12,6 +12,7 @@
 //! | Module | What it does |
 //! |---|---|
 //! | `scan` | reads `Manifests/*.item` and `LauncherInstalled.dat`, builds copy records |
+//! | `catalog` | the pictures of installed games, from the launcher's catalog cache |
 //! | `item` | one manifest: JSON in, checked [`InstalledGame`] out |
 //! | `launch` | the launch plan: the launcher's URL scheme, followed by install folder |
 //! | `stamp` | the change stamp: has anything a scan reads changed? |
@@ -29,6 +30,7 @@
 
 #![forbid(unsafe_code)]
 
+mod catalog;
 mod issues;
 mod item;
 mod launch;
@@ -46,6 +48,7 @@ use asobia_api::{
     ProviderDescriptor, ProviderError, ProviderHealth, ProviderId, ScanReport, ScanRequest,
 };
 
+pub use crate::catalog::MEDIA_HOSTS;
 pub use crate::item::InstalledGame;
 pub use crate::launch::LaunchCommand;
 
@@ -234,10 +237,16 @@ impl LibraryProvider for EpicProvider {
         // answer would say every Epic game is gone.
         let installed = scan::read_installed(host, &root, &mut issues)
             .map_err(|cause| ProviderError::Host { cause })?;
+        let wanted = scan::pictures_wanted(&installed.games);
+        let pictures = catalog::read_pictures(host, &root, &wanted, &mut issues);
         let copies = installed
             .games
             .iter()
-            .map(|game| scan::copy_of(host, game, &mut issues))
+            .map(|game| {
+                let mut copy = scan::copy_of(host, game, &mut issues);
+                copy.remote_assets = scan::pictures_of_game(&pictures, game);
+                copy
+            })
             .collect();
         Ok(ScanReport {
             copies,

@@ -22,6 +22,7 @@ fn copy() -> CopyRecord {
         install: InstallState::NotInstalled,
         save_roots: SaveRoots::default(),
         local_assets: Vec::new(),
+        remote_assets: Vec::new(),
         cloud: CloudInfo::default(),
         flags: CopyFlags::default(),
     }

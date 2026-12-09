@@ -299,6 +299,7 @@ fn other_copy(
             store_game_id: Some(appid.to_string()),
         },
         local_assets,
+        remote_assets: Vec::new(),
         cloud: CloudInfo {
             store_cloud: info.and_then(|i| i.cloud),
             save_files: info.map(|i| i.save_files.clone()).unwrap_or_default(),

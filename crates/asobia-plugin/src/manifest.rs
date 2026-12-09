@@ -31,7 +31,21 @@ pub struct PluginManifest {
     pub capabilities: Vec<Capability>,
     /// What the plugin may ask of the host: granted, not requested.
     pub permissions: Vec<Permission>,
+    /// The only hosts the daemon may download this plugin's `remote_assets`
+    /// from (`docs/spec/plugins.md`, "Media hosts"): plain DNS names, no
+    /// address, port or user part. Empty (and absent in an older manifest):
+    /// the plugin has no pictures by address. The host's word, like the
+    /// permissions: the plugin cannot widen it. Read it through
+    /// [`PluginManifest::media_hosts`], which drops what is not a host name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_hosts: Vec<String>,
 }
+
+/// The most media hosts a plugin may have once the addresses are left out.
+pub const MAX_MEDIA_HOSTS: usize = 8;
+
+/// The most entries of `media_hosts` read at all, so a long list costs nothing.
+pub const MAX_MEDIA_HOSTS_READ: usize = 64;
 
 /// How the plugin runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +76,20 @@ impl PluginManifest {
         }
     }
 
+    /// The hosts the plugin's pictures may be downloaded from, lower case:
+    /// the valid entries of `media_hosts` (see [`is_media_host`]), the first
+    /// [`MAX_MEDIA_HOSTS_READ`] of them. An entry that is not a plain host name
+    /// is left out, never fixed. The daemon drops the addresses among them and
+    /// keeps the first [`MAX_MEDIA_HOSTS`] that are left (`StoreMedia::set_hosts`).
+    pub fn media_hosts(&self) -> Vec<String> {
+        self.media_hosts
+            .iter()
+            .filter(|h| is_media_host(h))
+            .map(|h| h.to_ascii_lowercase())
+            .take(MAX_MEDIA_HOSTS_READ)
+            .collect()
+    }
+
     /// Why the plugin's own descriptor does not fit this manifest, if it
     /// does not: another id, a capability or a permission the manifest does
     /// not have. A plugin may claim less than its manifest, never more.
@@ -85,6 +113,28 @@ impl PluginManifest {
         }
         Ok(())
     }
+}
+
+/// Whether `host` is a plain DNS name a manifest may name as a media host:
+/// ASCII letters, digits and hyphens in labels of 1 to 63 characters
+/// separated by dots, at least two labels, no label that starts or ends
+/// with a hyphen, at most 253 characters. That is the shape only: whether a name is an
+/// IPv4 address in disguise (`0x7f.0x1`) is `asobia_net::is_ipv4_host`'s to say, which this
+/// crate cannot see (the network crate is a leaf): the daemon applies it
+/// (`StoreMedia::set_hosts`). No port, user part, wildcard or path.
+pub fn is_media_host(host: &str) -> bool {
+    if host.len() > 253 || !host.is_ascii() {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// How a plugin's descriptor goes beyond its manifest.
@@ -115,6 +165,7 @@ mod tests {
             provides: vec![Provides::Library],
             capabilities: vec![Capability::Launch, Capability::ChangeStamp],
             permissions: vec![Permission::KnownDirs, Permission::ReadStoreFolders],
+            media_hosts: Vec::new(),
         }
     }
 
@@ -159,5 +210,38 @@ mod tests {
         assert!(text.contains(r#""provides":["library"]"#));
         let back: PluginManifest = serde_json::from_str(&text).unwrap();
         assert_eq!(back, manifest());
+    }
+
+    #[test]
+    fn an_older_manifest_has_no_media_hosts_and_a_new_one_keeps_only_host_names() {
+        let old = r#"{"id":"steam","name":"Steam","version":"0.1.0","license":"MIT",
+            "runtime":{"kind":"process","program":"p"},"provides":["library"],
+            "capabilities":[],"permissions":[]}"#;
+        let m: PluginManifest = serde_json::from_str(old).unwrap();
+        assert!(m.media_hosts().is_empty());
+        let text = serde_json::to_string(&m).unwrap();
+        assert!(!text.contains("media_hosts"), "{text}");
+
+        let mut m = manifest();
+        m.media_hosts = [
+            "CDN1.Epicgames.com",
+            "cdn.example.com:8443",
+            "user@cdn.example.com",
+            "*.example.com",
+            "example.com/path",
+            "localhost",
+            "-a.example.com",
+            "a..example.com",
+            "",
+            "img.itch.zone",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(m.media_hosts(), ["cdn1.epicgames.com", "img.itch.zone"]);
+        m.media_hosts = (0..20).map(|i| format!("h{i}.example.com")).collect();
+        // All of them are read (up to a bound): the daemon applies the 8 after dropping addresses.
+        assert_eq!(m.media_hosts().len(), 20);
+        m.media_hosts = (0..200).map(|i| format!("h{i}.example.com")).collect();
+        assert_eq!(m.media_hosts().len(), MAX_MEDIA_HOSTS_READ);
     }
 }

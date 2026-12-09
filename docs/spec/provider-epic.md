@@ -18,6 +18,7 @@ through `HostApi`, so it runs as a plugin process unchanged:
 |---|---|---|
 | Install manifests | `<ProgramData>\Epic\EpicGamesLauncher\Data\Manifests\*.item` | the truth: one JSON file per install |
 | Install list | `<ProgramData>\Epic\UnrealEngineLauncher\LauncherInstalled.dat` | a cross-check only |
+| Catalog cache | `<ProgramData>\Epic\EpicGamesLauncher\Data\Catalog\catcache.bin` | the cover and the wide picture of installed games (below) |
 | The launcher program | `<Program Files (x86)>` then `<Program Files>`, `Epic Games\Launcher\Portal\Binaries\Win64` (then `Win32`) `\EpicGamesLauncher.exe` | launch plans only |
 
 `<ProgramData>` and the two `Program Files` folders come from
@@ -27,8 +28,11 @@ launcher). `EpicConfig` can name another data folder or launcher folder
 (tests, a copied folder); a chosen folder is the only place looked at.
 
 Never read, on purpose: the launcher's login file
-(`GameUserSettings.ini` under `%LOCALAPPDATA%`). The provider has no
-reason to open it, and no code path does.
+(`GameUserSettings.ini` under `%LOCALAPPDATA%`) and **the launcher's browser
+cache, `%LOCALAPPDATA%\EpicGamesLauncher\Saved\webcache_*`**: it is an
+embedded browser's profile, with its cookies and session beside the cached
+pages. The provider has no reason to open either, no permission to, and no
+code names them (a test reads the source for it).
 
 ## Permissions
 
@@ -38,11 +42,50 @@ What the provider declares, and what the plugin's manifest grants
 | Permission | Why |
 |---|---|
 | `known_dirs` | to find `ProgramData` and the two `Program Files` folders |
-| `read_folders`: `ProgramData` + `Epic` | the manifests and `LauncherInstalled.dat`: listed and read, walked by handle |
+| `read_folders`: `ProgramData` + `Epic` | the manifests, `LauncherInstalled.dat` and the catalog cache: listed and read, walked by handle |
 | `stat_paths` | whether an install folder (any drive) and the launcher's program are there. `stat` only: nothing outside Epic's data folder is listed or read |
 
 No registry, no network, no other folder. As a plugin, any other call is
 refused by the daemon before it reaches the computer.
+
+## Pictures (the catalog cache)
+
+`catcache.bin` is the launcher's cache of catalog items: base64 of a JSON
+array whose items have `id`, `namespace` and `keyImages` (`type`, `url`,
+`width`, `height`, and more). Checked December 2026 against one real file
+(keys and shapes only, nothing of it is in the repository): `id` is the
+`CatalogItemId` of the install manifest, and the images of the games that
+have them include `DieselGameBoxTall` (tall, 3:4) and `DieselGameBox`
+(wide, 16:9) on `cdn1.epicgames.com`. The file lists many more items than are
+installed; **it is a source of pictures for installed games only**, never a
+list of what the user owns (that it is one was not shown).
+
+- The item is found by `CatalogItemId`; when the manifest and the item both
+  have a namespace, they must agree.
+- `DieselGameBoxTall` becomes the `remote_assets` `cover`, `DieselGameBox`
+  the `hero`: the first of each with an acceptable address. Other types
+  (`Thumbnail`, `ESRB`, offer images, icons) are not used. Only playable
+  entries (games and demos) get pictures; a DLC or an engine plugin gets
+  none.
+- An address is taken only as `https://cdn1.epicgames.com/<path>` with
+  visible ASCII, at most 2048 characters, none of the characters
+  `\ " < > ^ ` { | } #`. The fixed prefix means no other host, user part,
+  port or address fits. The daemon checks the address again against the
+  plugin manifest's `media_hosts` (`["cdn1.epicgames.com"]`) before any
+  request.
+- Limits against a hostile file (any program of the user may write the
+  folder): the file at most 16 MiB; at most 50 000 items (one more refuses
+  the file); at most 64 images read of an item; at most 8 pictures a copy;
+  the JSON is read by a typed reader that builds no tree and skips what it
+  does not keep without recursion, so depth costs neither stack nor
+  memory; a field of the wrong type counts as missing.
+- No file: no pictures, no issue (the launcher never ran, or has not cached
+  yet). A file that is not base64 of a JSON array, or is over a limit: one
+  issue (`malformed` or `too_large`, subject `Catalog/catcache.bin`, no path)
+  and no pictures; the scan itself goes on.
+- Not noticed by `change_stamp` (it does not look at the catalog): the
+  pictures of a game already scanned appear at the next scan, which the
+  5 minute backstop makes at most 5 minutes late.
 
 ## Noticing changes
 
@@ -213,15 +256,15 @@ nothing in them is trusted.
 
 | Kind | When |
 |---|---|
-| `malformed` | a manifest or the install list is not a JSON object, or has no `InstallLocation` |
+| `malformed` | a manifest or the install list is not a JSON object, or has no `InstallLocation`; the catalog cache is not base64 of a JSON array |
 | `entry_skipped` | a bad `AppName`, a duplicate, or a link named like a manifest |
 | `refused_path` | an install location that is a share, a device, relative or odd |
 | `too_large` | over a limit (above) |
 | `missing` | a game in `LauncherInstalled.dat` with no manifest; or a manifest whose install folder is not there |
 | `unreadable` | the host refused or failed a read |
 
-Subjects are never absolute paths: `Manifests/<file>`, `LauncherInstalled.dat`
-or `install folder`, with the game's id in `external_id`.
+Subjects are never absolute paths: `Manifests/<file>`, `LauncherInstalled.dat`,
+`Catalog/catcache.bin` or `install folder`, with the game's id in `external_id`.
 
 Health: `needs_setup` when there is no manifest folder (no Epic launcher),
 `unavailable` when the host refuses access to it, `degraded` when anything

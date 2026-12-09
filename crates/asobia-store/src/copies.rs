@@ -11,7 +11,7 @@
 
 use asobia_api::{
     AccountId, AppKind, CloudInfo, CopyFlags, CopyRecord, ExternalId, HostPath, InstallState,
-    Installation, LocalAsset, ProviderId, SaveRoots,
+    Installation, LocalAsset, ProviderId, RemoteAsset, SaveRoots,
 };
 use asobia_saves::GameKey;
 use jiff::Timestamp;
@@ -157,7 +157,7 @@ impl Writer<'_> {
                  size_bytes = ?7, build = ?8, save_root = ?9, save_base = ?10,
                  store_game_id = ?11, local_assets_json = ?12, store_cloud = ?13,
                  anti_cheat = ?14, parent_external_id = ?15, last_seen_at = ?16,
-                 removed_at = NULL
+                 remote_assets_json = ?17, removed_at = NULL
              WHERE id = ?1",
             params![
                 id.0,
@@ -176,6 +176,7 @@ impl Writer<'_> {
                 record.flags.anti_cheat,
                 record.flags.parent.as_ref().map(|p| &p.0),
                 time_to_db(seen_at)?,
+                json_to_db("remote assets", &record.remote_assets)?,
             ],
         )?;
         Ok(())
@@ -185,7 +186,7 @@ impl Writer<'_> {
 const COLUMNS: &str = "id, game_key, provider, account, external_id, title, kind, install_state,
     library_dir, install_dir, size_bytes, build, save_root, save_base, store_game_id,
     local_assets_json, store_cloud, anti_cheat, parent_external_id,
-    first_seen_at, last_seen_at, removed_at";
+    first_seen_at, last_seen_at, removed_at, remote_assets_json";
 
 /// A copy row as SQLite gives it, before the checks of [`RawCopy::into_copy`].
 struct RawCopy {
@@ -211,6 +212,7 @@ struct RawCopy {
     first_seen_at: i64,
     last_seen_at: i64,
     removed_at: Option<i64>,
+    remote_assets_json: String,
 }
 
 impl RawCopy {
@@ -238,6 +240,7 @@ impl RawCopy {
             first_seen_at: row.get(19)?,
             last_seen_at: row.get(20)?,
             removed_at: row.get(21)?,
+            remote_assets_json: row.get(22)?,
         })
     }
 
@@ -274,6 +277,7 @@ impl RawCopy {
     fn into_copy(mut self) -> Result<StoredCopy> {
         let install = self.install_state()?;
         let local_assets: Vec<LocalAsset> = json_from_db(TABLE, &self.local_assets_json)?;
+        let remote_assets: Vec<RemoteAsset> = json_from_db(TABLE, &self.remote_assets_json)?;
         let kind: AppKind = word_from_db(TABLE, self.kind)?;
         Ok(StoredCopy {
             id: CopyId(self.id),
@@ -291,6 +295,7 @@ impl RawCopy {
                     store_game_id: self.store_game_id,
                 },
                 local_assets,
+                remote_assets,
                 cloud: CloudInfo {
                     store_cloud: self.store_cloud,
                     ..CloudInfo::default()

@@ -721,12 +721,12 @@
             <translation>지금은 트레일러에 소리가 없어요. 소리는 나중에 지원할게요.</translation>
         </message>
         <message id="settings.trailers.download">
-            <source>Download trailers from Steam</source>
-            <translation>Steam에서 트레일러 내려받기</translation>
+            <source>Pictures and trailers from stores</source>
+            <translation>스토어의 이미지와 트레일러</translation>
         </message>
         <message id="settings.trailers.download.body">
-            <source>Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers.</source>
-            <translation>Asobia 서비스가 Steam 스토어에 트레일러를 요청해서 이 컴퓨터에 보관해요. 끄면 트레일러에 네트워크를 쓰지 않아요.</translation>
+            <source>I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores.</source>
+            <translation>스토어(Steam, Epic)에서 커버, 이미지, 트레일러를 받아서 이 컴퓨터에 보관해요. 끄면 스토어에서 아무것도 내려받지 않아요.</translation>
         </message>
         <message id="settings.trailers.quality">
             <source>Trailer quality</source>
@@ -1551,6 +1551,14 @@
         <message id="game.about.less">
             <source>Show less</source>
             <translation>간략히 보기</translation>
+        </message>
+        <message id="game.last_played">
+            <source>Last played %1</source>
+            <translation>마지막 플레이: %1</translation>
+        </message>
+        <message id="game.about.genre_action">
+            <source>Action</source>
+            <translation>액션</translation>
         </message>
         <message id="game.about.more">
             <source>Show more</source>

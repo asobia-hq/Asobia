@@ -189,6 +189,10 @@ At most 256 issues are listed; one more says how many were left out.
   now, for example a drive that is not plugged in).
 - `save_roots`: the values of the save-rule placeholders (next section).
 - `local_assets`: pictures the store already keeps on disk.
+- `remote_assets` (optional, absent from an older plugin's answer): pictures
+  the store publishes at an address, each `{kind, url, language?, width?,
+  height?}` with `kind` one of `cover`, `hero`, `logo`, `header`, `icon`.
+  See "Remote assets" below.
 - `cloud`: whether the store syncs saves (`true`, `false`, unknown), and
   which files it syncs, as the store writes them (Steam: `ufs.savefiles`
   and `ufs.rootoverrides`; see "The Steam provider"). The database does not
@@ -199,6 +203,95 @@ At most 256 issues are listed; one more says how many were left out.
 `Debug` output never shows paths, persona names or account ids:
 `HostPath` prints only its length, and an account's name, id and
 `<storeUserId>` values are hidden (a SteamID leads to a public profile).
+
+### Remote assets
+
+A provider that knows where its store keeps a game's pictures (Epic: the
+launcher's catalog cache lists them) says so in `remote_assets`; it
+**never downloads anything itself** (no provider has network access). The
+daemon does, and the provider's word is only a proposal:
+
+- the URL must be `https:` and its host one of the provider's
+  `media_hosts` (`plugins.md`, "Media hosts"), else it is dropped without a
+  request; a provider with no `media_hosts` gets no download at all;
+- at most 8 per copy, each URL at most 2048 characters (the daemon keeps
+  only that much of an answer);
+- only a picture whose first bytes are JPEG, PNG or WebP and whose end is
+  the format's own is kept; the type the server says does not count;
+- the window never sees the URL. It gets the local file of a picture that
+  is already in the cache, in the same `cover` and `hero` fields a store's
+  own local pictures fill (a local file wins when both exist: it needs no
+  network);
+- the setting "pictures and trailers from stores" (`trailers.download`) is
+  the one switch for Steam's and every other store's downloads: off, nothing
+  is downloaded and the pictures already kept still show. The stored value is
+  read **before the first scan**, so a switch left off never lets a first pass
+  out; turned off while a pass runs, the pass ends at its next picture;
+- no download runs while a game runs: a worker asks before each picture, as
+  it asks about the switch;
+- only copies that are `installed` are looked at: a copy that is not there
+  gets no download;
+- a picture is kept only when its own header says at most 4096 pixels a side
+  and 16 million in all (JPEG start of frame, PNG `IHDR`, WebP `VP8 `, `VP8L`
+  or `VP8X`); the sizes a store lists are not believed. The header must hold
+  together: a JPEG frame's declared length fits its components, a PNG's `IHDR`
+  is 13 bytes with a right CRC, a WebP's chunks lie inside the file and a
+  `VP8X` canvas has a frame after it that fits in the canvas, a PNG has image
+  data, a JPEG's scan names no more components than its frame has; a picture whose header does not is not
+  kept (and a file found in the cache that fails the same rule is taken
+  away). A body whose `Content-Length` (as the HTTP library reads it) is over
+  the size limit is refused before it is read;
+- a pass that stops for the switch or for a game is remembered, and goes on at
+  the first poll of the library watch after pictures may be asked for again,
+  not at the next scan. A list of jobs that cannot be read, or a thread that
+  cannot start, leaves the pass remembered the same way. When a pass is
+  stopped by the daemon going away (the launcher is gone), pictures are not
+  asked for.
+- the pass's result tells whether the cache changed (a picture kept, or a file
+  the trim took away): the view is built again and the windows told, so none
+  keeps the path of a picture that is gone.
+
+The loader is `asobia-daemon`'s `store_media.rs`, built on the picture
+cache of `game.media` (`trailers/pictures.rs`): https only, the checks
+above, a size limit (8 MiB), a plain-file cache
+`cache/store-media/<provider>/` with the oldest files taken away past
+256 MiB, no links in the folder, and at most 3 downloads at once for the
+whole library (covers are fetched in the background after a scan, for every
+installed copy that has them, not when a card is shown).
+
+- **Failures** wait ten minutes, then an hour, then a day, until the URL
+  changes (a file is named by its URL's hash) or the daemon restarts; a success
+  ends the run; the table of failures gives up its oldest entry, one at a time,
+  when it is full. A "too large" failure belongs to the limit it was asked with,
+  not to the URL: the same URL asked for in another size is not held back, and
+  a success clears the wait of every limit the file fits. A file found in the
+  cache that the size rule refuses is only looked at by readers; the ask that
+  fetches the picture takes it away, under the picture's lock.
+- **Budgets.** One pass of one provider takes at most 400 requests and
+  128 MiB of new files. Both are counted right before a request goes out (after
+  the cache, the wait of a failure, the wait for a place and the preparing of
+  the file: a fault of this computer before that costs no request), the bytes
+  reserved at the largest a picture may be and settled to the file's real size.
+  A picture that does not fit only because other requests are still out goes
+  back in the line, without a place held, until they give their reservations
+  back; the pass is over when what has already come leaves no room.
+- **A set that does not fit the cache.** A URL named a cover by one copy and a
+  hero by another is a cover. Covers are pinned: the trim of the cache never
+  takes them. Heroes are pinned only while they fit beside the covers (those
+  still to come counted at the largest size), the others can be evicted, so a
+  new game's cover always finds room. The picture about to be asked for is
+  pinned before the request, so a neighbouring trim never meets it unpinned. Past half the cache no hero is
+  downloaded, past all of it nothing is (pictures already in flight may pass it
+  by at most two). The trim runs whenever the pinned set changes.
+- **Where the window's trust ends.** The daemon checks a file when it puts it
+  in the window's answer; the window opens it by path afterwards. A program
+  that runs as the same user could swap the cache folder for a junction in
+  between. That is the same border as Steam's pictures and `restore.md`: what
+  runs as the user can already do everything the user can, so this is not
+  defended against. The
+addresses are kept in the database (`game_copy.remote_assets_json`,
+`store.md`, schema 5), so a start shows the covers of the last run before
+the first scan ends.
 
 ### Save roots: filling the placeholders
 

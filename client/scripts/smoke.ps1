@@ -46,8 +46,36 @@ function New-SmokeCovers {
         }
     }
     New-SmokePictures $dir
+    New-SmokeEpicArt $dir
     New-SmokeIcon $dir
     return $dir
+}
+
+# The pictures of the fake Epic game (src/fake_daemon.rs, Willow Pass): a tall cover (3:4, as
+# Epic's) and a wide picture (16:9), made here, never store art. Each once per build folder.
+function New-SmokeEpicArt([string]$dir) {
+    $art = @(
+        @{ Name = 'epic-tall.png'; W = 600; H = 800; Top = '#b5483b'; Bottom = '#3a1a1a'; Format = 'Png' },
+        @{ Name = 'epic-wide.jpg'; W = 1920; H = 1080; Top = '#5a2a3a'; Bottom = '#c9743b'; Format = 'Jpeg' }
+    )
+    foreach ($a in $art | Where-Object { -not (Test-Path (Join-Path $dir $_.Name)) }) {
+        $bmp = [System.Drawing.Bitmap]::new($a.W, $a.H)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $brush = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
+                [System.Drawing.Point]::new(0, 0), [System.Drawing.Point]::new(0, $a.H),
+                [System.Drawing.ColorTranslator]::FromHtml($a.Top), [System.Drawing.ColorTranslator]::FromHtml($a.Bottom))
+            $g.FillRectangle($brush, 0, 0, $a.W, $a.H)
+            $brush.Dispose()
+            $sun = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml('#ffd88f'))
+            $g.FillEllipse($sun, [int]($a.W * 0.62), [int]($a.H * 0.18), [int]($a.H * 0.2), [int]($a.H * 0.2))
+            $sun.Dispose()
+            $bmp.Save((Join-Path $dir $a.Name), [System.Drawing.Imaging.ImageFormat]::($a.Format))
+        } finally {
+            $g.Dispose()
+            $bmp.Dispose()
+        }
+    }
 }
 
 # The program icon the fake daemon's added games get (src/fake_add.rs, `starfall-icon.png`):

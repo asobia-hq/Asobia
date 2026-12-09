@@ -151,6 +151,7 @@ impl ManualProvider {
                 store_game_id: None,
             },
             local_assets,
+            remote_assets: Vec::new(),
             cloud: CloudInfo::default(),
             flags: CopyFlags::default(),
         }

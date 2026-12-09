@@ -13,6 +13,14 @@ import Asobia.App
 // then puts back the rest and asks to close Steam; Try again asks again (Steam now "closed"),
 // puts back and says so; undo is there and says so; Make a copy now makes one and says so, and
 // a second one with nothing changed says so; Esc closes the question; the Library comes back.
+// The layout (kit PaneLayout, list-detail): at 1600x900 the games are a fixed pane on the leading
+// side and the chosen game's detail the flexible pane one spacer beside it, to the content's
+// right edge; a game is chosen at once (the first), marked in the list, its name heading the
+// detail level with the first game, the detail's section heads quieter than the name; every
+// game shows a cover or its stand-in; Down and Up choose the next and the one before; at
+// 960x600 one column (the accordion) across the content, the open game's row round at its end
+// and the next one round at its start. The snackbar at the end of the list: its last row glides
+// up clear of the message, and back when the message goes.
 //
 // Screenshots: ASOBIA_SMOKE_SHOT adds "-saves-open", "-saves-ask" and "-saves-steam".
 Item {
@@ -24,7 +32,53 @@ Item {
     readonly property var page: shell.savesPage
     property var steps: []
     property var done: null
+    property int stepFrom: 0
+    property real endWas: 0
     property string steamGame: ""
+    property var sizeWas: [1600, 900]
+
+    function rectOf(item) {
+        return item.mapToItem(page, 0, 0, item.width, item.height)
+    }
+    // Every item under `root` for which `test` holds.
+    function findAll(root, test, out) {
+        out = out || []
+        if (!root)
+            return out
+        if (test(root))
+            out.push(root)
+        for (let i = 0; i < root.children.length; i++)
+            findAll(root.children[i], test, out)
+        return out
+    }
+    // What is wrong with the two panes: their edges, the detail's top, the marked game, the covers.
+    function twoPaneBad() {
+        const pn = page.panes, bad = []
+        const list = rectOf(page.listColumn), det = rectOf(page.detailColumn)
+        if (Math.abs(list.x - pn.contentX) > 0.5 || Math.abs(list.width - pn.fixedWidth) > 0.5)
+            bad.push("list " + Math.round(list.x) + "+" + Math.round(list.width))
+        if (Math.abs(det.x - (list.x + list.width + pn.spacer)) > 0.5 || Math.abs(det.x + det.width - pn.contentRight) > 0.5)
+            bad.push("detail " + Math.round(det.x) + ".." + Math.round(det.x + det.width))
+        const first = page.rowsRepeater.itemAt(0)
+        if (!first || Math.abs(rectOf(first).y - det.y) > 0.5)
+            bad.push("detail's top " + Math.round(det.y) + ", first game " + (first ? Math.round(rectOf(first).y) : "none"))
+        for (let i = 0; i < page.rowsRepeater.count; i++) {
+            const row = page.rowsRepeater.itemAt(i)
+            if (row.selected !== (page.games[i].game === page.openId))
+                bad.push("row " + i + " marked " + row.selected)
+            if (!row.thumbnailShown || (row.thumbnail === "" && row.monogram === ""))
+                bad.push("row " + i + " without a cover")
+        }
+        const heads = findAll(page.detailColumn, it => it.titleItem !== undefined && it.quiet !== undefined && it.visible)
+        const name = page.detailColumn.headingItem
+        if (heads.length < 2 || !name.visible || name.text !== (page.openGame ? page.openGame.title : "-"))
+            bad.push(heads.length + " section heads, name " + name.text)
+        for (const h of heads) {
+            if (!h.quiet || h.titleItem.font.pixelSize >= name.font.pixelSize)
+                bad.push("a head of " + h.titleItem.font.pixelSize + " px beside a name of " + name.font.pixelSize)
+        }
+        return bad
+    }
 
     function begin(done) {
         s.done = done
@@ -45,6 +99,9 @@ Item {
                             page.active && page.visible && page.games.length > 0)
                 smoke.check("saves: newest copy first",
                             page.games.every((g, i) => i === 0 || g.last_at <= page.games[i - 1].last_at))
+                smoke.check("saves: at " + shell.width + "x" + shell.height + " two panes, a game chosen at once: the first ("
+                            + page.openId + ")",
+                            shell.width < 1600 || (page.twoPane && page.openId === page.games[0].game))
                 const steam = page.games.find(g => g.game.indexOf("steam-") === 0)
                 s.steamGame = steam ? steam.game : page.games[0].game
                 page.toggle(s.steamGame)
@@ -58,6 +115,12 @@ Item {
                             && page.fromLudusavi)
                 smoke.check("saves: a rule is shown in words, not placeholders (" + page.placeName(page.places.rules[1].rule) + ")",
                             page.placeName(page.places.rules[1].rule).indexOf("<") < 0)
+                if (page.twoPane) {
+                    const bad = twoPaneBad()
+                    smoke.check("saves: list-detail: the games a fixed pane, the detail one spacer beside it to the edge, "
+                                + "level with the first game, the chosen one marked, covers, quiet heads"
+                                + (bad.length ? " (" + bad.join(", ") + ")" : ""), bad.length === 0)
+                }
                 smoke.shot("-saves-open")
                 page.pin(page.copies[0])
                 return waitUntil(() => page.copies.length > 0 && page.copies[0].pinned, 5000)
@@ -131,8 +194,89 @@ Item {
             () => {
                 smoke.check("saves: nothing changed since, so no second copy, and said so (" + shell.snackbar.message + ")",
                             shell.snackbar.message === qsTrId("saves.copy_unchanged"))
+                // ---- the keyboard in the list: Down and Up choose the next game and back
+                if (!page.twoPane || page.games.length < 2)
+                    return
+                const i = page.games.findIndex(g => g.game === page.openId)
+                s.stepFrom = i
+                const row = page.rowsRepeater.itemAt(i)
+                row.forceActiveFocus()
+                smoke.backend.smokeKey(i + 1 < page.games.length ? Qt.Key_Down : Qt.Key_Up, 0)
+            },
+            300,
+            () => {
+                if (page.twoPane && page.games.length >= 2) {
+                    const to = s.stepFrom + 1 < page.games.length ? s.stepFrom + 1 : s.stepFrom - 1
+                    const row = page.rowsRepeater.itemAt(to)
+                    smoke.check("saves: Down (or Up) in the list chooses the next game and takes the focus there ("
+                                + page.openId + ")",
+                                page.openId === page.games[to].game && row.activeFocus && row.selected
+                                && page.detailColumn.headingItem.text === page.games[to].title)
+                    smoke.backend.smokeKey(to > s.stepFrom ? Qt.Key_Up : Qt.Key_Down, 0)
+                }
+            },
+            300,
+            () => {
+                if (page.twoPane && page.games.length >= 2)
+                    smoke.check("saves: and back", page.openId === page.games[s.stepFrom].game)
+                // A click on the chosen game keeps it chosen; the accordion closes it.
+                const two = page.twoPane
                 page.toggle(s.steamGame)
-                smoke.check("saves: the game closes again", page.openId === "")
+                if (two)
+                    page.toggle(s.steamGame)
+                smoke.check(two ? "saves: two panes always show a game: choosing it again keeps it" : "saves: the game closes again",
+                            two ? page.openId === s.steamGame : page.openId === "")
+                // ---- the narrow window: one column, the accordion
+                s.sizeWas = [shell.width, shell.height]
+                shell.width = 960
+                shell.height = 600
+                if (page.openId === "")
+                    page.toggle(s.steamGame)
+            },
+            600,
+            () => {
+                const pn = page.panes, list = rectOf(page.listColumn)
+                const at = page.games.findIndex(g => g.game === page.openId)
+                const entry = page.accordionRepeater.itemAt(at)
+                const next = page.accordionRepeater.itemAt(at + 1)
+                smoke.check("saves: at 960x600 one column across the content, the open game round at its end and the next "
+                            + "at its start (" + Math.round(list.x) + "+" + Math.round(list.width) + ")",
+                            !page.twoPane && Math.abs(list.x - pn.contentX) < 0.5 && Math.abs(list.width - pn.contentWidth) < 0.5
+                            && entry !== null && entry.open && entry.row.last && (next === null || next.row.first)
+                            && entry.row.thumbnailShown)
+                smoke.shot("-saves-narrow")
+                // ---- the message at the end of a list: scrolled to its end, the list glides
+                // its last rows up above the message, and back when it goes.
+                shell.snackbar.shown = false
+                const v = page.listView
+                v.contentY = Math.max(0, v.contentHeight - v.height)
+            },
+            900,
+            () => {
+                const v = page.listView
+                s.endWas = v.contentY
+                shell.notify(qsTrId("saves.copied"), "check")
+            },
+            900,
+            () => {
+                const v = page.listView, bar = shell.snackbar
+                const last = page.accordionRepeater.itemAt(page.accordionRepeater.count - 1).row
+                const r = last.mapToItem(null, 0, 0, last.width, last.height)
+                const b = bar.mapToItem(null, 0, 0, bar.width, bar.height)
+                smoke.check("snackbar: at the end of a list its last row glides up clear of the message (row ends "
+                            + Math.round(r.y + r.height) + ", message from " + Math.round(b.y) + ", room "
+                            + Math.round(shell.snackbarRoom) + ")",
+                            bar.shown && r.y + r.height <= b.y && Math.abs(v.contentY - (v.contentHeight - v.height)) < 1
+                            && v.contentY > s.endWas)
+                bar.shown = false
+            },
+            900,
+            () => {
+                const v = page.listView
+                smoke.check("snackbar: gone, the list is back at its end with no room left (" + Math.round(v.contentY) + ")",
+                            shell.snackbarRoom < 0.5 && Math.abs(v.contentY - Math.max(0, v.contentHeight - v.height)) < 1)
+                shell.width = s.sizeWas[0]
+                shell.height = s.sizeWas[1]
                 shell.navRail.current = 0
             },
             400,

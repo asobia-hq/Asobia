@@ -18,6 +18,8 @@ Item {
     property string findHint: ""
     // Room kept free at the right end of the top bar (the window buttons sit there).
     property real trailingInset: 0
+    // Room the shell keeps free at the bottom for its snackbar (Main.qml).
+    property real bottomInset: 0
 
     // ---- the grid's layout: fluid on screen, laid out in steps
     //
@@ -346,7 +348,9 @@ Item {
         readonly property real cardH: Math.round(cardW * 1.5) + Theme.cardTextHeight
         leftMargin: page.side
         topMargin: Theme.topBarHeight
-        bottomMargin: 40
+        // With room for the snackbar while it shows (Main.qml), so the last row can be
+        // scrolled clear of it.
+        bottomMargin: 40 + page.bottomInset
         cellWidth: cardW + gap
         cellHeight: cardH + gap + 8
         model: page.backend

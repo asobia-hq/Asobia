@@ -26,6 +26,13 @@ pub struct CopyRecord {
     pub save_roots: SaveRoots,
     /// Pictures the store client already keeps on disk.
     pub local_assets: Vec<LocalAsset>,
+    /// Pictures the store publishes at an address (Epic: the launcher's
+    /// catalog cache lists them). The daemon downloads them, only from the
+    /// hosts the provider's manifest names (`media_hosts`), never the
+    /// provider (`docs/spec/providers.md`, "Remote assets"). Empty for a
+    /// provider that has none, and for an older plugin that never sends it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_assets: Vec<RemoteAsset>,
     pub cloud: CloudInfo,
     pub flags: CopyFlags,
 }
@@ -126,6 +133,24 @@ pub struct LocalAsset {
     pub path: HostPath,
 }
 
+/// A picture a store publishes at an address, to be downloaded by the daemon.
+/// The address is the provider's word, not a fact: it is checked again
+/// against the provider's `media_hosts` before anything is requested.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAsset {
+    pub kind: AssetKind,
+    /// An `https:` address.
+    pub url: String,
+    /// The store's language word for a localized picture, or `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Size in pixels, if the store says. Informative only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
 /// What a local picture is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -224,4 +249,55 @@ pub struct CopyFlags {
     pub anti_cheat: Option<bool>,
     /// For DLC: the id of the game it belongs to.
     pub parent: Option<ExternalId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bare() -> CopyRecord {
+        CopyRecord {
+            external_id: ExternalId("g".into()),
+            account: None,
+            title: None,
+            kind: AppKind::Game,
+            install: InstallState::NotInstalled,
+            save_roots: SaveRoots::default(),
+            local_assets: Vec::new(),
+            remote_assets: Vec::new(),
+            cloud: CloudInfo::default(),
+            flags: CopyFlags::default(),
+        }
+    }
+
+    #[test]
+    fn remote_assets_go_through_json_and_an_older_plugin_never_sends_them() {
+        let mut copy = bare();
+        let without = serde_json::to_string(&copy).unwrap();
+        assert!(!without.contains("remote_assets"), "{without}");
+        // A plugin of before this field: the answer has none, and reads as none.
+        let back: CopyRecord = serde_json::from_str(&without).unwrap();
+        assert!(back.remote_assets.is_empty());
+
+        copy.remote_assets = vec![
+            RemoteAsset {
+                kind: AssetKind::Cover,
+                url: "https://cdn.example/a.jpg".into(),
+                language: None,
+                width: Some(1200),
+                height: Some(1600),
+            },
+            RemoteAsset {
+                kind: AssetKind::Hero,
+                url: "https://cdn.example/b.jpg".into(),
+                language: Some("russian".into()),
+                width: None,
+                height: None,
+            },
+        ];
+        let text = serde_json::to_string(&copy).unwrap();
+        assert!(text.contains(r#""kind":"cover","url":"https://cdn.example/a.jpg""#));
+        let back: CopyRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, copy);
+    }
 }

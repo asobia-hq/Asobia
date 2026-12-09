@@ -91,6 +91,9 @@ Window {
     property bool entranceOpen: true
     readonly property alias grid: libraryPage.grid
     readonly property alias snackbar: snackbar
+    // The room the pages keep free at their bottom while the snackbar shows (it comes and goes
+    // on a spring): the message, its margin and a spacer above it.
+    readonly property real snackbarRoom: Math.max(0, snackRoom.value)
     readonly property alias gamePage: detail
     readonly property Item libraryView: libraryPage
     readonly property int destination: rail.current
@@ -225,6 +228,12 @@ Window {
         // A cover's colour arrived: the window takes it if it still wants that game.
         onSchemeReady: gameId => {
             if (gameId === app.tintId)
+                app.applyTint()
+        }
+        // The open page has read its hero: it now wears the banner's colour.
+        onHeroSampleIdChanged: {
+            if (app.detailOpen && app.selected && appBackend.heroSampleId === app.selected.gameId
+                    && appBackend.heroSampleId === app.tintId)
                 app.applyTint()
         }
     }
@@ -393,6 +402,11 @@ Window {
 
     // ---- dynamic colour: the window wears the scheme of the game you are looking at
     //
+    // The library wears the colour of the game's cover, as its card shows it; the game page
+    // the colour of its hero, the banner it shows (the author, 09.12.2026: a green banner on a
+    // red page looked wrong). Until the page has read its hero, and for a game without one,
+    // the page keeps the cover's.
+    //
     // Calm on purpose. The window re-tints to the lit card's game only once the pointer has
     // stayed on it for Theme.tintDwell: lighting another card and every movement of the grid
     // (wheel, flick, scrollbar, keyboard) start the wait again, so a sweep across cards or a
@@ -454,10 +468,18 @@ Window {
     // The scheme of `tintId`, once it is known (see schemeReady above). With a colour of one's
     // own chosen in the settings (`ui.color_source`), the window wears it, never the game's.
     function applyTint() {
-        const s = prefs.customColours ? appBackend.seedScheme(prefs.colourSeed) : appBackend.requestScheme(tintId)
+        let s = ""
+        if (prefs.customColours)
+            s = appBackend.seedScheme(prefs.colourSeed)
+        else if (detailOpen && selected && selected.gameId === tintId)
+            s = appBackend.requestHeroScheme(tintId)
+        if (s === "" && !prefs.customColours)
+            s = appBackend.requestScheme(tintId)
         if (s !== "")
             Theme.setScheme(s, true)
     }
+    // The page closed: back to the cover's colour.
+    onDetailOpenChanged: if (!detailOpen && tintId !== "") applyTint()
     function cardActivated(card) {
         activeCard = card
         // Lit by the pointer coming onto it (the move arrives just before or just after), or
@@ -674,8 +696,9 @@ Window {
         detail.onlineState = ""
         detail.onlineProgress = -1
         tintRest.stop()
-        tintTo(card.gameId)
         detailOpen = true
+        // After the page counts as open: it wears its banner's colour when it is known.
+        tintTo(card.gameId)
         // After the page counts as open: an answer already in hand comes at once.
         appBackend.requestDetails(card.gameId)
         if (card.trailer === "" && Theme.videoAllowed && appBackend.canTrailers)
@@ -1072,6 +1095,7 @@ Window {
                 backend: appBackend
                 side: pane.side
                 layoutWidth: pane.restWidth
+                bottomInset: app.snackbarRoom
                 findHint: findShortcut.nativeText
                 trailingInset: windowControls.visible ? windowControls.width + 16 : 0
                 // While a game page grows over it, the library steps back towards the pressed
@@ -1135,6 +1159,7 @@ Window {
                 backend: appBackend
                 side: pane.side
                 trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                bottomInset: app.snackbarRoom
                 // Alive under the settings too: they come over it, it stays as it was.
                 active: rail.current === 1
                 opacity: savesFade.value
@@ -1159,6 +1184,9 @@ Window {
                 shell: app
                 backend: appBackend
                 onClosed: app.flyingId = ""
+                // Its top bar's Play keeps clear of the window's buttons.
+                trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                bottomInset: app.snackbarRoom
                 // The library's destination: a page left open there while another one is shown
                 // fades with the library and takes no input; it comes back as it was. It stays
                 // enabled while it is still seen fading out, so its buttons do not grey out on
@@ -1279,6 +1307,7 @@ Window {
                         side: pane.side
                         findHint: findShortcut.nativeText
                         trailingInset: windowControls.visible ? windowControls.width + 16 : 0
+                        bottomInset: app.snackbarRoom
                     }
                 }
             }
@@ -1286,13 +1315,23 @@ Window {
             // At the bottom leading corner, on the page's margin, as M3 places it on a large
             // screen: in the middle it lay over the trailing buttons of a row ("Put back" of a
             // copy, the design review 06.12.2026), and rows keep their actions at their end.
+            // While it shows, the pages keep room for it at their bottom (`snackbarRoom`): a
+            // list at its end glides its last rows up above it instead of leaving their start
+            // under it (kit ScrollEnd), and back down when it goes.
             Snackbar {
                 id: snackbar
                 anchors.left: parent.left
                 anchors.leftMargin: pane.side
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 24
+                anchors.bottomMargin: Theme.space300
                 z: 60
+            }
+            Spring {
+                id: snackRoom
+                motion: "spatialDefault"
+                epsilon: 0.5
+                target: snackbar.shown ? snackbar.height + 2 * Theme.space300 : 0
+                onTargetChanged: if (Theme.reducedMotion) snap()
             }
         }
 

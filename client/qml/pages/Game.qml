@@ -34,6 +34,11 @@ FocusScope {
     property var game: null
     property bool open: false
     property var shell
+    // Room kept free at the trailing end of the top bar: the window's own buttons stand there.
+    property real trailingInset: 0
+    // Room the shell keeps free at the bottom for its snackbar (Main.qml): the page at its end
+    // glides its last rows up above it.
+    property real bottomInset: 0
     // The window's Backend: the art's left fade asks it how strong to be (heroShade).
     required property var backend
     // The trailer the daemon found online for this game ("" for none, or not yet): set by the
@@ -137,10 +142,19 @@ FocusScope {
     // The page's panes (kit PaneLayout): the tabs are the primary pane, the ledger the
     // supporting one.
     readonly property alias panes: panes
-    // The floating back button, and the page's top edge, under which the content fades out
-    // while the page is scrolled.
-    readonly property alias backButton: back
+    // The back button (on the top bar, over the art at rest), the page's top edge, under
+    // which the content fades out while the page is scrolled, and the top bar that comes in
+    // once the hero has gone, with the game's name and its own Play.
+    readonly property alias backButton: topBar.backButton
     readonly property alias topEdge: topEdge
+    readonly property alias topBar: topBar
+    readonly property alias barTitle: barTitle
+    readonly property alias lastPlayedItem: lastPlayedText
+    readonly property alias barPlay: barPlay
+    // Where the top bar's surface comes in (the page's scroll, see page.barFrom), and where
+    // what sticks under it stands (History's columns, the ledger beside them).
+    readonly property real barFrom: page.barFrom
+    readonly property real stickTop: page.clearTop
     // What follows the keyboard focus to scroll it into view (the smoke test feeds it).
     readonly property alias focusReveal: focusReveal
     // For the smoke test: the header's stand-ins and the ledger's groups on show.
@@ -405,7 +419,7 @@ FocusScope {
             // it, with their spacers of 28 and 22 px). The title in words keeps to the same box
             // (titleText), so it never runs under the button either.
             readonly property real logoH: Math.round(Math.max(64, Math.min(180, height * 0.19,
-                heroH * 0.92 - (28 + actions.height + 22 + meta.height) - (back.y + back.height + Theme.space200))))
+                heroH * 0.92 - (28 + actions.height + 22 + meta.height) - (topBar.backButton.y + topBar.backButton.height + Theme.space200))))
             readonly property real ledgerW: panes.supportingWidth
             // The light theme's art is a dark island: it ends in its own rounded edge instead of
             // fading into the light page, and what stands on it is light, as in the dark theme
@@ -433,6 +447,16 @@ FocusScope {
             readonly property real ledgerTop: tabsTop + (48 - ledger.rowH) / 2
             // The ledger reflowed: under the tabs' content, one spacer below it.
             readonly property real ledgerBelowY: Math.round(tabsTop + tabsLoader.height + panes.spacer)
+            // The top bar's surface comes in just before the page's own content (the tabs, the
+            // ledger) reaches it: the hero's words and buttons go up with the art and fade out
+            // under the top edge as before, and the art keeps the top while it is there (the
+            // author, 04.12.2026: no bar over the art). The bar comes when the hero has gone.
+            readonly property real barFrom: Math.min(tabsTop, ledger.restY) - Theme.topBarHeight - Theme.space300
+            // The hero's Play has gone under the top bar: the bar's own Play comes in.
+            readonly property bool playGone: info.y + actions.y + playButton.height - scroller.contentY < Theme.topBarHeight
+            // What scrolls into view, and what sticks, keeps this far from the page's top: under
+            // the top bar, one spacer below it.
+            readonly property real clearTop: Theme.topBarHeight + Theme.space300
             // A reflow moves the ledger to its new place on a spring (at once with less
             // motion); any other change of the layout (the window's width) it simply follows.
             Spring {
@@ -629,8 +653,11 @@ FocusScope {
                 anchors.fill: parent
                 property real contentY: 0
                 readonly property real contentWidth: width
-                readonly property real contentHeight: Math.max(height, tabsLoader.y + tabsLoader.height + page.side,
-                                                               ledger.y + ledger.height + page.side)
+                // Where the content ends; with the snackbar's room under it once it reaches the
+                // page's bottom.
+                readonly property real body: Math.max(tabsLoader.y + tabsLoader.height + page.side,
+                                                      ledger.restY + ledger.height + page.side)
+                readonly property real contentHeight: Math.max(height, body + detail.bottomInset)
                 readonly property bool interactive: contentHeight > height + 0.5
                 readonly property alias contentItem: scrolled
                 // Shorter content (another tab): stay within it.
@@ -1114,7 +1141,7 @@ FocusScope {
                                 visible: detail.lastPlayed > 0
                                 role: "bodyLarge"
                                 color: page.onArtQuiet
-                                text: Format.lastPlayed(detail.lastPlayed)
+                                text: Format.lastPlayedLine(detail.lastPlayed)
                             }
                         }
                     }
@@ -1124,7 +1151,16 @@ FocusScope {
                     Column {
                         id: ledger
                         x: panes.supportingX
-                        y: panes.sideBySide ? page.ledgerTop : page.ledgerBelowY
+                        // Where it rests (beside the tabs, or below them).
+                        readonly property real restY: panes.sideBySide ? page.ledgerTop : page.ledgerBelowY
+                        // Beside History, it sticks under the top bar while the sessions scroll
+                        // (the design review, 06.12.2026: scrolled, the list stood alone as a
+                        // narrow strip with empty sides), but never past the end of the tab.
+                        readonly property bool sticks: panes.sideBySide && detail.shownTab === "history"
+                        readonly property real stuck: sticks ? Math.max(0, Math.min(scroller.contentY + page.clearTop - restY,
+                                                                                    page.tabsTop + tabsLoader.height - height - restY))
+                                                             : 0
+                        y: restY + stuck
                         width: page.ledgerW
                         spacing: 0
                         opacity: riseLedger.value
@@ -1136,7 +1172,7 @@ FocusScope {
                         // Beside the tabs: the accounts that fit above the page's bottom margin
                         // (the rest as "+N"). Below them, the page scrolls to all of them.
                         readonly property int accountRoom: !panes.sideBySide ? Math.max(1, detail.accounts.length)
-                                                           : Math.max(1, Math.floor((page.height - page.side - y
+                                                           : Math.max(1, Math.floor((page.height - page.side - restY
                                                                                      - (savesGroup.visible ? savesGroup.height : 0)
                                                                                      - 2 * rowH - 40) / rowH) - 1)
 
@@ -1171,7 +1207,10 @@ FocusScope {
                                     avatar: modelData.avatar || ""
                                     monogram: Format.firstLetter(label)
                                     label: modelData.name !== "" ? modelData.name : qsTrId("game.account_unnamed")
-                                    value: modelData.played
+                                    // One account: its time is the hero's, said once (the design
+                                    // review 10.12.2026); several: each its own.
+                                    value: detail.accounts.length < 2 ? ""
+                                           : modelData.played
                                            ? Format.playtime(modelData.playtime)
                                            : qsTrId("game.account_not_played")
                                 }
@@ -1251,9 +1290,17 @@ FocusScope {
                             onHistoryPeriodChosen: key => detail.historyPeriod = key
                             onReveal: item => page.reveal(item)
                             onAsksChanged: detail.tabAsks += 1
+                            // The line under the top bar, in the tabs' coordinates.
+                            stickAt: scroller.contentY + page.clearTop - page.tabsTop
                         }
                     }
                 }
+            }
+
+            ScrollEnd {
+                view: scroller
+                body: scroller.body
+                room: detail.bottomInset
             }
 
             // ---- scrolling by the wheel and to what takes the keyboard focus
@@ -1313,8 +1360,9 @@ FocusScope {
                 // half way through a glide elsewhere was left there (History's day picked by
                 // Enter right after the calendar was brought back, on a tall window).
                 const at = glide.running ? glide.target : scroller.contentY
-                if (top - 24 < at || item.height + 48 > scroller.height)
-                    glideTo(top - 24)
+                // Its top lands under the top bar (which is in by then), one spacer below it.
+                if (top - page.clearTop < at || item.height + page.clearTop + 24 > scroller.height)
+                    glideTo(top - page.clearTop)
                 else if (top + item.height + 24 > at + scroller.height)
                     glideTo(top + item.height + 24 - scroller.height)
             }
@@ -1331,8 +1379,9 @@ FocusScope {
             // what fades under it, and it is no control: its empty parts still drag the window.
             Item {
                 id: topEdge
-                readonly property real solid: back.y + back.height + Theme.space50
+                readonly property real solid: topBar.backButton.y + topBar.backButton.height + Theme.space50
                 readonly property real reach: solid + Theme.space300
+                // The whole time the page is scrolled: the top bar is flat, it never covers it.
                 readonly property bool shown: scroller.contentY > 0.5
                 width: page.width
                 height: reach
@@ -1383,18 +1432,98 @@ FocusScope {
                 }
             }
 
-            // The back button floats over the art at the top left, its centre on the window
-            // buttons' line, on its own tonal tile (it reads on any art).
-            IconButton {
-                id: back
-                x: 20
-                y: 20
-                size: 48
-                variant: "tonal"
-                icon: "arrow_back"
+            // ---- the top bar (kit TopBar). At rest only its back button shows, floating over
+            // the art at the top left on its own tonal tile (it reads on any art), its centre on
+            // the window buttons' line. Once the hero has gone (page.barFrom), the game's logo on
+            // a pill (its name, without a logo) and Play come in beside it, so Play is at hand
+            // however far down the page is. The bar stays flat, with no surface (the author,
+            // 07.12.2026: a square strip under the pane's round corners looked wrong): what
+            // scrolls fades out under it (topEdge). Its empty parts still drag the window.
+            TopBar {
+                id: topBar
+                width: page.width
+                flat: true
+                raised: scroller.contentY > page.barFrom
+                title: detail.game ? detail.game.name : ""
                 //% "Back to the library"
-                tip: qsTrId("game.back")
-                onClicked: detail.shell.closeDetail()
+                backTip: qsTrId("game.back")
+                trailingInset: page.side - Theme.space100 + detail.trailingInset
+                onBack: detail.shell.closeDetail()
+                // The logo on a pill as tall as the back button, the pill as wide as the logo
+                // (the author, 07.12.2026). The pill is the back button's tonal tile in the dark
+                // theme and dark in the light one: store logos are drawn for dark art (see
+                // page.island). Without a logo, the name in words on the same pill.
+                titleContent: [
+                    Surface {
+                        id: barTitle
+                        readonly property bool logoShown: logoBox.logoShown && logoImage.status === Image.Ready
+                        readonly property real pad: logoShown ? Theme.space200 : Theme.space250
+                        readonly property real room: Math.max(0, parent ? parent.width : 0)
+                        // The drawn part of the logo (page.logoFit), at most 32 high and 240 wide.
+                        readonly property real ratio: page.logoFit.w / Math.max(1, page.logoFit.h)
+                        readonly property real logoH: Math.min(32, Math.min(240, room - 2 * pad) / ratio)
+                        readonly property real logoW: Math.round(logoH * ratio)
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                        height: topBar.backButton.height
+                        width: Math.min(room, (logoShown ? logoW : barName.implicitWidth) + 2 * pad)
+                        radius: height / 2
+                        role: "secondaryContainer"
+                        color: page.mixColour(Theme.secondaryContainer, Theme.darkSurface, page.islandT)
+                        Item {
+                            x: barTitle.pad
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: barTitle.logoW
+                            height: Math.round(barTitle.logoH)
+                            clip: true
+                            visible: barTitle.logoShown
+                            Image {
+                                x: -page.logoFit.x0 * width
+                                y: -page.logoFit.y0 * height
+                                width: parent.width / page.logoFit.fx
+                                height: parent.height / page.logoFit.fy
+                                source: barTitle.logoShown ? detail.logo : ""
+                                fillMode: Image.Stretch
+                                asynchronous: true
+                                // Decoded at the size it is drawn (a smooth scale on load): the
+                                // full logo squeezed to 32 px on the GPU came out jagged (the
+                                // author, 07.12.2026). The hero's copy stays full size.
+                                sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
+                                sourceSize.height: Math.ceil(height * Screen.devicePixelRatio)
+                            }
+                        }
+                        M3Text {
+                            id: barName
+                            x: barTitle.pad
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(0, barTitle.width - 2 * barTitle.pad)
+                            visible: !barTitle.logoShown
+                            role: "titleMedium"
+                            text: topBar.title
+                            elide: Text.ElideRight
+                            color: page.mixColour(Theme.contentSecondaryContainer, Theme.darkContentSurface, page.islandT)
+                        }
+                    }
+                ]
+                actions: [
+                    Button {
+                        id: barPlay
+                        readonly property real shown: barPlayIn.value
+                        variant: "filled"
+                        icon: playButton.icon
+                        label: playButton.label
+                        Accessible.name: label
+                        opacity: shown
+                        visible: shown > 0.01
+                        onClicked: playButton.clicked()
+                        Spring {
+                            id: barPlayIn
+                            motion: "effectsDefault"
+                            epsilon: 0.005
+                            target: topBar.raised && page.playGone ? 1 : 0
+                            onTargetChanged: if (Theme.reducedMotion) snap()
+                        }
+                    }
+                ]
             }
         }
 

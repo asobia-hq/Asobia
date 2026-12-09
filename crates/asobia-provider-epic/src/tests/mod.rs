@@ -13,6 +13,7 @@
 //! | the launcher | `C:\Program Files\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe` |
 //! | `LauncherInstalled.dat` | lists `ThingApp` and `UEPluginThing` |
 
+mod catalog_tests;
 mod hostile;
 mod launch_tests;
 mod loop_test;

@@ -32,6 +32,9 @@ Item {
     required property real side
     property string findHint: ""
     property real trailingInset: 0
+    // Room the shell keeps free at the bottom for its snackbar (Main.qml): the page at its end
+    // glides its last rows up above it.
+    property real bottomInset: 0
 
     readonly property alias search: search
     readonly property alias view: view
@@ -342,11 +345,11 @@ Item {
                     },
                     {
                         kind: "switch", key: "trailers.download", icon: "download",
-                        //% "Download trailers from Steam"
+                        //% "Pictures and trailers from stores"
                         title: qsTrId("settings.trailers.download"),
-                        //% "Asobia's service asks the Steam store for them and keeps them on this computer. Off: no network for trailers."
+                        //% "I ask the stores (Steam, Epic) for covers, pictures and trailers and keep them on this computer. Off: I download nothing from the stores."
                         supporting: qsTrId("settings.trailers.download.body"),
-                        keywords: "network internet online offline сеть интернет steam"
+                        keywords: "network internet online offline pictures covers images сеть интернет картинки обложки steam epic"
                     }
                 ].concat(page.backend.canTrailerQuality ? [
                     // The quality the service takes (protocol 1.10): for the cards, the game
@@ -702,12 +705,19 @@ Item {
         }
     }
 
+    ScrollEnd {
+        view: page.view
+        body: page.view.body
+        room: page.bottomInset
+    }
+
     Flickable {
         id: view
         anchors.fill: parent
         anchors.topMargin: Theme.topBarHeight
         contentWidth: width
-        contentHeight: column.y + column.height + 64
+        readonly property real body: column.y + column.height + 64
+        contentHeight: body + page.bottomInset
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         flickDeceleration: 2600

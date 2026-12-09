@@ -92,6 +92,7 @@ dependencies = [
  "asobia-rpc",
  "asobia-saves",
  "asobia-store",
+ "base64",
  "blake3",
  "jiff",
  "serde",
@@ -186,7 +187,9 @@ name = "asobia-provider-epic"
 version = "0.1.0"
 dependencies = [
  "asobia-api",
+ "base64",
  "proptest",
+ "serde",
  "serde_json",
 ]
 

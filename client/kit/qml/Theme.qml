@@ -561,6 +561,9 @@ QtObject {
     // The rail's Continue: the last game's cover, small, and how much it grows under the pointer.
     readonly property real railCoverWidth: 48
     readonly property real railCoverGrow: 1.06
+    // A list row's leading place (SettingRow): the circle's width, and a cover standing up in
+    // it (2:3), as the Saves page lists its games.
+    readonly property real listThumbnailWidth: 40
 
     // ------------------------------------------------------------------ colour picker
     // A handle on the picker's square and hue bar (the app's parts/ColourPicker.qml) wears the
