@@ -170,14 +170,52 @@ impl StoreData {
     /// and untouched meanwhile, under the switch's lock (a turn waits for it; one that came
     /// first refuses it). A failure seen while the switch was off is the switch's, not the
     /// store's, and is not remembered either.
-    pub(super) fn publish(&self, token: Option<Option<Token>>, keep: impl FnOnce()) {
+    /// False when the switch refused it (the caller answers as the switch being off: from the
+    /// cache, Codex review: a fresh URL it gave anyway could replace a trailer's binding).
+    pub(super) fn publish(&self, token: Option<Option<Token>>, keep: impl FnOnce()) -> bool {
         match (&self.switch, token) {
-            (Some(switch), Some(Some(token))) => {
-                switch.publish(token, keep);
+            (Some(switch), Some(Some(token))) => switch.publish(token, keep).is_some(),
+            (None, _) => {
+                keep();
+                true
             }
-            (None, _) => keep(),
+            _ => false,
+        }
+    }
+
+    /// Keeps a cache file and what goes with it in memory (`remember`): the draft is written
+    /// first, then only the rename and `remember` run under the switch's lock (a turn never
+    /// waits for the disk's writing: Codex review). False when the switch refused it.
+    pub(super) fn keep_file(
+        &self,
+        token: Option<Option<Token>>,
+        dir: &Path,
+        name: &str,
+        bytes: Option<&[u8]>,
+        remember: impl FnOnce(),
+    ) -> bool {
+        let staged = bytes.and_then(|bytes| match stage_whole(dir, name, bytes) {
+            Ok(draft) => Some(draft),
+            Err(_) => {
+                self.log.line("store data: the cache could not be written");
+                None
+            }
+        });
+        let mut placed = None;
+        let published = self.publish(token, || {
+            remember();
+            if let Some(draft) = &staged {
+                placed = Some(place_whole(dir, name, draft));
+            }
+        });
+        match (placed, staged) {
+            (Some(Err(_)), _) => self.log.line("store data: the cache could not be written"),
+            (None, Some(draft)) => {
+                let _ = std::fs::remove_file(draft);
+            }
             _ => {}
         }
+        published
     }
 
     /// [`StoreData::lookup`] that is never cancelled (tests).
@@ -211,11 +249,14 @@ impl StoreData {
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
             let token = self.token();
-            // Refused by the switch: no answer of the store's, nothing remembered.
+            // Refused by the switch, before or after the answer came: no answer of the store's,
+            // nothing remembered.
             let Some(entry) = self.ask_store(appid) else {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             };
-            self.publish(token, || self.keep(appid, &entry));
+            if !self.keep(token, appid, &entry) {
+                return Err(RpcError::new(codes::NET_UNAVAILABLE));
+            }
             answer(&entry)
         })
     }
@@ -351,26 +392,23 @@ impl StoreData {
     /// Writes the entry whole (a new file renamed over the old one). A
     /// cache that cannot be written is skipped: the next lookup asks again,
     /// under the rate limit.
-    fn keep(&self, appid: u32, entry: &Entry) {
+    fn keep(&self, token: Option<Option<Token>>, appid: u32, entry: &Entry) -> bool {
         let Some(dir) = self.dir.as_ref() else {
-            return;
+            return self.publish(token, || {});
         };
-        let Ok(text) = serde_json::to_vec(entry) else {
-            return;
-        };
-        if write_whole(dir, &format!("{appid}.json"), &text).is_err() {
-            self.log.line("store data: the cache could not be written");
-        }
+        let text = serde_json::to_vec(entry).ok();
+        self.keep_file(token, dir, &format!("{appid}.json"), text.as_deref(), || {})
     }
 }
 
-/// Writes `bytes` as `dir/name` whole: into a new draft beside it, then
+/// Writes `bytes` as `dir/name` whole, in two halves: into a new draft beside it, then
 /// renamed over it. The draft is always a file of its own, made new (a
 /// leftover draft, even a hard link to another file, is taken away first,
 /// never written through), and nothing is written when `dir` or the cache
 /// folder above it is a link or junction (Codex review, 02.12.2026: either
 /// would carry the write out of the cache).
-pub(super) fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+/// The first half (the draft, written; its path). The second is [`place_whole`].
+fn stage_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
     std::fs::create_dir_all(dir)?;
     for folder in [Some(dir), dir.parent()].into_iter().flatten() {
@@ -388,12 +426,23 @@ pub(super) fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Resu
         .write(true)
         .create_new(true)
         .open(&draft)
-        .and_then(|mut file| file.write_all(bytes))
-        .and_then(|()| std::fs::rename(&draft, dir.join(name)));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&draft);
+        .and_then(|mut file| file.write_all(bytes));
+    match written {
+        Ok(()) => Ok(draft),
+        Err(e) => {
+            let _ = std::fs::remove_file(&draft);
+            Err(e)
+        }
     }
-    written
+}
+
+/// The second half: the draft renamed over the file (removed when it does not land).
+fn place_whole(dir: &Path, name: &str, draft: &Path) -> std::io::Result<()> {
+    let placed = std::fs::rename(draft, dir.join(name));
+    if placed.is_err() {
+        let _ = std::fs::remove_file(draft);
+    }
+    placed
 }
 
 /// The answer a cache entry gives.

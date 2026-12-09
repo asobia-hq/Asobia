@@ -94,7 +94,7 @@ use asobia_platform::plain_dir::{EntryKind, PlainDir, PlainDirError};
 
 use super::cache_files::{self, Rule};
 use super::hls::{self, HlsError};
-use super::switch::Switch;
+use super::switch::{Switch, Token};
 
 pub(super) mod mp4;
 mod views;
@@ -846,7 +846,9 @@ impl MediaCache {
         let max_bandwidth =
             link_rate.map_or(hls::bandwidth_ceiling(quality), |r| (r * 8.0 * 0.8) as u64);
         let started = Instant::now();
+        let guard = self.switch.as_deref().zip(token);
         let mut download = Download {
+            guard,
             fetch,
             hosts,
             caps: &self.caps,
@@ -856,17 +858,11 @@ impl MediaCache {
             max_bandwidth,
             quality,
         };
-        let result = download.run(source).and_then(|entry| {
-            let entry = Entry { movie, ..entry };
-            match (self.switch.as_ref(), token) {
-                // Committed under the switch's lock, only when it was not turned since the
-                // first piece (Codex review).
-                (Some(switch), Some(token)) => switch
-                    .publish(token, || commit(&live.folder, &entry))
-                    .unwrap_or(Err(MediaError::Net(NetError::SwitchedOff))),
-                _ => commit(&live.folder, &entry),
-            }
-        });
+        // Every file, the pieces live playback sees and the final entry, is put in place only
+        // while the switch was not turned since the download began (Codex review).
+        let result = download
+            .run(source)
+            .and_then(|entry| commit(&live.folder, &Entry { movie, ..entry }, guard));
         let fetched = download.total;
         live.lock().ended = true;
         // Every view gets its end: a window playing one plays to the end of
@@ -1225,15 +1221,31 @@ pub(super) fn classify(name: &str) -> Folder {
 
 /// Writes the whole entry's playlists, then `entry.json`: from then on it
 /// is complete.
-fn commit(dir: &PlainDir, entry: &Entry) -> Result<(), MediaError> {
+fn commit(dir: &PlainDir, entry: &Entry, guard: Guard<'_>) -> Result<(), MediaError> {
     for (name, text) in entry.playlists() {
-        write_whole(dir, &name, text.as_bytes(), FINAL_PATIENCE)?;
+        write_whole_guarded(dir, &name, text.as_bytes(), FINAL_PATIENCE, guard)?;
     }
     let json = serde_json::to_vec(entry).map_err(|_| MediaError::Io)?;
-    write_whole(dir, ENTRY_FILE, &json, FINAL_PATIENCE)
+    write_whole_guarded(dir, ENTRY_FILE, &json, FINAL_PATIENCE, guard)
+}
+
+/// The network switch and the token a download began with: its requests go out, and its
+/// files are put in place, only while the switch was not turned since (`switch.rs`). Each
+/// rename takes the switch's lock for itself alone, never the waits between tries.
+type Guard<'a> = Option<(&'a Switch, Token)>;
+
+/// `Err(net.switched_off)` once the switch was turned since the guard's token.
+fn still_on(guard: Guard<'_>) -> Result<(), MediaError> {
+    match guard {
+        Some((switch, token)) if !switch.still(token) => {
+            Err(MediaError::Net(NetError::SwitchedOff))
+        }
+        _ => Ok(()),
+    }
 }
 
 struct Download<'a> {
+    guard: Guard<'a>,
     fetch: &'a dyn Fetch,
     hosts: &'a [&'a str],
     caps: &'a Caps,
@@ -1398,6 +1410,7 @@ impl Download<'_> {
 
     fn text(&mut self, url: &HttpsUrl) -> Result<Vec<u8>, MediaError> {
         self.in_time()?;
+        still_on(self.guard)?;
         self.fetch
             .get(url, hls::MAX_PLAYLIST_BYTES)
             .map_err(MediaError::Net)
@@ -1436,6 +1449,7 @@ impl Download<'_> {
         init: Option<&[&[u8; 4]]>,
     ) -> Result<u64, MediaError> {
         self.in_time()?;
+        still_on(self.guard)?;
         let left = self
             .caps
             .trailer_limit(self.quality)
@@ -1493,7 +1507,7 @@ impl Download<'_> {
                 return Err(e);
             }
         };
-        replace(folder, &draft, name, REWRITE_PATIENCE)?;
+        replace_guarded(folder, &draft, name, REWRITE_PATIENCE, self.guard)?;
         self.total += n;
         Ok(n)
     }
@@ -1582,6 +1596,17 @@ fn write_whole(
     bytes: &[u8],
     patience: Duration,
 ) -> Result<(), MediaError> {
+    write_whole_guarded(dir, name, bytes, patience, None)
+}
+
+/// [`write_whole`], put in place only under `guard` ([`Guard`]).
+fn write_whole_guarded(
+    dir: &PlainDir,
+    name: &str,
+    bytes: &[u8],
+    patience: Duration,
+    guard: Guard<'_>,
+) -> Result<(), MediaError> {
     let draft = draft_of(name);
     match dir.remove_file(&draft) {
         Ok(_) | Err(PlainDirError::NotFound) => {}
@@ -1595,17 +1620,36 @@ fn write_whole(
         let _ = dir.remove_file(&draft);
         return Err(e);
     }
-    replace(dir, &draft, name, patience)
+    replace_guarded(dir, &draft, name, patience, guard)
 }
 
 /// Renames `draft` over `name` in `dir`, trying again for up to `patience` while
 /// another program reads `name` (on Windows a file open for reading cannot
 /// be renamed over; the window's FFmpeg reads its playlists again and
 /// again). The draft is removed when it does not land.
-fn replace(dir: &PlainDir, draft: &str, name: &str, patience: Duration) -> Result<(), MediaError> {
+///
+/// Under `guard` each try takes the switch's lock for the rename alone and looks at the token
+/// again; a turn ends it with `net.switched_off` (the draft removed).
+fn replace_guarded(
+    dir: &PlainDir,
+    draft: &str,
+    name: &str,
+    patience: Duration,
+    guard: Guard<'_>,
+) -> Result<(), MediaError> {
     let started = Instant::now();
     loop {
-        if dir.rename_file(draft, name).is_ok() {
+        let renamed = match guard {
+            Some((switch, token)) => {
+                let Some(renamed) = switch.publish(token, || dir.rename_file(draft, name)) else {
+                    let _ = dir.remove_file(draft);
+                    return Err(MediaError::Net(NetError::SwitchedOff));
+                };
+                renamed.is_ok()
+            }
+            None => dir.rename_file(draft, name).is_ok(),
+        };
+        if renamed {
             return Ok(());
         }
         if started.elapsed() >= patience {

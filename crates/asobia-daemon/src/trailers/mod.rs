@@ -153,7 +153,9 @@ fn remember_failure(jobs: &mut Jobs, key: String, appid: u32, wait: Duration) {
             .collect::<Vec<_>>()
     };
     let mut known = failed();
-    if known.len() >= MAX_FAILED_JOBS && !jobs.contains_key(&key) {
+    // A new failure (no entry yet, or one that replaces a running download) adds one.
+    let adds = !matches!(jobs.get(&key), Some((_, Job::Failed(..))));
+    if known.len() >= MAX_FAILED_JOBS && adds {
         known.sort();
         let over = known.len() + 1 - MAX_FAILED_JOBS;
         for (_, old) in known.into_iter().take(over) {
@@ -1646,6 +1648,9 @@ mod tests {
         for n in 0..MAX_FAILED_JOBS + 40 {
             remember_failure(&mut jobs, format!("k{n}"), 1, DOWNLOAD_RETRY_AFTER);
         }
+        // One that replaces a running download is a new failure too (Codex review).
+        jobs.insert("was-running".into(), (1, Job::Running));
+        remember_failure(&mut jobs, "was-running".into(), 1, DOWNLOAD_RETRY_AFTER);
         let failed = jobs
             .values()
             .filter(|(_, j)| matches!(j, Job::Failed(..)))
