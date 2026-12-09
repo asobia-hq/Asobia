@@ -138,6 +138,86 @@ QtObject {
         //% "d MMMM"
         return qsTrId("format.pattern.date")
     }
+    // The hero's line about the last launch: "Last played today", "Last played 3 days ago",
+    // "Last played 11 December 2025". A bare date there was a riddle (the design review
+    // 10.12.2026: a launch? a purchase?). The relative words start small inside the sentence.
+    function lastPlayedLine(seconds) {
+        let when = lastPlayed(seconds)
+        if (when === "")
+            return ""
+        const d = new Date(seconds * 1000)
+        if (when !== date(d, "none", d.getFullYear() !== new Date().getFullYear()))
+            when = when.charAt(0).toLocaleLowerCase() + when.slice(1)
+        //% "Last played %1"
+        return qsTrId("game.last_played").arg(when)
+    }
+
+    // A store's release date written as the window writes its own dates ("16 November 2004").
+    // Steam sends it as text in its own short style ("16 ноя. 2004 г.", "Nov 16, 2004",
+    // "2004年11月16日"), and beside the window's dates that was two formats on one page (the
+    // design review 10.12.2026). The day, the month (a word in the window's language or in
+    // English, or a number after a leading year) and the year are read out of it; anything
+    // else ("Coming soon", a quarter, a year alone) stays as the store wrote it.
+    // `lang`: the locale the store wrote in, when it is not the window's (a test).
+    function storeDate(text, lang) {
+        const s = String(text || "").trim()
+        const year = s.match(/(^|\D)(\d{4})(?=\D|$)/)
+        if (!year || s.length > 40)
+            return s
+        const y = Number(year[2])
+        const rest = s.slice(0, year.index + year[1].length) + " " + s.slice(year.index + year[0].length)
+        const nums = (rest.match(/\d+/g) || []).map(Number)
+        let month = -1
+        let day = -1
+        if (/^\s*\d{4}/.test(s)) {
+            // Year first (Chinese, Japanese, Korean, ISO): the month, then the day.
+            if (nums.length !== 2)
+                return s
+            month = nums[0] - 1
+            day = nums[1]
+        } else {
+            if (nums.length !== 1)
+                return s
+            day = nums[0]
+            const words = rest.toLocaleLowerCase().split(/[\d\s.,\/\-'’]+/).filter(w => w.length >= 3)
+            for (const w of words) {
+                month = monthOf(w, lang)
+                if (month >= 0)
+                    break
+            }
+        }
+        const d = new Date(y, month, day)
+        if (month < 0 || month > 11 || day < 1 || d.getMonth() !== month || d.getDate() !== day)
+            return s
+        return date(d, "none", true)
+    }
+    // The month (0-11) a word names in the window's language or in English, -1 for none: the
+    // word starts a month's name ("ноя" of "ноября", "nov" of "November"), long or short, as
+    // a date writes it or standing alone.
+    function monthOf(word, lang) {
+        for (const name of [lang || format.localeName, "en_US"]) {
+            const l = Qt.locale(name)
+            for (let m = 0; m < 12; ++m) {
+                const names = [l.monthName(m, Locale.LongFormat), l.monthName(m, Locale.ShortFormat),
+                               l.standaloneMonthName(m, Locale.LongFormat), l.standaloneMonthName(m, Locale.ShortFormat)]
+                for (const n of names) {
+                    const full = String(n).toLocaleLowerCase().replace(/\./g, "")
+                    if (full.length >= 3 && full.startsWith(word))
+                        return m
+                }
+            }
+        }
+        return -1
+    }
+
+    // A store's genre in the window's words. Steam's Russian store says "Экшены", which reads
+    // clumsy (the design review 10.12.2026): the few names that do are renamed here, the rest
+    // stay as the store wrote them.
+    function genre(name) {
+        //% "Action"
+        return name === "Экшены" ? qsTrId("game.about.genre_action") : name
+    }
+
     // A date and a time of day joined: "Today, 14:05".
     function dateTime(date, time) {
         //% "%1, %2"

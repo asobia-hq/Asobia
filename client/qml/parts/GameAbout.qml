@@ -209,7 +209,7 @@ Item {
                             : qsTrId("game.about.publisher"), value: list(pub) })
         if (info.release)
             //% "Released"
-            f.push({ label: qsTrId("game.about.release"), value: info.release })
+            f.push({ label: qsTrId("game.about.release"), value: Format.storeDate(info.release) })
         return f
     }
 
@@ -327,6 +327,10 @@ Item {
                     Accessible.ignored: true
                 }
                 Button {
+                    id: moreButton
+                    // Its label stands on the text's edge: the button's own side padding hangs
+                    // out to the left (the design review 10.12.2026: 12 px off the text).
+                    x: -leading
                     visible: about.descriptionCut || about.expanded
                     variant: "text"
                     label: about.expanded
@@ -385,10 +389,10 @@ Item {
                             onItemAdded: genresBox.made += 1
                             delegate: InfoChip {
                                 required property string modelData
-                                label: modelData
+                                label: Format.genre(modelData)
                                 width: Math.min(implicitWidth, genres.width)
                                 Accessible.role: Accessible.StaticText
-                                Accessible.name: modelData
+                                Accessible.name: label
                             }
                         }
                     }

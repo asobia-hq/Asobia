@@ -1552,6 +1552,14 @@
             <source>Show less</source>
             <translation>간략히 보기</translation>
         </message>
+        <message id="game.last_played">
+            <source>Last played %1</source>
+            <translation>마지막 플레이: %1</translation>
+        </message>
+        <message id="game.about.genre_action">
+            <source>Action</source>
+            <translation>액션</translation>
+        </message>
         <message id="game.about.more">
             <source>Show more</source>
             <translation>더 보기</translation>

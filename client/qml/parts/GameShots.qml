@@ -385,9 +385,10 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             role: "bodyLarge"
             color: Theme.contentSurfaceVariant
+            // How many there are, not where the strip stands: "9 of 22" read as "on the ninth"
+            // while the first ones showed (the design review 10.12.2026). The viewer says where.
             visible: shots.count > 1
-            //% "%1 of %2"
-            text: qsTrId("game.viewer.counter").arg(shots.current + 1).arg(shots.count)
+            text: Number(shots.count).toLocaleString(Qt.locale(Format.localeName), "f", 0)
             Accessible.role: Accessible.StaticText
             Accessible.name: text
         }
