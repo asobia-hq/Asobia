@@ -15,6 +15,8 @@ pub(crate) const CDN: &str = "https://cdn2.unrealengine.com";
 pub(crate) struct FakeEpic {
     answers: Mutex<HashMap<String, Result<Vec<u8>, NetError>>>,
     asked: Mutex<Vec<String>>,
+    /// Every answer takes this long (ms).
+    delay_ms: std::sync::atomic::AtomicU64,
 }
 
 impl FakeEpic {
@@ -30,6 +32,10 @@ impl FakeEpic {
 impl Fetch for FakeEpic {
     fn get(&self, url: &HttpsUrl, max: u64) -> Result<Vec<u8>, NetError> {
         self.asked.lock().unwrap().push(url.as_str().to_owned());
+        let delay = self.delay_ms.load(Ordering::Acquire);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
         let body = self
             .answers
             .lock()
@@ -156,6 +162,14 @@ fn ours() -> StorePageRef {
     copy("ns0001", Some("item0001"), Some("MadeUpApp"))
 }
 
+const SHOT_A: &str = "shot-a-1920x1080-1.jpg";
+const SHOT_B: &str = "shot-b-1920x1080-2.jpg";
+
+/// The id of a made-up screenshot: made from its URL.
+fn sid(name: &str) -> String {
+    format!("s{}", page::shot_number(&format!("{CDN}/{name}")))
+}
+
 fn log_of(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("logs/daemon.log")).unwrap_or_default()
 }
@@ -169,7 +183,7 @@ fn the_page_gives_text_and_screenshots_and_is_cached() {
     assert_eq!(text.developers, ["Made-Up Works"]);
     assert_eq!(text.genres, ["Puzzle"]);
     let ids: Vec<&str> = about.screenshots.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["s0", "s1"]);
+    assert_eq!(ids, [sid(SHOT_A), sid(SHOT_B)]);
     assert_eq!(
         s.fake.asked(),
         [
@@ -243,7 +257,9 @@ fn another_game_of_the_namespace_or_an_unknown_one_shows_nothing() {
     );
     assert_eq!(
         s.epic
-            .media(&other, None, "s0", MediaSize::Thumb, false, &|| false)
+            .media(&other, None, &sid(SHOT_A), MediaSize::Thumb, false, &|| {
+                false
+            })
             .unwrap_err()
             .kind,
         "rpc.invalid_params"
@@ -277,7 +293,7 @@ fn another_game_of_the_namespace_or_an_unknown_one_shows_nothing() {
 }
 
 #[test]
-fn a_failure_is_unavailable_and_remembered_and_odd_answers_are_failures() {
+fn a_failure_is_unavailable_and_remembered_and_odd_answers_show_nothing() {
     let s = setup();
     s.fake.put(
         &format!("{API}/en-US/content/products/made-up-game"),
@@ -297,7 +313,8 @@ fn a_failure_is_unavailable_and_remembered_and_odd_answers_are_failures() {
             .count()
     };
     assert_eq!(pages(&s), 1);
-    // A body that is not the API's shape (and one nested past serde's limit): a failure too.
+    // A body that is not the API's shape (and one nested past serde's limit): nothing to
+    // show, an empty About (Codex review 9), asked again after 10 minutes.
     for body in [
         b"<html>busy</html>".to_vec(),
         format!("{}{}", "[".repeat(10_000), "]".repeat(10_000)).into_bytes(),
@@ -308,19 +325,21 @@ fn a_failure_is_unavailable_and_remembered_and_odd_answers_are_failures() {
             Ok(body),
         );
         assert_eq!(
-            s.epic.about(&ours(), None, &|| false).unwrap_err().kind,
-            "net.unavailable"
+            s.epic.about(&ours(), None, &|| false).unwrap(),
+            EpicAbout::default()
         );
+        s.epic.about(&ours(), None, &|| false).unwrap();
+        assert_eq!(pages(&s), 1, "remembered");
     }
-    // A map that is not one: unavailable, no page asked.
+    // A map that is not one: nothing to show, no page asked.
     let s = setup();
     s.fake.put(
         &format!("{API}/content/productmapping"),
         Ok(b"[1,2]".to_vec()),
     );
     assert_eq!(
-        s.epic.about(&ours(), None, &|| false).unwrap_err().kind,
-        "net.unavailable"
+        s.epic.about(&ours(), None, &|| false).unwrap(),
+        EpicAbout::default()
     );
     assert_eq!(pages(&s), 0);
 }
@@ -335,7 +354,14 @@ fn with_the_network_off_only_the_cache_answers() {
     );
     assert_eq!(
         s.epic
-            .media(&ours(), None, "s0", MediaSize::Thumb, false, &|| false)
+            .media(
+                &ours(),
+                None,
+                &sid(SHOT_A),
+                MediaSize::Thumb,
+                false,
+                &|| false
+            )
             .unwrap_err()
             .kind,
         "net.unavailable"
@@ -346,7 +372,14 @@ fn with_the_network_off_only_the_cache_answers() {
     s.epic.about(&ours(), None, &|| false).unwrap();
     let thumb = s
         .epic
-        .media(&ours(), None, "s0", MediaSize::Thumb, false, &|| false)
+        .media(
+            &ours(),
+            None,
+            &sid(SHOT_A),
+            MediaSize::Thumb,
+            false,
+            &|| false,
+        )
         .unwrap();
     s.online.store(false, Ordering::Release);
     let asked = s.fake.asked().len();
@@ -360,13 +393,22 @@ fn with_the_network_off_only_the_cache_answers() {
     );
     assert_eq!(
         s.epic
-            .media(&ours(), None, "s0", MediaSize::Thumb, false, &|| false)
+            .media(
+                &ours(),
+                None,
+                &sid(SHOT_A),
+                MediaSize::Thumb,
+                false,
+                &|| false
+            )
             .unwrap(),
         thumb
     );
     assert_eq!(
         s.epic
-            .media(&ours(), None, "s1", MediaSize::Full, false, &|| false)
+            .media(&ours(), None, &sid(SHOT_B), MediaSize::Full, false, &|| {
+                false
+            })
             .unwrap_err()
             .kind,
         "net.unavailable"
@@ -379,11 +421,20 @@ fn screenshots_are_local_files_found_by_id_only() {
     let s = setup();
     let thumb = s
         .epic
-        .media(&ours(), None, "s1", MediaSize::Thumb, false, &|| false)
+        .media(
+            &ours(),
+            None,
+            &sid(SHOT_B),
+            MediaSize::Thumb,
+            false,
+            &|| false,
+        )
         .unwrap();
     let full = s
         .epic
-        .media(&ours(), None, "s1", MediaSize::Full, false, &|| false)
+        .media(&ours(), None, &sid(SHOT_B), MediaSize::Full, false, &|| {
+            false
+        })
         .unwrap();
     assert_ne!(thumb, full);
     for path in [&thumb, &full] {
@@ -393,8 +444,13 @@ fn screenshots_are_local_files_found_by_id_only() {
     assert!(s.fake.asked().contains(&format!(
         "{CDN}/shot-b-1920x1080-2.jpg?resize=1&w=640&quality=medium"
     )));
+    let near = format!(
+        "s{}",
+        page::shot_number(&format!("{CDN}/{SHOT_A}")).wrapping_add(1)
+    );
     for id in [
-        "s2",
+        near.as_str(),
+        "s0",
         "s01",
         "t0",
         "m0",
@@ -513,10 +569,10 @@ fn a_cache_file_that_was_changed_is_checked_again() {
     std::fs::create_dir_all(&folder).unwrap();
     let now = unix_now();
     // A map that points a namespace at a path, and a page with a foreign picture.
-    let forged_map = json!({"v": 1, "fetched_at": now, "ok": true,
+    let forged_map = json!({"v": 2, "fetched_at": now,
         "map": {"ns0001": "made-up-game", "ns0005": "../../x"}});
     std::fs::write(folder.join("productmapping.json"), forged_map.to_string()).unwrap();
-    let forged_page = json!({"v": 1, "fetched_at": now, "kind": "page", "page": {
+    let forged_page = json!({"v": 2, "fetched_at": now, "kind": "page", "page": {
         "keys": {}, "shots": [{"n": 0, "url": "https://evil.test/a.jpg"},
                               {"n": 1, "url": format!("{CDN}/ok.jpg")}],
         "logo": "https://evil.test/logo.png"}});
@@ -527,7 +583,8 @@ fn a_cache_file_that_was_changed_is_checked_again() {
     .unwrap();
     let about = s.epic.about(&ours(), None, &|| false).unwrap();
     let ids: Vec<&str> = about.screenshots.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["s1"]);
+    // The number in the file is not believed: it is the URL's.
+    assert_eq!(ids, [sid("ok.jpg")]);
     assert_eq!(
         s.epic
             .about(&copy("ns0005", None, None), None, &|| false)
@@ -535,4 +592,236 @@ fn a_cache_file_that_was_changed_is_checked_again() {
         EpicAbout::default()
     );
     assert!(s.fake.asked().is_empty(), "{:?}", s.fake.asked());
+}
+
+fn fresh_store(s: &Setup) -> Arc<EpicStore> {
+    let log = Arc::new(Log::open(s.dir.path(), false));
+    Arc::new(EpicStore::new(
+        s.fake.clone(),
+        s.online.clone(),
+        Some(s.dir.path()),
+        log,
+    ))
+}
+
+fn count(s: &Setup, part: &str) -> usize {
+    s.fake.asked().iter().filter(|u| u.contains(part)).count()
+}
+
+/// Red team M1: a map past its day still names the products while the switch is off, and a
+/// refresh that fails keeps the good map (in memory and on disk) instead of hiding every page.
+#[test]
+fn an_old_map_still_serves_offline_and_a_failed_refresh_keeps_it() {
+    let s = setup();
+    s.epic.about(&ours(), None, &|| false).unwrap();
+    // The map's file made two days old; a new run reads it.
+    let file = s.dir.path().join("cache/epic-store/productmapping.json");
+    let mut map: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    map["fetched_at"] = json!(unix_now() - 2 * 24 * 3600);
+    std::fs::write(&file, map.to_string()).unwrap();
+    let again = fresh_store(&s);
+    s.online.store(false, Ordering::Release);
+    assert!(
+        again
+            .about(&ours(), None, &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+    // On again, and the store fails: the old map still names the product.
+    s.online.store(true, Ordering::Release);
+    s.fake.put(
+        &format!("{API}/content/productmapping"),
+        Err(NetError::Timeout),
+    );
+    for _ in 0..3 {
+        assert!(
+            again
+                .about(&ours(), None, &|| false)
+                .unwrap()
+                .about
+                .is_some()
+        );
+    }
+    assert_eq!(count(&s, "productmapping"), 2, "the failure is remembered");
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept["map"]["ns0001"], json!("made-up-game"));
+}
+
+#[test]
+fn a_refusal_of_the_switch_is_never_remembered() {
+    let s = setup();
+    s.fake.put(
+        &format!("{API}/en-US/content/products/made-up-game"),
+        Err(NetError::SwitchedOff),
+    );
+    assert_eq!(
+        s.epic.about(&ours(), None, &|| false).unwrap_err().kind,
+        "net.unavailable"
+    );
+    s.fake.put(
+        &format!("{API}/en-US/content/products/made-up-game"),
+        Ok(product("item0001", "MadeUpApp", "logo.png")),
+    );
+    assert!(
+        s.epic
+            .about(&ours(), None, &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+    assert!(!s.dir.path().join("cache/epic-store").join("x").exists());
+    // The map too.
+    let s = setup();
+    s.fake.put(
+        &format!("{API}/content/productmapping"),
+        Err(NetError::SwitchedOff),
+    );
+    assert!(s.epic.about(&ours(), None, &|| false).is_err());
+    s.fake
+        .put(&format!("{API}/content/productmapping"), Ok(mapping()));
+    assert!(
+        s.epic
+            .about(&ours(), None, &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+}
+
+/// Codex review 1: many games' logos on a cold cache make one worker and a short line, not a
+/// thread each.
+#[test]
+fn logos_wait_in_one_short_line_for_one_worker() {
+    let s = setup();
+    s.fake.delay_ms.store(100, Ordering::Release);
+    for n in 0..200 {
+        assert_eq!(s.epic.logo(&copy(&format!("ns{n}"), None, None)), None);
+        // The same namespace again: not put twice.
+        assert_eq!(s.epic.logo(&copy(&format!("ns{n}"), None, None)), None);
+    }
+    {
+        let queue = lock(&s.epic.queue);
+        assert!(queue.running);
+        assert!(queue.jobs.len() <= MAX_QUEUE, "{}", queue.jobs.len());
+        assert!(queue.names.len() <= MAX_QUEUE + 1);
+    }
+    s.fake.delay_ms.store(0, Ordering::Release);
+    assert!(until(|| {
+        let queue = lock(&s.epic.queue);
+        !queue.running && queue.jobs.is_empty() && queue.names.is_empty()
+    }));
+    // The map was asked once (then kept), never once per game.
+    assert_eq!(count(&s, "productmapping"), 1);
+}
+
+/// Red team L1, Codex 7: the logo comes from a page kept in any language, and the window's
+/// last language is kept across runs.
+#[test]
+fn the_logo_comes_from_a_page_in_any_language_and_the_language_is_kept() {
+    let s = setup();
+    s.fake.put(
+        &format!("{API}/ru/content/products/made-up-game"),
+        Ok(product(
+            "item0001",
+            "MadeUpApp",
+            "made-up-logo-2000x647-1.png",
+        )),
+    );
+    s.epic.about(&ours(), Some("ru"), &|| false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(s.dir.path().join("cache/epic-store/last-locale.txt")).unwrap(),
+        "ru"
+    );
+    let again = fresh_store(&s);
+    assert_eq!(*lock(&again.last_locale), "ru");
+    // A run whose window spoke English last, with only the Russian page kept: no English
+    // page is asked for the logo.
+    std::fs::write(
+        s.dir.path().join("cache/epic-store/last-locale.txt"),
+        "en-US",
+    )
+    .unwrap();
+    let english = fresh_store(&s);
+    assert_eq!(english.logo(&ours()), None);
+    assert!(until(|| english.logo(&ours()).is_some()));
+    assert_eq!(count(&s, "/en-US/"), 0, "{:?}", s.fake.asked());
+}
+
+/// Red team L2: a page read from its file is kept in memory, not read again.
+#[test]
+fn a_page_read_from_its_file_is_kept_in_memory() {
+    let s = setup();
+    s.epic.about(&ours(), None, &|| false).unwrap();
+    let again = fresh_store(&s);
+    assert!(
+        again
+            .about(&ours(), None, &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+    std::fs::remove_file(
+        s.dir
+            .path()
+            .join("cache/epic-store/made-up-game-en-US.json"),
+    )
+    .unwrap();
+    assert!(
+        again
+            .about(&ours(), None, &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+    assert_eq!(count(&s, "/products/"), 1);
+}
+
+/// Codex review 8: a map just under the network's cap is written and read back.
+#[test]
+fn a_map_at_the_network_cap_is_read_back_from_its_file() {
+    let s = setup();
+    let mut map = serde_json::Map::new();
+    let mut size = 2;
+    let mut n = 0;
+    while size < MAX_MAPPING_BYTES as usize - 200 {
+        let (k, v) = (
+            format!("ns{n:06}"),
+            format!("product-{n:06}-{}", "x".repeat(40)),
+        );
+        size += k.len() + v.len() + 6;
+        map.insert(k, json!(v));
+        n += 1;
+    }
+    map.insert("ns0001".into(), json!("made-up-game"));
+    let body = Value::Object(map).to_string().into_bytes();
+    assert!(body.len() as u64 <= MAX_MAPPING_BYTES, "{}", body.len());
+    s.fake
+        .put(&format!("{API}/content/productmapping"), Ok(body));
+    s.epic.about(&ours(), None, &|| false).unwrap();
+    let again = fresh_store(&s);
+    s.online.store(false, Ordering::Release);
+    assert!(
+        again
+            .about(&ours(), None, &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+}
+
+#[test]
+fn a_page_whose_answer_names_another_namespace_shows_nothing() {
+    let s = setup();
+    let mut value: Value =
+        serde_json::from_slice(&product("item0001", "MadeUpApp", "l.png")).unwrap();
+    value["namespace"] = json!("ns0002");
+    s.fake.put(
+        &format!("{API}/en-US/content/products/made-up-game"),
+        Ok(value.to_string().into_bytes()),
+    );
+    assert_eq!(
+        s.epic.about(&ours(), None, &|| false).unwrap(),
+        EpicAbout::default()
+    );
 }

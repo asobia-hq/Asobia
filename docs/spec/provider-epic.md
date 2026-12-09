@@ -123,7 +123,8 @@ with its type checked: a field of the wrong type is treated as missing.
 | `bIsIncompleteInstall`, `bNeedsValidation` | `InstallState::Incomplete` |
 | `MainGameAppName` | for DLC: `flags.parent` |
 | `AppCategories`, `CompatibleApps`, `bIsFab` | `kind` (below) |
-| `LaunchExecutable`, `CatalogNamespace`, `CatalogItemId` | not in a copy record; kept in `InstalledGame` (`EpicProvider::list_installed`). The catalog ids are needed for the launch URL |
+| `CatalogNamespace`, `CatalogItemId` | `store_page` of a playable entry (with the `AppName`; below, "Store page keys"); also kept in `InstalledGame` (`EpicProvider::list_installed`): the launch URL needs them |
+| `LaunchExecutable` | not in a copy record; kept in `InstalledGame` |
 
 Not in any record: `anti_cheat` stays unknown (no manifest field says),
 `cloud` is empty (nothing local says whether Epic syncs saves), there are

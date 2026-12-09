@@ -1039,8 +1039,10 @@ turns an id into a local file the window only reads.
 **Epic store page** (no new protocol: the same methods and answers). A game
 with an Epic copy and no Steam copy gets its About tab and its logo from the
 Epic store's public content API, which needs no sign-in. A game with a Steam
-copy keeps Steam's, unchanged. The API is not an official one: any failure
-or unexpected shape is "nothing to show" for that part, never a broken page.
+copy keeps Steam's, unchanged. The API is not an official one: an answer of
+an unexpected shape is "nothing to show" (an empty About, asked again after
+10 minutes), a failure of the network `net.unavailable` (also remembered 10
+minutes), never a broken page.
 The store's GraphQL is behind a bot check and is never used, nor worked
 around.
 
@@ -1048,19 +1050,24 @@ around.
    page": the manifest's namespace, item id and app name). The store's map
    of namespaces to products,
    `GET https://store-content-ipv4.ak.epicgames.com/api/content/productmapping`
-   (some 70 KB, at most 1 MiB read, only plain entries kept), names the
-   product; its page is
+   (some 70 KB, at most 1 MiB read, only plain entries kept; its file is
+   bounded by the same size plus 4 KiB when written and when read, so what
+   is written reads back), names the product; its page is
    `GET https://store-content-ipv4.ak.epicgames.com/api/<locale>/content/products/<product>`
    (at most 2 MiB). `lang` picks the locale through the same reading as
    Steam's language: `ru`, `de`, `fr`, `ja`, `ko`, `zh-CN`, `zh-Hant`,
    `es-ES`, `es-MX` (the Latin American regions), `pt-BR` (every `pt`),
    else `en-US`. The tag itself never goes into the URL.
 2. **This game's page only.** The answer's entry whose `_slug` is `home`
-   (not always the first). Its `item` may name a namespace, a catalog id and
-   an app name (often all empty): a page that names another namespace, or
-   names an item id or an app name of which neither is the copy's, is
-   another game's (one namespace may hold several games) and nothing is
-   shown. A page that names neither is taken on the namespace.
+   (not always the first). The answer names its namespace at its top, and
+   the page's `item` may name a namespace, a catalog id and an app name
+   (often all empty): an answer or page that names another namespace, or a
+   page that names an item id or an app name of which neither is the copy's,
+   is another game's (one namespace may hold several games) and nothing is
+   shown. A page that names neither is taken on the namespace. One of these
+   fields of another type than text (or an `item` that is no object) is
+   taken as naming another game, never as missing; `null` and `""` are
+   missing.
 3. **The text.** `about.shortDescription` (else `about.description`, whose
    Markdown is made plain: headings lose their `#`, a link keeps its text, a
    picture goes) is the `description`; `meta.developer` and
@@ -1075,8 +1082,14 @@ around.
 4. **Screenshots.** `gallery.galleryImages[].src`, then the stills of the
    carousel's videos (the `thumbnail` output of the video's recipes, a JSON
    text inside the answer, read only up to 64 KiB) or the carousel item's own
-   picture, each URL once, at most 30, as `s<n>` in that order; `w` and `h`
-   from the file name (`...-1920x1080-....jpg`). Only `https` URLs on
+   picture, each URL once, at most 30, in that order. The id `s<n>` is made
+   from the picture's URL (`n` is the first four bytes of its BLAKE3), so an
+   id names the same picture also after the page changed (a picture the
+   store put in front moves no other id), and an id whose picture left the
+   page is `rpc.invalid_params`. (Steam's ids are the store's own numbers,
+   which in practice count from 0 in the answer's order: the same change on
+   Steam's side would move them; not changed here.) `w` and `h` come from
+   the file name (`...-1920x1080-....jpg`). Only `https` URLs on
    `cdn2.unrealengine.com` with no query are kept. `game.media` gives the
    full picture, or for `thumb` the store host's own resize of it
    (`?resize=1&w=640&quality=medium`, some 30 to 60 KB), with the loader,
@@ -1099,17 +1112,41 @@ around.
    waits for the network. When it is not there (and the switch is on), the
    page and the picture are fetched in the background, and the next
    `game.get` (the next opening of the page) has it. The page looked in is
-   the one of the language the window last asked `game.about` in (English
-   before that).
+   any already kept for the product, in the language the window last asked
+   `game.about` in first, then English, then the others; with none, it is
+   fetched in that last language (kept across runs in
+   `cache/epic-store/last-locale.txt`, English before the first ask). The
+   background work is one worker with a line of at most 64 namespaces (one
+   entry each; more asks are dropped and come again with the next
+   `game.get`), so a cold cache over a big library makes one thread, not one
+   per game.
 7. **Limits and cache.** The same network switch, a rate limit of its own
    (a burst of 4, then one every 1.5 s), one request per thing asked at a
-   time. `cache/epic-store/productmapping.json` is used for a day (a
-   failure 10 minutes), `cache/epic-store/<product>-<locale>.json` for 14
-   days (a product with no page or nothing to show 1 day, a 404 too; a
-   failure 10 minutes); both are checked again when read. With the switch
-   off only what is in the cache is given (`game.about`: else `{}`;
-   `game.media`: else `net.unavailable`), and nothing is asked. The log
-   names no game, product, URL or text.
+   time. `cache/epic-store/<product>-<locale>.json` is used for 14 days (a
+   product with no page or nothing to show 1 day, a 404 too; an answer of
+   another shape or a failure 10 minutes); kept in memory too once read.
+   `cache/epic-store/productmapping.json` is the last map fetched whole:
+   asked for again after a day, but never replaced by a failure: while a
+   new one cannot be had (the switch off, a failure remembered 10 minutes in
+   memory, the rate limit) the last good map, of any age, still names the
+   products. Every file is checked again when read. The folder is opened by
+   handle, `cache` and `epic-store` each refused when a link or junction,
+   and every read, draft, rename and delete goes relative to it (as
+   `cache/steam-media`). It holds at most 1024 answers and 16 MiB: at start
+   and every 64 writes, answers older than 15 days and dead drafts go, then
+   the oldest answers while over (the map and the language file stay).
+   With the switch off only what is in the cache is given (`game.about`:
+   else `{}`; `game.media`: else `net.unavailable`), and nothing is asked.
+   A request the switch refused, or that ran while it was turned (off, or
+   off and on again: `net.switched_off`, the same for every download behind
+   the switch, Steam's text, pictures and trailers included), is cut at its
+   next piece of body, its result is thrown away and nothing is remembered
+   of it. The log names no game, product, URL or text.
+8. **Not in the trailers' cache figures.** `cache/epic-media/` (256 MiB at
+   most, trimmed by itself) is, like `cache/steam-media/`, a store picture
+   cache: `trailers.cache.get` does not count it and `trailers.cache.clear`
+   does not empty it (the window says "downloaded trailers" there, and the
+   pictures may be on screen).
 
 **Trailer quality** (1.10, feature `trailer_quality`). The quality is
 the tallest picture the daemon takes: `"480"`, `"720"` or `"1080"` lines.

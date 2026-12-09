@@ -78,6 +78,10 @@ const THUMB_QUERY: &str = "?resize=1&w=640&quality=medium";
 /// The page's own keys, to tell whether it is about a copy's game (see [`Page::is_for`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageKeys {
+    /// The answer's own `namespace`, at its top (the product's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_namespace: Option<String>,
+    /// The `home` page's `item.namespace`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,7 +90,8 @@ pub struct PageKeys {
     pub app_name: Option<String>,
 }
 
-/// A screenshot as kept: its number (the id `s<n>`), its URL and the size its file name says.
+/// A screenshot as kept: its number (the id `s<n>`, made from its URL: [`shot_number`]), its
+/// URL and the size its file name says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shot {
     pub n: u32,
@@ -111,13 +116,16 @@ pub struct Page {
 }
 
 impl Page {
-    /// Whether this page is about the game of a copy with these keys: the page names no
-    /// namespace or the copy's, and when it names an item id or an app name, one of them is
-    /// the copy's (one namespace may hold several games, Fortnite's `fn` does). A page that
-    /// names neither is taken on the namespace alone.
+    /// Whether this page is about the game of a copy with these keys: the answer's own
+    /// namespace and its page's name none or the copy's, and when the page names an item id
+    /// or an app name, one of them is the copy's (one namespace may hold several games,
+    /// Fortnite's `fn` does). A page that names neither is taken on the namespace alone. A
+    /// key of the wrong type was kept as [`FOREIGN_KEY`], so it never matches (Codex review
+    /// 3, red team L3).
     pub fn is_for(&self, namespace: &str, item_id: Option<&str>, app_name: Option<&str>) -> bool {
         let keys = &self.keys;
-        if keys.namespace.as_deref().is_some_and(|ns| ns != namespace) {
+        let other = |ns: &Option<String>| ns.as_deref().is_some_and(|ns| ns != namespace);
+        if other(&keys.product_namespace) || other(&keys.namespace) {
             return false;
         }
         if keys.item_id.is_none() && keys.app_name.is_none() {
@@ -162,19 +170,22 @@ impl Page {
         let shots = self
             .shots
             .into_iter()
-            .filter(|s| seen.insert(s.n))
             .filter_map(|s| {
+                let url = picture_url(&s.url)?;
+                // The number is the URL's, whatever the file says.
                 Some(Shot {
-                    url: picture_url(&s.url)?,
+                    n: shot_number(&url),
+                    url,
                     w: s.w.filter(|w| (1..=MAX_SIDE).contains(w)),
                     h: s.h.filter(|h| (1..=MAX_SIDE).contains(h)),
-                    ..s
                 })
             })
+            .filter(|s| seen.insert(s.n))
             .take(MAX_SCREENSHOTS)
             .collect();
         Self {
             keys: PageKeys {
+                product_namespace: self.keys.product_namespace.map(key_of),
                 namespace: self.keys.namespace.map(key_of),
                 item_id: self.keys.item_id.map(key_of),
                 app_name: self.keys.app_name.map(key_of),
@@ -198,11 +209,21 @@ pub fn logo_shape_ok(size: Option<(u32, u32)>) -> bool {
     size.is_none_or(|(w, h)| f64::from(w) >= f64::from(h) * LOGO_MIN_RATIO)
 }
 
-/// A product page's answer read; `None` when it is not the API's shape (a failure),
-/// `Some(None)` when it has no `home` page or nothing to show.
+/// The number of a screenshot: the first four bytes of its URL's BLAKE3, so `s<n>` names the
+/// same picture whatever the page put before it (Codex review 4: by position, a picture the
+/// store inserted at the front made `s0` another picture between two answers).
+pub fn shot_number(url: &str) -> u32 {
+    let hash = blake3::hash(url.as_bytes());
+    let b = hash.as_bytes();
+    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+}
+
+/// A product page's answer read; `None` when it is not the API's shape, `Some(None)` when
+/// it has no `home` page or nothing to show.
 pub fn page_of(body: &[u8], english: bool) -> Option<Option<Page>> {
     let value: Value = serde_json::from_slice(body).ok()?;
-    let pages = value.as_object()?.get("pages")?.as_array()?;
+    let top = value.as_object()?;
+    let pages = top.get("pages")?.as_array()?;
     let Some(home) = pages
         .iter()
         .take(MAX_PAGES)
@@ -214,15 +235,19 @@ pub fn page_of(body: &[u8], english: bool) -> Option<Option<Page>> {
     let Some(data) = home.get("data").and_then(Value::as_object) else {
         return Some(None);
     };
-    let item = home.get("item").and_then(Value::as_object);
-    let key = |name: &str| {
-        item.and_then(|i| i.get(name))
-            .and_then(Value::as_str)
-            .filter(|k| !k.is_empty())
-            .map(str::to_owned)
-            .map(key_of)
+    // An item that is not an object names foreign keys: the page is no copy's.
+    let item = match home.get("item") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(item)) => Some(Ok(item)),
+        Some(_) => Some(Err(())),
+    };
+    let key = |name: &str| match item {
+        None => None,
+        Some(Err(())) => Some(FOREIGN_KEY.to_owned()),
+        Some(Ok(item)) => identity(item.get(name)),
     };
     let keys = PageKeys {
+        product_namespace: identity(top.get("namespace")),
         namespace: key("namespace"),
         item_id: key("catalogId"),
         app_name: key("appName"),
@@ -259,6 +284,18 @@ fn strings<'a>(map: Option<&'a Map<String, Value>>, key: &str, cap: usize) -> Ve
         .and_then(Value::as_array)
         .map(|a| a.iter().take(cap * 4).filter_map(Value::as_str).collect())
         .unwrap_or_default()
+}
+
+/// An identity field of the answer: none when it is missing, null or empty; [`FOREIGN_KEY`]
+/// when it is of another type than text (never "missing": a page that says something odd
+/// about whose it is, is no copy's).
+fn identity(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null => None,
+        Value::String(k) if k.is_empty() => None,
+        Value::String(k) => Some(key_of(k.clone())),
+        _ => Some(FOREIGN_KEY.to_owned()),
+    }
 }
 
 /// A key of the page's item: itself when it is a plain id, else [`FOREIGN_KEY`].
@@ -444,13 +481,13 @@ fn shots_of(data: &Map<String, Value>) -> Vec<Shot> {
         .map(str::to_owned)
         .chain(carousel)
         .filter_map(|raw| picture_url(&raw))
-        .filter(|url| seen.insert(url.clone()))
+        // Each URL once; two URLs of one number (a clash of four bytes): the first.
+        .filter(|url| seen.insert(shot_number(url)))
         .take(MAX_SCREENSHOTS)
-        .enumerate()
-        .map(|(n, url)| {
+        .map(|url| {
             let (w, h) = size_of_name(&url).map_or((None, None), |(w, h)| (Some(w), Some(h)));
             Shot {
-                n: n as u32,
+                n: shot_number(&url),
                 url,
                 w,
                 h,

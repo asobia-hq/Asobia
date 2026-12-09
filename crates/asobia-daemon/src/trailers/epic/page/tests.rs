@@ -82,6 +82,7 @@ fn a_made_up_page_gives_text_screenshots_and_a_logo() {
     assert_eq!(
         page.keys,
         PageKeys {
+            product_namespace: Some("ns0001".into()),
             namespace: Some("ns0001".into()),
             item_id: Some("item0001".into()),
             app_name: Some("MadeUpApp".into()),
@@ -120,7 +121,8 @@ fn a_made_up_page_gives_text_screenshots_and_a_logo() {
         ]
     );
     let refs = page.refs();
-    assert_eq!(refs[1].id, "s1");
+    let id_of = |name: &str| format!("s{}", shot_number(&format!("{CDN}/{name}")));
+    assert_eq!(refs[1].id, id_of("shot-01-2560x1080-0a1b2d.png"));
     assert_eq!((refs[1].w, refs[1].h), (Some(2560), Some(1080)));
     assert_eq!((refs[2].w, refs[2].h), (None, None));
     // Nothing the window gets names a host or a path.
@@ -134,12 +136,14 @@ fn a_made_up_page_gives_text_screenshots_and_a_logo() {
         format!("{CDN}/made-up-logo-2000x647-123.png")
     );
     // The thumbnail is the store's own resize of the same picture.
-    let full = page.shot_url(0).unwrap();
+    let full = page
+        .shot_url(shot_number(&format!("{CDN}/shot-00-1920x1080-0a1b2c.jpg")))
+        .unwrap();
     assert_eq!(
         thumb_url(&full).unwrap().as_str(),
         format!("{CDN}/shot-00-1920x1080-0a1b2c.jpg?resize=1&w=640&quality=medium")
     );
-    assert!(page.shot_url(5).is_none());
+    assert!(page.shot_url(0).is_none() && page.shot_url(5).is_none());
 }
 
 #[test]
@@ -177,6 +181,7 @@ fn a_page_of_one_namespace_is_matched_by_its_item_or_app() {
     assert!(!page.is_for("ns0002", Some("item0001"), Some("MadeUpApp")));
     // A page that names no item is taken on the namespace.
     let mut value = product();
+    value["namespace"] = json!("");
     value["pages"][1]["item"] = json!({"catalogId": "", "appName": "", "namespace": ""});
     let page = parse(&value, true).unwrap().unwrap();
     assert!(page.is_for("ns0001", None, None));
@@ -187,6 +192,72 @@ fn a_page_of_one_namespace_is_matched_by_its_item_or_app() {
     let page = parse(&value, true).unwrap().unwrap();
     assert_eq!(page.keys.item_id.as_deref(), Some("?"));
     assert!(!page.is_for("ns0001", Some("item0001"), Some("MadeUpApp")));
+    // Codex review 3, red team L3: the answer's own namespace names another product; an
+    // identity of the wrong type; an item that is no object.
+    let mut value = product();
+    value["namespace"] = json!("ns0002");
+    let page = parse(&value, true).unwrap().unwrap();
+    assert!(!page.is_for("ns0001", Some("item0001"), Some("MadeUpApp")));
+    for odd in [json!(7), json!(["ns0001"]), json!({"a": 1}), json!(true)] {
+        let mut value = product();
+        value["namespace"] = odd.clone();
+        let page = parse(&value, true).unwrap().unwrap();
+        assert!(
+            !page.is_for("ns0001", Some("item0001"), Some("MadeUpApp")),
+            "{odd}"
+        );
+        let mut value = product();
+        value["pages"][1]["item"]["catalogId"] = odd.clone();
+        value["pages"][1]["item"]["appName"] = json!(null);
+        let page = parse(&value, true).unwrap().unwrap();
+        assert!(
+            !page.is_for("ns0001", Some("item0001"), Some("MadeUpApp")),
+            "{odd}"
+        );
+        // An item that is no object (an object without the keys names nothing).
+        if !odd.is_object() {
+            let mut value = product();
+            value["pages"][1]["item"] = odd.clone();
+            let page = parse(&value, true).unwrap().unwrap();
+            assert!(
+                !page.is_for("ns0001", Some("item0001"), Some("MadeUpApp")),
+                "{odd}"
+            );
+        }
+    }
+    // Null is no value: taken as missing.
+    let mut value = product();
+    value["namespace"] = json!(null);
+    value["pages"][1]["item"] = json!(null);
+    let page = parse(&value, true).unwrap().unwrap();
+    assert!(page.is_for("ns0001", None, None));
+}
+
+/// Codex review 4: a picture the store puts in front does not change what the others' ids
+/// name.
+#[test]
+fn screenshot_ids_follow_the_picture_not_its_place() {
+    let before = parse(&product(), true).unwrap().unwrap();
+    let mut value = product();
+    let shots = home_data(&mut value)["gallery"]["galleryImages"]
+        .as_array_mut()
+        .unwrap();
+    shots.insert(
+        0,
+        json!({"src": format!("{CDN}/new-first-1920x1080-9.jpg")}),
+    );
+    let after = parse(&value, true).unwrap().unwrap();
+    for shot in &before.shots {
+        assert_eq!(after.shot_url(shot.n).unwrap().as_str(), shot.url);
+    }
+    assert_eq!(after.shots.len(), before.shots.len() + 1);
+    assert_eq!(
+        after.refs()[0].id,
+        format!(
+            "s{}",
+            shot_number(&format!("{CDN}/new-first-1920x1080-9.jpg"))
+        )
+    );
 }
 
 #[test]
@@ -354,6 +425,7 @@ fn a_hostile_page_yields_no_data_and_no_crash() {
 fn a_changed_cache_entry_is_checked_again() {
     let tampered = Page {
         keys: PageKeys {
+            product_namespace: None,
             namespace: Some("a/b".into()),
             item_id: None,
             app_name: None,
@@ -390,7 +462,9 @@ fn a_changed_cache_entry_is_checked_again() {
     let about = tampered.about.unwrap();
     assert!(about.description.unwrap().starts_with("abcx"));
     assert_eq!(about.developers.len(), MAX_LIST_ITEMS);
-    assert_eq!(tampered.shots.len(), 1);
+    // Two good URLs, each its own number whatever the file said.
+    assert_eq!(tampered.shots.len(), 2);
+    assert_eq!(tampered.shots[0].n, shot_number(&format!("{CDN}/b.jpg")));
     assert_eq!((tampered.shots[0].w, tampered.shots[0].h), (None, None));
     assert_eq!(tampered.logo, None);
 }

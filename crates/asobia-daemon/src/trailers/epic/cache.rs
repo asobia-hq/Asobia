@@ -1,0 +1,256 @@
+//! The Epic store page's cache of answers: `cache/epic-store/` under the data folder.
+//!
+//! **No way out of the folder.** `cache` and `epic-store` are opened one by one by handle
+//! ([`PlainDir`]), each refused when it is a link or junction, and every read, draft, rename
+//! and delete goes relative to that open folder (as the picture cache does): a folder swapped
+//! for a link after the check is still the folder that was checked, and a junction to a
+//! network share is never followed (Codex review 5, 10.12.2026).
+//!
+//! **Bounded.** At most [`MAX_FILES`] answers and [`MAX_BYTES`] in all; an answer older than
+//! [`STALE_AFTER`] is taken away (the freshest an answer is kept is 14 days), then the oldest
+//! ones while over a bound (Codex review 6). The map of products and the window's last
+//! language are kept whatever their age: they are what an offline start lives on. Only the
+//! daemon's own names are ever deleted.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use asobia_platform::plain_dir::{EntryKind, PlainDir, PlainDirError};
+
+/// The folder of the cache, under the data folder.
+pub const FOLDER: [&str; 2] = ["cache", "epic-store"];
+
+/// The map of products' file, and the window's last language's.
+pub const MAPPING_FILE: &str = "productmapping.json";
+pub const LOCALE_FILE: &str = "last-locale.txt";
+
+/// The most answers kept, and their bytes in all.
+pub const MAX_FILES: usize = 1024;
+pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// An answer this old is no use any more (pages are kept 14 days at most).
+pub const STALE_AFTER: Duration = Duration::from_secs(15 * 24 * 3600);
+/// A draft this old is a leftover of a write that died.
+const STALE_DRAFT: Duration = Duration::from_secs(10 * 60);
+/// The most entries listed when the folder is trimmed.
+const MAX_LISTED: usize = 8 * MAX_FILES;
+
+/// The cache folder of one daemon run.
+pub struct JsonCache {
+    data_dir: PathBuf,
+}
+
+impl JsonCache {
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
+            data_dir: data_dir.to_path_buf(),
+        }
+    }
+
+    fn folder(&self, create: bool) -> Result<PlainDir, PlainDirError> {
+        if create {
+            PlainDir::create_beneath(&self.data_dir, &FOLDER)
+        } else {
+            PlainDir::open_beneath(&self.data_dir, &FOLDER)
+        }
+    }
+
+    /// The file `name`, read whole when it is a plain file of at most `max` bytes.
+    pub fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {
+        let file = self.folder(false).ok()?.open_file(name).ok()?;
+        let mut bytes = Vec::new();
+        file.take(max + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= max).then_some(bytes)
+    }
+
+    /// Writes `bytes` as `name` whole: a new draft (a leftover one, even a hard link to
+    /// another file, is taken away first, never written through), renamed over the old file.
+    pub fn write(&self, name: &str, bytes: &[u8]) -> Result<(), PlainDirError> {
+        let dir = self.folder(true)?;
+        let draft = format!("{name}.draft");
+        match dir.remove_file(&draft) {
+            Ok(_) | Err(PlainDirError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+        let written = dir.create_new_file(&draft).and_then(|mut file| {
+            file.write_all(bytes).map_err(|_| PlainDirError::Io)?;
+            drop(file);
+            dir.rename_file(&draft, name)
+        });
+        if written.is_err() {
+            let _ = dir.remove_file(&draft);
+        }
+        written
+    }
+
+    /// Takes away stale answers and drafts, then the oldest answers while over a bound; the
+    /// number of files taken away. A folder that is not there, or a link, is left alone.
+    pub fn trim(&self) -> usize {
+        self.trim_at(SystemTime::now())
+    }
+
+    pub(super) fn trim_at(&self, now: SystemTime) -> usize {
+        let Ok(dir) = self.folder(false) else {
+            return 0;
+        };
+        let Ok(entries) = dir.entries_up_to(MAX_LISTED) else {
+            return 0;
+        };
+        let age = |e: &asobia_platform::plain_dir::DirEntry| {
+            e.modified
+                .and_then(|m| now.duration_since(m).ok())
+                .unwrap_or(Duration::ZERO)
+        };
+        let mut removed = 0;
+        let mut answers = Vec::new();
+        for entry in entries.into_iter().filter(|e| e.kind == EntryKind::File) {
+            let name = entry.name.as_str();
+            if name.ends_with(".draft") && is_own(name.trim_end_matches(".draft")) {
+                if age(&entry) > STALE_DRAFT && dir.remove_file(name).is_ok() {
+                    removed += 1;
+                }
+            } else if is_answer(name) {
+                if age(&entry) > STALE_AFTER {
+                    if dir.remove_file(name).is_ok() {
+                        removed += 1;
+                    }
+                } else {
+                    answers.push(entry);
+                }
+            }
+        }
+        // The oldest first, until both bounds hold.
+        answers.sort_by_key(|e| std::cmp::Reverse(age(e)));
+        let mut count = answers.len();
+        let mut bytes: u64 = answers.iter().map(|e| e.len).sum();
+        for entry in &answers {
+            if count <= MAX_FILES && bytes <= MAX_BYTES {
+                break;
+            }
+            if dir.remove_file(&entry.name).is_ok() {
+                removed += 1;
+                count -= 1;
+                bytes = bytes.saturating_sub(entry.len);
+            }
+        }
+        removed
+    }
+}
+
+/// A file the daemon writes here.
+fn is_own(name: &str) -> bool {
+    name == MAPPING_FILE || name == LOCALE_FILE || is_answer(name)
+}
+
+/// A page's answer: `<product>-<locale>.json`, lower case letters, digits, `-` and the
+/// locale's capitals (the map's and the locale's files are not answers).
+fn is_answer(name: &str) -> bool {
+    name != MAPPING_FILE
+        && name.len() <= 160
+        && name.strip_suffix(".json").is_some_and(|stem| {
+            !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cache() -> (tempfile::TempDir, JsonCache) {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = JsonCache::new(dir.path());
+        (dir, cache)
+    }
+
+    #[test]
+    fn a_written_file_reads_back_within_its_cap_only() {
+        let (_dir, cache) = cache();
+        cache.write("a-en-US.json", b"12345").unwrap();
+        assert_eq!(
+            cache.read("a-en-US.json", 5).as_deref(),
+            Some(&b"12345"[..])
+        );
+        assert_eq!(cache.read("a-en-US.json", 4), None);
+        assert_eq!(cache.read("b-en-US.json", 100), None);
+        // Written again: replaced whole.
+        cache.write("a-en-US.json", b"9").unwrap();
+        assert_eq!(cache.read("a-en-US.json", 5).as_deref(), Some(&b"9"[..]));
+    }
+
+    /// A junction on Windows, a symlink elsewhere: the cache folder that is a link is never
+    /// read through nor written into.
+    #[test]
+    fn a_cache_folder_that_is_a_link_is_neither_read_nor_written() {
+        let (dir, cache) = cache();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("a-en-US.json"), b"{}").unwrap();
+        std::fs::create_dir_all(dir.path().join("cache")).unwrap();
+        asobia_platform::links::make_dir_link(
+            elsewhere.path(),
+            &dir.path().join("cache").join("epic-store"),
+        )
+        .unwrap();
+        assert_eq!(cache.read("a-en-US.json", 100), None);
+        assert!(cache.write("b-en-US.json", b"{}").is_err());
+        assert!(!elsewhere.path().join("b-en-US.json").exists());
+        assert_eq!(cache.trim(), 0);
+        assert!(elsewhere.path().join("a-en-US.json").exists());
+    }
+
+    #[test]
+    fn a_leftover_draft_linked_to_another_file_is_not_written_through() {
+        let (dir, cache) = cache();
+        let folder = dir.path().join("cache").join("epic-store");
+        std::fs::create_dir_all(&folder).unwrap();
+        let other = dir.path().join("someone-elses.txt");
+        std::fs::write(&other, "keep me").unwrap();
+        std::fs::hard_link(&other, folder.join("a-en-US.json.draft")).unwrap();
+        cache.write("a-en-US.json", b"{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn the_trim_takes_stale_answers_then_the_oldest_and_leaves_the_rest() {
+        let (dir, cache) = cache();
+        let folder = dir.path().join("cache").join("epic-store");
+        let set_age = |name: &str, days: u64| {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(folder.join(name))
+                .unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 3600))
+                .unwrap();
+        };
+        cache.write("old-en-US.json", b"{}").unwrap();
+        set_age("old-en-US.json", 20);
+        cache.write(MAPPING_FILE, b"{}").unwrap();
+        set_age(MAPPING_FILE, 200);
+        cache.write(LOCALE_FILE, b"ru").unwrap();
+        std::fs::write(folder.join("not-ours.txt"), b"x").unwrap();
+        for n in 0..MAX_FILES + 3 {
+            cache.write(&format!("p{n}-en-US.json"), b"{}").unwrap();
+        }
+        // The first three answers are the oldest.
+        for n in 0..3 {
+            set_age(&format!("p{n}-en-US.json"), 2);
+        }
+        let removed = cache.trim();
+        assert_eq!(removed, 4, "the stale one and the three oldest");
+        assert!(!folder.join("old-en-US.json").exists());
+        assert!(!folder.join("p0-en-US.json").exists());
+        assert!(folder.join("p3-en-US.json").exists());
+        assert!(folder.join(MAPPING_FILE).exists() && folder.join(LOCALE_FILE).exists());
+        assert!(folder.join("not-ours.txt").exists());
+        // Bytes count too.
+        let (dir, cache) = super::tests::cache();
+        let big = vec![b' '; (MAX_BYTES / 3) as usize];
+        for n in 0..4 {
+            cache.write(&format!("b{n}-en-US.json"), &big).unwrap();
+        }
+        assert_eq!(cache.trim(), 1);
+        let left = std::fs::read_dir(dir.path().join("cache").join("epic-store"))
+            .unwrap()
+            .count();
+        assert_eq!(left, 3);
+    }
+}
