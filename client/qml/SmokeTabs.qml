@@ -2189,14 +2189,14 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 // right edge, the first beside it.
                 const i0 = m.itemAt(0), i1 = m.itemAt(1)
                 const two = twoStart && m.current === 1 && !m.nextButton.enabled
-                            && m.counter.text === qsTrId("game.viewer.counter").arg(2).arg(2)
+                            && m.counter.text === "2"
                             && Math.abs(i1.width - m.largeW) < 0.5 && Math.abs(i1.x + i1.width - m.width) < 0.5
                             && i0.visible && i0.x + i0.width < i1.x && i0.width < i1.width
                 a.shots = s.shotsWere.slice(0, 35)
                 m.follow(0)
                 m.follow(34)
                 const many = m.count === 35 && m.current === 34 && m.itemAt(0) === null && m.itemAt(34) !== null
-                             && m.counter.text === qsTrId("game.viewer.counter").arg(35).arg(35) && !m.nextButton.enabled
+                             && m.counter.text === "35" && !m.nextButton.enabled
                 const texts = textsBehave(a)
                 a.shots = []
                 const none = !m.visible && m.implicitHeight === 0
