@@ -200,7 +200,10 @@ impl StoreData {
                 self.log.line("store data: held back by the rate limit");
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
-            let entry = self.ask_store(appid);
+            // Refused by the switch: no answer of the store's, nothing remembered.
+            let Some(entry) = self.ask_store(appid) else {
+                return Err(RpcError::new(codes::NET_UNAVAILABLE));
+            };
             if self.keeps(entry.outcome == Outcome::Failed) {
                 self.keep(appid, &entry);
             }
@@ -258,7 +261,9 @@ impl StoreData {
         Some(answer(&entry).ok().flatten())
     }
 
-    fn ask_store(&self, appid: u32) -> Entry {
+    /// The store's answer as an entry; `None` when the network switch refused the request or
+    /// was turned under it (`net.switched_off`): that is no answer to remember.
+    fn ask_store(&self, appid: u32) -> Option<Entry> {
         let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&filters=movies");
         let failed = |log: &Log, key: &str| {
             log.line(&format!("store data: request failed: {key}"));
@@ -270,13 +275,14 @@ impl StoreData {
             }
         };
         let Some(url) = HttpsUrl::new(&raw, &[STORE_HOST]) else {
-            return failed(&self.log, NetError::RefusedUrl.key());
+            return Some(failed(&self.log, NetError::RefusedUrl.key()));
         };
         let body = match self.fetch.get(&url, MAX_ANSWER_BYTES) {
             Ok(body) => body,
-            Err(e) => return failed(&self.log, e.key()),
+            Err(NetError::SwitchedOff) => return None,
+            Err(e) => return Some(failed(&self.log, e.key())),
         };
-        match movies_of(&body, appid) {
+        Some(match movies_of(&body, appid) {
             Some(movies) => {
                 let outcome = if movies.is_empty() {
                     Outcome::None
@@ -295,7 +301,7 @@ impl StoreData {
                 }
             }
             None => failed(&self.log, "store.unreadable_answer"),
-        }
+        })
     }
 
     fn path(&self, appid: u32) -> Option<PathBuf> {

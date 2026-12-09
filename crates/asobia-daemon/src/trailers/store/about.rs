@@ -180,7 +180,10 @@ impl StoreData {
                 self.log.line("store data: held back by the rate limit");
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
-            let entry = self.ask_about(appid, language);
+            // Refused by the switch: no answer of the store's, nothing remembered.
+            let Some(entry) = self.ask_about(appid, language) else {
+                return Err(RpcError::new(codes::NET_UNAVAILABLE));
+            };
             if self.keeps(entry.kind == Kind::Failed) {
                 self.keep_about(appid, language, &entry);
             }
@@ -239,20 +242,23 @@ impl StoreData {
         Ok(answer.media.movie_hls(n))
     }
 
-    fn ask_about(&self, appid: u32, language: &str) -> Entry {
+    /// The store's answer as an entry; `None` when the network switch refused it
+    /// (`net.switched_off`).
+    fn ask_about(&self, appid: u32, language: &str) -> Option<Entry> {
         let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&l={language}");
         let failed = |log: &crate::log::Log, key: &str| {
             log.line(&format!("store data: text request failed: {key}"));
             Entry::new(Kind::Failed, None, StoredMedia::default())
         };
         let Some(url) = HttpsUrl::new(&raw, &[STORE_HOST]) else {
-            return failed(&self.log, NetError::RefusedUrl.key());
+            return Some(failed(&self.log, NetError::RefusedUrl.key()));
         };
         let body = match self.fetch.get(&url, MAX_ANSWER_BYTES) {
             Ok(body) => body,
-            Err(e) => return failed(&self.log, e.key()),
+            Err(NetError::SwitchedOff) => return None,
+            Err(e) => return Some(failed(&self.log, e.key())),
         };
-        match about_of(&body, appid) {
+        Some(match about_of(&body, appid) {
             Some(Some((about, media))) => {
                 self.log.line("store data: text fetched");
                 Entry::new(Kind::Text, about, media)
@@ -262,7 +268,7 @@ impl StoreData {
                 Entry::new(Kind::Unknown, None, StoredMedia::default())
             }
             None => failed(&self.log, "store.unreadable_answer"),
-        }
+        })
     }
 
     fn about_path(&self, appid: u32, language: &str) -> Option<PathBuf> {

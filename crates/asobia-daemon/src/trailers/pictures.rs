@@ -956,6 +956,8 @@ impl Pictures {
                 NetError::TooLarge => NotKept::source("media.too_large"),
                 // The disk said no: this computer's trouble, not the source's.
                 NetError::Sink => NotKept::IO,
+                // The network switch refused it or was turned under it: nothing failed.
+                NetError::SwitchedOff => NotKept::GATE,
                 other => NotKept::source(other.key()),
             })
             .and_then(|written| {
