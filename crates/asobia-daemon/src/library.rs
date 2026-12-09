@@ -781,7 +781,9 @@ pub fn sync_store(
                     }
                     return Err(e);
                 }
-                let copy = &crate::trust::with_sane_remote_assets(copy);
+                let copy = &crate::trust::with_sane_store_page(
+                    crate::trust::with_sane_remote_assets(copy),
+                );
                 match w.put_copy(&key, &provider, copy, now) {
                     Ok(_) => summary.games += 1,
                     Err(e) if skippable(&e) => summary.skipped += 1,
@@ -1157,6 +1159,7 @@ mod tests {
                     save_roots: asobia_api::SaveRoots::default(),
                     local_assets: Vec::new(),
                     remote_assets: Vec::new(),
+                    store_page: None,
                     cloud: CloudInfo::default(),
                     flags: asobia_api::CopyFlags::default(),
                 };

@@ -193,6 +193,9 @@ At most 256 issues are listed; one more says how many were left out.
   the store publishes at an address, each `{kind, url, language?, width?,
   height?}` with `kind` one of `cover`, `hero`, `logo`, `header`, `icon`.
   See "Remote assets" below.
+- `store_page` (optional, absent from an older plugin's answer): where the
+  store's public page of the game is found, `{namespace, item_id?,
+  app_name?}`. See "Store page" below.
 - `cloud`: whether the store syncs saves (`true`, `false`, unknown), and
   which files it syncs, as the store writes them (Steam: `ufs.savefiles`
   and `ufs.rootoverrides`; see "The Steam provider"). The database does not
@@ -292,6 +295,25 @@ installed copy that has them, not when a card is shown).
 addresses are kept in the database (`game_copy.remote_assets_json`,
 `store.md`, schema 5), so a start shows the covers of the last run before
 the first scan ends.
+
+### Store page
+
+A provider that knows how its store names the game's public page says so
+in `store_page` (Epic: the install manifest's `CatalogNamespace`,
+`CatalogItemId` and `AppName`). Like `remote_assets` it is a proposal, and
+the provider never asks the store anything:
+
+- the daemon keeps a key only when it is a plain id (ASCII letters and
+  digits, `-`, `_`, `.`, starting with a letter or digit, at most 64): a
+  namespace that is not one drops the whole reference, an item id or app
+  name that is not one is left out;
+- only the Epic provider's references are looked up, and only for a game
+  with no Steam copy (Steam's page wins);
+- what the daemon asks of the store, and how, is its own business:
+  `ipc.md`, "Epic store page". The provider's word only picks which page.
+
+The reference is kept in the database (`game_copy.store_page_json`,
+`store.md`, schema 6).
 
 ### Save roots: filling the placeholders
 

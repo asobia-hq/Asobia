@@ -154,7 +154,8 @@ game_copy(id INTEGER PRIMARY KEY, game_key -> game,
           size_bytes, build, save_root, save_base, store_game_id,
           local_assets_json, store_cloud, anti_cheat, parent_external_id,
           first_seen_at, last_seen_at, removed_at,
-          remote_assets_json)             -- schema 5
+          remote_assets_json,             -- schema 5
+          store_page_json)                -- schema 6
      UNIQUE (provider, ifnull(account, ''), external_id)
 
 save_config(game_key PRIMARY KEY -> game, ludusavi_entry, ludusavi_confirmed, updated_at)
@@ -262,6 +263,17 @@ The index can be thrown away and rebuilt from the vault (`rebuild.rs`), so
 the way back is to delete `asobia.db` (the copy made before migrating,
 `asobia.db.v4-*.bak`, is next to it) and let the older daemon scan again. The
 vault, with the snapshots, is untouched either way.
+
+## Schema version 6
+
+One change: `game_copy` grows `store_page_json` (a JSON object, `NULL` for a
+copy with none): where the store's public page of the copy's game is found,
+as the provider said it in its last scan (`providers.md`, "Store page"). For
+Epic that is `{namespace, item_id?, app_name?}` from the install manifest.
+The daemon keeps only plain keys (`trust.rs`), and a value it cannot read
+back is no store page, not a copy that cannot be read. A scan overwrites the
+column. Everything else is as in version 5; going back to an older daemon is
+as for version 5 (the copy made before migrating is `asobia.db.v5-*.bak`).
 
 ## Sessions and playtime
 

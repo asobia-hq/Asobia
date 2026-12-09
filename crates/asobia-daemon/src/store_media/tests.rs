@@ -1098,6 +1098,7 @@ fn what_the_database_keeps_of_remote_assets_is_cut_to_size() {
         save_roots: SaveRoots::default(),
         local_assets: Vec::new(),
         remote_assets: assets,
+        store_page: None,
         cloud: CloudInfo::default(),
         flags: CopyFlags::default(),
     };

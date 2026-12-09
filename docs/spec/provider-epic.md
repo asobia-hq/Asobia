@@ -87,6 +87,15 @@ list of what the user owns (that it is one was not shown).
   pictures of a game already scanned appear at the next scan, which the
   5 minute backstop makes at most 5 minutes late.
 
+## Store page keys
+
+A playable entry with a `CatalogNamespace` gets a `store_page`
+(`providers.md`, "Store page"): the namespace, the `CatalogItemId` and the
+`AppName`, as checked when the manifest is read. The daemon looks the
+store's public page up with them (`ipc.md`, "Epic store page"); one
+namespace may hold several games, and the item id or app name tells them
+apart. DLC, engine plugins and an entry without a namespace get none.
+
 ## Noticing changes
 
 Capability `change_stamp`: one listing of the manifest folder and a `stat`

@@ -11,7 +11,7 @@
 
 use asobia_api::{
     AccountId, AppKind, CloudInfo, CopyFlags, CopyRecord, ExternalId, HostPath, InstallState,
-    Installation, LocalAsset, ProviderId, RemoteAsset, SaveRoots,
+    Installation, LocalAsset, ProviderId, RemoteAsset, SaveRoots, StorePageRef,
 };
 use asobia_saves::GameKey;
 use jiff::Timestamp;
@@ -157,7 +157,7 @@ impl Writer<'_> {
                  size_bytes = ?7, build = ?8, save_root = ?9, save_base = ?10,
                  store_game_id = ?11, local_assets_json = ?12, store_cloud = ?13,
                  anti_cheat = ?14, parent_external_id = ?15, last_seen_at = ?16,
-                 remote_assets_json = ?17, removed_at = NULL
+                 remote_assets_json = ?17, store_page_json = ?18, removed_at = NULL
              WHERE id = ?1",
             params![
                 id.0,
@@ -177,6 +177,11 @@ impl Writer<'_> {
                 record.flags.parent.as_ref().map(|p| &p.0),
                 time_to_db(seen_at)?,
                 json_to_db("remote assets", &record.remote_assets)?,
+                record
+                    .store_page
+                    .as_ref()
+                    .map(|page| json_to_db("store page", page))
+                    .transpose()?,
             ],
         )?;
         Ok(())
@@ -186,7 +191,7 @@ impl Writer<'_> {
 const COLUMNS: &str = "id, game_key, provider, account, external_id, title, kind, install_state,
     library_dir, install_dir, size_bytes, build, save_root, save_base, store_game_id,
     local_assets_json, store_cloud, anti_cheat, parent_external_id,
-    first_seen_at, last_seen_at, removed_at, remote_assets_json";
+    first_seen_at, last_seen_at, removed_at, remote_assets_json, store_page_json";
 
 /// A copy row as SQLite gives it, before the checks of [`RawCopy::into_copy`].
 struct RawCopy {
@@ -213,6 +218,7 @@ struct RawCopy {
     last_seen_at: i64,
     removed_at: Option<i64>,
     remote_assets_json: String,
+    store_page_json: Option<String>,
 }
 
 impl RawCopy {
@@ -241,6 +247,7 @@ impl RawCopy {
             last_seen_at: row.get(20)?,
             removed_at: row.get(21)?,
             remote_assets_json: row.get(22)?,
+            store_page_json: row.get(23)?,
         })
     }
 
@@ -296,6 +303,12 @@ impl RawCopy {
                 },
                 local_assets,
                 remote_assets,
+                // Only a hint for the About tab: a value this build cannot read is none,
+                // not a copy that cannot be read.
+                store_page: self
+                    .store_page_json
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str::<StorePageRef>(text).ok()),
                 cloud: CloudInfo {
                     store_cloud: self.store_cloud,
                     ..CloudInfo::default()

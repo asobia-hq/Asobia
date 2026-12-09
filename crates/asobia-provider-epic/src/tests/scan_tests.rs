@@ -45,8 +45,18 @@ fn the_fake_epic_gives_a_game_a_dlc_and_a_plugin() {
     assert_eq!(game.save_roots.root, None);
     assert_eq!(game.flags.parent, None);
 
+    // The store page's keys from the manifest (the daemon looks the page up).
+    let page = game.store_page.as_ref().expect("a store page");
+    assert_eq!(page.namespace, "0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        page.item_id.as_deref(),
+        Some("fedcba9876543210fedcba9876543210")
+    );
+    assert_eq!(page.app_name.as_deref(), Some("ThingApp"));
+
     assert_eq!(dlc.kind, AppKind::Dlc);
     assert!(!dlc.kind.is_playable());
+    assert_eq!(dlc.store_page, None, "DLC has no page of its own here");
     assert_eq!(dlc.flags.parent, Some(ExternalId("ThingApp".into())));
 
     assert_eq!(plugin.kind, AppKind::Tool);

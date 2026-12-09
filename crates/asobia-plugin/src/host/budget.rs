@@ -150,6 +150,7 @@ mod tests {
                 },
                 local_assets: Vec::new(),
                 remote_assets: Vec::new(),
+                store_page: None,
                 cloud: CloudInfo {
                     store_cloud: Some(true),
                     ..CloudInfo::default()

@@ -154,6 +154,7 @@ mod tests {
             save_roots: asobia_api::SaveRoots::default(),
             local_assets: Vec::new(),
             remote_assets: Vec::new(),
+            store_page: None,
             cloud: asobia_api::CloudInfo::default(),
             flags: asobia_api::CopyFlags::default(),
         }

@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use asobia_api::{
     Account, AccountId, AppKind, AssetKind, CloudInfo, CopyFlags, CopyRecord, ExternalId, HostPath,
-    InstallState, Installation, LocalAsset, ProviderId, RemoteAsset, SaveRoots, StoreUserId,
-    UserIdForm,
+    InstallState, Installation, LocalAsset, ProviderId, RemoteAsset, SaveRoots, StorePageRef,
+    StoreUserId, UserIdForm,
 };
 use asobia_saves::{
     GameInfo, GameKey, NewSnapshot, RelPath, RootInfo, RootToken, SkipReason, SnapshotKind,
@@ -122,6 +122,11 @@ pub fn installed_copy(app_id: &str) -> CopyRecord {
             width: Some(1920),
             height: Some(1080),
         }],
+        store_page: Some(StorePageRef {
+            namespace: "ns0001".into(),
+            item_id: Some("item0001".into()),
+            app_name: Some(format!("App{app_id}")),
+        }),
         cloud: CloudInfo {
             store_cloud: Some(true),
             ..CloudInfo::default()
@@ -144,6 +149,7 @@ pub fn bare_copy(app_id: &str) -> CopyRecord {
         save_roots: SaveRoots::default(),
         local_assets: vec![],
         remote_assets: vec![],
+        store_page: None,
         cloud: CloudInfo::default(),
         flags: CopyFlags::default(),
     }
