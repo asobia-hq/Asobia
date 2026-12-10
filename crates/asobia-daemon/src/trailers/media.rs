@@ -94,7 +94,7 @@ use asobia_platform::plain_dir::{EntryKind, PlainDir, PlainDirError};
 
 use super::cache_files::{self, Rule};
 use super::hls::{self, HlsError};
-use super::switch::{Switch, Token};
+use super::switch::{Bound, Switch, Token};
 
 pub(super) mod mp4;
 mod views;
@@ -813,7 +813,10 @@ impl MediaCache {
 
     /// [`MediaCache::download`] of the store's movie `movie` of `appid` (`None`: the game's
     /// own trailer) for `quality`: the entry remembers both, so it replaces only an older
-    /// entry of the same movie in the same quality.
+    /// entry of the same movie in the same quality. With a switch ([`MediaCache::with_switch`])
+    /// every request goes through `fetch` bound to the token the download began with, so
+    /// `fetch` is the network itself, not a gate that takes the switch's state anew for each
+    /// request (`Trailers` passes its ungated fetch).
     pub fn download_movie(
         &self,
         fetch: &dyn Fetch,
@@ -847,6 +850,14 @@ impl MediaCache {
             link_rate.map_or(hls::bandwidth_ceiling(quality), |r| (r * 8.0 * 0.8) as u64);
         let started = Instant::now();
         let guard = self.switch.as_deref().zip(token);
+        // Every request under the download's own token, checked as it goes out: a turn while
+        // a piece's draft was made (off and on again) never lets the next request out under
+        // the new state (Codex review 3).
+        let bound = guard.map(|(switch, token)| Bound::new(fetch, switch, token));
+        let fetch: &dyn Fetch = match &bound {
+            Some(bound) => bound,
+            None => fetch,
+        };
         let mut download = Download {
             guard,
             fetch,
@@ -2223,6 +2234,42 @@ pub(crate) mod tests {
         }
         assert!(!names(&folder).iter().any(|n| n.ends_with(".draft")));
         playlists_name_only_local_files(&folder);
+    }
+
+    #[test]
+    fn a_download_asks_nothing_more_after_a_turn_though_the_switch_is_on_again() {
+        // Codex review 3: every request of a download is bound to the token it began with.
+        struct Turns {
+            cdn: FakeCdn,
+            switch: Arc<Switch>,
+        }
+        impl Fetch for Turns {
+            fn get(&self, url: &HttpsUrl, max: u64) -> Result<Vec<u8>, NetError> {
+                if url.as_str().contains("chunk-stream0-00001") {
+                    // Off and on again while the first piece comes.
+                    self.switch.set(false);
+                    self.switch.set(true);
+                }
+                self.cdn.get(url, max)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let switch = Arc::new(Switch::new(true));
+        let fetch = Turns {
+            cdn: FakeCdn::steam_with(4),
+            switch: Arc::clone(&switch),
+        };
+        let cache = cache(dir.path()).with_switch(Arc::clone(&switch));
+        assert_eq!(
+            cache.download(&fetch, 10, &master(), HOSTS),
+            Err(MediaError::Net(NetError::SwitchedOff))
+        );
+        assert!(switch.on());
+        assert_eq!(
+            *fetch.cdn.served.lock().unwrap(),
+            ["chunk-stream0-00001.m4s"],
+            "no piece asked for after the turn"
+        );
     }
 
     #[test]

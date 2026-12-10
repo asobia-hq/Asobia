@@ -217,6 +217,9 @@ daemon does, and the provider's word is only a proposal:
 - the URL must be `https:` and its host one of the provider's
   `media_hosts` (`plugins.md`, "Media hosts"), else it is dropped without a
   request; a provider with no `media_hosts` gets no download at all;
+  a store the daemon does not serve this run (Epic uninstalled, or off)
+  keeps its manifest's `media_hosts` for the copies it left in the
+  library, so their covers and heroes still show;
 - at most 8 per copy, each URL at most 2048 characters (the daemon keeps
   only that much of an answer);
 - only a picture whose first bytes are JPEG, PNG or WebP and whose end is

@@ -202,6 +202,11 @@ pub fn run_with_launch(
         .any(|p| p.descriptor().id.0 == asobia_provider_epic::EPIC_PROVIDER_ID);
     let epic_config = epic_served.then(crate::plugins::EpicConfig::default);
     if !epic_served {
+        // Its copies stay in the library, and so do their pictures (`plugins::epic_media_hosts`).
+        store_media.set_hosts(
+            asobia_provider_epic::EPIC_PROVIDER_ID,
+            crate::plugins::epic_media_hosts(),
+        );
         library.set_inactive_providers(
             [asobia_provider_epic::EPIC_PROVIDER_ID.to_owned()]
                 .into_iter()

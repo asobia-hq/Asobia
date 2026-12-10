@@ -152,6 +152,13 @@ pub fn epic_parts(runs: &EpicRuns, host: &LocalHost, log: &Arc<Log>) -> Option<P
     Some(epic_plugin(program, log))
 }
 
+/// The hosts the Epic manifest lets its pictures come from. Also when Epic is not served
+/// this run (uninstalled, or off): its copies stay in the library, and their covers and
+/// heroes still come from the cache or from these hosts, as when it runs.
+pub fn epic_media_hosts() -> Vec<String> {
+    epic_manifest(&EpicProvider::new(EpicConfig::default())).media_hosts()
+}
+
 /// The Epic plugin, `program`, under the Epic manifest. It gets no settings:
 /// it finds Epic's folders through the host's known folders, the only
 /// places its manifest lets it look.
@@ -390,6 +397,16 @@ impl PluginChild for ProgramChild {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn epics_picture_hosts_are_its_manifests_also_without_epic() {
+        // The hosts a daemon that does not serve Epic this run still knows for its copies'
+        // pictures are exactly the plugin's, nothing wider.
+        let hosts = epic_media_hosts();
+        assert_eq!(hosts, vec!["cdn1.epicgames.com".to_owned()]);
+        let plugin = epic_manifest(&EpicProvider::new(EpicConfig::default()));
+        assert_eq!(hosts, plugin.media_hosts());
+    }
 
     #[test]
     fn the_manifest_grants_what_the_built_in_provider_declares() {

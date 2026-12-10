@@ -960,3 +960,114 @@ fn asks_that_end_together_leave_no_lock_behind() {
     }
     assert!(lock(&s.epic.asking).is_empty());
 }
+
+/// Codex review 3: a page kept while the folder was too full is written once the folder takes
+/// pages again (looked at again at most once a minute), not left in memory only.
+#[test]
+fn a_page_the_full_folder_refused_is_written_once_it_takes_pages() {
+    let s = setup();
+    let cache = s.epic.cache.as_ref().unwrap();
+    cache.as_if_full();
+    let file = s
+        .dir
+        .path()
+        .join("cache/epic-store/made-up-game-en-US.json");
+    assert!(
+        s.epic
+            .about(&ours(), None, &|| false)
+            .unwrap()
+            .about
+            .is_some()
+    );
+    assert!(!file.exists());
+    // Within the minute: from memory, the folder not looked at again.
+    s.epic.about(&ours(), None, &|| false).unwrap();
+    assert!(!file.exists());
+    cache.as_if_a_minute_passed();
+    s.epic.about(&ours(), None, &|| false).unwrap();
+    assert!(file.is_file());
+    assert_eq!(
+        count(&s, "/products/"),
+        1,
+        "written from memory, not asked again"
+    );
+}
+
+/// Codex review 3: under the switch's lock only the rename. A page waiting for the lock a
+/// trim's deletion holds waits outside the switch's lock: a turn meanwhile does not wait for
+/// the trim, and the page it refuses is not written.
+#[test]
+fn a_turn_never_waits_for_a_trims_deletion() {
+    let s = setup();
+    let epic = Arc::clone(&s.epic);
+    let (held, release) = (
+        std::sync::mpsc::channel::<()>(),
+        std::sync::mpsc::channel::<()>(),
+    );
+    let trim = {
+        let epic = Arc::clone(&epic);
+        let (held_tx, release_rx) = (held.0, release.1);
+        std::thread::spawn(move || {
+            // As a trim deleting a file holds it.
+            let busy = epic.cache.as_ref().unwrap().renames();
+            held_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            drop(busy);
+        })
+    };
+    held.1.recv().unwrap();
+    let asking = std::thread::spawn(move || epic.about(&ours(), None, &|| false));
+    // The ask reaches its first rename (the map's) and waits for the lock.
+    std::thread::sleep(Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    assert!(s.online.set(false));
+    let waited = started.elapsed();
+    release.0.send(()).unwrap();
+    trim.join().unwrap();
+    let answer = asking.join().unwrap();
+    assert!(
+        !matches!(answer, Ok(ref a) if a.about.is_some()),
+        "refused by the turn"
+    );
+    assert!(waited < Duration::from_millis(500), "{waited:?}");
+    assert!(
+        !s.dir
+            .path()
+            .join("cache/epic-store/productmapping.json")
+            .exists()
+    );
+}
+
+/// Codex review 3: a logo the rate limit holds back waits its turn without spending tries
+/// (it never reached the network), up to a bound on its wait.
+#[test]
+fn a_held_back_logo_waits_without_spending_tries() {
+    let queued = Instant::now();
+    let job = LogoJob {
+        page: ours(),
+        locale: "en-US",
+        queued,
+        due: queued,
+    };
+    // Far more held-back tries than the six of before: still in the line.
+    let mut job = Some(job);
+    for n in 1..=60 {
+        let now = queued + RATE_EVERY * n;
+        job = job.unwrap().again(true, now);
+        assert_eq!(job.as_ref().map(|j| j.due), Some(now + RATE_EVERY));
+    }
+    let job = job.unwrap();
+    // A try that went out ends it; so does waiting past the bound.
+    assert!(clone_job(&job).again(false, queued + RATE_EVERY).is_none());
+    assert!(job.again(true, queued + MAX_LOGO_WAIT).is_none());
+    assert!(MAX_LOGO_WAIT >= RATE_EVERY * (MAX_QUEUE as u32 + RATE_BURST));
+}
+
+fn clone_job(job: &LogoJob) -> LogoJob {
+    LogoJob {
+        page: job.page.clone(),
+        locale: job.locale,
+        queued: job.queued,
+        due: job.due,
+    }
+}

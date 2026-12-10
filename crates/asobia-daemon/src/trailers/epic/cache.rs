@@ -13,15 +13,25 @@
 //! daemon's own names are ever deleted: `<product>-<locale>.json` with one of the store's
 //! locales, the map, the language file and their drafts. A rename into place and a deletion
 //! never run at once (one lock, held for one file at a time), and a trim deletes a file only
-//! when it is still the one it listed (same time and size), so it never takes away a page that
-//! was just written in place of an old one. A folder with more entries than a trim lists
-//! (someone else's files) takes no new page until a trim succeeds again (tried again at most
-//! once a minute while pages are refused): it cannot grow past what is enforced.
+//! when it is still the one it listed (same size, and the same time to the whole second, the
+//! finest a listing gives on every system), so it never takes away a page that was just
+//! written in place of an old one. A folder with more entries than a trim lists (someone
+//! else's files) takes no new page until a trim succeeds again (tried again, before a new
+//! page, at most once a minute while pages are refused; a folder that is gone is empty): it
+//! cannot grow past what is enforced.
+//!
+//! **A write in two halves, the second under the network switch's lock.** [`JsonCache::stage`]
+//! writes a [`Draft`] in the folder it opened (and keeps that folder: the rename and the
+//! draft's removal go through it, never through the path opened again).
+//! [`JsonCache::renames`] takes the lock deletions take, before the switch's lock, so under
+//! the switch's lock only the rename runs ([`Renames::place`]): a turn never waits for a
+//! trim's look at a file and its deletion, nor for a draft's removal (Codex review 3). A
+//! draft that did not land is taken away when it is dropped.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use asobia_platform::plain_dir::{DirEntry, EntryKind, PlainDir, PlainDirError};
@@ -57,7 +67,7 @@ pub struct JsonCache {
     busy: Mutex<()>,
     /// The last trim could not list the folder whole: no new page is written.
     full: AtomicBool,
-    /// When the folder was last trimmed (for [`JsonCache::trim_if_due`]).
+    /// When the folder was last trimmed (a too full one is looked at again a minute later).
     trimmed: Mutex<Option<Instant>>,
 }
 
@@ -87,18 +97,18 @@ impl JsonCache {
         (bytes.len() as u64 <= max).then_some(bytes)
     }
 
-    /// Writes `bytes` as `name` whole: [`JsonCache::stage`], then [`JsonCache::place`].
+    /// Writes `bytes` as `name` whole: [`JsonCache::stage`], then [`Renames::place`].
     #[cfg(test)]
     pub fn write(&self, name: &str, bytes: &[u8]) -> Result<(), PlainDirError> {
-        let draft = self.stage(name, bytes)?;
-        self.place(&draft, name)
+        let mut draft = self.stage(name, bytes)?;
+        self.renames().place(&mut draft, name)
     }
 
     /// The first half of a write: a new draft of `name` (a leftover one, even a hard link to
-    /// another file, is taken away first, never written through); its name. A new page while
-    /// the folder is too full is refused ([`PlainDirError::TooMany`]).
-    pub fn stage(&self, name: &str, bytes: &[u8]) -> Result<String, PlainDirError> {
-        if is_answer(name) && self.full.load(Ordering::Acquire) {
+    /// another file, is taken away first, never written through). A new page while the folder
+    /// is too full is refused ([`PlainDirError::TooMany`]).
+    pub fn stage(&self, name: &str, bytes: &[u8]) -> Result<Draft, PlainDirError> {
+        if is_answer(name) && !self.takes_pages() {
             return Err(PlainDirError::TooMany);
         }
         let dir = self.folder(true)?;
@@ -110,49 +120,62 @@ impl JsonCache {
         let written = dir
             .create_new_file(&draft)
             .and_then(|mut file| file.write_all(bytes).map_err(|_| PlainDirError::Io));
-        if let Err(e) = written {
-            let _ = dir.remove_file(&draft);
-            return Err(e);
-        }
-        Ok(draft)
+        let draft = Draft {
+            dir,
+            name: draft,
+            placed: false,
+        };
+        // On failure the draft goes as it is dropped.
+        written.map(|()| draft)
     }
 
-    /// The second half: the draft renamed over `name` (removed when it does not land).
-    pub fn place(&self, draft: &str, name: &str) -> Result<(), PlainDirError> {
-        let dir = self.folder(false)?;
-        let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
-        let placed = dir.rename_file(draft, name);
-        if placed.is_err() {
-            let _ = dir.remove_file(draft);
-        }
-        placed
-    }
-
-    /// A draft that is not to be placed.
-    pub fn discard(&self, draft: &str) {
-        if let Ok(dir) = self.folder(false) {
-            let _ = dir.remove_file(draft);
+    /// The right to rename drafts into place: the lock every deletion takes, held until it
+    /// is dropped. Taken before the network switch's lock, never under it (see the module
+    /// docs), and dropped before a trim on the same thread.
+    pub fn renames(&self) -> Renames<'_> {
+        Renames {
+            _busy: lock(&self.busy),
         }
     }
 
-    /// A trim, when the folder was too full to list and the last trim is a minute old.
-    pub fn trim_if_due(&self) {
-        let due = self.full.load(Ordering::Acquire)
-            && lock(&self.trimmed).is_none_or(|at| at.elapsed() >= FULL_RECHECK);
-        if due {
+    /// As if the last trim, just now, found the folder too full to list (tests).
+    #[cfg(test)]
+    pub fn as_if_full(&self) {
+        self.full.store(true, Ordering::Release);
+        *lock(&self.trimmed) = Some(Instant::now());
+    }
+
+    /// As if the last trim was a minute ago (tests).
+    #[cfg(test)]
+    pub fn as_if_a_minute_passed(&self) {
+        *lock(&self.trimmed) = Some(Instant::now() - FULL_RECHECK);
+    }
+
+    /// Whether the folder takes a new page: when the last trim found it too full to list, it
+    /// is trimmed again first, at most once a minute (Codex review 3: a folder freed meanwhile
+    /// took no page until some other write's trim).
+    fn takes_pages(&self) -> bool {
+        if !self.full.load(Ordering::Acquire) {
+            return true;
+        }
+        if lock(&self.trimmed).is_none_or(|at| at.elapsed() >= FULL_RECHECK) {
             self.trim();
         }
+        !self.full.load(Ordering::Acquire)
     }
 
-    /// Deletes `entry` when it is still the file the listing saw (same time and size), under
-    /// the lock a rename takes.
+    /// Deletes `entry` when it is still the file the listing saw (same size, same time to
+    /// the whole second), under the lock a rename takes.
     fn remove_listed(&self, dir: &PlainDir, entry: &DirEntry) -> bool {
-        let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        let _busy = lock(&self.busy);
         let same = dir
             .open_file(&entry.name)
             .ok()
             .and_then(|f| f.metadata().ok())
-            .is_some_and(|meta| meta.len() == entry.len && meta.modified().ok() == entry.modified);
+            .is_some_and(|meta| {
+                meta.len() == entry.len
+                    && whole_seconds(meta.modified().ok()) == whole_seconds(entry.modified)
+            });
         same && dir.remove_file(&entry.name).is_ok()
     }
 
@@ -164,8 +187,14 @@ impl JsonCache {
 
     pub(super) fn trim_at(&self, now: SystemTime) -> usize {
         *lock(&self.trimmed) = Some(Instant::now());
-        let Ok(dir) = self.folder(false) else {
-            return 0;
+        let dir = match self.folder(false) {
+            Ok(dir) => dir,
+            // Gone: empty, it takes pages again.
+            Err(PlainDirError::NotFound) => {
+                self.full.store(false, Ordering::Release);
+                return 0;
+            }
+            Err(_) => return 0,
         };
         let entries = match dir.entries_up_to(MAX_LISTED) {
             Ok(entries) => entries,
@@ -218,8 +247,49 @@ impl JsonCache {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+/// A draft written in the cache folder, in the folder handle it was made in; taken away when
+/// dropped before it landed.
+pub struct Draft {
+    dir: PlainDir,
+    name: String,
+    placed: bool,
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        if !self.placed {
+            let _ = self.dir.remove_file(&self.name);
+        }
+    }
+}
+
+/// See [`JsonCache::renames`].
+pub struct Renames<'a> {
+    _busy: MutexGuard<'a, ()>,
+}
+
+impl Renames<'_> {
+    /// The draft renamed over `name`, and nothing else (a draft that did not land goes when
+    /// it is dropped).
+    pub fn place(&self, draft: &mut Draft, name: &str) -> Result<(), PlainDirError> {
+        draft.dir.rename_file(&draft.name, name)?;
+        draft.placed = true;
+        Ok(())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A file's time to the whole second since 1970: a listing on Unix gives no finer, the file's
+/// own metadata does (Codex review 3: compared in full, a file with a fraction was never
+/// deleted).
+fn whole_seconds(time: Option<SystemTime>) -> Option<u64> {
+    time?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
 /// A file the daemon writes here.
@@ -313,11 +383,69 @@ mod tests {
             std::fs::remove_file(folder.join(format!("foreign-{n}.txt"))).unwrap();
         }
         // Within the minute: not looked at again.
-        cache.trim_if_due();
         assert!(cache.write("a-en-US.json", b"{}").is_err());
+        // A minute later the next page looks again, and is written.
         *lock(&cache.trimmed) = Some(Instant::now() - FULL_RECHECK);
-        cache.trim_if_due();
         cache.write("a-en-US.json", b"{}").unwrap();
+    }
+
+    /// Codex review 3: a folder that was too full and is gone entirely takes pages again.
+    #[test]
+    fn a_full_folder_that_is_gone_takes_pages_again() {
+        let (dir, cache) = cache();
+        let folder = dir.path().join("cache").join("epic-store");
+        cache.as_if_full();
+        assert!(cache.write("a-en-US.json", b"{}").is_err());
+        assert!(!folder.exists());
+        cache.as_if_a_minute_passed();
+        cache.write("a-en-US.json", b"{}").unwrap();
+        assert!(folder.join("a-en-US.json").is_file());
+    }
+
+    /// Codex review 3: a listing to the second (Unix) and a file's time with a fraction are the
+    /// same file: an old one is deleted, the cache keeps its bounds.
+    #[test]
+    fn a_file_listed_to_the_second_is_still_the_one_listed() {
+        let (dir, cache) = cache();
+        let folder = dir.path().join("cache").join("epic-store");
+        cache.write("a-en-US.json", b"{}").unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_500);
+        std::fs::File::options()
+            .write(true)
+            .open(folder.join("a-en-US.json"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let listed = DirEntry {
+            name: "a-en-US.json".into(),
+            kind: EntryKind::File,
+            len: 2,
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+        };
+        let d = PlainDir::open_beneath(dir.path(), &FOLDER).unwrap();
+        assert!(cache.remove_listed(&d, &listed));
+        assert!(!folder.join("a-en-US.json").exists());
+    }
+
+    /// Codex review 3: a draft keeps the folder it was made in: a rename and a removal never
+    /// open the folder by its path again, and a draft dropped before it landed is taken away.
+    #[test]
+    fn a_draft_lands_in_its_own_folder_or_goes() {
+        let (dir, cache) = cache();
+        let folder = dir.path().join("cache").join("epic-store");
+        let draft = cache.stage("a-en-US.json", b"{}").unwrap();
+        assert!(folder.join("a-en-US.json.draft").is_file());
+        drop(draft);
+        assert!(!folder.join("a-en-US.json.draft").exists());
+        let mut draft = cache.stage("a-en-US.json", b"{}").unwrap();
+        // The folder moved away after the draft was made: the rename follows the folder.
+        let moved = dir.path().join("cache").join("moved");
+        std::fs::rename(&folder, &moved).unwrap();
+        cache.renames().place(&mut draft, "a-en-US.json").unwrap();
+        drop(draft);
+        assert!(moved.join("a-en-US.json").is_file());
+        assert!(!moved.join("a-en-US.json.draft").exists());
+        assert!(!folder.exists());
     }
 
     #[test]

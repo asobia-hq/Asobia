@@ -1125,8 +1125,10 @@ around.
    entry each; more asks are dropped and come again with the next
    `game.get`), so a cold cache over a big library makes one thread, not one
    per game. A logo held back by the rate limit goes to the back of the line
-   with a time one step of the limit later (six tries at most) while the
-   others go on; the worker sleeps only when no job's time has come.
+   with a time one step of the limit later while the others go on (a try
+   the limit held back never reached the network and is not counted; a logo
+   waits at most twice the time the limit takes for a full line, some 3
+   minutes); the worker sleeps only when no job's time has come.
 7. **Limits and cache.** The same network switch, a rate limit of its own
    (a burst of 4, then one every 1.5 s), one request per thing asked at a
    time. `cache/epic-store/<product>-<locale>.json` is used for 14 days (a
@@ -1149,9 +1151,14 @@ around.
    locales above, the map, the language file, their drafts), and a trim and
    a write never run at once. A folder with more than 8192 entries (someone
    else's files) takes no new page until a trim can list it whole again
-   (looked at again at most once a minute while pages are refused). A trim
-   deletes a file only when it is still the one it listed (same time and
-   size), under the lock a rename takes, one file at a time.
+   (looked at again before a new page, at most once a minute; a folder that
+   is gone is empty again). A page kept in memory while the folder took
+   none is written once it takes pages again (at its next answer from
+   memory). A trim deletes a file only when it is still the one it listed
+   (same size, and the same time to the whole second, the finest a listing
+   gives on every system), under the lock a rename takes, one file at a
+   time. A draft keeps the folder it was written in: its rename and its
+   removal never open the folder by path again.
    With the switch off only what is in the cache is given (`game.about`:
    else `{}`; `game.media`: else `net.unavailable`), and nothing is asked.
    **The switch is one word** (on or off, and how often it was turned), so
@@ -1164,11 +1171,14 @@ around.
    way, and one that came first refuses it (`net.switched_off`, never
    remembered as a failure of the source, and the answer is not given out
    either: the caller answers from the cache). Under the lock only the
-   memory and the rename run: drafts are written before, trims after, and a
-   rename that must wait for a reader takes the lock for each try alone. One
-   state is taken for a whole trailer: each of its requests and each piece
-   put where playback sees it checks it, so a turn between two pieces stops
-   the download. A streamed body
+   memory and the rename run: drafts are written before, trims after, a
+   draft that did not land is removed after, the lock a trim's deletion
+   takes (Epic's pages) is taken before the switch's, and a rename that
+   must wait for a reader takes the lock for each try alone. One state is
+   taken for a whole trailer: each of its requests goes out under that
+   state (never under one the switch came to later, off and on again) and
+   each piece put where playback sees it checks it, so a turn between two
+   pieces stops the download. A streamed body
    is also cut at its next piece after a turn; a buffered answer (the JSON,
    whole-request deadline 10 s) is not cut, only thrown away. A lookup the
    switch was turned under answers from the cache, as when it is off, also
@@ -1315,6 +1325,8 @@ table in code with each key's type, default and allowed values):
 | `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown; the daemon also leaves their hours out of a game's `playtime_s` (and drops them from `accounts`), and builds the listing again on `settings.set` of this key |
 | `trailers.play` | bool | `true` | the window |
 | `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
+| `trailers.volume` | a whole number from 0 to 100 (`60.0` is stored as `60`) | `100` | the window: the media viewer's trailer volume in percent, the same for every trailer and kept between runs (a daemon older than this key refuses it, and the window goes back to the default, as for any refused change) |
+| `trailers.muted` | bool | `false` | the window: the media viewer's trailer sound switched off (the volume stays for when it is on again) |
 | `trailers.quality` | `"480"`, `"720"`, `"1080"` (1.10) | `"720"` | the daemon: the tallest trailer picture it takes, for the hero, the cards and the mosaic's previews, and where the media viewer starts; `game.trailer`'s own `quality` wins for that request (the viewer's switch) |
 | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded whole before still plays, found by the URL a fresh store answer names or, once the answer has expired, by the file the request (game, movie, language, quality) was last bound to; anything else is `{}`, and a download under way is never handed out, neither as a partial file nor as `pending`; with a `movie`, anything else is `net.unavailable`) without asking the network, and a download under way stops at its next request (its views get their end); the window stops following downloads, as when a page closes |
 | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode and are put back afterwards (`docs/spec/launch.md`, "Keeping Steam quiet"); off puts them back at once |

@@ -68,7 +68,7 @@ use super::store::{StoreData, steam_language, unix_now};
 use super::switch::{Switch, Token};
 use crate::log::Log;
 use crate::trust::plain_page_key;
-use cache::{JsonCache, LOCALE_FILE, LOCALES, MAPPING_FILE};
+use cache::{Draft, JsonCache, LOCALE_FILE, LOCALES, MAPPING_FILE};
 use page::{Page, logo_shape_ok, page_of, thumb_url};
 
 pub use cache::FOLDER as CACHE_FOLDER;
@@ -115,8 +115,11 @@ const OWNER: u32 = 0;
 const TRIM_EVERY: usize = 64;
 /// The most logos waiting for the background worker.
 const MAX_QUEUE: usize = 64;
-/// How many times a logo held back by the rate limit is tried (one step of the limit apart).
-const MAX_LOGO_TRIES: usize = 6;
+/// How long a logo the rate limit holds back waits in the line at most: twice the time the
+/// limit takes to let a full line's pages through. A try the limit held back never reached
+/// the network and is not counted (Codex review 3: six tries ran out at once for most of a
+/// cold line of 64).
+const MAX_LOGO_WAIT: Duration = RATE_EVERY.saturating_mul(2 * MAX_QUEUE as u32);
 
 /// The size rule of the pictures (as the store media's: `store_media.rs`).
 const MAX_SIDE: u32 = 4096;
@@ -288,8 +291,21 @@ struct Queue {
 struct LogoJob {
     page: StorePageRef,
     locale: &'static str,
-    tries: usize,
+    /// When it was put in the line.
+    queued: Instant,
     due: Instant,
+}
+
+impl LogoJob {
+    /// After a try at `now`: back in the line one step of the limit later when the rate limit
+    /// held it back, until it has waited [`MAX_LOGO_WAIT`]; `None`: done.
+    fn again(mut self, held_back: bool, now: Instant) -> Option<Self> {
+        if !held_back || now.saturating_duration_since(self.queued) >= MAX_LOGO_WAIT {
+            return None;
+        }
+        self.due = now + RATE_EVERY;
+        Some(self)
+    }
 }
 
 /// The Epic store's pages, for one daemon run.
@@ -304,6 +320,9 @@ pub struct EpicStore {
     pictures: Option<Pictures>,
     mapping: Mutex<MapState>,
     memo: Mutex<HashMap<(String, &'static str), Entry>>,
+    /// Pages in `memo` the folder was too full to take: written once it takes pages again
+    /// ([`EpicStore::write_late`]).
+    unwritten: Mutex<HashSet<(String, &'static str)>>,
     /// One lock per thing asked: two asks make one request, a slow one holds up no other.
     asking: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     queue: Mutex<Queue>,
@@ -361,6 +380,7 @@ impl EpicStore {
             pictures,
             mapping: Mutex::new(MapState::default()),
             memo: Mutex::new(HashMap::new()),
+            unwritten: Mutex::new(HashSet::new()),
             asking: Mutex::new(HashMap::new()),
             queue: Mutex::new(Queue::default()),
             last_locale: Mutex::new((last_locale, true)),
@@ -527,11 +547,12 @@ impl EpicStore {
                 return;
             }
             queue.names.insert(page.namespace.clone());
+            let now = Instant::now();
             queue.jobs.push_back(LogoJob {
                 page: page.clone(),
                 locale,
-                tries: 0,
-                due: Instant::now(),
+                queued: now,
+                due: now,
             });
             if queue.running {
                 return;
@@ -551,7 +572,7 @@ impl EpicStore {
 
     /// The background worker: the logos in the line whose time has come, one after another,
     /// until the line is empty. One the rate limit held back goes to the back of the line
-    /// with a time one step of the limit later (at most [`MAX_LOGO_TRIES`] tries), and the
+    /// with a time one step of the limit later (for at most [`MAX_LOGO_WAIT`]), and the
     /// others go on meanwhile; the worker sleeps only when no job's time has come (Codex
     /// review: one held-back logo stopped the whole line).
     fn work_logos(&self) {
@@ -574,18 +595,18 @@ impl EpicStore {
                     },
                 }
             };
-            let Some(mut job) = job else {
+            let Some(job) = job else {
                 continue;
             };
             // The switch turned off meanwhile: nothing goes out, the job ends.
             let held_back = self.online() && self.fetch_logo(&job.page, job.locale);
-            job.tries += 1;
+            let namespace = job.page.namespace.clone();
             let mut queue = lock(&self.queue);
-            if held_back && job.tries < MAX_LOGO_TRIES {
-                job.due = Instant::now() + RATE_EVERY;
-                queue.jobs.push_back(job);
-            } else {
-                queue.names.remove(&job.page.namespace);
+            match job.again(held_back, Instant::now()) {
+                Some(job) => queue.jobs.push_back(job),
+                None => {
+                    queue.names.remove(&namespace);
+                }
             }
         }
     }
@@ -712,29 +733,15 @@ impl EpicStore {
                     let mapping = Arc::new(mapping);
                     // The draft first; under the switch's lock only the memory and the rename.
                     let draft = self.stage_mapping(&mapping);
-                    let kept = self.switch.publish(token, || {
-                        {
-                            let mut state = lock(&self.mapping);
-                            state.good = Some(Arc::clone(&mapping));
-                            state.failed = None;
-                        }
-                        draft
-                            .as_deref()
-                            .is_some_and(|draft| self.place(draft, MAPPING_FILE))
+                    let kept = self.publish_file(token, draft, MAPPING_FILE, || {
+                        let mut state = lock(&self.mapping);
+                        state.good = Some(Arc::clone(&mapping));
+                        state.failed = None;
                     });
-                    match kept {
-                        Some(placed) => {
-                            if placed {
-                                self.after_write();
-                            }
-                            Ok(Some(mapping))
-                        }
-                        None => {
-                            if let (Some(draft), Some(cache)) = (draft, self.cache.as_ref()) {
-                                cache.discard(&draft);
-                            }
-                            fallback(None)
-                        }
+                    if kept {
+                        Ok(Some(mapping))
+                    } else {
+                        fallback(None)
                     }
                 }
                 Asked::SwitchedOff => fallback(None),
@@ -759,14 +766,14 @@ impl EpicStore {
     }
 
     /// The map's draft, written (`None` when it is too large or cannot be written).
-    fn stage_mapping(&self, mapping: &Mapping) -> Option<String> {
+    fn stage_mapping(&self, mapping: &Mapping) -> Option<Draft> {
         let text = serde_json::to_vec(mapping).ok()?;
         if text.len() as u64 > MAX_MAPPING_FILE_BYTES {
             self.log
                 .line("epic store: the product map is too large for the cache");
             return None;
         }
-        self.stage(MAPPING_FILE, &text)
+        self.stage(MAPPING_FILE, &text).ok()
     }
 
     fn ask_mapping(&self) -> Asked<Mapping> {
@@ -849,8 +856,10 @@ impl EpicStore {
     /// in memory too: red team L2).
     fn entry_cached(&self, product: &str, locale: &'static str, now: u64) -> Option<Entry> {
         let key = (product.to_owned(), locale);
-        if let Some(entry) = lock(&self.memo).get(&key).filter(|e| e.fresh(now)) {
-            return Some(entry.clone());
+        let remembered = lock(&self.memo).get(&key).filter(|e| e.fresh(now)).cloned();
+        if let Some(entry) = remembered {
+            self.write_late(key, &entry);
+            return Some(entry);
         }
         let bytes = self.read(&Self::file_name(product, locale), MAX_PAGE_CACHE_BYTES)?;
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
@@ -862,8 +871,30 @@ impl EpicStore {
         if !entry.fresh(now) || matches!(entry.kind, Kind::Failed | Kind::Unreadable) {
             return None;
         }
-        self.memorize(product, locale, &entry);
+        self.memorize(product, locale, &entry, false);
         Some(entry)
+    }
+
+    /// A page answered from memory that the folder was too full to take, written now when the
+    /// folder takes pages again (looked at again at most once a minute: `cache.rs`; Codex
+    /// review 3: a folder freed meanwhile left the page in memory only, for up to 14 days).
+    /// Outside every lock but the cache's own; nothing logged while the folder is still full.
+    fn write_late(&self, key: (String, &'static str), entry: &Entry) {
+        if !lock(&self.unwritten).contains(&key) {
+            return;
+        }
+        let (Some(cache), Ok(text)) = (self.cache.as_ref(), serde_json::to_vec(entry)) else {
+            return;
+        };
+        let name = Self::file_name(&key.0, key.1);
+        let renamed = match cache.stage(&name, &text) {
+            Err(PlainDirError::TooMany) => return,
+            Err(e) => Err(e),
+            Ok(mut draft) => cache.renames().place(&mut draft, &name),
+        };
+        // Written, or failing for another reason: not tried again (a new answer writes it).
+        lock(&self.unwritten).remove(&key);
+        self.after_rename(Some(renamed));
     }
 
     /// The store's answer as an entry; `None` when the switch refused the request.
@@ -903,19 +934,27 @@ impl EpicStore {
         })
     }
 
-    fn memorize(&self, product: &str, locale: &'static str, entry: &Entry) {
+    /// `unwritten`: its file is still to be written (the folder was too full for it).
+    fn memorize(&self, product: &str, locale: &'static str, entry: &Entry, unwritten: bool) {
+        let key = (product.to_owned(), locale);
         let mut memo = lock(&self.memo);
+        let mut late = lock(&self.unwritten);
         // Bounded: a long session over a big library starts the memory over.
         if memo.len() >= MEMO_ENTRIES {
             memo.clear();
+            late.clear();
         }
-        memo.insert((product.to_owned(), locale), entry.clone());
+        if unwritten {
+            late.insert(key.clone());
+        } else {
+            late.remove(&key);
+        }
+        memo.insert(key, entry.clone());
     }
 
     /// Keeps the entry in memory and in its file, only when the switch was not turned since
-    /// `token`; false when it was. The draft is written first, outside the switch's lock;
-    /// under it only the memory and the rename (a turn never waits for the disk's writing or a
-    /// trim: Codex review). A failure, or an answer of another shape, is for this run only
+    /// `token`; false when it was ([`EpicStore::publish_file`]). A failure, or an answer of
+    /// another shape, is for this run only
     /// (one written to disk outlived a restart), and a file too large for reading back is
     /// skipped (memory still answers this run).
     fn keep(&self, token: Token, product: &str, locale: &'static str, entry: &Entry) -> bool {
@@ -932,72 +971,89 @@ impl EpicStore {
                 }
                 fits
             });
-        let draft = text.and_then(|text| self.stage(&name, &text));
-        let published = self.switch.publish(token, || {
-            self.memorize(product, locale, entry);
-            draft.as_deref().map(|draft| self.place(draft, &name))
-        });
-        match published {
-            Some(placed) => {
-                if placed == Some(true) {
-                    self.after_write();
-                }
+        let staged = text.map(|text| self.stage(&name, &text));
+        let too_full = matches!(staged, Some(Err(PlainDirError::TooMany)));
+        let draft = staged.and_then(Result::ok);
+        self.publish_file(token, draft, &name, || {
+            self.memorize(product, locale, entry, too_full)
+        })
+    }
+
+    /// Runs `remember` and renames `draft` (when there is one) over `name`, under the switch's
+    /// lock and only when the switch was not turned since `token`; false when it was (nothing
+    /// run). The draft is written before; the lock trims' deletions take is taken before the
+    /// switch's (`cache.rs`), so under the switch's lock only the memory and the rename run:
+    /// a turn never waits for the disk's writing, a trim's deletion or a draft's removal
+    /// (Codex review 3). The log line of a failed rename, the draft's removal and the trim
+    /// that may follow come after both locks.
+    fn publish_file(
+        &self,
+        token: Token,
+        mut draft: Option<Draft>,
+        name: &str,
+        remember: impl FnOnce(),
+    ) -> bool {
+        let placed = {
+            let renames = draft
+                .as_ref()
+                .and(self.cache.as_ref())
+                .map(JsonCache::renames);
+            self.switch.publish(token, || {
+                remember();
+                draft
+                    .as_mut()
+                    .zip(renames.as_ref())
+                    .map(|(draft, renames)| renames.place(draft, name))
+            })
+        };
+        drop(draft);
+        match placed {
+            None => false,
+            Some(renamed) => {
+                self.after_rename(renamed);
                 true
-            }
-            None => {
-                if let (Some(draft), Some(cache)) = (draft, self.cache.as_ref()) {
-                    cache.discard(&draft);
-                }
-                false
             }
         }
     }
 
     /// Writes a cache file (true when it was written).
     fn write(&self, name: &str, bytes: &[u8]) -> bool {
-        let Some(draft) = self.stage(name, bytes) else {
-            return false;
-        };
-        let placed = self.place(&draft, name);
-        if placed {
-            self.after_write();
-        }
-        placed
-    }
-
-    /// The draft of a cache file, written; `None` without a cache or when it failed (a folder
-    /// too full for a new page is looked at again, at most once a minute).
-    fn stage(&self, name: &str, bytes: &[u8]) -> Option<String> {
-        let cache = self.cache.as_ref()?;
-        match cache.stage(name, bytes) {
-            Ok(draft) => Some(draft),
-            Err(e) => {
-                if e == PlainDirError::TooMany {
-                    cache.trim_if_due();
-                }
-                self.log.line(&format!(
-                    "epic store: the cache could not be written: {}",
-                    e.key()
-                ));
-                None
-            }
-        }
-    }
-
-    /// The draft renamed into place; true when it landed.
-    fn place(&self, draft: &str, name: &str) -> bool {
         let Some(cache) = self.cache.as_ref() else {
             return false;
         };
-        match cache.place(draft, name) {
-            Ok(()) => true,
-            Err(e) => {
-                self.log.line(&format!(
-                    "epic store: the cache could not be written: {}",
-                    e.key()
-                ));
-                false
-            }
+        let Ok(mut draft) = self.stage(name, bytes) else {
+            return false;
+        };
+        let renamed = cache.renames().place(&mut draft, name);
+        drop(draft);
+        let placed = renamed.is_ok();
+        self.after_rename(Some(renamed));
+        placed
+    }
+
+    /// The draft of a cache file, written (a folder too full for a new page is looked at
+    /// again first, at most once a minute: `cache.rs`); a failure is logged. Without a cache:
+    /// `plain_dir.not_found`.
+    fn stage(&self, name: &str, bytes: &[u8]) -> Result<Draft, PlainDirError> {
+        let cache = self.cache.as_ref().ok_or(PlainDirError::NotFound)?;
+        cache.stage(name, bytes).inspect_err(|e| {
+            self.log.line(&format!(
+                "epic store: the cache could not be written: {}",
+                e.key()
+            ));
+        })
+    }
+
+    /// After a rename (`None`: there was no draft), outside every lock: a failure logged, a
+    /// success counted for the trim.
+    fn after_rename(&self, renamed: Option<Result<(), PlainDirError>>) {
+        match renamed {
+            Some(Ok(())) => self.after_write(),
+            Some(Err(e)) => self.log.line(&format!(
+                "epic store: the cache could not be written: {}",
+                e.key()
+            )),
+            None => {}
         }
     }
 

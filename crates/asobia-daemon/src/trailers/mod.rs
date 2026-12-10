@@ -186,7 +186,13 @@ pub struct Trailers {
     media: Option<Arc<MediaCache>>,
     /// The store pictures of `game.media`; `None`: no data folder.
     pictures: Option<Pictures>,
+    /// Behind the network switch ([`Gate`]): each request under the switch's state as it
+    /// goes out.
     fetch: Arc<dyn Fetch>,
+    /// The network itself, only for the trailer downloads: every request of one is bound to
+    /// the token the download began with (`switch::Bound`, in `MediaCache::download_movie`),
+    /// never to a state the switch came to later (Codex review 3).
+    network: Arc<dyn Fetch>,
     jobs: Arc<Mutex<Jobs>>,
     log: Arc<Log>,
     /// `trailers.download`: off, nothing goes out (see [`Gate`], `switch.rs`).
@@ -201,49 +207,24 @@ pub struct Trailers {
 }
 
 /// The network switch on the way out ([`Switch`]): while it is off every request is refused
-/// before it leaves. A streamed body that keeps coming after the switch was turned (off, or
-/// off and on again) is cut at its next piece, and every request that ran across a turn ends
-/// as [`NetError::SwitchedOff`], which no caller remembers as a failure of the source. A
-/// buffered request (`get`, the stores' JSON) keeps its whole-request deadline of 10 s: it is
-/// not cut, its result is thrown away. What an operation keeps is published under its own
-/// token (`Switch::publish`), not here.
+/// before it leaves. Each request takes the switch's state as it goes out and is a
+/// [`switch::Bound`] request under it: a streamed body that keeps coming after the switch was
+/// turned (off, or off and on again) is cut at its next piece, and every request that ran
+/// across a turn ends as [`NetError::SwitchedOff`], which no caller remembers as a failure of
+/// the source. A buffered request (`get`, the stores' JSON) keeps its whole-request deadline
+/// of 10 s: it is not cut, its result is thrown away. What an operation keeps is published
+/// under its own token (`Switch::publish`), not here; an operation with work of its own
+/// between requests binds them to its token itself (`switch::Bound`).
 struct Gate {
     inner: Arc<dyn Fetch>,
     switch: Arc<Switch>,
 }
 
 impl Gate {
-    fn open(&self) -> Result<switch::Token, NetError> {
-        self.switch.token().ok_or(NetError::SwitchedOff)
-    }
-
-    /// The request's result, unless the switch moved meanwhile.
-    fn settle<T>(&self, token: switch::Token, result: Result<T, NetError>) -> Result<T, NetError> {
-        if self.switch.still(token) {
-            result
-        } else {
-            Err(NetError::SwitchedOff)
-        }
-    }
-}
-
-/// A sink that refuses the next piece of body once the switch moved.
-struct Switched<'a> {
-    sink: &'a mut dyn std::io::Write,
-    switch: &'a Switch,
-    token: switch::Token,
-}
-
-impl std::io::Write for Switched<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if !self.switch.still(self.token) {
-            return Err(std::io::Error::other("the network switch is off"));
-        }
-        self.sink.write(buf)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.sink.flush()
+    /// This request, under the switch's state now.
+    fn bound(&self) -> Result<switch::Bound<'_>, NetError> {
+        let token = self.switch.token().ok_or(NetError::SwitchedOff)?;
+        Ok(switch::Bound::new(self.inner.as_ref(), &self.switch, token))
     }
 }
 
@@ -251,9 +232,7 @@ impl Fetch for Gate {
     // Buffered, with the inner fetcher's whole-request deadline (Codex review: through
     // `get_into` it took the streaming one, two minutes, for a JSON answer).
     fn get(&self, url: &HttpsUrl, max_bytes: u64) -> Result<Vec<u8>, NetError> {
-        let token = self.open()?;
-        let result = self.inner.get(url, max_bytes);
-        self.settle(token, result)
+        self.bound()?.get(url, max_bytes)
     }
 
     // Streamed too, or the default would hold a whole body in memory.
@@ -263,14 +242,7 @@ impl Fetch for Gate {
         max_bytes: u64,
         sink: &mut dyn std::io::Write,
     ) -> Result<u64, NetError> {
-        let token = self.open()?;
-        let mut sink = Switched {
-            sink,
-            switch: &self.switch,
-            token,
-        };
-        let result = self.inner.get_into(url, max_bytes, &mut sink);
-        self.settle(token, result)
+        self.bound()?.get_into(url, max_bytes, sink)
     }
 
     fn get_into_if_changed(
@@ -280,16 +252,8 @@ impl Fetch for Gate {
         known: &asobia_net::Validators,
         sink: &mut dyn std::io::Write,
     ) -> Result<asobia_net::Freshness, NetError> {
-        let token = self.open()?;
-        let mut sink = Switched {
-            sink,
-            switch: &self.switch,
-            token,
-        };
-        let result = self
-            .inner
-            .get_into_if_changed(url, max_bytes, known, &mut sink);
-        self.settle(token, result)
+        self.bound()?
+            .get_into_if_changed(url, max_bytes, known, sink)
     }
 }
 
@@ -305,8 +269,9 @@ impl Trailers {
         caps: Caps,
     ) -> Self {
         let switch = Arc::new(Switch::new(true));
+        let network = fetch;
         let fetch: Arc<dyn Fetch> = Arc::new(Gate {
-            inner: fetch,
+            inner: Arc::clone(&network),
             switch: Arc::clone(&switch),
         });
         let media =
@@ -342,6 +307,7 @@ impl Trailers {
             media,
             pictures,
             fetch,
+            network,
             jobs: Arc::new(Mutex::new(HashMap::new())),
             log,
             switch,
@@ -785,7 +751,8 @@ impl Trailers {
         url: HttpsUrl,
         media: Arc<MediaCache>,
     ) {
-        let fetch = Arc::clone(&self.fetch);
+        // Bound to the download's own token there (the media cache has the switch).
+        let fetch = Arc::clone(&self.network);
         let jobs = Arc::clone(&self.jobs);
         let log = Arc::clone(&self.log);
         let done = Arc::clone(&self.jobs);

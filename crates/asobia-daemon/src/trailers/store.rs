@@ -184,8 +184,9 @@ impl StoreData {
     }
 
     /// Keeps a cache file and what goes with it in memory (`remember`): the draft is written
-    /// first, then only the rename and `remember` run under the switch's lock (a turn never
-    /// waits for the disk's writing: Codex review). False when the switch refused it.
+    /// first, then only the rename and `remember` run under the switch's lock, and a draft
+    /// that did not land is taken away after it (a turn never waits for the disk's writing
+    /// nor a deletion: Codex review 3). False when the switch refused it.
     pub(super) fn keep_file(
         &self,
         token: Option<Option<Token>>,
@@ -205,15 +206,16 @@ impl StoreData {
         let published = self.publish(token, || {
             remember();
             if let Some(draft) = &staged {
-                placed = Some(place_whole(dir, name, draft));
+                placed = Some(std::fs::rename(draft, dir.join(name)).is_ok());
             }
         });
-        match (placed, staged) {
-            (Some(Err(_)), _) => self.log.line("store data: the cache could not be written"),
-            (None, Some(draft)) => {
-                let _ = std::fs::remove_file(draft);
+        if let Some(draft) = &staged
+            && placed != Some(true)
+        {
+            if placed == Some(false) {
+                self.log.line("store data: the cache could not be written");
             }
-            _ => {}
+            let _ = std::fs::remove_file(draft);
         }
         published
     }
@@ -407,7 +409,8 @@ impl StoreData {
 /// never written through), and nothing is written when `dir` or the cache
 /// folder above it is a link or junction (Codex review, 02.12.2026: either
 /// would carry the write out of the cache).
-/// The first half (the draft, written; its path). The second is [`place_whole`].
+/// The first half (the draft, written; its path). The second, the rename, runs under the
+/// switch's lock ([`StoreData::keep_file`]).
 fn stage_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
     std::fs::create_dir_all(dir)?;
@@ -434,15 +437,6 @@ fn stage_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf>
             Err(e)
         }
     }
-}
-
-/// The second half: the draft renamed over the file (removed when it does not land).
-fn place_whole(dir: &Path, name: &str, draft: &Path) -> std::io::Result<()> {
-    let placed = std::fs::rename(draft, dir.join(name));
-    if placed.is_err() {
-        let _ = std::fs::remove_file(draft);
-    }
-    placed
 }
 
 /// The answer a cache entry gives.
@@ -625,6 +619,34 @@ mod tests {
             .lock()
             .unwrap()
             .insert(appid.to_owned(), answer);
+    }
+
+    /// Codex review 3: under the switch's lock only the rename; a draft that did not land
+    /// (refused by a turn, or the rename failed) is taken away after it, and a failed rename
+    /// still keeps what goes in memory.
+    #[test]
+    fn a_draft_that_does_not_land_is_taken_away_after_the_switchs_lock() {
+        let (dir, _store, trailers) = setup();
+        let switch = Arc::new(Switch::new(true));
+        let trailers = trailers.with_switch(Arc::clone(&switch));
+        let folder = dir.path().join("kept");
+        // A folder where the file goes: the rename fails.
+        std::fs::create_dir_all(folder.join("a.json").join("inside")).unwrap();
+        let mut remembered = false;
+        assert!(
+            trailers.keep_file(trailers.token(), &folder, "a.json", Some(b"{}"), || {
+                remembered = true
+            })
+        );
+        assert!(remembered);
+        assert!(!folder.join("a.json.draft").exists());
+        assert!(folder.join("a.json").is_dir());
+        // Refused by a turn: nothing kept, the draft taken away.
+        let token = trailers.token();
+        switch.set(false);
+        switch.set(true);
+        assert!(!trailers.keep_file(token, &folder, "b.json", Some(b"{}"), || {}));
+        assert!(!folder.join("b.json").exists() && !folder.join("b.json.draft").exists());
     }
 
     #[test]
