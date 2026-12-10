@@ -57,11 +57,21 @@ FocusScope {
     property bool downloadsOn: true
     // The smoke test and the probes make no sound, ever.
     readonly property bool forceMute: backend.env("ASOBIA_SMOKE") !== ""
-    // The trailers' sound, kept from one trailer to the next while the window runs, and the
-    // trailer quality picked here ("" none yet: the setting's).
+    // The trailers' sound, the same for every trailer (Main.qml keeps it in the settings,
+    // `trailers.volume` and `trailers.muted`), and the trailer quality picked here ("" none
+    // yet: the setting's).
     property bool muted: false
     property real volume: 1
     property string trailerQuality: ""
+    // The user changed the sound in a trailer's controls: which of the two changed.
+    signal soundPicked(bool mutedPicked, bool volumePicked)
+    function pickSound(m, v) {
+        const mutedPicked = m !== muted, volumePicked = v !== volume
+        muted = m
+        volume = v
+        if (mutedPicked || volumePicked)
+            soundPicked(mutedPicked, volumePicked)
+    }
     // Where the window's own buttons stand (Main.qml): the top of their row, and their distance
     // from the window's right edge; the viewer's top row mirrors them on the left.
     property real chromeTop: 36
@@ -714,8 +724,7 @@ FocusScope {
                                     chromeSlide: slot.current ? stage.chromeSlide : 0
                                     chromeHidden: slot.current && stage.chromeHidden
                                     controlsInset: Math.max(12, slot.box.y + slot.box.height - stage.controlsBottom)
-                                    onMutedChanged: viewer.muted = muted
-                                    onVolumeChanged: viewer.volume = volume
+                                    onSoundPicked: (m, v) => viewer.pickSound(m, v)
                                     pickedQuality: viewer.trailerQuality
                                     onPick: quality => viewer.trailerQuality = quality
                                 }

@@ -259,10 +259,13 @@ fn about(game: &GameSummary, mode: Mode, lang: Option<&str>) -> Result<GameAbout
 /// The game with three screenshots, one of which fails and one is rate limited.
 const MEDIA_ERRORS: &str = "steam-900002";
 /// The picture that answers late (to see the window wait).
-const SLOW_PICTURE: (&str, u32) = ("steam-900001", 2);
+const SLOW_PICTURE: (&str, u64) = ("steam-900001", 2);
+
+/// The first number of the Epic game's screenshots: 20 digits, near the top of a u64.
+pub const EPIC_SHOT_BASE: u64 = 18_000_000_000_000_000_000;
 
 /// How the made-up screenshot `n` of a game is shaped: (w, h) of the full picture.
-fn shot_shape(n: u32) -> (u32, u32) {
+fn shot_shape(n: u64) -> (u32, u32) {
     match n % 6 {
         5 => (2560, 1080),
         2 => (1280, 720),
@@ -275,7 +278,7 @@ fn media_list(id: &str, mode: Mode) -> (Vec<ScreenshotRef>, Vec<MovieRef>) {
     let shots = |count: u32| -> Vec<ScreenshotRef> {
         (0..count)
             .map(|n| {
-                let (w, h) = shot_shape(n);
+                let (w, h) = shot_shape(u64::from(n));
                 ScreenshotRef {
                     id: format!("s{n}"),
                     w: Some(w),
@@ -306,7 +309,21 @@ fn media_list(id: &str, mode: Mode) -> (Vec<ScreenshotRef>, Vec<MovieRef>) {
         ),
         MEDIA_ERRORS => (shots(3), Vec::new()),
         // The Epic store page's gallery and its videos' stills: screenshots only.
-        EPIC_GAME if mode != Mode::Hostile => (shots(4), Vec::new()),
+        // Numbered as a daemon numbers Epic's (a hash of the address, a u64): ids as long as
+        // they get, which a window must not drop.
+        EPIC_GAME if mode != Mode::Hostile => (
+            (0..4u64)
+                .map(|n| {
+                    let (w, h) = shot_shape(n);
+                    ScreenshotRef {
+                        id: format!("s{}", EPIC_SHOT_BASE + n),
+                        w: Some(w),
+                        h: Some(h),
+                    }
+                })
+                .collect(),
+            Vec::new(),
+        ),
         _ => (Vec::new(), Vec::new()),
     }
 }
@@ -365,7 +382,7 @@ pub fn movie(
 fn media(id: &str, mode: Mode, params: &GameMediaParams) -> Result<GameMediaResult, RpcError> {
     let invalid = || RpcError::new(codes::INVALID_PARAMS);
     let (kind, digits) = params.id.split_at_checked(1).ok_or_else(invalid)?;
-    let n: u32 = digits.parse().map_err(|_| invalid())?;
+    let n: u64 = digits.parse().map_err(|_| invalid())?;
     let (shots, movies) = media_list(id, mode);
     let shape = match kind {
         "s" if shots.iter().any(|s| s.id == params.id) => shot_shape(n),
@@ -397,9 +414,14 @@ fn media(id: &str, mode: Mode, params: &GameMediaParams) -> Result<GameMediaResu
     } else {
         params.size
     };
-    crate::fake_media::file(&params.id, n, shape, size)
-        .map(|path| GameMediaResult { path })
-        .ok_or_else(|| RpcError::new(codes::NET_UNAVAILABLE))
+    crate::fake_media::file(
+        &params.id,
+        u32::try_from(n % 1000).unwrap_or(0),
+        shape,
+        size,
+    )
+    .map(|path| GameMediaResult { path })
+    .ok_or_else(|| RpcError::new(codes::NET_UNAVAILABLE))
 }
 
 /// The Epic game's text, in the shape a daemon gives from the Epic store page: an ISO date,
@@ -601,6 +623,17 @@ mod tests {
         let epic = about(&game(EPIC_GAME, "epic"), Mode::Normal, None).unwrap();
         assert!(epic.about.unwrap().description.unwrap().contains("made-up"));
         assert_eq!((epic.screenshots.len(), epic.movies.len()), (4, 0));
+        // Its ids are as long as a daemon's Epic ones get, and each gives a picture.
+        let first = &epic.screenshots[0].id;
+        assert_eq!(first.len(), 21);
+        let params = GameMediaParams {
+            game: asobia_rpc::methods::GameId(EPIC_GAME.into()),
+            id: first.clone(),
+            size: MediaSize::Thumb,
+            lang: None,
+            retry: false,
+        };
+        assert!(media(EPIC_GAME, Mode::Normal, &params).is_ok());
         let hostile = about(&game(EPIC_GAME, "epic"), Mode::Hostile, None).unwrap();
         assert!(hostile.about.is_none() && hostile.screenshots.is_empty());
     }

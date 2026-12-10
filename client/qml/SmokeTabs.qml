@@ -857,12 +857,17 @@ Item {
                 const texts = textsBehave(a)
                 smoke.check("about: the Epic game's text stays inside the tabs" + (texts.length ? " (" + texts[0] + ")" : ""),
                             texts.length === 0)
-                return waitUntil(() => ["s0", "s1"].every(id => m.pictures.state(id, "thumb") === "ready"), 4000)
+                // Epic's ids are a letter and up to 20 digits (a hash), longer than Steam's.
+                const ids = a.shots.slice(0, 2).map(x => x.id)
+                smoke.check("media: the Epic game's long ids are kept (" + ids.join(", ") + ")",
+                            ids.length === 2 && ids.every(id => id.length === 21))
+                return waitUntil(() => ids.every(id => m.pictures.state(id, "thumb") === "ready"), 4000)
             },
             () => {
                 const m = content("about").mediaItem
+                const ids = content("about").shots.slice(0, 2).map(x => x.id)
                 smoke.check("media: the Epic game's screenshots come as local files",
-                            ["s0", "s1"].every(id => m.pictures.state(id, "thumb") === "ready"))
+                            ids.length === 2 && ids.every(id => m.pictures.state(id, "thumb") === "ready"))
                 return close()
             },
             // A game added by hand, nothing chosen yet: History.

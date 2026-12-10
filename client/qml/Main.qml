@@ -1346,6 +1346,64 @@ Window {
             chromeTop: windowControls.y
             // (Worked out as WindowControls stands, not read from it: hidden, it has no width.)
             chromeInset: app.width - (pane.x + pane.width) + (pane.side - 8)
+
+            // The trailers' sound, the same for every trailer and kept from one run to the
+            // next: the daemon keeps it (`trailers.volume` in percent, `trailers.muted`). What
+            // the user picked is kept once the hand rests (Theme.soundKeepDelay), on closing
+            // the viewer and the window; only that field is kept, and until then the settings'
+            // value of it does not undo it (the other one still comes in).
+            property bool keepingSound: false
+            function takeSound() {
+                if (keepingSound)
+                    return
+                const percent = prefs.values["trailers.volume"]
+                if (!keepSound.volume)
+                    volume = typeof percent === "number" ? Math.max(0, Math.min(100, percent)) / 100 : 1
+                if (!keepSound.muted)
+                    muted = prefs.values["trailers.muted"] === true
+            }
+            function keptSound() {
+                keepSound.stop()
+                const keepVolume = keepSound.volume, keepMuted = keepSound.muted
+                keepSound.volume = false
+                keepSound.muted = false
+                // Both at once: the first one's new values must not bring the second back.
+                keepingSound = true
+                if (keepVolume)
+                    prefs.set("trailers.volume", Math.round(volume * 100))
+                if (keepMuted)
+                    prefs.set("trailers.muted", muted)
+                keepingSound = false
+                takeSound()
+            }
+            Component.onCompleted: takeSound()
+            onSoundPicked: (mutedPicked, volumePicked) => {
+                keepSound.muted = keepSound.muted || mutedPicked
+                keepSound.volume = keepSound.volume || volumePicked
+                keepSound.restart()
+            }
+            onOpenChanged: if (!open && keepSound.running) keptSound()
+            Connections {
+                target: prefs
+                function onValuesChanged() {
+                    mediaViewer.takeSound()
+                }
+            }
+            Connections {
+                target: app
+                function onClosing() {
+                    if (keepSound.running)
+                        mediaViewer.keptSound()
+                }
+            }
+            Timer {
+                id: keepSound
+                // Which of the two the user picked since the last keep.
+                property bool volume: false
+                property bool muted: false
+                interval: Theme.soundKeepDelay
+                onTriggered: mediaViewer.keptSound()
+            }
         }
 
         // The library's filters: a modal sheet over the whole window but the window buttons.
