@@ -41,6 +41,7 @@ use asobia_store::{Game, Reader, SnapshotRow, Store, StoreError, StoredCopy};
 use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
+use crate::media_plan::{self, Source};
 use crate::store_media::{Job, StoreMedia};
 use crate::trailers::epic::EpicStore;
 
@@ -620,30 +621,26 @@ impl Library {
         live.sort_by_key(|c| !matches!(c.record.install, InstallState::Installed(_)));
         let host = self.host.as_ref();
         let media = self.store_media();
-        let picture = |kind| {
-            live.iter()
-                .find_map(|c| picture_of(&c.record.local_assets, kind, host))
-                .or_else(|| remote_picture(media.as_deref(), &live, kind))
-        };
         let last_snapshot = snapshots
             .iter()
             .max_by_key(|s| s.created_at)
             .map(snapshot_summary);
-        // A copy's own logo first; for a game with no Steam copy, the Epic store page's when
-        // it is in the cache (never waited for: see `EpicStore::logo`).
+        // The Epic store page's logo only for a game with no Steam copy, and only when it is
+        // in the cache (never waited for: see `EpicStore::logo`).
         let has_steam = live.iter().any(|c| c.provider.0 == STEAM_PROVIDER_ID);
-        let logo = picture(AssetKind::Logo).or_else(|| {
+        let epic_logo = || {
             if has_steam {
                 return None;
             }
             let page = epic_page(&live)?;
             self.epic_store()?.logo(&page)
-        });
+        };
+        let picture = |kind| game_picture(kind, &live, host, media.as_deref(), &epic_logo);
         Ok(Details {
             snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
             last_snapshot,
             hero: picture(AssetKind::Hero),
-            logo,
+            logo: picture(AssetKind::Logo),
             game,
         })
     }
@@ -930,6 +927,8 @@ fn build_games(
             continue;
         }
         // What gone and hidden accounts played is not added in (`accounts.rs`).
+        // The listing never asks a store page (that is the game page's, `Library::details`).
+        let picture = |kind| game_picture(kind, &live, host, media, &|| None);
         let playtime = r.playtime_counting(&game.key, |provider, account| {
             !game_accounts
                 .uncounted
@@ -945,10 +944,7 @@ fn build_games(
             installed,
             playtime_s: playtime.shown_seconds(),
             last_played: playtime.last_played_at,
-            cover: live
-                .iter()
-                .find_map(|c| cover_of(&c.record.local_assets, host))
-                .or_else(|| remote_picture(media, &live, AssetKind::Cover)),
+            cover: picture(AssetKind::Cover),
             seed_color: seeds.get(game.key.as_str()).cloned(),
             // Not checked against the files yet: a snapshot is the best
             // sign there is; without one, the save layers say whether the
@@ -966,12 +962,8 @@ fn build_games(
             },
             trailer: None,
             accounts: game_accounts.accounts,
-            icon: live
-                .iter()
-                .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Icon, host)),
-            header: live
-                .iter()
-                .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Header, host)),
+            icon: picture(AssetKind::Icon),
+            header: picture(AssetKind::Header),
             // The launcher sets it for the games it follows (`launch::Launcher::mark`).
             state: PlayState::Idle,
             // Out of every listing that does not ask for hidden games (`page`).
@@ -991,19 +983,12 @@ fn sort_title(title: &str) -> String {
     }
 }
 
-/// The cover the window shows: a portrait picture Steam keeps on disk, the
-/// default language before a localized one, the normal size before the
-/// double one (the card decodes it small anyway). Only a path the host
-/// passes now as a plain file (local, no link or junction on the way, a
-/// disk file): the window opens it as a `file:` URL, and a link there
-/// could lead it to a network share.
-fn cover_of(assets: &[LocalAsset], host: &dyn HostApi) -> Option<String> {
-    picture_of(assets, AssetKind::Cover, host)
-}
-
-/// A picture of one kind (the cover, the hero, the logo) under the cover's
-/// rules: see [`cover_of`]. The normal size first for the hero too: it is
-/// already as wide as a large window (Steam's is 1920 px).
+/// A copy's picture of one kind that a store keeps on disk (the cover, the hero, the
+/// logo): the default language before a localized one, the normal size before the double
+/// one (the card decodes a cover small anyway, and Steam's normal hero is already 1920 px
+/// wide). Only a path the host passes now as a plain file (local, no link or junction on
+/// the way, a disk file): the window opens it as a `file:` URL, and a link there could
+/// lead it to a network share.
 fn picture_of(assets: &[LocalAsset], kind: AssetKind, host: &dyn HostApi) -> Option<String> {
     let mut pictures: Vec<&LocalAsset> = assets
         .iter()
@@ -1014,6 +999,26 @@ fn picture_of(assets: &[LocalAsset], kind: AssetKind, host: &dyn HostApi) -> Opt
         .into_iter()
         .find(|a| host.stat(&a.path).is_ok_and(|s| s.kind == EntryKind::File))
         .map(|a| a.path.as_str().to_owned())
+}
+
+/// A game's picture of `kind`: from the first source of its row in the media plan
+/// (`media_plan.rs`) that has one now, over the game's live copies in the order the card
+/// shows them. `epic_logo` answers for the Epic store page's logo.
+fn game_picture(
+    kind: AssetKind,
+    live: &[&StoredCopy],
+    host: &dyn HostApi,
+    media: Option<&StoreMedia>,
+    epic_logo: &dyn Fn() -> Option<String>,
+) -> Option<String> {
+    media_plan::choose(kind, |source| match source {
+        Source::CopyFile => live
+            .iter()
+            .find_map(|c| picture_of(&c.record.local_assets, kind, host)),
+        Source::CopyDownload => remote_picture(media, live, kind),
+        Source::EpicStorePage if kind == AssetKind::Logo => epic_logo(),
+        Source::EpicStorePage => None,
+    })
 }
 
 /// The picture of `kind` a store publishes at an address, when the daemon has already
@@ -1044,6 +1049,10 @@ mod tests {
     use super::*;
     use asobia_api::fake_host::FakeHost;
     use asobia_api::{HostOs, HostPath, ProviderId};
+
+    fn cover_of(assets: &[LocalAsset], host: &dyn HostApi) -> Option<String> {
+        picture_of(assets, AssetKind::Cover, host)
+    }
 
     fn asset(language: Option<&str>, high_res: bool, path: &str) -> LocalAsset {
         LocalAsset {

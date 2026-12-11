@@ -263,7 +263,7 @@ impl<'a> AccountBook<'a> {
 
 /// The avatar the window shows, as a path: only a path the host passes now
 /// as a plain file (local, no link or junction on the way, a disk file),
-/// the cover's rule ([`crate::library::cover_of`]). The window opens it
+/// the cover's rule (`library::picture_of`). The window opens it
 /// as a `file:` URL, and a link there could lead it to a network share.
 fn avatar_of(path: &HostPath, host: &dyn HostApi) -> Option<String> {
     if !path.is_local_absolute(host.os()) {

@@ -47,6 +47,7 @@
 //! | `launch` | `game.launch`, `jobs.cancel`: the launch pipeline on a thread per game, the providers that launch, where the saves are |
 //! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing; `game.about`: the store's text (`trailers/store/about.rs`) |
 //! | `plain_text` | the store's HTML as plain text, bounded (`game.about`) |
+//! | `media_plan` | which picture of each kind a game shows, its sources in order, and how the kinds that come by address are downloaded: one table |
 //! | `store_media` | the pictures a store publishes at an address (Epic's covers): downloaded in the background under the plugin's `media_hosts`, given to the window as local files |
 //! | `settings` | `settings.get` / `settings.set`: the allowlist's keys in the database; the network switch of trailers |
 //! | `trust` | what the daemon takes of a provider's word about saves: `<root>`, `<base>`, Steam Cloud entries, account ids |
@@ -66,6 +67,7 @@ pub mod log;
 pub mod ludusavi;
 pub mod ludusavi_index;
 pub mod manual;
+pub mod media_plan;
 pub mod methods;
 pub mod plain_text;
 pub mod plugins;

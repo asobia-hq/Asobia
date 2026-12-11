@@ -71,6 +71,7 @@ use asobia_net::{Fetch, HttpsUrl};
 use asobia_rpc::methods::tabs::MediaSize;
 
 use crate::log::Log;
+use crate::media_plan::{self, Download, Pin};
 use crate::trailers::pictures::{PictureCaps, Pictures};
 use crate::trailers::switch::Switch;
 
@@ -295,26 +296,27 @@ impl StoreMedia {
         let cache = self.caps.cache_bytes;
         let reserve_each = self.caps.full_bytes;
 
-        // One URL, one role: a cover if any copy names it as one.
-        let mut roles: Vec<(HttpsUrl, AssetKind)> = Vec::new();
+        // One URL, one role: the kind of the lowest rank any copy names it as (a cover
+        // before a hero). Kinds the media plan does not download are left out.
+        let mut roles: Vec<(HttpsUrl, Download)> = Vec::new();
         let mut at_url: HashMap<String, usize> = HashMap::new();
         for (_copy, assets) in jobs {
             for asset in assets.iter().take(MAX_ASSETS_PER_COPY) {
-                if !matches!(asset.kind, AssetKind::Cover | AssetKind::Hero) {
+                let Some(download) = media_plan::download_of(asset.kind) else {
                     continue;
-                }
+                };
                 let Some(url) = checked_url(&asset.url, &hosts) else {
                     continue;
                 };
                 match at_url.get(url.as_str()) {
                     Some(&i) => {
-                        if asset.kind == AssetKind::Cover {
-                            roles[i].1 = AssetKind::Cover;
+                        if download.rank < roles[i].1.rank {
+                            roles[i].1 = download;
                         }
                     }
                     None => {
                         at_url.insert(url.as_str().to_owned(), roles.len());
-                        roles.push((url, asset.kind));
+                        roles.push((url, download));
                     }
                 }
             }
@@ -322,29 +324,33 @@ impl StoreMedia {
         // What is there, what is missing, and what the trim must leave alone.
         let mut pinned = HashSet::new();
         let mut set_bytes = 0u64;
-        let mut covers: Vec<HttpsUrl> = Vec::new();
-        let mut heroes: Vec<HttpsUrl> = Vec::new();
-        let mut cached_heroes: Vec<(String, u64)> = Vec::new();
-        for (url, kind) in roles {
+        // Missing pictures, and how many of them are pinned always.
+        let mut missing: Vec<(HttpsUrl, Download)> = Vec::new();
+        let mut missing_always = 0u64;
+        let mut cached_while_fits: Vec<(String, u64, u8)> = Vec::new();
+        for (url, download) in roles {
             let stem = Pictures::stem(OWNER, &url);
             let len = loader.cached_len(OWNER, &url, MediaSize::Full);
-            match (kind, len) {
-                (AssetKind::Cover, Some(len)) => {
+            match (download.pin, len) {
+                (Pin::Always, Some(len)) => {
                     pinned.insert(stem);
                     set_bytes = set_bytes.saturating_add(len);
                 }
-                (AssetKind::Cover, None) => {
+                (Pin::Always, None) => {
                     pinned.insert(stem);
-                    covers.push(url);
+                    missing_always += 1;
+                    missing.push((url, download));
                 }
-                (_, Some(len)) => cached_heroes.push((stem, len)),
-                (_, None) => heroes.push(url),
+                (Pin::WhileFits, Some(len)) => cached_while_fits.push((stem, len, download.rank)),
+                (Pin::WhileFits, None) => missing.push((url, download)),
             }
         }
-        // Heroes stay while they fit beside the covers, those still to come counted at the
-        // largest a picture may be; the rest can make room.
-        let mut room = set_bytes.saturating_add(reserve_each.saturating_mul(covers.len() as u64));
-        for (stem, len) in cached_heroes {
+        // The others stay while they fit beside the pictures pinned always, those still to
+        // come counted at the largest a picture may be, in the order of the ranks; the rest
+        // can make room.
+        let mut room = set_bytes.saturating_add(reserve_each.saturating_mul(missing_always));
+        cached_while_fits.sort_by_key(|(_, _, rank)| *rank);
+        for (stem, len, _) in cached_while_fits {
             if room.saturating_add(len) <= cache {
                 pinned.insert(stem);
                 room = room.saturating_add(len);
@@ -359,11 +365,9 @@ impl StoreMedia {
         // What the pass changed in the cache besides what it kept: files the trim took away
         // (the window may still hold the path of one).
         let changed = |loader: &Pictures| (loader.evicted() - evicted_before) as usize;
-        let work: Vec<(HttpsUrl, AssetKind)> = covers
-            .into_iter()
-            .map(|url| (url, AssetKind::Cover))
-            .chain(heroes.into_iter().map(|url| (url, AssetKind::Hero)))
-            .collect();
+        // Asked for in the order of the ranks (a stable sort: within a kind, as listed).
+        missing.sort_by_key(|(_, download)| download.rank);
+        let work = missing;
         if work.is_empty() {
             return changed(&loader);
         }
@@ -375,7 +379,7 @@ impl StoreMedia {
             in_flight: 0,
             set_bytes,
         });
-        let verdict = |kind: AssetKind| {
+        let verdict = |download: Download| {
             let used = lock(&budget);
             if used.requests >= self.pass_requests
                 || used.taken.saturating_add(reserve) > self.pass_bytes
@@ -383,7 +387,7 @@ impl StoreMedia {
             {
                 // What has come already leaves no room: over for everyone.
                 Verdict::Done
-            } else if kind == AssetKind::Hero && used.set_bytes >= cache / 2 {
+            } else if !download.past_half_cache && used.set_bytes >= cache / 2 {
                 Verdict::Skip
             } else if used
                 .taken
@@ -411,7 +415,7 @@ impl StoreMedia {
                 let at = lock(&again)
                     .pop()
                     .unwrap_or_else(|| next.fetch_add(1, Ordering::AcqRel));
-                let Some((url, kind)) = work.get(at) else {
+                let Some((url, download)) = work.get(at) else {
                     break;
                 };
                 if !self.allowed() {
@@ -420,7 +424,7 @@ impl StoreMedia {
                     break;
                 }
                 // A look before a place is taken (the gate below decides for good).
-                match verdict(*kind) {
+                match verdict(*download) {
                     Verdict::Done => {
                         over.store(true, Ordering::Release);
                         break;
@@ -451,7 +455,7 @@ impl StoreMedia {
                         over.store(true, Ordering::Release);
                         return false;
                     }
-                    match verdict(*kind) {
+                    match verdict(*download) {
                         Verdict::Go => {
                             let mut used = lock(&budget);
                             used.requests += 1;
@@ -631,7 +635,7 @@ enum Verdict {
     Go,
     /// Not now: the room is only held by requests still out.
     Wait,
-    /// Not this one (a hero past half the cache).
+    /// Not this one (a kind the media plan stops at half the cache, past it).
     Skip,
     /// The pass is over: what has come leaves no room, or the requests are spent, or the
     /// switch or a game stopped it.
