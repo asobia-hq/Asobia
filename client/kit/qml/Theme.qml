@@ -394,6 +394,17 @@ QtObject {
     // text in a line (M3: 40 to 60; the layout probe logs the count, 04.12.2026: 7.4 px a
     // character of an English description); it still starts on its pane's leading edge.
     readonly property real readingWidth: 448
+    // A game's description on its About tab is wider (about 85 characters a line): it is
+    // the page's main text, and at 448 a short one was already cut (the author, 11.12.2026).
+    readonly property real descriptionWidth: 640
+    // How many lines of it show before "Show more": fewer on a lower page, so the
+    // carousel's top still shows on the first screen (below 850 and 1000 px of page), and
+    // how many more lines may show instead of the button: a text that ends within them is
+    // shown whole, never cut a line or two before its end (one on the lowest page).
+    readonly property int descriptionLines: 5
+    readonly property int descriptionLinesMedium: 3
+    readonly property int descriptionLinesShort: 2
+    readonly property int descriptionSlack: 2
     // The game page's hero never grows taller than this, so on a tall window the tabs and
     // the start of their content show on the first screen.
     readonly property real heroMaxHeight: 760
