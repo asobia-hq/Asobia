@@ -32,7 +32,7 @@ use asobia_provider_epic::EPIC_PROVIDER_ID;
 use asobia_provider_steam::STEAM_PROVIDER_ID;
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
-use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
+use asobia_rpc::methods::library::{GameSummary, LogoPosition, PlayState, Protection};
 use asobia_rpc::methods::saves::{SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::tabs::{GameSessionsResult, PlaySession};
 use asobia_rpc::methods::{GameId, SnapshotId};
@@ -42,6 +42,7 @@ use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
 use crate::media_plan::{self, Source};
+use crate::steam_art::FoundArt;
 use crate::store_media::{MAX_WANTS_PER_GAME, StoreMedia, Want};
 use crate::trailers::epic::EpicStore;
 
@@ -124,6 +125,9 @@ pub struct Library {
     /// id: `known` (they know where the saves are) or `online` (played only with others);
     /// any other game without a copy is `unknown_paths`.
     save_states: RwLock<HashMap<String, Protection>>,
+    /// Where the store sets each game's logo, by game id (`steam_art.rs`, from the last
+    /// Steam scan): `game.get`'s `logo_position`, with a logo of that store.
+    logo_positions: RwLock<HashMap<String, LogoPosition>>,
     /// Providers whose copies are kept but not served this run (Epic turned off, or its
     /// data folder gone): their copies show as not installed, never as playable.
     inactive: RwLock<std::collections::HashSet<String>>,
@@ -155,6 +159,7 @@ impl Library {
             secret: std::sync::OnceLock::new(),
             seeds: RwLock::new(HashMap::new()),
             save_states: RwLock::new(HashMap::new()),
+            logo_positions: RwLock::new(HashMap::new()),
             inactive: RwLock::new(std::collections::HashSet::new()),
             store_media: RwLock::new(None),
             epic_store: RwLock::new(None),
@@ -346,6 +351,23 @@ impl Library {
         match self.save_states.write() {
             Ok(mut kept) => *kept = states,
             Err(poisoned) => *poisoned.into_inner() = states,
+        }
+    }
+
+    /// Where the store sets each game's logo, by game id (the last Steam scan's,
+    /// `steam_art.rs`): replaces what was set.
+    pub fn set_logo_positions(&self, positions: HashMap<String, LogoPosition>) {
+        match self.logo_positions.write() {
+            Ok(mut kept) => *kept = positions,
+            Err(poisoned) => *poisoned.into_inner() = positions,
+        }
+    }
+
+    /// Where the store sets the logo of game `key`, if it said.
+    fn logo_position(&self, key: &str) -> Option<LogoPosition> {
+        match self.logo_positions.read() {
+            Ok(kept) => kept.get(key).copied(),
+            Err(poisoned) => poisoned.into_inner().get(key).copied(),
         }
     }
 
@@ -694,11 +716,19 @@ impl Library {
                 &epic_logo,
             )
         };
+        let logo = picture(AssetKind::Logo);
+        // Steam's place for the logo, only with Steam's logo: a game with a Steam copy shows
+        // no other store's.
+        let logo_position = logo
+            .as_ref()
+            .filter(|_| has_steam)
+            .and_then(|_| self.logo_position(key.as_str()));
         Ok(Details {
             snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
             last_snapshot,
             hero: picture(AssetKind::Hero),
-            logo: picture(AssetKind::Logo),
+            logo,
+            logo_position,
             game,
         })
     }
@@ -712,6 +742,8 @@ pub struct Details {
     pub last_snapshot: Option<SnapshotSummary>,
     pub hero: Option<String>,
     pub logo: Option<String>,
+    /// Where the store sets the logo (protocol 1.14), with a logo of that store only.
+    pub logo_position: Option<LogoPosition>,
 }
 
 /// A snapshot of the index as the protocol carries it.
@@ -785,6 +817,10 @@ pub struct SyncSummary {
     /// The values of `<storeUserId>` for Steam games (both forms of each account
     /// with a `userdata` folder; `Debug` hides them).
     pub store_user_ids: Vec<StoreUserId>,
+    /// The store's art of each playable Steam copy written, with the kinds its
+    /// `librarycache` has (`steam_art.rs`). Kept in memory only: the database does not hold
+    /// it.
+    pub steam_art: Vec<FoundArt>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -905,7 +941,21 @@ pub fn sync_store(
                     crate::trust::with_sane_remote_assets(copy),
                 );
                 match w.put_copy(&key, &provider, copy, now) {
-                    Ok(_) => summary.games += 1,
+                    Ok(_) => {
+                        summary.games += 1;
+                        if provider.0 == STEAM_PROVIDER_ID
+                            && let Some(art) = &copy.store_art
+                        {
+                            let local: Vec<AssetKind> =
+                                copy.local_assets.iter().map(|a| a.kind).collect();
+                            summary.steam_art.extend(crate::steam_art::found(
+                                key.as_str(),
+                                &copy.external_id.0,
+                                art,
+                                &local,
+                            ));
+                        }
+                    }
                     Err(e) if skippable(&e) => summary.skipped += 1,
                     Err(e) => return Err(e),
                 }

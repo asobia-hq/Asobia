@@ -36,7 +36,7 @@ const COVER: &str = "https://cdn.example.test/g/tall.jpg";
 const HERO: &str = "https://cdn.example.test/g/wide.jpg";
 
 /// A JPEG the loader accepts: a frame header that says 100 x 100, a scan, ends as a JPEG does.
-fn jpeg(len: usize) -> Vec<u8> {
+pub(crate) fn jpeg(len: usize) -> Vec<u8> {
     jpeg_sized(len, 100, 100)
 }
 
@@ -52,7 +52,7 @@ fn jpeg_sized(len: usize, w: u16, h: u16) -> Vec<u8> {
 
 /// Answers by URL; remembers what was asked and how many asks ran at once.
 #[derive(Default)]
-struct Cdn {
+pub(crate) struct Cdn {
     files: Mutex<HashMap<String, Vec<u8>>>,
     asked: Mutex<Vec<String>>,
     running: AtomicUsize,
@@ -63,7 +63,7 @@ struct Cdn {
 }
 
 impl Cdn {
-    fn put(&self, url: &str, body: Vec<u8>) {
+    pub(crate) fn put(&self, url: &str, body: Vec<u8>) {
         self.files.lock().unwrap().insert(url.to_owned(), body);
     }
 
@@ -71,7 +71,7 @@ impl Cdn {
         *self.on_get.lock().unwrap() = Some(hook);
     }
 
-    fn asked(&self) -> Vec<String> {
+    pub(crate) fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
 }
@@ -96,14 +96,14 @@ impl Fetch for Cdn {
     }
 }
 
-struct Setup {
-    dir: tempfile::TempDir,
-    cdn: Arc<Cdn>,
-    online: Arc<AtomicBool>,
-    media: Arc<StoreMedia>,
+pub(crate) struct Setup {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) cdn: Arc<Cdn>,
+    pub(crate) online: Arc<AtomicBool>,
+    pub(crate) media: Arc<StoreMedia>,
 }
 
-fn setup() -> Setup {
+pub(crate) fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let cdn = Arc::new(Cdn::default());
     let online = Arc::new(AtomicBool::new(true));
@@ -1605,7 +1605,7 @@ fn fake_epic_with_catalog(cover: &str, hero: &str) -> FakeHost {
     host
 }
 
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(10);
     while !done() {
         assert!(Instant::now() < until, "waited for {what}");

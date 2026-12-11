@@ -416,6 +416,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
                     state_seq,
                     hero: d.hero,
                     logo: d.logo,
+                    logo_position: d.logo_position,
                 }),
                 Err(None) => Err(RpcError::new(codes::UNKNOWN_GAME)),
                 Err(Some(e)) => {

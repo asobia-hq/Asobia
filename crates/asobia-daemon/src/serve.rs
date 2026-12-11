@@ -565,13 +565,15 @@ pub(crate) fn scan_store(
 }
 
 /// One Steam scan into the store, read-only towards Steam; what Steam Cloud and the
-/// accounts say goes to the save sources. Logs one line without paths or titles. Used by
-/// the first scan and by every rescan (`live.rs`). False when the scan failed.
+/// accounts say goes to the save sources, and the store's art (`steam_art.rs`) to the
+/// library: what the games' `librarycache` lacks is queued for Steam's CDN, and where each
+/// logo sits is kept for the game page. Logs one line without paths or titles. Used by the
+/// first scan and by every rescan (`live.rs`). False when the scan failed.
 pub(crate) fn scan_steam(
     store: &Store,
     steam: &dyn LibraryProvider,
     host: &LocalHost,
-    sources: &SaveSources,
+    (sources, library): (&SaveSources, &Arc<Library>),
     log: &Log,
 ) -> bool {
     let started = Instant::now();
@@ -590,6 +592,7 @@ pub(crate) fn scan_steam(
                 started.elapsed().as_millis()
             ));
             sources.set_steam_cloud(s.cloud);
+            crate::steam_art::hand_to_library(library, &s.steam_art);
             // Values that are not plain account ids never reach a path.
             sources.set_steam_user_ids(
                 s.store_user_ids
@@ -639,7 +642,13 @@ fn spawn_scan(
         .name("store scan".into())
         .spawn(move || {
             let stamp = steam_stamp(steam.as_ref(), &host);
-            let mut scanned = scan_steam(&store, steam.as_ref(), &host, &sources, &scan_log);
+            let mut scanned = scan_steam(
+                &store,
+                steam.as_ref(),
+                &host,
+                (&sources, &scan_library),
+                &scan_log,
+            );
             for other in &others {
                 scanned &= scan_store(&store, other.as_ref(), &host, &scan_log, &scan_library);
             }

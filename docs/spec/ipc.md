@@ -249,7 +249,8 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `trailers.quality` setting (feature `trailer_quality`); 1.11 the
   `library.changed` event (feature `live_library`); 1.12 `game.trailer`'s
   `from_ms` and `release` and the answer's `start_ms` (feature
-  `trailer_switch`); 1.13 `GameSummary.header`.
+  `trailer_switch`); 1.13 `GameSummary.header`; 1.14
+  `GameDetails.logo_position`.
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -554,6 +555,12 @@ type GameDetails = {
   last_snapshot?: SnapshotSummary, state_seq: u64,
   hero?: string,               // 1.3: the wide art across the top of the game's page, see below
   logo?: string,               // 1.3: the game's logo, a picture with transparency, see below
+  logo_position?: LogoPosition,  // 1.14: where the store sets the logo on its art, see below
+}
+type LogoPosition = {           // 1.14
+  pin: "bottom_left" | "upper_center" | "center_center" | "bottom_center",
+  width_pct?: u16,             // the logo's box, whole percent of the art's width and height
+  height_pct?: u16,            // (100: the whole art; more is possible); missing: not said
 }
 type PlayState = "idle" | "launching" | "running" | "exiting"
 
@@ -1505,6 +1512,22 @@ the daemon's launch of the game does now (1.4, see "Launching"), `idle`
 before 1.4. Like `cover`, these fields
 carry paths on purpose and never go into a log or an error.
 
+**Where the logo stands** (1.14). `GameDetails.logo_position` is where the
+store sets the game's logo on its wide art (Steam's `logo_position` from
+appinfo, `providers.md` "Store art"), sent only with a logo of that store
+(the daemon has it for Steam games; the last Steam scan's, held in memory,
+so a page opened before the first scan of a run has none). `bottom_left`,
+or none, is the page's own place: in the column at the bottom left, above
+Play. `upper_center`, `center_center` and `bottom_center` stand the logo
+on the art by itself, centred across it: at the top of the room under the
+back button, in the middle of that room, or at its bottom above the
+buttons (the buttons and the meta line stay at the bottom left).
+`width_pct` and `height_pct` are the box the store gives the logo, as a
+share of the art's width and height: the logo is never larger than that
+box, nor than the page's own limits (it is still sized by its area). A pin
+the window does not know (from a newer daemon) is read as none. A daemon
+before 1.14 leaves the field out.
+
 **Launching** (1.4, feature `launch`). `game.launch` starts a game through the
 launch pipeline (`docs/spec/launch.md`: a copy of the saves before, follow the game,
 count play time, a copy after) and answers a job at once; the launch runs on its own
@@ -1786,7 +1809,8 @@ which is always correct, only less live.
   `game.about` and `game.open_folder`, and (1.8) `game.media`, and (1.9)
   `game.trailer`'s `movie` and `game.media`'s `retry`, and (1.10)
   `game.trailer`'s `quality`, and (1.11) the `library.changed` event, and (1.12)
-  `game.trailer`'s `from_ms` and `release` so far; its hello names the features
+  `game.trailer`'s `from_ms` and `release`, and (1.14) `game.get`'s `logo_position`
+  so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
   `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies`, `trailer_quality`, `live_library` and `trailer_switch`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from

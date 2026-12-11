@@ -47,7 +47,7 @@ the owner's hosts are ever asked, and each owner has its own folder,
 | Owner | Who says the URL | Hosts |
 |---|---|---|
 | a provider (`epic`) | the provider, in its copies' `remote_assets` (a proposal) | the plugin manifest's `media_hosts`, nothing else |
-| `steam-store` (daemon owner) | the daemon itself | `shared.akamai.steamstatic.com`, `cdn.cloudflare.steamstatic.com` |
+| `steam-store` (daemon owner) | the daemon itself, from the names Steam's appinfo gives (`steam_art.rs`, next section) | `shared.akamai.steamstatic.com`, `cdn.cloudflare.steamstatic.com` |
 
 Valve serves the same store art from more hosts
 (`shared.cloudflare.steamstatic.com`, `shared.fastly.steamstatic.com`,
@@ -83,9 +83,42 @@ other host is dropped. Widening the list is a change of this spec.
   characters, with no port, user part or address (`asobia_net::HttpsUrl`).
   Anything else is dropped without a request.
 
-Today only providers queue pictures; nothing in the daemon fills
-`steam-store` yet (Steam's appinfo art comes in a later step and will use
-it).
+## Steam's art for the gaps (`steam-store`)
+
+Steam's appinfo names, for most apps, the files of the library's pictures
+on Steam's servers and where the logo sits (`providers.md`, "Store art").
+After every Steam scan the daemon (`steam_art.rs`):
+
+- takes a name only in a shape Steam writes: `<stem>.jpg` or `<stem>.png`
+  (letters, digits, `_`, `-`, at most 64), alone or under a folder of 40
+  lower case hex digits; an icon is 40 lower case hex digits; the app id is
+  digits only. Anything else is dropped and builds no address;
+- builds the addresses itself, never from a provider's text:
+
+  | Kind | Address |
+  |---|---|
+  | cover, hero, logo | `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/<app>/<file>` |
+  | icon | `https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/<app>/<hash>.jpg` (the community icon, 32 px) |
+
+- queues only the **gaps**: a kind the copy's `librarycache` already has a
+  picture of (any language, any size) is not asked (the media plan shows
+  the local file first anyway). Every playable Steam copy the scan saw
+  counts, installed or not (a card shows its cover either way). A game with
+  no gap now lets go of what was held for it, then the rest is queued in
+  one call;
+- asks nothing for the program's icon (`clienticon`, an ICO): the cache
+  keeps only JPEG and PNG. The community icon (JPEG) stands in for it;
+- keeps where each Steam game's logo sits, for `game.get`'s
+  `logo_position` (`ipc.md`, protocol 1.14), in memory until the next scan.
+
+Steam's made-up portrait (its wide picture over a blur, for many older
+games) is not a gap filled here: appinfo then names no cover, or one that
+Steam's servers may serve made up as well, and nothing in appinfo tells
+the two apart.
+Wherever the file comes from, the window tells it by comparing it with the
+game's header and draws a card instead (`client/src/card_art/portrait.rs`).
+GetItems (the store's keyless lookup by id) is not used yet: an app
+appinfo knows no art of gets none from here.
 
 ## A pass
 
@@ -145,7 +178,8 @@ it).
 
 ## What is not here yet
 
-- No producer fills `steam-store` (appinfo art, Steam's store lookups).
+- Steam's store lookups (`IStoreBrowseService/GetItems`) for the apps
+  appinfo names no art of.
 - A provider may still name at most 8 pictures per copy (`MAX_REMOTE_ASSETS`
   in `trust.rs`); Steam's cover, hero, logo and icon in several sizes and
   languages will need that decided when Steam starts naming them.

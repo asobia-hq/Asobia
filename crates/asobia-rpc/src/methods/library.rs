@@ -465,6 +465,36 @@ pub struct GameDetails {
     /// the same rules as the cover. `None`: the window writes the title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
+    /// Where the store sets the logo on its wide art (protocol 1.14; Steam's
+    /// `logo_position`), only with a logo of that store. `None` (or missing, from older
+    /// daemons): the window's own place, at the bottom left above Play.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_position: Option<LogoPosition>,
+}
+
+/// Where a store sets a game's logo on its wide art (protocol 1.14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogoPosition {
+    pub pin: LogoPin,
+    /// The logo's box as a share of the art's width and height, in whole percent (100: the
+    /// whole art; more is possible). Missing: the store does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_pct: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_pct: Option<u16>,
+}
+
+/// The point of the wide art a logo is pinned to (protocol 1.14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogoPin {
+    BottomLeft,
+    UpperCenter,
+    CenterCenter,
+    BottomCenter,
+    /// A place this client does not know yet (from a newer daemon): as if none was named.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Whether the game is running. Changes arrive as `game.state` events.

@@ -343,7 +343,7 @@ impl LiveWorld for SteamWorld {
             &self.store,
             self.steam.as_ref(),
             &self.host,
-            &self.sources,
+            (&self.sources, &self.library),
             &self.log,
         );
         scanned && self.publish(before)
