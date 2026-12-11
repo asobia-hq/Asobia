@@ -626,8 +626,9 @@ fn the_trailer_quality_comes_from_the_setting_or_the_call() {
     ] {
         assert_eq!(error_kind(raw(bad.clone())), "rpc.invalid_params", "{bad}");
     }
-    assert!(raw(serde_json::json!("480")).is_ok());
     assert_eq!(store.downloads.load(Ordering::Acquire), downloads);
+    // One of the three is taken. Last: it starts a download of its own in the background.
+    assert!(raw(serde_json::json!("480")).is_ok());
     client.close();
     stop.store(true, Ordering::Release);
     assert_eq!(daemon.join().unwrap(), Outcome::Stopped);
