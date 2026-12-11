@@ -8,7 +8,7 @@
 //! | `read_registry` | [`Permission::ReadRegistry`] for exactly that hive, key and value |
 //! | `stat`, `list_dir`, `read_file` | [`Permission::ReadStoreFolders`] (any local path), or a [`Permission::ReadFolders`] root the path is in (walked from the root by handle) |
 //! | `stat`, `read_file` | also a [`Permission::ReadFiles`] file the path names exactly (walked from its known folder by handle; never a listing, nothing beside or below it) |
-//! | `stat` alone | also [`Permission::StatPaths`] (any local path; no listing, no contents) |
+//! | `stat` alone | also [`Permission::StatPaths`] (any local path but in an [`Permission::AccountFiles`] root; no listing, no contents) |
 //! | `list_dir` of its root | an [`Permission::AccountFiles`] grant: only the account folders, each under an opaque name |
 //! | `stat`, `read_file` | also an [`Permission::AccountFiles`] file: `<root>/<opaque name>/<one of its files>` (walked from its known folder by handle, never a file with a second name) |
 //!
@@ -226,6 +226,28 @@ impl Grants {
         Access::Refused
     }
 
+    /// Whether `path` is the root of an [`Permission::AccountFiles`] grant or
+    /// lies below it, by its names: on Windows without ASCII case and without
+    /// the dots and spaces Windows drops at the end of a name (`account.` is
+    /// `account` to it). Such a path is never answered by `stat_paths`: only
+    /// the grant's own rules reach in there, so the real name of an account
+    /// folder, or what lies beside its granted files, is not even looked at.
+    fn in_account_root(&self, os: HostOs, path: &HostPath) -> bool {
+        let trim = |name: &str| match os {
+            HostOs::Windows => name.trim_end_matches(['.', ' ']).to_owned(),
+            _ => name.to_owned(),
+        };
+        let parts: Vec<String> = names(os, path).map(trim).collect();
+        self.accounts.iter().any(|grant| {
+            let root = &grant.root.names;
+            parts.len() >= root.len()
+                && root.iter().zip(&parts).all(|(a, b)| match os {
+                    HostOs::Windows => trim(a).eq_ignore_ascii_case(b),
+                    _ => a == b,
+                })
+        })
+    }
+
     /// The opaque name that stands for the account folder `real` while this
     /// plugin runs: 32 lower-case hex digits, as a real one, made with keys
     /// of this start only.
@@ -412,11 +434,13 @@ impl HostApi for GuardedHost<'_> {
         // What a path is, without listing or reading it: any local path for
         // a `stat_paths` grant, under the host's own rules. A path inside a
         // `read_folders` root is still walked from that root by handle.
+        // Never in an account grant's root: there only the grant's files are answered.
         let os = self.inner.os();
         if self.grants.stat_any_path
             && let Access::Refused = self.grants.access(os, path)
             && path.is_local_absolute(os)
             && !names_a_stream(os, path)
+            && !self.grants.in_account_root(os, path)
         {
             return self.inner.stat(path);
         }
@@ -1066,6 +1090,47 @@ mod tests {
             guarded.list_dir(&path(ACCOUNTS), 1),
             Err(HostError::TooManyEntries)
         );
+    }
+
+    /// `stat_paths` beside the grant (as in Epic's manifest) never answers in its root: the
+    /// real id of an account folder, its login files or another spelling of a granted file
+    /// give no kind, size or time; outside the root it answers as before.
+    #[test]
+    fn stat_paths_answers_nothing_in_an_account_root() {
+        let host = accounts_host();
+        let grants = Grants::resolve(&[accounts_grant(), Permission::StatPaths], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        for refused in [
+            format!(r"{ACCOUNTS}\{ID_A}"),
+            format!(r"{ACCOUNTS}\{ID_A}\auth\token.json"),
+            format!(r"{ACCOUNTS}\{ID_A}\other.json"),
+            format!(r"{ACCOUNTS}\{ID_A}\library.json."),
+            format!(r"{ACCOUNTS}\{ID_A}\library.json "),
+            format!(r"{ACCOUNTS}\notes.txt"),
+            format!(r"{ACCOUNTS}.\{ID_A}\auth\token.json"),
+            format!(r"{ACCOUNTS} \{ID_A}"),
+            format!(r"C:\PROFILE\U\LOCAL\LAUNCHER\CACHE\ACCOUNT\{ID_A}\other.json"),
+        ] {
+            assert_eq!(
+                guarded.stat(&path(&refused)),
+                Err(HostError::NotAllowed),
+                "{refused}"
+            );
+        }
+        // The real id in place of an opaque one: no such account folder.
+        assert_eq!(
+            guarded.stat(&path(&format!(r"{ACCOUNTS}\{ID_A}\library.json"))),
+            Err(HostError::NotFound)
+        );
+        // Outside the root `stat_paths` still answers, and a granted file through its
+        // opaque name too.
+        let outside = guarded.stat(&path(r"C:\Profile\u\Local\launcher\device.json"));
+        assert_eq!(outside.map(|s| s.kind), Ok(EntryKind::File));
+        let opaque = guarded.list_dir(&path(ACCOUNTS), 100).unwrap()[0]
+            .name
+            .clone();
+        let granted = guarded.stat(&path(&format!(r"{ACCOUNTS}\{opaque}\library.json")));
+        assert_eq!(granted.map(|s| s.kind), Ok(EntryKind::File));
     }
 
     #[test]
