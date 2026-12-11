@@ -726,7 +726,7 @@ What each one does:
 | A store account's switch | the library hides the games only hidden accounts have |
 | Trailers | `Theme.trailersOn` (`Theme.videoAllowed`) |
 | Trailer sound | shown as "later" and disabled: trailers have no audio output yet |
-| Pictures and trailers from stores | the daemon's network switch (`trailers.download`): off, nothing is downloaded from any store: `game.trailer`, `game.media` and the covers Epic's games get (`store_media.rs`) ask the network for nothing; what is already downloaded still shows |
+| Pictures and trailers from stores | the daemon's network switch (`trailers.download`): off, nothing is downloaded from any store: `game.trailer`, `game.media` and the covers, icons, logos and heroes stores publish at an address (`store_media.rs`, `docs/spec/store-media.md`) ask the network for nothing; what is already downloaded still shows |
 | Trailer quality: 480p, 720p, 1080p | the daemon's (protocol 1.10): the tallest picture it takes for the cards, the game page and the previews, and where the viewer starts; shown only by a daemon that has it |
 | Trailer cache | its size (`trailers.cache.get`) and Clear (`trailers.cache.clear`), behind a confirmation inside the row; a trailer played in the last 10 minutes and a running download stay |
 

@@ -1,26 +1,38 @@
-//! The pictures a store publishes at an address (`CopyRecord::remote_assets`),
-//! downloaded by the daemon and given to the window as local files.
+//! The pictures stores publish at an address, downloaded by the daemon and given to the
+//! window as local files: a queue of (owner, URL, kind, game), each owner with its own hosts.
 //!
 //! ```text
 //! a store scan -> the copies' remote_assets are kept in the database
-//!              -> Library::fetch_store_media(provider): one background thread per provider
-//!                   for every copy: cover and hero, covers first
-//!                     URL checked against the provider's media_hosts (the manifest's word)
-//!                     in the cache?  no  -> download (at most 3 at once), checked by its bytes
-//! the window's listing -> StoreMedia::picture: the file when it is in the cache, else nothing
+//!              -> Library::fetch_store_media(provider): the provider is the owner, its
+//!                   wants are read from its installed copies at every pass
+//! the daemon (later: Steam's CDN by appinfo) -> Library::queue_media(owner, wants): a daemon
+//!                   owner's wants are held here, by game, and a pass is started
+//!   one background pass per owner:
+//!     the kinds the media plan downloads (cover, icon, logo, hero), in its order
+//!       URL checked against the owner's hosts
+//!       in the cache?  no  -> download (at most 3 at once), checked by its bytes
+//! the window's listing and page -> media_plan: StoreMedia::picture (a copy's address) or
+//!                   StoreMedia::queued_picture (a daemon owner's): the file when it is in
+//!                   the cache, else nothing
 //! ```
 //!
+//! **Owners and their hosts.** Every picture belongs to an owner, and only the owner's hosts
+//! are ever asked. A provider is the owner of its copies' `remote_assets`, with the hosts its
+//! plugin manifest names (`media_hosts`, given by [`StoreMedia::set_hosts`]). A daemon owner
+//! is one whose pictures the daemon itself finds (not a provider's word): its hosts are fixed
+//! in [`DAEMON_OWNERS`], and no manifest can name hosts for it or take its name. The policy of
+//! the cache, owner by owner, is written in `docs/spec/store-media.md`.
+//!
 //! **What may be asked.** A URL is requested only when it is `https:` on a
-//! host of the provider's `media_hosts` (`asobia_net::HttpsUrl` makes
-//! nothing else, and refuses a port, a user part and an address whatever the
-//! list holds), at most [`MAX_ASSETS_PER_COPY`] per copy and only the kinds
-//! the window shows (cover, hero). A provider with no hosts gets no request. The
-//! network switch is the one of the trailers and store pictures
-//! (`trailers.download`): the fetcher is the gated one, and nothing starts
-//! while it is off. Pictures already in the cache show either way.
+//! host of its owner (`asobia_net::HttpsUrl` makes nothing else, and refuses a port, a user
+//! part and an address whatever the list holds), at most [`MAX_WANTS_PER_GAME`] per game and
+//! owner, and only the kinds the media plan downloads (`media_plan.rs`: cover, icon, logo,
+//! hero; never the header). An owner with no hosts gets no request. The network switch is the
+//! one of the trailers and store pictures (`trailers.download`): the fetcher is the gated
+//! one, and nothing starts while it is off. Pictures already in the cache show either way.
 //!
 //! **How a picture is kept.** By the loader of `game.media`
-//! (`trailers/pictures.rs`, in the folder `cache/store-media/<provider>/`):
+//! (`trailers/pictures.rs`, in the folder `cache/store-media/<owner>/`):
 //! only JPEG or PNG by their bytes and their end (a WebP is refused: the
 //! window's Qt has no WebP plugin, so it would draw nothing), at most 8 MiB, one
 //! file per URL, no link in the folder, the oldest files go past 256 MiB, a
@@ -28,11 +40,12 @@
 //! a URL and never goes to the network.
 //!
 //! **Fair to the network and to the player.** Three downloads at once for the whole
-//! library, covers before heroes, and one pass at a time per provider: a scan that
-//! comes while a pass runs asks for one more pass after it, not for a second thread.
-//! Before every picture a worker asks whether it may: the network switch is on, the
-//! daemon is not stopping, and **no game is running** (a download never competes with a
-//! game). A switch turned off, or a game started, ends a running pass at the next picture.
+//! library, in the media plan's order (covers, icons, logos, heroes), and one pass at a time
+//! per owner: a scan that comes while a pass runs asks for one more pass after it, not for a
+//! second thread. Before every picture a worker asks whether it may: the network switch is
+//! on, the daemon is not stopping, and **no game is running** (a download never competes
+//! with a game). A switch turned off, or a game started, ends a running pass at the next
+//! picture.
 //!
 //! **Budgets.** A pass takes at most [`PASS_REQUESTS`] requests and [`PASS_BYTES`] new
 //! bytes, both counted (and the bytes reserved, at the largest a picture may be) right
@@ -44,15 +57,17 @@
 //! (without a place held) until they have given their reservations back; the pass is over
 //! only when what has already come leaves no room.
 //!
-//! **A set that does not fit the cache.** One URL named as a cover by one copy and a hero by
-//! another is a cover. Covers are pinned (the cache's trim never takes them); heroes are
-//! pinned only while they fit beside the covers, the others can be evicted, so a new game's
-//! cover always has room. Past half the cache no hero is downloaded, past all of it nothing
-//! is. The trim runs whenever the pinned set changes, also when there is nothing to fetch.
+//! **A set that does not fit the cache.** One URL named as two kinds is the kind the media
+//! plan asks for first (a cover before a hero). Covers and icons are pinned (the cache's trim
+//! never takes them); logos and then heroes are pinned only while they fit beside them, the
+//! others can be evicted, so a new game's cover always has room. Past half the cache no logo
+//! or hero is downloaded, past all of it nothing is. The trim runs whenever the pinned set
+//! changes, also when there is nothing to fetch.
 //!
 //! **Interrupted.** A pass that stops because the switch went off or a game started is
-//! remembered; [`StoreMedia::take_resumable`] gives it back once pictures may be asked for
-//! again (the live watch asks at every poll), so it does not wait for the next scan.
+//! remembered; [`StoreMedia::take_resumable`] gives its owner back once pictures may be asked
+//! for again (the live watch asks at every poll), so it does not wait for the next scan. A
+//! daemon owner's wants are still held then; a provider's are read again from its copies.
 //!
 //! **Failures.** A picture that failed waits ten minutes, then an hour, then a day, until
 //! its URL changes (the file is named by the URL's hash) or the daemon restarts; the table
@@ -75,10 +90,10 @@ use crate::media_plan::{self, Download, Pin};
 use crate::trailers::pictures::{PictureCaps, Pictures};
 use crate::trailers::switch::Switch;
 
-/// Downloads at once, for all providers together.
+/// Downloads at once, for all owners together.
 pub const WORKERS: usize = 3;
 
-/// The most requests, and the most new bytes, one pass of one provider takes.
+/// The most requests, and the most new bytes, one pass of one owner takes.
 pub const PASS_REQUESTS: usize = 400;
 pub const PASS_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -93,8 +108,34 @@ pub const FAIL_STEPS: [Duration; 3] = [
 pub const MAX_SIDE: u32 = 4096;
 pub const MAX_PIXELS: u64 = 16_000_000;
 
-/// The most pictures taken of one copy (the provider's own cap is the same).
-pub const MAX_ASSETS_PER_COPY: usize = 8;
+/// The most pictures taken of one game for one owner (a provider's own cap per copy is the
+/// same).
+pub const MAX_WANTS_PER_GAME: usize = 8;
+
+/// The most games a daemon owner holds wants for: past it, the game queued longest ago goes.
+pub const MAX_QUEUED_GAMES: usize = 4096;
+
+/// The daemon owner of the pictures on Steam's public CDN: found by the daemon (appinfo's
+/// art, the store's lookups), not by a plugin.
+pub const STEAM_STORE_OWNER: &str = "steam-store";
+
+/// The only hosts [`STEAM_STORE_OWNER`]'s pictures may come from.
+pub const STEAM_STORE_HOSTS: &[&str] = &[
+    "shared.akamai.steamstatic.com",
+    "cdn.cloudflare.steamstatic.com",
+];
+
+/// The owners whose pictures the daemon finds itself, with their fixed hosts. A provider of
+/// one of these names gets no hosts of its own ([`StoreMedia::set_hosts`]).
+pub const DAEMON_OWNERS: &[(&str, &[&str])] = &[(STEAM_STORE_OWNER, STEAM_STORE_HOSTS)];
+
+/// The fixed hosts of a daemon owner; `None` for any other name.
+pub fn daemon_owner_hosts(owner: &str) -> Option<&'static [&'static str]> {
+    DAEMON_OWNERS
+        .iter()
+        .find(|(name, _)| *name == owner)
+        .map(|(_, hosts)| *hosts)
+}
 
 /// The longest address kept (`asobia_net::MAX_URL_CHARS` is the limit of a request).
 pub const MAX_URL_CHARS: usize = 2048;
@@ -102,10 +143,36 @@ pub const MAX_URL_CHARS: usize = 2048;
 /// The number the loader puts first in a file's name (`<n>-<hash of the URL>.jpg`): a
 /// store's pictures are named by their URL alone, so one URL is one file whichever
 /// copies name it.
-const OWNER: u32 = 1;
+const FILE_NUMBER: u32 = 1;
 
-/// What a pass downloads for one copy: its id in the store and its pictures.
-pub type Job = (String, Vec<RemoteAsset>);
+/// One picture an owner wants downloaded: what it is for, its address (the owner's word,
+/// checked against the owner's hosts before anything is asked) and the game, by its key in
+/// the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Want {
+    pub kind: AssetKind,
+    pub url: String,
+    pub game: String,
+}
+
+impl Want {
+    /// A copy's picture, for the game the copy belongs to.
+    pub fn of_asset(game: &str, asset: &RemoteAsset) -> Self {
+        Self {
+            kind: asset.kind,
+            url: asset.url.clone(),
+            game: game.to_owned(),
+        }
+    }
+}
+
+/// What a daemon owner was last asked to download, by game.
+#[derive(Default)]
+struct Queue {
+    /// The games in the order they were first queued (the order of a pass).
+    games: Vec<String>,
+    wants: HashMap<String, Vec<Want>>,
+}
 
 /// The store media of one daemon run.
 pub struct StoreMedia {
@@ -118,15 +185,17 @@ pub struct StoreMedia {
     /// Whether a game runs now (`Launcher::busy`): nothing is downloaded meanwhile.
     busy: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     stopping: AtomicBool,
-    /// The hosts each provider's manifest names.
+    /// The hosts each provider's manifest names (daemon owners' are fixed: [`DAEMON_OWNERS`]).
     hosts: Mutex<HashMap<String, Vec<String>>>,
+    /// What each daemon owner was last asked to download ([`StoreMedia::queue`]).
+    queues: Mutex<HashMap<String, Queue>>,
     loaders: Mutex<HashMap<String, Arc<Pictures>>>,
-    /// Providers with a pass running, and whether another was asked meanwhile.
+    /// Owners with a pass running, and whether another was asked meanwhile.
     passes: Mutex<HashMap<String, bool>>,
     announce: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// Downloads running now, for [`WORKERS`] across providers.
+    /// Downloads running now, for [`WORKERS`] across owners.
     active: AtomicUsize,
-    /// Providers whose pass stopped for the switch or for a game (see the module docs).
+    /// Owners whose pass stopped for the switch or for a game (see the module docs).
     interrupted: Mutex<HashSet<String>>,
     /// The limits of one pass (tests make them small).
     pass_requests: usize,
@@ -169,6 +238,7 @@ impl StoreMedia {
             busy: Mutex::new(None),
             stopping: AtomicBool::new(false),
             hosts: Mutex::new(HashMap::new()),
+            queues: Mutex::new(HashMap::new()),
             loaders: Mutex::new(HashMap::new()),
             passes: Mutex::new(HashMap::new()),
             announce: Mutex::new(None),
@@ -194,8 +264,15 @@ impl StoreMedia {
     }
 
     /// The hosts `provider`'s pictures may come from: its manifest's
-    /// `media_hosts` (`PluginManifest::media_hosts`).
+    /// `media_hosts` (`PluginManifest::media_hosts`). A provider that has a daemon owner's
+    /// name gets none: that owner's hosts are the daemon's, not a manifest's.
     pub fn set_hosts(&self, provider: &str, hosts: Vec<String>) {
+        if daemon_owner_hosts(provider).is_some() {
+            self.log.line(&format!(
+                "store media: {provider} is a daemon owner, its hosts are not a plugin's"
+            ));
+            return;
+        }
         // An IPv4 address in any notation is no host (`HttpsUrl::new` refuses it too).
         let hosts = hosts
             .into_iter()
@@ -207,12 +284,75 @@ impl StoreMedia {
         lock(&self.hosts).insert(provider.to_owned(), hosts);
     }
 
-    /// Remembers that `provider`'s pictures were not all asked for, to be resumed.
-    pub fn mark_interrupted(&self, provider: &str) {
-        lock(&self.interrupted).insert(provider.to_owned());
+    /// Holds `wants` for a daemon owner: each game they name replaces what that game had
+    /// before, the others stay. At most [`MAX_WANTS_PER_GAME`] of a game are kept (none with an
+    /// address over [`MAX_URL_CHARS`]), and at most
+    /// [`MAX_QUEUED_GAMES`] games (the game queued longest ago goes first). False, and nothing
+    /// held, for an owner that is not a daemon owner: a provider's wants are its copies'.
+    pub fn queue(&self, owner: &str, wants: Vec<Want>) -> bool {
+        if daemon_owner_hosts(owner).is_none() {
+            return false;
+        }
+        let mut by_game: Vec<(String, Vec<Want>)> = Vec::new();
+        let mut at_game: HashMap<String, usize> = HashMap::new();
+        // An address longer than a request may carry is never asked: it is not held either.
+        for want in wants.into_iter().filter(|w| w.url.len() <= MAX_URL_CHARS) {
+            match at_game.get(&want.game) {
+                Some(&i) => {
+                    if by_game[i].1.len() < MAX_WANTS_PER_GAME {
+                        by_game[i].1.push(want);
+                    }
+                }
+                None => {
+                    at_game.insert(want.game.clone(), by_game.len());
+                    by_game.push((want.game.clone(), vec![want]));
+                }
+            }
+        }
+        let mut queues = lock(&self.queues);
+        let queue = queues.entry(owner.to_owned()).or_default();
+        for (game, list) in by_game {
+            if queue.wants.insert(game.clone(), list).is_none() {
+                queue.games.push(game);
+            }
+        }
+        if queue.games.len() > MAX_QUEUED_GAMES {
+            let over = queue.games.len() - MAX_QUEUED_GAMES;
+            for oldest in queue.games.drain(..over) {
+                queue.wants.remove(&oldest);
+            }
+        }
+        true
     }
 
-    /// The providers whose pass was interrupted, once pictures may be asked for again
+    /// What a daemon owner holds, game by game in the order they were first queued; empty for
+    /// any other owner.
+    pub fn queued(&self, owner: &str) -> Vec<Want> {
+        let queues = lock(&self.queues);
+        let Some(queue) = queues.get(owner) else {
+            return Vec::new();
+        };
+        queue
+            .games
+            .iter()
+            .filter_map(|game| queue.wants.get(game))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `owner` is one whose wants are held here ([`StoreMedia::queue`]) rather than
+    /// read from a provider's copies.
+    pub fn is_daemon_owner(owner: &str) -> bool {
+        daemon_owner_hosts(owner).is_some()
+    }
+
+    /// Remembers that `owner`'s pictures were not all asked for, to be resumed.
+    pub fn mark_interrupted(&self, owner: &str) {
+        lock(&self.interrupted).insert(owner.to_owned());
+    }
+
+    /// The owners whose pass was interrupted, once pictures may be asked for again
     /// (the switch on, no game, not stopping); empty before. Each is given once.
     pub fn take_resumable(&self) -> Vec<String> {
         if !self.allowed() {
@@ -254,8 +394,8 @@ impl StoreMedia {
         }
     }
 
-    /// The local file of the first of `assets` of `kind` (one copy's pictures), when
-    /// it is in the cache now: a plain file that begins and ends as its
+    /// The local file of the first of `assets` of `kind` (one copy's pictures, owned by its
+    /// provider), when it is in the cache now: a plain file that begins and ends as its
     /// format does (`Pictures::cached`). Never touches the network.
     pub fn picture(
         &self,
@@ -263,35 +403,59 @@ impl StoreMedia {
         assets: &[RemoteAsset],
         kind: AssetKind,
     ) -> Option<String> {
-        let loader = self.loader(provider)?;
-        let hosts = self.hosts_of(provider);
-        let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
-        assets
+        let urls = assets
             .iter()
-            .take(MAX_ASSETS_PER_COPY)
+            .take(MAX_WANTS_PER_GAME)
             .filter(|a| a.kind == kind)
-            .find_map(|a| {
-                let url = checked_url(&a.url, &hosts)?;
-                let path = loader.cached(OWNER, &url, MediaSize::Full)?;
-                path.to_str().map(str::to_owned)
-            })
+            .map(|a| a.url.as_str());
+        self.cached_of(provider, urls)
     }
 
-    /// Downloads what `jobs` list and the cache lacks, for `provider`; the number of changes
+    /// The local file of the first picture of `kind` a daemon owner holds for `game`, the
+    /// owners in the order of [`DAEMON_OWNERS`], when it is in the cache now. Never touches
+    /// the network.
+    pub fn queued_picture(&self, game: &str, kind: AssetKind) -> Option<String> {
+        DAEMON_OWNERS.iter().find_map(|(owner, _)| {
+            let urls: Vec<String> = {
+                let queues = lock(&self.queues);
+                let wants = queues.get(*owner)?.wants.get(game)?;
+                wants
+                    .iter()
+                    .filter(|w| w.kind == kind)
+                    .map(|w| w.url.clone())
+                    .collect()
+            };
+            self.cached_of(owner, urls.iter().map(String::as_str))
+        })
+    }
+
+    /// The local file of the first of `urls` that is on `owner`'s hosts and in its cache.
+    fn cached_of<'u>(&self, owner: &str, urls: impl Iterator<Item = &'u str>) -> Option<String> {
+        let loader = self.loader(owner)?;
+        let hosts = self.hosts_of(owner);
+        let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        urls.into_iter().find_map(|url| {
+            let url = checked_url(url, &hosts)?;
+            let path = loader.cached(FILE_NUMBER, &url, MediaSize::Full)?;
+            path.to_str().map(str::to_owned)
+        })
+    }
+
+    /// Downloads what `wants` list and the cache lacks, for `owner`; the number of changes
     /// to the cache, the pictures newly kept and the files the trim took away (not 0: what
     /// the window shows may have changed). Blocks until done: run it on a thread of
     /// its own ([`StoreMedia::begin`]).
-    pub fn fetch(&self, provider: &str, jobs: &[Job]) -> usize {
+    pub fn fetch(&self, owner: &str, wants: &[Want]) -> usize {
         if !self.allowed() {
-            if jobs.iter().any(|(_, assets)| !assets.is_empty()) {
-                self.mark_interrupted(provider);
+            if !wants.is_empty() {
+                self.mark_interrupted(owner);
             }
             return 0;
         }
-        let Some(loader) = self.loader(provider) else {
+        let Some(loader) = self.loader(owner) else {
             return 0;
         };
-        let hosts = self.hosts_of(provider);
+        let hosts = self.hosts_of(owner);
         let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
         let cache = self.caps.cache_bytes;
         let reserve_each = self.caps.full_bytes;
@@ -300,24 +464,29 @@ impl StoreMedia {
         // before a hero). Kinds the media plan does not download are left out.
         let mut roles: Vec<(HttpsUrl, Download)> = Vec::new();
         let mut at_url: HashMap<String, usize> = HashMap::new();
-        for (_copy, assets) in jobs {
-            for asset in assets.iter().take(MAX_ASSETS_PER_COPY) {
-                let Some(download) = media_plan::download_of(asset.kind) else {
-                    continue;
-                };
-                let Some(url) = checked_url(&asset.url, &hosts) else {
-                    continue;
-                };
-                match at_url.get(url.as_str()) {
-                    Some(&i) => {
-                        if download.rank < roles[i].1.rank {
-                            roles[i].1 = download;
-                        }
+        // How many of each game's wants were looked at.
+        let mut per_game: HashMap<&str, usize> = HashMap::new();
+        for want in wants {
+            let seen = per_game.entry(want.game.as_str()).or_insert(0);
+            if *seen >= MAX_WANTS_PER_GAME {
+                continue;
+            }
+            *seen += 1;
+            let Some(download) = media_plan::download_of(want.kind) else {
+                continue;
+            };
+            let Some(url) = checked_url(&want.url, &hosts) else {
+                continue;
+            };
+            match at_url.get(url.as_str()) {
+                Some(&i) => {
+                    if download.rank < roles[i].1.rank {
+                        roles[i].1 = download;
                     }
-                    None => {
-                        at_url.insert(url.as_str().to_owned(), roles.len());
-                        roles.push((url, download));
-                    }
+                }
+                None => {
+                    at_url.insert(url.as_str().to_owned(), roles.len());
+                    roles.push((url, download));
                 }
             }
         }
@@ -329,8 +498,8 @@ impl StoreMedia {
         let mut missing_always = 0u64;
         let mut cached_while_fits: Vec<(String, u64, u8)> = Vec::new();
         for (url, download) in roles {
-            let stem = Pictures::stem(OWNER, &url);
-            let len = loader.cached_len(OWNER, &url, MediaSize::Full);
+            let stem = Pictures::stem(FILE_NUMBER, &url);
+            let len = loader.cached_len(FILE_NUMBER, &url, MediaSize::Full);
             match (download.pin, len) {
                 (Pin::Always, Some(len)) => {
                     pinned.insert(stem);
@@ -419,7 +588,7 @@ impl StoreMedia {
                     break;
                 };
                 if !self.allowed() {
-                    self.mark_interrupted(provider);
+                    self.mark_interrupted(owner);
                     over.store(true, Ordering::Release);
                     break;
                 }
@@ -437,20 +606,20 @@ impl StoreMedia {
                     }
                     Verdict::Go => {}
                 }
-                // Three at once across providers, not three per provider.
+                // Three at once across owners, not three per owner.
                 let Some(place) = self.take_place() else {
                     break;
                 };
                 // Pinned before the file can exist: a neighbour's trim must not meet it
                 // unpinned between its arrival and the pin.
-                loader.pin_add(Pictures::stem(OWNER, url));
+                loader.pin_add(Pictures::stem(FILE_NUMBER, url));
                 let reserved = std::cell::Cell::new(false);
                 let refused = std::cell::Cell::new(None);
                 // Asked right before the request, with the place ours and the file ready:
                 // the switch and the games once more, then the budget, for good.
                 let gate = || {
                     if !self.allowed() {
-                        self.mark_interrupted(provider);
+                        self.mark_interrupted(owner);
                         refused.set(Some(Verdict::Done));
                         over.store(true, Ordering::Release);
                         return false;
@@ -470,7 +639,7 @@ impl StoreMedia {
                     }
                 };
                 let got = loader.get_with(
-                    OWNER,
+                    FILE_NUMBER,
                     url,
                     MediaSize::Full,
                     false,
@@ -479,7 +648,9 @@ impl StoreMedia {
                     &gate,
                 );
                 let len = match &got {
-                    Ok(_) => loader.cached_len(OWNER, url, MediaSize::Full).unwrap_or(0),
+                    Ok(_) => loader
+                        .cached_len(FILE_NUMBER, url, MediaSize::Full)
+                        .unwrap_or(0),
                     Err(_) => 0,
                 };
                 if reserved.get() {
@@ -524,13 +695,13 @@ impl StoreMedia {
         });
         let kept = kept.load(Ordering::Acquire);
         self.log.line(&format!(
-            "store media ({provider}): {kept} of {} pictures kept",
+            "store media ({owner}): {kept} of {} pictures kept",
             work.len()
         ));
         kept + changed(&loader)
     }
 
-    /// A place among the [`WORKERS`] downloads of all providers, waited for
+    /// A place among the [`WORKERS`] downloads of all owners, waited for
     /// until the daemon stops (`None`). Given back when dropped, whatever ends the download.
     fn take_place(&self) -> Option<Place<'_>> {
         loop {
@@ -550,47 +721,52 @@ impl StoreMedia {
         }
     }
 
-    /// Starts a pass for `provider`: the pass to run, or `None` when one is running (it
+    /// Starts a pass for `owner`: the pass to run, or `None` when one is running (it
     /// will run once more when it ends). The pass is given up when dropped, however it ends.
-    pub fn begin(self: &Arc<Self>, provider: &str) -> Option<Pass> {
+    pub fn begin(self: &Arc<Self>, owner: &str) -> Option<Pass> {
         let mut passes = lock(&self.passes);
-        match passes.get_mut(provider) {
+        match passes.get_mut(owner) {
             Some(again) => {
                 *again = true;
                 None
             }
             None => {
-                passes.insert(provider.to_owned(), false);
+                passes.insert(owner.to_owned(), false);
                 Some(Pass {
                     media: Arc::clone(self),
-                    provider: provider.to_owned(),
+                    owner: owner.to_owned(),
                     done: false,
                 })
             }
         }
     }
 
-    fn hosts_of(&self, provider: &str) -> Vec<String> {
-        lock(&self.hosts).get(provider).cloned().unwrap_or_default()
+    /// The hosts `owner`'s pictures may come from: a daemon owner's fixed ones, a provider's
+    /// from its manifest.
+    fn hosts_of(&self, owner: &str) -> Vec<String> {
+        if let Some(hosts) = daemon_owner_hosts(owner) {
+            return hosts.iter().map(|h| (*h).to_owned()).collect();
+        }
+        lock(&self.hosts).get(owner).cloned().unwrap_or_default()
     }
 
-    /// The loader of a provider's folder; `None` for a provider id that is not
-    /// a plain folder name or has no media hosts. The first time in a run, the WebP files an
+    /// The loader of an owner's folder; `None` for an owner that is not
+    /// a plain folder name or has no hosts. The first time in a run, the WebP files an
     /// older daemon kept there are taken away (`Pictures::drop_old_webp`): also with the
     /// network off or the store not served, when no pass would ever trim the folder.
-    fn loader(&self, provider: &str) -> Option<Arc<Pictures>> {
-        if !is_provider_folder(provider) || self.hosts_of(provider).is_empty() {
+    fn loader(&self, owner: &str) -> Option<Arc<Pictures>> {
+        if !is_owner_folder(owner) || self.hosts_of(owner).is_empty() {
             return None;
         }
         let mut created = false;
         let loader = {
             let mut loaders = lock(&self.loaders);
-            let loader = loaders.entry(provider.to_owned()).or_insert_with(|| {
+            let loader = loaders.entry(owner.to_owned()).or_insert_with(|| {
                 created = true;
                 let loader = Pictures::in_folder(
                     Arc::clone(&self.fetch),
                     &self.data_dir,
-                    &["cache", "store-media", provider],
+                    &["cache", "store-media", owner],
                     self.caps,
                     Arc::clone(&self.log),
                 )
@@ -602,7 +778,7 @@ impl StoreMedia {
             });
             Arc::clone(loader)
         };
-        // Outside the table's lock: another provider's loader does not wait for the disk.
+        // Outside the table's lock: another owner's loader does not wait for the disk.
         if created {
             loader.drop_old_webp();
         }
@@ -651,26 +827,26 @@ impl Drop for Place<'_> {
     }
 }
 
-/// A provider's pass in progress ([`StoreMedia::begin`]). Dropping it, however the pass
-/// ends (a panic included), lets the provider have a pass again.
+/// An owner's pass in progress ([`StoreMedia::begin`]). Dropping it, however the pass
+/// ends (a panic included), lets the owner have a pass again.
 pub struct Pass {
     media: Arc<StoreMedia>,
-    provider: String,
+    owner: String,
     done: bool,
 }
 
 impl Pass {
     /// This pass ended: true when another was asked for meanwhile (run it), false when
-    /// the provider is idle again.
+    /// the owner is idle again.
     pub fn again(&mut self) -> bool {
         let mut passes = lock(&self.media.passes);
-        match passes.get_mut(&self.provider) {
+        match passes.get_mut(&self.owner) {
             Some(again) if *again => {
                 *again = false;
                 true
             }
             _ => {
-                passes.remove(&self.provider);
+                passes.remove(&self.owner);
                 self.done = true;
                 false
             }
@@ -681,20 +857,20 @@ impl Pass {
 impl Drop for Pass {
     fn drop(&mut self) {
         if !self.done {
-            lock(&self.media.passes).remove(&self.provider);
+            lock(&self.media.passes).remove(&self.owner);
         }
     }
 }
 
-/// A provider id that may name a folder: lower case letters, digits, `-` and `_`,
-/// starting with a letter or digit, at most 32.
-fn is_provider_folder(provider: &str) -> bool {
-    provider.len() <= 32
-        && provider
+/// An owner (a provider id or a daemon owner) that may name a folder: lower case letters,
+/// digits, `-` and `_`, starting with a letter or digit, at most 32.
+fn is_owner_folder(owner: &str) -> bool {
+    owner.len() <= 32
+        && owner
             .bytes()
             .next()
             .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && provider
+        && owner
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }

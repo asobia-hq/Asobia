@@ -442,6 +442,10 @@ the network crate, which stays a leaf). A name with a number-looking label among
 names (`images.0xface`) is a name. At most 8 hosts a plugin may have are counted
 after the addresses are left out (the manifest type reads up to 64 entries).
 
+The hosts are the plugin's owner's only (`store-media.md`, "Owners and their
+hosts"): the daemon's own owners (`steam-store`) have fixed hosts of their own,
+and a plugin whose id is one of their names gets no hosts.
+
 **Before third-party plugins** (their manifests are not in the daemon's code,
 as Steam's and Epic's are), two conditions: the hosts are shown to the user
 when the plugin is installed, next to the permissions, and the daemon checks

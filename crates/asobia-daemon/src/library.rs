@@ -42,7 +42,7 @@ use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
 use crate::media_plan::{self, Source};
-use crate::store_media::{Job, StoreMedia};
+use crate::store_media::{MAX_WANTS_PER_GAME, StoreMedia, Want};
 use crate::trailers::epic::EpicStore;
 
 /// The name the window shows for a store, by provider id. A provider not
@@ -194,20 +194,35 @@ impl Library {
         }
     }
 
-    /// Downloads, on a thread of its own, the pictures `provider`'s copies list and the
-    /// cache lacks; when new ones are kept the view is built again and the windows are
-    /// told (`StoreMedia::set_announce`). One pass at a time per provider: a call while
-    /// one runs asks for one more pass. Nothing happens without store media, a network
-    /// switch that is on, or hosts for the provider.
-    pub fn fetch_store_media(self: &Arc<Self>, provider: &str) {
+    /// Holds `wants` for a daemon owner (`StoreMedia::queue`: Steam's CDN) and starts its
+    /// pass. False, and nothing done, for an owner that is not a daemon owner or without
+    /// store media.
+    pub fn queue_media(self: &Arc<Self>, owner: &str, wants: Vec<Want>) -> bool {
+        let Some(media) = self.store_media() else {
+            return false;
+        };
+        if !media.queue(owner, wants) {
+            return false;
+        }
+        self.fetch_store_media(owner);
+        true
+    }
+
+    /// Downloads, on a thread of its own, the pictures `owner` wants and the cache lacks: a
+    /// provider's are its installed copies' (read again at every pass), a daemon owner's are
+    /// the ones it holds (`StoreMedia::queue`). When new ones are kept the view is built
+    /// again and the windows are told (`StoreMedia::set_announce`). One pass at a time per
+    /// owner: a call while one runs asks for one more pass. Nothing happens without store
+    /// media, a network switch that is on, or hosts for the owner.
+    pub fn fetch_store_media(self: &Arc<Self>, owner: &str) {
         let Some(media) = self.store_media() else {
             return;
         };
-        let Some(mut pass) = media.begin(provider) else {
+        let Some(mut pass) = media.begin(owner) else {
             return;
         };
         let library = Arc::clone(self);
-        let named = provider.to_owned();
+        let named = owner.to_owned();
         let remembered = Arc::clone(&media);
         // The pass moves into the thread; if the thread cannot start it is dropped with the
         // closure, which gives the provider its next pass back, and the pass is remembered
@@ -218,11 +233,16 @@ impl Library {
                 loop {
                     // A list of jobs that cannot be read is no list: nothing is fetched, and
                     // the pass is remembered for the next try.
-                    match library.store_media_jobs(&named) {
+                    let wants = if StoreMedia::is_daemon_owner(&named) {
+                        Ok(media.queued(&named))
+                    } else {
+                        library.store_media_wants(&named)
+                    };
+                    match wants {
                         // Pictures kept, and files the trim took away, both change what the
                         // window may show: the view is built again from what is in the cache.
-                        Ok(jobs) => {
-                            if media.fetch(&named, &jobs) > 0 && library.refresh().is_ok() {
+                        Ok(wants) => {
+                            if media.fetch(&named, &wants) > 0 && library.refresh().is_ok() {
                                 media.announce();
                             }
                         }
@@ -234,38 +254,44 @@ impl Library {
                 }
             });
         if spawned.is_err() {
-            remembered.mark_interrupted(provider);
+            remembered.mark_interrupted(owner);
         }
     }
 
-    /// Starts again, for every provider whose pass stopped for the network switch or a game,
+    /// Starts again, for every owner whose pass stopped for the network switch or a game,
     /// once pictures may be asked for (`StoreMedia::take_resumable`). Cheap when none did.
     pub fn resume_store_media(self: &Arc<Self>) {
         let Some(media) = self.store_media() else {
             return;
         };
-        for provider in media.take_resumable() {
-            self.fetch_store_media(&provider);
+        for owner in media.take_resumable() {
+            self.fetch_store_media(&owner);
         }
     }
 
-    /// The pictures of each live playable installed copy of `provider`, by the copy's id in the store.
-    fn store_media_jobs(&self, provider: &str) -> Result<Vec<Job>, StoreError> {
+    /// The pictures of each live playable installed copy of `provider` (the first
+    /// [`MAX_WANTS_PER_GAME`] of a copy), each for its copy's game.
+    fn store_media_wants(&self, provider: &str) -> Result<Vec<Want>, StoreError> {
         self.store.read(|r| {
-            let mut jobs = Vec::new();
+            let mut wants = Vec::new();
             for game in r.games()? {
                 for copy in r.copies_of_game(&game.key)? {
                     if copy.provider.0 == provider
                         && copy.removed_at.is_none()
                         && copy.record.kind.is_playable()
                         && matches!(copy.record.install, InstallState::Installed(_))
-                        && !copy.record.remote_assets.is_empty()
                     {
-                        jobs.push((copy.record.external_id.0.clone(), copy.record.remote_assets));
+                        wants.extend(
+                            copy.record
+                                .remote_assets
+                                .iter()
+                                .take(MAX_WANTS_PER_GAME)
+                                .map(|asset| Want::of_asset(game.key.as_str(), asset)),
+                        );
                     }
                 }
             }
-            Ok(jobs)
+            Ok(wants)
         })
     }
 
@@ -635,7 +661,16 @@ impl Library {
             let page = epic_page(&live)?;
             self.epic_store()?.logo(&page)
         };
-        let picture = |kind| game_picture(kind, &live, host, media.as_deref(), &epic_logo);
+        let picture = |kind| {
+            game_picture(
+                kind,
+                key.as_str(),
+                &live,
+                host,
+                media.as_deref(),
+                &epic_logo,
+            )
+        };
         Ok(Details {
             snapshot_count: u32::try_from(snapshots.len()).unwrap_or(u32::MAX),
             last_snapshot,
@@ -928,7 +963,7 @@ fn build_games(
         }
         // What gone and hidden accounts played is not added in (`accounts.rs`).
         // The listing never asks a store page (that is the game page's, `Library::details`).
-        let picture = |kind| game_picture(kind, &live, host, media, &|| None);
+        let picture = |kind| game_picture(kind, game.key.as_str(), &live, host, media, &|| None);
         let playtime = r.playtime_counting(&game.key, |provider, account| {
             !game_accounts
                 .uncounted
@@ -1003,9 +1038,11 @@ fn picture_of(assets: &[LocalAsset], kind: AssetKind, host: &dyn HostApi) -> Opt
 
 /// A game's picture of `kind`: from the first source of its row in the media plan
 /// (`media_plan.rs`) that has one now, over the game's live copies in the order the card
-/// shows them. `epic_logo` answers for the Epic store page's logo.
+/// shows them, then what a daemon owner holds for the game's key. `epic_logo` answers for
+/// the Epic store page's logo.
 fn game_picture(
     kind: AssetKind,
+    game: &str,
     live: &[&StoredCopy],
     host: &dyn HostApi,
     media: Option<&StoreMedia>,
@@ -1018,6 +1055,7 @@ fn game_picture(
         Source::CopyDownload => remote_picture(media, live, kind),
         Source::EpicStorePage if kind == AssetKind::Logo => epic_logo(),
         Source::EpicStorePage => None,
+        Source::DaemonDownload => media.and_then(|m| m.queued_picture(game, kind)),
     })
 }
 

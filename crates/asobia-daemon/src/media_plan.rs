@@ -30,6 +30,9 @@ pub enum Source {
     /// The logo on the Epic store page of the game's Epic copy, for a game with no Steam
     /// copy, when the page is in the cache (`EpicStore::logo`).
     EpicStorePage,
+    /// A picture a daemon owner holds for the game (`StoreMedia::queued_picture`: Steam's
+    /// CDN, found by the daemon, not by a plugin), once it is downloaded.
+    DaemonDownload,
 }
 
 /// What the cache's trim does with a downloaded picture of one kind.
@@ -66,7 +69,11 @@ pub struct KindPlan {
 
 const COVER: KindPlan = KindPlan {
     kind: AssetKind::Cover,
-    sources: &[Source::CopyFile, Source::CopyDownload],
+    sources: &[
+        Source::CopyFile,
+        Source::CopyDownload,
+        Source::DaemonDownload,
+    ],
     download: Some(Download {
         rank: 0,
         pin: Pin::Always,
@@ -82,9 +89,13 @@ const HEADER: KindPlan = KindPlan {
 
 const HERO: KindPlan = KindPlan {
     kind: AssetKind::Hero,
-    sources: &[Source::CopyFile, Source::CopyDownload],
+    sources: &[
+        Source::CopyFile,
+        Source::CopyDownload,
+        Source::DaemonDownload,
+    ],
     download: Some(Download {
-        rank: 1,
+        rank: 3,
         pin: Pin::WhileFits,
         past_half_cache: false,
     }),
@@ -96,14 +107,27 @@ const LOGO: KindPlan = KindPlan {
         Source::CopyFile,
         Source::CopyDownload,
         Source::EpicStorePage,
+        Source::DaemonDownload,
     ],
-    download: None,
+    download: Some(Download {
+        rank: 2,
+        pin: Pin::WhileFits,
+        past_half_cache: false,
+    }),
 };
 
 const ICON: KindPlan = KindPlan {
     kind: AssetKind::Icon,
-    sources: &[Source::CopyFile],
-    download: None,
+    sources: &[
+        Source::CopyFile,
+        Source::CopyDownload,
+        Source::DaemonDownload,
+    ],
+    download: Some(Download {
+        rank: 1,
+        pin: Pin::Always,
+        past_half_cache: true,
+    }),
 };
 
 /// The table: every kind once.
@@ -190,14 +214,28 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_is_a_copys_file_then_its_download() {
-        assert_eq!(COVER.sources, &[Source::CopyFile, Source::CopyDownload]);
+    fn the_cover_is_a_copys_file_then_its_download_then_a_daemon_owners() {
+        assert_eq!(
+            COVER.sources,
+            &[
+                Source::CopyFile,
+                Source::CopyDownload,
+                Source::DaemonDownload
+            ]
+        );
         let (asked_, got) = asked(AssetKind::Cover, &[Source::CopyFile, Source::CopyDownload]);
         assert_eq!(asked_, [Source::CopyFile], "the first that has one ends it");
         assert_eq!(got.as_deref(), Some("CopyFile"));
         let (asked_, got) = asked(AssetKind::Cover, &[Source::CopyDownload]);
         assert_eq!(asked_, [Source::CopyFile, Source::CopyDownload]);
         assert_eq!(got.as_deref(), Some("CopyDownload"));
+        assert_eq!(
+            asked(AssetKind::Cover, &[Source::DaemonDownload])
+                .1
+                .as_deref(),
+            Some("DaemonDownload"),
+            "a daemon owner's picture fills a hole"
+        );
         assert_eq!(asked(AssetKind::Cover, &[]).1, None);
         assert_eq!(
             asked(AssetKind::Cover, &[Source::EpicStorePage]).1,
@@ -209,7 +247,14 @@ mod tests {
     #[test]
     fn the_header_is_only_a_copys_file() {
         assert_eq!(HEADER.sources, &[Source::CopyFile]);
-        assert_eq!(asked(AssetKind::Header, &[Source::CopyDownload]).1, None);
+        assert_eq!(
+            asked(
+                AssetKind::Header,
+                &[Source::CopyDownload, Source::DaemonDownload]
+            )
+            .1,
+            None
+        );
         assert_eq!(
             asked(AssetKind::Header, &[Source::CopyFile]).1.as_deref(),
             Some("CopyFile")
@@ -218,8 +263,15 @@ mod tests {
     }
 
     #[test]
-    fn the_hero_is_a_copys_file_then_its_download() {
-        assert_eq!(HERO.sources, &[Source::CopyFile, Source::CopyDownload]);
+    fn the_hero_is_a_copys_file_then_its_download_then_a_daemon_owners() {
+        assert_eq!(
+            HERO.sources,
+            &[
+                Source::CopyFile,
+                Source::CopyDownload,
+                Source::DaemonDownload
+            ]
+        );
         assert_eq!(
             asked(AssetKind::Hero, &[Source::CopyDownload]).1.as_deref(),
             Some("CopyDownload")
@@ -228,17 +280,28 @@ mod tests {
     }
 
     #[test]
-    fn the_logo_is_a_copys_file_then_its_download_then_the_epic_page() {
+    fn the_logo_is_a_copys_file_then_its_download_then_the_epic_page_then_a_daemon_owners() {
         assert_eq!(
             LOGO.sources,
             &[
                 Source::CopyFile,
                 Source::CopyDownload,
-                Source::EpicStorePage
+                Source::EpicStorePage,
+                Source::DaemonDownload
             ]
         );
+        assert_eq!(
+            asked(
+                AssetKind::Logo,
+                &[Source::EpicStorePage, Source::DaemonDownload]
+            )
+            .1
+            .as_deref(),
+            Some("EpicStorePage"),
+            "the game's own store page before a picture the daemon found"
+        );
         let (asked_, got) = asked(AssetKind::Logo, &[Source::EpicStorePage]);
-        assert_eq!(asked_, LOGO.sources);
+        assert_eq!(asked_, &LOGO.sources[..3]);
         assert_eq!(got.as_deref(), Some("EpicStorePage"));
         assert_eq!(
             asked(
@@ -253,9 +316,51 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_is_only_a_copys_file() {
-        assert_eq!(ICON.sources, &[Source::CopyFile]);
-        assert_eq!(asked(AssetKind::Icon, &[Source::CopyDownload]).1, None);
+    fn the_icon_is_a_copys_file_then_its_download_then_a_daemon_owners() {
+        assert_eq!(
+            ICON.sources,
+            &[
+                Source::CopyFile,
+                Source::CopyDownload,
+                Source::DaemonDownload
+            ]
+        );
+        assert_eq!(
+            asked(AssetKind::Icon, &[Source::CopyFile, Source::CopyDownload])
+                .1
+                .as_deref(),
+            Some("CopyFile"),
+            "a program's own icon first"
+        );
+        assert_eq!(asked(AssetKind::Icon, &[Source::EpicStorePage]).1, None);
+    }
+
+    #[test]
+    fn icons_come_right_after_covers_and_are_always_kept() {
+        let icon = download_of(AssetKind::Icon).unwrap();
+        assert_eq!(icon.pin, Pin::Always, "the list shows them, as covers");
+        assert!(icon.past_half_cache);
+        assert_eq!(icon.rank, download_of(AssetKind::Cover).unwrap().rank + 1);
+    }
+
+    #[test]
+    fn logos_come_before_heroes_are_kept_while_they_fit_and_stop_at_half_the_cache() {
+        let logo = download_of(AssetKind::Logo).unwrap();
+        assert_eq!(logo.pin, Pin::WhileFits);
+        assert!(!logo.past_half_cache);
+        assert!(logo.rank < download_of(AssetKind::Hero).unwrap().rank);
+    }
+
+    #[test]
+    fn every_kind_but_the_header_is_downloaded() {
+        for plan in PLAN {
+            assert_eq!(
+                plan.download.is_some(),
+                plan.kind != AssetKind::Header,
+                "{:?}",
+                plan.kind
+            );
+        }
     }
 
     #[test]
@@ -307,7 +412,8 @@ mod tests {
         for plan in PLAN {
             if plan.download.is_some() {
                 assert!(
-                    plan.sources.contains(&Source::CopyDownload),
+                    plan.sources.contains(&Source::CopyDownload)
+                        && plan.sources.contains(&Source::DaemonDownload),
                     "{:?} would be downloaded and never shown",
                     plan.kind
                 );

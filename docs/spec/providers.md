@@ -219,14 +219,20 @@ At most 256 issues are listed; one more says how many were left out.
 A provider that knows where its store keeps a game's pictures (Epic: the
 launcher's catalog cache lists them) says so in `remote_assets`; it
 **never downloads anything itself** (no provider has network access). The
-daemon does, and the provider's word is only a proposal:
+daemon does, and the provider's word is only a proposal. Which kinds are
+downloaded, in what order, and what the cache keeps is the store media's
+policy (`store-media.md`): the provider is the owner of its copies'
+pictures, and the daemon has owners of its own with fixed hosts.
 
 - the URL must be `https:` and its host one of the provider's
   `media_hosts` (`plugins.md`, "Media hosts"), else it is dropped without a
   request; a provider with no `media_hosts` gets no download at all;
   a store the daemon does not serve this run (Epic uninstalled, or off)
   keeps its manifest's `media_hosts` for the copies it left in the
-  library, so their covers and heroes still show;
+  library, so their pictures still show; a provider whose id is a daemon
+  owner's name (`steam-store`) gets no hosts at all;
+- only the kinds the media plan downloads: `cover`, `icon`, `logo`, `hero`
+  (never `header`);
 - at most 8 per copy, each URL at most 2048 characters (the daemon keeps
   only that much of an answer);
 - only a picture whose first bytes are JPEG or PNG and whose end is
@@ -237,9 +243,10 @@ daemon does, and the provider's word is only a proposal:
   shown and is taken away the first time the folder is used in a run (with
   the network off too) and by the cache's trim;
 - the window never sees the URL. It gets the local file of a picture that
-  is already in the cache, in the same `cover` and `hero` fields a store's
-  own local pictures fill (a local file wins when both exist: it needs no
-  network);
+  is already in the cache, in the same `cover`, `icon`, `hero` and `logo`
+  fields a store's own local pictures fill (a local file wins when both
+  exist: it needs no network; the order is the media plan's,
+  `store-media.md`);
 - the setting "pictures and trailers from stores" (`trailers.download`) is
   the one switch for Steam's and every other store's downloads: off, nothing
   is downloaded and the pictures already kept still show. The stored value is
@@ -271,9 +278,9 @@ daemon does, and the provider's word is only a proposal:
 The loader is `asobia-daemon`'s `store_media.rs`, built on the picture
 cache of `game.media` (`trailers/pictures.rs`): https only, the checks
 above, a size limit (8 MiB), a plain-file cache
-`cache/store-media/<provider>/` with the oldest files taken away past
+`cache/store-media/<owner>/` with the oldest files taken away past
 256 MiB, no links in the folder, and at most 3 downloads at once for the
-whole library (covers are fetched in the background after a scan, for every
+whole library (pictures are fetched in the background after a scan, for every
 installed copy that has them, not when a card is shown).
 
 - **Failures** wait ten minutes, then an hour, then a day, until the URL
@@ -284,22 +291,10 @@ installed copy that has them, not when a card is shown).
   a success clears the wait of every limit the file fits. A file found in the
   cache that the size rule refuses is only looked at by readers; the ask that
   fetches the picture takes it away, under the picture's lock.
-- **Budgets.** One pass of one provider takes at most 400 requests and
-  128 MiB of new files. Both are counted right before a request goes out (after
-  the cache, the wait of a failure, the wait for a place and the preparing of
-  the file: a fault of this computer before that costs no request), the bytes
-  reserved at the largest a picture may be and settled to the file's real size.
-  A picture that does not fit only because other requests are still out goes
-  back in the line, without a place held, until they give their reservations
-  back; the pass is over when what has already come leaves no room.
-- **A set that does not fit the cache.** A URL named a cover by one copy and a
-  hero by another is a cover. Covers are pinned: the trim of the cache never
-  takes them. Heroes are pinned only while they fit beside the covers (those
-  still to come counted at the largest size), the others can be evicted, so a
-  new game's cover always finds room. The picture about to be asked for is
-  pinned before the request, so a neighbouring trim never meets it unpinned. Past half the cache no hero is
-  downloaded, past all of it nothing is (pictures already in flight may pass it
-  by at most two). The trim runs whenever the pinned set changes.
+- **Budgets, pins and a set that does not fit the cache** are written in
+  `store-media.md` ("A pass", "The cache"): 400 requests and 128 MiB per
+  pass of one owner; covers and icons pinned, logos and heroes kept while
+  they fit and not downloaded past half the cache.
 - **Where the window's trust ends.** The daemon checks a file when it puts it
   in the window's answer; the window opens it by path afterwards. A program
   that runs as the same user could swap the cache folder for a junction in

@@ -13,6 +13,24 @@ use asobia_store::Store;
 use super::*;
 use crate::library::{Library, sync_store};
 
+/// What a pass downloads for one game, as most tests write it: the game and its pictures.
+type Job = (String, Vec<RemoteAsset>);
+
+/// A pass over jobs: each game's pictures become its wants, in order.
+trait FetchJobs {
+    fn fetch_jobs(&self, owner: &str, jobs: &[Job]) -> usize;
+}
+
+impl FetchJobs for StoreMedia {
+    fn fetch_jobs(&self, owner: &str, jobs: &[Job]) -> usize {
+        let wants: Vec<Want> = jobs
+            .iter()
+            .flat_map(|(game, assets)| assets.iter().map(|a| Want::of_asset(game, a)))
+            .collect();
+        self.fetch(owner, &wants)
+    }
+}
+
 const HOST: &str = "cdn.example.test";
 const COVER: &str = "https://cdn.example.test/g/tall.jpg";
 const HERO: &str = "https://cdn.example.test/g/wide.jpg";
@@ -139,7 +157,10 @@ fn covers_and_heroes_are_downloaded_kept_by_their_bytes_and_shown_as_local_files
     s.cdn.put(HERO, jpeg(80));
     let assets = standard_assets();
     assert_eq!(s.media.picture("epic", &assets, AssetKind::Cover), None);
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 2);
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        2
+    );
     let cover = s.media.picture("epic", &assets, AssetKind::Cover).unwrap();
     let hero = s.media.picture("epic", &assets, AssetKind::Hero).unwrap();
     assert_ne!(cover, hero);
@@ -150,7 +171,7 @@ fn covers_and_heroes_are_downloaded_kept_by_their_bytes_and_shown_as_local_files
         "{cover}"
     );
     // Nothing is asked twice: the second pass finds both in the cache.
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    assert_eq!(s.media.fetch_jobs("epic", &[("a".into(), assets)]), 0);
     assert_eq!(s.cdn.asked().len(), 2);
     assert_eq!(files_under(s.dir.path(), "epic").len(), 2);
 }
@@ -174,7 +195,7 @@ fn covers_are_asked_before_heroes() {
             ],
         ));
     }
-    assert_eq!(s.media.fetch("epic", &jobs), 8);
+    assert_eq!(s.media.fetch_jobs("epic", &jobs), 8);
     let asked = s.cdn.asked();
     // Three run at once, so the order of arrival is only by start: the first three requests
     // are the three the workers took first, covers all (a hero is the fifth in the line, taken
@@ -217,7 +238,10 @@ fn no_request_leaves_the_manifests_hosts() {
     let long = format!("https://cdn.example.test/{}", "a".repeat(3000));
     let mut assets: Vec<RemoteAsset> = hostile.iter().map(|u| asset(AssetKind::Cover, u)).collect();
     assets.push(asset(AssetKind::Hero, &long));
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        0
+    );
     assert_eq!(s.cdn.asked(), Vec::<String>::new());
     assert_eq!(s.media.picture("epic", &assets, AssetKind::Cover), None);
 }
@@ -247,7 +271,9 @@ fn a_provider_without_hosts_or_with_an_odd_id_gets_no_request_and_no_folder() {
             },
         );
         let before = s.cdn.asked().len();
-        let got = s.media.fetch(provider, &[("a".into(), assets.clone())]);
+        let got = s
+            .media
+            .fetch_jobs(provider, &[("a".into(), assets.clone())]);
         if provider == "unknown" {
             // A plain id with hosts is a provider: it is asked, and its folder is its own.
             assert_eq!(got, 1);
@@ -286,7 +312,10 @@ fn what_the_server_sends_is_judged_by_its_bytes() {
         s.cdn.put(&url, body);
         assets.push(asset(AssetKind::Cover, &url));
     }
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        0
+    );
     assert!(
         files_under(s.dir.path(), "epic")
             .iter()
@@ -329,7 +358,10 @@ fn a_png_is_kept_and_a_webp_is_not() {
     s.cdn.put(COVER, png);
     s.cdn.put(HERO, webp);
     let assets = standard_assets();
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 1);
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        1
+    );
     let cover = s.media.picture("epic", &assets, AssetKind::Cover).unwrap();
     assert!(cover.ends_with(".png"), "{cover}");
     assert_eq!(s.media.picture("epic", &assets, AssetKind::Hero), None);
@@ -351,7 +383,7 @@ fn old_webp_files_go_when_the_folder_is_first_used_even_offline() {
     let s = setup();
     let assets = standard_assets();
     let url = HttpsUrl::new(COVER, &[HOST]).unwrap();
-    let stem = Pictures::stem(OWNER, &url);
+    let stem = Pictures::stem(FILE_NUMBER, &url);
     let folder = s.dir.path().join("cache").join("store-media").join("epic");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(format!("{stem}.webp")), b"RIFF....WEBPVP8 ").unwrap();
@@ -385,9 +417,9 @@ fn a_failed_picture_is_not_asked_again_at_once_and_a_missing_one_is_no_failure_o
     // The cover is not on the server (404); the hero is.
     let assets = standard_assets();
     let jobs = [("a".to_owned(), assets.clone())];
-    assert_eq!(s.media.fetch("epic", &jobs), 1);
+    assert_eq!(s.media.fetch_jobs("epic", &jobs), 1);
     assert_eq!(s.cdn.asked().len(), 2);
-    assert_eq!(s.media.fetch("epic", &jobs), 0);
+    assert_eq!(s.media.fetch_jobs("epic", &jobs), 0);
     assert_eq!(s.cdn.asked().len(), 2, "the failed cover waits a minute");
 }
 
@@ -397,16 +429,22 @@ fn the_switch_off_asks_for_nothing_and_what_is_kept_still_shows() {
     s.cdn.put(COVER, jpeg(60));
     let assets = vec![asset(AssetKind::Cover, COVER)];
     s.online.store(false, Ordering::Release);
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        0
+    );
     assert!(s.cdn.asked().is_empty());
     s.online.store(true, Ordering::Release);
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 1);
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        1
+    );
     s.online.store(false, Ordering::Release);
     assert!(s.media.picture("epic", &assets, AssetKind::Cover).is_some());
     // Switched off again: a new picture is not fetched either.
     s.cdn.put(HERO, jpeg(70));
     let more = standard_assets();
-    assert_eq!(s.media.fetch("epic", &[("a".into(), more)]), 0);
+    assert_eq!(s.media.fetch_jobs("epic", &[("a".into(), more)]), 0);
     assert_eq!(s.cdn.asked().len(), 1);
 }
 
@@ -423,7 +461,7 @@ fn three_downloads_at_once_and_one_url_is_one_download() {
     // Two copies naming one URL: one download.
     jobs.push(("again".into(), jobs[0].1.clone()));
     jobs.push(("again2".into(), jobs[0].1.clone()));
-    assert_eq!(s.media.fetch("epic", &jobs), 11 - 2);
+    assert_eq!(s.media.fetch_jobs("epic", &jobs), 11 - 2);
     assert_eq!(s.cdn.asked().len(), 9);
     let most = s.cdn.most_running.load(Ordering::Acquire);
     assert!((2..=WORKERS).contains(&most), "{most} at once");
@@ -447,7 +485,7 @@ fn two_providers_share_the_three_places() {
     std::thread::scope(|scope| {
         for (provider, jobs) in &by_provider {
             let media = &s.media;
-            scope.spawn(move || media.fetch(provider, jobs));
+            scope.spawn(move || media.fetch_jobs(provider, jobs));
         }
     });
     assert_eq!(s.cdn.asked().len(), 12);
@@ -456,7 +494,7 @@ fn two_providers_share_the_three_places() {
 }
 
 #[test]
-fn only_the_first_eight_pictures_of_a_copy_are_looked_at() {
+fn only_the_first_eight_pictures_of_a_game_are_looked_at() {
     let s = setup();
     let assets: Vec<RemoteAsset> = (0..20)
         .map(|n| {
@@ -466,19 +504,408 @@ fn only_the_first_eight_pictures_of_a_copy_are_looked_at() {
         })
         .collect();
     assert_eq!(
-        s.media.fetch("epic", &[("a".into(), assets)]),
-        MAX_ASSETS_PER_COPY
+        s.media.fetch_jobs("epic", &[("a".into(), assets)]),
+        MAX_WANTS_PER_GAME
     );
 }
 
 #[test]
-fn other_kinds_are_not_downloaded() {
+fn logos_and_icons_are_downloaded_and_headers_are_not() {
     let s = setup();
-    let url = format!("https://{HOST}/logo.png");
-    s.cdn.put(&url, jpeg(60));
-    let assets = vec![asset(AssetKind::Logo, &url), asset(AssetKind::Icon, &url)];
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    let (logo, icon, header) = (
+        format!("https://{HOST}/logo.png"),
+        format!("https://{HOST}/icon.jpg"),
+        format!("https://{HOST}/header.jpg"),
+    );
+    s.cdn.put(&logo, jpeg(60));
+    s.cdn.put(&icon, jpeg(61));
+    s.cdn.put(&header, jpeg(62));
+    let assets = vec![
+        asset(AssetKind::Header, &header),
+        asset(AssetKind::Logo, &logo),
+        asset(AssetKind::Icon, &icon),
+    ];
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        2
+    );
+    let mut asked = s.cdn.asked();
+    asked.sort();
+    assert_eq!(asked, [icon, logo], "the header is not asked for");
+    assert!(s.media.picture("epic", &assets, AssetKind::Logo).is_some());
+    assert!(s.media.picture("epic", &assets, AssetKind::Icon).is_some());
+    assert_eq!(s.media.picture("epic", &assets, AssetKind::Header), None);
+}
+
+#[test]
+fn covers_and_icons_are_asked_before_logos_and_heroes() {
+    let s = setup();
+    let mut jobs = Vec::new();
+    for n in 0..3 {
+        let mut assets = Vec::new();
+        for (kind, word) in [
+            (AssetKind::Hero, "hero"),
+            (AssetKind::Logo, "logo"),
+            (AssetKind::Icon, "icon"),
+            (AssetKind::Cover, "cover"),
+        ] {
+            let url = format!("https://{HOST}/g{n}/{word}.jpg");
+            s.cdn.put(&url, jpeg(40 + n));
+            assets.push(asset(kind, &url));
+        }
+        jobs.push((format!("game{n}"), assets));
+    }
+    assert_eq!(s.media.fetch_jobs("epic", &jobs), 12);
+    let asked = s.cdn.asked();
+    let first = |word: &str| asked.iter().position(|u| u.ends_with(word)).unwrap();
+    let last = |word: &str| asked.iter().rposition(|u| u.ends_with(word)).unwrap();
+    // Three run at once, so neighbours in the line may swap; kinds two ranks apart never do.
+    assert!(last("cover.jpg") < first("logo.jpg"), "{asked:?}");
+    assert!(last("icon.jpg") < first("hero.jpg"), "{asked:?}");
+}
+
+#[test]
+fn past_half_the_cache_icons_still_come_and_logos_do_not() {
+    // Room for four pictures of 1000: two covers fill half of it.
+    let (dir, cdn, media) = small(4000, 1000);
+    let mut jobs = Vec::new();
+    for n in 0..2 {
+        let mut assets = Vec::new();
+        for (kind, word) in [
+            (AssetKind::Logo, "l"),
+            (AssetKind::Icon, "i"),
+            (AssetKind::Cover, "c"),
+        ] {
+            let url = format!("https://{HOST}/{word}{n}.jpg");
+            cdn.put(&url, jpeg(1000));
+            assets.push(asset(kind, &url));
+        }
+        jobs.push((format!("game{n}"), assets));
+    }
+    media.fetch_jobs("epic", &jobs);
+    let asked = cdn.asked();
+    let count = |word: &str| {
+        asked
+            .iter()
+            .filter(|u| u.contains(&format!(".test/{word}")))
+            .count()
+    };
+    assert_eq!(count("c"), 2, "{asked:?}");
+    assert_eq!(count("i"), 2, "icons are kept like covers: {asked:?}");
+    assert_eq!(
+        count("l"),
+        0,
+        "no logo once half the cache is used: {asked:?}"
+    );
+    assert_eq!(files_under(dir.path(), "epic").len(), 4);
+}
+
+#[test]
+fn a_new_games_cover_makes_room_by_evicting_a_logo_never_an_icon() {
+    // Room for three pictures of 1000, filled by hand: one game's cover, icon and logo.
+    let (dir, cdn, media) = small(3000, 1000);
+    let folder = dir.path().join("cache").join("store-media").join("epic");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut old = Vec::new();
+    for (kind, word) in [
+        (AssetKind::Cover, "c0"),
+        (AssetKind::Icon, "i0"),
+        (AssetKind::Logo, "l0"),
+    ] {
+        let url = format!("https://{HOST}/{word}.jpg");
+        let checked = HttpsUrl::new(&url, &[HOST]).unwrap();
+        let name = format!("{}.jpg", Pictures::stem(FILE_NUMBER, &checked));
+        std::fs::write(folder.join(name), jpeg(1000)).unwrap();
+        old.push(asset(kind, &url));
+    }
+    let new_cover = format!("https://{HOST}/c1.jpg");
+    cdn.put(&new_cover, jpeg(1000));
+    let jobs = vec![
+        ("game0".to_owned(), old.clone()),
+        (
+            "game1".to_owned(),
+            vec![asset(AssetKind::Cover, &new_cover)],
+        ),
+    ];
+    assert!(media.fetch_jobs("epic", &jobs) >= 1);
+    assert_eq!(cdn.asked(), std::slice::from_ref(&new_cover));
+    let new = [asset(AssetKind::Cover, &new_cover)];
+    assert!(media.picture("epic", &new, AssetKind::Cover).is_some());
+    assert!(media.picture("epic", &old, AssetKind::Cover).is_some());
+    assert!(
+        media.picture("epic", &old, AssetKind::Icon).is_some(),
+        "an icon is pinned like a cover"
+    );
+    assert_eq!(
+        media.picture("epic", &old, AssetKind::Logo),
+        None,
+        "the logo made room"
+    );
+}
+
+// ---- owners: a provider's hosts, a daemon owner's hosts, the queue ------------------
+
+const STEAM_LOGO: &str =
+    "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/10/logo.png";
+const STEAM_ICON: &str =
+    "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/10/icon.jpg";
+
+fn want(kind: AssetKind, url: &str, game: &str) -> Want {
+    Want {
+        kind,
+        url: url.to_owned(),
+        game: game.to_owned(),
+    }
+}
+
+#[test]
+fn a_foreign_host_is_refused_per_owner() {
+    let s = setup();
+    s.cdn.put(COVER, jpeg(60));
+    s.cdn.put(STEAM_LOGO, jpeg(61));
+    // Steam's CDN is not Epic's host, and Epic's (here the made-up one) is not Steam's.
+    assert_eq!(
+        s.media
+            .fetch("epic", &[want(AssetKind::Logo, STEAM_LOGO, "steam-10")]),
+        0
+    );
+    assert_eq!(
+        s.media.fetch(
+            STEAM_STORE_OWNER,
+            &[want(AssetKind::Cover, COVER, "steam-10")]
+        ),
+        0
+    );
     assert!(s.cdn.asked().is_empty());
+    // Each on its own hosts is asked, into its own folder.
+    assert_eq!(
+        s.media.fetch(
+            STEAM_STORE_OWNER,
+            &[want(AssetKind::Logo, STEAM_LOGO, "steam-10")]
+        ),
+        1
+    );
+    assert_eq!(
+        s.media
+            .fetch("epic", &[want(AssetKind::Cover, COVER, "epic-a")]),
+        1
+    );
+    assert_eq!(s.cdn.asked().len(), 2);
+    assert_eq!(files_under(s.dir.path(), STEAM_STORE_OWNER).len(), 1);
+    assert_eq!(files_under(s.dir.path(), "epic").len(), 1);
+}
+
+#[test]
+fn a_plugin_cannot_name_hosts_for_a_daemon_owner_or_widen_them() {
+    let s = setup();
+    let elsewhere = "https://evil.test/logo.png";
+    s.cdn.put(elsewhere, jpeg(60));
+    s.media
+        .set_hosts(STEAM_STORE_OWNER, vec!["evil.test".to_owned()]);
+    assert_eq!(
+        s.media.hosts_of(STEAM_STORE_OWNER),
+        STEAM_STORE_HOSTS
+            .iter()
+            .map(|h| (*h).to_owned())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        s.media.fetch(
+            STEAM_STORE_OWNER,
+            &[want(AssetKind::Logo, elsewhere, "steam-10")]
+        ),
+        0
+    );
+    assert!(s.cdn.asked().is_empty());
+}
+
+#[test]
+fn only_a_daemon_owner_holds_a_queue_and_a_game_named_again_replaces_its_wants() {
+    let s = setup();
+    assert!(
+        !s.media
+            .queue("epic", vec![want(AssetKind::Cover, COVER, "g")])
+    );
+    assert!(s.media.queued("epic").is_empty());
+    assert!(s.media.queue(
+        STEAM_STORE_OWNER,
+        vec![
+            want(AssetKind::Logo, STEAM_LOGO, "steam-10"),
+            want(AssetKind::Icon, STEAM_ICON, "steam-20"),
+        ],
+    ));
+    // steam-10 named again: its logo goes, its icon comes; steam-20 stays.
+    assert!(s.media.queue(
+        STEAM_STORE_OWNER,
+        vec![want(AssetKind::Icon, STEAM_ICON, "steam-10")],
+    ));
+    assert_eq!(
+        s.media.queued(STEAM_STORE_OWNER),
+        [
+            want(AssetKind::Icon, STEAM_ICON, "steam-10"),
+            want(AssetKind::Icon, STEAM_ICON, "steam-20"),
+        ]
+    );
+    // At most eight of a game.
+    let many: Vec<Want> = (0..20)
+        .map(|n| {
+            want(
+                AssetKind::Cover,
+                &format!("https://shared.akamai.steamstatic.com/{n}.jpg"),
+                "steam-30",
+            )
+        })
+        .collect();
+    s.media.queue(STEAM_STORE_OWNER, many);
+    let of_30 = s
+        .media
+        .queued(STEAM_STORE_OWNER)
+        .into_iter()
+        .filter(|w| w.game == "steam-30")
+        .count();
+    assert_eq!(of_30, MAX_WANTS_PER_GAME);
+    // An address too long to ask for is not held.
+    let long = format!("https://shared.akamai.steamstatic.com/{}", "a".repeat(3000));
+    s.media.queue(
+        STEAM_STORE_OWNER,
+        vec![want(AssetKind::Logo, &long, "steam-40")],
+    );
+    assert!(
+        s.media
+            .queued(STEAM_STORE_OWNER)
+            .iter()
+            .all(|w| w.game != "steam-40")
+    );
+}
+
+#[test]
+fn a_daemon_owner_holds_at_most_so_many_games_the_oldest_going_first() {
+    let s = setup();
+    let wants: Vec<Want> = (0..MAX_QUEUED_GAMES + 3)
+        .map(|n| want(AssetKind::Logo, STEAM_LOGO, &format!("steam-{n}")))
+        .collect();
+    s.media.queue(STEAM_STORE_OWNER, wants);
+    let queued = s.media.queued(STEAM_STORE_OWNER);
+    assert_eq!(queued.len(), MAX_QUEUED_GAMES);
+    assert_eq!(queued[0].game, "steam-3");
+}
+
+#[test]
+fn a_queued_picture_is_shown_for_its_game_once_downloaded() {
+    let s = setup();
+    s.cdn.put(STEAM_LOGO, jpeg(60));
+    s.media.queue(
+        STEAM_STORE_OWNER,
+        vec![want(AssetKind::Logo, STEAM_LOGO, "steam-10")],
+    );
+    assert_eq!(s.media.queued_picture("steam-10", AssetKind::Logo), None);
+    let wants = s.media.queued(STEAM_STORE_OWNER);
+    assert_eq!(s.media.fetch(STEAM_STORE_OWNER, &wants), 1);
+    let path = s.media.queued_picture("steam-10", AssetKind::Logo).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), jpeg(60));
+    assert_eq!(s.media.queued_picture("steam-10", AssetKind::Cover), None);
+    assert_eq!(s.media.queued_picture("steam-11", AssetKind::Logo), None);
+}
+
+#[test]
+fn the_switch_off_means_zero_requests_for_every_owner_until_it_is_on() {
+    let s = setup();
+    s.cdn.put(COVER, jpeg(60));
+    s.cdn.put(STEAM_LOGO, jpeg(61));
+    s.online.store(false, Ordering::Release);
+    s.media.queue(
+        STEAM_STORE_OWNER,
+        vec![want(AssetKind::Logo, STEAM_LOGO, "steam-10")],
+    );
+    let queued = s.media.queued(STEAM_STORE_OWNER);
+    assert_eq!(s.media.fetch(STEAM_STORE_OWNER, &queued), 0);
+    assert_eq!(
+        s.media.fetch_jobs(
+            "epic",
+            &[("a".into(), vec![asset(AssetKind::Cover, COVER)])]
+        ),
+        0
+    );
+    assert!(s.cdn.asked().is_empty(), "{:?}", s.cdn.asked());
+    assert!(
+        s.media.take_resumable().is_empty(),
+        "the switch is still off"
+    );
+    s.online.store(true, Ordering::Release);
+    let mut resumed = s.media.take_resumable();
+    resumed.sort();
+    assert_eq!(resumed, ["epic", STEAM_STORE_OWNER]);
+}
+
+#[test]
+fn a_running_game_pauses_the_queue_and_it_goes_on_after() {
+    let s = setup();
+    s.cdn.put(STEAM_LOGO, jpeg(60));
+    s.cdn.put(STEAM_ICON, jpeg(61));
+    let playing = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&playing);
+    s.media
+        .set_busy(Arc::new(move || flag.load(Ordering::Acquire)));
+    s.media.queue(
+        STEAM_STORE_OWNER,
+        vec![
+            want(AssetKind::Logo, STEAM_LOGO, "steam-10"),
+            want(AssetKind::Icon, STEAM_ICON, "steam-10"),
+        ],
+    );
+    let queued = s.media.queued(STEAM_STORE_OWNER);
+    assert_eq!(s.media.fetch(STEAM_STORE_OWNER, &queued), 0);
+    assert!(s.cdn.asked().is_empty());
+    assert!(s.media.take_resumable().is_empty(), "the game still runs");
+    playing.store(false, Ordering::Release);
+    assert_eq!(s.media.take_resumable(), [STEAM_STORE_OWNER]);
+    // The queue is still held: the resumed pass finds it.
+    let queued = s.media.queued(STEAM_STORE_OWNER);
+    assert_eq!(s.media.fetch(STEAM_STORE_OWNER, &queued), 2);
+}
+
+#[test]
+fn through_the_library_a_daemon_owners_logo_and_icon_reach_the_page_and_the_list() {
+    let s = setup();
+    s.media.set_hosts(
+        "epic",
+        asobia_provider_epic::MEDIA_HOSTS.map(String::from).to_vec(),
+    );
+    s.cdn.put(STEAM_LOGO, jpeg(60));
+    s.cdn.put(STEAM_ICON, jpeg(61));
+    let host = fake_epic_with_catalog(EPIC_COVER, EPIC_HERO);
+    let store = Store::open(&s.dir.path().join("asobia.db")).unwrap();
+    let library = Arc::new(Library::new(store.clone(), Arc::new(host.clone())));
+    library.set_store_media(Arc::clone(&s.media));
+    sync_store(
+        &store,
+        &asobia_provider_epic::EpicProvider::default(),
+        &host,
+    )
+    .unwrap();
+    library.refresh().unwrap();
+    let id = library.view().games[0].id.clone();
+    assert!(!library.queue_media("epic", vec![want(AssetKind::Logo, STEAM_LOGO, &id.0)]));
+    assert!(library.queue_media(
+        STEAM_STORE_OWNER,
+        vec![
+            want(AssetKind::Logo, STEAM_LOGO, &id.0),
+            want(AssetKind::Icon, STEAM_ICON, &id.0),
+        ],
+    ));
+    wait_for("the icon in the list", || {
+        library
+            .view()
+            .games
+            .first()
+            .is_some_and(|g| g.icon.is_some())
+    });
+    let details = library.details(&id).unwrap();
+    assert_eq!(std::fs::read(details.logo.unwrap()).unwrap(), jpeg(60));
+    assert_eq!(
+        std::fs::read(library.view().games[0].icon.clone().unwrap()).unwrap(),
+        jpeg(61)
+    );
 }
 
 #[test]
@@ -512,7 +939,7 @@ fn no_picture_is_asked_for_while_a_game_runs_and_a_running_pass_stops_at_the_nex
         s.cdn.put(&url, jpeg(40 + n));
         jobs.push((format!("game{n}"), vec![asset(AssetKind::Cover, &url)]));
     }
-    assert_eq!(s.media.fetch("epic", &jobs), 0, "a game runs");
+    assert_eq!(s.media.fetch_jobs("epic", &jobs), 0, "a game runs");
     assert!(s.cdn.asked().is_empty());
     playing.store(false, Ordering::Release);
     // The game starts while the pass runs: it ends before the next picture.
@@ -522,7 +949,7 @@ fn no_picture_is_asked_for_while_a_game_runs_and_a_running_pass_stops_at_the_nex
         std::thread::sleep(Duration::from_millis(60));
         flag.store(true, Ordering::Release);
     });
-    let kept = s.media.fetch("epic", &jobs);
+    let kept = s.media.fetch_jobs("epic", &jobs);
     starter.join().unwrap();
     assert!((1..12).contains(&kept), "{kept} kept");
     assert!(s.cdn.asked().len() < 12);
@@ -543,7 +970,7 @@ fn the_switch_turned_off_ends_a_running_pass_at_the_next_picture() {
         std::thread::sleep(Duration::from_millis(60));
         online.store(false, Ordering::Release);
     });
-    let kept = s.media.fetch("epic", &jobs);
+    let kept = s.media.fetch_jobs("epic", &jobs);
     off.join().unwrap();
     assert!(kept < 12 && s.cdn.asked().len() < 12, "{kept} kept");
 }
@@ -562,7 +989,7 @@ fn a_pass_takes_no_more_requests_or_bytes_than_its_budget() {
         cdn.put(&url, jpeg(300));
         jobs.push((format!("game{n}"), vec![asset(AssetKind::Cover, &url)]));
     }
-    assert!(media.fetch("epic", &jobs) <= 5 + WORKERS);
+    assert!(media.fetch_jobs("epic", &jobs) <= 5 + WORKERS);
     assert!(cdn.asked().len() <= 5 + WORKERS, "{}", cdn.asked().len());
     // By bytes: stops once the pass has kept this much.
     let dir = tempfile::tempdir().unwrap();
@@ -574,7 +1001,7 @@ fn a_pass_takes_no_more_requests_or_bytes_than_its_budget() {
     for (_, assets) in &jobs {
         cdn.put(&assets[0].url, jpeg(300));
     }
-    assert!(media.fetch("epic", &jobs) <= 4 + WORKERS);
+    assert!(media.fetch_jobs("epic", &jobs) <= 4 + WORKERS);
 }
 
 #[test]
@@ -613,7 +1040,7 @@ fn when_the_set_does_not_fit_the_cache_covers_come_first_then_heroes_stop_then_e
             ],
         ));
     }
-    let kept = media.fetch("epic", &jobs);
+    let kept = media.fetch_jobs("epic", &jobs);
     let asked = cdn.asked();
     let covers = asked.iter().filter(|u| u.contains("/c")).count();
     let heroes = asked.iter().filter(|u| u.contains("/h")).count();
@@ -643,7 +1070,7 @@ fn a_stale_picture_outside_the_set_goes_before_the_sets_own() {
     // An old picture of a game that is gone.
     let old = format!("https://{HOST}/old.jpg");
     cdn.put(&old, jpeg(1000));
-    media.fetch(
+    media.fetch_jobs(
         "epic",
         &[("gone".into(), vec![asset(AssetKind::Cover, &old)])],
     );
@@ -655,7 +1082,7 @@ fn a_stale_picture_outside_the_set_goes_before_the_sets_own() {
         cdn.put(&url, jpeg(1000));
         jobs.push((format!("game{n}"), vec![asset(AssetKind::Cover, &url)]));
     }
-    media.fetch("epic", &jobs);
+    media.fetch_jobs("epic", &jobs);
     for (_, assets) in &jobs {
         assert!(media.picture("epic", assets, AssetKind::Cover).is_some());
     }
@@ -679,12 +1106,15 @@ fn a_huge_picture_by_its_own_header_is_never_kept() {
         assets.push(asset(AssetKind::Cover, &url));
     }
     // 4096 x 4096 is 16.7 million pixels: over the limit too.
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        0
+    );
     let ok = format!("https://{HOST}/fine.jpg");
     s.cdn.put(&ok, jpeg_sized(200, 4000, 4000));
     assert_eq!(
         s.media
-            .fetch("epic", &[("a".into(), vec![asset(AssetKind::Cover, &ok)])]),
+            .fetch_jobs("epic", &[("a".into(), vec![asset(AssetKind::Cover, &ok)])]),
         1
     );
 }
@@ -693,11 +1123,14 @@ fn a_huge_picture_by_its_own_header_is_never_kept() {
 fn a_failure_is_remembered_for_minutes_not_a_minute() {
     let s = setup();
     let assets = vec![asset(AssetKind::Cover, COVER)];
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        0
+    );
     assert_eq!(s.cdn.asked().len(), 1);
     // The server has it now; the daemon still waits.
     s.cdn.put(COVER, jpeg(60));
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    assert_eq!(s.media.fetch_jobs("epic", &[("a".into(), assets)]), 0);
     assert_eq!(s.cdn.asked().len(), 1);
     assert!(FAIL_STEPS[0] >= Duration::from_secs(600));
     assert!(FAIL_STEPS[2] >= Duration::from_secs(24 * 3600));
@@ -752,7 +1185,7 @@ fn pictures_that_wait_out_a_failure_cost_no_request_of_the_budget() {
             )
         })
         .collect();
-    assert_eq!(media.fetch("epic", &missing), 0);
+    assert_eq!(media.fetch_jobs("epic", &missing), 0);
     assert_eq!(cdn.asked().len(), 3);
     // The next pass lists them first and a good one last: the waiting ones are not asked
     // and not counted, so the good one still gets its request.
@@ -760,7 +1193,7 @@ fn pictures_that_wait_out_a_failure_cost_no_request_of_the_budget() {
     cdn.put(&good, jpeg(60));
     let mut jobs = missing;
     jobs.push(("good".into(), vec![asset(AssetKind::Cover, &good)]));
-    assert_eq!(media.fetch("epic", &jobs), 1);
+    assert_eq!(media.fetch_jobs("epic", &jobs), 1);
     assert_eq!(cdn.asked().len(), 4, "only the good one went out");
 }
 
@@ -772,7 +1205,7 @@ fn the_budget_in_bytes_is_reserved_before_the_request() {
     let media = media.with_pass_limits(100, 2500);
     cdn.slow.store(true, Ordering::Release);
     let jobs: Vec<Job> = (0..6).map(|n| game(&cdn, n, false)).collect();
-    let kept = media.fetch("epic", &jobs);
+    let kept = media.fetch_jobs("epic", &jobs);
     assert!(kept <= 2, "{kept} kept: 3 x 1000 reserved is over 2500");
     assert!(cdn.asked().len() <= 2, "{:?}", cdn.asked());
 }
@@ -788,7 +1221,7 @@ fn a_new_games_cover_makes_room_by_evicting_a_hero() {
     for (_, assets) in &old {
         for a in assets {
             let url = HttpsUrl::new(&a.url, &[HOST]).unwrap();
-            let name = format!("{}.jpg", Pictures::stem(OWNER, &url));
+            let name = format!("{}.jpg", Pictures::stem(FILE_NUMBER, &url));
             std::fs::write(folder.join(name), jpeg(1000)).unwrap();
         }
     }
@@ -796,7 +1229,7 @@ fn a_new_games_cover_makes_room_by_evicting_a_hero() {
     // A third game is installed: its cover must come.
     let mut all = old.clone();
     all.push(game(&cdn, 2, true));
-    let kept = media.fetch("epic", &all);
+    let kept = media.fetch_jobs("epic", &all);
     assert!(kept >= 1, "{kept} changes");
     for (_, assets) in &all {
         assert!(
@@ -823,14 +1256,14 @@ fn one_url_that_is_a_cover_for_a_game_and_a_hero_for_another_is_a_cover() {
         ("a".to_owned(), vec![asset(AssetKind::Hero, &url)]),
         ("b".to_owned(), vec![asset(AssetKind::Cover, &url)]),
     ];
-    assert_eq!(media.fetch("epic", &jobs), 1);
+    assert_eq!(media.fetch_jobs("epic", &jobs), 1);
     assert_eq!(cdn.asked().len(), 1);
     assert_eq!(files_under(dir.path(), "epic").len(), 1);
     // As a cover it is pinned: a trim to nothing leaves it.
     let loader = media.loader("epic").unwrap();
     assert_eq!(
         loader.cached_len(
-            OWNER,
+            FILE_NUMBER,
             &HttpsUrl::new(&url, &[HOST]).unwrap(),
             MediaSize::Full
         ),
@@ -844,10 +1277,10 @@ fn the_cache_is_trimmed_when_the_pinned_set_changes_even_with_nothing_to_fetch()
     // Three games' covers are in: 3000 over a cache of 2500 (the trim of the third
     // download spared the pinned set).
     let jobs: Vec<Job> = (0..3).map(|n| game(&cdn, n, false)).collect();
-    media.fetch("epic", &jobs);
+    media.fetch_jobs("epic", &jobs);
     // One game goes: the pass for the other two has nothing to fetch, yet frees the third.
     let left = &jobs[..2];
-    let changed = media.fetch("epic", left);
+    let changed = media.fetch_jobs("epic", left);
     assert!(changed > 0, "the trim took a file away: the pass says so");
     let files = files_under(dir.path(), "epic");
     assert!(files.len() <= 2, "{files:?}");
@@ -868,12 +1301,15 @@ fn a_game_that_starts_between_the_wait_and_the_request_stops_the_request() {
         counter.fetch_add(1, Ordering::AcqRel) == 2
     }));
     let assets = vec![asset(AssetKind::Cover, COVER)];
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 0);
+    assert_eq!(
+        s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]),
+        0
+    );
     assert!(s.cdn.asked().is_empty(), "no request went out");
     // The pass is remembered, and given back once the game is over.
     assert_eq!(s.media.take_resumable(), ["epic"]);
     assert!(s.media.take_resumable().is_empty(), "once");
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 1);
+    assert_eq!(s.media.fetch_jobs("epic", &[("a".into(), assets)]), 1);
 }
 
 #[test]
@@ -885,7 +1321,7 @@ fn a_pass_stopped_by_the_switch_or_a_game_waits_to_be_resumed_not_for_the_next_s
     s.media
         .set_busy(Arc::new(move || flag.load(Ordering::Acquire)));
     let jobs = vec![("a".to_owned(), vec![asset(AssetKind::Cover, COVER)])];
-    assert_eq!(s.media.fetch("epic", &jobs), 0);
+    assert_eq!(s.media.fetch_jobs("epic", &jobs), 0);
     assert!(s.media.take_resumable().is_empty(), "the game still runs");
     playing.store(false, Ordering::Release);
     s.online.store(false, Ordering::Release);
@@ -893,7 +1329,7 @@ fn a_pass_stopped_by_the_switch_or_a_game_waits_to_be_resumed_not_for_the_next_s
     s.online.store(true, Ordering::Release);
     assert_eq!(s.media.take_resumable(), ["epic"]);
     // Nothing to fetch: nothing to resume.
-    assert_eq!(s.media.fetch("epic", &[]), 0);
+    assert_eq!(s.media.fetch_jobs("epic", &[]), 0);
     assert!(s.media.take_resumable().is_empty());
 }
 
@@ -934,7 +1370,7 @@ fn a_request_waiting_for_other_reservations_is_not_the_end_of_the_pass() {
         })
         .collect();
     assert_eq!(
-        media.fetch("epic", &jobs),
+        media.fetch_jobs("epic", &jobs),
         6,
         "all six, though never three at once"
     );
@@ -950,7 +1386,7 @@ fn a_hero_in_flight_is_pinned_before_the_request_and_after() {
     let url = format!("https://{HOST}/lone-hero.jpg");
     cdn.put(&url, jpeg(300));
     let jobs = vec![("a".to_owned(), vec![asset(AssetKind::Hero, &url)])];
-    let stem = Pictures::stem(OWNER, &HttpsUrl::new(&url, &[HOST]).unwrap());
+    let stem = Pictures::stem(FILE_NUMBER, &HttpsUrl::new(&url, &[HOST]).unwrap());
     let loader = media.loader("epic").unwrap();
     let seen = Arc::new(AtomicBool::new(false));
     let (probe, flag) = (Arc::clone(&loader), Arc::clone(&seen));
@@ -958,7 +1394,7 @@ fn a_hero_in_flight_is_pinned_before_the_request_and_after() {
         // The request is out: the file is not there yet, and its name is already pinned.
         flag.store(probe.is_pinned(&stem), Ordering::Release);
     }));
-    assert_eq!(media.fetch("epic", &jobs), 1);
+    assert_eq!(media.fetch_jobs("epic", &jobs), 1);
     assert!(
         seen.load(Ordering::Acquire),
         "pinned while the request was out"
@@ -1012,7 +1448,7 @@ fn a_stopped_daemon_starts_no_download() {
     s.cdn.put(COVER, jpeg(60));
     s.media.shutdown();
     let assets = vec![asset(AssetKind::Cover, COVER)];
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    assert_eq!(s.media.fetch_jobs("epic", &[("a".into(), assets)]), 0);
     assert!(s.cdn.asked().is_empty());
 }
 
@@ -1021,7 +1457,7 @@ fn a_file_in_the_cache_that_was_swapped_for_another_is_not_shown() {
     let s = setup();
     s.cdn.put(COVER, jpeg(60));
     let assets = vec![asset(AssetKind::Cover, COVER)];
-    s.media.fetch("epic", &[("a".into(), assets.clone())]);
+    s.media.fetch_jobs("epic", &[("a".into(), assets.clone())]);
     let path = s.media.picture("epic", &assets, AssetKind::Cover).unwrap();
     std::fs::write(&path, b"MZ this is not a picture at all, not even close").unwrap();
     assert_eq!(s.media.picture("epic", &assets, AssetKind::Cover), None);
@@ -1150,7 +1586,7 @@ fn a_provider_that_says_other_hosts_than_its_manifest_is_not_followed() {
     s.media.set_hosts("epic", vec!["cdn1.epicgames.com".into()]);
     s.cdn.put(COVER, jpeg(60));
     let assets = vec![asset(AssetKind::Cover, COVER)];
-    assert_eq!(s.media.fetch("epic", &[("a".into(), assets)]), 0);
+    assert_eq!(s.media.fetch_jobs("epic", &[("a".into(), assets)]), 0);
     assert!(s.cdn.asked().is_empty());
 }
 

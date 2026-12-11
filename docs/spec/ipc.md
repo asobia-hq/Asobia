@@ -1054,7 +1054,7 @@ turns an id into a local file the window only reads.
    past it the oldest files go (one clean-up at a time, never the file just
    written), and drafts of a download that died; a `.webp` an older daemon
    kept there is taken away by the same clean-up and never served (in a
-   store's folder, `cache/store-media/<provider>`, also the first time the
+   store's folder, `cache/store-media/<owner>`, also the first time the
    folder is used in a run, with the network off too). A picture in the cache is
    served with no network, also while the network is switched off, as long as
    the stored answer that names its URL is still fresh (anything else is then
