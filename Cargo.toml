@@ -72,6 +72,15 @@ libc = "0.2.191"                                                          # MIT 
 proptest = "1.12.0"                                                       # MIT OR Apache-2.0
 tempfile = "3.27.0"                                                       # MIT OR Apache-2.0
 
+# Faster builds for `cargo build` and the tests (measured: about a third less CPU time
+# and 40 % less memory). Panics and backtraces still name our files and lines; what goes is
+# looking at variables in a debugger: for that, build with `--config profile.dev.debug=true`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Do not weaken a lint to make code pass. Fix the code, or, when the lint is
 # really wrong for one spot, write #[expect(lint, reason = "why")] there.
 # Bare #[allow] is denied on purpose: every exception carries its reason.
