@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 /// The protocol version this build speaks. A plugin with another major
 /// version is refused at the handshake; a newer minor is fine (it may only
 /// add things).
-pub const PROTOCOL: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+pub const PROTOCOL: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
 
 /// A version of the plugin protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

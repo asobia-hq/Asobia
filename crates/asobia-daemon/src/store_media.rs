@@ -71,6 +71,7 @@ use asobia_rpc::methods::tabs::MediaSize;
 
 use crate::log::Log;
 use crate::trailers::pictures::{PictureCaps, Pictures};
+use crate::trailers::switch::Switch;
 
 /// Downloads at once, for all providers together.
 pub const WORKERS: usize = 3;
@@ -128,6 +129,9 @@ pub struct StoreMedia {
     /// The limits of one pass (tests make them small).
     pass_requests: usize,
     pass_bytes: u64,
+    /// The network switch the fetcher is behind: a picture is put in place only under its
+    /// download's token (`trailers/switch.rs`).
+    switch: Option<Arc<Switch>>,
 }
 
 impl StoreMedia {
@@ -170,7 +174,14 @@ impl StoreMedia {
             interrupted: Mutex::new(HashSet::new()),
             pass_requests: PASS_REQUESTS,
             pass_bytes: PASS_BYTES,
+            switch: None,
         }
+    }
+
+    /// The network switch the fetcher is behind (`Trailers::switch`).
+    pub fn with_switch(mut self, switch: Arc<Switch>) -> Self {
+        self.switch = Some(switch);
+        self
     }
 
     /// Smaller limits for one pass (tests).
@@ -566,16 +577,18 @@ impl StoreMedia {
         }
         let mut loaders = lock(&self.loaders);
         let loader = loaders.entry(provider.to_owned()).or_insert_with(|| {
-            Arc::new(
-                Pictures::in_folder(
-                    Arc::clone(&self.fetch),
-                    &self.data_dir,
-                    &["cache", "store-media", provider],
-                    self.caps,
-                    Arc::clone(&self.log),
-                )
-                .with_failure_steps(&FAIL_STEPS),
+            let loader = Pictures::in_folder(
+                Arc::clone(&self.fetch),
+                &self.data_dir,
+                &["cache", "store-media", provider],
+                self.caps,
+                Arc::clone(&self.log),
             )
+            .with_failure_steps(&FAIL_STEPS);
+            Arc::new(match &self.switch {
+                Some(switch) => loader.with_switch(Arc::clone(switch)),
+                None => loader,
+            })
         });
         Some(Arc::clone(loader))
     }

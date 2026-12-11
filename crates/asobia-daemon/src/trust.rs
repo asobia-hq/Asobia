@@ -24,7 +24,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use asobia_api::{CloudInfo, CopyRecord, HostPath, ProviderId, SaveRoots};
+use asobia_api::{CloudInfo, CopyRecord, HostPath, ProviderId, SaveRoots, StorePageRef};
 use asobia_platform::LocalHost;
 use asobia_provider_epic::{EPIC_PROVIDER_ID, EpicConfig, EpicProvider};
 use asobia_provider_manual::MANUAL_PROVIDER_ID;
@@ -57,6 +57,38 @@ pub fn with_sane_remote_assets(copy: &CopyRecord) -> CopyRecord {
     });
     copy.remote_assets.truncate(MAX_REMOTE_ASSETS);
     copy
+}
+
+/// The longest key of a store page kept.
+const MAX_PAGE_KEY: usize = 64;
+
+/// The copy with its `store_page` as the database keeps it: each key a plain id (ASCII
+/// letters and digits, `-`, `_`, `.`, starting with a letter or digit, at most
+/// [`MAX_PAGE_KEY`]). A namespace that is not one drops the whole reference; an item id or
+/// app name that is not one is left out (the page is then shown only if it names neither).
+/// The keys go into a store's URL and a cache file's name only through the store page's own
+/// checks again (`trailers/epic/`).
+pub fn with_sane_store_page(mut copy: CopyRecord) -> CopyRecord {
+    copy.store_page = copy.store_page.take().and_then(|page| {
+        plain_page_key(&page.namespace).then(|| StorePageRef {
+            item_id: page.item_id.filter(|id| plain_page_key(id)),
+            app_name: page.app_name.filter(|name| plain_page_key(name)),
+            namespace: page.namespace,
+        })
+    });
+    copy
+}
+
+/// A store page's key as [`with_sane_store_page`] keeps it.
+pub fn plain_page_key(key: &str) -> bool {
+    key.len() <= MAX_PAGE_KEY
+        && key
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// The most entries of each kind, platforms or transforms per entry, and
@@ -165,6 +197,7 @@ mod tests {
             save_roots: roots,
             local_assets: Vec::new(),
             remote_assets: Vec::new(),
+            store_page: None,
             cloud: CloudInfo::default(),
             flags: asobia_api::CopyFlags::default(),
         }
@@ -172,6 +205,46 @@ mod tests {
 
     fn text(p: &Path) -> HostPath {
         HostPath::new(p.to_str().unwrap_or_default())
+    }
+
+    #[test]
+    fn a_store_page_keeps_only_plain_keys() {
+        let page = |namespace: &str, item: Option<&str>, app: Option<&str>| {
+            let mut c = copy(Path::new("x"), "g", SaveRoots::default());
+            c.store_page = Some(StorePageRef {
+                namespace: namespace.into(),
+                item_id: item.map(str::to_owned),
+                app_name: app.map(str::to_owned),
+            });
+            with_sane_store_page(c).store_page
+        };
+        let good = page("ns01", Some("item.1"), Some("App_Name-2"));
+        assert_eq!(
+            good,
+            Some(StorePageRef {
+                namespace: "ns01".into(),
+                item_id: Some("item.1".into()),
+                app_name: Some("App_Name-2".into()),
+            })
+        );
+        let long = "a".repeat(MAX_PAGE_KEY + 1);
+        for bad in [
+            "",
+            "../x",
+            "a/b",
+            "a?b=1",
+            "a b",
+            ".a",
+            "-a",
+            "\u{e9}t\u{e9}",
+            "a%2F",
+            &long,
+        ] {
+            assert_eq!(page(bad, Some("i"), None), None, "{bad:?}");
+            let kept = page("ns", Some(bad), Some(bad)).unwrap();
+            assert_eq!((kept.item_id, kept.app_name), (None, None), "{bad:?}");
+        }
+        assert!(plain_page_key(&"a".repeat(MAX_PAGE_KEY)));
     }
 
     #[test]
@@ -254,6 +327,7 @@ mod tests {
         let elsewhere = dir.path().join("Documents");
         let epic = EpicConfig {
             data_dir: Some(text(&data)),
+            v2_dir: None,
             launcher_dir: None,
         };
         let trust = trusted_roots(None, Some(epic.clone()), LocalHost::new());

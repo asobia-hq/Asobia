@@ -68,10 +68,16 @@ pub enum Permission {
     /// store files name folders anywhere (Epic's install folders) and that
     /// only needs to know whether they are there.
     StatPaths,
+    /// Read exactly these files (`stat` and the content), nothing beside or
+    /// below them: for a store whose data folder also holds what must never
+    /// be read (the new Epic launcher keeps its login next to its install
+    /// list). Added with plugin protocol 1.1.
+    ReadFiles { files: Vec<FolderRoot> },
 }
 
-/// A folder a provider may read in, named without an absolute path: a
-/// well-known folder and a path below it.
+/// A folder a provider may read in (or, in [`Permission::ReadFiles`], one
+/// file it may read), named without an absolute path: a well-known folder
+/// and a path below it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderRoot {
     pub known: KnownDir,

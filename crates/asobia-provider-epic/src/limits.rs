@@ -48,3 +48,28 @@ pub(crate) const MAX_PICTURES_PER_GAME: usize = 8;
 
 /// Longest picture address kept.
 pub(crate) const MAX_URL_CHARS: usize = 2048;
+
+/// The new launcher's install list, `installations.jsonl`:
+/// one short line per install and a line more per change (a real one
+/// measured in December 2026 is about 1 KiB for two games).
+pub(crate) const MAX_V2_LIST_BYTES: u64 = 16 * 1024 * 1024;
+
+/// One line of `installations.jsonl` (a real one is about 500 bytes).
+pub(crate) const MAX_V2_LINE_BYTES: usize = 64 * 1024;
+
+/// Lines of `installations.jsonl` looked at; past it the scan is incomplete.
+pub(crate) const MAX_V2_LINES: usize = 100_000;
+
+/// The new launcher's catalog cache, `cache/prod/catalog-cache.json` (plain
+/// JSON; a real one measured in December 2026 is about 160 KiB for some 70
+/// items).
+pub(crate) const MAX_V2_CATALOG_BYTES: u64 = 16 * 1024 * 1024;
+
+/// A picture the new launcher keeps on disk (`images/`): a real cover is
+/// about 100 KiB, a wide picture about 300 KiB.
+pub(crate) const MAX_LOCAL_PICTURE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Installs of the new launcher's list looked at (as many as old manifests,
+/// [`MAX_ITEMS`]); past it the scan is incomplete. Keeps the report far below
+/// the line limit of the daemon's channel, whatever the list holds.
+pub(crate) const MAX_V2_INSTALLS: usize = MAX_ITEMS;

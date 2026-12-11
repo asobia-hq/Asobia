@@ -139,12 +139,15 @@ Item {
         }
     }
 
+    // The longest id a daemon gives: a letter and a u64's 20 digits (Epic's screenshots are
+    // numbered by a hash of their address, Steam's by the store's u32).
+    readonly property int maxMediaId: 21
     // The daemon's list of screenshots, taken only as far as it is what the protocol says: an
     // id (a short string) with a size when it is a positive number.
     function shotsOf(list) {
         if (!Array.isArray(list))
             return []
-        return list.filter(x => x && typeof x.id === "string" && x.id !== "" && x.id.length <= 16).slice(0, 30)
+        return list.filter(x => x && typeof x.id === "string" && x.id !== "" && x.id.length <= maxMediaId).slice(0, 30)
                    .map(x => ({ kind: "shot", id: x.id, pic: x.id, name: "",
                                 w: Number(x.w) > 0 ? Number(x.w) : 0, h: Number(x.h) > 0 ? Number(x.h) : 0 }))
     }
@@ -153,7 +156,7 @@ Item {
     function moviesOf(list) {
         if (!Array.isArray(list))
             return []
-        const plainId = v => typeof v === "string" && v !== "" && v.length <= 16
+        const plainId = v => typeof v === "string" && v !== "" && v.length <= maxMediaId
         return list.filter(x => x && plainId(x.id)).slice(0, 10)
                    .map(x => ({ kind: "movie", id: x.id, pic: plainId(x.thumb_id) ? x.thumb_id : "",
                                 name: typeof x.name === "string" ? x.name.substring(0, 100) : "", w: 0, h: 0 }))

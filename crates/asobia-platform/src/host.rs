@@ -317,6 +317,48 @@ impl HostApi for LocalHost {
         read_bounded(file, max_bytes)
     }
 
+    fn stat_single_file_within(&self, root: &HostPath, rel: &[&str]) -> Result<FsStat, HostError> {
+        let root = self.on_disk(root)?;
+        self.plain_names(rel)?;
+        let (last, parents) = rel.split_last().ok_or(HostError::InvalidPath)?;
+        let parent = PlainDir::open_beneath(root, parents).map_err(plain_error)?;
+        match parent.open_single_file(last) {
+            Ok(file) => {
+                let meta = file.metadata().map_err(|e| io_error(&e))?;
+                Ok(FsStat {
+                    kind: EntryKind::File,
+                    size: meta.len(),
+                    modified_unix: unix_secs(meta.modified().ok()),
+                    modified_nanos: sub_second(meta.modified().ok()),
+                })
+            }
+            Err(PlainDirError::WrongKind) => {
+                parent.open_child(last).map_err(plain_error)?;
+                Ok(FsStat {
+                    kind: EntryKind::Dir,
+                    size: 0,
+                    modified_unix: None,
+                    modified_nanos: None,
+                })
+            }
+            Err(e) => Err(plain_error(e)),
+        }
+    }
+
+    fn read_single_file_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        let root = self.on_disk(root)?;
+        self.plain_names(rel)?;
+        let (last, parents) = rel.split_last().ok_or(HostError::InvalidPath)?;
+        let parent = PlainDir::open_beneath(root, parents).map_err(plain_error)?;
+        let file = parent.open_single_file(last).map_err(plain_error)?;
+        read_bounded(file, max_bytes)
+    }
+
     fn read_registry(&self, key: &RegistryKey) -> Result<Option<RegistryValue>, HostError> {
         os::read_registry(key)
     }
@@ -341,7 +383,8 @@ mod os {
         RRF_RT_REG_QWORD, RRF_RT_REG_SZ, RegGetValueW,
     };
     use windows_sys::Win32::UI::Shell::{
-        FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
+        FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
+        FOLDERID_ProgramFilesX86,
     };
 
     use super::io_error;
@@ -474,6 +517,7 @@ mod os {
             KnownDir::ProgramFilesX86 => &FOLDERID_ProgramFilesX86,
             KnownDir::ProgramFiles => &FOLDERID_ProgramFiles,
             KnownDir::ProgramData => &FOLDERID_ProgramData,
+            KnownDir::LocalAppData => &FOLDERID_LocalAppData,
         };
         crate::known_folders::windows_known_folder(id)
     }
@@ -627,7 +671,12 @@ mod os {
     pub(super) fn known_dir(which: KnownDir) -> Option<PathBuf> {
         match which {
             KnownDir::Home => std::env::home_dir().filter(|h| h.is_absolute()),
-            KnownDir::ProgramFilesX86 | KnownDir::ProgramFiles | KnownDir::ProgramData => None,
+            // Epic's new launcher keeps its data here on Windows; where it (or a
+            // store like it) keeps it on Linux is not known yet.
+            KnownDir::ProgramFilesX86
+            | KnownDir::ProgramFiles
+            | KnownDir::ProgramData
+            | KnownDir::LocalAppData => None,
         }
     }
 
@@ -743,6 +792,9 @@ mod tests {
             HostOs::Windows => {
                 assert!(host.known_dir(KnownDir::ProgramFiles).is_ok());
                 assert!(host.known_dir(KnownDir::ProgramData).is_ok());
+                let local = host.known_dir(KnownDir::LocalAppData).unwrap();
+                assert!(local.is_local_absolute(host.os()));
+                assert_ne!(local, home, "the local app data is a folder of its own");
                 assert_eq!(host.read_registry(&missing), Ok(None));
             }
             _ => {
@@ -754,9 +806,51 @@ mod tests {
                     host.known_dir(KnownDir::ProgramData),
                     Err(HostError::NotSupported)
                 );
+                assert_eq!(
+                    host.known_dir(KnownDir::LocalAppData),
+                    Err(HostError::NotSupported)
+                );
                 assert_eq!(host.read_registry(&missing), Err(HostError::NotSupported));
             }
         }
+    }
+
+    /// A hard link is one file under two plain names: the walk for one exact
+    /// file refuses it, whichever name is asked.
+    #[test]
+    fn a_single_file_with_another_name_is_refused() {
+        let host = LocalHost::new();
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("launcher");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("device.json"), b"secret").unwrap();
+        std::fs::hard_link(data.join("device.json"), data.join("installations.jsonl")).unwrap();
+        let root = path(dir.path());
+        let rel = ["launcher", "installations.jsonl"];
+        assert_eq!(
+            host.read_single_file_within(&root, &rel, 100),
+            Err(HostError::InvalidPath)
+        );
+        assert_eq!(
+            host.stat_single_file_within(&root, &rel),
+            Err(HostError::InvalidPath)
+        );
+        std::fs::remove_file(data.join("device.json")).unwrap();
+        assert_eq!(
+            host.read_single_file_within(&root, &rel, 100).unwrap(),
+            b"secret"
+        );
+        assert_eq!(host.stat_single_file_within(&root, &rel).unwrap().size, 6);
+        assert_eq!(
+            host.stat_single_file_within(&root, &["launcher"])
+                .unwrap()
+                .kind,
+            EntryKind::Dir
+        );
+        assert_eq!(
+            host.read_single_file_within(&root, &[], 100),
+            Err(HostError::InvalidPath)
+        );
     }
 
     /// Real links in a temporary folder: a junction (any user may make

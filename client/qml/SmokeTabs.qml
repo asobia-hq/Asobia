@@ -833,6 +833,43 @@ Item {
                             && a.noteItem.visible && a.noteItem.button.visible)
                 return close()
             },
+            // Willow Pass (Epic): the Epic store page's text and screenshots (the daemon lists
+            // no Epic trailer: Epic's are byte ranges of MPEG-TS it does not download).
+            () => { detail.tab = ""; return open("epic-willowpass-5c0f3a9d1e2b4c67") },
+            () => {
+                smoke.check("tabs: an Epic game opens on About", tabs.current === "about")
+                return settle("about")
+            },
+            () => {
+                const a = content("about"), m = a.mediaItem
+                const ru = detail.tabLang === "ru"
+                let movies = 0
+                for (let i = 0; i < m.count; ++i)
+                    if (m.itemAt(i) && m.itemAt(i).isMovie)
+                        movies += 1
+                smoke.check("about: an Epic game shows the Epic store page's text, makers and requirements",
+                            a.phase === "ready" && a.descriptionItem.full.indexOf(ru ? "выдуманная" : "made-up") >= 0
+                            && a.facts.length === 3 && a.requirementsItem.visible
+                            && a.minLines.length === 2 && a.recLines.length === 2)
+                smoke.check("media: an Epic game's carousel holds its four screenshots and no trailer ("
+                            + m.count + ", " + movies + " trailers)",
+                            a.shots.length === 4 && m.visible && m.count === 4 && movies === 0)
+                const texts = textsBehave(a)
+                smoke.check("about: the Epic game's text stays inside the tabs" + (texts.length ? " (" + texts[0] + ")" : ""),
+                            texts.length === 0)
+                // Epic's ids are a letter and up to 20 digits (a hash), longer than Steam's.
+                const ids = a.shots.slice(0, 2).map(x => x.id)
+                smoke.check("media: the Epic game's long ids are kept (" + ids.join(", ") + ")",
+                            ids.length === 2 && ids.every(id => id.length === 21))
+                return waitUntil(() => ids.every(id => m.pictures.state(id, "thumb") === "ready"), 4000)
+            },
+            () => {
+                const m = content("about").mediaItem
+                const ids = content("about").shots.slice(0, 2).map(x => x.id)
+                smoke.check("media: the Epic game's screenshots come as local files",
+                            ids.length === 2 && ids.every(id => m.pictures.state(id, "thumb") === "ready"))
+                return close()
+            },
             // A game added by hand, nothing chosen yet: History.
             () => { detail.tab = ""; return open("local-0193a5e2-0001") },
             () => {
@@ -2157,14 +2194,14 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 // right edge, the first beside it.
                 const i0 = m.itemAt(0), i1 = m.itemAt(1)
                 const two = twoStart && m.current === 1 && !m.nextButton.enabled
-                            && m.counter.text === qsTrId("game.viewer.counter").arg(2).arg(2)
+                            && m.counter.text === "2"
                             && Math.abs(i1.width - m.largeW) < 0.5 && Math.abs(i1.x + i1.width - m.width) < 0.5
                             && i0.visible && i0.x + i0.width < i1.x && i0.width < i1.width
                 a.shots = s.shotsWere.slice(0, 35)
                 m.follow(0)
                 m.follow(34)
                 const many = m.count === 35 && m.current === 34 && m.itemAt(0) === null && m.itemAt(34) !== null
-                             && m.counter.text === qsTrId("game.viewer.counter").arg(35).arg(35) && !m.nextButton.enabled
+                             && m.counter.text === "35" && !m.nextButton.enabled
                 const texts = textsBehave(a)
                 a.shots = []
                 const none = !m.visible && m.implicitHeight === 0
@@ -2221,6 +2258,15 @@ smoke.check("viewer: its full picture is in, laid inside the window",
                 return waitUntil(viewerGone, 4000)
             },
             () => close(),
+            // A hostile Epic store page gives the daemon nothing to show: the tab says so calmly.
+            () => { detail.tab = "about"; return open("epic-willowpass-5c0f3a9d1e2b4c67") },
+            () => settle("about"),
+            () => {
+                const a = content("about")
+                smoke.check("hostile about: an Epic game whose store page gave nothing shows nothing, calmly",
+                            a.phase === "empty" && a.shots.length === 0 && !a.mediaItem.visible)
+                return close()
+            },
             () => s.walked()
         ]
     }

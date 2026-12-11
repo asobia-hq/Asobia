@@ -6,7 +6,11 @@
 //! ```text
 //! cargo run -p asobia-cli --example epic_scan
 //! cargo run -p asobia-cli --example epic_scan -- <folder that holds EpicGamesLauncher\Data\Manifests>
+//! cargo run -p asobia-cli --example epic_scan -- --v2 <folder that holds installations.jsonl>
 //! ```
+//!
+//! With no folder named, the new launcher's data (v2) wins over the old
+//! one's, as in the daemon.
 //!
 //! Also builds (and checks, without starting anything) a launch plan for
 //! each playable copy, and prints only whether it could be made.
@@ -19,9 +23,15 @@ use asobia_platform::LocalHost;
 use asobia_provider_epic::{EpicConfig, EpicProvider};
 
 fn main() -> ExitCode {
-    let data_dir = std::env::args().nth(1).map(HostPath::new);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (data_dir, v2_dir) = match args.as_slice() {
+        [flag, folder] if flag == "--v2" => (None, Some(HostPath::new(folder))),
+        [folder] => (Some(HostPath::new(folder)), None),
+        _ => (None, None),
+    };
     let provider = EpicProvider::new(EpicConfig {
         data_dir,
+        v2_dir,
         launcher_dir: None,
     });
     let host = LocalHost::new();
@@ -49,6 +59,24 @@ fn main() -> ExitCode {
         *by_install.entry(state).or_default() += 1;
     }
     println!("by kind: {by_kind:?}");
+    let playable: Vec<_> = report
+        .copies
+        .iter()
+        .filter(|c| c.kind.is_playable())
+        .collect();
+    println!(
+        "playable with a title: {} of {}; with pictures by address: {}; with local pictures: {}",
+        playable.iter().filter(|c| c.title.is_some()).count(),
+        playable.len(),
+        playable
+            .iter()
+            .filter(|c| !c.remote_assets.is_empty())
+            .count(),
+        playable
+            .iter()
+            .filter(|c| !c.local_assets.is_empty())
+            .count(),
+    );
     println!("by install state: {by_install:?}");
     for issue in &report.health.issues {
         println!("issue: {:?} {:?}", issue.kind, issue.cause);

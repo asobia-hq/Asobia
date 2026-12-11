@@ -300,6 +300,7 @@ fn other_copy(
         },
         local_assets,
         remote_assets: Vec::new(),
+        store_page: None,
         cloud: CloudInfo {
             store_cloud: info.and_then(|i| i.cloud),
             save_files: info.map(|i| i.save_files.clone()).unwrap_or_default(),

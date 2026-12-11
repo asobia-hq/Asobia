@@ -38,3 +38,14 @@ impl Issues {
         self.list
     }
 }
+
+impl Issues {
+    /// Adds the issues of another collection after these (its count of
+    /// dropped ones too).
+    pub(crate) fn extend(&mut self, other: Issues) {
+        for issue in other.list {
+            self.push(issue);
+        }
+        self.dropped += other.dropped;
+    }
+}

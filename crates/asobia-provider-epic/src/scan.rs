@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use crate::catalog::{Found, Wanted};
 use asobia_api::{
     CloudInfo, CopyFlags, CopyRecord, EntryKind, ExternalId, HostApi, HostError, HostPath,
-    InstallState, Installation, Issue, IssueKind, KnownDir, RemoteAsset, SaveRoots,
+    InstallState, Installation, Issue, IssueKind, KnownDir, RemoteAsset, SaveRoots, StorePageRef,
 };
 use serde_json::Value;
 
@@ -203,6 +203,20 @@ pub(crate) fn pictures_of_game(found: &Found, game: &InstalledGame) -> Vec<Remot
         .unwrap_or_default()
 }
 
+/// Where the store's page of a playable game is found: its catalog namespace, with the
+/// item id and app name that tell two games of one namespace apart (`docs/spec/providers.md`,
+/// "Store page"). None for DLC, tools and an entry without a namespace.
+pub(crate) fn store_page_of(game: &InstalledGame) -> Option<StorePageRef> {
+    if !game.kind.is_playable() {
+        return None;
+    }
+    Some(StorePageRef {
+        namespace: game.catalog_namespace.clone()?,
+        item_id: game.catalog_item_id.clone(),
+        app_name: Some(game.app_name.clone()),
+    })
+}
+
 /// The copy record of one entry. Looks at the disk once: is the install
 /// folder there?
 pub(crate) fn copy_of(host: &dyn HostApi, game: &InstalledGame, issues: &mut Issues) -> CopyRecord {
@@ -254,6 +268,7 @@ pub(crate) fn copy_of(host: &dyn HostApi, game: &InstalledGame, issues: &mut Iss
         },
         local_assets: Vec::new(),
         remote_assets: Vec::new(),
+        store_page: store_page_of(game),
         cloud: CloudInfo::default(),
         flags: CopyFlags {
             anti_cheat: None,

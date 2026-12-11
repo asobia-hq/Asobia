@@ -59,7 +59,8 @@
 //! `scripts/smoke.ps1` also draws heroes and logos of its own (never store art). Lantern Tide
 //! and Paper Comet have both, Moss and Iron a hero only (the page writes its title), Saltwind
 //! Harbor a logo only (the page draws its header from the game's colour), the rest neither;
-//! Willow Pass (Epic) has a tall cover and a wide hero as the daemon's store media give them.
+//! Willow Pass (Epic) has a tall cover and a wide hero as the daemon's store media give them,
+//! and a logo as the daemon gives it from the Epic store page.
 //! The hostile mode answers a URL and a network share there, which the window must not load.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -889,11 +890,12 @@ const PICTURES: &[(&str, Option<&str>, Option<&str>)] = &[
     ),
     ("steam-900003", Some("moss-hero.jpg"), None),
     ("steam-900005", None, Some("saltwind-logo.png")),
-    // Epic's wide picture (16:9) as the hero, no logo (its catalog cache has none).
+    // Epic's wide picture (16:9) as the hero (its catalog cache), the logo the daemon takes
+    // from the Epic store page.
     (
         "epic-willowpass-5c0f3a9d1e2b4c67",
         Some("epic-wide.jpg"),
-        None,
+        Some("willow-logo.png"),
     ),
 ];
 

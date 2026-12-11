@@ -29,7 +29,12 @@ check; no OS code), `crates/asobia-plugin-steam` and
 `crates/asobia-platform/src/processes/plugin.rs` (starting and ending the
 process), `crates/asobia-daemon/src/plugins.rs` (which provider runs where).
 
-Version of this protocol: **1.0**.
+Version of this protocol: **1.1**.
+
+| Version | What it added |
+|---|---|
+| 1.0 | the protocol |
+| 1.1 | the known folder `local_app_data` and the permission `read_files` (exact files). A daemon of 1.0 knows neither: the descriptor of a 1.1 plugin that uses them does not parse there, the handshake fails and the plugin is stopped, so nothing else is ever granted in their place. Today both sides are built together from this repository |
 
 ## Processes
 
@@ -105,10 +110,14 @@ and the daemon's dependency on `asobia-provider-steam` go.
 | `off` | not at all (the daemon's own tests: they must never see the computer's Epic) |
 | anything else | the daemon does not start |
 
-In every mode but `off`, the daemon first looks for Epic's data folder
-itself (`<ProgramData>\Epic\EpicGamesLauncher\Data\Manifests`, through
-its own host). When it is not there, Epic is left out: no provider, no
-plugin, one log line. An Epic installed while the daemon runs shows at its
+In every mode but `off`, the daemon first looks for Epic's data itself,
+through its own host: the new launcher's install list
+(anything at `<LocalAppData>\com.epicgames.eglv2\installations.jsonl`, or its `.prev`)
+or the old launcher's manifest folder
+(`<ProgramData>\Epic\EpicGamesLauncher\Data\Manifests`). When neither is
+there, Epic is left out: no provider, no plugin, one log line (`epic: no
+Epic launcher data (old or new) on this computer`). It looks once, at its
+start. An Epic installed while the daemon runs shows at its
 next start. When the plugin's program is not there, Epic runs inside the
 daemon, as Steam does. The daemon never needs the plugin to admit a launch
 or to find a game's folder: it reads Epic's files itself for those (below),
@@ -186,7 +195,7 @@ The daemon's first request:
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocol":{"major":1,"minor":0},
+  "protocol":{"major":1,"minor":1},
   "host":{"name":"asobia-daemon","version":"0.1.0","os":"windows"},
   "plugin_id":"steam",
   "granted":[
@@ -207,7 +216,7 @@ The daemon's first request:
 The plugin answers:
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"protocol":{"major":1,"minor":0},
+{"jsonrpc":"2.0","id":1,"result":{"protocol":{"major":1,"minor":1},
   "descriptor":{"id":"steam","capabilities":["playtime","launch","change_stamp"],
                 "permissions":[...]}}}
 ```
@@ -258,7 +267,7 @@ with stamps of the same plugin version.
 
 | Method | Params | Result |
 |---|---|---|
-| `host.known_dir` | `{"which": "home" \| "program_files_x86" \| "program_files" \| "program_data"}` | a path (text) |
+| `host.known_dir` | `{"which": "home" \| "program_files_x86" \| "program_files" \| "program_data" \| "local_app_data"}` (the last from 1.1) | a path (text) |
 | `host.stat` | `{"path": text}` | `FsStat` |
 | `host.list_dir` | `{"dir": text, "max_entries": u32}` | `[DirEntry]`, at most `max_entries` |
 | `host.read_file` | `{"path": text, "max_bytes": u64}` | the bytes as one base64 text (standard alphabet, padded), at most `max_bytes` |
@@ -292,6 +301,7 @@ it before the real host sees it (`asobia-plugin`'s `GuardedHost`):
 | `host.known_dir` | `known_dirs` |
 | `host.read_registry` | `read_registry` with exactly that hive, key and value |
 | `host.stat`, `host.list_dir`, `host.read_file` | `read_store_folders` (any local path), or a `read_folders` root the path is in |
+| `host.stat`, `host.read_file` | also a `read_files` file the path names exactly (from 1.1). Never `host.list_dir`, of the file or of its folder |
 | `host.stat` alone | also `stat_paths` (any local path: kind, size, time; no listing, no contents). A path inside a `read_folders` root is still walked from that root by handle |
 
 `read_folders` is `{"kind":"read_folders","roots":[{"known":"home","path":"Games/X"}]}`:
@@ -309,6 +319,28 @@ first entry over its limit. Nothing a path spells can lead out of the root. A pa
 and absolute, or that names a stream (a `:` after the drive), is refused for
 any grant.
 
+`read_files` (from 1.1) is
+`{"kind":"read_files","files":[{"known":"local_app_data","path":"com.epicgames.eglv2/installations.jsonl"}]}`:
+exact files, each a known folder and the path of the file below it (never
+empty, never `..`). A path matches only when it has exactly the file's
+names (compared as for `read_folders`), so a twin beside it
+(`installations.jsonl.evil`), anything below it and its folder are refused.
+The host then walks **the grant's own names**, not the path's spelling,
+from the known folder by handle (`stat_single_file_within`,
+`read_single_file_within`): no link on the way or in place of the file is
+followed, the bytes come from the handle that was opened, and **a file with
+a second name (a hard link) is refused** (`invalid_path`; the count of names
+is read from that handle: `NumberOfLinks` on Windows, `st_nlink` on Unix):
+through a second name the granted name could be any file of the volume. A
+listing is never answered for a file grant. The walk beneath a
+`read_folders` root does not count names yet: a hard link made inside a
+granted folder to a file elsewhere on the volume is read like any file there
+(known, left for the stage 2 sandbox, which also stops the plugin from
+making such a link itself). A
+`read_folders` root that names a file would not do: its walk ends at a
+folder (`read_file_within` of the root itself is `invalid_path`), and it
+would allow whatever lies below a folder of that name.
+
 A refused call is answered with `plugin.host_error`, `params.error:
 "not_allowed"`, and the real host is not touched. The plugin keeps running:
 a provider usually reports such a failure as an issue. The daemon writes
@@ -321,16 +353,25 @@ path, within the host's rules: the same reach the built-in provider has.
 Narrow roots (`read_folders`) are for plugins whose folders are known in
 advance.
 
-**Epic's grant is narrow.** `known_dirs`; `read_folders` with one root,
-`ProgramData` + `Epic` (the manifests and `LauncherInstalled.dat`, walked by
-handle); and `stat_paths`, because the manifests name install folders on
-any drive and the launch plan names the launcher's program under
-`Program Files`: the plugin only asks whether they are there. It cannot
-list or read anything outside `ProgramData\Epic`, read the registry, or
-read the launcher's login file under `%LOCALAPPDATA%`. The plugin's own
-test runs the real program on made-up folders through this grant and
-checks that nothing it asks is refused, and that a file next to Epic's
-data folder is (`crates/asobia-plugin-epic/tests/plugin.rs`).
+**Epic's grant is narrow.** `known_dirs`; `read_folders` with three
+roots: `ProgramData` + `Epic` (the old launcher's manifests,
+`LauncherInstalled.dat` and catalog), and under the local application data
+`com.epicgames.eglv2/import-scan/v1-items` (old manifests the new launcher
+kept from its import) and `com.epicgames.eglv2/images` (its own copies of
+covers and wide pictures); `read_files` with two files of the new
+launcher, `com.epicgames.eglv2/installations.jsonl` and
+`com.epicgames.eglv2/cache/prod/catalog-cache.json`; and `stat_paths`,
+because the lists name install folders on any drive and the launch plan
+names the launcher's program: the plugin only asks whether they are there.
+**There is no root on `com.epicgames.eglv2` itself**: that folder also
+holds the new launcher's login (`auth\`, `device.json`), its browser
+profile and its logs, and none of it is reachable. The plugin cannot list
+or read anything else, read the registry, or read the launcher's login. The
+plugin's own test runs the real program on made-up folders of both
+launchers through this grant and checks that nothing it asks is refused,
+and that a file next to Epic's data folder, the new launcher's login, a
+twin of its list and a junction in place of its folder are
+(`crates/asobia-plugin-epic/tests/plugin.rs`).
 
 **What `stat_paths` still tells.** It answers for any local path the
 user can read: whether it exists, whether it is a file or a folder, its
@@ -366,7 +407,12 @@ Epic's the same way:
  "provides":["library"],
  "capabilities":["launch","change_stamp"],
  "permissions":[{"kind":"known_dirs"},
-   {"kind":"read_folders","roots":[{"known":"program_data","path":"Epic"}]},
+   {"kind":"read_folders","roots":[{"known":"program_data","path":"Epic"},
+     {"known":"local_app_data","path":"com.epicgames.eglv2/import-scan/v1-items"},
+     {"known":"local_app_data","path":"com.epicgames.eglv2/images"}]},
+   {"kind":"read_files","files":[
+     {"known":"local_app_data","path":"com.epicgames.eglv2/installations.jsonl"},
+     {"known":"local_app_data","path":"com.epicgames.eglv2/cache/prod/catalog-cache.json"}]},
    {"kind":"stat_paths"}]}
 ```
 
@@ -511,12 +557,15 @@ A plugin describes; the daemon decides what it believes.
   through the daemon's own host, and `-silent steam://rungameid/<id>`.
   Nothing of the plugin's text reaches the command line but that id.
   For Epic: the `EpicGamesLauncher.exe` the provider inside the daemon
-  finds through the daemon's own host (under `Program Files (x86)`, then
-  `Program Files`, `Epic Games\Launcher\Portal\Binaries\Win64`, then
-  `Win32`), with exactly one argument,
+  finds through the daemon's own host (the new launcher's,
+  `%LOCALAPPDATA%\Epic Games\Launcher\EpicGamesLauncher.exe`, first; then
+  under `Program Files (x86)`, then `Program Files`,
+  `Epic Games\Launcher\Portal\Binaries\Win64`, then `Win32`), with exactly
+  one argument,
   `com.epicgames.launcher://apps/<namespace>%3A<item>%3A<app>?action=launch&silent=true`,
   which the daemon builds for **this** copy (the gate is made per launch,
-  with the copy): it reads the game's manifest again, takes the three ids
+  with the copy): it reads the game's manifest (or the new launcher's
+  install list) again, takes the three ids
   only when each is a plain id (letters, digits, `-`, `_`, `.`), and only
   for a complete, playable install whose folder is there
   (`EpicProvider::launch_command`). Nothing of the plugin's text reaches

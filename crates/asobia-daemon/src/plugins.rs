@@ -112,10 +112,12 @@ pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -
     plugin_parts(steam_manifest(&in_process), settings, program, log)
 }
 
-/// The Epic provider as the config says, or `None` when Epic is off or its
-/// data folder is not on this computer (looked for once, by the daemon
-/// itself, through `host`: an Epic installed later shows at the next
-/// start). One log line says which, and why.
+/// The Epic provider as the config says, or `None` when Epic is off or
+/// neither launcher's data is on this computer: the new launcher's install
+/// list (`%LOCALAPPDATA%\com.epicgames.eglv2`) or the old one's manifest
+/// folder (`ProgramData\Epic`). Looked for once, by the daemon itself,
+/// through `host`: an Epic installed later shows at the next start. One log
+/// line says which, and why.
 pub fn epic_parts(runs: &EpicRuns, host: &LocalHost, log: &Arc<Log>) -> Option<Parts> {
     let in_process = EpicProvider::new(EpicConfig::default());
     let inside = |provider: EpicProvider| {
@@ -132,7 +134,7 @@ pub fn epic_parts(runs: &EpicRuns, host: &LocalHost, log: &Arc<Log>) -> Option<P
             return None;
         }
         _ if !in_process.is_present(host) => {
-            log.line("epic: its data folder is not on this computer; no Epic games");
+            log.line("epic: no Epic launcher data (old or new) on this computer; no Epic games");
             return None;
         }
         EpicRuns::InProcess => {
@@ -150,6 +152,13 @@ pub fn epic_parts(runs: &EpicRuns, host: &LocalHost, log: &Arc<Log>) -> Option<P
     };
     log.line("epic: the provider runs in its own process");
     Some(epic_plugin(program, log))
+}
+
+/// The hosts the Epic manifest lets its pictures come from. Also when Epic is not served
+/// this run (uninstalled, or off): its copies stay in the library, and their covers and
+/// heroes still come from the cache or from these hosts, as when it runs.
+pub fn epic_media_hosts() -> Vec<String> {
+    epic_manifest(&EpicProvider::new(EpicConfig::default())).media_hosts()
 }
 
 /// The Epic plugin, `program`, under the Epic manifest. It gets no settings:
@@ -392,6 +401,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn epics_picture_hosts_are_its_manifests_also_without_epic() {
+        // The hosts a daemon that does not serve Epic this run still knows for its copies'
+        // pictures are exactly the plugin's, nothing wider.
+        let hosts = epic_media_hosts();
+        assert_eq!(hosts, vec!["cdn1.epicgames.com".to_owned()]);
+        let plugin = epic_manifest(&EpicProvider::new(EpicConfig::default()));
+        assert_eq!(hosts, plugin.media_hosts());
+    }
+
+    #[test]
     fn the_manifest_grants_what_the_built_in_provider_declares() {
         let steam = SteamProvider::new(SteamConfig::default());
         let manifest = steam_manifest(&steam);
@@ -430,6 +449,7 @@ mod tests {
             save_roots: asobia_api::SaveRoots::default(),
             local_assets: Vec::new(),
             remote_assets: Vec::new(),
+            store_page: None,
             cloud: asobia_api::CloudInfo::default(),
             flags: asobia_api::CopyFlags::default(),
         };

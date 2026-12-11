@@ -881,7 +881,8 @@ Item {
                                 delegate: SessionRow {
                                     required property var modelData
                                     required property int index
-                                    width: parent.width
+                                    // No parent while the Repeater takes it away.
+                                    width: parent ? parent.width : 0
                                     running: !modelData.ended_at
                                     spanLine: history.span(modelData)
                                     //% "Playing now"

@@ -152,6 +152,7 @@ impl ManualProvider {
             },
             local_assets,
             remote_assets: Vec::new(),
+            store_page: None,
             cloud: CloudInfo::default(),
             flags: CopyFlags::default(),
         }

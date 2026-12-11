@@ -55,14 +55,16 @@
 //! `hls.encrypted`), never which game or which address.
 
 pub mod cache_files;
+pub mod epic;
 pub mod hls;
 pub mod media;
 pub mod pictures;
 pub mod store;
+pub mod switch;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -77,6 +79,7 @@ use media::{Answer, Caps, MediaCache, MediaError};
 use pictures::{PictureCaps, Pictures};
 use store::media_list::PictureId;
 use store::{AboutAnswer, StoreData, VIDEO_HOSTS};
+use switch::Switch;
 
 /// Downloads at once.
 pub const MAX_DOWNLOADS: usize = 2;
@@ -136,6 +139,32 @@ enum Job {
 /// trailer (a game may have several) and the quality, each with its app.
 type Jobs = HashMap<String, (u32, Job)>;
 
+/// The most failed downloads remembered; past it the oldest is forgotten.
+const MAX_FAILED_JOBS: usize = 256;
+
+/// Remembers a failed download, forgetting the oldest failure past [`MAX_FAILED_JOBS`].
+fn remember_failure(jobs: &mut Jobs, key: String, appid: u32, wait: Duration) {
+    let failed = || {
+        jobs.iter()
+            .filter_map(|(k, (_, job))| match job {
+                Job::Failed(at, _) => Some((*at, k.clone())),
+                Job::Running => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut known = failed();
+    // A new failure (no entry yet, or one that replaces a running download) adds one.
+    let adds = !matches!(jobs.get(&key), Some((_, Job::Failed(..))));
+    if known.len() >= MAX_FAILED_JOBS && adds {
+        known.sort();
+        let over = known.len() + 1 - MAX_FAILED_JOBS;
+        for (_, old) in known.into_iter().take(over) {
+            jobs.remove(&old);
+        }
+    }
+    jobs.insert(key, (appid, Job::Failed(Instant::now(), wait)));
+}
+
 /// Seconds of play time in whole milliseconds (at most `u32::MAX`, about 49 days).
 fn millis(seconds: f64) -> u32 {
     (seconds.max(0.0) * 1000.0).round().min(f64::from(u32::MAX)) as u32
@@ -157,30 +186,53 @@ pub struct Trailers {
     media: Option<Arc<MediaCache>>,
     /// The store pictures of `game.media`; `None`: no data folder.
     pictures: Option<Pictures>,
+    /// Behind the network switch ([`Gate`]): each request under the switch's state as it
+    /// goes out.
     fetch: Arc<dyn Fetch>,
+    /// The network itself, only for the trailer downloads: every request of one is bound to
+    /// the token the download began with (`switch::Bound`, in `MediaCache::download_movie`),
+    /// never to a state the switch came to later (Codex review 3).
+    network: Arc<dyn Fetch>,
     jobs: Arc<Mutex<Jobs>>,
     log: Arc<Log>,
-    /// `trailers.download`: false, nothing goes out (see [`Gate`]).
-    online: Arc<AtomicBool>,
+    /// `trailers.download`: off, nothing goes out (see [`Gate`], `switch.rs`).
+    switch: Arc<Switch>,
     /// `trailers.quality`: what a request without its own quality gets (the tag's index in
     /// [`Quality::TAGS`]).
     quality: AtomicU8,
     cache_limit: u64,
+    /// The Epic store's pages of games without a Steam copy (`epic.rs`), behind the same
+    /// switch.
+    epic: Arc<epic::EpicStore>,
 }
 
-/// The network switch on the way out: while `online` is false every
-/// request is refused before it leaves.
+/// The network switch on the way out ([`Switch`]): while it is off every request is refused
+/// before it leaves. Each request takes the switch's state as it goes out and is a
+/// [`switch::Bound`] request under it: a streamed body that keeps coming after the switch was
+/// turned (off, or off and on again) is cut at its next piece, and every request that ran
+/// across a turn ends as [`NetError::SwitchedOff`], which no caller remembers as a failure of
+/// the source. A buffered request (`get`, the stores' JSON) keeps its whole-request deadline
+/// of 10 s: it is not cut, its result is thrown away. What an operation keeps is published
+/// under its own token (`Switch::publish`), not here; an operation with work of its own
+/// between requests binds them to its token itself (`switch::Bound`).
 struct Gate {
     inner: Arc<dyn Fetch>,
-    online: Arc<AtomicBool>,
+    switch: Arc<Switch>,
+}
+
+impl Gate {
+    /// This request, under the switch's state now.
+    fn bound(&self) -> Result<switch::Bound<'_>, NetError> {
+        let token = self.switch.token().ok_or(NetError::SwitchedOff)?;
+        Ok(switch::Bound::new(self.inner.as_ref(), &self.switch, token))
+    }
 }
 
 impl Fetch for Gate {
+    // Buffered, with the inner fetcher's whole-request deadline (Codex review: through
+    // `get_into` it took the streaming one, two minutes, for a JSON answer).
     fn get(&self, url: &HttpsUrl, max_bytes: u64) -> Result<Vec<u8>, NetError> {
-        if !self.online.load(Ordering::Acquire) {
-            return Err(NetError::Unreachable);
-        }
-        self.inner.get(url, max_bytes)
+        self.bound()?.get(url, max_bytes)
     }
 
     // Streamed too, or the default would hold a whole body in memory.
@@ -190,10 +242,7 @@ impl Fetch for Gate {
         max_bytes: u64,
         sink: &mut dyn std::io::Write,
     ) -> Result<u64, NetError> {
-        if !self.online.load(Ordering::Acquire) {
-            return Err(NetError::Unreachable);
-        }
-        self.inner.get_into(url, max_bytes, sink)
+        self.bound()?.get_into(url, max_bytes, sink)
     }
 
     fn get_into_if_changed(
@@ -203,10 +252,8 @@ impl Fetch for Gate {
         known: &asobia_net::Validators,
         sink: &mut dyn std::io::Write,
     ) -> Result<asobia_net::Freshness, NetError> {
-        if !self.online.load(Ordering::Acquire) {
-            return Err(NetError::Unreachable);
-        }
-        self.inner.get_into_if_changed(url, max_bytes, known, sink)
+        self.bound()?
+            .get_into_if_changed(url, max_bytes, known, sink)
     }
 }
 
@@ -221,19 +268,22 @@ impl Trailers {
         log: Arc<Log>,
         caps: Caps,
     ) -> Self {
-        let online = Arc::new(AtomicBool::new(true));
+        let switch = Arc::new(Switch::new(true));
+        let network = fetch;
         let fetch: Arc<dyn Fetch> = Arc::new(Gate {
-            inner: fetch,
-            online: Arc::clone(&online),
+            inner: Arc::clone(&network),
+            switch: Arc::clone(&switch),
         });
-        let media = data_dir.map(|d| Arc::new(MediaCache::new(d, caps)));
+        let media =
+            data_dir.map(|d| Arc::new(MediaCache::new(d, caps).with_switch(Arc::clone(&switch))));
         let pictures = data_dir.map(|d| {
             let pictures = Pictures::new(
                 Arc::clone(&fetch),
                 d,
                 PictureCaps::default(),
                 Arc::clone(&log),
-            );
+            )
+            .with_switch(Arc::clone(&switch));
             // At start: the cache keeps its size, drafts of a dead run go.
             pictures.trim(None);
             pictures
@@ -245,35 +295,46 @@ impl Trailers {
         {
             log.line(&format!("trailer cache: not touched: {}", e.key()));
         }
+        let epic = Arc::new(epic::EpicStore::new(
+            Arc::clone(&fetch),
+            Arc::clone(&switch),
+            data_dir,
+            Arc::clone(&log),
+        ));
         Self {
             store: StoreData::new(Arc::clone(&fetch), data_dir, Arc::clone(&log))
-                .with_switch(Arc::clone(&online)),
+                .with_switch(Arc::clone(&switch)),
             media,
             pictures,
             fetch,
+            network,
             jobs: Arc::new(Mutex::new(HashMap::new())),
             log,
-            online,
+            switch,
             quality: AtomicU8::new(Self::quality_index(Quality::DEFAULT)),
             cache_limit: caps.cache_bytes,
+            epic,
         }
     }
 
     /// Sets the sizes of the store pictures' cache (tests).
     pub fn with_picture_caps(mut self, data_dir: &Path, caps: PictureCaps) -> Self {
-        self.pictures = Some(Pictures::new(
-            Arc::clone(&self.fetch),
-            data_dir,
-            caps,
-            Arc::clone(&self.log),
-        ));
+        self.pictures = Some(
+            Pictures::new(
+                Arc::clone(&self.fetch),
+                data_dir,
+                caps,
+                Arc::clone(&self.log),
+            )
+            .with_switch(Arc::clone(&self.switch)),
+        );
         self
     }
 
     /// The network switch (`trailers.download`); see the module docs.
     pub fn set_downloads(&self, on: bool) {
-        let was = self.online.swap(on, Ordering::AcqRel);
-        if on && !was {
+        let changed = self.switch.set(on);
+        if on && changed {
             let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
             jobs.retain(|_, (_, job)| matches!(job, Job::Running));
         }
@@ -306,8 +367,19 @@ impl Trailers {
         Arc::clone(&self.fetch)
     }
 
+    /// The Epic store's pages (`game.about`, `game.media` and the logo of `game.get` for a
+    /// game with an Epic copy and no Steam copy).
+    pub fn epic(&self) -> &Arc<epic::EpicStore> {
+        &self.epic
+    }
+
     pub fn downloads_on(&self) -> bool {
-        self.online.load(Ordering::Acquire)
+        self.switch.on()
+    }
+
+    /// The switch itself, for whoever publishes what it downloaded (`store_media.rs`).
+    pub fn switch(&self) -> &Arc<Switch> {
+        &self.switch
     }
 
     /// The daemon's files in the media cache (`trailers.cache.get`).
@@ -356,13 +428,22 @@ impl Trailers {
         lang: Option<&str>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<AboutAnswer, RpcError> {
+        let state = self.switch.state();
         if !self.downloads_on() {
             return Ok(self
                 .store
                 .about_cached_only(appid, lang)
                 .unwrap_or_default());
         }
-        self.store.about_of_steam_app(appid, lang, cancelled)
+        match self.store.about_of_steam_app(appid, lang, cancelled) {
+            // Turned (off, or off and on again) while the store was asked: what the cache
+            // has, as when it was off.
+            Err(_) if self.switch.moved_since(state) => Ok(self
+                .store
+                .about_cached_only(appid, lang)
+                .unwrap_or_default()),
+            other => other,
+        }
     }
 
     /// A store picture of a Steam app as a local file (`game.media`): from the
@@ -430,14 +511,16 @@ impl Trailers {
         else {
             return Err(invalid());
         };
+        let state = self.switch.state();
         let online = self.downloads_on();
         let language = store::steam_language(lang);
         // With the network off, only what is whole in the cache plays (see `offline`); the
-        // window asked for this one, so it hears why not.
+        // window asked for this one, so it hears why not. The same when the switch was turned
+        // while the store was asked (Codex review: the state from before the ask said "on").
         let unavailable = || RpcError::new(codes::NET_UNAVAILABLE);
         let source = match self.store.movie_url(appid, lang, n, online, cancelled) {
             Ok(source) => source.ok_or_else(invalid)?,
-            Err(e) if !online => {
+            Err(e) if self.switch.moved_since(state) => {
                 let Some(media) = self.media.as_ref() else {
                     return Err(e);
                 };
@@ -480,12 +563,19 @@ impl Trailers {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TrailerAnswer, RpcError> {
         let quality = quality.unwrap_or_else(|| self.quality());
+        let state = self.switch.state();
         if !self.downloads_on() {
             // No network: a trailer already in the cache still plays.
             return Ok(self.cached_trailer(appid, quality));
         }
-        let Some(source) = self.store.lookup(appid, cancelled)? else {
-            return Ok(TrailerAnswer::None);
+        let source = match self.store.lookup(appid, cancelled) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Ok(TrailerAnswer::None),
+            // Turned while the store was asked: what the cache has, as when it was off.
+            Err(_) if self.switch.moved_since(state) => {
+                return Ok(self.cached_trailer(appid, quality));
+            }
+            Err(e) => return Err(e),
         };
         let (Some(media), Ok(appid)) = (self.media.as_ref(), appid.parse::<u32>()) else {
             return Ok(TrailerAnswer::None);
@@ -526,6 +616,8 @@ impl Trailers {
         let pending = TrailerAnswer::Pending { progress: None };
         let key = job_key(source, quality);
         let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
+        // Failures whose wait is over are no use any more (Codex review: they piled up).
+        jobs.retain(|_, (_, job)| !matches!(job, Job::Failed(at, wait) if at.elapsed() >= *wait));
         match jobs.get(&key) {
             Some((_, Job::Running)) => return Ok(pending),
             Some((_, Job::Failed(at, wait))) if at.elapsed() < *wait => {
@@ -659,7 +751,8 @@ impl Trailers {
         url: HttpsUrl,
         media: Arc<MediaCache>,
     ) {
-        let fetch = Arc::clone(&self.fetch);
+        // Bound to the download's own token there (the media cache has the switch).
+        let fetch = Arc::clone(&self.network);
         let jobs = Arc::clone(&self.jobs);
         let log = Arc::clone(&self.log);
         let done = Arc::clone(&self.jobs);
@@ -679,6 +772,13 @@ impl Trailers {
                             started.elapsed().as_millis()
                         ));
                     }
+                    // The switch was turned off under it: nothing failed at the source.
+                    Err(MediaError::Net(NetError::SwitchedOff)) => {
+                        jobs.remove(&key);
+                        log.line(
+                            "trailer: download stopped: the network switch (net.switched_off)",
+                        );
+                    }
                     // Its page closed: nothing failed, the next opening starts afresh.
                     Err(MediaError::Abandoned) => {
                         jobs.remove(&key);
@@ -690,17 +790,14 @@ impl Trailers {
                         } else {
                             DOWNLOAD_RETRY_AFTER
                         };
-                        jobs.insert(key, (appid, Job::Failed(Instant::now(), wait)));
+                        remember_failure(&mut jobs, key, appid, wait);
                         log.line(&format!("trailer: download failed: {}", e.key()));
                     }
                 }
             });
         if spawned.is_err() {
             let mut jobs = done.lock().unwrap_or_else(|p| p.into_inner());
-            jobs.insert(
-                failed_key,
-                (appid, Job::Failed(Instant::now(), LOCAL_RETRY_AFTER)),
-            );
+            remember_failure(&mut jobs, failed_key, appid, LOCAL_RETRY_AFTER);
             self.log
                 .line("trailer: the download thread could not start");
         }
@@ -747,10 +844,10 @@ mod tests {
     fn the_gate_streams_and_refuses_streams_while_the_network_is_off() {
         // Codex review: without `get_into` on the gate every body was held whole in memory.
         let inner = Arc::new(Streams::default());
-        let online = Arc::new(AtomicBool::new(true));
+        let online = Arc::new(Switch::new(true));
         let gate = Gate {
             inner: inner.clone(),
-            online: Arc::clone(&online),
+            switch: Arc::clone(&online),
         };
         let url = HttpsUrl::new(
             "https://shared.akamai.steamstatic.com/a.jpg",
@@ -761,12 +858,74 @@ mod tests {
         assert_eq!(gate.get_into(&url, 10, &mut out), Ok(3));
         assert_eq!(out, b"abc");
         assert_eq!(inner.streamed.load(Ordering::Acquire), 1);
-        online.store(false, Ordering::Release);
+        online.set(false);
         assert_eq!(
             gate.get_into(&url, 10, &mut Vec::new()),
-            Err(NetError::Unreachable)
+            Err(NetError::SwitchedOff)
         );
         assert_eq!(inner.streamed.load(Ordering::Acquire), 1);
+    }
+
+    /// A fetch that turns the switch off and on again while its body comes: the body is cut,
+    /// and the request is refused as switched off, never as a failure of the source (Codex
+    /// review 2, red team L4).
+    struct Flips {
+        trailers: Mutex<Option<Arc<Trailers>>>,
+        written: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Fetch for Flips {
+        // A buffered answer that came while the switch went off and on: thrown away.
+        fn get(&self, _: &HttpsUrl, _: u64) -> Result<Vec<u8>, NetError> {
+            if let Some(t) = self.trailers.lock().unwrap().clone() {
+                t.set_downloads(false);
+                t.set_downloads(true);
+            }
+            Ok(b"whole".to_vec())
+        }
+
+        fn get_into(
+            &self,
+            _: &HttpsUrl,
+            _: u64,
+            sink: &mut dyn std::io::Write,
+        ) -> Result<u64, NetError> {
+            sink.write_all(b"first").map_err(|_| NetError::Sink)?;
+            self.written.fetch_add(1, Ordering::AcqRel);
+            if let Some(t) = self.trailers.lock().unwrap().clone() {
+                t.set_downloads(false);
+                t.set_downloads(true);
+            }
+            sink.write_all(b"second").map_err(|_| NetError::Sink)?;
+            self.written.fetch_add(1, Ordering::AcqRel);
+            Ok(11)
+        }
+    }
+
+    #[test]
+    fn a_request_the_switch_turned_under_is_cut_and_refused_as_switched_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Flips {
+            trailers: Mutex::new(None),
+            written: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let log = Arc::new(Log::open(dir.path(), false));
+        let trailers = Arc::new(Trailers::new(fake.clone(), Some(dir.path()), log));
+        *fake.trailers.lock().unwrap() = Some(Arc::clone(&trailers));
+        let url = HttpsUrl::new(
+            "https://shared.akamai.steamstatic.com/a.jpg",
+            store::media_list::PICTURE_HOSTS,
+        )
+        .unwrap();
+        let fetch = trailers.gated_fetch();
+        assert_eq!(fetch.get(&url, 100), Err(NetError::SwitchedOff));
+        let mut out = Vec::new();
+        assert_eq!(
+            fetch.get_into(&url, 100, &mut out),
+            Err(NetError::SwitchedOff)
+        );
+        assert_eq!(out, b"first");
+        *fake.trailers.lock().unwrap() = None;
     }
 
     /// The store and the CDN in one fake: app 10's movie is the CDN's master.
@@ -1447,6 +1606,62 @@ mod tests {
         trailers.set_downloads(false);
         assert_eq!(ask(), TrailerAnswer::None);
         fake.cdn.allow(usize::MAX);
+    }
+
+    #[test]
+    fn remembered_failures_are_capped() {
+        let mut jobs = Jobs::new();
+        jobs.insert("running".into(), (1, Job::Running));
+        for n in 0..MAX_FAILED_JOBS + 40 {
+            remember_failure(&mut jobs, format!("k{n}"), 1, DOWNLOAD_RETRY_AFTER);
+        }
+        // One that replaces a running download is a new failure too (Codex review).
+        jobs.insert("was-running".into(), (1, Job::Running));
+        remember_failure(&mut jobs, "was-running".into(), 1, DOWNLOAD_RETRY_AFTER);
+        let failed = jobs
+            .values()
+            .filter(|(_, j)| matches!(j, Job::Failed(..)))
+            .count();
+        assert_eq!(failed, MAX_FAILED_JOBS);
+        assert!(jobs.contains_key("running"));
+        assert!(jobs.contains_key(&format!("k{}", MAX_FAILED_JOBS + 39)));
+    }
+
+    /// Codex review (fixes, 4): the store's answer gone, a whole movie in the cache, and the
+    /// switch turned off and on while the store is asked again: the movie plays from the cache.
+    #[test]
+    fn a_movie_lookup_the_switch_was_turned_under_plays_from_the_cache() {
+        struct FlipOnStore {
+            inner: Arc<FakeMovies>,
+            trailers: Mutex<Option<Arc<Trailers>>>,
+        }
+        impl Fetch for FlipOnStore {
+            fn get(&self, url: &HttpsUrl, max: u64) -> Result<Vec<u8>, NetError> {
+                if url.as_str().contains("appdetails")
+                    && let Some(t) = self.trailers.lock().unwrap().clone()
+                {
+                    t.set_downloads(false);
+                    t.set_downloads(true);
+                }
+                self.inner.get(url, max)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeMovies::new();
+        let log = Arc::new(Log::open(dir.path(), false));
+        let one = {
+            let trailers = Trailers::new(fake.clone(), Some(dir.path()), Arc::clone(&log));
+            movie_complete(&trailers, "m1").unwrap()
+        };
+        std::fs::remove_dir_all(dir.path().join("cache")).unwrap();
+        let flip = Arc::new(FlipOnStore {
+            inner: fake,
+            trailers: Mutex::new(None),
+        });
+        let trailers = Arc::new(Trailers::new(flip.clone(), Some(dir.path()), log));
+        *flip.trailers.lock().unwrap() = Some(Arc::clone(&trailers));
+        assert_eq!(complete_path(&movie(&trailers, "m1").unwrap()), Some(one));
+        *flip.trailers.lock().unwrap() = None;
     }
 
     #[test]

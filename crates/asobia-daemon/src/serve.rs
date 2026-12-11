@@ -158,14 +158,19 @@ pub fn run_with_launch(
     ));
     let store_media = {
         let switch = Arc::clone(&trailers);
-        Arc::new(StoreMedia::new(
-            trailers.gated_fetch(),
-            &config.data_dir,
-            Arc::clone(&log),
-            Arc::new(move || switch.downloads_on()),
-        ))
+        Arc::new(
+            StoreMedia::new(
+                trailers.gated_fetch(),
+                &config.data_dir,
+                Arc::clone(&log),
+                Arc::new(move || switch.downloads_on()),
+            )
+            .with_switch(Arc::clone(trailers.switch())),
+        )
     };
     library.set_store_media(Arc::clone(&store_media));
+    // The logo of a game whose only store page is Epic's (`trailers/epic.rs`).
+    library.set_epic_store(Arc::clone(trailers.epic()));
     // The first scan asks for pictures: the stored switch is in force before it starts, not
     // after (it was read later, with the other settings, and a switch left off still let
     // the first pass out).
@@ -197,6 +202,11 @@ pub fn run_with_launch(
         .any(|p| p.descriptor().id.0 == asobia_provider_epic::EPIC_PROVIDER_ID);
     let epic_config = epic_served.then(crate::plugins::EpicConfig::default);
     if !epic_served {
+        // Its copies stay in the library, and so do their pictures (`plugins::epic_media_hosts`).
+        store_media.set_hosts(
+            asobia_provider_epic::EPIC_PROVIDER_ID,
+            crate::plugins::epic_media_hosts(),
+        );
         library.set_inactive_providers(
             [asobia_provider_epic::EPIC_PROVIDER_ID.to_owned()]
                 .into_iter()

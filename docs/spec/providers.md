@@ -23,7 +23,7 @@ A provider never touches the operating system itself. It asks a
 | Call | What it does |
 |---|---|
 | `os` | which system this is (Windows, Linux, macOS) |
-| `known_dir` | a well-known folder: home, `Program Files (x86)`, `Program Files`, `ProgramData` |
+| `known_dir` | a well-known folder: home, `Program Files (x86)`, `Program Files`, `ProgramData`, the user's local application data (`local_app_data`, Windows `FOLDERID_LocalAppData`; not known on Linux yet; plugin protocol 1.1) |
 | `stat` | what is at a path (file, folder); a last part that is a link is `invalid_path` |
 | `list_dir` | the entries of a folder, links shown as links; with a limit on the count |
 | `read_file` | a whole file, with a limit on the size |
@@ -32,8 +32,11 @@ A provider never touches the operating system itself. It asks a
 Three more calls walk beneath a folder by handle, for a grant that names
 folders (`docs/spec/plugins.md`, "Permissions"): `stat_within`,
 `list_dir_within`, `read_file_within` take a root and plain names below it,
-open each name relative to its parent's handle and follow no link. A host
-that cannot do this answers `not_supported`.
+open each name relative to its parent's handle and follow no link. Two
+more, `stat_single_file_within` and `read_single_file_within`, do the same
+for one exact file and also refuse a file that has a second name (a hard
+link), for a grant of that file. A host that cannot do these answers
+`not_supported`.
 
 There is **no write call** and no network call. Principle 4 says Asobia
 never writes into a store client's folders; without a write call, a
@@ -113,10 +116,14 @@ provider in its own process gets every host call checked against them
 (`docs/spec/plugins.md`, "Permissions"); one inside the daemon is trusted
 to keep to them. Besides `read_registry`, `known_dirs` and
 `read_store_folders` there is `read_folders` with roots (a known folder and
-a path below it), for providers that know their folders in advance, and
-`stat_paths`: `stat` of any local path, without listing or reading it (the
-Epic provider: its manifests name install folders on any drive, and it
-only needs to know they are there).
+a path below it), for providers that know their folders in advance;
+`read_files` with exact files (a known folder and the path of the file
+below it; `stat` and the content of that one file, no listing, nothing
+beside or below it; plugin protocol 1.1), for a store whose data folder
+also holds what must never be read (the new Epic launcher keeps its login
+next to its install list); and `stat_paths`: `stat` of any local path,
+without listing or reading it (the Epic provider: its lists name install
+folders on any drive, and it only needs to know they are there).
 
 Be plain about what `ReadStoreFolders` means: the provider may read any
 path that the store's own files name, not only the store's install
@@ -193,6 +200,9 @@ At most 256 issues are listed; one more says how many were left out.
   the store publishes at an address, each `{kind, url, language?, width?,
   height?}` with `kind` one of `cover`, `hero`, `logo`, `header`, `icon`.
   See "Remote assets" below.
+- `store_page` (optional, absent from an older plugin's answer): where the
+  store's public page of the game is found, `{namespace, item_id?,
+  app_name?}`. See "Store page" below.
 - `cloud`: whether the store syncs saves (`true`, `false`, unknown), and
   which files it syncs, as the store writes them (Steam: `ufs.savefiles`
   and `ufs.rootoverrides`; see "The Steam provider"). The database does not
@@ -214,6 +224,9 @@ daemon does, and the provider's word is only a proposal:
 - the URL must be `https:` and its host one of the provider's
   `media_hosts` (`plugins.md`, "Media hosts"), else it is dropped without a
   request; a provider with no `media_hosts` gets no download at all;
+  a store the daemon does not serve this run (Epic uninstalled, or off)
+  keeps its manifest's `media_hosts` for the copies it left in the
+  library, so their covers and heroes still show;
 - at most 8 per copy, each URL at most 2048 characters (the daemon keeps
   only that much of an answer);
 - only a picture whose first bytes are JPEG, PNG or WebP and whose end is
@@ -292,6 +305,25 @@ installed copy that has them, not when a card is shown).
 addresses are kept in the database (`game_copy.remote_assets_json`,
 `store.md`, schema 5), so a start shows the covers of the last run before
 the first scan ends.
+
+### Store page
+
+A provider that knows how its store names the game's public page says so
+in `store_page` (Epic: the install manifest's `CatalogNamespace`,
+`CatalogItemId` and `AppName`). Like `remote_assets` it is a proposal, and
+the provider never asks the store anything:
+
+- the daemon keeps a key only when it is a plain id (ASCII letters and
+  digits, `-`, `_`, `.`, starting with a letter or digit, at most 64): a
+  namespace that is not one drops the whole reference, an item id or app
+  name that is not one is left out;
+- only the Epic provider's references are looked up, and only for a game
+  with no Steam copy (Steam's page wins);
+- what the daemon asks of the store, and how, is its own business:
+  `ipc.md`, "Epic store page". The provider's word only picks which page.
+
+The reference is kept in the database (`game_copy.store_page_json`,
+`store.md`, schema 6).
 
 ### Save roots: filling the placeholders
 

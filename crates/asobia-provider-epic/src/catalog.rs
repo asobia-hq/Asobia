@@ -132,7 +132,9 @@ pub(crate) fn pictures_in(file: &[u8], wanted: &BTreeSet<Wanted>) -> Option<Foun
                 _ => None,
             },
         };
-        let pictures = item.map(pictures_of).unwrap_or_default();
+        let pictures = item
+            .map(|item| pictures_of(&item.images))
+            .unwrap_or_default();
         if !pictures.is_empty() {
             found.insert(w.clone(), pictures);
         }
@@ -140,19 +142,20 @@ pub(crate) fn pictures_in(file: &[u8], wanted: &BTreeSet<Wanted>) -> Option<Foun
     Some(found)
 }
 
+/// The image type of the tall cover and of the wide hero, in the catalog of
+/// either launcher.
+pub(crate) const COVER_TYPE: &str = "DieselGameBoxTall";
+pub(crate) const HERO_TYPE: &str = "DieselGameBox";
+
 /// The cover and the hero of an item: the first picture of each type that
 /// has an acceptable address. Other types (`Thumbnail`, `ESRB`, offer
 /// images, icons) are not used. At most [`MAX_PICTURES_PER_GAME`].
-fn pictures_of(item: &Item) -> Vec<RemoteAsset> {
+pub(crate) fn pictures_of(images: &[Image]) -> Vec<RemoteAsset> {
     let mut out: Vec<RemoteAsset> = Vec::new();
-    for (kind_word, kind) in [
-        ("DieselGameBoxTall", AssetKind::Cover),
-        ("DieselGameBox", AssetKind::Hero),
-    ] {
-        let picture = item
-            .images
+    for (kind_word, kind) in [(COVER_TYPE, AssetKind::Cover), (HERO_TYPE, AssetKind::Hero)] {
+        let picture = images
             .iter()
-            .filter(|i| i.kind.as_deref() == Some(kind_word))
+            .filter(|i| i.kind.as_deref() == Some(kind_word) && !i.duplicate_key)
             .find_map(|i| {
                 let url = i.url.as_deref().filter(|u| is_cdn_url(u))?;
                 Some(RemoteAsset {
@@ -199,12 +202,18 @@ struct Item {
     images: Vec<Image>,
 }
 
-#[derive(Default, Clone)]
-struct Image {
-    kind: Option<String>,
-    url: Option<String>,
-    width: Option<u32>,
-    height: Option<u32>,
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Image {
+    pub(crate) kind: Option<String>,
+    pub(crate) url: Option<String>,
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
+    /// The new launcher's name of its own copy of the picture
+    /// (`images/<md5>.jpg`); the old catalog has none.
+    pub(crate) md5: Option<String>,
+    /// One of the fields above was there twice: which one is meant is not
+    /// known, so the picture is not used.
+    pub(crate) duplicate_key: bool,
 }
 
 /// The wanted pairs, as indexes: `(namespace, id)` for a game that names its namespace,
@@ -283,7 +292,8 @@ struct Entry {
 }
 
 /// The visit methods of a value that is none of what a reader asked for:
-/// read past, and an empty result.
+/// read past, and an empty result. Also used by the new launcher's catalog
+/// reader (`catalog_v2`).
 macro_rules! skip_scalars {
     ($value:ty, $empty:expr) => {
         fn visit_bool<E>(self, _: bool) -> Result<$value, E> {
@@ -306,6 +316,7 @@ macro_rules! skip_scalars {
         }
     };
 }
+pub(crate) use skip_scalars;
 
 impl<'de> Deserialize<'de> for Entry {
     fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -349,7 +360,7 @@ impl<'de> Deserialize<'de> for Entry {
 /// The images of an item: at most [`MAX_IMAGES_PER_ITEM`] are kept, the rest
 /// is read past. Not a list: no images.
 #[derive(Default)]
-struct Images(Vec<Image>);
+pub(crate) struct Images(pub(crate) Vec<Image>);
 
 impl<'de> Deserialize<'de> for Images {
     fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -403,12 +414,17 @@ impl<'de> Deserialize<'de> for Image {
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Image, A::Error> {
                 let mut image = Image::default();
+                let mut seen = KeysSeen::default();
                 while let Some(key) = map.next_key::<String>()? {
+                    image.duplicate_key |=
+                        matches!(key.as_str(), "type" | "url" | "width" | "height" | "md5")
+                            && seen.again(&key);
                     match key.as_str() {
                         "type" => image.kind = map.next_value::<Lenient<String>>()?.0,
                         "url" => image.url = map.next_value::<Lenient<String>>()?.0,
                         "width" => image.width = map.next_value::<Lenient<u32>>()?.0,
                         "height" => image.height = map.next_value::<Lenient<u32>>()?.0,
+                        "md5" => image.md5 = map.next_value::<Lenient<String>>()?.0,
                         _ => {
                             map.next_value::<IgnoredAny>()?;
                         }
@@ -429,11 +445,36 @@ impl<'de> Deserialize<'de> for Image {
     }
 }
 
+/// The keys of one object read so far, to tell a key that comes twice (JSON
+/// allows it, and a reader that keeps the last one could be fooled).
+#[derive(Default)]
+pub(crate) struct KeysSeen(Vec<String>);
+
+impl KeysSeen {
+    /// Whether `key` was seen before in this object; remembers it. Only the
+    /// keys a reader uses are worth asking about (an object has a handful).
+    pub(crate) fn again(&mut self, key: &str) -> bool {
+        if self.0.iter().any(|k| k == key) {
+            return true;
+        }
+        if self.0.len() < 64 {
+            self.0.push(key.to_owned());
+        }
+        false
+    }
+}
+
 /// A value of the wanted type, or `None` for anything else (read past).
-struct Lenient<T>(Option<T>);
+pub(crate) struct Lenient<T>(pub(crate) Option<T>);
+
+impl<T> Default for Lenient<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
 
 /// Which values a [`Lenient`] takes: text for strings, numbers for numbers.
-trait Take: Sized {
+pub(crate) trait Take: Sized {
     fn text(_: &str) -> Option<Self> {
         None
     }
@@ -451,6 +492,12 @@ impl Take for String {
 impl Take for u32 {
     fn number(number: u64) -> Option<Self> {
         u32::try_from(number).ok()
+    }
+}
+
+impl Take for u64 {
+    fn number(number: u64) -> Option<Self> {
+        Some(number)
     }
 }
 

@@ -18,7 +18,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +27,7 @@ use asobia_rpc::error::codes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::switch::{Switch, Token};
 use crate::log::Log;
 
 mod about;
@@ -134,7 +134,7 @@ pub struct StoreData {
     about_memo: Mutex<HashMap<(u32, &'static str), about::Entry>>,
     /// The network switch (`trailers.download`), when there is one: a
     /// request it refused is no failure of the store's to remember.
-    switch: Option<Arc<AtomicBool>>,
+    switch: Option<Arc<Switch>>,
     log: Arc<Log>,
 }
 
@@ -155,19 +155,69 @@ impl StoreData {
     /// the switch refusing (turned off between the caller's look at it and
     /// the request), not the store: it is not remembered, so turning the
     /// network on again asks at once instead of after 10 minutes.
-    pub fn with_switch(mut self, on: Arc<AtomicBool>) -> Self {
-        self.switch = Some(on);
+    pub fn with_switch(mut self, switch: Arc<Switch>) -> Self {
+        self.switch = Some(switch);
         self
     }
 
-    /// Whether an answer of this kind is kept: not a failure while the
-    /// switch is off.
-    fn keeps(&self, failed: bool) -> bool {
-        !(failed
-            && self
-                .switch
-                .as_ref()
-                .is_some_and(|on| !on.load(Ordering::Acquire)))
+    /// The switch's token for an ask starting now: `Some(None)` while it is off (nothing the
+    /// ask brings is kept), `None` without a switch (everything is).
+    pub(super) fn token(&self) -> Option<Option<Token>> {
+        self.switch.as_ref().map(|s| s.token())
+    }
+
+    /// Keeps what an ask that started with `token` brought: only when the switch stayed on
+    /// and untouched meanwhile, under the switch's lock (a turn waits for it; one that came
+    /// first refuses it). A failure seen while the switch was off is the switch's, not the
+    /// store's, and is not remembered either.
+    /// False when the switch refused it (the caller answers as the switch being off: from the
+    /// cache, Codex review: a fresh URL it gave anyway could replace a trailer's binding).
+    pub(super) fn publish(&self, token: Option<Option<Token>>, keep: impl FnOnce()) -> bool {
+        match (&self.switch, token) {
+            (Some(switch), Some(Some(token))) => switch.publish(token, keep).is_some(),
+            (None, _) => {
+                keep();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Keeps a cache file and what goes with it in memory (`remember`): the draft is written
+    /// first, then only the rename and `remember` run under the switch's lock, and a draft
+    /// that did not land is taken away after it (a turn never waits for the disk's writing
+    /// nor a deletion: Codex review 3). False when the switch refused it.
+    pub(super) fn keep_file(
+        &self,
+        token: Option<Option<Token>>,
+        dir: &Path,
+        name: &str,
+        bytes: Option<&[u8]>,
+        remember: impl FnOnce(),
+    ) -> bool {
+        let staged = bytes.and_then(|bytes| match stage_whole(dir, name, bytes) {
+            Ok(draft) => Some(draft),
+            Err(_) => {
+                self.log.line("store data: the cache could not be written");
+                None
+            }
+        });
+        let mut placed = None;
+        let published = self.publish(token, || {
+            remember();
+            if let Some(draft) = &staged {
+                placed = Some(std::fs::rename(draft, dir.join(name)).is_ok());
+            }
+        });
+        if let Some(draft) = &staged
+            && placed != Some(true)
+        {
+            if placed == Some(false) {
+                self.log.line("store data: the cache could not be written");
+            }
+            let _ = std::fs::remove_file(draft);
+        }
+        published
     }
 
     /// [`StoreData::lookup`] that is never cancelled (tests).
@@ -200,9 +250,14 @@ impl StoreData {
                 self.log.line("store data: held back by the rate limit");
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
-            let entry = self.ask_store(appid);
-            if self.keeps(entry.outcome == Outcome::Failed) {
-                self.keep(appid, &entry);
+            let token = self.token();
+            // Refused by the switch, before or after the answer came: no answer of the store's,
+            // nothing remembered.
+            let Some(entry) = self.ask_store(appid) else {
+                return Err(RpcError::new(codes::NET_UNAVAILABLE));
+            };
+            if !self.keep(token, appid, &entry) {
+                return Err(RpcError::new(codes::NET_UNAVAILABLE));
             }
             answer(&entry)
         })
@@ -223,15 +278,18 @@ impl StoreData {
             Arc::clone(asking.entry(key).or_default())
         };
         let result = Self::hold(&lock, cancelled).and_then(|_this_one| run());
-        // The last one out takes the lock away (the map stays small).
+        // The last one out takes the lock away (the map stays small): its own hold goes first,
+        // so the map's is the only one left when nobody else asks (Codex review: two that
+        // ended together each saw the other's and left it).
+        drop(lock);
         let mut asking = self.asking.lock().unwrap_or_else(|p| p.into_inner());
-        if asking.get(&key).is_some_and(|l| Arc::strong_count(l) == 2) {
+        if asking.get(&key).is_some_and(|l| Arc::strong_count(l) == 1) {
             asking.remove(&key);
         }
         result
     }
 
-    fn hold<'a>(
+    pub(super) fn hold<'a>(
         lock: &'a Mutex<()>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<std::sync::MutexGuard<'a, ()>, RpcError> {
@@ -258,7 +316,9 @@ impl StoreData {
         Some(answer(&entry).ok().flatten())
     }
 
-    fn ask_store(&self, appid: u32) -> Entry {
+    /// The store's answer as an entry; `None` when the network switch refused the request or
+    /// was turned under it (`net.switched_off`): that is no answer to remember.
+    fn ask_store(&self, appid: u32) -> Option<Entry> {
         let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&filters=movies");
         let failed = |log: &Log, key: &str| {
             log.line(&format!("store data: request failed: {key}"));
@@ -270,13 +330,14 @@ impl StoreData {
             }
         };
         let Some(url) = HttpsUrl::new(&raw, &[STORE_HOST]) else {
-            return failed(&self.log, NetError::RefusedUrl.key());
+            return Some(failed(&self.log, NetError::RefusedUrl.key()));
         };
         let body = match self.fetch.get(&url, MAX_ANSWER_BYTES) {
             Ok(body) => body,
-            Err(e) => return failed(&self.log, e.key()),
+            Err(NetError::SwitchedOff) => return None,
+            Err(e) => return Some(failed(&self.log, e.key())),
         };
-        match movies_of(&body, appid) {
+        Some(match movies_of(&body, appid) {
             Some(movies) => {
                 let outcome = if movies.is_empty() {
                     Outcome::None
@@ -295,7 +356,7 @@ impl StoreData {
                 }
             }
             None => failed(&self.log, "store.unreadable_answer"),
-        }
+        })
     }
 
     fn path(&self, appid: u32) -> Option<PathBuf> {
@@ -333,26 +394,24 @@ impl StoreData {
     /// Writes the entry whole (a new file renamed over the old one). A
     /// cache that cannot be written is skipped: the next lookup asks again,
     /// under the rate limit.
-    fn keep(&self, appid: u32, entry: &Entry) {
+    fn keep(&self, token: Option<Option<Token>>, appid: u32, entry: &Entry) -> bool {
         let Some(dir) = self.dir.as_ref() else {
-            return;
+            return self.publish(token, || {});
         };
-        let Ok(text) = serde_json::to_vec(entry) else {
-            return;
-        };
-        if write_whole(dir, &format!("{appid}.json"), &text).is_err() {
-            self.log.line("store data: the cache could not be written");
-        }
+        let text = serde_json::to_vec(entry).ok();
+        self.keep_file(token, dir, &format!("{appid}.json"), text.as_deref(), || {})
     }
 }
 
-/// Writes `bytes` as `dir/name` whole: into a new draft beside it, then
+/// Writes `bytes` as `dir/name` whole, in two halves: into a new draft beside it, then
 /// renamed over it. The draft is always a file of its own, made new (a
 /// leftover draft, even a hard link to another file, is taken away first,
 /// never written through), and nothing is written when `dir` or the cache
 /// folder above it is a link or junction (Codex review, 02.12.2026: either
 /// would carry the write out of the cache).
-fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+/// The first half (the draft, written; its path). The second, the rename, runs under the
+/// switch's lock ([`StoreData::keep_file`]).
+fn stage_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
     std::fs::create_dir_all(dir)?;
     for folder in [Some(dir), dir.parent()].into_iter().flatten() {
@@ -370,12 +429,14 @@ fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&draft)
-        .and_then(|mut file| file.write_all(bytes))
-        .and_then(|()| std::fs::rename(&draft, dir.join(name)));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&draft);
+        .and_then(|mut file| file.write_all(bytes));
+    match written {
+        Ok(()) => Ok(draft),
+        Err(e) => {
+            let _ = std::fs::remove_file(&draft);
+            Err(e)
+        }
     }
-    written
 }
 
 /// The answer a cache entry gives.
@@ -463,7 +524,7 @@ fn strict_appid(text: &str) -> Option<u32> {
     digits.then(|| text.parse().ok()).flatten()
 }
 
-fn unix_now() -> u64 {
+pub(super) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -558,6 +619,34 @@ mod tests {
             .lock()
             .unwrap()
             .insert(appid.to_owned(), answer);
+    }
+
+    /// Codex review 3: under the switch's lock only the rename; a draft that did not land
+    /// (refused by a turn, or the rename failed) is taken away after it, and a failed rename
+    /// still keeps what goes in memory.
+    #[test]
+    fn a_draft_that_does_not_land_is_taken_away_after_the_switchs_lock() {
+        let (dir, _store, trailers) = setup();
+        let switch = Arc::new(Switch::new(true));
+        let trailers = trailers.with_switch(Arc::clone(&switch));
+        let folder = dir.path().join("kept");
+        // A folder where the file goes: the rename fails.
+        std::fs::create_dir_all(folder.join("a.json").join("inside")).unwrap();
+        let mut remembered = false;
+        assert!(
+            trailers.keep_file(trailers.token(), &folder, "a.json", Some(b"{}"), || {
+                remembered = true
+            })
+        );
+        assert!(remembered);
+        assert!(!folder.join("a.json.draft").exists());
+        assert!(folder.join("a.json").is_dir());
+        // Refused by a turn: nothing kept, the draft taken away.
+        let token = trailers.token();
+        switch.set(false);
+        switch.set(true);
+        assert!(!trailers.keep_file(token, &folder, "b.json", Some(b"{}"), || {}));
+        assert!(!folder.join("b.json").exists() && !folder.join("b.json.draft").exists());
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! | `known_dir` | [`Permission::KnownDirs`] |
 //! | `read_registry` | [`Permission::ReadRegistry`] for exactly that hive, key and value |
 //! | `stat`, `list_dir`, `read_file` | [`Permission::ReadStoreFolders`] (any local path), or a [`Permission::ReadFolders`] root the path is in (walked from the root by handle) |
+//! | `stat`, `read_file` | also a [`Permission::ReadFiles`] file the path names exactly (walked from its known folder by handle; never a listing, nothing beside or below it) |
 //! | `stat` alone | also [`Permission::StatPaths`] (any local path; no listing, no contents) |
 //!
 //! A refused call answers [`HostError::NotAllowed`] without touching the
@@ -47,6 +48,9 @@ pub struct Grants {
     stat_any_path: bool,
     /// The [`Permission::ReadFolders`] roots that could be resolved.
     roots: Vec<Root>,
+    /// The [`Permission::ReadFiles`] files that could be resolved: `below`
+    /// leads from the known folder to the file itself.
+    files: Vec<Root>,
 }
 
 /// One granted folder: the known folder it starts from (the walk's
@@ -65,6 +69,11 @@ enum Access<'p> {
     Plain,
     /// Only beneath this root, walked by handle (`read_folders`).
     Within(&'p HostPath, Vec<&'p str>),
+    /// Exactly this file, walked from its known folder by handle with the
+    /// grant's own names (`read_files`): a `stat` or a read, never a listing,
+    /// and never of a file that has another name too (a hard link could make
+    /// it any file of the volume; [`HostApi::read_single_file_within`]).
+    File(&'p HostPath, Vec<&'p str>),
     Refused,
 }
 
@@ -87,6 +96,17 @@ impl Grants {
                         }
                     }
                 }
+                Permission::ReadFiles { files } => {
+                    for file in files {
+                        // A file is a name below its known folder, never the
+                        // known folder itself.
+                        if let Some(file) = resolve_root(host, os, file.known, &file.path)
+                            .filter(|file| !file.below.is_empty())
+                        {
+                            grants.files.push(file);
+                        }
+                    }
+                }
             }
         }
         grants
@@ -101,6 +121,10 @@ impl Grants {
     /// is then walked by the host from the root, by handle, one plain name
     /// at a time ([`HostApi::stat_within`]): links, `..` and other spellings
     /// cannot lead out of it.
+    ///
+    /// A `read_files` file is matched the same way, and only when the path
+    /// has exactly its names: nothing below it, and its folder is no file.
+    /// The walk then uses the grant's own names, never the path's spelling.
     fn access<'p>(&'p self, os: HostOs, path: &'p HostPath) -> Access<'p> {
         if !path.is_local_absolute(os) || names_a_stream(os, path) {
             // The real host would refuse it too.
@@ -110,15 +134,17 @@ impl Grants {
             return Access::Plain;
         }
         let parts: Vec<&str> = names(os, path).collect();
+        let same = |names: &[String]| {
+            names.iter().zip(&parts).all(|(a, b)| match os {
+                HostOs::Windows => a.eq_ignore_ascii_case(b),
+                _ => a == b,
+            })
+        };
         for root in &self.roots {
             if parts.len() < root.names.len() {
                 continue;
             }
-            let same = root.names.iter().zip(&parts).all(|(a, b)| match os {
-                HostOs::Windows => a.eq_ignore_ascii_case(b),
-                _ => a == b,
-            });
-            if same {
+            if same(&root.names) {
                 // The walk starts at the known folder, so the names down to
                 // the granted folder are walked by handle too: a link on the
                 // way to it leads nowhere.
@@ -129,6 +155,12 @@ impl Grants {
                     .chain(parts[root.names.len()..].iter().copied())
                     .collect();
                 return Access::Within(&root.known, rel);
+            }
+        }
+        for file in &self.files {
+            if parts.len() == file.names.len() && same(&file.names) {
+                let rel = file.below.iter().map(String::as_str).collect();
+                return Access::File(&file.known, rel);
             }
         }
         Access::Refused
@@ -275,6 +307,7 @@ impl HostApi for GuardedHost<'_> {
         }
         match self.access(path)? {
             Access::Within(root, rel) => self.within(self.inner.stat_within(root, &rel)),
+            Access::File(root, rel) => self.within(self.inner.stat_single_file_within(root, &rel)),
             _ => self.inner.stat(path),
         }
     }
@@ -285,6 +318,8 @@ impl HostApi for GuardedHost<'_> {
             Access::Within(root, rel) => {
                 self.within(self.inner.list_dir_within(root, &rel, max_entries))
             }
+            // A granted file is read, never listed.
+            Access::File(..) => self.refuse(Refused::Path),
             _ => self.inner.list_dir(dir, max_entries),
         }
     }
@@ -296,6 +331,9 @@ impl HostApi for GuardedHost<'_> {
         match self.access(path)? {
             Access::Within(root, rel) => {
                 self.within(self.inner.read_file_within(root, &rel, max_bytes))
+            }
+            Access::File(root, rel) => {
+                self.within(self.inner.read_single_file_within(root, &rel, max_bytes))
             }
             _ => self.inner.read_file(path, max_bytes),
         }
@@ -591,6 +629,146 @@ mod tests {
             guarded.read_file(&path(r"C:\Other\y.dat"), 10),
             Err(HostError::NotAllowed)
         );
+    }
+
+    /// A made-up launcher folder where the install list sits next to what
+    /// must never be read: a login folder, a device file, a twin of the list.
+    fn launcher_host() -> FakeHost {
+        let mut host = host();
+        host.set_known_dir(KnownDir::LocalAppData, r"C:\Profile\u\Local");
+        let data = r"C:\Profile\u\Local\launcher";
+        host.add_file(&format!(r"{data}\installations.jsonl"), b"list".to_vec());
+        host.add_file(
+            &format!(r"{data}\installations.jsonl.evil"),
+            b"twin".to_vec(),
+        );
+        host.add_file(&format!(r"{data}\auth\token.json"), b"secret".to_vec());
+        host.add_file(&format!(r"{data}\device.json"), b"secret".to_vec());
+        host
+    }
+
+    fn list_grant() -> Permission {
+        Permission::ReadFiles {
+            files: vec![FolderRoot {
+                known: KnownDir::LocalAppData,
+                path: "launcher/installations.jsonl".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_file_grant_opens_exactly_that_file() {
+        let host = launcher_host();
+        let grants = Grants::resolve(&[list_grant()], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        let list = r"C:\Profile\u\Local\launcher\installations.jsonl";
+        assert_eq!(guarded.read_file(&path(list), 10).unwrap(), b"list");
+        assert_eq!(
+            guarded
+                .read_file(
+                    &path(r"c:/profile/u/local/LAUNCHER/Installations.JSONL"),
+                    10
+                )
+                .unwrap(),
+            b"list",
+            "Windows spells names without case; the grant's own names are walked"
+        );
+        assert_eq!(guarded.stat(&path(list)).unwrap().size, 4);
+        // Never a listing, of the file or of its folder.
+        assert_eq!(
+            guarded.list_dir(&path(list), 10),
+            Err(HostError::NotAllowed)
+        );
+        for refused in [
+            r"C:\Profile\u\Local\launcher",
+            r"C:\Profile\u\Local\launcher\installations.jsonl.evil",
+            r"C:\Profile\u\Local\launcher\installations.jsonl\x",
+            r"C:\Profile\u\Local\launcher\auth\token.json",
+            r"C:\Profile\u\Local\launcher\device.json",
+            r"C:\Profile\u\Local\launcher\installations.jsonl:stream",
+            r"C:\Profile\u\Local\launcher\..\launcher\device.json",
+            r"\\server\share\launcher\installations.jsonl",
+        ] {
+            assert_eq!(
+                guarded.read_file(&path(refused), 10),
+                Err(HostError::NotAllowed),
+                "{refused}"
+            );
+            assert_eq!(
+                guarded.stat(&path(refused)),
+                Err(HostError::NotAllowed),
+                "{refused}"
+            );
+            assert_eq!(
+                guarded.list_dir(&path(refused), 10),
+                Err(HostError::NotAllowed),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            guarded.known_dir(KnownDir::LocalAppData),
+            Err(HostError::NotAllowed),
+            "known folders were not granted"
+        );
+    }
+
+    #[test]
+    fn a_link_in_place_of_a_granted_file_leads_nowhere() {
+        let mut host = launcher_host();
+        let list = r"C:\Profile\u\Local\launcher\installations.jsonl";
+        host.remove(list);
+        host.add_link(list, r"C:\Profile\u\Local\launcher\device.json");
+        let grants = Grants::resolve(&[list_grant()], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        assert_eq!(
+            guarded.read_file(&path(list), 10),
+            Err(HostError::InvalidPath)
+        );
+        assert_eq!(guarded.stat(&path(list)), Err(HostError::InvalidPath));
+        // A link on the way to it too.
+        let mut host = launcher_host();
+        host.remove(r"C:\Profile\u\Local\launcher");
+        host.add_file(r"C:\Other\installations.jsonl", b"elsewhere".to_vec());
+        host.add_link(r"C:\Profile\u\Local\launcher", r"C:\Other");
+        let grants = Grants::resolve(&[list_grant()], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        assert_eq!(
+            guarded.read_file(&path(list), 10),
+            Err(HostError::InvalidPath)
+        );
+    }
+
+    #[test]
+    fn a_file_grant_that_climbs_out_or_names_the_known_folder_allows_nothing() {
+        let host = launcher_host();
+        for rel in [
+            "",
+            ".",
+            "..",
+            "launcher/../launcher/device.json",
+            r"launcher\device.json",
+        ] {
+            let grants = Grants::resolve(
+                &[Permission::ReadFiles {
+                    files: vec![FolderRoot {
+                        known: KnownDir::LocalAppData,
+                        path: rel.into(),
+                    }],
+                }],
+                &host,
+            );
+            let guarded = GuardedHost::new(&host, &grants);
+            for asked in [
+                r"C:\Profile\u\Local",
+                r"C:\Profile\u\Local\launcher\device.json",
+            ] {
+                assert_eq!(
+                    guarded.read_file(&path(asked), 10),
+                    Err(HostError::NotAllowed),
+                    "{rel} {asked}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -58,10 +58,15 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0005_copy_remote_assets.sql"),
         rebuilds_tables: false,
     },
+    Migration {
+        version: 6,
+        sql: include_str!("../migrations/0006_copy_store_page.sql"),
+        rebuilds_tables: false,
+    },
 ];
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// `PRAGMA application_id` of an Asobia database: "ASOB".
 pub(crate) const APPLICATION_ID: i64 = 0x4153_4F42;

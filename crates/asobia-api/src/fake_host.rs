@@ -294,6 +294,26 @@ impl HostApi for FakeHost {
     ) -> Result<Vec<u8>, HostError> {
         self.read_file(&self.within(root, rel)?, max_bytes)
     }
+
+    // The fake has no hard links: one name is one file.
+    fn stat_single_file_within(&self, root: &HostPath, rel: &[&str]) -> Result<FsStat, HostError> {
+        if rel.is_empty() {
+            return Err(HostError::InvalidPath);
+        }
+        self.stat_within(root, rel)
+    }
+
+    fn read_single_file_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        if rel.is_empty() {
+            return Err(HostError::InvalidPath);
+        }
+        self.read_file_within(root, rel, max_bytes)
+    }
 }
 
 impl FakeHost {

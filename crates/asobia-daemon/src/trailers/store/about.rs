@@ -20,7 +20,7 @@
 //! sent. What the cache holds is plain text too: it is cut to its bounds
 //! again when read, because the file is the user's to change.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use asobia_net::{HttpsUrl, NetError};
@@ -30,6 +30,7 @@ use asobia_rpc::methods::tabs::AboutText;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::super::switch::Token;
 use super::media_list::{PictureId, PictureUrls, StoredMedia, media_of};
 use super::{STORE_HOST, StoreData, strict_appid, unix_now};
 use crate::plain_text::{
@@ -180,9 +181,13 @@ impl StoreData {
                 self.log.line("store data: held back by the rate limit");
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
-            let entry = self.ask_about(appid, language);
-            if self.keeps(entry.kind == Kind::Failed) {
-                self.keep_about(appid, language, &entry);
+            let token = self.token();
+            // Refused by the switch, before or after the answer came: nothing remembered.
+            let Some(entry) = self.ask_about(appid, language) else {
+                return Err(RpcError::new(codes::NET_UNAVAILABLE));
+            };
+            if !self.keep_about(token, appid, language, &entry) {
+                return Err(RpcError::new(codes::NET_UNAVAILABLE));
             }
             answer(&entry)
         })
@@ -239,20 +244,23 @@ impl StoreData {
         Ok(answer.media.movie_hls(n))
     }
 
-    fn ask_about(&self, appid: u32, language: &str) -> Entry {
+    /// The store's answer as an entry; `None` when the network switch refused it
+    /// (`net.switched_off`).
+    fn ask_about(&self, appid: u32, language: &str) -> Option<Entry> {
         let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&l={language}");
         let failed = |log: &crate::log::Log, key: &str| {
             log.line(&format!("store data: text request failed: {key}"));
             Entry::new(Kind::Failed, None, StoredMedia::default())
         };
         let Some(url) = HttpsUrl::new(&raw, &[STORE_HOST]) else {
-            return failed(&self.log, NetError::RefusedUrl.key());
+            return Some(failed(&self.log, NetError::RefusedUrl.key()));
         };
         let body = match self.fetch.get(&url, MAX_ANSWER_BYTES) {
             Ok(body) => body,
-            Err(e) => return failed(&self.log, e.key()),
+            Err(NetError::SwitchedOff) => return None,
+            Err(e) => return Some(failed(&self.log, e.key())),
         };
-        match about_of(&body, appid) {
+        Some(match about_of(&body, appid) {
             Some(Some((about, media))) => {
                 self.log.line("store data: text fetched");
                 Entry::new(Kind::Text, about, media)
@@ -262,7 +270,7 @@ impl StoreData {
                 Entry::new(Kind::Unknown, None, StoredMedia::default())
             }
             None => failed(&self.log, "store.unreadable_answer"),
-        }
+        })
     }
 
     fn about_path(&self, appid: u32, language: &str) -> Option<PathBuf> {
@@ -309,8 +317,15 @@ impl StoreData {
     /// Writes the entry whole (a new file renamed over the old one). A
     /// cache that cannot be written is skipped: the next lookup asks again,
     /// under the rate limit.
-    fn keep_about(&self, appid: u32, language: &'static str, entry: &Entry) {
-        {
+    /// False when the switch refused it (see `StoreData::keep_file`).
+    fn keep_about(
+        &self,
+        token: Option<Option<Token>>,
+        appid: u32,
+        language: &'static str,
+        entry: &Entry,
+    ) -> bool {
+        let remember = || {
             let mut memo = self.about_memo.lock().unwrap_or_else(|p| p.into_inner());
             // Bounded: a long session over a big library starts the memory
             // over instead of growing (the files still hold the answers).
@@ -318,23 +333,22 @@ impl StoreData {
                 memo.clear();
             }
             memo.insert((appid, language), entry.clone());
-        }
-        let Some(path) = self.about_path(appid, language) else {
-            return;
         };
-        let (Some(dir), Ok(text)) = (path.parent(), serde_json::to_vec(entry)) else {
-            return;
+        let path = self.about_path(appid, language);
+        let Some(dir) = path.as_deref().and_then(Path::parent) else {
+            return self.publish(token, remember);
         };
-        // Not a file that reading would refuse (the memory still answers).
-        if text.len() as u64 > MAX_CACHE_BYTES {
-            self.log
-                .line("store data: the text is too large for the cache");
-            return;
-        }
-        if super::write_whole(dir, &format!("{appid}-{language}.json"), &text).is_err() {
-            self.log
-                .line("store data: the text cache could not be written");
-        }
+        let text = serde_json::to_vec(entry).ok().filter(|text| {
+            // Not a file that reading would refuse (the memory still answers).
+            let fits = text.len() as u64 <= MAX_CACHE_BYTES;
+            if !fits {
+                self.log
+                    .line("store data: the text is too large for the cache");
+            }
+            fits
+        });
+        let name = format!("{appid}-{language}.json");
+        self.keep_file(token, dir, &name, text.as_deref(), remember)
     }
 }
 
@@ -736,7 +750,7 @@ mod tests {
         // Codex review, 02.12.2026: switched off between the caller's look and
         // the request, the refusal was kept as the store's failure for 10 min.
         let (dir, store, data) = setup();
-        let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let on = Arc::new(crate::trailers::switch::Switch::new(false));
         let data = data.with_switch(Arc::clone(&on));
         set(&store, "61", Err(NetError::Unreachable));
         assert!(ask(&data, "61", None).is_err());
@@ -746,7 +760,7 @@ mod tests {
                 .exists()
         );
         // On again: asked at once.
-        on.store(true, Ordering::Release);
+        on.set(true);
         set(&store, "61", Ok(answer_json(61)));
         assert!(ask(&data, "61", None).unwrap().is_some());
         // A failure while it is on is remembered as before.

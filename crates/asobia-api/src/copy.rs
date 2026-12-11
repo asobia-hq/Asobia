@@ -33,6 +33,13 @@ pub struct CopyRecord {
     /// provider that has none, and for an older plugin that never sends it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_assets: Vec<RemoteAsset>,
+    /// Where the store's public page of the game is found (Epic: the catalog
+    /// namespace and item of the install manifest). The daemon looks the page
+    /// up for the game page's About tab, under its own rules
+    /// (`docs/spec/providers.md`, "Store page"). `None` for a provider that has
+    /// none, and for an older plugin that never sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_page: Option<StorePageRef>,
     pub cloud: CloudInfo,
     pub flags: CopyFlags,
 }
@@ -151,6 +158,21 @@ pub struct RemoteAsset {
     pub height: Option<u32>,
 }
 
+/// The store's keys of a game's public page: the provider's word, checked
+/// again by the daemon before anything is asked (plain ids only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorePageRef {
+    /// The store's key of the product the page is about (Epic: `CatalogNamespace`).
+    pub namespace: String,
+    /// The store's id of this item (Epic: `CatalogItemId`), if known: tells two
+    /// games of one namespace apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    /// The store's name of the app (Epic: `AppName`), if known; the same use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+}
+
 /// What a local picture is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -265,9 +287,31 @@ mod tests {
             save_roots: SaveRoots::default(),
             local_assets: Vec::new(),
             remote_assets: Vec::new(),
+            store_page: None,
             cloud: CloudInfo::default(),
             flags: CopyFlags::default(),
         }
+    }
+
+    #[test]
+    fn the_store_page_goes_through_json_and_an_older_plugin_never_sends_it() {
+        let mut copy = bare();
+        let without = serde_json::to_string(&copy).unwrap();
+        assert!(!without.contains("store_page"), "{without}");
+        let back: CopyRecord = serde_json::from_str(&without).unwrap();
+        assert_eq!(back.store_page, None);
+        copy.store_page = Some(StorePageRef {
+            namespace: "ns".into(),
+            item_id: Some("item".into()),
+            app_name: None,
+        });
+        let text = serde_json::to_string(&copy).unwrap();
+        assert!(
+            text.contains(r#""store_page":{"namespace":"ns","item_id":"item"}"#),
+            "{text}"
+        );
+        let back: CopyRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, copy);
     }
 
     #[test]

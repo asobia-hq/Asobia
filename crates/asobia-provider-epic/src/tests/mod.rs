@@ -18,6 +18,7 @@ mod hostile;
 mod launch_tests;
 mod loop_test;
 mod scan_tests;
+mod v2_tests;
 
 use asobia_api::fake_host::FakeHost;
 use asobia_api::{HostOs, KnownDir};

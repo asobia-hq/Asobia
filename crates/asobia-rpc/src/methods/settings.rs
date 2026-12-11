@@ -19,6 +19,8 @@
 //! | `library.hidden_accounts` | account keys | `[]` | the window's library: games only these accounts have are hidden; they and their hours are left out of a game's total and ledger |
 //! | `trailers.play` | bool | `true` | the window |
 //! | `trailers.sound` | bool | `false` | the window (trailers are silent for now) |
+//! | `trailers.volume` | whole number 0 to 100 | `100` | the window: the media viewer's trailer volume, in percent, kept from one trailer and one run to the next |
+//! | `trailers.muted` | bool | `false` | the window: the media viewer's trailer sound switched off |
 //! | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` asks the network for nothing |
 //! | `trailers.quality` | `"480"`, `"720"`, `"1080"` | `"720"` | the daemon (1.10): the tallest trailer picture taken, for the hero, the cards and the mosaic, and where the media viewer starts |
 //! | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode |
@@ -91,6 +93,8 @@ pub mod keys {
     pub const HIDDEN_ACCOUNTS: &str = "library.hidden_accounts";
     pub const TRAILERS_PLAY: &str = "trailers.play";
     pub const TRAILERS_SOUND: &str = "trailers.sound";
+    pub const TRAILERS_VOLUME: &str = "trailers.volume";
+    pub const TRAILERS_MUTED: &str = "trailers.muted";
     pub const TRAILERS_DOWNLOAD: &str = "trailers.download";
     pub const TRAILERS_QUALITY: &str = "trailers.quality";
     pub const PLAY_QUIET_STEAM: &str = "play.quiet_steam";
@@ -113,6 +117,10 @@ pub enum Kind {
     /// A colour seed, `#rrggbb`, the window builds its scheme from.
     Seed {
         default: &'static str,
+    },
+    /// A whole number from 0 to 100.
+    Percent {
+        default: u8,
     },
     /// A list of store account keys (`GameAccount::key`), at most
     /// [`MAX_ACCOUNT_KEYS`]; empty by default.
@@ -188,6 +196,14 @@ pub const SETTINGS: &[Spec] = &[
         kind: Kind::Bool { default: false },
     },
     Spec {
+        key: keys::TRAILERS_VOLUME,
+        kind: Kind::Percent { default: 100 },
+    },
+    Spec {
+        key: keys::TRAILERS_MUTED,
+        kind: Kind::Bool { default: false },
+    },
+    Spec {
         key: keys::TRAILERS_DOWNLOAD,
         kind: Kind::Bool { default: true },
     },
@@ -238,6 +254,7 @@ impl Spec {
             Kind::Bool { default } => Value::Bool(default),
             Kind::Choice { default, .. } => Value::String(default.to_owned()),
             Kind::Seed { default } => Value::String(default.to_owned()),
+            Kind::Percent { default } => Value::from(default),
             Kind::AccountKeys => Value::Array(Vec::new()),
         }
     }
@@ -257,6 +274,11 @@ impl Spec {
                     return None;
                 }
                 Some(Value::String(format!("#{}", hex.to_ascii_lowercase())))
+            }
+            // A whole number (`50`, also written `50.0`), nothing else.
+            (Kind::Percent { .. }, Value::Number(n)) => {
+                let f = n.as_f64()?;
+                (f.fract() == 0.0 && (0.0..=100.0).contains(&f)).then(|| Value::from(f as u8))
             }
             (Kind::AccountKeys, Value::Array(items)) if items.len() <= MAX_ACCOUNT_KEYS => {
                 let mut keys = items
@@ -364,6 +386,35 @@ mod tests {
         let spec = spec(keys::TRAILERS_QUALITY).unwrap();
         assert_eq!(spec.read(Some(&json!("2160"))), json!("720"));
         assert_eq!(spec.read(None), json!("720"));
+    }
+
+    #[test]
+    fn the_trailer_volume_is_a_whole_percent() {
+        for (ok, stored) in [
+            (json!(0), json!(0)),
+            (json!(35), json!(35)),
+            (json!(100), json!(100)),
+            (json!(60.0), json!(60)),
+        ] {
+            assert_eq!(check("trailers.volume", &ok).unwrap(), stored, "{ok}");
+        }
+        for bad in [
+            json!(-1),
+            json!(101),
+            json!(33.5),
+            json!("50"),
+            json!(true),
+            json!(null),
+            json!(1e300),
+        ] {
+            let err = check("trailers.volume", &bad).unwrap_err();
+            assert_eq!(err.kind, "settings.invalid_value", "{bad}");
+        }
+        let spec = spec(keys::TRAILERS_VOLUME).unwrap();
+        assert_eq!(spec.read(None), json!(100));
+        assert_eq!(spec.read(Some(&json!(250))), json!(100));
+        assert_eq!(check("trailers.muted", &json!(true)).unwrap(), json!(true));
+        assert!(check("trailers.muted", &json!(1)).is_err());
     }
 
     #[test]

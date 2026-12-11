@@ -34,8 +34,11 @@ use crate::item::InstalledGame;
 const START_TIMEOUT_SECS: u32 = 300;
 
 /// The launcher's program, relative to its folder (`Epic Games\Launcher`).
-/// The 64-bit build first; older installs only have the 32-bit one.
-const LAUNCHER_PROGRAMS: [&str; 2] = [
+/// The new launcher (v2) keeps it right in that folder, under the user's
+/// local application data; the old one under `Portal\Binaries`, the 64-bit
+/// build first (older installs only have the 32-bit one).
+const LAUNCHER_PROGRAMS: [&str; 3] = [
+    "EpicGamesLauncher.exe",
     "Portal/Binaries/Win64/EpicGamesLauncher.exe",
     "Portal/Binaries/Win32/EpicGamesLauncher.exe",
 ];
@@ -124,8 +127,12 @@ pub(crate) fn launch_command(
 }
 
 /// The launcher's program: in the folder the user chose, or in the usual
-/// places under `Program Files`.
-fn find_launcher(host: &dyn HostApi, config: &EpicConfig) -> Result<HostPath, ProviderError> {
+/// places: the new launcher's under the user's local application data
+/// first, then the old one's under `Program Files (x86)` and `Program Files`.
+pub(crate) fn find_launcher(
+    host: &dyn HostApi,
+    config: &EpicConfig,
+) -> Result<HostPath, ProviderError> {
     if host.os() != HostOs::Windows {
         return Err(ProviderError::Unsupported);
     }
@@ -133,7 +140,11 @@ fn find_launcher(host: &dyn HostApi, config: &EpicConfig) -> Result<HostPath, Pr
     if let Some(chosen) = &config.launcher_dir {
         folders.push(chosen.clone());
     } else {
-        for which in [KnownDir::ProgramFilesX86, KnownDir::ProgramFiles] {
+        for which in [
+            KnownDir::LocalAppData,
+            KnownDir::ProgramFilesX86,
+            KnownDir::ProgramFiles,
+        ] {
             match host.known_dir(which) {
                 Ok(dir) => folders.push(dir.join("Epic Games/Launcher")),
                 Err(HostError::NotSupported | HostError::NotFound) => {}

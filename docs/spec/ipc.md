@@ -491,7 +491,7 @@ client does not know read as `unknown`.
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
-| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no Steam copy), `net.unavailable`, `net.rate_limited` |
+| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no store page: neither a Steam copy nor an Epic copy whose page is known), `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params`; the job fails with (1.7) `saves.no_saves_found` when no save file is there, or `saves.scan_incomplete` when none was found but not every place could be looked at |
@@ -880,8 +880,10 @@ with).
   file manager; the daemon logs that a folder was opened, never which.
 
 **About a game** (1.7, feature `about`). `game.about` gives a Steam game's
-store text for the game page's About tab. Only for a game with a Steam copy
-(the app id is the copy's); any other game answers `{}` (no `about`).
+store text for the game page's About tab. For a game with a Steam copy (the
+app id is the copy's) it is Steam's store, as below; for a game with an Epic
+copy and no Steam copy it is the Epic store's page (**Epic store page**,
+below), in the same answer; any other game answers `{}` (no `about`).
 
 1. **The request.** `https://store.steampowered.com/api/appdetails?appids=<id>&l=<language>`
    (no key, no cookies), through the same network module, pinned host,
@@ -966,7 +968,8 @@ turns an id into a local file the window only reads.
    (a screenshot) and `t<n>` (a movie's still; it has one size, `thumb` and
    `full` give the same picture) and nothing else: a sign, a leading zero, a
    path, a URL are `rpc.invalid_params`, as is an id the game's answer does
-   not list, and a game with no Steam copy. `lang` is the tag `game.about`
+   not list, and a game with no store page (for an Epic game: **Epic store
+   page**, below). `lang` is the tag `game.about`
    was asked with; it only picks which stored answer is looked in (the
    ids are the same in every language), and a missing one reads as English.
    If that answer is not in the cache, it is asked for as `game.about` does.
@@ -1033,6 +1036,159 @@ turns an id into a local file the window only reads.
    like the other store caches.
 5. **The log** gets no game, no id and no URL, only words such as
    `media.not_a_picture`.
+
+**Epic store page** (no new protocol: the same methods and answers). A game
+with an Epic copy and no Steam copy gets its About tab and its logo from the
+Epic store's public content API, which needs no sign-in. A game with a Steam
+copy keeps Steam's, unchanged. The API is not an official one: an answer of
+an unexpected shape is "nothing to show" (an empty About, asked again after
+10 minutes), a failure of the network `net.unavailable` (also remembered 10
+minutes), never a broken page.
+The store's GraphQL is behind a bot check and is never used, nor worked
+around.
+
+1. **Which page.** The Epic copy's store page keys (`providers.md`, "Store
+   page": the manifest's namespace, item id and app name). The store's map
+   of namespaces to products,
+   `GET https://store-content-ipv4.ak.epicgames.com/api/content/productmapping`
+   (some 70 KB, at most 1 MiB read, only plain entries kept; its file is
+   bounded by the same size plus 4 KiB when written and when read, so what
+   is written reads back), names the product; its page is
+   `GET https://store-content-ipv4.ak.epicgames.com/api/<locale>/content/products/<product>`
+   (at most 2 MiB). `lang` picks the locale through the same reading as
+   Steam's language: `ru`, `de`, `fr`, `ja`, `ko`, `zh-CN`, `zh-Hant`,
+   `es-ES`, `es-MX` (the Latin American regions), `pt-BR` (every `pt`),
+   else `en-US`. The tag itself never goes into the URL.
+2. **This game's page only.** The answer's entry whose `_slug` is `home`
+   (not always the first). The answer names its namespace at its top, and
+   the page's `item` may name a namespace, a catalog id and an app name
+   (often all empty): an answer or page that names another namespace, or a
+   page that names an item id or an app name of which neither is the copy's,
+   is another game's (one namespace may hold several games) and nothing is
+   shown. A page that names neither is taken on the namespace. One of these
+   fields of another type than text (or an `item` that is no object) is
+   taken as naming another game, never as missing; `null` and `""` are
+   missing.
+3. **The text.** `about.shortDescription` (else `about.description`, whose
+   Markdown is made plain: headings lose their `#`, a link keeps its text, a
+   picture goes) is the `description`; `meta.developer` and
+   `meta.publisher` (else `about.developerAttribution` and
+   `publisherAttribution`) the lists; `meta.releaseDate` as `YYYY-MM-DD`
+   (else `meta.customReleaseDate`) the `release`; `requirements.systems`,
+   the `Windows` entry, gives `requirements_min` and `requirements_rec` as
+   "Label: value" lines. `meta.tags` are the store's machine words in every
+   language (`OPEN_WORLD`): they become `genres` ("Open World") in English
+   only. Everything goes through the same plain text and bounds as Steam's
+   text.
+4. **Screenshots.** `gallery.galleryImages[].src`, then the stills of the
+   carousel's videos (the `thumbnail` output of the video's recipes, a JSON
+   text inside the answer, read only up to 64 KiB) or the carousel item's own
+   picture, each URL once, at most 30, in that order. The id `s<n>` is made
+   from the picture's URL (`n` is the first eight bytes of its BLAKE3, a
+   `u64` in plain digits, up to 20 of them), so an
+   id names the same picture also after the page changed (a picture the
+   store put in front moves no other id), and an id whose picture left the
+   page is `rpc.invalid_params`. An answer that names an identity field
+   (the namespaces, the item id, the app name) that is not a plain id is
+   another game's page whatever the other fields say. (Steam's ids are the store's own numbers,
+   which in practice count from 0 in the answer's order: the same change on
+   Steam's side would move them; not changed here.) `w` and `h` come from
+   the file name (`...-1920x1080-....jpg`). Only `https` URLs on
+   `cdn2.unrealengine.com` with no query are kept. `game.media` gives the
+   full picture, or for `thumb` the store host's own resize of it
+   (`?resize=1&w=640&quality=medium`, some 30 to 60 KB), with the loader,
+   checks and limits of Steam's pictures, in `cache/epic-media/` (and the
+   size rule of the store media: 4096 pixels a side, 16 million in all).
+5. **No trailers.** The page lists videos (`video-hls` with an HLS
+   playlist on `media-cdn.epicgames.com` for newer games, only media ids
+   for older ones), but Epic's HLS is MPEG-TS pieces cut out of one file by
+   byte ranges (`EXT-X-BYTERANGE`), and its master lists an audio-only
+   variant and I-frame playlists. The trailer download takes fragmented MP4
+   pieces at URLs of their own and refuses byte ranges on purpose, and the
+   network module makes no ranged request. So `game.about` lists no movie
+   for such a game, `game.trailer` gives no trailer, and a movie id is
+   `rpc.invalid_params`; the videos' stills are among the screenshots.
+6. **The logo.** `hero.logoImage.src` (same host rule), unless its file name
+   says it is about square (many pages put a square icon there: `-400x400-`),
+   and never when the picture's own header says so once it is downloaded: a
+   logo is at least 1.3 times as wide as tall. `game.get` gives it as `logo`
+   when the copies have none, only once it is in the cache: `game.get` never
+   waits for the network. When it is not there (and the switch is on), the
+   page and the picture are fetched in the background, and the next
+   `game.get` (the next opening of the page) has it. The page looked in is
+   any already kept for the product, in the language the window last asked
+   `game.about` in first, then English, then the others (a language with no
+   page, a page without a logo or a failure does not end the search); with
+   none, it is
+   fetched in that last language (kept across runs in
+   `cache/epic-store/last-locale.txt`, English before the first ask). The
+   background work is one worker with a line of at most 64 namespaces (one
+   entry each; more asks are dropped and come again with the next
+   `game.get`), so a cold cache over a big library makes one thread, not one
+   per game. A logo held back by the rate limit goes to the back of the line
+   with a time one step of the limit later while the others go on (a try
+   the limit held back never reached the network and is not counted; a logo
+   waits at most twice the time the limit takes for a full line, some 3
+   minutes); the worker sleeps only when no job's time has come.
+7. **Limits and cache.** The same network switch, a rate limit of its own
+   (a burst of 4, then one every 1.5 s), one request per thing asked at a
+   time. `cache/epic-store/<product>-<locale>.json` is used for 14 days (a
+   product with no page or nothing to show 1 day, a 404 too); kept in memory
+   too once read. An answer of another shape or a failure is remembered 10
+   minutes in memory only, never on disk (a file of an older build that
+   records one is not read).
+   `cache/epic-store/productmapping.json` is the last map fetched whole:
+   asked for again after a day, but never replaced by a failure: while a
+   new one cannot be had (the switch off, a failure remembered 10 minutes in
+   memory, the rate limit, an answer with no product in it, such as
+   `{"error": true, ...}` with a 200) the last good map, of any age, still
+   names the products. Every file is checked again when read. The folder is opened by
+   handle, `cache` and `epic-store` each refused when a link or junction,
+   and every read, draft, rename and delete goes relative to it (as
+   `cache/steam-media`). It holds at most 1024 answers and 16 MiB: at start
+   and every 64 writes, answers older than 15 days and dead drafts go, then
+   the oldest answers while over (the map and the language file stay). Only
+   the daemon's names are deleted (`<product>-<locale>.json` with one of the
+   locales above, the map, the language file, their drafts), and a trim and
+   a write never run at once. A folder with more than 8192 entries (someone
+   else's files) takes no new page until a trim can list it whole again
+   (looked at again before a new page, at most once a minute; a folder that
+   is gone is empty again). A page kept in memory while the folder took
+   none is written once it takes pages again (at its next answer from
+   memory). A trim deletes a file only when it is still the one it listed
+   (same size, and the same time to the whole second, the finest a listing
+   gives on every system), under the lock a rename takes, one file at a
+   time. A draft keeps the folder it was written in: its rename and its
+   removal never open the folder by path again.
+   With the switch off only what is in the cache is given (`game.about`:
+   else `{}`; `game.media`: else `net.unavailable`), and nothing is asked.
+   **The switch is one word** (on or off, and how often it was turned), so
+   it is never read halfway through a turn. Every download behind it
+   (Steam's text and movie lists, Steam's, Epic's and the stores' pictures,
+   trailers, Epic's pages and map) takes the switch's state when it starts,
+   and puts what it brought in place (a rename into a cache, a cache entry,
+   a trailer's whole entry) only under the lock every turn takes, and only
+   when the switch was not turned since: a turn waits for a publication under
+   way, and one that came first refuses it (`net.switched_off`, never
+   remembered as a failure of the source, and the answer is not given out
+   either: the caller answers from the cache). Under the lock only the
+   memory and the rename run: drafts are written before, trims after, a
+   draft that did not land is removed after, the lock a trim's deletion
+   takes (Epic's pages) is taken before the switch's, and a rename that
+   must wait for a reader takes the lock for each try alone. One state is
+   taken for a whole trailer: each of its requests goes out under that
+   state (never under one the switch came to later, off and on again) and
+   each piece put where playback sees it checks it, so a turn between two
+   pieces stops the download. A streamed body
+   is also cut at its next piece after a turn; a buffered answer (the JSON,
+   whole-request deadline 10 s) is not cut, only thrown away. A lookup the
+   switch was turned under answers from the cache, as when it is off, also
+   after a quick off and on. The log names no game, product, URL or text.
+8. **Not in the trailers' cache figures.** `cache/epic-media/` (256 MiB at
+   most, trimmed by itself) is, like `cache/steam-media/`, a store picture
+   cache: `trailers.cache.get` does not count it and `trailers.cache.clear`
+   does not empty it (the window says "downloaded trailers" there, and the
+   pictures may be on screen).
 
 **Trailer quality** (1.10, feature `trailer_quality`). The quality is
 the tallest picture the daemon takes: `"480"`, `"720"` or `"1080"` lines.
@@ -1170,6 +1326,8 @@ table in code with each key's type, default and allowed values):
 | `library.hidden_accounts` | store account keys (`GameAccount.key`), at most 64 | `[]` | the window's library: a game that only hidden accounts have is not shown; the daemon also leaves their hours out of a game's `playtime_s` (and drops them from `accounts`), and builds the listing again on `settings.set` of this key |
 | `trailers.play` | bool | `true` | the window |
 | `trailers.sound` | bool | `false` | the window (trailers stay silent for now) |
+| `trailers.volume` | a whole number from 0 to 100 (`60.0` is stored as `60`) | `100` | the window: the media viewer's trailer volume in percent, the same for every trailer and kept between runs (a daemon older than this key refuses it, and the window goes back to the default, as for any refused change) |
+| `trailers.muted` | bool | `false` | the window: the media viewer's trailer sound switched off (the volume stays for when it is on again) |
 | `trailers.quality` | `"480"`, `"720"`, `"1080"` (1.10) | `"720"` | the daemon: the tallest trailer picture it takes, for the hero, the cards and the mosaic's previews, and where the media viewer starts; `game.trailer`'s own `quality` wins for that request (the viewer's switch) |
 | `trailers.download` | bool | `true` | the daemon: off, `game.trailer` answers only from the cache (a trailer downloaded whole before still plays, found by the URL a fresh store answer names or, once the answer has expired, by the file the request (game, movie, language, quality) was last bound to; anything else is `{}`, and a download under way is never handed out, neither as a partial file nor as `pending`; with a `movie`, anything else is `net.unavailable`) without asking the network, and a download under way stops at its next request (its views get their end); the window stops following downloads, as when a page closes |
 | `play.quiet_steam` | bool | `true` | the daemon: while a game runs, Steam's helper processes run in efficiency mode and are put back afterwards (`docs/spec/launch.md`, "Keeping Steam quiet"); off puts them back at once |

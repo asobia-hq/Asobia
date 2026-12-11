@@ -94,6 +94,7 @@ use asobia_platform::plain_dir::{EntryKind, PlainDir, PlainDirError};
 
 use super::cache_files::{self, Rule};
 use super::hls::{self, HlsError};
+use super::switch::{Bound, Switch, Token};
 
 pub(super) mod mp4;
 mod views;
@@ -473,6 +474,10 @@ pub struct MediaCache {
     /// the store's answer gone a request still finds the file it is bound to, whichever game
     /// or language downloaded it first.
     bindings: Mutex<Option<std::collections::BTreeMap<String, String>>>,
+    /// The network switch the fetcher is behind: a whole trailer is committed only when the
+    /// switch stayed on and untouched since its download started (`switch.rs`; one token for
+    /// every piece, so a turn between two pieces is seen). `None`: no switch (tests).
+    switch: Option<Arc<Switch>>,
 }
 
 impl MediaCache {
@@ -487,7 +492,14 @@ impl MediaCache {
             rate: Mutex::new(None),
             verified: Mutex::new(std::collections::HashSet::new()),
             bindings: Mutex::new(None),
+            switch: None,
         }
+    }
+
+    /// The network switch the fetcher is behind (see the field).
+    pub fn with_switch(mut self, switch: Arc<Switch>) -> Self {
+        self.switch = Some(switch);
+        self
     }
 
     pub(super) fn data_dir(&self) -> &Path {
@@ -801,7 +813,10 @@ impl MediaCache {
 
     /// [`MediaCache::download`] of the store's movie `movie` of `appid` (`None`: the game's
     /// own trailer) for `quality`: the entry remembers both, so it replaces only an older
-    /// entry of the same movie in the same quality.
+    /// entry of the same movie in the same quality. With a switch ([`MediaCache::with_switch`])
+    /// every request goes through `fetch` bound to the token the download began with, so
+    /// `fetch` is the network itself, not a gate that takes the switch's state anew for each
+    /// request (`Trailers` passes its ungated fetch).
     pub fn download_movie(
         &self,
         fetch: &dyn Fetch,
@@ -811,6 +826,11 @@ impl MediaCache {
         source: &HttpsUrl,
         hosts: &[&str],
     ) -> Result<PathBuf, MediaError> {
+        let token = match self.switch.as_ref().map(|s| s.token()) {
+            Some(None) => return Err(MediaError::Net(NetError::SwitchedOff)),
+            Some(Some(token)) => Some(token),
+            None => None,
+        };
         let root = cache_files::make_root(&self.data_dir).map_err(|e| match e {
             PlainDirError::Link => MediaError::RootLink,
             _ => MediaError::Io,
@@ -829,7 +849,17 @@ impl MediaCache {
         let max_bandwidth =
             link_rate.map_or(hls::bandwidth_ceiling(quality), |r| (r * 8.0 * 0.8) as u64);
         let started = Instant::now();
+        let guard = self.switch.as_deref().zip(token);
+        // Every request under the download's own token, checked as it goes out: a turn while
+        // a piece's draft was made (off and on again) never lets the next request out under
+        // the new state (Codex review 3).
+        let bound = guard.map(|(switch, token)| Bound::new(fetch, switch, token));
+        let fetch: &dyn Fetch = match &bound {
+            Some(bound) => bound,
+            None => fetch,
+        };
         let mut download = Download {
+            guard,
             fetch,
             hosts,
             caps: &self.caps,
@@ -839,9 +869,11 @@ impl MediaCache {
             max_bandwidth,
             quality,
         };
+        // Every file, the pieces live playback sees and the final entry, is put in place only
+        // while the switch was not turned since the download began (Codex review).
         let result = download
             .run(source)
-            .and_then(|entry| commit(&live.folder, &Entry { movie, ..entry }));
+            .and_then(|entry| commit(&live.folder, &Entry { movie, ..entry }, guard));
         let fetched = download.total;
         live.lock().ended = true;
         // Every view gets its end: a window playing one plays to the end of
@@ -1200,15 +1232,31 @@ pub(super) fn classify(name: &str) -> Folder {
 
 /// Writes the whole entry's playlists, then `entry.json`: from then on it
 /// is complete.
-fn commit(dir: &PlainDir, entry: &Entry) -> Result<(), MediaError> {
+fn commit(dir: &PlainDir, entry: &Entry, guard: Guard<'_>) -> Result<(), MediaError> {
     for (name, text) in entry.playlists() {
-        write_whole(dir, &name, text.as_bytes(), FINAL_PATIENCE)?;
+        write_whole_guarded(dir, &name, text.as_bytes(), FINAL_PATIENCE, guard)?;
     }
     let json = serde_json::to_vec(entry).map_err(|_| MediaError::Io)?;
-    write_whole(dir, ENTRY_FILE, &json, FINAL_PATIENCE)
+    write_whole_guarded(dir, ENTRY_FILE, &json, FINAL_PATIENCE, guard)
+}
+
+/// The network switch and the token a download began with: its requests go out, and its
+/// files are put in place, only while the switch was not turned since (`switch.rs`). Each
+/// rename takes the switch's lock for itself alone, never the waits between tries.
+type Guard<'a> = Option<(&'a Switch, Token)>;
+
+/// `Err(net.switched_off)` once the switch was turned since the guard's token.
+fn still_on(guard: Guard<'_>) -> Result<(), MediaError> {
+    match guard {
+        Some((switch, token)) if !switch.still(token) => {
+            Err(MediaError::Net(NetError::SwitchedOff))
+        }
+        _ => Ok(()),
+    }
 }
 
 struct Download<'a> {
+    guard: Guard<'a>,
     fetch: &'a dyn Fetch,
     hosts: &'a [&'a str],
     caps: &'a Caps,
@@ -1373,6 +1421,7 @@ impl Download<'_> {
 
     fn text(&mut self, url: &HttpsUrl) -> Result<Vec<u8>, MediaError> {
         self.in_time()?;
+        still_on(self.guard)?;
         self.fetch
             .get(url, hls::MAX_PLAYLIST_BYTES)
             .map_err(MediaError::Net)
@@ -1411,6 +1460,7 @@ impl Download<'_> {
         init: Option<&[&[u8; 4]]>,
     ) -> Result<u64, MediaError> {
         self.in_time()?;
+        still_on(self.guard)?;
         let left = self
             .caps
             .trailer_limit(self.quality)
@@ -1468,7 +1518,7 @@ impl Download<'_> {
                 return Err(e);
             }
         };
-        replace(folder, &draft, name, REWRITE_PATIENCE)?;
+        replace_guarded(folder, &draft, name, REWRITE_PATIENCE, self.guard)?;
         self.total += n;
         Ok(n)
     }
@@ -1557,6 +1607,17 @@ fn write_whole(
     bytes: &[u8],
     patience: Duration,
 ) -> Result<(), MediaError> {
+    write_whole_guarded(dir, name, bytes, patience, None)
+}
+
+/// [`write_whole`], put in place only under `guard` ([`Guard`]).
+fn write_whole_guarded(
+    dir: &PlainDir,
+    name: &str,
+    bytes: &[u8],
+    patience: Duration,
+    guard: Guard<'_>,
+) -> Result<(), MediaError> {
     let draft = draft_of(name);
     match dir.remove_file(&draft) {
         Ok(_) | Err(PlainDirError::NotFound) => {}
@@ -1570,17 +1631,36 @@ fn write_whole(
         let _ = dir.remove_file(&draft);
         return Err(e);
     }
-    replace(dir, &draft, name, patience)
+    replace_guarded(dir, &draft, name, patience, guard)
 }
 
 /// Renames `draft` over `name` in `dir`, trying again for up to `patience` while
 /// another program reads `name` (on Windows a file open for reading cannot
 /// be renamed over; the window's FFmpeg reads its playlists again and
 /// again). The draft is removed when it does not land.
-fn replace(dir: &PlainDir, draft: &str, name: &str, patience: Duration) -> Result<(), MediaError> {
+///
+/// Under `guard` each try takes the switch's lock for the rename alone and looks at the token
+/// again; a turn ends it with `net.switched_off` (the draft removed).
+fn replace_guarded(
+    dir: &PlainDir,
+    draft: &str,
+    name: &str,
+    patience: Duration,
+    guard: Guard<'_>,
+) -> Result<(), MediaError> {
     let started = Instant::now();
     loop {
-        if dir.rename_file(draft, name).is_ok() {
+        let renamed = match guard {
+            Some((switch, token)) => {
+                let Some(renamed) = switch.publish(token, || dir.rename_file(draft, name)) else {
+                    let _ = dir.remove_file(draft);
+                    return Err(MediaError::Net(NetError::SwitchedOff));
+                };
+                renamed.is_ok()
+            }
+            None => dir.rename_file(draft, name).is_ok(),
+        };
+        if renamed {
             return Ok(());
         }
         if started.elapsed() >= patience {
@@ -2154,6 +2234,42 @@ pub(crate) mod tests {
         }
         assert!(!names(&folder).iter().any(|n| n.ends_with(".draft")));
         playlists_name_only_local_files(&folder);
+    }
+
+    #[test]
+    fn a_download_asks_nothing_more_after_a_turn_though_the_switch_is_on_again() {
+        // Codex review 3: every request of a download is bound to the token it began with.
+        struct Turns {
+            cdn: FakeCdn,
+            switch: Arc<Switch>,
+        }
+        impl Fetch for Turns {
+            fn get(&self, url: &HttpsUrl, max: u64) -> Result<Vec<u8>, NetError> {
+                if url.as_str().contains("chunk-stream0-00001") {
+                    // Off and on again while the first piece comes.
+                    self.switch.set(false);
+                    self.switch.set(true);
+                }
+                self.cdn.get(url, max)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let switch = Arc::new(Switch::new(true));
+        let fetch = Turns {
+            cdn: FakeCdn::steam_with(4),
+            switch: Arc::clone(&switch),
+        };
+        let cache = cache(dir.path()).with_switch(Arc::clone(&switch));
+        assert_eq!(
+            cache.download(&fetch, 10, &master(), HOSTS),
+            Err(MediaError::Net(NetError::SwitchedOff))
+        );
+        assert!(switch.on());
+        assert_eq!(
+            *fetch.cdn.served.lock().unwrap(),
+            ["chunk-stream0-00001.m4s"],
+            "no piece asked for after the turn"
+        );
     }
 
     #[test]

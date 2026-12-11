@@ -158,6 +158,11 @@ Item {
         id: addGameWalk
         smoke: smoke
     }
+    // ASOBIA_PROBE=covers: covers at every screen scale, on the GPU.
+    SmokeCovers {
+        id: coversProbe
+        smoke: smoke
+    }
     // The game page's tabs (About, History, Saves), before that.
     SmokeTabs {
         id: tabsWalk
@@ -989,6 +994,8 @@ Item {
                 tabsShots.begin()
             if (smoke.probe === "layout")
                 layoutProbe.begin()
+            if (smoke.probe === "covers")
+                coversProbe.begin()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
             if (smoke.probe === "picker")
@@ -3861,7 +3868,8 @@ import Asobia.App
                 },
                 1200,
                 // An Epic game: its tall cover and its wide hero come as local files the daemon
-                // downloaded from the store's pictures (the window never goes to the network).
+                // downloaded from the store's pictures, and its logo from the Epic store page
+                // (the window never goes to the network).
                 () => { if (smoke.ordinary) shell.openDetail(shell.cardOf("epic-willowpass-5c0f3a9d1e2b4c67")) },
                 1500,
                 () => {
@@ -3869,10 +3877,11 @@ import Asobia.App
                         return
                     const d = detail
                     const cover = smoke.backend.gameCover("epic-willowpass-5c0f3a9d1e2b4c67")
-                    smoke.check("page of an Epic game: its cover is a local file and the hero art loads ("
+                    smoke.check("page of an Epic game: its cover is a local file, the hero art and the logo load ("
                                 + d.playButton.label + ")",
                                 cover.indexOf("file:") === 0 && cover.indexOf("epic-tall.png") > 0
-                                && d.detailsKnown && d.heroArt.status === Image.Ready && !d.logoImage.visible)
+                                && d.detailsKnown && d.heroArt.status === Image.Ready
+                                && d.logoImage.status === Image.Ready && d.logoImage.visible && !d.titleText.visible)
                     smoke.shot("-page-epic")
                     shell.closeDetail()
                 },

@@ -46,7 +46,7 @@ use asobia_rpc::{CallContext, Router, RpcError};
 
 use crate::install;
 use crate::launch::Launcher;
-use crate::library::{Library, View};
+use crate::library::{Library, StorePage, View};
 use crate::log::Log;
 use crate::manual::ManualGames;
 use crate::settings::Settings;
@@ -164,10 +164,27 @@ fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Ro
     router
         .method::<GameMedia, _>(move |params: GameMediaParams, ctx| {
             ready(&media_library, ctx)?;
-            let app = match media_library.steam_app(&params.game) {
-                Ok(Some(app)) => app,
-                // A game with no Steam copy has no store pictures.
-                Ok(None) => return Err(RpcError::new(codes::INVALID_PARAMS)),
+            let trailers = &media_services.trailers;
+            let cancelled = || ctx.is_cancelled();
+            let path = match media_library.store_page(&params.game) {
+                Ok(StorePage::Steam(app)) => trailers.media_of_steam_app(
+                    &app.appid,
+                    params.lang.as_deref(),
+                    &params.id,
+                    params.size,
+                    params.retry,
+                    &cancelled,
+                )?,
+                Ok(StorePage::Epic(page)) => trailers.epic().media(
+                    &page,
+                    params.lang.as_deref(),
+                    &params.id,
+                    params.size,
+                    params.retry,
+                    &cancelled,
+                )?,
+                // A game with no store page has no store pictures.
+                Ok(StorePage::None) => return Err(RpcError::new(codes::INVALID_PARAMS)),
                 Err(None) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
                 Err(Some(e)) => {
                     media_services
@@ -176,14 +193,6 @@ fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Ro
                     return Err(RpcError::internal());
                 }
             };
-            let path = media_services.trailers.media_of_steam_app(
-                &app.appid,
-                params.lang.as_deref(),
-                &params.id,
-                params.size,
-                params.retry,
-                &|| ctx.is_cancelled(),
-            )?;
             match path.to_str() {
                 Some(path) => Ok(GameMediaResult {
                     path: path.to_owned(),
@@ -214,13 +223,21 @@ fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Ro
         })
         .method::<GameAbout, _>(move |params: GameAboutParams, ctx| {
             ready(&about_library, ctx)?;
-            let answer = match about_library.steam_app(&params.game) {
-                Ok(Some(app)) => about_services.trailers.about_of_steam_app(
-                    &app.appid,
-                    params.lang.as_deref(),
-                    &|| ctx.is_cancelled(),
-                )?,
-                Ok(None) => Default::default(),
+            let trailers = &about_services.trailers;
+            let lang = params.lang.as_deref();
+            let cancelled = || ctx.is_cancelled();
+            let (about, screenshots, movies) = match about_library.store_page(&params.game) {
+                Ok(StorePage::Steam(app)) => {
+                    let answer = trailers.about_of_steam_app(&app.appid, lang, &cancelled)?;
+                    let (screenshots, movies) = answer.media.refs();
+                    (answer.about, screenshots, movies)
+                }
+                // The Epic store page lists no trailer the daemon can play (`trailers/epic.rs`).
+                Ok(StorePage::Epic(page)) => {
+                    let answer = trailers.epic().about(&page, lang, &cancelled)?;
+                    (answer.about, answer.screenshots, Vec::new())
+                }
+                Ok(StorePage::None) => Default::default(),
                 Err(None) => return Err(RpcError::new(codes::UNKNOWN_GAME)),
                 Err(Some(e)) => {
                     about_services
@@ -229,9 +246,8 @@ fn tab_methods(router: Router, library: Arc<Library>, services: &Services) -> Ro
                     return Err(RpcError::internal());
                 }
             };
-            let (screenshots, movies) = answer.media.refs();
             Ok(GameAboutResult {
-                about: answer.about,
+                about,
                 pending: false,
                 screenshots,
                 movies,

@@ -4,10 +4,20 @@
 //! no file is read.
 //!
 //! ```text
+//! v1 (the old launcher):
 //! Manifests/            the names of the `.item` files, sorted
 //!   <name>.item         its size and last change
 //! LauncherInstalled.dat its size and last change (or "not there")
+//!
+//! v2 (the new launcher):
+//! installations.jsonl   its size and last change (or "not there")
 //! ```
+//!
+//! For v2 only the install list counts. Its catalog cache is rewritten
+//! about every 30 minutes whatever happens, so counting it would rescan
+//! for nothing; a title or picture the cache gains shows at the next scan
+//! (the backstop's, at the latest). The layout's own word starts the hash,
+//! so the stamp moves when the new launcher replaces the old one.
 //!
 //! Times count to the nanosecond where the system keeps them. What a stamp
 //! still cannot see (a rewrite of the same size within the same instant, a
@@ -22,8 +32,17 @@ use asobia_api::{EntryKind, FsStat, HostApi, HostError, HostPath};
 
 use crate::limits::{MAX_DIR_ENTRIES, MAX_ITEMS};
 use crate::scan::{installed_list_file, is_item_name, manifests_dir};
+use crate::v2::LIST_FILE;
 
-/// The stamp of the Epic data folder `epic_root`.
+/// The stamp of the new launcher's data folder `root`.
+pub(crate) fn stamp_v2(host: &dyn HostApi, root: &HostPath) -> u64 {
+    let mut hash = Fnv::new();
+    hash.add(b"v2");
+    add_stat(&mut hash, host.stat(&root.join(LIST_FILE)));
+    hash.finish()
+}
+
+/// The stamp of the old launcher's data folder `epic_root`.
 pub(crate) fn stamp(host: &dyn HostApi, epic_root: &HostPath) -> u64 {
     let mut hash = Fnv::new();
     let dir = manifests_dir(epic_root);

@@ -68,6 +68,11 @@ pub enum NetError {
     /// file): the fault is this computer's, not the source's.
     #[error("net.sink")]
     Sink,
+    /// The caller's own network switch refused the request, or was turned off (or off and on
+    /// again) while it ran: nothing failed at the source, so it is never remembered as a
+    /// failure, and what came is thrown away.
+    #[error("net.switched_off")]
+    SwitchedOff,
 }
 
 impl NetError {
@@ -81,6 +86,7 @@ impl NetError {
             Self::Tls => "net.tls",
             Self::Failed => "net.failed",
             Self::Sink => "net.sink",
+            Self::SwitchedOff => "net.switched_off",
         }
     }
 }

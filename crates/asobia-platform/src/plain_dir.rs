@@ -174,6 +174,19 @@ impl PlainDir {
         self.inner.open_file(name)
     }
 
+    /// [`PlainDir::open_file`], and only when the file has no other name: a
+    /// hard link (one file under two names, which no link check sees, since
+    /// each name is as plain as the other) is refused as a link. For a grant
+    /// of one exact file: through a second name it could be any file of the
+    /// same volume. The count is read from the handle that was opened.
+    pub fn open_single_file(&self, name: &str) -> Result<std::fs::File, PlainDirError> {
+        let file = self.open_file(name)?;
+        if imp::link_count(&file)? != 1 {
+            return Err(PlainDirError::Link);
+        }
+        Ok(file)
+    }
+
     /// Renames the plain file `from` to `to` in this folder, replacing `to` when it is a
     /// plain file (a link or a folder at `to` is refused). A file another program holds
     /// open without allowing deletes at `to` is [`PlainDirError::InUse`].
@@ -302,6 +315,32 @@ mod imp {
             return Err(PlainDirError::WrongKind);
         }
         Ok(())
+    }
+
+    /// How many names the open file has (`FILE_STANDARD_INFO.NumberOfLinks`).
+    pub fn link_count(file: &std::fs::File) -> Result<u64, PlainDirError> {
+        use std::os::windows::io::AsRawHandle;
+        let mut info = FILE_STANDARD_INFO {
+            AllocationSize: 0,
+            EndOfFile: 0,
+            NumberOfLinks: 0,
+            DeletePending: false,
+            Directory: false,
+        };
+        // SAFETY: the file's own open handle (borrowed for the call) and a
+        // buffer of exactly the size given.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStandardInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(PlainDirError::Io);
+        }
+        Ok(u64::from(info.NumberOfLinks))
     }
 
     fn status_error(status: NTSTATUS) -> PlainDirError {
@@ -676,6 +715,14 @@ mod imp {
         fd: Fd,
     }
 
+    /// How many names the open file has (`st_nlink`).
+    pub fn link_count(file: &std::fs::File) -> Result<u64, PlainDirError> {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata()
+            .map(|meta| meta.nlink())
+            .map_err(|_| PlainDirError::Io)
+    }
+
     fn errno_error() -> PlainDirError {
         match std::io::Error::last_os_error().raw_os_error() {
             Some(libc::ENOENT) => PlainDirError::NotFound,
@@ -910,6 +957,36 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(path, vec![7u8; bytes]).unwrap();
+    }
+
+    #[test]
+    fn a_single_file_is_refused_when_it_has_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        put(&dir.path().join("secret.json"), 6);
+        put(&dir.path().join("plain.json"), 4);
+        std::fs::hard_link(
+            dir.path().join("secret.json"),
+            dir.path().join("list.jsonl"),
+        )
+        .unwrap();
+        let d = PlainDir::open_beneath(dir.path(), &[]).unwrap();
+        assert_eq!(
+            d.open_single_file("list.jsonl").err(),
+            Some(PlainDirError::Link)
+        );
+        assert_eq!(
+            d.open_single_file("secret.json").err(),
+            Some(PlainDirError::Link),
+            "both names of the file are refused"
+        );
+        assert!(d.open_single_file("plain.json").is_ok());
+        assert_eq!(
+            d.open_single_file("missing").err(),
+            Some(PlainDirError::NotFound)
+        );
+        // The other name gone: one name again.
+        std::fs::remove_file(dir.path().join("secret.json")).unwrap();
+        assert!(d.open_single_file("list.jsonl").is_ok());
     }
 
     #[test]

@@ -65,8 +65,11 @@ Item {
     // The smoke test and the probes: never a sound.
     property bool forceMute: false
     // The user's sound, kept by the viewer between trailers.
+    // The sound, as the viewer holds it: the controls never set these themselves, they say
+    // what the user picked (soundPicked) and the viewer hands it back.
     property bool muted: false
     property real volume: 1
+    signal soundPicked(bool muted, real volume)
     // The viewer's chrome: 1 shown, 0 hidden (the controls fade with it), and how far down the
     // controls have slid as it hides (px).
     property real chrome: 1
@@ -854,7 +857,7 @@ Item {
             tip: view.muted ? qsTrId("game.trailer.unmute")
                             //% "Sound off"
                             : qsTrId("game.trailer.mute")
-            onClicked: view.muted = !view.muted
+            onClicked: view.soundPicked(!view.muted, view.volume)
         }
         // The volume: click or drag; Left and Right in tenths.
         Item {
@@ -869,13 +872,13 @@ Item {
             Accessible.name: qsTrId("game.trailer.volume")
             Accessible.description: Math.round(view.volume * 100) + " %"
             function set(px) {
-                view.volume = Math.max(0, Math.min(1, px / width))
-                view.muted = view.volume <= 0
+                const v = Math.max(0, Math.min(1, px / width))
+                view.soundPicked(v <= 0, v)
             }
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
-                    view.volume = Math.max(0, Math.min(1, Math.round((view.volume + (event.key === Qt.Key_Left ? -0.1 : 0.1)) * 10) / 10))
-                    view.muted = view.volume <= 0
+                    const v = Math.max(0, Math.min(1, Math.round((view.volume + (event.key === Qt.Key_Left ? -0.1 : 0.1)) * 10) / 10))
+                    view.soundPicked(v <= 0, v)
                     event.accepted = true
                 }
             }

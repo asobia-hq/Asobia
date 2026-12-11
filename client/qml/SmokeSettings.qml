@@ -334,6 +334,49 @@ Item {
                 prefs.set("trailers.quality", "720")
             },
             300,
+            // ---- the trailers' volume: one for every trailer, kept by the daemon
+            () => {
+                const viewer = shell.mediaViewer
+                smoke.check("volume: the viewer starts at the setting's volume, sound on",
+                            prefs.values["trailers.volume"] === 100 && prefs.values["trailers.muted"] === false
+                            && viewer.volume === 1 && !viewer.muted)
+                s.savedCount = 0
+                // A drag of the volume bar, as a trailer's controls say it: many steps, one save
+                // once the hand rests (a change sent would be on its way at once: `pending`).
+                for (const v of [0.9, 0.7, 0.5, 0.35])
+                    viewer.pickSound(false, v)
+                viewer.pickSound(true, 0.35)
+                smoke.check("volume: nothing is sent while the hand moves",
+                            !(prefs.pending["trailers.volume"] > 0) && !(prefs.pending["trailers.muted"] > 0)
+                            && prefs.values["trailers.volume"] === 100)
+                // A settings value that arrives meanwhile does not undo the hand's.
+                prefs.takeDaemonValues(Object.assign({}, prefs.values, { "trailers.volume": 70 }), false)
+                smoke.check("volume: a settings value that arrives meanwhile does not undo the hand",
+                            viewer.volume === 0.35 && viewer.muted)
+            },
+            Theme.soundKeepDelay + 400,
+            () => {
+                const viewer = shell.mediaViewer
+                smoke.check("volume: kept once the hand rests (" + prefs.values["trailers.volume"] + ", "
+                            + s.savedCount + " saved)"
+                            + (daemonSettings ? ", and the daemon keeps it" : ""),
+                            prefs.values["trailers.volume"] === 35 && prefs.values["trailers.muted"] === true
+                            && viewer.volume === 0.35 && viewer.muted
+                            && (!daemonSettings || (s.savedCount === 2
+                                                      && prefs.confirmed["trailers.volume"] === 35
+                                                      && prefs.confirmed["trailers.muted"] === true)))
+                // A value from the settings (a reload, say) reaches the viewer.
+                prefs.set("trailers.volume", 80)
+                prefs.set("trailers.muted", false)
+            },
+            300,
+            () => {
+                const viewer = shell.mediaViewer
+                smoke.check("volume: the settings' value reaches the viewer",
+                            viewer.volume === 0.8 && !viewer.muted)
+                prefs.set("trailers.volume", 100)
+            },
+            300,
             // Back to the top for what follows.
             () => page.goToSection(0),
             900,

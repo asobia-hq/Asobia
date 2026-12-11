@@ -3,10 +3,12 @@
 //! Job Object on Windows), reading made-up Epic folders on disk through the
 //! daemon's real host and the permission check.
 //!
-//! The known folders (`ProgramData`, `Program Files`) are moved into a temp
-//! folder by a thin host around `LocalHost`, so the plugin finds the fake
-//! Epic exactly where it would find the real one, and the manifest's narrow
-//! grant (`ProgramData\Epic` to read, `stat` anywhere) is the one checked.
+//! The known folders (`ProgramData`, `Program Files`, the local application
+//! data) are moved into a temp folder by a thin host around `LocalHost`, so
+//! the plugin finds the fake Epic exactly where it would find the real one,
+//! old launcher or new, and the manifest's narrow grant (`ProgramData\Epic`
+//! to read; of the new launcher's folder only its list, catalog, old
+//! manifests and pictures; `stat` anywhere) is the one checked.
 //! A real Epic folder is never read, and nothing is ever started but the
 //! plugin itself.
 
@@ -53,6 +55,7 @@ impl MovedHost {
             KnownDir::ProgramData => "ProgramData",
             KnownDir::ProgramFiles => "Program Files",
             KnownDir::ProgramFilesX86 => "Program Files (x86)",
+            KnownDir::LocalAppData => "Local",
         })
     }
 }
@@ -94,6 +97,17 @@ impl HostApi for MovedHost {
         max_bytes: u64,
     ) -> Result<Vec<u8>, HostError> {
         self.inner.read_file_within(root, rel, max_bytes)
+    }
+    fn stat_single_file_within(&self, root: &HostPath, rel: &[&str]) -> Result<FsStat, HostError> {
+        self.inner.stat_single_file_within(root, rel)
+    }
+    fn read_single_file_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        self.inner.read_single_file_within(root, rel, max_bytes)
     }
 }
 
@@ -373,6 +387,7 @@ fn the_daemons_gate_admits_the_plugins_plan_as_it_builds_it_and_nothing_else() {
         None,
         Some(EpicConfig {
             data_dir: Some(text(&epic.data)),
+            v2_dir: None,
             launcher_dir: Some(text(&epic.launcher_dir)),
         }),
         LocalHost::new(),
@@ -442,4 +457,242 @@ fn the_daemons_gate_admits_the_plugins_plan_as_it_builds_it_and_nothing_else() {
         ),
     );
     assert_eq!(gate.still_holds(copy), Err("command"));
+}
+
+/// The new launcher (v2) under the moved local application data: one game,
+/// its catalog entry and cover, the launcher, and beside the install list
+/// what the plugin must never read (a login folder, a device file, a twin
+/// of the list).
+struct FakeEpicV2 {
+    _dir: tempfile::TempDir,
+    host: MovedHost,
+    data: PathBuf,
+    launcher: PathBuf,
+}
+
+const V2_NS: &str = "0123456789abcdef0123456789abcdef";
+const V2_ITEM: &str = "fedcba9876543210fedcba9876543210";
+const V2_COVER_MD5: &str = "00112233445566778899aabbccddeeff";
+
+fn fake_epic_v2() -> FakeEpicV2 {
+    let dir = tempfile::tempdir().unwrap();
+    let host = MovedHost {
+        inner: LocalHost::new(),
+        root: dir.path().to_path_buf(),
+    };
+    let local = host.known(KnownDir::LocalAppData);
+    let data = local.join("com.epicgames.eglv2");
+    let game = dir.path().join("Games").join("Thing");
+    std::fs::create_dir_all(&game).unwrap();
+    let header = serde_json::json!({"version": 1, "entries": 1});
+    let line = serde_json::json!({
+        "installationId": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1",
+        "complete": true,
+        "dir": game.to_str().unwrap(),
+        "platform": if asobia_platform::host_os() == HostOs::Windows { "Windows" } else { "Linux" },
+        "namespace": V2_NS,
+        "itemId": V2_ITEM,
+        "artifactId": "ThingApp",
+        "version": "1.0",
+        "launchExecutable": "Thing.exe",
+    });
+    write(
+        &data.join("installations.jsonl"),
+        format!("{header}\n{line}\n"),
+    );
+    let catalog = serde_json::json!({"schemaVersion": 1, "locale": "en-US", "items": {
+        V2_ITEM: {"cachedAt": 1, "expiresAt": 2, "item": {
+            "id": V2_ITEM, "namespace": V2_NS, "title": "Thing: The Game",
+            "categories": [{"path": "games"}], "mainGameItem": null,
+            "keyImages": [{"type": "DieselGameBoxTall",
+                           "url": "https://cdn1.epicgames.com/thing/tall.jpg",
+                           "md5": V2_COVER_MD5}]}}}});
+    write(
+        &data.join("cache/prod/catalog-cache.json"),
+        catalog.to_string(),
+    );
+    write(
+        &data.join("images").join(format!("{V2_COVER_MD5}.jpg")),
+        b"\xFF\xD8\xFF not really a picture",
+    );
+    write(&data.join("auth/token.json"), b"secret");
+    write(&data.join("device.json"), b"secret");
+    write(&data.join("installations.jsonl.evil"), b"twin");
+    let launcher = local
+        .join("Epic Games")
+        .join("Launcher")
+        .join("EpicGamesLauncher.exe");
+    write(&launcher, b"not the launcher");
+    FakeEpicV2 {
+        _dir: dir,
+        host,
+        data,
+        launcher,
+    }
+}
+
+#[test]
+fn the_plugin_reads_the_new_launcher_through_its_exact_grant() {
+    let epic = fake_epic_v2();
+    let logs = tempfile::tempdir().unwrap();
+    let (plugin, _log) = plugin(logs.path());
+    let inside = asobia_provider_epic::EpicProvider::default();
+    let host = &epic.host;
+    assert_eq!(plugin.health(host), inside.health(host));
+    let report = plugin.scan(host, &ScanRequest::default()).unwrap();
+    assert_eq!(
+        Ok(report.clone()),
+        inside.scan(host, &ScanRequest::default())
+    );
+    let ids: Vec<&str> = report
+        .copies
+        .iter()
+        .map(|c| c.external_id.0.as_str())
+        .collect();
+    assert_eq!(ids, ["ThingApp"]);
+    let game = &report.copies[0];
+    assert_eq!(game.title.as_deref(), Some("Thing: The Game"));
+    assert!(matches!(game.install, InstallState::Installed(_)));
+    assert_eq!(game.local_assets.len(), 1, "the launcher's own cover");
+    assert_eq!(game.remote_assets.len(), 1);
+    assert_eq!(plugin.change_stamp(host), inside.change_stamp(host));
+    if asobia_platform::host_os() == HostOs::Windows {
+        let plan = plugin.launch_plan(host, game).unwrap();
+        assert_eq!(Ok(plan.clone()), inside.launch_plan(host, game));
+        assert!(format!("{plan:?}").contains("com.epicgames.launcher://apps/"));
+    }
+    assert!(
+        !log_text(logs.path()).contains("refused"),
+        "{}",
+        log_text(logs.path())
+    );
+}
+
+#[test]
+fn the_plugin_cannot_reach_the_new_launchers_login_or_list_its_folder() {
+    let epic = fake_epic_v2();
+    let manifest = epic_manifest(&asobia_provider_epic::EpicProvider::default());
+    let grants = asobia_plugin::Grants::resolve(&manifest.permissions, &epic.host);
+    let guarded = asobia_plugin::GuardedHost::new(&epic.host, &grants);
+    let list = epic.data.join("installations.jsonl");
+    assert!(guarded.read_file(&text(&list), 10_000).is_ok());
+    assert!(guarded.stat(&text(&list)).is_ok());
+    assert_eq!(
+        guarded.list_dir(&text(&list), 10),
+        Err(HostError::NotAllowed)
+    );
+    for never in [
+        epic.data.join("auth/token.json"),
+        epic.data.join("device.json"),
+        epic.data.join("installations.jsonl.evil"),
+    ] {
+        assert_eq!(
+            guarded.read_file(&text(&never), 100),
+            Err(HostError::NotAllowed),
+            "{}",
+            never.display()
+        );
+    }
+    for folder in [
+        epic.data.clone(),
+        epic.data.join("auth"),
+        epic.data.join("cache"),
+    ] {
+        assert_eq!(
+            guarded.list_dir(&text(&folder), 100),
+            Err(HostError::NotAllowed),
+            "{}",
+            folder.display()
+        );
+    }
+    assert_eq!(
+        guarded.read_file(&text(&epic.launcher), 100),
+        Err(HostError::NotAllowed),
+        "the launcher's program: stat only"
+    );
+}
+
+#[test]
+fn a_link_in_place_of_the_new_launchers_list_leads_nowhere() {
+    // A junction needs no rights on Windows: the list's folder swapped for one
+    // that points at a folder with a list of its own.
+    if asobia_platform::host_os() != HostOs::Windows {
+        return;
+    }
+    let epic = fake_epic_v2();
+    let elsewhere = epic.data.parent().unwrap().join("elsewhere");
+    write(&elsewhere.join("installations.jsonl"), b"{}\n");
+    let aside = epic.data.parent().unwrap().join("aside");
+    std::fs::rename(&epic.data, &aside).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&epic.data)
+        .arg(&elsewhere)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let manifest = epic_manifest(&asobia_provider_epic::EpicProvider::default());
+    let grants = asobia_plugin::Grants::resolve(&manifest.permissions, &epic.host);
+    let guarded = asobia_plugin::GuardedHost::new(&epic.host, &grants);
+    assert_eq!(
+        guarded.read_file(&text(&epic.data.join("installations.jsonl")), 100),
+        Err(HostError::InvalidPath)
+    );
+    std::fs::remove_dir(&epic.data).unwrap();
+}
+
+#[test]
+fn a_game_keeps_its_key_when_the_launcher_moves_to_the_new_data() {
+    // The same game as the old launcher's fake (`ThingApp`): one library from
+    // each launcher's data, the same key in both.
+    let key_of = |host: &MovedHost, logs: &Path| {
+        let (plugin, _log) = plugin(logs);
+        let store = Store::open(&logs.join("asobia.db")).unwrap();
+        sync_store(&store, plugin.as_ref(), host).unwrap();
+        let library = Library::new(store, Arc::new(host.clone()));
+        library.refresh().unwrap();
+        let view = library.view();
+        view.games
+            .iter()
+            .find(|g| g.title == "Thing: The Game")
+            .map(|g| g.id.0.clone())
+            .unwrap()
+    };
+    let old = fake_epic();
+    let new = fake_epic_v2();
+    let logs_old = tempfile::tempdir().unwrap();
+    let logs_new = tempfile::tempdir().unwrap();
+    let old_key = key_of(&old.host, logs_old.path());
+    let new_key = key_of(&new.host, logs_new.path());
+    assert!(old_key.starts_with("epic-thingapp-"), "{old_key}");
+    assert_eq!(old_key, new_key);
+}
+
+#[test]
+fn a_hard_link_in_place_of_the_new_launchers_list_leads_nowhere() {
+    // One file under two plain names: the list's name could then read the
+    // launcher's device file. The grant of the exact file refuses it.
+    let epic = fake_epic_v2();
+    let list = epic.data.join("installations.jsonl");
+    std::fs::remove_file(&list).unwrap();
+    std::fs::hard_link(epic.data.join("device.json"), &list).unwrap();
+    let manifest = epic_manifest(&asobia_provider_epic::EpicProvider::default());
+    let grants = asobia_plugin::Grants::resolve(&manifest.permissions, &epic.host);
+    let guarded = asobia_plugin::GuardedHost::new(&epic.host, &grants);
+    assert_eq!(
+        guarded.read_file(&text(&list), 100),
+        Err(HostError::InvalidPath)
+    );
+    assert_eq!(guarded.stat(&text(&list)), Err(HostError::InvalidPath));
+    // The plugin's scan fails; it never reads what the second name holds.
+    let logs = tempfile::tempdir().unwrap();
+    let (plugin, _log) = plugin(logs.path());
+    assert!(plugin.scan(&epic.host, &ScanRequest::default()).is_err());
+    // The list before the last rewrite is not granted at all.
+    let prev = epic.data.join("installations.jsonl.prev");
+    write(&prev, b"{}\n");
+    assert_eq!(
+        guarded.read_file(&text(&prev), 100),
+        Err(HostError::NotAllowed)
+    );
 }
