@@ -296,7 +296,7 @@ fn the_handshake_reads_back() {
             .collect(),
     };
     let text = serde_json::to_string(&params).unwrap();
-    assert!(text.contains(r#""protocol":{"major":1,"minor":0}"#));
+    assert!(text.contains(r#""protocol":{"major":1,"minor":1}"#));
     assert_eq!(
         serde_json::from_str::<InitializeParams>(&text).unwrap(),
         params

@@ -112,10 +112,12 @@ pub fn steam_parts(runs: &SteamRuns, steam_dir: Option<&Path>, log: &Arc<Log>) -
     plugin_parts(steam_manifest(&in_process), settings, program, log)
 }
 
-/// The Epic provider as the config says, or `None` when Epic is off or its
-/// data folder is not on this computer (looked for once, by the daemon
-/// itself, through `host`: an Epic installed later shows at the next
-/// start). One log line says which, and why.
+/// The Epic provider as the config says, or `None` when Epic is off or
+/// neither launcher's data is on this computer: the new launcher's install
+/// list (`%LOCALAPPDATA%\com.epicgames.eglv2`) or the old one's manifest
+/// folder (`ProgramData\Epic`). Looked for once, by the daemon itself,
+/// through `host`: an Epic installed later shows at the next start. One log
+/// line says which, and why.
 pub fn epic_parts(runs: &EpicRuns, host: &LocalHost, log: &Arc<Log>) -> Option<Parts> {
     let in_process = EpicProvider::new(EpicConfig::default());
     let inside = |provider: EpicProvider| {
@@ -132,7 +134,7 @@ pub fn epic_parts(runs: &EpicRuns, host: &LocalHost, log: &Arc<Log>) -> Option<P
             return None;
         }
         _ if !in_process.is_present(host) => {
-            log.line("epic: its data folder is not on this computer; no Epic games");
+            log.line("epic: no Epic launcher data (old or new) on this computer; no Epic games");
             return None;
         }
         EpicRuns::InProcess => {

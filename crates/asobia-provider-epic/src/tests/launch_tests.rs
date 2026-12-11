@@ -80,6 +80,7 @@ fn a_chosen_launcher_folder_is_the_only_place_looked_at() {
     let game = copy_of(&host, "ThingApp");
     let elsewhere = EpicProvider::new(EpicConfig {
         data_dir: None,
+        v2_dir: None,
         launcher_dir: Some(HostPath::new(r"E:\Nowhere\Launcher")),
     });
     assert_eq!(
@@ -212,6 +213,7 @@ fn on_linux_it_is_unsupported() {
     host.add_dir("/games/thing");
     let provider = EpicProvider::new(EpicConfig {
         data_dir: Some(HostPath::new("/data/epic")),
+        v2_dir: None,
         launcher_dir: None,
     });
     let report = provider.scan(&host, &ScanRequest::default()).unwrap();

@@ -38,6 +38,10 @@ pub enum KnownDir {
     /// `ProgramData` on Windows: the machine-wide data folder where stores
     /// such as Epic keep their install lists.
     ProgramData,
+    /// The user's local application data on Windows (`%LOCALAPPDATA%`,
+    /// `FOLDERID_LocalAppData`): where the new Epic launcher keeps its
+    /// install list. Added with plugin protocol 1.1; not known on Linux yet.
+    LocalAppData,
 }
 
 /// What a directory entry is. A listing reports links as links; `stat` of
@@ -228,6 +232,28 @@ pub trait HostApi: Send + Sync {
     /// [`HostApi::stat_within`]; the bytes come from the very handle that
     /// was opened beneath the root.
     fn read_file_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        let _ = (root, rel, max_bytes);
+        Err(HostError::NotSupported)
+    }
+
+    /// [`HostApi::stat_within`] for a grant of one exact file (`rel` names
+    /// it; never empty): a regular file is also refused (`InvalidPath`) when
+    /// it has more than one name, a hard link being as plain as any name.
+    /// Anything else at that name answers as in `stat_within` (a folder is
+    /// a folder).
+    fn stat_single_file_within(&self, root: &HostPath, rel: &[&str]) -> Result<FsStat, HostError> {
+        let _ = (root, rel);
+        Err(HostError::NotSupported)
+    }
+
+    /// [`HostApi::read_file_within`] for a grant of one exact file, refusing
+    /// a file with more than one name as [`HostApi::stat_single_file_within`].
+    fn read_single_file_within(
         &self,
         root: &HostPath,
         rel: &[&str],

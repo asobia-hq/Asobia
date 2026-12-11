@@ -126,6 +126,7 @@ fn a_chosen_data_folder_is_the_only_place_looked_at() {
     host.add_dir(r"E:\Copy\EpicGamesLauncher\Data\Manifests");
     let provider = EpicProvider::new(EpicConfig {
         data_dir: Some(HostPath::new(r"E:\Copy")),
+        v2_dir: None,
         launcher_dir: None,
     });
     let report = provider.scan(&host, &ScanRequest::default()).unwrap();
@@ -133,6 +134,7 @@ fn a_chosen_data_folder_is_the_only_place_looked_at() {
     // A chosen folder that is a network share is not opened at all.
     let share = EpicProvider::new(EpicConfig {
         data_dir: Some(HostPath::new(r"\\attacker\share")),
+        v2_dir: None,
         launcher_dir: None,
     });
     assert_eq!(

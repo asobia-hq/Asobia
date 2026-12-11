@@ -23,7 +23,7 @@ A provider never touches the operating system itself. It asks a
 | Call | What it does |
 |---|---|
 | `os` | which system this is (Windows, Linux, macOS) |
-| `known_dir` | a well-known folder: home, `Program Files (x86)`, `Program Files`, `ProgramData` |
+| `known_dir` | a well-known folder: home, `Program Files (x86)`, `Program Files`, `ProgramData`, the user's local application data (`local_app_data`, Windows `FOLDERID_LocalAppData`; not known on Linux yet; plugin protocol 1.1) |
 | `stat` | what is at a path (file, folder); a last part that is a link is `invalid_path` |
 | `list_dir` | the entries of a folder, links shown as links; with a limit on the count |
 | `read_file` | a whole file, with a limit on the size |
@@ -32,8 +32,11 @@ A provider never touches the operating system itself. It asks a
 Three more calls walk beneath a folder by handle, for a grant that names
 folders (`docs/spec/plugins.md`, "Permissions"): `stat_within`,
 `list_dir_within`, `read_file_within` take a root and plain names below it,
-open each name relative to its parent's handle and follow no link. A host
-that cannot do this answers `not_supported`.
+open each name relative to its parent's handle and follow no link. Two
+more, `stat_single_file_within` and `read_single_file_within`, do the same
+for one exact file and also refuse a file that has a second name (a hard
+link), for a grant of that file. A host that cannot do these answers
+`not_supported`.
 
 There is **no write call** and no network call. Principle 4 says Asobia
 never writes into a store client's folders; without a write call, a
@@ -113,10 +116,14 @@ provider in its own process gets every host call checked against them
 (`docs/spec/plugins.md`, "Permissions"); one inside the daemon is trusted
 to keep to them. Besides `read_registry`, `known_dirs` and
 `read_store_folders` there is `read_folders` with roots (a known folder and
-a path below it), for providers that know their folders in advance, and
-`stat_paths`: `stat` of any local path, without listing or reading it (the
-Epic provider: its manifests name install folders on any drive, and it
-only needs to know they are there).
+a path below it), for providers that know their folders in advance;
+`read_files` with exact files (a known folder and the path of the file
+below it; `stat` and the content of that one file, no listing, nothing
+beside or below it; plugin protocol 1.1), for a store whose data folder
+also holds what must never be read (the new Epic launcher keeps its login
+next to its install list); and `stat_paths`: `stat` of any local path,
+without listing or reading it (the Epic provider: its lists name install
+folders on any drive, and it only needs to know they are there).
 
 Be plain about what `ReadStoreFolders` means: the provider may read any
 path that the store's own files name, not only the store's install

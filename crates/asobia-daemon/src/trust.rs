@@ -327,6 +327,7 @@ mod tests {
         let elsewhere = dir.path().join("Documents");
         let epic = EpicConfig {
             data_dir: Some(text(&data)),
+            v2_dir: None,
             launcher_dir: None,
         };
         let trust = trusted_roots(None, Some(epic.clone()), LocalHost::new());

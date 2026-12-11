@@ -19,20 +19,27 @@ through `HostApi`, so it runs as a plugin process unchanged:
 | Install manifests | `<ProgramData>\Epic\EpicGamesLauncher\Data\Manifests\*.item` | the truth: one JSON file per install |
 | Install list | `<ProgramData>\Epic\UnrealEngineLauncher\LauncherInstalled.dat` | a cross-check only |
 | Catalog cache | `<ProgramData>\Epic\EpicGamesLauncher\Data\Catalog\catcache.bin` | the cover and the wide picture of installed games (below) |
-| The launcher program | `<Program Files (x86)>` then `<Program Files>`, `Epic Games\Launcher\Portal\Binaries\Win64` (then `Win32`) `\EpicGamesLauncher.exe` | launch plans only |
+| New launcher (v2): install list | `<LocalAppData>\com.epicgames.eglv2\installations.jsonl` | the truth when it is there (below, "The new launcher (v2)"); its `.prev` only tells that the new launcher is here, it is never read |
+| New launcher (v2): catalog | `<LocalAppData>\com.epicgames.eglv2\cache\prod\catalog-cache.json` | titles, kinds and pictures of installed games |
+| New launcher (v2): old manifests, pictures | `...\com.epicgames.eglv2\import-scan\v1-items\<id>.item`, `...\images\` | a title or kind the catalog lacks; local copies of covers and wide pictures |
+| The launcher program | `<LocalAppData>\Epic Games\Launcher\EpicGamesLauncher.exe` (the new launcher), then `<Program Files (x86)>` then `<Program Files>`, `Epic Games\Launcher\Portal\Binaries\Win64` (then `Win32`) `\EpicGamesLauncher.exe` | launch plans only |
 
-`<ProgramData>` and the two `Program Files` folders come from
-`HostApi::known_dir`. This added `KnownDir::ProgramData` (Windows
-`FOLDERID_ProgramData`; `not_supported` on Linux, where Epic has no
-launcher). `EpicConfig` can name another data folder or launcher folder
-(tests, a copied folder); a chosen folder is the only place looked at.
+`<ProgramData>`, `<LocalAppData>` and the two `Program Files` folders come
+from `HostApi::known_dir`. This added `KnownDir::ProgramData` (Windows
+`FOLDERID_ProgramData`) and, with the new launcher, `KnownDir::LocalAppData`
+(Windows `FOLDERID_LocalAppData`); both `not_supported` on Linux, where Epic
+has no launcher. `EpicConfig` can name another old data folder (`data_dir`),
+new data folder (`v2_dir`) or launcher folder (tests, a copied folder); a
+chosen folder is the only place looked at.
 
 Never read, on purpose: the launcher's login file
 (`GameUserSettings.ini` under `%LOCALAPPDATA%`) and **the launcher's browser
 cache, `%LOCALAPPDATA%\EpicGamesLauncher\Saved\webcache_*`**: it is an
 embedded browser's profile, with its cookies and session beside the cached
 pages. The provider has no reason to open either, no permission to, and no
-code names them (a test reads the source for it).
+code names them (a test reads the source for it). Of the new launcher's
+folder, everything but the five places above is never read either (below,
+"The new launcher (v2)", "Never read").
 
 ## Permissions
 
@@ -41,12 +48,17 @@ What the provider declares, and what the plugin's manifest grants
 
 | Permission | Why |
 |---|---|
-| `known_dirs` | to find `ProgramData` and the two `Program Files` folders |
-| `read_folders`: `ProgramData` + `Epic` | the manifests, `LauncherInstalled.dat` and the catalog cache: listed and read, walked by handle |
-| `stat_paths` | whether an install folder (any drive) and the launcher's program are there. `stat` only: nothing outside Epic's data folder is listed or read |
+| `known_dirs` | to find `ProgramData`, the local application data and the two `Program Files` folders |
+| `read_folders`: `ProgramData` + `Epic` | the old launcher's manifests, `LauncherInstalled.dat` and the catalog cache: listed and read, walked by handle |
+| `read_folders`: local application data + `com.epicgames.eglv2/import-scan/v1-items`, `com.epicgames.eglv2/images` | the new launcher's old manifests and its copies of pictures |
+| `read_files`: local application data + `com.epicgames.eglv2/installations.jsonl`, `.../cache/prod/catalog-cache.json` | the new launcher's list and catalog: exactly these files, never a listing, nothing beside them, never a file that has a second name (a hard link) (plugin protocol 1.1) |
+| `stat_paths` | whether an install folder (any drive) and the launcher's program are there. `stat` only: nothing outside the grants above is listed or read |
 
-No registry, no network, no other folder. As a plugin, any other call is
-refused by the daemon before it reaches the computer.
+No registry, no network, no other folder, and **no grant on
+`com.epicgames.eglv2` itself**: it holds the new launcher's login. As a
+plugin, any other call is refused by the daemon before it reaches the
+computer; a test checks that the grant names exact files and no such
+folder.
 
 ## Pictures (the catalog cache)
 
@@ -98,7 +110,8 @@ apart. DLC, engine plugins and an entry without a namespace get none.
 
 ## Noticing changes
 
-Capability `change_stamp`: one listing of the manifest folder and a `stat`
+Capability `change_stamp` (v1; the new launcher's: below, "Noticing
+changes (v2)"): one listing of the manifest folder and a `stat`
 of each `.item` (size, time with the nanoseconds where the host gives
 them) and of `LauncherInstalled.dat`, hashed (FNV-1a, stable across
 runs). No file is read. The daemon also rescans Epic every 5 minutes
@@ -227,6 +240,158 @@ provider: no launcher was started. Whether `silent=true` keeps the launcher
 window away, and whether the launcher accepts the URL as a command-line
 argument the way its URL handler passes it, is untested.
 
+## The new launcher (v2)
+
+In December 2026 Epic replaced its launcher (version 0.132, "eglv2"). The
+update moves the installs over and **removes the old data folder's
+`Data\Manifests`**; `ProgramData\Epic` itself stays (other Epic programs
+keep files there). The new launcher keeps its data in
+`<LocalAppData>\com.epicgames.eglv2\` (`KnownDir::LocalAppData`, Windows
+`FOLDERID_LocalAppData`; not known on Linux yet) and its program in
+`<LocalAppData>\Epic Games\Launcher\EpicGamesLauncher.exe`. Code:
+`layout.rs` (which launcher), `v2.rs` (the list), `catalog_v2.rs` (the
+catalog).
+
+### Which launcher wins
+
+| On disk | Read |
+|---|---|
+| **anything** stands at the name `installations.jsonl` (a file, a folder, a link), or at `installations.jsonl.prev` | **v2** only. Only a regular `installations.jsonl` is ever read; anything else fails the scan, so old manifests left beside it never make a complete scan that would remove the new launcher's games |
+| only the old manifest folder is a folder | v1, as before |
+| both | **v2**; the old manifests are not read, an `entry_skipped` issue says "Manifests (old launcher, not read)" (health `degraded`) |
+| neither | `store_not_found` |
+
+The launcher's own word on where its data is (a registry value) is never
+read: any program may change it, and the plugin's grant names fixed
+places. `EpicConfig::v2_dir` names another folder for tests or a copied
+folder; when it or `data_dir` is set, only the folders set are looked at.
+The daemon looks for either once, at its start.
+
+### Same game, same key
+
+The new list's `artifactId` is the old `AppName`, `itemId` the old
+`CatalogItemId`, `namespace` the old `CatalogNamespace` and
+`installationId` the old `InstallationGuid` (checked on two real installs,
+December 2026). So a copy's `external_id`, its key `epic-<AppName>`, its
+store page keys, its launch URL and its `<base>` are the same from either
+launcher: history and copies of saves carry over without a migration (a
+test scans one made-up game from both layouts and compares).
+
+### `installations.jsonl`
+
+The first line is a header (`{"version":1,"writtenAt":..,"entries":N}`, a
+line without `installationId`); a version other than 1 is an
+`unknown_format` issue, and the list is read all the same. Every other line
+is one install, one JSON object:
+
+| Field | Becomes |
+|---|---|
+| `installationId` | the line's key: **the last line of an id wins** (the launcher appends changes) |
+| `artifactId` | `external_id` (the old `AppName`); required |
+| `itemId`, `namespace` | the store page keys and the launch URL; required |
+| `dir` | `installation.dir`, `<base>`; required, checked as `InstallLocation` was |
+| `deleted: true` | a tombstone: the install is gone (not a doubt) |
+| `complete: false`, or `pendingVersion` not null | `InstallState::Incomplete`, not launchable |
+| `parentInstallationId` | an add-on of that install: kind `Dlc`, `flags.parent` its `AppName`, never a card |
+| `platform` | on Windows only `Windows` (any case) is taken; another is left out without an issue |
+| `version` | `installation.build` |
+| `launchExecutable` | kept in `InstalledGame`, as before |
+
+Other keys are ignored; a field of the wrong type is a missing one. Ids and
+the folder follow "Ids and paths from files" below. Two installs of one
+`AppName`: the first by install id wins, the other is `entry_skipped`.
+
+**What the list does not say** comes from elsewhere:
+
+- **Title:** the catalog's `title`, else the `DisplayName` of the old
+  manifest the launcher kept from its import
+  (`import-scan\v1-items\<installationId>.item`, the old format, used only
+  when its `AppName` is this install's), else the install folder's name.
+- **Kind:** the catalog's categories (`mainGameItem` naming another item, or
+  `addons`, is `Dlc`; `plugins`/`engines` `Tool`; `games` `Game`;
+  `applications`/`software` `Application`), else the old manifest's, else
+  **`Game`** with a `missing` issue (subject `catalog-cache.json`, the game's
+  id): the catalog cache is rewritten about every 30 minutes and may lack a
+  game for a while, and a game must not vanish for that.
+- **Size:** only from the old manifest, when it was read.
+
+### When the list cannot be trusted
+
+| What | Then |
+|---|---|
+| a line that is not JSON (cut short while written, or garbage), has **a key twice** at any level (which one would the launcher mean? two `deleted` keys could remove a game), is over 64 KiB, or lacks a required field | an issue (`malformed`, `too_large`, subject `installations.jsonl line <n>`); the line is not used (an earlier line of that install stands); **the scan is `incomplete`**, no copy is taken as gone |
+| more than 100 000 lines | `too_large`, incomplete |
+| an install line with no install id, or an install id, `artifactId`, `itemId` or `namespace` that is not a plain id | `entry_skipped`, **incomplete**: a line that is an install but cannot be one here is a doubt, never a removal |
+| a `dir` that is a share, a device, relative, odd, a drive root or the home | `refused_path`, incomplete, the same way |
+| fewer install lines (tombstones count) than the header's `entries` | a `missing` issue, incomplete: a read that ended right after the header must not say every game is gone. More lines than `entries` (changes appended) are fine |
+| more than 5 000 installs still there after the last lines win | the first 5 000 by install id are kept, `too_large`, incomplete (keeps the report far below the channel's line limit, whatever the list holds) |
+| **the list is not there** (also when its `.prev` is), not a regular file, unreadable, over 16 MiB, or **no line of it is a JSON object** (garbage, empty) | the scan **fails** (`provider.host_failed`, with the host's cause, `io` for garbage): never "no games", never the old launcher's data instead, and never `.prev`. The daemon keeps what it has |
+
+`installations.jsonl.prev` is **never read**: a stale one could list a copy
+that is gone, and writing a copy found clears its "removed" mark in the
+library, so even an incomplete scan from it could bring the copy back.
+
+### Pictures
+
+The catalog's `keyImages` give the `cover` (`DieselGameBoxTall`) and the
+`hero` (`DieselGameBox`) by address, under the same rules as the old cache
+(below, "Pictures"). The launcher also keeps copies on disk, and the scan
+adds them as `local_assets` when they are there: the cover as
+`images\<md5>.jpg`, where `md5` is the key image's own field (taken only as
+32 lower case hex digits), the hero as `images\heroes\<SHA-1 of its
+URL>.jpg` (checked on the author's launcher: 62 covers and 53 wide pictures
+matched). A local picture is taken only when the host says it is a file of
+1 byte to 16 MiB; its bytes are not read by the provider. Only playable
+copies get pictures.
+
+### `catalog-cache.json`
+
+`{schemaVersion, locale, items: {<itemId>: {cachedAt, expiresAt, item}}}`,
+plain JSON. Only the items of the listed installs are read, by `itemId`
+(and their `namespace` must agree when both have one; an item whose own
+`id` differs from its key is not used). Read like the old cache: a typed
+reader that builds no tree, at most 16 MiB, at most 50 000 items (one more
+refuses the file), 64 images and 64 categories an item, nesting no deeper
+than `serde_json`'s 128 levels for what is kept. **A key the reader uses
+that comes twice** (in the item, in a category, in `mainGameItem`, in an
+image, `item` twice in its entry, or the item's id twice in `items`) makes
+the item count as missing, with a `malformed` issue: the fallbacks above
+name and sort the game (a repeated `categories` must not turn a game into
+an add-on). `items` twice refuses the file. A schema other than 1 is
+an `unknown_format` issue; a file that is not a cache is one `malformed`
+issue and no titles or pictures from it; no file at all is no issue.
+
+### Noticing changes (v2)
+
+Only `installations.jsonl` counts: its size and time, hashed after the
+word `v2` (so the stamp moves when the new launcher replaces the old one).
+The catalog cache is rewritten every half hour whatever happens: counting
+it would rescan for nothing. A title or picture the cache gains later shows
+at the next scan, the 5 minute backstop's at the latest.
+
+### Never read
+
+The new launcher's folder holds its login and more beside the list. The
+provider has **no permission** for the folder itself and no code that names
+any of these:
+
+`auth\`, `device.json`, `EBWebView\` (its browser profile), `api.json`,
+`logs\` (they hold the launcher's command lines, with `-AUTH_*`),
+`telemetry\`, `settings\`, `account\`, `cache\prod\account\`,
+`cache\prod\launchdarkly\`, `playtime\`, `download\`,
+`recently-played.json`, `last-played.json`, `ue\`, `update-splash\`.
+
+### Not verified (v2)
+
+- Launching a game on the new launcher: the URL is the old one, and other
+  projects report the new launcher takes it; no game was started.
+- Tombstones, add-on installs (`parentInstallationId`) and `pendingVersion`:
+  not in the author's list; read as other projects describe them.
+- Where the new launcher keeps its data on Linux (there is none today).
+- Whether a picture file under `images\` is a picture: the provider does
+  not read it, and the daemon does not check the bytes of local pictures
+  yet (Steam's neither).
+
 ## Ids and paths from files: what is refused
 
 The manifests sit in a folder every program of the user can write to, so
@@ -307,8 +472,9 @@ macOS (Epic has no native launcher there, and Heroic's data is layer B).
 ## In the daemon
 
 The daemon runs the provider as the plugin `asobia-plugin-epic` (or inside
-itself, `ASOBIA_EPIC_PROVIDER`), and only when Epic's data folder is on
-the computer (`docs/spec/plugins.md`, "Where Epic runs"). What it does
+itself, `ASOBIA_EPIC_PROVIDER`), and only when either launcher's data is on
+the computer (`EpicProvider::is_present`, asked once at the daemon's start;
+`docs/spec/plugins.md`, "Where Epic runs"). What it does
 with the answers:
 
 - **Library.** Each playable copy (`Game`, `Demo`) is a game of its own,

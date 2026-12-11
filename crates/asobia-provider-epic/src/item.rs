@@ -127,6 +127,43 @@ pub(crate) fn parse_item(bytes: &[u8], os: HostOs) -> Result<InstalledGame, Item
     })
 }
 
+/// What an old manifest the new launcher keeps from its import
+/// (`import-scan/v1-items/<installationId>.item`, the same format) still
+/// tells about an install its own list names: the title, the kind and the
+/// size, which the new list does not carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ItemHints {
+    pub(crate) title: Option<String>,
+    /// `None` when the manifest says nothing that tells (`Unknown`).
+    pub(crate) kind: Option<AppKind>,
+    pub(crate) size_bytes: Option<u64>,
+}
+
+/// The hints of an old manifest, only when its `AppName` is `app_name`: a
+/// file left from another install says nothing about this one.
+pub(crate) fn parse_hints(bytes: &[u8], app_name: &str) -> Option<ItemHints> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(bytes) else {
+        return None;
+    };
+    if text_of(&object, "AppName") != Some(app_name) {
+        return None;
+    }
+    let main_game = text_of(&object, "MainGameAppName").filter(|name| !name.is_empty());
+    let kind = classify(
+        app_name,
+        main_game,
+        &string_list(&object, "AppCategories"),
+        &string_list(&object, "CompatibleApps"),
+        bool_of(&object, "bIsFab"),
+    );
+    Some(ItemHints {
+        title: text_of(&object, "DisplayName").and_then(clean_text),
+        kind: (kind != AppKind::Unknown).then_some(kind),
+        size_bytes: object.get("InstallSize").and_then(Value::as_u64),
+    })
+}
+
 /// What a manifest is.
 ///
 /// - DLC: it names a main game other than itself.
@@ -205,7 +242,7 @@ fn string_list(object: &Map<String, Value>, key: &str) -> Vec<String> {
 /// Text for showing: no control or invisible format characters (a title
 /// that says `exe.txt` right-to-left must not fool the window), trimmed,
 /// cut at [`MAX_TEXT_CHARS`]. `None` if nothing is left.
-fn clean_text(text: &str) -> Option<String> {
+pub(crate) fn clean_text(text: &str) -> Option<String> {
     let cleaned: String = text
         .chars()
         .filter(|c| !c.is_control() && !is_format_char(*c))
@@ -433,6 +470,26 @@ mod tests {
         value["DisplayName"] = json!("x".repeat(100_000));
         let title = parse(&value).unwrap().title.unwrap();
         assert_eq!(title.chars().count(), MAX_TEXT_CHARS);
+    }
+
+    #[test]
+    fn hints_come_only_from_the_manifest_of_that_app() {
+        let bytes = game_json().to_string();
+        let hints = parse_hints(bytes.as_bytes(), "ThingApp").unwrap();
+        assert_eq!(hints.title.as_deref(), Some("Thing"));
+        assert_eq!(hints.kind, Some(AppKind::Game));
+        assert_eq!(hints.size_bytes, Some(123_456));
+        assert_eq!(parse_hints(bytes.as_bytes(), "OtherApp"), None);
+        assert_eq!(parse_hints(b"{", "ThingApp"), None);
+        let mut value = game_json();
+        value["AppCategories"] = json!([]);
+        // An odd install location does not matter here: nothing is opened from it.
+        value["InstallLocation"] = json!(r"\\attacker\share");
+        let hints = parse_hints(value.to_string().as_bytes(), "ThingApp").unwrap();
+        assert_eq!(hints.kind, None, "no category says nothing");
+        value["MainGameAppName"] = json!("OtherApp");
+        let hints = parse_hints(value.to_string().as_bytes(), "ThingApp").unwrap();
+        assert_eq!(hints.kind, Some(AppKind::Dlc));
     }
 
     #[test]
