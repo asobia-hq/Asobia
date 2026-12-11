@@ -188,6 +188,7 @@ mod tests {
             },
             incomplete: false,
             not_installed_incomplete: false,
+            not_installed_kept: Vec::new(),
         };
         let json = serde_json::to_string(&report).unwrap_or_default();
         assert!(
@@ -196,6 +197,99 @@ mod tests {
             json.len()
         );
         assert!(fits(&json), "a scan at the provider's caps must fit");
+    }
+
+    /// A scan at the Epic provider's own caps (`asobia-provider-epic/src/limits.rs`): 5 000
+    /// installs and 5 000 owned games that are not installed, each with the longest title
+    /// (256), ids (64), both picture addresses (2 048 each) and both of the launcher's own
+    /// pictures, every path about as long as Windows' usual limit (260), 5 000 kept owned
+    /// games and 256 issues: about 62 MB. It must fit the line and the budget. Only paths
+    /// far over 260 characters on thousands of games could go over; such an answer is
+    /// refused whole and the scan fails, which changes nothing in the library.
+    #[test]
+    fn a_scan_at_the_epic_providers_caps_fits() {
+        use asobia_api::{
+            AppKind, AssetKind, CloudInfo, CopyFlags, CopyRecord, ExternalId, HealthState,
+            HostPath, InstallState, Installation, Issue, IssueKind, LocalAsset, ProviderHealth,
+            RemoteAsset, SaveRoots, ScanReport, StorePageRef,
+        };
+        let id = |i: usize| format!("{i:0>64}");
+        let root = format!(r"C:\{}\com.epicgames.eglv2", "p".repeat(200));
+        let copy = |i: usize, installed: bool| {
+            let dir = HostPath::new(format!(r"D:\{}\{i}", "g".repeat(200)));
+            CopyRecord {
+                external_id: ExternalId(id(i)),
+                account: None,
+                title: Some("t".repeat(256)),
+                kind: AppKind::Game,
+                install: if installed {
+                    InstallState::Installed(Installation {
+                        library: HostPath::new(r"D:\games"),
+                        dir: dir.clone(),
+                        size_bytes: Some(u64::MAX),
+                        build: Some("b".repeat(256)),
+                    })
+                } else {
+                    InstallState::NotInstalled
+                },
+                save_roots: SaveRoots {
+                    root: None,
+                    base: installed.then_some(dir),
+                    store_game_id: None,
+                },
+                local_assets: [AssetKind::Cover, AssetKind::Hero]
+                    .map(|kind| LocalAsset {
+                        kind,
+                        language: None,
+                        high_res: false,
+                        path: HostPath::new(format!(
+                            r"{root}\images\heroes\{}.jpg",
+                            "f".repeat(40)
+                        )),
+                    })
+                    .to_vec(),
+                remote_assets: [AssetKind::Cover, AssetKind::Hero]
+                    .map(|kind| RemoteAsset {
+                        kind,
+                        url: format!("https://cdn1.epicgames.com/{}", "u".repeat(2048 - 27)),
+                        language: None,
+                        width: Some(u32::MAX),
+                        height: Some(u32::MAX),
+                    })
+                    .to_vec(),
+                store_page: Some(StorePageRef {
+                    namespace: id(i),
+                    item_id: Some(id(i)),
+                    app_name: Some(id(i)),
+                }),
+                cloud: CloudInfo::default(),
+                flags: CopyFlags::default(),
+            }
+        };
+        let copies = (0..10_000).map(|i| copy(i, i < 5_000)).collect();
+        let issues = (0..256)
+            .map(|i| Issue::new(IssueKind::EntrySkipped, format!("library-cache.json: {i}")))
+            .collect();
+        let report = ScanReport {
+            copies,
+            accounts: Vec::new(),
+            store_user_ids: Vec::new(),
+            accounts_left_out: Vec::new(),
+            health: ProviderHealth {
+                state: HealthState::Degraded,
+                issues,
+            },
+            incomplete: false,
+            not_installed_incomplete: false,
+            not_installed_kept: (10_000..15_000).map(|i| ExternalId(id(i))).collect(),
+        };
+        let json = serde_json::to_string(&report).unwrap_or_default();
+        assert!(
+            json.len() < crate::host::MAX_PLUGIN_LINE,
+            "{} bytes",
+            json.len()
+        );
+        assert!(fits(&json), "a scan at the Epic provider's caps must fit");
     }
 
     #[test]

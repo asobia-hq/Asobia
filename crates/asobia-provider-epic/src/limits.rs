@@ -70,8 +70,10 @@ pub(crate) const MAX_V2_CATALOG_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_LOCAL_PICTURE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Installs of the new launcher's list looked at (as many as old manifests,
-/// [`MAX_ITEMS`]); past it the scan is incomplete. Keeps the report far below
-/// the line limit of the daemon's channel, whatever the list holds.
+/// [`MAX_ITEMS`]); past it the scan is incomplete. With [`MAX_OWNED_GAMES`]
+/// it keeps the report below the line limit of the plugin's channel (64 MiB)
+/// for paths up to Windows' usual 260 characters
+/// (`a_scan_at_the_epic_providers_caps_fits` in `asobia-plugin`).
 pub(crate) const MAX_V2_INSTALLS: usize = MAX_ITEMS;
 
 /// One file of an account folder of the new launcher (`library-cache.json`,
@@ -84,6 +86,6 @@ pub(crate) const MAX_OWNED_LIST_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_OWNED_ENTRIES: usize = 20_000;
 
 /// Copies of owned games that are not installed one scan gives (as many as
-/// installs, [`MAX_ITEMS`]): past it the owned list is not whole. Keeps the
-/// report far below the line limit of the daemon's channel.
+/// installs, [`MAX_ITEMS`]): past it the owned list is not whole. See
+/// [`MAX_V2_INSTALLS`] for the report's size.
 pub(crate) const MAX_OWNED_GAMES: usize = MAX_ITEMS;

@@ -215,12 +215,14 @@ about the game just pressed waits and comes when it closes, never in its place.
 
 A game that is not installed has Download in Play's place; it asks the daemon to open the
 store's own download (`game.install`, Steam only). When the listing says why there is none
-(`install_block`, protocol 1.14: `later` for an Epic game the player owns, `drive_missing`,
-`unfinished`; `docs/spec/ipc.md`, "No Download"), the page's button is off, a line under it
+(`install_block`, protocol 1.14: `later` for an Epic game the player owns, `folder_missing`,
+`unfinished`, `store_missing`; `docs/spec/ipc.md`, "No Download"), the page's button is off, a line under it
 says why ("I can't download Epic games yet. I'm learning, it's coming soon."), and a press on
 the card or a key shows the same line in the snackbar without asking the daemon
 (`Backend.installBlockOf`, `Format.installBlockText`). The smoke test opens the fake daemon's
-owned Epic game (Zephyr Vale) and checks all three (`-page-no-download` with a shot).
+owned Epic game (Zephyr Vale) and checks all three (`-page-no-download` with a shot), that
+neither a press nor Enter on the page asks the fake daemon (`Backend.smokeInstallCalls`), and
+that the page follows the library's row, not the copy of the game it opened with.
 ### Adding a game of your own
 
 A program (`.exe`) or its shortcut (`.lnk`) dropped anywhere on the window, or picked with the

@@ -868,16 +868,13 @@ fn the_grant_names_exact_files_and_never_the_whole_folder() {
             }
             Permission::AccountFiles { root, files } => {
                 // The one account grant (reviewed): exactly this folder and
-                // exactly these three files of each account folder in it.
+                // exactly these two files of each account folder in it, never
+                // the play time (it holds the account's id).
                 assert_eq!(root.known, KnownDir::LocalAppData);
                 assert_eq!(root.path, "com.epicgames.eglv2/cache/prod/account");
                 assert_eq!(
                     files,
-                    &[
-                        "library-cache.json",
-                        "platform-availability-cache.json",
-                        "playtime-cache.json"
-                    ]
+                    &["library-cache.json", "platform-availability-cache.json"]
                 );
                 for file in files {
                     for never in ["auth", "device", "logs", "settings", "token", "/", "\\"] {
@@ -1048,15 +1045,13 @@ fn no_code_of_the_new_launcher_names_what_is_never_read() {
         "update-splash",
     ];
     // The reviewed exceptions (11.12.2026, with the grant `account_files`):
-    // the names of the account folders' folder, of the play time file the
-    // grant names (not read yet), of the account helpers of `asobia-api`, and
-    // a copy's `account: None` (a copy of Epic has no account).
+    // the names of the account folders' folder, of the account helpers of
+    // `asobia-api`, and a copy's `account: None` (a copy of Epic has no
+    // account). The play time file is no longer granted (12.12.2026).
     // Nothing else may say "account" or "playtime".
     let allowed = [
         "accounts_dir",
         "\"cache/prod/account\"",
-        "playtime_file",
-        "\"playtime-cache.json\"",
         "max_account_folders",
         "is_account_folder_name",
         "account: none,",

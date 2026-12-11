@@ -268,13 +268,17 @@
             <source>I can't download Epic games yet. I'm learning, it's coming soon.</source>
             <translation>我还不会下载 Epic 游戏。正在学，很快就好。</translation>
         </message>
-        <message id="game.install_drive_missing">
-            <source>I can't see this game's folder. Plug in the drive it's on.</source>
-            <translation>我看不到这个游戏的文件夹。请连接游戏所在的硬盘。</translation>
+        <message id="game.install_folder_missing">
+            <source>I can't find this game's folder. If it's on another drive, plug it in.</source>
+            <translation>我找不到这个游戏的文件夹。如果它在另一个硬盘上，请连接那个硬盘。</translation>
         </message>
         <message id="game.install_unfinished">
             <source>This game didn't finish downloading. I can't finish it myself yet.</source>
             <translation>这个游戏没有下载完。我暂时还没法把它下载完。</translation>
+        </message>
+        <message id="game.install_store_missing">
+            <source>I can't find Epic on this computer right now, so I can't start this game.</source>
+            <translation>我现在在这台电脑上找不到 Epic，所以没法启动这个游戏。</translation>
         </message>
         <message id="game.install_other">
             <source>I can't download this game from here yet.</source>

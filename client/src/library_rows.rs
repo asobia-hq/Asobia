@@ -74,7 +74,7 @@ pub struct Row {
     /// unless the "show hidden" filter is on, and its card's menu offers to bring it back.
     pub hidden: bool,
     /// Why a game that is not installed has no Download, as its wire name (`later`,
-    /// `drive_missing`, `unfinished`, `other`; protocol 1.14); empty when Download is offered
+    /// `folder_missing`, `unfinished`, `store_missing`, `other`; protocol 1.14); empty when Download is offered
     /// (or the game is installed).
     pub install_block: &'static str,
 }
@@ -703,8 +703,9 @@ pub fn play_state_name(state: PlayState) -> &'static str {
 pub fn install_block_name(block: InstallBlock) -> &'static str {
     match block {
         InstallBlock::Later => "later",
-        InstallBlock::DriveMissing => "drive_missing",
+        InstallBlock::FolderMissing => "folder_missing",
         InstallBlock::Unfinished => "unfinished",
+        InstallBlock::StoreMissing => "store_missing",
         InstallBlock::Other => "other",
     }
 }
@@ -869,7 +870,7 @@ mod tests {
         let mut owned = game("e", "Echo", "epic", false, 0, None);
         owned.install_block = Some(InstallBlock::Later);
         let mut unplugged = game("f", "Foxtrot", "epic", false, 0, None);
-        unplugged.install_block = Some(InstallBlock::DriveMissing);
+        unplugged.install_block = Some(InstallBlock::FolderMissing);
         // A daemon that says a reason for an installed game: it has Play all the same.
         let mut odd = game("g", "Golf", "epic", true, 0, None);
         odd.install_block = Some(InstallBlock::Unfinished);
@@ -884,7 +885,7 @@ mod tests {
             .iter()
             .map(|r| r.install_block)
             .collect();
-        assert_eq!(blocks, ["later", "drive_missing", "", "other", ""]);
+        assert_eq!(blocks, ["later", "folder_missing", "", "other", ""]);
     }
 
     #[test]

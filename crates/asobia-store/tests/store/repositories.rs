@@ -310,6 +310,32 @@ fn installed_copies_a_scan_did_not_see_become_not_installed_and_stay() {
 }
 
 #[test]
+fn copies_a_scan_kept_are_not_removed_and_the_others_are() {
+    let s = TempStore::new();
+    add_game(&s, "steam-1");
+    let before = at("2026-01-01T00:00:00Z");
+    let kept = s.write(move |w| w.put_copy(&key("steam-1"), &steam(), &bare_copy("1"), before));
+    let gone = s.write(move |w| w.put_copy(&key("steam-1"), &steam(), &bare_copy("2"), before));
+    let scan_start = at("2026-02-01T00:00:00Z");
+    let seen = s.write(move |w| w.put_copy(&key("steam-1"), &steam(), &bare_copy("3"), scan_start));
+    let marked = s.write(move |w| {
+        w.mark_unseen_copies_removed_except(
+            &steam(),
+            scan_start,
+            scan_start,
+            &[ExternalId("1".into()), ExternalId("9".into())],
+        )
+    });
+    assert_eq!(marked, 1);
+    assert_eq!(s.read(move |r| r.copy(kept)).unwrap().removed_at, None);
+    assert_eq!(
+        s.read(move |r| r.copy(gone)).unwrap().removed_at,
+        Some(scan_start)
+    );
+    assert_eq!(s.read(move |r| r.copy(seen)).unwrap().removed_at, None);
+}
+
+#[test]
 fn a_copy_needs_its_game_and_its_account() {
     let s = TempStore::new();
     let err = s

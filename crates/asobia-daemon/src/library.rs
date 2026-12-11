@@ -870,12 +870,23 @@ pub fn sync_store(
             // one (a manifest unreadable, half-written, over a limit) nothing is removed.
             // A scan that saw every installed copy but not every not-installed one (Epic
             // without its owned list) removes nothing either, but a copy it did not see is
-            // no longer installed: it shows Download, never Play on a folder that is gone.
+            // no longer installed: never Play on a folder that is gone.
+            // A complete scan that could not show some not-installed games yet (Epic: an
+            // owned game the catalog cache does not hold) keeps those copies alone, no
+            // longer installed, and removes the rest (another account's games, a refund).
             if report.incomplete {
             } else if report.not_installed_incomplete {
                 summary.uninstalled = w.mark_unseen_copies_not_installed(&provider, now)?;
             } else {
-                summary.removed = w.mark_unseen_copies_removed(&provider, now, now)?;
+                summary.removed = w.mark_unseen_copies_removed_except(
+                    &provider,
+                    now,
+                    now,
+                    &report.not_installed_kept,
+                )?;
+                if !report.not_installed_kept.is_empty() {
+                    summary.uninstalled = w.mark_unseen_copies_not_installed(&provider, now)?;
+                }
             }
             for record in playtime.iter().flat_map(|p| &p.records) {
                 match w.put_playtime_import(&provider, record, now) {
@@ -941,6 +952,11 @@ fn build_games(
                 .unwrap_or_else(|| "manual".to_owned()),
         };
         let installed = live.iter().any(|c| playable_now(c));
+        let install_block = if installed {
+            None
+        } else {
+            install_block(live.first().copied(), &provider, inactive)
+        };
         let game_accounts = accounts.of_game(r, &game.key)?;
         // Not installed and only accounts the user signed out of have it: not theirs now.
         if !installed && game_accounts.only_unnamed && !has_snapshots {
@@ -993,29 +1009,42 @@ fn build_games(
             state: PlayState::Idle,
             // Out of every listing that does not ask for hidden games (`page`).
             hidden: game.hidden,
-            install_block: if installed {
-                None
-            } else {
-                live.first().and_then(|c| install_block(c))
-            },
+            install_block,
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
 }
 
-/// Why the window offers no Download for a game whose first copy is `copy` and that is not
-/// installed (protocol 1.14): only Steam's download is opened today (`install.rs`), so an
-/// Epic copy has none: one whose folder cannot be reached waits for its drive, one that is
-/// not whole for its store, and any other (an owned game, or a store not served this run)
-/// for Asobia's own Epic downloads. Never a link that would start a download of a game whose
-/// files are there. Other stores keep the window's Download as before.
-fn install_block(copy: &StoredCopy) -> Option<InstallBlock> {
-    if copy.provider.0 != EPIC_PROVIDER_ID {
+/// Why the window offers no Download for a game that is not installed (protocol 1.14), by its
+/// first live copy, `copy`, or (none left, a card kept for its saves) by its store, `provider`:
+/// only Steam's download is opened today (`install.rs`), so an Epic game has none. While Epic
+/// is not served this run (`inactive`), one whose files the store said were there waits for
+/// Epic; otherwise one whose folder cannot be reached waits for its folder (a drive not plugged
+/// in, a folder moved or deleted), one that is not whole for its store, and any other (an owned
+/// game) for Asobia's own Epic downloads. Never a link that would start a download of a game
+/// whose files are there. Other stores keep the window's Download as before.
+fn install_block(
+    copy: Option<&StoredCopy>,
+    provider: &str,
+    inactive: &std::collections::HashSet<String>,
+) -> Option<InstallBlock> {
+    if provider != EPIC_PROVIDER_ID {
         return None;
     }
+    let Some(copy) = copy else {
+        return Some(InstallBlock::Later);
+    };
+    let has_files = !matches!(copy.record.install, InstallState::NotInstalled);
+    if inactive.contains(&copy.provider.0) {
+        return Some(if has_files {
+            InstallBlock::StoreMissing
+        } else {
+            InstallBlock::Later
+        });
+    }
     Some(match copy.record.install {
-        InstallState::Unavailable => InstallBlock::DriveMissing,
+        InstallState::Unavailable => InstallBlock::FolderMissing,
         InstallState::Incomplete(_) => InstallBlock::Unfinished,
         InstallState::Installed(_) | InstallState::NotInstalled => InstallBlock::Later,
     })
@@ -1303,14 +1332,12 @@ mod tests {
         assert_eq!(third.removed, 1);
     }
 
-    /// A key a store's game would take is already used by another game: by another id
-    /// of the same store (its hash met), or by a game added by hand before the key was
-    /// reserved. The store's copy is skipped, never merged into that game.
     /// Epic's owned list gone (signed out of the launcher): nothing is removed; a game
-    /// uninstalled meanwhile is no longer installed (Download, not Play on a folder that is
-    /// gone) and stays; once the list is back, a game it no longer has goes.
+    /// uninstalled meanwhile is no longer installed (not Play on a folder that is gone; no
+    /// Download either, Epic's says why) and stays; once the list is back, a game it no
+    /// longer has goes.
     #[test]
-    fn a_game_uninstalled_while_the_owned_list_is_gone_shows_download_and_stays() {
+    fn a_game_uninstalled_while_the_owned_list_is_gone_is_not_installed_and_stays() {
         const V2: &str = r"C:\Profiles\u\Local\com.epicgames.eglv2";
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
@@ -1417,11 +1444,177 @@ mod tests {
             [
                 ("Game one".to_owned(), None),
                 ("Game three".to_owned(), Some(InstallBlock::Unfinished)),
-                ("Game two".to_owned(), Some(InstallBlock::DriveMissing)),
+                ("Game two".to_owned(), Some(InstallBlock::FolderMissing)),
             ]
         );
     }
 
+    /// Another account signs in to the new launcher, and one of its games is not in the
+    /// catalog cache yet: the first account's games still go (never a mix of two accounts),
+    /// and a game shown before whose catalog entry is gone or has no kind stays.
+    #[test]
+    fn an_owned_game_not_shown_yet_keeps_its_copy_and_never_the_other_accounts_games() {
+        const ACCOUNTS: &str = r"C:\Profiles\u\Local\com.epicgames.eglv2\cache\prod\account";
+        const CATALOG: &str =
+            r"C:\Profiles\u\Local\com.epicgames.eglv2\cache\prod\catalog-cache.json";
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let provider = asobia_provider_epic::EpicProvider::default();
+        let mut host = crate::store_media::tests::fake_epic_with_owned_game();
+        let titles = |host: &FakeHost| {
+            let library = Library::new(store.clone(), Arc::new(host.clone()));
+            library.refresh().unwrap_or_else(|e| panic!("{e}"));
+            let mut titles: Vec<String> = library
+                .view()
+                .games
+                .iter()
+                .map(|g| g.title.clone())
+                .collect();
+            titles.sort();
+            titles
+        };
+        let sync =
+            |host: &FakeHost| sync_store(&store, &provider, host).unwrap_or_else(|e| panic!("{e}"));
+        let ns = "0123456789abcdef0123456789abcdef";
+        let entry = |app: &str, item: &str| {
+            serde_json::json!({"appId": {"namespaceId": ns, "itemId": item, "appName": app},
+                               "recordType": "APPLICATION", "owned": true})
+        };
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        host.touch(&format!(r"{ACCOUNTS}\{a}\library-cache.json"), 100);
+        sync(&host);
+        assert_eq!(titles(&host), ["Owned Game", "Thing"]);
+
+        // The owned game's catalog entry loses its kind, then goes: kept both times.
+        let catalog = |owned: Option<serde_json::Value>| {
+            let thing = "11111111111111111111111111111111";
+            let mut items = serde_json::Map::new();
+            items.insert(
+                thing.into(),
+                serde_json::json!({"item": {"id": thing, "namespace": ns,
+                "title": "Thing", "categories": [{"path": "games"}]}}),
+            );
+            if let Some(owned) = owned {
+                items.insert("22222222222222222222222222222222".into(), owned);
+            }
+            serde_json::json!({"schemaVersion": 1, "items": items}).to_string()
+        };
+        host.add_file(
+            CATALOG,
+            catalog(Some(
+                serde_json::json!({"item": {"id": "22222222222222222222222222222222",
+                "namespace": ns, "title": "Owned Game", "categories": []}}),
+            )),
+        );
+        let no_kind = sync(&host);
+        assert_eq!(
+            (no_kind.removed, no_kind.uninstalled),
+            (0, 0),
+            "{no_kind:?}"
+        );
+        assert_eq!(titles(&host), ["Owned Game", "Thing"], "no kind: kept");
+        host.add_file(CATALOG, catalog(None));
+        assert_eq!(sync(&host).removed, 0);
+        assert_eq!(
+            titles(&host),
+            ["Owned Game", "Thing"],
+            "not in the catalog: kept"
+        );
+
+        // B signs in: its list has a game the catalog does not hold yet. A's game goes.
+        host.add_file(
+            &format!(r"{ACCOUNTS}\{b}\library-cache.json"),
+            serde_json::json!({"schemaVersion": 3, "items": [
+                entry("ThingApp", "11111111111111111111111111111111"),
+                entry("NewGame", "33333333333333333333333333333333")]})
+            .to_string(),
+        );
+        host.touch(&format!(r"{ACCOUNTS}\{b}\library-cache.json"), 200);
+        let switched = sync(&host);
+        assert_eq!(switched.removed, 1, "{switched:?}");
+        assert_eq!(titles(&host), ["Thing"], "the other account's game is gone");
+    }
+
+    /// Why an Epic game that is not installed has no Download, for every state its first live
+    /// copy can be in, with Epic served or not, and for a card kept with no live copy.
+    #[test]
+    fn every_epic_game_without_download_says_why() {
+        use asobia_api::Installation;
+        let copy = |provider: &str, install: InstallState| StoredCopy {
+            id: asobia_store::CopyId(1),
+            game: GameKey::new("epic-x".to_owned()).unwrap_or_else(|e| panic!("{e:?}")),
+            provider: ProviderId(provider.into()),
+            record: asobia_api::CopyRecord {
+                external_id: asobia_api::ExternalId("x".into()),
+                account: None,
+                title: None,
+                kind: asobia_api::AppKind::Game,
+                install,
+                save_roots: Default::default(),
+                local_assets: Vec::new(),
+                remote_assets: Vec::new(),
+                store_page: None,
+                cloud: Default::default(),
+                flags: Default::default(),
+            },
+            first_seen_at: jiff::Timestamp::UNIX_EPOCH,
+            last_seen_at: jiff::Timestamp::UNIX_EPOCH,
+            removed_at: None,
+        };
+        let installation = || Installation {
+            library: asobia_api::HostPath::new(r"D:\Games"),
+            dir: asobia_api::HostPath::new(r"D:\Games\X"),
+            size_bytes: None,
+            build: None,
+        };
+        let served = std::collections::HashSet::new();
+        let off: std::collections::HashSet<String> = ["epic".to_owned()].into_iter().collect();
+        let block = |state: InstallState, inactive: &std::collections::HashSet<String>| {
+            install_block(Some(&copy("epic", state)), "epic", inactive)
+        };
+        assert_eq!(
+            block(InstallState::NotInstalled, &served),
+            Some(InstallBlock::Later)
+        );
+        assert_eq!(
+            block(InstallState::Unavailable, &served),
+            Some(InstallBlock::FolderMissing)
+        );
+        assert_eq!(
+            block(InstallState::Incomplete(installation()), &served),
+            Some(InstallBlock::Unfinished)
+        );
+        // Epic not served: a game whose files are there waits for Epic, whatever their state.
+        assert_eq!(
+            block(InstallState::Installed(installation()), &off),
+            Some(InstallBlock::StoreMissing)
+        );
+        assert_eq!(
+            block(InstallState::Incomplete(installation()), &off),
+            Some(InstallBlock::StoreMissing)
+        );
+        assert_eq!(
+            block(InstallState::Unavailable, &off),
+            Some(InstallBlock::StoreMissing)
+        );
+        assert_eq!(
+            block(InstallState::NotInstalled, &off),
+            Some(InstallBlock::Later)
+        );
+        // A card kept for its saves with no live copy: still no Download for Epic.
+        assert_eq!(
+            install_block(None, "epic", &served),
+            Some(InstallBlock::Later)
+        );
+        // Other stores keep Download.
+        assert_eq!(install_block(None, "steam", &served), None);
+        let steam = copy("steam", InstallState::NotInstalled);
+        assert_eq!(install_block(Some(&steam), "steam", &served), None);
+    }
+
+    /// A key a store's game would take is already used by another game: by another id
+    /// of the same store (its hash met), or by a game added by hand before the key was
+    /// reserved. The store's copy is skipped, never merged into that game.
     #[test]
     fn a_store_game_never_merges_into_another_game_under_its_key() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));

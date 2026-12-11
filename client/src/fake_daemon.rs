@@ -246,6 +246,15 @@ pub fn install_calls() -> usize {
 
 static INSTALL_CALLS: AtomicUsize = AtomicUsize::new(0);
 
+/// Every game `game.install` was asked about, in order, whatever the answer (the smoke test
+/// reads them: a game with no Download must never be asked about).
+static INSTALL_ASKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The games `game.install` was asked about in this process, in order.
+pub fn install_asks() -> Vec<String> {
+    INSTALL_ASKS.lock().map(|a| a.clone()).unwrap_or_default()
+}
+
 /// The made-up trailer cache: its size until it is cleared, and how many trailers.
 pub const FAKE_CACHE_BYTES: u64 = 312 * 1024 * 1024 + 417 * 1024;
 pub const FAKE_CACHE_TRAILERS: u32 = 7;
@@ -550,6 +559,9 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>, movie_streams: MovieStrea
             })
         })
         .method::<GameInstall, _>(move |params: GameRef, _| {
+            if let Ok(mut asks) = INSTALL_ASKS.lock() {
+                asks.push(params.game.0.clone());
+            }
             let game = find(
                 &with_actions(&crate::fake_add::with_added(&install), &install_actions),
                 &params.game,

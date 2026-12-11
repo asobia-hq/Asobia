@@ -481,7 +481,7 @@ pub mod qobject {
         fn is_installed(self: &Backend, id: &QString) -> i32;
 
         /// Why a game that is not installed has no Download (protocol 1.14): `later`,
-        /// `drive_missing`, `unfinished` or `other`; "" when Download is offered, for an
+        /// `folder_missing`, `unfinished`, `store_missing` or `other`; "" when Download is offered, for an
         /// installed game and for an unknown id.
         #[qinvokable]
         #[cxx_name = "installBlockOf"]
@@ -867,6 +867,13 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "smokeFolderCalls"]
         fn smoke_folder_calls(self: &Backend) -> QString;
+
+        /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise ""): the games the fake daemon was
+        /// asked to download (`game.install`), in order, whatever it answered, joined with a
+        /// comma.
+        #[qinvokable]
+        #[cxx_name = "smokeInstallCalls"]
+        fn smoke_install_calls(self: &Backend) -> QString;
 
         /// Smoke test only (`ASOBIA_SMOKE=1`; otherwise it does nothing): types one key
         /// into the window, with Qt key and modifier codes.
@@ -2386,6 +2393,13 @@ impl qobject::Backend {
         if spawned.is_err() {
             crate::log("game folder: the thread could not start");
         }
+    }
+
+    pub fn smoke_install_calls(&self) -> QString {
+        if std::env::var("ASOBIA_SMOKE").as_deref() != Ok("1") {
+            return QString::default();
+        }
+        QString::from(&crate::fake_daemon::install_asks().join(","))
     }
 
     pub fn smoke_folder_calls(&self) -> QString {

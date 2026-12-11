@@ -127,10 +127,12 @@ FocusScope {
     // The store accounts that have the game: [{ name, avatar, played, playtime }]
     // (shell.gameAccounts).
     readonly property var accounts: game && shell ? shell.gameAccounts(game.gameId) : []
-    readonly property bool installed: game ? game.installed !== false : true
+    // Installed now, as the library's last load says (a scan may have installed or removed it
+    // while the page is open), else as the page opened: Play or Download, and Enter, follow it.
+    readonly property bool installed: game ? (shell ? shell.installedNow(game) : game.installed !== false) : true
     // Why a game that is not installed has no Download (protocol 1.14): "later" (an Epic game:
-    // Asobia cannot download those yet), "drive_missing", "unfinished", "other"; "" when
-    // Download is offered. The button is then off and a line under it says why.
+    // Asobia cannot download those yet), "folder_missing", "unfinished", "store_missing",
+    // "other"; "" when Download is offered. The button is then off and a line under it says why.
     readonly property string installBlock: game && shell && !installed ? shell.installBlockOf(game.gameId) : ""
     readonly property alias installNote: installNote
     // What the daemon does with the game now ("idle", "launching", "running", "exiting"),

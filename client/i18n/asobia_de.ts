@@ -270,13 +270,17 @@
             <source>I can't download Epic games yet. I'm learning, it's coming soon.</source>
             <translation>Epic-Spiele kann ich noch nicht herunterladen. Ich lerne es gerade, bald klappt es.</translation>
         </message>
-        <message id="game.install_drive_missing">
-            <source>I can't see this game's folder. Plug in the drive it's on.</source>
-            <translation>Ich sehe den Ordner dieses Spiels nicht. Schließ das Laufwerk an, auf dem es liegt.</translation>
+        <message id="game.install_folder_missing">
+            <source>I can't find this game's folder. If it's on another drive, plug it in.</source>
+            <translation>Ich finde den Ordner dieses Spiels nicht. Liegt es auf einem anderen Laufwerk, schließ es an.</translation>
         </message>
         <message id="game.install_unfinished">
             <source>This game didn't finish downloading. I can't finish it myself yet.</source>
             <translation>Dieses Spiel wurde nicht fertig heruntergeladen. Selbst fertig laden kann ich es noch nicht.</translation>
+        </message>
+        <message id="game.install_store_missing">
+            <source>I can't find Epic on this computer right now, so I can't start this game.</source>
+            <translation>Ich finde Epic gerade nicht auf diesem Computer, darum kann ich dieses Spiel nicht starten.</translation>
         </message>
         <message id="game.install_other">
             <source>I can't download this game from here yet.</source>

@@ -378,12 +378,61 @@ fn an_owned_list_that_cannot_be_trusted_is_not_whole() {
             None,
         ),
         (
-            "an item the catalog does not know yet",
+            "the list is an array (never its fields in order)",
+            Box::new(|h| set_library(h, ACCOUNT, b"[3, []]".to_vec())),
+            None,
+        ),
+        (
+            "an item that is an array",
             Box::new(|h| {
-                h.add_file(
-                    &format!(r"{V2}\cache\prod\catalog-cache.json"),
-                    catalog_of(&[item(THING_ITEM, NS, "Thing: The Game", &["games"], None)]),
+                let text = library(&[json!([
+                    [NS, OWNED_ITEM, "OwnedGame"],
+                    "APPLICATION",
+                    "x",
+                    true
+                ])]);
+                set_library(h, ACCOUNT, text);
+            }),
+            None,
+        ),
+        (
+            "an appId that is an array",
+            Box::new(|h| {
+                let mut odd = owned("OwnedGame", OWNED_ITEM, NS, "x");
+                odd["appId"] = json!([NS, OWNED_ITEM, "OwnedGame"]);
+                set_library(h, ACCOUNT, library(&[odd]));
+            }),
+            None,
+        ),
+        (
+            "an owned that is no flag",
+            Box::new(|h| {
+                let mut odd = owned("MacOnly", MAC_ITEM, NS, "x");
+                odd["owned"] = json!(1);
+                let list = library(&[owned("OwnedGame", OWNED_ITEM, NS, "x"), odd]);
+                set_library(h, ACCOUNT, list);
+            }),
+            Some("OwnedGame"),
+        ),
+        (
+            "an item without owned",
+            Box::new(|h| {
+                let mut odd = owned("MacOnly", MAC_ITEM, NS, "x");
+                odd.as_object_mut().map(|o| o.remove("owned"));
+                set_library(h, ACCOUNT, library(&[odd]));
+            }),
+            None,
+        ),
+        (
+            "two lists changed at the same time",
+            Box::new(|h| {
+                set_library(
+                    h,
+                    SIBLING,
+                    library(&[owned("SiblingGame", SIBLING_ITEM, NS, "x")]),
                 );
+                h.touch(&format!(r"{ACCOUNTS}\{ACCOUNT}\library-cache.json"), 500);
+                h.touch(&format!(r"{ACCOUNTS}\{SIBLING}\library-cache.json"), 500);
             }),
             None,
         ),
@@ -422,12 +471,67 @@ fn items_that_are_not_owned_apps_are_left_out_without_a_doubt() {
     not_owned["owned"] = json!(false);
     let mut bundle = owned("MacOnly", MAC_ITEM, NS, "x");
     bundle["recordType"] = json!("BUNDLE");
-    let mut odd = owned("UeThing", UE_ITEM, "ue", "x");
-    odd["owned"] = json!("yes");
-    set_library(&mut host, ACCOUNT, library(&[not_owned, bundle, odd]));
+    set_library(&mut host, ACCOUNT, library(&[not_owned, bundle]));
     let report = scan(&host);
     assert_eq!(ids(&report), ["ThingApp"]);
     assert!(!report.not_installed_incomplete, "{:?}", report.health);
+    assert!(report.not_installed_kept.is_empty());
+}
+
+#[test]
+fn a_record_type_in_another_case_is_still_an_app() {
+    let mut host = owned_host();
+    let mut lower = owned("OwnedGame", OWNED_ITEM, NS, "x");
+    lower["recordType"] = json!("application");
+    set_library(&mut host, ACCOUNT, library(&[lower]));
+    let report = scan(&host);
+    assert_eq!(ids(&report), ["OwnedGame", "ThingApp"]);
+    assert!(!report.not_installed_incomplete, "{:?}", report.health);
+}
+
+/// An owned game that cannot be shown yet (not in the catalog cache, or of
+/// no kind it names) is kept by its `AppName`: the list stays whole, so the
+/// rest of it still decides what goes.
+#[test]
+fn an_owned_game_that_cannot_be_shown_yet_is_kept_and_the_list_stays_whole() {
+    let mut host = owned_host();
+    let mut items = vec![
+        item(THING_ITEM, NS, "Thing: The Game", &["games"], None),
+        item(DLC_ITEM, NS, "Owned Extra", &["addons"], Some(OWNED_ITEM)),
+        item(TOOL_ITEM, NS, "Some Engine", &["engines"], None),
+        item(UE_ITEM, "ue", "Engine Sample", &["games"], None),
+        item(MAC_ITEM, NS, "Mac Only", &["games"], None),
+    ];
+    let report = {
+        host.add_file(
+            &format!(r"{V2}\cache\prod\catalog-cache.json"),
+            catalog_of(&items),
+        );
+        scan(&host)
+    };
+    assert!(!report.not_installed_incomplete, "{:?}", report.health);
+    assert_eq!(ids(&report), ["ThingApp"]);
+    assert_eq!(
+        report.not_installed_kept,
+        [asobia_api::ExternalId("OwnedGame".into())]
+    );
+    assert!(has_issue(&report, IssueKind::Missing, "1 unknown to"));
+    // In the catalog with no kind it knows: kept as well.
+    items.push(item(OWNED_ITEM, NS, "Owned Game", &[], None));
+    host.add_file(
+        &format!(r"{V2}\cache\prod\catalog-cache.json"),
+        catalog_of(&items),
+    );
+    let report = scan(&host);
+    assert!(!report.not_installed_incomplete, "{:?}", report.health);
+    assert_eq!(
+        report.not_installed_kept,
+        [asobia_api::ExternalId("OwnedGame".into())]
+    );
+    assert!(has_issue(&report, IssueKind::UnknownFormat, "1 of no kind"));
+    // Through JSON as well.
+    let looped = LoopbackProvider::new(EpicProvider::default());
+    assert_eq!(looped.scan(&host, &all()), Ok(report));
 }
 
 #[test]

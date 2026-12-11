@@ -115,6 +115,45 @@ impl Writer<'_> {
         Ok(n as u64)
     }
 
+    /// As [`Writer::mark_unseen_copies_removed`], but a copy whose external
+    /// id is in `kept` stays (whatever its account): a complete scan that
+    /// could not show those yet (`ScanReport::not_installed_kept`). Returns
+    /// how many were marked.
+    pub fn mark_unseen_copies_removed_except(
+        &self,
+        provider: &ProviderId,
+        scan_started_at: Timestamp,
+        now: Timestamp,
+        kept: &[ExternalId],
+    ) -> Result<u64> {
+        if kept.is_empty() {
+            return self.mark_unseen_copies_removed(provider, scan_started_at, now);
+        }
+        let kept: std::collections::HashSet<&str> = kept.iter().map(|id| id.0.as_str()).collect();
+        let unseen: Vec<(i64, String)> = {
+            let mut statement = self.conn().prepare(
+                "SELECT id, external_id FROM game_copy
+                 WHERE provider = ?1 AND last_seen_at < ?2 AND removed_at IS NULL",
+            )?;
+            let rows = statement
+                .query_map(params![provider.0, time_to_db(scan_started_at)?], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let now = time_to_db(now)?;
+        let mut marked = 0;
+        for (id, external_id) in unseen {
+            if !kept.contains(external_id.as_str()) {
+                marked += self.conn().execute(
+                    "UPDATE game_copy SET removed_at = ?2 WHERE id = ?1",
+                    params![id, now],
+                )? as u64;
+            }
+        }
+        Ok(marked)
+    }
+
     /// Marks every live copy of `provider` not seen since `scan_started_at`
     /// that has (or had) files, installed, incomplete or unavailable, as
     /// `not_installed`, with its folders, size and build cleared. Never

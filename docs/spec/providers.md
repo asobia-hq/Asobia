@@ -164,8 +164,17 @@ games is not there, cut short, of a format it does not know, or not asked
 for). The daemon then marks no copy removed, but a copy it did not see that
 was installed, incomplete or unavailable becomes `not_installed` (its
 folders and size cleared): a game uninstalled by hand while the owned list
-is gone shows Download, never Play on a folder that is no longer there.
+is gone is never Play on a folder that is no longer there.
 With `incomplete: true` as well, `incomplete` wins and nothing changes.
+
+`not_installed_kept` (plugin protocol 1.2; absent means none) is narrower
+still: a complete scan names the not-installed games it could not show yet
+but that may still be the user's (Epic: an owned game whose catalog entry is
+not cached, or has no kind the provider knows). The daemon removes every
+copy the scan did not see **but those**, which it keeps (one that was
+installed becomes `not_installed`). So one such game never keeps another
+account's games, or a refunded one, in the library. Ignored when either
+flag above is set (they keep everything).
 
 | Health | Meaning |
 |---|---|

@@ -191,9 +191,9 @@ impl EpicProvider {
 /// "Permissions"): where the known folders are; the old launcher's data
 /// folder under `ProgramData` to read; of the new launcher's folder only
 /// two files (its install list and its catalog cache), two folders (its old
-/// manifests, its pictures) and three named files of each account folder
-/// (the owned list, which games run here, play time), never the folder
-/// itself, which also holds its login (all walked by handle when it runs as
+/// manifests, its pictures) and two named files of each account folder
+/// (the owned list, which games run here; never the play time, which
+/// holds the account's id), never the folder itself, which also holds its login (all walked by handle when it runs as
 /// a plugin); and `stat` anywhere, for the install folders the lists name
 /// (on any drive) and the launcher's program. No other listing or reading,
 /// no registry, no network.
@@ -219,11 +219,7 @@ pub fn permissions() -> Vec<Permission> {
         },
         Permission::AccountFiles {
             root: v2(owned::ACCOUNTS_DIR),
-            files: vec![
-                owned::LIBRARY_FILE.into(),
-                owned::AVAILABILITY_FILE.into(),
-                owned::PLAYTIME_FILE.into(),
-            ],
+            files: vec![owned::LIBRARY_FILE.into(), owned::AVAILABILITY_FILE.into()],
         },
         Permission::StatPaths,
     ]
@@ -276,6 +272,7 @@ impl LibraryProvider for EpicProvider {
     fn scan(&self, host: &dyn HostApi, request: &ScanRequest) -> Result<ScanReport, ProviderError> {
         let mut issues = Issues::default();
         let mut not_installed_whole = true;
+        let mut not_installed_kept = Vec::new();
         let (copies, complete) = match self.find_epic(host)? {
             Layout::V1 { root } => {
                 // A manifest folder that cannot be listed fails the scan: an
@@ -343,6 +340,7 @@ impl LibraryProvider for EpicProvider {
                             &mut issues,
                         );
                         not_installed_whole = more.complete;
+                        not_installed_kept = more.kept;
                         copies.extend(more.copies);
                         copies.sort_by(|a, b| a.external_id.0.cmp(&b.external_id.0));
                     }
@@ -359,6 +357,7 @@ impl LibraryProvider for EpicProvider {
             health: ProviderHealth::from_issues(issues.into_vec()),
             incomplete: !complete,
             not_installed_incomplete: !not_installed_whole,
+            not_installed_kept,
         })
     }
 

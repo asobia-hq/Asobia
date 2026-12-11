@@ -77,10 +77,12 @@ QtObject {
         switch (block) {
         //% "I can't download Epic games yet. I'm learning, it's coming soon."
         case "later": return qsTrId("game.install_later")
-        //% "I can't see this game's folder. Plug in the drive it's on."
-        case "drive_missing": return qsTrId("game.install_drive_missing")
+        //% "I can't find this game's folder. If it's on another drive, plug it in."
+        case "folder_missing": return qsTrId("game.install_folder_missing")
         //% "This game didn't finish downloading. I can't finish it myself yet."
         case "unfinished": return qsTrId("game.install_unfinished")
+        //% "I can't find Epic on this computer right now, so I can't start this game."
+        case "store_missing": return qsTrId("game.install_store_missing")
         case "": return ""
         }
         //% "I can't download this game from here yet."

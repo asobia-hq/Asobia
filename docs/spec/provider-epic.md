@@ -54,7 +54,7 @@ What the provider declares, and what the plugin's manifest grants
 | `read_folders`: `ProgramData` + `Epic` | the old launcher's manifests, `LauncherInstalled.dat` and the catalog cache: listed and read, walked by handle |
 | `read_folders`: local application data + `com.epicgames.eglv2/import-scan/v1-items`, `com.epicgames.eglv2/images` | the new launcher's old manifests and its copies of pictures |
 | `read_files`: local application data + `com.epicgames.eglv2/installations.jsonl`, `.../cache/prod/catalog-cache.json` | the new launcher's list and catalog: exactly these files, never a listing, nothing beside them, never a file that has a second name (a hard link) (plugin protocol 1.1) |
-| `account_files`: local application data + `com.epicgames.eglv2/cache/prod/account`, files `library-cache.json`, `platform-availability-cache.json`, `playtime-cache.json` | the owned list of each account folder (named by 32 lower-case hex digits, at most 8), which games run here, and Epic's play time (granted for the next step, **not read yet**). The plugin sees each folder under an opaque name, never the id; nothing else in an account folder is reachable (plugin protocol 1.2, `plugins.md`) |
+| `account_files`: local application data + `com.epicgames.eglv2/cache/prod/account`, files `library-cache.json`, `platform-availability-cache.json` | the owned list of each account folder (named by 32 lower-case hex digits, at most 8) and which games run here. The plugin sees each folder under an opaque name, never the id; nothing else in an account folder is reachable, not even by `stat_paths` (plugin protocol 1.2, `plugins.md`). Epic's play time (`playtime-cache.json`) is **not granted**: it holds the account's id |
 | `stat_paths` | whether an install folder (any drive) and the launcher's program are there. `stat` only: nothing outside the grants above is listed or read |
 
 No registry, no network, no other folder, and **no grant on
@@ -207,8 +207,8 @@ signing in (code: `owned.rs`):
   <32 hex digits>\                     one folder per Epic account that signed in here (a personal id)
     library-cache.json                 the owned list: items with appId {namespaceId, itemId, appName}, owned, recordType, title
     platform-availability-cache.json   per game "available" or "incompatible" for this system
-    playtime-cache.json                Epic's play time (granted, not read yet)
-    anything else                      never read (other caches of the account)
+    anything else                      never read (other caches of the account; the play time
+                                       file too: it holds the account's id)
 ```
 
 - **One account, never a mix.** A computer may keep the folders of every
@@ -216,10 +216,15 @@ signing in (code: `owned.rs`):
   provider may read says whose is whose. Only the folder whose
   `library-cache.json` changed last is read (the account that used the
   launcher last); the others are counted in one `entry_skipped` issue
-  ("... of N other Epic sign-ins (not shown)"). The folder names are only
-  compared: never in a copy, an issue, a log or the stamp's hash.
+  ("... of N other Epic sign-ins (not shown)"). Two lists changed at the
+  very same time cannot be told apart: none is read (the owned part is not
+  whole), never one picked by its folder's name, which through the plugin
+  is made up anew at each start. The folder names are only compared: never
+  in a copy, an issue, a log or the stamp's hash.
 - **What an item gives.** Taken when `owned` is `true` and `recordType`
-  is `APPLICATION` (or absent), with three plain ids (`names.rs`). Its
+  is `APPLICATION` in any case (or not text), with three plain ids
+  (`names.rs`); `owned: false` is left out, and an `owned` that is no flag
+  (missing, or of another type) is a doubt (below). Its
   catalog item (by `itemId`, the namespace matching) gives the title,
   kind and pictures; the list's own `title` stands in for a missing title.
   The date of purchase, the tags, the relationship id, the times and the
@@ -228,8 +233,14 @@ signing in (code: `owned.rs`):
   namespace are left out, and so are games the availability file calls
   `incompatible` for this system. Each group is counted in an
   `entry_skipped` issue ("library-cache.json: 3 not for this system (not
-  shown)"). An owned item the catalog does not know (its cache is
-  rewritten every half hour) is not shown either, with a `missing` issue.
+  shown)").
+- **Not shown yet, kept.** An owned item the catalog does not know (its
+  cache is rewritten every half hour), or gives no kind this provider
+  knows, is not shown, with a `missing` or `unknown_format` issue, and its
+  `AppName` goes into the scan's `not_installed_kept` (`providers.md`): a
+  copy of it from an earlier scan stays as it is, while every other copy
+  the list no longer has goes. So one such item never keeps another
+  account's games, or a refunded one, in the library for good.
 - **The copy.** `not_installed`, no account, the `AppName` as id, the
   catalog title, its pictures by address (and the launcher's own copy of
   the cover when it keeps one), the store page keys. No `<base>`, no launch
@@ -240,15 +251,17 @@ signing in (code: `owned.rs`):
 - **Not whole.** The owned part is "not whole" (the scan says
   `not_installed_incomplete`, `providers.md`) when there is no account
   folder (nobody signed in, or signed out), none has a list, a list cannot
-  be read, it is not JSON or has a key twice in a part that is read, its
+  be read, it is not JSON (or an array where an object is read: never taken
+  as the fields in order) or has a key twice in a part that is read, its
   `schemaVersion` is not 3 (read all the same, with an `unknown_format`
-  issue), it has more than 20 000 items, an item has an odd id, an owned item
-  is not in the catalog yet, more than 8 account folders, or more than 5 000
-  owned games are left to give. The daemon then removes no copy, but turns a
-  copy it no longer sees that was installed into `not_installed`: a game
-  uninstalled while the owned list is gone shows Download, never Play on a
-  folder that is no longer there, and owned games stay listed until a whole
-  list no longer has them. A player who never signed in to the new launcher
+  issue), it has more than 20 000 items, an item has an odd id or an
+  `owned` that is no flag, two lists changed at the same time, more than 8
+  account folders, or more than 5 000 owned games (or as many kept) are
+  left to give. The daemon then removes no copy, but turns a copy it no
+  longer sees that was installed into `not_installed`: a game uninstalled
+  while the owned list is gone is never Play on a folder that is no longer
+  there (it has no Download either, below), and owned games stay listed
+  until a whole list no longer has them. A player who never signed in to the new launcher
   keeps a game uninstalled through the launcher as a game that is not
   installed (they own it).
 - **Limits.** Each file at most 16 MiB; at most 20 000 items of the list
@@ -256,8 +269,11 @@ signing in (code: `owned.rs`):
 - **Personal data checked (11.12.2026, on the author's files, keys only):**
   `library-cache.json` and `platform-availability-cache.json` hold no
   token, no display name and no e-mail; the typed reader keeps only the
-  fields above, so an unknown field never reaches the model.
-  `playtime-cache.json` holds the account id in each entry (not read yet).
+  fields above, so an unknown field never reaches the model. **12.12.2026,
+  on one real account folder (only yes or no printed):** neither file holds
+  the account folder's name (the id) anywhere, in any letter case, so the
+  plugin learns nothing of the id from them; `playtime-cache.json` holds it
+  as `accountId` in each entry, which is why it is not granted.
 - **Download.** Not yet: the window shows the button off with a line that
   says why (`ipc.md`, `install_block`), and the daemon's `game.install`
   answers `library.not_installable` for any Epic game.
@@ -588,9 +604,10 @@ with the answers:
   like an installed game's (`store_media.rs`): the installed games' first,
   within the pass's budget, the next pass going on.
 - **No Download.** The listing says `install_block` (`ipc.md`): `later`
-  for an owned game (and any Epic game of a store not served this run),
-  `drive_missing` for an unavailable one, `unfinished` for an incomplete
-  one. `game.install` stays Steam's only.
+  for an owned game (also one kept for its saves with no copy left),
+  `folder_missing` for an unavailable one, `unfinished` for an incomplete
+  one, and `store_missing` for one whose files the store said were there
+  while Epic is not served this run. `game.install` stays Steam's only.
 - **Play time and accounts:** none (layer A has neither).
 
 Dragging an Epic game's `.exe` onto the window still adds it by hand as a

@@ -539,7 +539,7 @@ type GameSummary = {
                                // sent only when true, and only to a listing that asked for hidden games
   install_block?: InstallBlock, // 1.14: a game that is not installed has no Download, and why (see "Installing")
 }
-type InstallBlock = "later" | "drive_missing" | "unfinished"   // a value the window does not know: still no Download
+type InstallBlock = "later" | "folder_missing" | "unfinished" | "store_missing"   // a value the window does not know: still no Download
 type GameAccount = {
   key: string,                 // opaque and stable: `steam-` and 10 hex digits, see below
   name?: string,               // as the store shows it (personal data, see below)
@@ -1432,9 +1432,10 @@ only Epic games get one:
 
 | Value | When | The window's line (English source; `game.install_*`) |
 |---|---|---|
-| `later` | an Epic game that is owned and not installed (the new launcher's owned list, `provider-epic.md`), or any Epic game while Epic is not served this run: Asobia cannot download Epic games yet | "I can't download Epic games yet. I'm learning, it's coming soon." |
-| `drive_missing` | an Epic copy whose folder cannot be reached (`unavailable`): never a fresh download of a game whose files are on a drive that is not plugged in | "I can't see this game's folder. Plug in the drive it's on." |
+| `later` | an Epic game that is owned and not installed (the new launcher's owned list, `provider-epic.md`), also one whose card stays for its saves with no copy left, and one not installed while Epic is not served this run: Asobia cannot download Epic games yet | "I can't download Epic games yet. I'm learning, it's coming soon." |
+| `folder_missing` | an Epic copy whose folder cannot be reached (`unavailable`: a drive that is not plugged in, or a folder moved or deleted; the provider cannot tell which): never a fresh download of a game whose files may be on a drive that is not plugged in | "I can't find this game's folder. If it's on another drive, plug it in." |
 | `unfinished` | an Epic copy that is not whole (`incomplete`) | "This game didn't finish downloading. I can't finish it myself yet." |
+| `store_missing` | an Epic copy whose files the store said were there (installed, incomplete or unavailable) while Epic is not served this run (its launcher's data gone, or Epic turned off): it can neither start nor be downloaded from here now | "I can't find Epic on this computer right now, so I can't start this game." |
 | (another value) | a reason of a newer daemon | "I can't download this game from here yet." |
 
 A daemon before 1.14 never sends it: the window keeps Download, and such a

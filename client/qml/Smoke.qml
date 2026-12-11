@@ -2515,9 +2515,30 @@ import Asobia.App
                                 detail.installNote.visible && detail.installNote.text === qsTrId("game.install_later"))
                     smoke.shot("-page-no-download")
                     smoke.shell.install(smoke.shell.selected)
-                    smoke.check("no download: a press says the same and asks the daemon nothing",
+                    smoke.check("no download: a press says the same line",
                                 smoke.shell.snackbar.shown && smoke.shell.snackbar.message === qsTrId("game.install_later")
                                 && smoke.backend.installBlockOf("epic-zephyrvale-0d4e2c1b9a8f7e65") === "later")
+                    // Enter on the page takes the same way (Keys.onReturnPressed).
+                    detail.forceActiveFocus()
+                    smoke.backend.smokeKey(Qt.Key_Return, 0)
+                },
+                // Long enough for an ask of the daemon to arrive, if one was sent.
+                1000,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const asked = smoke.backend.smokeInstallCalls()
+                    smoke.check("no download: neither the press nor Enter asked the daemon (" + asked + ")",
+                                asked.split(",").indexOf("epic-zephyrvale-0d4e2c1b9a8f7e65") < 0)
+                    // The page follows the library's row, not the copy of the game it opened
+                    // with: a stale copy that says installed still gets no Play and no Download.
+                    const detail = smoke.shell.gamePage
+                    const opened = smoke.shell.selected
+                    smoke.shell.selected = Object.assign({}, opened, { installed: true })
+                    smoke.check("no download: the page follows the library, not what it opened with ("
+                                + detail.installed + ", " + detail.installBlock + ")",
+                                !detail.installed && detail.installBlock === "later" && !detail.playButton.enabled)
+                    smoke.shell.selected = opened
                     smoke.shell.closeDetail()
                 },
                 1200,

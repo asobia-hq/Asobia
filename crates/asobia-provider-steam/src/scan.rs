@@ -87,6 +87,7 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
         // the caller must not take the games it did not see as gone.
         incomplete,
         not_installed_incomplete: false,
+        not_installed_kept: Vec::new(),
     }
 }
 

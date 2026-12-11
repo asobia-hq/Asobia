@@ -149,6 +149,16 @@ pub struct ScanReport {
     /// answers (false). Added with plugin protocol 1.2.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_installed_incomplete: bool,
+    /// The ids of games that are not installed that this scan could not
+    /// show yet but that may still be the user's (Epic: an owned game whose
+    /// catalog entry is not cached yet). A copy of one that the scan did not
+    /// see is kept as it is (no longer installed if it was), never taken as
+    /// gone; every other copy it did not see goes as after any complete
+    /// scan. Read only when neither `incomplete` nor
+    /// `not_installed_incomplete` is set (those keep everything). Absent
+    /// from older answers (none). Added with plugin protocol 1.2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_installed_kept: Vec<ExternalId>,
 }
 
 /// The answer to [`LibraryProvider::accounts`].

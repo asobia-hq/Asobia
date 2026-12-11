@@ -206,11 +206,15 @@ pub enum InstallBlock {
     /// downloads come).
     Later,
     /// The store says the game is installed, but its folder cannot be reached
-    /// (a drive that is not plugged in).
-    DriveMissing,
+    /// (a drive that is not plugged in, or the folder was moved or deleted).
+    FolderMissing,
     /// The game's files are there but not whole (the store was downloading or
     /// updating it).
     Unfinished,
+    /// The store said the game's files are there, but the store is not
+    /// served this run (its launcher is gone from this computer, or turned
+    /// off): the game can neither start nor be downloaded from here now.
+    StoreMissing,
     /// A reason of a newer daemon: still no Download.
     #[serde(other)]
     Other,

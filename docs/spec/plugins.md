@@ -35,7 +35,7 @@ Version of this protocol: **1.2**.
 |---|---|
 | 1.0 | the protocol |
 | 1.1 | the known folder `local_app_data` and the permission `read_files` (exact files). A daemon of 1.0 knows neither: the descriptor of a 1.1 plugin that uses them does not parse there, the handshake fails and the plugin is stopped, so nothing else is ever granted in their place. Today both sides are built together from this repository |
-| 1.2 | the permission `account_files` (the files of account folders, under opaque names) and the scan's `not_installed_incomplete` (`providers.md`). A daemon of 1.1 does not know the permission: the handshake fails as for 1.1 above |
+| 1.2 | the permission `account_files` (the files of account folders, under opaque names) and the scan's `not_installed_incomplete` and `not_installed_kept` (`providers.md`). A daemon of 1.1 does not know the permission: the handshake fails as for 1.1 above. A plugin of 1.1 does not know it either and fails to read `initialize` (its `granted` names it): the plugin stops, Epic is not served that run, nothing is granted in its place. Both sides ship together from this repository, so neither meets the other |
 
 ## Processes
 
@@ -303,7 +303,7 @@ it before the real host sees it (`asobia-plugin`'s `GuardedHost`):
 | `host.read_registry` | `read_registry` with exactly that hive, key and value |
 | `host.stat`, `host.list_dir`, `host.read_file` | `read_store_folders` (any local path), or a `read_folders` root the path is in |
 | `host.stat`, `host.read_file` | also a `read_files` file the path names exactly (from 1.1). Never `host.list_dir`, of the file or of its folder |
-| `host.stat` alone | also `stat_paths` (any local path: kind, size, time; no listing, no contents). A path inside a `read_folders` root is still walked from that root by handle |
+| `host.stat` alone | also `stat_paths` (any local path: kind, size, time; no listing, no contents). A path inside a `read_folders` root is still walked from that root by handle; a path in an `account_files` root gets that grant's answer only |
 | `host.list_dir` of its root | an `account_files` grant (from 1.2): only the account folders, each under an opaque name |
 | `host.stat`, `host.read_file` | also an `account_files` file, `<root>/<opaque name>/<a granted file>` (from 1.2). Never a listing of an account's folder, never the root's `stat` |
 
@@ -374,7 +374,19 @@ allows nothing.
   no link on the way or in place of the file, and no file with a second
   name.
 - **Nothing else.** Not the root's `stat`, not a listing of an account's
-  folder, not another file in it, nothing below it.
+  folder, not another file in it, nothing below it. A `stat_paths` grant
+  beside it (Epic's manifest has one) never answers in the root either: any
+  path whose names start with the root's (on Windows without ASCII case and
+  without the dots and spaces Windows drops at the end of a name) is
+  answered by the account grant's rules alone, so the real name of an
+  account folder or its login files give no kind, size or time. Not caught:
+  an 8.3 short name of a folder on the way (`COM~1.EPI`); such a path
+  could tell the size and time of a file whose real path the plugin knows,
+  never its contents, and no granted file holds an account's id.
+- **The granted files must not hold the id.** The opaque name hides the
+  folder's name only: a granted file that holds the account's id would hand
+  it over. Epic's play time file (`playtime-cache.json`) does, so it is not
+  granted (checked on real files, `provider-epic.md`).
 
 The red team test `an_account_grant_holds_on_a_real_disk`
 (`crates/asobia-daemon/tests/redteam_plugin.rs`) stages a real folder with a
@@ -395,15 +407,15 @@ covers and wide pictures); `read_files` with two files of the new
 launcher, `com.epicgames.eglv2/installations.jsonl` and
 `com.epicgames.eglv2/cache/prod/catalog-cache.json`; `account_files` (from
 1.2) on `com.epicgames.eglv2/cache/prod/account` with the files
-`library-cache.json`, `platform-availability-cache.json` and
-`playtime-cache.json` (the owned list of each account folder, under opaque
-names; `provider-epic.md`, "Owned games"); and `stat_paths`,
+`library-cache.json` and `platform-availability-cache.json` (the owned list
+of each account folder, under opaque names; `provider-epic.md`, "Owned
+games"); and `stat_paths`,
 because the lists name install folders on any drive and the launch plan
 names the launcher's program: the plugin only asks whether they are there.
 **There is no root on `com.epicgames.eglv2` itself**: that folder also
 holds the new launcher's login (`auth\`, `device.json`), its browser
 profile and its logs, and none of it is reachable; nor is anything of an
-account folder but its three granted files. The plugin cannot list
+account folder but its two granted files. The plugin cannot list
 or read anything else, read the registry, or read the launcher's login. The
 plugin's own test runs the real program on made-up folders of both
 launchers through this grant and checks that nothing it asks is refused,
@@ -452,7 +464,7 @@ Epic's the same way:
      {"known":"local_app_data","path":"com.epicgames.eglv2/installations.jsonl"},
      {"known":"local_app_data","path":"com.epicgames.eglv2/cache/prod/catalog-cache.json"}]},
    {"kind":"account_files","root":{"known":"local_app_data","path":"com.epicgames.eglv2/cache/prod/account"},
-    "files":["library-cache.json","platform-availability-cache.json","playtime-cache.json"]},
+    "files":["library-cache.json","platform-availability-cache.json"]},
    {"kind":"stat_paths"}]}
 ```
 
