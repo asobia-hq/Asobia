@@ -129,12 +129,14 @@ mod tests {
     use super::*;
 
     /// A scan at the Steam provider's own caps: 20 000 copies from libraries
-    /// that cannot be reached, 256 accounts, 256 issues. It must fit.
+    /// that cannot be reached (each with all of appinfo's art), 256 accounts,
+    /// 256 issues. It must fit.
     #[test]
     fn a_scan_at_the_providers_caps_fits() {
         use asobia_api::{
             Account, AccountId, AppKind, CloudInfo, CopyFlags, CopyRecord, ExternalId, HealthState,
-            InstallState, Issue, IssueKind, ProviderHealth, SaveRoots, ScanReport,
+            InstallState, Issue, IssueKind, LogoPin, LogoPosition, ProviderHealth, SaveRoots,
+            ScanReport, StoreArt,
         };
         let copies = (0..20_000u32)
             .map(|i| CopyRecord {
@@ -151,6 +153,19 @@ mod tests {
                 local_assets: Vec::new(),
                 remote_assets: Vec::new(),
                 store_page: None,
+                // Every name appinfo may give, at the provider's own length cap (128 bytes).
+                store_art: Some(StoreArt {
+                    cover: Some("c".repeat(128)),
+                    hero: Some("h".repeat(128)),
+                    logo: Some("l".repeat(128)),
+                    icon: Some("i".repeat(128)),
+                    client_icon: Some("k".repeat(128)),
+                    logo_position: Some(LogoPosition {
+                        pin: LogoPin::BottomCenter,
+                        width_pct: Some(1000),
+                        height_pct: Some(1000),
+                    }),
+                }),
                 cloud: CloudInfo {
                     store_cloud: Some(true),
                     ..CloudInfo::default()

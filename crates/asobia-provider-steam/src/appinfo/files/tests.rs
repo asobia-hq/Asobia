@@ -58,6 +58,27 @@ fn shards_give_the_same_scan_as_the_single_file() {
     // And something was really read from them.
     assert_eq!(copy(&sharded, "10").kind, AppKind::Game);
     assert_eq!(copy(&sharded, "10").cloud.store_cloud, Some(true));
+    // The store's art comes out of the shards (v42) as out of the single file.
+    let art = copy(&sharded, "10").store_art.clone().unwrap();
+    assert_eq!(
+        art.cover.as_deref(),
+        Some("0123456789abcdef0123456789abcdef01234567/library_600x900.jpg")
+    );
+    assert_eq!(art.logo.as_deref(), Some("logo.png"));
+    assert_eq!(
+        art.logo_position,
+        Some(asobia_api::LogoPosition {
+            pin: asobia_api::LogoPin::CenterCenter,
+            width_pct: Some(45),
+            height_pct: Some(60),
+        }),
+        "a percent as text (rounded half away from zero) and as a number"
+    );
+    assert_eq!(
+        copy(&sharded, "20").store_art,
+        None,
+        "an app without art has none"
+    );
 }
 
 #[test]

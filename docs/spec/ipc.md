@@ -249,7 +249,8 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `trailers.quality` setting (feature `trailer_quality`); 1.11 the
   `library.changed` event (feature `live_library`); 1.12 `game.trailer`'s
   `from_ms` and `release` and the answer's `start_ms` (feature
-  `trailer_switch`); 1.13 `GameSummary.header`.
+  `trailer_switch`); 1.13 `GameSummary.header`; 1.14
+  `GameDetails.logo_position`.
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -491,7 +492,7 @@ client does not know read as `unknown`.
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
-| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no store page: neither a Steam copy nor an Epic copy whose page is known), `net.unavailable`, `net.rate_limited` |
+| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG or PNG file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no store page: neither a Steam copy nor an Epic copy whose page is known), `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params`; the job fails with (1.7) `saves.no_saves_found` when no save file is there, or `saves.scan_incomplete` when none was found but not every place could be looked at |
@@ -554,6 +555,12 @@ type GameDetails = {
   last_snapshot?: SnapshotSummary, state_seq: u64,
   hero?: string,               // 1.3: the wide art across the top of the game's page, see below
   logo?: string,               // 1.3: the game's logo, a picture with transparency, see below
+  logo_position?: LogoPosition,  // 1.14: where the store sets the logo on its art, see below
+}
+type LogoPosition = {           // 1.14
+  pin: "bottom_left" | "upper_center" | "center_center" | "bottom_center",
+  width_pct?: u16,             // the logo's box, whole percent of the hero box's width and height
+  height_pct?: u16,            // (100: the whole box; more is possible); missing: not said
 }
 type PlayState = "idle" | "launching" | "running" | "exiting"
 
@@ -695,10 +702,12 @@ pinned hosts, certificates checked by the system, no redirect, no proxy)
 and hands the window a local file:
 
 1. **The movie list.** `https://store.steampowered.com/api/appdetails?appids=<id>&filters=movies`
-   (no key, no cookies), cached in `cache/steam-store/<appid>.json` for 7
+   (no key, no cookies; an answer `success: false` is asked once more with
+   `&cc=us`, see "A store that hides a game" below), cached in `cache/steam-store/<appid>.json` for 7
    days, a game without movies for 1 day, a failure for 10 minutes (then
    `net.unavailable` without asking again). One lookup per game at a time
-   (two calls for one game make one request, a slow game holds up no
+   (two calls for one game make one lookup, which is one request, or two for
+   a game the store hides here; a slow game holds up no
    other); Steam is asked at most once every 1.5 s with bursts of 4
    (`net.rate_limited` beyond). Steam dropped its `mp4` and `webm` fields
    in 2025: the movies come as `dash_av1`, `dash_h264` and `hls_h264`, and
@@ -886,8 +895,10 @@ copy and no Steam copy it is the Epic store's page (**Epic store page**,
 below), in the same answer; any other game answers `{}` (no `about`).
 
 1. **The request.** `https://store.steampowered.com/api/appdetails?appids=<id>&l=<language>`
-   (no key, no cookies), through the same network module, pinned host,
-   size limit (2 MiB) and rate limit as the movie list of `game.trailer`
+   (no key, no cookies; `success: false` is asked once more with `&cc=us`,
+   see "A store that hides a game" below), through the same network module, pinned host
+   and rate limit as the movie list of `game.trailer`, with a size limit of its own
+   (2 MiB; the movie list's is 1 MiB)
    (they draw on one allowance: a burst of 4, then one every 1.5 s;
    `net.rate_limited` beyond). One request per app and language at a time.
    `lang` is a BCP 47 tag; its primary part picks the store's language:
@@ -944,6 +955,33 @@ below), in the same answer; any other game answers `{}` (no `about`).
 
 The log gets no app id, no URL and no text.
 
+**A store that hides a game** (both `appdetails` asks above: the movie
+list and the text with its pictures). The store reads a region from the
+address it is asked from and answers `{"<id>": {"success": false}}` for an
+app it does not show there (seen for big games in a region where the
+store hides them; with `cc=us` the same request gave the whole page, text
+still in the language asked, and its trailers). So an answer
+`success: false`, and only that (not an answer without `success`, not one
+that is no JSON, not a failure), is asked **once** more with `&cc=us`
+added to the same URL, and that second answer is the one kept, whatever it
+says: unknown in both regions is "unknown" as before, with no third ask.
+The second ask takes its own place in the rate limit; without one the
+call is `net.rate_limited` and nothing is kept. A call given up after the
+first answer (`rpc.cancel`) makes no second ask. Either way the first
+answer is not lost: the app is remembered as hidden here while the daemon
+runs (at most 4096 apps), and its next ask, of the movies or of a text, goes
+with `&cc=us` straight away, one request. Both asks belong to one operation
+of the network switch (`trailers.download`): after a turn (off, or off and on
+again) the second ask does not go out, and an answer the switch refused is
+kept no more than a first one. The cache is keyed as before (`<appid>.json`,
+`<appid>-<language>.json`, the region is not in the name), so a file kept
+before this rule reads as it did, also an "unknown" until it ages out. The
+log says only "asked again as region us", no app id. Steam's own soft
+throttling can also answer `success: false` (`docs/research/game-metadata-sources.md`);
+such an answer then costs one more request, never more, and that one takes
+its own place in the same rate limit, so the daemon never asks faster than
+the limit allows.
+
 **Pictures of a game** (1.8, feature `media`). The About tab shows the
 store's screenshots and trailers' stills. **The window opens no network
 connection and is given no URL:** `game.about` lists ids, and `game.media`
@@ -984,10 +1022,15 @@ turns an id into a local file the window only reads.
    part, no other host), through the same network module and switch as
    the rest. It is streamed into a draft (at most 300 KB for a URL that is
    the thumbnail, 8 MB for the full one; more is dropped) and its first bytes
-   must be JPEG (`FF D8 FF`), PNG or WebP (`RIFF`..`WEBP`) and its end the
-   format's own (JPEG `FF D9`, PNG's `IEND` chunk, WebP's RIFF size equal to
-   the file's), and at least 24 bytes, else it is thrown away: the file's
-   extension comes from the bytes, not the URL. Then it is renamed into
+   must be JPEG (`FF D8 FF`) or PNG and its end the
+   format's own (JPEG `FF D9`, PNG's `IEND` chunk), and at least 24 bytes,
+   else it is thrown away: the file's
+   extension comes from the bytes, not the URL. A WebP (`RIFF`..`WEBP`) is
+   thrown away too (the log says `media.not_drawable`, and it counts as the
+   picture's failure): the window's Qt has no WebP plugin, so it could not
+   draw it. The first 12 bytes decide: a body that starts as no JPEG or PNG
+   (a WebP, a page of text) is cut there, at its first piece, not downloaded
+   whole to be thrown away. Then it is renamed into
    place. If the store lists only one size, the other is answered with it,
    under the cap of the URL actually fetched; a movie's still has one URL,
    so `thumb` and `full` give one file. Every ask that misses the cache is
@@ -1011,12 +1054,15 @@ turns an id into a local file the window only reads.
    numbers only: its size (thumb or full), kilobytes, how long it took and
    how long it waited for a place. Any failure of the source (offline, a status, a
    wrong type, too large, cut short) is `net.unavailable`.
-4. **The cache.** `cache/steam-media/<appid>-<16 hex>.<jpg|png|webp>` in the
+4. **The cache.** `cache/steam-media/<appid>-<16 hex>.<jpg|png>` in the
    data folder, where the hex is the start of the BLAKE3 of the picture's
    URL: one URL is one file whatever size or id asked, and a picture the
    store changed (its URL carries a new `t=`) is a new file. 256 MiB at most:
    past it the oldest files go (one clean-up at a time, never the file just
-   written), and drafts of a download that died. A picture in the cache is
+   written), and drafts of a download that died; a `.webp` an older daemon
+   kept there is taken away by the same clean-up and never served (in a
+   store's folder, `cache/store-media/<owner>`, also the first time the
+   folder is used in a run, with the network off too). A picture in the cache is
    served with no network, also while the network is switched off, as long as
    the stored answer that names its URL is still fresh (anything else is then
    `net.unavailable`, nothing asked); it is looked at again each time (a
@@ -1466,6 +1512,26 @@ the daemon's launch of the game does now (1.4, see "Launching"), `idle`
 before 1.4. Like `cover`, these fields
 carry paths on purpose and never go into a log or an error.
 
+**Where the logo stands** (1.14). `GameDetails.logo_position` is where the
+store sets the game's logo on its wide art (Steam's `logo_position` from
+appinfo, `providers.md` "Store art"), sent only with a logo of that store
+(the daemon has it for Steam games; the last Steam scan's, held in memory,
+so a page opened before the first scan of a run has none). `bottom_left`,
+or none, is the page's own place: in the column at the bottom left, above
+Play. `upper_center`, `center_center` and `bottom_center` stand the logo
+on the art by itself, centred across it: at the top of the room under the
+back button, in the middle of that room, or at its bottom above the
+buttons (the buttons and the meta line stay at the bottom left).
+`width_pct` and `height_pct` are the box the store gives the logo, as a
+share of the width and the height of the hero's box (the area the art is
+drawn to fill, cropped as it must be, as Steam's own library measures
+it): the logo is never larger than that box, nor than the page's own
+limits (it is still sized by its area). A pin the window does not know
+(from a newer daemon) is read as none. The window reads the place
+leniently: a percent with a fraction is rounded, one that is no number is
+not said, and a place that does not read at all is none; it never fails
+the whole `game.get`. A daemon before 1.14 leaves the field out.
+
 **Launching** (1.4, feature `launch`). `game.launch` starts a game through the
 launch pipeline (`docs/spec/launch.md`: a copy of the saves before, follow the game,
 count play time, a copy after) and answers a job at once; the launch runs on its own
@@ -1747,7 +1813,8 @@ which is always correct, only less live.
   `game.about` and `game.open_folder`, and (1.8) `game.media`, and (1.9)
   `game.trailer`'s `movie` and `game.media`'s `retry`, and (1.10)
   `game.trailer`'s `quality`, and (1.11) the `library.changed` event, and (1.12)
-  `game.trailer`'s `from_ms` and `release` so far; its hello names the features
+  `game.trailer`'s `from_ms` and `release`, and (1.14) `game.get`'s `logo_position`
+  so far; its hello names the features
   `install`, `trailers`, `settings`, `trailer_cache`, `details`, `launch`,
   `add_games`, `saves`, `identify`, `game_actions`, `history`, `about`, `open_folder`, `media`, `movies`, `trailer_quality`, `live_library` and `trailer_switch`. A window calls the 1.1 methods only when the daemon's
   minor is 1 or more and it names the feature, the 1.2 ones only from

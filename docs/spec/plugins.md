@@ -442,6 +442,10 @@ the network crate, which stays a leaf). A name with a number-looking label among
 names (`images.0xface`) is a name. At most 8 hosts a plugin may have are counted
 after the addresses are left out (the manifest type reads up to 64 entries).
 
+The hosts are the plugin's owner's only (`store-media.md`, "Owners and their
+hosts"): the daemon's own owners (`steam-store`) have fixed hosts of their own,
+and a plugin whose id is one of their names gets no hosts.
+
 **Before third-party plugins** (their manifests are not in the daemon's code,
 as Steam's and Epic's are), two conditions: the hosts are shown to the user
 when the plugin is installed, next to the permissions, and the daemon checks
@@ -607,8 +611,14 @@ A plugin describes; the daemon decides what it believes.
   (`docs/spec/save-paths.md`), never from the plugin.
 - **Pictures by address** (`remote_assets`). The daemon downloads one only
   when its URL is `https:` on a host of the manifest's `media_hosts`; the
-  provider never gets the network. What is downloaded must be a JPEG, PNG
-  or WebP by its bytes. The window gets the local file, never the URL.
+  provider never gets the network. What is downloaded must be a JPEG or a
+  PNG by its bytes (the window's Qt draws no WebP). The window gets the local file, never the URL.
+- **Pictures by name** (`store_art`). Only the Steam plugin's are used, and
+  only as names in the shapes Steam writes (a file of the app's folder, a
+  hash): the daemon builds the addresses itself, on Steam's two hosts that
+  are fixed in the daemon (`store-media.md`). A wrong name can only make the
+  daemon download another Steam picture of that app, or none; where the
+  logo sits only moves it on the game page.
 - **What the plugin says it is followed by.** The plan's `tracking` (for
   Steam and Epic, the install folder) is still the plugin's: the daemon
   does not check it against its own reading yet. A wrong folder can only

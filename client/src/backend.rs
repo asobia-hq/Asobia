@@ -153,10 +153,10 @@ pub mod qobject {
         );
 
         /// The answer to `requestDetails`: the hero art and the logo as URLs the window may
-        /// load ("" for none, or for a location it must not load), how many save snapshots
-        /// the game has and when the newest was taken (Unix seconds, 0 for none). `snapshots`
-        /// is -1 when the daemon could not say (an older daemon, a failed call): the page
-        /// then shows nothing about snapshots.
+        /// load ("" for none, or for a location it must not load),
+        /// how many save snapshots the game has and when the newest was taken (Unix seconds,
+        /// 0 for none). `snapshots` is -1 when the daemon could not say (an older daemon, a
+        /// failed call): the page then shows nothing about snapshots.
         #[qsignal]
         #[cxx_name = "detailsReady"]
         fn details_ready(
@@ -167,6 +167,15 @@ pub mod qobject {
             snapshots: i32,
             last_snapshot: f64,
         );
+
+        /// Where the store sets the logo of `requestDetails`'s game (protocol 1.14), sent just
+        /// before its `detailsReady`: "<pin>:<width %>:<height %>" with the pin one of
+        /// `bottom_left`, `upper_center`, `center_center`, `bottom_center` and the logo's box
+        /// in whole percent of the art (0 when the store does not say), or "" for the page's
+        /// own place.
+        #[qsignal]
+        #[cxx_name = "logoPlaceReady"]
+        fn logo_place_ready(self: Pin<&mut Backend>, id: QString, place: QString);
 
         /// The answer to `requestHistory`: the daemon's `game.sessions` result as compact JSON,
         /// `{"sessions":[{"started_at","ended_at"?,"played_s"}],"count","total_s","longest_s"}`
@@ -990,7 +999,7 @@ use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QStringList, QVariant,
 };
 
-use asobia_rpc::methods::library::TrailerQuality;
+use asobia_rpc::methods::library::{LogoPin, LogoPosition, TrailerQuality};
 use asobia_rpc::methods::settings::{self, SETTINGS};
 use asobia_rpc::methods::tabs::MediaSize;
 use material_colors::color::Argb;
@@ -1261,6 +1270,34 @@ fn trailer_start(state: &TrailerState) -> i32 {
         } => i32::try_from(*ms).unwrap_or(i32::MAX),
         _ => -1,
     }
+}
+
+/// Where the store sets the logo, as `detailsReady` carries it: "<pin>:<width %>:<height %>"
+/// (0: the store does not say), or "" for none or a pin this window does not know.
+fn logo_place(place: Option<LogoPosition>) -> QString {
+    QString::from(&logo_place_text(place))
+}
+
+/// The place of the logo the page shows (`logo`, its URL): none when the window shows no
+/// logo (none given, or one at a location it must not load), so the title in words keeps
+/// the page's own place.
+fn shown_logo_place(logo: &str, place: Option<LogoPosition>) -> String {
+    logo_place_text(place.filter(|_| !logo.is_empty()))
+}
+
+fn logo_place_text(place: Option<LogoPosition>) -> String {
+    let Some(place) = place else {
+        return String::new();
+    };
+    let pin = match place.pin {
+        LogoPin::BottomLeft => "bottom_left",
+        LogoPin::UpperCenter => "upper_center",
+        LogoPin::CenterCenter => "center_center",
+        LogoPin::BottomCenter => "bottom_center",
+        LogoPin::Unknown => return String::new(),
+    };
+    let pct = |p: Option<u16>| p.unwrap_or(0);
+    format!("{pin}:{}:{}", pct(place.width_pct), pct(place.height_pct))
 }
 
 fn to_i32(n: usize) -> i32 {
@@ -2744,22 +2781,36 @@ impl qobject::Backend {
                 let url = |path: Option<&str>| {
                     QString::from(&path.and_then(library_rows::cover_url).unwrap_or_default())
                 };
-                let (hero, logo, snapshots, last) = match daemon_link::details(&link, &id) {
-                    Ok(d) => (
-                        url(d.hero.as_deref()),
-                        url(d.logo.as_deref()),
-                        i32::try_from(d.snapshot_count).unwrap_or(i32::MAX),
-                        d.last_snapshot
-                            .map_or(0.0, |s| s.created_at.as_second() as f64),
-                    ),
+                let (hero, logo, place, snapshots, last) = match daemon_link::details(&link, &id) {
+                    Ok(d) => {
+                        let logo = url(d.logo.as_deref());
+                        let place = shown_logo_place(&logo.to_string(), d.logo_position);
+                        (
+                            url(d.hero.as_deref()),
+                            logo,
+                            QString::from(&place),
+                            i32::try_from(d.snapshot_count).unwrap_or(i32::MAX),
+                            d.last_snapshot
+                                .map_or(0.0, |s| s.created_at.as_second() as f64),
+                        )
+                    }
                     Err(e) => {
                         // The machine key only: no game id, no path.
                         crate::log(&format!("game page details failed: {}", e.kind()));
-                        (QString::default(), QString::default(), -1, 0.0)
+                        (
+                            QString::default(),
+                            QString::default(),
+                            logo_place(None),
+                            -1,
+                            0.0,
+                        )
                     }
                 };
                 let (hero_url, logo_url) = (hero.to_string(), logo.to_string());
-                let _ = qt.queue(move |this| this.details_ready(qid, hero, logo, snapshots, last));
+                let _ = qt.queue(move |mut this| {
+                    this.as_mut().logo_place_ready(qid.clone(), place);
+                    this.details_ready(qid, hero, logo, snapshots, last)
+                });
                 // Then the logo's margins and the art read for the spot: after the page has its
                 // art to show.
                 if let Some((sample, trim)) = Some(&logo_url)
@@ -3701,5 +3752,61 @@ fn tabs_trace(line: impl FnOnce() -> String) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *ON.get_or_init(|| std::env::var("ASOBIA_TABS_TRACE").as_deref() == Ok("1")) {
         crate::log(&format!("tabs trace: {}", line()));
+    }
+}
+
+#[cfg(test)]
+mod logo_place_tests {
+    use super::*;
+
+    #[test]
+    fn the_logos_place_is_one_text_the_page_splits() {
+        assert_eq!(logo_place_text(None), "");
+        let place = |pin, width_pct, height_pct| {
+            logo_place_text(Some(LogoPosition {
+                pin,
+                width_pct,
+                height_pct,
+            }))
+        };
+        assert_eq!(
+            place(LogoPin::CenterCenter, Some(40), Some(60)),
+            "center_center:40:60"
+        );
+        assert_eq!(
+            place(LogoPin::BottomCenter, None, None),
+            "bottom_center:0:0"
+        );
+        assert_eq!(
+            place(LogoPin::UpperCenter, Some(7), None),
+            "upper_center:7:0"
+        );
+        assert_eq!(
+            place(LogoPin::BottomLeft, None, Some(100)),
+            "bottom_left:0:100"
+        );
+        assert_eq!(
+            place(LogoPin::Unknown, Some(1), Some(1)),
+            "",
+            "a pin this window does not know"
+        );
+    }
+
+    #[test]
+    fn a_logo_the_window_refuses_takes_its_place_with_it() {
+        let centre = Some(LogoPosition {
+            pin: LogoPin::CenterCenter,
+            width_pct: Some(40),
+            height_pct: None,
+        });
+        assert_eq!(
+            shown_logo_place("file:///C:/S/logo.png", centre),
+            "center_center:40:0"
+        );
+        // No logo, or one at a location the window must not load (its URL is then empty):
+        // the title in words stands in the page's own place.
+        assert_eq!(shown_logo_place("", centre), "");
+        let refused = library_rows::cover_url(r"\\server\share\logo.png").unwrap_or_default();
+        assert_eq!(shown_logo_place(&refused, centre), "");
     }
 }

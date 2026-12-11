@@ -176,7 +176,7 @@ pub struct GameMediaParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameMediaResult {
-    /// An absolute path of a picture file (JPEG, PNG or WebP) in the
+    /// An absolute path of a picture file (JPEG or PNG) in the
     /// daemon's cache; the window only reads it.
     pub path: String,
 }

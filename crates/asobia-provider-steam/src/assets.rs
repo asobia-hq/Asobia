@@ -11,7 +11,7 @@
 //! | `header.jpg`, `library_header.jpg` | header |
 //! | `<40 hex digits>.jpg` | icon |
 //!
-//! A `_<language>` suffix (`library_600x900_russian.jpg`) marks a localized
+//! A `_<language>` suffix (`library_600x900_german.jpg`) marks a localized
 //! picture; all variants are returned and the window picks one.
 //! `library_hero_blur.jpg` (blurred by Steam) is left out on purpose: the
 //! window blurs live.
@@ -158,8 +158,8 @@ mod tests {
             Some((AssetKind::Cover, None, true))
         );
         assert_eq!(
-            c("library_600x900_russian.jpg"),
-            Some((AssetKind::Cover, Some("russian".into()), false))
+            c("library_600x900_german.jpg"),
+            Some((AssetKind::Cover, Some("german".into()), false))
         );
         assert_eq!(
             c("logo_schinese.png"),
@@ -172,8 +172,8 @@ mod tests {
             Some((AssetKind::Header, None, false))
         );
         assert_eq!(
-            c("library_header_russian.jpg"),
-            Some((AssetKind::Header, Some("russian".into()), false))
+            c("library_header_german.jpg"),
+            Some((AssetKind::Header, Some("german".into()), false))
         );
         assert_eq!(
             c("6b0312cda02f5f777efa2f3318c307ff9acafbb5.jpg"),

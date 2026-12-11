@@ -203,6 +203,10 @@ At most 256 issues are listed; one more says how many were left out.
 - `store_page` (optional, absent from an older plugin's answer): where the
   store's public page of the game is found, `{namespace, item_id?,
   app_name?}`. See "Store page" below.
+- `store_art` (optional, absent from an older plugin's answer): the files
+  the store names for the game's pictures on its own servers and where it
+  sets the logo, `{cover?, hero?, logo?, icon?, client_icon?,
+  logo_position?: {pin, width_pct?, height_pct?}}`. See "Store art" below.
 - `cloud`: whether the store syncs saves (`true`, `false`, unknown), and
   which files it syncs, as the store writes them (Steam: `ufs.savefiles`
   and `ufs.rootoverrides`; see "The Steam provider"). The database does not
@@ -219,22 +223,34 @@ At most 256 issues are listed; one more says how many were left out.
 A provider that knows where its store keeps a game's pictures (Epic: the
 launcher's catalog cache lists them) says so in `remote_assets`; it
 **never downloads anything itself** (no provider has network access). The
-daemon does, and the provider's word is only a proposal:
+daemon does, and the provider's word is only a proposal. Which kinds are
+downloaded, in what order, and what the cache keeps is the store media's
+policy (`store-media.md`): the provider is the owner of its copies'
+pictures, and the daemon has owners of its own with fixed hosts.
 
 - the URL must be `https:` and its host one of the provider's
   `media_hosts` (`plugins.md`, "Media hosts"), else it is dropped without a
   request; a provider with no `media_hosts` gets no download at all;
   a store the daemon does not serve this run (Epic uninstalled, or off)
   keeps its manifest's `media_hosts` for the copies it left in the
-  library, so their covers and heroes still show;
+  library, so their pictures still show; a provider whose id is a daemon
+  owner's name (`steam-store`) gets no hosts at all;
+- only the kinds the media plan downloads: `cover`, `icon`, `logo`, `hero`
+  (never `header`);
 - at most 8 per copy, each URL at most 2048 characters (the daemon keeps
   only that much of an answer);
-- only a picture whose first bytes are JPEG, PNG or WebP and whose end is
-  the format's own is kept; the type the server says does not count;
+- only a picture whose first bytes are JPEG or PNG and whose end is
+  the format's own is kept; the type the server says does not count. A WebP
+  is refused (logged as `media.not_drawable`, remembered as the URL's
+  failure): the window's Qt has no WebP plugin and would draw nothing; its
+  download ends at its first piece. A WebP file an older daemon kept is not
+  shown and is taken away the first time the folder is used in a run (with
+  the network off too) and by the cache's trim;
 - the window never sees the URL. It gets the local file of a picture that
-  is already in the cache, in the same `cover` and `hero` fields a store's
-  own local pictures fill (a local file wins when both exist: it needs no
-  network);
+  is already in the cache, in the same `cover`, `icon`, `hero` and `logo`
+  fields a store's own local pictures fill (a local file wins when both
+  exist: it needs no network; the order is the media plan's,
+  `store-media.md`);
 - the setting "pictures and trailers from stores" (`trailers.download`) is
   the one switch for Steam's and every other store's downloads: off, nothing
   is downloaded and the pictures already kept still show. The stored value is
@@ -245,11 +261,10 @@ daemon does, and the provider's word is only a proposal:
 - only copies that are `installed` are looked at: a copy that is not there
   gets no download;
 - a picture is kept only when its own header says at most 4096 pixels a side
-  and 16 million in all (JPEG start of frame, PNG `IHDR`, WebP `VP8 `, `VP8L`
-  or `VP8X`); the sizes a store lists are not believed. The header must hold
+  and 16 million in all (JPEG start of frame, PNG `IHDR`); the sizes a store
+  lists are not believed. The header must hold
   together: a JPEG frame's declared length fits its components, a PNG's `IHDR`
-  is 13 bytes with a right CRC, a WebP's chunks lie inside the file and a
-  `VP8X` canvas has a frame after it that fits in the canvas, a PNG has image
+  is 13 bytes with a right CRC, a PNG has image
   data, a JPEG's scan names no more components than its frame has; a picture whose header does not is not
   kept (and a file found in the cache that fails the same rule is taken
   away). A body whose `Content-Length` (as the HTTP library reads it) is over
@@ -267,9 +282,9 @@ daemon does, and the provider's word is only a proposal:
 The loader is `asobia-daemon`'s `store_media.rs`, built on the picture
 cache of `game.media` (`trailers/pictures.rs`): https only, the checks
 above, a size limit (8 MiB), a plain-file cache
-`cache/store-media/<provider>/` with the oldest files taken away past
+`cache/store-media/<owner>/` with the oldest files taken away past
 256 MiB, no links in the folder, and at most 3 downloads at once for the
-whole library (covers are fetched in the background after a scan, for every
+whole library (pictures are fetched in the background after a scan, for every
 installed copy that has them, not when a card is shown).
 
 - **Failures** wait ten minutes, then an hour, then a day, until the URL
@@ -280,22 +295,10 @@ installed copy that has them, not when a card is shown).
   a success clears the wait of every limit the file fits. A file found in the
   cache that the size rule refuses is only looked at by readers; the ask that
   fetches the picture takes it away, under the picture's lock.
-- **Budgets.** One pass of one provider takes at most 400 requests and
-  128 MiB of new files. Both are counted right before a request goes out (after
-  the cache, the wait of a failure, the wait for a place and the preparing of
-  the file: a fault of this computer before that costs no request), the bytes
-  reserved at the largest a picture may be and settled to the file's real size.
-  A picture that does not fit only because other requests are still out goes
-  back in the line, without a place held, until they give their reservations
-  back; the pass is over when what has already come leaves no room.
-- **A set that does not fit the cache.** A URL named a cover by one copy and a
-  hero by another is a cover. Covers are pinned: the trim of the cache never
-  takes them. Heroes are pinned only while they fit beside the covers (those
-  still to come counted at the largest size), the others can be evicted, so a
-  new game's cover always finds room. The picture about to be asked for is
-  pinned before the request, so a neighbouring trim never meets it unpinned. Past half the cache no hero is
-  downloaded, past all of it nothing is (pictures already in flight may pass it
-  by at most two). The trim runs whenever the pinned set changes.
+- **Budgets, pins and a set that does not fit the cache** are written in
+  `store-media.md` ("A pass", "The cache"): 400 requests and 128 MiB per
+  pass of one owner; covers and icons pinned, logos and heroes kept while
+  they fit and not downloaded past half the cache.
 - **Where the window's trust ends.** The daemon checks a file when it puts it
   in the window's answer; the window opens it by path afterwards. A program
   that runs as the same user could swap the cache folder for a junction in
@@ -305,6 +308,36 @@ installed copy that has them, not when a card is shown).
 addresses are kept in the database (`game_copy.remote_assets_json`,
 `store.md`, schema 5), so a start shows the covers of the last run before
 the first scan ends.
+
+### Store art
+
+A provider whose store names its pictures by file on its own servers
+(Steam: appinfo's `common.library_assets_full`, `icon` and `clienticon`)
+says so in `store_art`: **names, never addresses**. Only the Steam
+provider's are used, and the daemon builds the addresses on Steam's hosts
+itself (`store-media.md`, "Steam's art for the gaps"):
+
+- `cover`, `hero`, `logo`: one file each, as appinfo writes it under the
+  app's folder (`library_600x900.jpg`, `<40 hex>/library_hero.jpg`): the
+  English normal size, else the English double size, else the first other
+  language's normal size, else its double size;
+- `icon`: the community icon's hash (a JPEG); `client_icon`: the program's
+  icon's hash (an ICO, not downloaded);
+- `logo_position`: `pin` one of `bottom_left`, `upper_center`,
+  `center_center`, `bottom_center` (Steam's `BottomLeft`, `UpperCenter`,
+  `CenterCenter`, `BottomCenter`; another word gives no position), and the
+  logo's box in whole percent of the hero's box (`width_pct`, `height_pct`;
+  Steam writes them as text or as numbers, both are read and rounded, a
+  binary float too; 0 and less,
+  and over 1000, are left out). A pin a newer plugin names that this side
+  does not know reads as no position, not as a broken answer;
+- the provider keeps a name of at most 128 bytes; the daemon takes only the
+  shapes Steam writes (`store-media.md`) and drops the rest.
+
+The database does not keep it: the daemon holds the last scan's (the
+wants are in memory anyway, and a scan runs at every start). A plugin of
+before this field sends none; no protocol version was needed (an optional
+field, as `remote_assets` and `store_page`).
 
 ### Store page
 
@@ -408,7 +441,7 @@ way: `unavailable` and error 4002.
 | `steamapps/libraryfolders.vdf` | library folders and the apps each lists | 4 MiB |
 | `<library>/steamapps/appmanifest_<id>.acf` | `appid`, name, `installdir`, `StateFlags`, `SizeOnDisk`, `buildid` | 4 MiB each |
 | `<library>/steamapps/common/<installdir>` | whether it is there (one `stat`) | |
-| `appcache/appinfo/appinfo_XX.vdf` (binary v42 shards), else `appcache/appinfo.vdf` (binary v40 or v41) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count, `ufs.savefiles`, `ufs.rootoverrides` | 512 MiB (shards: 64 MiB each, 512 MiB together) |
+| `appcache/appinfo/appinfo_XX.vdf` (binary v42 shards), else `appcache/appinfo.vdf` (binary v40 or v41) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count, `ufs.savefiles`, `ufs.rootoverrides`, `common.library_assets_full` (the cover's, hero's and logo's files, the logo's place), `common.icon`, `common.clienticon` (see "Store art") | 512 MiB (shards: 64 MiB each, 512 MiB together) |
 | `userdata/` (folder names) | accounts with local data | 200 000 entries |
 | `config/loginusers.vdf` | SteamID64, `PersonaName`, `MostRecent`, `Timestamp` | 4 MiB |
 | `config/avatarcache/<SteamID64>.png` | the account's avatar picture, one listing of the folder per scan | 4 MiB each |

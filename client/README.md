@@ -446,7 +446,8 @@ on the cover's rectangle, its spring swings past by less than 1 %, the hero art 
 its zoom, the library recedes and blurs during the motion only (no blur once covered, none at
 rest), the window casts a shadow while it flies, the logo, the actions and the ledger rise in
 that order, the page at rest is drawn without the window's texture, the hero and the logo
-from `game.get` load, the art stands still at rest with the page's top-left corner rounded over it, Play is the 56 px pill, the ledger lists the accounts
+from `game.get` load, the logo stands where the store sets it (all four places and none, the
+store's box), the art stands still at rest with the page's top-left corner rounded over it, Play is the 56 px pill, the ledger lists the accounts
 and the snapshots, the art ends in exactly the page's colour; on Back the content is gone
 before the window has shrunk much and the window lands on the cover; a game with only a
 cover, one with nothing (the game's colours) and one that is not installed (Download, the
@@ -726,7 +727,7 @@ What each one does:
 | A store account's switch | the library hides the games only hidden accounts have |
 | Trailers | `Theme.trailersOn` (`Theme.videoAllowed`) |
 | Trailer sound | shown as "later" and disabled: trailers have no audio output yet |
-| Pictures and trailers from stores | the daemon's network switch (`trailers.download`): off, nothing is downloaded from any store: `game.trailer`, `game.media` and the covers Epic's games get (`store_media.rs`) ask the network for nothing; what is already downloaded still shows |
+| Pictures and trailers from stores | the daemon's network switch (`trailers.download`): off, nothing is downloaded from any store: `game.trailer`, `game.media` and the covers, icons, logos and heroes stores publish at an address (`store_media.rs`, `docs/spec/store-media.md`) ask the network for nothing; what is already downloaded still shows |
 | Trailer quality: 480p, 720p, 1080p | the daemon's (protocol 1.10): the tallest picture it takes for the cards, the game page and the previews, and where the viewer starts; shown only by a daemon that has it |
 | Trailer cache | its size (`trailers.cache.get`) and Clear (`trailers.cache.clear`), behind a confirmation inside the row; a trailer played in the last 10 minutes and a running download stay |
 
@@ -898,7 +899,8 @@ cover it came from; `Backend.requestScheme` answers "" meanwhile and `schemeRead
 the window keeps the colours it has until then (no flash of the hue). Bounds: only a `file:`
 URL that `library_rows::cover_url` makes from an absolute local path (checked again before
 the file is opened: no URL, no network share, no device name), at most 16 MB read by Rust,
-the format decided from the content (PNG, JPEG, WebP, BMP, GIF; never SVG), at most 40
+the format decided from the content (PNG, JPEG, BMP, GIF; never SVG; WebP is on the reader's
+list, but the window's Qt has no WebP plugin, so a WebP cover gives no colour), at most 40
 million pixels by the picture's header before anything is decoded; a broken picture gives no
 colour. Measured 22.11.2026 (smoke test on a busy machine, 600 x 900 covers, sampled at 85 x
 128 px): reading and decoding a JPEG about 1 ms (it decodes at an eighth of its size), a PNG 3
@@ -1078,6 +1080,16 @@ The QML rules of the agent notes apply; the short version:
   add-ons, achievements or theme card until the daemon has them; one tab of content is no tab
   bar. The header's stand-ins: no hero, the cover blurred into a field of its colours, or the
   game's colours; no logo, the title in words.
+- **The logo stands where the store sets it** (`game.get`'s `logo_position`, protocol 1.14;
+  Steam's `logo_position` from appinfo). None or `bottom_left`: in its slot of the column at
+  the bottom left, above Play (`logoSlot` in `pages/Game.qml`). `upper_center`,
+  `center_center` and `bottom_center`: the logo leaves the column (`page.logoFree`) and stands
+  on the art centred across it, at the top of the room under the back button, in its middle,
+  or at its bottom `Theme.gameLogoGap` above the buttons; the buttons and the meta line stay at
+  the bottom left. The store's box (`width_pct`, `height_pct` of the art) only caps its size:
+  the logo is still sized by its area within the page's limits. The smoke test moves Lantern
+  Tide's logo through the four places and none, checks the box, and reads Paper Comet's place
+  from the fake daemon.
 - **Effects cost nothing at rest.** The library's blur (a `MultiEffect` layer) and the
   window's texture exist only while the page grows or shrinks; at rest nothing on the page
   moves except the trailer.

@@ -40,6 +40,14 @@ pub struct CopyRecord {
     /// none, and for an older plugin that never sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_page: Option<StorePageRef>,
+    /// The pictures the store names by file on its own servers, and where it sets the logo
+    /// (Steam: appinfo's `library_assets_full`, `icon` and `clienticon`). The daemon builds
+    /// the addresses itself, on its own fixed hosts, from names it checks again
+    /// (`docs/spec/providers.md`, "Store art"). Not kept in the database: the daemon holds
+    /// the last scan's. `None` for a provider that has none, and for an older plugin that
+    /// never sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_art: Option<StoreArt>,
     pub cloud: CloudInfo,
     pub flags: CopyFlags,
 }
@@ -173,6 +181,58 @@ pub struct StorePageRef {
     pub app_name: Option<String>,
 }
 
+/// The pictures a store names by file on its own servers, and where it sets the game's logo
+/// (Steam: appinfo). The provider's word: names only, never an address; the daemon checks
+/// each name and builds the address on the store's hosts it knows itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StoreArt {
+    /// The portrait cover's file, as the store names it under the game's folder (Steam:
+    /// `library_600x900.jpg`, or `<hash>/library_600x900.jpg`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    /// The wide art's file (Steam: `library_hero.jpg`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero: Option<String>,
+    /// The logo's file (Steam: `logo.png`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
+    /// The small square icon's name (Steam: the community icon's hash, a JPEG).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The program's icon's name (Steam: `clienticon`, the hash of an ICO file). Not
+    /// downloaded yet: the daemon keeps no ICO.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_icon: Option<String>,
+    /// Where the store sets the logo on the wide art.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_position: Option<LogoPosition>,
+}
+
+/// Where a store sets a game's logo on its wide art (Steam: `logo_position`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogoPosition {
+    pub pin: LogoPin,
+    /// The logo's box as a share of the art's width and height, in whole percent (100: the
+    /// whole art; more is possible). `None`: the store does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_pct: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_pct: Option<u16>,
+}
+
+/// The point of the wide art a logo is pinned to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogoPin {
+    BottomLeft,
+    UpperCenter,
+    CenterCenter,
+    BottomCenter,
+    /// A place a newer plugin names that this side does not know: as if none was named.
+    #[serde(other)]
+    Unknown,
+}
+
 /// What a local picture is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -288,9 +348,43 @@ mod tests {
             local_assets: Vec::new(),
             remote_assets: Vec::new(),
             store_page: None,
+            store_art: None,
             cloud: CloudInfo::default(),
             flags: CopyFlags::default(),
         }
+    }
+
+    #[test]
+    fn store_art_goes_through_json_and_an_older_plugin_never_sends_it() {
+        let mut copy = bare();
+        let without = serde_json::to_string(&copy).unwrap();
+        assert!(!without.contains("store_art"), "{without}");
+        let back: CopyRecord = serde_json::from_str(&without).unwrap();
+        assert_eq!(back.store_art, None);
+        copy.store_art = Some(StoreArt {
+            logo: Some("logo.png".into()),
+            logo_position: Some(LogoPosition {
+                pin: LogoPin::CenterCenter,
+                width_pct: Some(40),
+                height_pct: None,
+            }),
+            ..StoreArt::default()
+        });
+        let text = serde_json::to_string(&copy).unwrap();
+        assert!(
+            text.contains(
+                r#""store_art":{"logo":"logo.png","logo_position":{"pin":"center_center","width_pct":40}}"#
+            ),
+            "{text}"
+        );
+        let back: CopyRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, copy);
+    }
+
+    #[test]
+    fn a_logo_place_a_newer_plugin_names_reads_as_unknown_not_as_a_broken_answer() {
+        let pos: LogoPosition = serde_json::from_str(r#"{"pin":"upper_left"}"#).unwrap();
+        assert_eq!(pos.pin, LogoPin::Unknown);
     }
 
     #[test]

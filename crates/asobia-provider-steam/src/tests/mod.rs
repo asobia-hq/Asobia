@@ -32,7 +32,9 @@ use std::path::Path;
 use asobia_api::fake_host::FakeHost;
 use asobia_api::{HostOs, KnownDir, RegistryValue};
 
-use crate::appinfo::writer::{Node, Record, app, file, shards, with_cloud, with_parent};
+use crate::appinfo::writer::{
+    Node, Record, app, file, shards, with_cloud, with_common, with_parent,
+};
 use crate::locate::steam_path_key;
 
 pub(crate) const STEAM: &str = r"C:\Program Files (x86)\Steam";
@@ -58,7 +60,7 @@ pub(crate) fn windows_host() -> FakeHost {
 /// mention.
 pub(crate) fn appinfo_records() -> Vec<Record> {
     vec![
-        with_cloud(app(10, "Game Ten (appinfo)", "Game"), 100_000),
+        with_art(with_cloud(app(10, "Game Ten (appinfo)", "Game"), 100_000)),
         app(20, "Game Twenty (appinfo)", "game"),
         with_parent(app(30, "Twenty Soundtrack", "DLC"), Node::Str("20".into())),
         app(40, "Proton Something", "Tool"),
@@ -67,6 +69,47 @@ pub(crate) fn appinfo_records() -> Vec<Record> {
         app(80, "Some SDK", "Tool"),
         app(228_980, "Steamworks Common Redistributables", "Config"),
     ]
+}
+
+/// Game Ten's store art: a hashed cover, a logo set at the centre with its
+/// box as text and as a number, the community icon.
+fn with_art(record: Record) -> Record {
+    let one = |file: &str| {
+        Node::Obj(vec![(
+            "image".into(),
+            Node::Obj(vec![("english".into(), Node::Str(file.into()))]),
+        )])
+    };
+    let mut logo = one("logo.png");
+    if let Node::Obj(pairs) = &mut logo {
+        pairs.push((
+            "logo_position".into(),
+            Node::Obj(vec![
+                ("pinned_position".into(), Node::Str("CenterCenter".into())),
+                ("width_pct".into(), Node::Str("44.5".into())),
+                ("height_pct".into(), Node::I32(60)),
+            ]),
+        ));
+    }
+    with_common(
+        record,
+        vec![
+            (
+                "library_assets_full",
+                Node::Obj(vec![
+                    (
+                        "library_capsule".into(),
+                        one("0123456789abcdef0123456789abcdef01234567/library_600x900.jpg"),
+                    ),
+                    ("library_logo".into(), logo),
+                ]),
+            ),
+            (
+                "icon",
+                Node::Str("f568912870a4684f9ec76277a1a404dda6bab213".into()),
+            ),
+        ],
+    )
 }
 
 /// The fake appinfo as the single file, version 40 or 41.
