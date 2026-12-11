@@ -39,6 +39,7 @@ Item {
     signal reveal(Item item)
     readonly property real columnWidth: width
     readonly property real readingWidth: Math.min(columnWidth, Theme.readingWidth)
+    readonly property real descriptionWidth: Math.min(columnWidth, Theme.descriptionWidth)
     // The carousel's room (GameTabs, from the page's panes): its width from the tab's left edge
     // (the content's, past the ledger's pane), how far its ribbon runs on past that (to the
     // page's edge), where the ledger beside the tab ends (in the tab's coordinates; 0 when it
@@ -290,10 +291,14 @@ Item {
                 M3Text {
                     id: description
                     readonly property string full: about.info && about.info.description ? about.info.description : ""
-                    // Three lines, two on a short page (the carousel's top shows below).
-                    readonly property int lines: about.expanded ? 1000 : (about.viewHeight < 850 ? 2 : 3)
-                    // A comfortable line length (about 60 characters) on any window.
-                    width: about.readingWidth
+                    // Five lines, fewer on a lower page (the carousel's top shows below); a text
+                    // that ends within a couple more lines is shown whole (Theme.descriptionSlack).
+                    readonly property int base: about.viewHeight < 850 ? Theme.descriptionLinesShort
+                                              : about.viewHeight < 1000 ? Theme.descriptionLinesMedium
+                                              : Theme.descriptionLines
+                    readonly property int slack: about.viewHeight < 850 ? 1 : Theme.descriptionSlack
+                    readonly property int lines: about.expanded ? 1000 : (descriptionEnd.cut ? base : base + slack)
+                    width: about.descriptionWidth
                     role: "bodyLarge"
                     text: descriptionEnd.cut ? descriptionEnd.shortText : full
                     wrapMode: Text.Wrap
@@ -310,12 +315,13 @@ Item {
                 // own elision stays as a net for the rare line our cut makes a little longer.
                 TextEdit {
                     id: descriptionEnd
-                    readonly property bool cut: !about.expanded && lineCount > description.lines && text !== ""
+                    readonly property bool cut: !about.expanded && text !== ""
+                                                && lineCount > description.base + description.slack
                     readonly property string shortText: {
                         if (!cut)
                             return text
                         const lineH = contentHeight / Math.max(1, lineCount)
-                        const end = positionAt(width, (description.lines - 0.5) * lineH)
+                        const end = positionAt(width, (description.base - 0.5) * lineH)
                         const words = text.substring(0, end).replace(/[\s.,;:!?…。、，！？]+$/, "")
                         return words + "…"
                     }
