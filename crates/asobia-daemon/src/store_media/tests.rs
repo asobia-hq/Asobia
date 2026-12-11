@@ -1111,3 +1111,92 @@ fn what_the_database_keeps_of_remote_assets_is_cut_to_size() {
     );
     assert!(sane.remote_assets.iter().all(|a| a.language.is_none()));
 }
+
+/// The new Epic launcher with one installed game (`ThingApp`) and one more the player
+/// owns that is not installed (`OwnedGame`), each with a cover on Epic's picture host.
+pub(crate) fn fake_epic_with_owned_game() -> FakeHost {
+    let mut host = FakeHost::new(HostOs::Windows);
+    host.set_known_dir(KnownDir::Home, r"C:\Profiles\u");
+    host.set_known_dir(KnownDir::LocalAppData, r"C:\Profiles\u\Local");
+    let v2 = r"C:\Profiles\u\Local\com.epicgames.eglv2";
+    let ns = "0123456789abcdef0123456789abcdef";
+    let (thing, owned) = (
+        "11111111111111111111111111111111",
+        "22222222222222222222222222222222",
+    );
+    host.add_dir(r"D:\Games\Thing");
+    let line = serde_json::json!({
+        "installationId": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1", "dir": r"D:\Games\Thing",
+        "namespace": ns, "itemId": thing, "artifactId": "ThingApp", "platform": "Windows",
+    });
+    host.add_file(
+        &format!(r"{v2}\installations.jsonl"),
+        format!("{{\"version\":1,\"entries\":1}}\n{line}\n"),
+    );
+    let item = |id: &str, title: &str| {
+        serde_json::json!({"item": {"id": id, "namespace": ns, "title": title,
+            "categories": [{"path": "games"}],
+            "keyImages": [{"type": "DieselGameBoxTall",
+                           "url": format!("https://cdn1.epicgames.com/{id}/tall.jpg")}]}})
+    };
+    host.add_file(
+        &format!(r"{v2}\cache\prod\catalog-cache.json"),
+        serde_json::json!({"schemaVersion": 1,
+            "items": {thing: item(thing, "Thing"), owned: item(owned, "Owned Game")}})
+        .to_string(),
+    );
+    let entry = |app: &str, id: &str| {
+        serde_json::json!({"appId": {"namespaceId": ns, "itemId": id, "appName": app},
+                           "recordType": "APPLICATION", "owned": true})
+    };
+    host.add_file(
+        &format!(
+            r"{v2}\cache\prod\account\{}\library-cache.json",
+            "a".repeat(32)
+        ),
+        serde_json::json!({"schemaVersion": 3,
+            "items": [entry("ThingApp", thing), entry("OwnedGame", owned)]})
+        .to_string(),
+    );
+    host
+}
+
+#[test]
+fn an_owned_game_that_is_not_installed_gets_its_cover_after_the_installed_ones() {
+    let s = setup();
+    s.media.set_hosts(
+        "epic",
+        asobia_provider_epic::MEDIA_HOSTS.map(String::from).to_vec(),
+    );
+    let thing = "https://cdn1.epicgames.com/11111111111111111111111111111111/tall.jpg";
+    let owned = "https://cdn1.epicgames.com/22222222222222222222222222222222/tall.jpg";
+    s.cdn.put(thing, jpeg(60));
+    s.cdn.put(owned, jpeg(70));
+    let host = fake_epic_with_owned_game();
+    let store = Store::open(&s.dir.path().join("asobia.db")).unwrap();
+    let library = Arc::new(Library::new(store.clone(), Arc::new(host.clone())));
+    library.set_store_media(Arc::clone(&s.media));
+    sync_store(
+        &store,
+        &asobia_provider_epic::EpicProvider::default(),
+        &host,
+    )
+    .unwrap();
+    // The installed game's pictures first: a pass that runs out of its budget has done
+    // the games one can play, and the next one goes on with the rest.
+    let jobs = library.store_media_jobs("epic").unwrap();
+    let order: Vec<&str> = jobs.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(order, ["ThingApp", "OwnedGame"]);
+
+    library.fetch_store_media("epic");
+    wait_for("the pass to end", || s.media.begin("epic").is_some());
+    let mut asked = s.cdn.asked();
+    asked.sort();
+    assert_eq!(asked, [thing, owned]);
+    library.refresh().unwrap();
+    let view = library.view();
+    let game = view.games.iter().find(|g| g.title == "Owned Game").unwrap();
+    assert!(!game.installed);
+    let cover = game.cover.clone().unwrap();
+    assert_eq!(std::fs::read(cover).unwrap(), jpeg(70));
+}

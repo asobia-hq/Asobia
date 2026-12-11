@@ -115,6 +115,27 @@ impl Writer<'_> {
         Ok(n as u64)
     }
 
+    /// Marks every live copy of `provider` not seen since `scan_started_at`
+    /// that has (or had) files, installed, incomplete or unavailable, as
+    /// `not_installed`, with its folders, size and build cleared. Never
+    /// removes one. Call it after a scan that saw every installed copy but
+    /// not every not-installed one (`ScanReport::not_installed_incomplete`).
+    /// Returns how many were marked.
+    pub fn mark_unseen_copies_not_installed(
+        &self,
+        provider: &ProviderId,
+        scan_started_at: Timestamp,
+    ) -> Result<u64> {
+        let n = self.conn().execute(
+            "UPDATE game_copy SET install_state = 'not_installed', library_dir = NULL,
+                 install_dir = NULL, size_bytes = NULL, build = NULL, save_base = NULL
+             WHERE provider = ?1 AND last_seen_at < ?2 AND removed_at IS NULL
+                 AND install_state <> 'not_installed'",
+            params![provider.0, time_to_db(scan_started_at)?],
+        )?;
+        Ok(n as u64)
+    }
+
     fn insert_copy_identity(
         &self,
         game: &GameKey,

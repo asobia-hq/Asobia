@@ -157,6 +157,16 @@ could not read or that reads as garbage; Steam for a library whose
 `steamapps` could not be listed or a manifest the host could not read (a
 garbage manifest of Steam's keeps its game as `unavailable` instead).
 
+`not_installed_incomplete: true` (plugin protocol 1.2; absent means false)
+is the narrow form: every **installed** copy was seen, but the games that
+are not installed could not be looked at whole (Epic: the list of owned
+games is not there, cut short, of a format it does not know, or not asked
+for). The daemon then marks no copy removed, but a copy it did not see that
+was installed, incomplete or unavailable becomes `not_installed` (its
+folders and size cleared): a game uninstalled by hand while the owned list
+is gone shows Download, never Play on a folder that is no longer there.
+With `incomplete: true` as well, `incomplete` wins and nothing changes.
+
 | Health | Meaning |
 |---|---|
 | `ok` | everything was read |

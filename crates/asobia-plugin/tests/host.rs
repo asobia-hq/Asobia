@@ -626,7 +626,7 @@ fn the_plugin_side_ends_cleanly_on_shutdown_and_on_the_end_of_input() {
     );
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text.lines().count(), 2, "{text}");
-    assert!(text.contains(r#""protocol":{"major":1,"minor":1}"#));
+    assert!(text.contains(r#""protocol":{"major":1,"minor":2}"#));
 
     let mut out = Vec::new();
     assert_eq!(serve(&b""[..], &mut out, |_| Ok(Reader)), GuestEnd::Done);

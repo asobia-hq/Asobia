@@ -9,6 +9,8 @@
 //! | `stat`, `list_dir`, `read_file` | [`Permission::ReadStoreFolders`] (any local path), or a [`Permission::ReadFolders`] root the path is in (walked from the root by handle) |
 //! | `stat`, `read_file` | also a [`Permission::ReadFiles`] file the path names exactly (walked from its known folder by handle; never a listing, nothing beside or below it) |
 //! | `stat` alone | also [`Permission::StatPaths`] (any local path; no listing, no contents) |
+//! | `list_dir` of its root | an [`Permission::AccountFiles`] grant: only the account folders, each under an opaque name |
+//! | `stat`, `read_file` | also an [`Permission::AccountFiles`] file: `<root>/<opaque name>/<one of its files>` (walked from its known folder by handle, never a file with a second name) |
 //!
 //! A refused call answers [`HostError::NotAllowed`] without touching the
 //! real host. The guard counts refusals by call, so the caller can log
@@ -18,11 +20,13 @@
 //! Windows, only regular files, limits counted while reading) still hold
 //! behind the guard: the guard only narrows, it never widens.
 
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::sync::Mutex;
 
 use asobia_api::{
-    DirEntry, FsStat, HostApi, HostError, HostOs, HostPath, KnownDir, Permission, RegistryKey,
-    RegistryValue,
+    DirEntry, EntryKind, FsStat, HostApi, HostError, HostOs, HostPath, KnownDir,
+    MAX_ACCOUNT_FOLDERS, Permission, RegistryKey, RegistryValue, is_account_folder_name,
 };
 
 /// The most bytes one `read_file` may ask for through the guard, whatever
@@ -51,7 +55,24 @@ pub struct Grants {
     /// The [`Permission::ReadFiles`] files that could be resolved: `below`
     /// leads from the known folder to the file itself.
     files: Vec<Root>,
+    /// The [`Permission::AccountFiles`] grants that could be resolved.
+    accounts: Vec<Accounts>,
+    /// The keys of the opaque names of account folders: new at each plugin
+    /// start, so a name says nothing about the id it stands for.
+    opaque: RandomState,
 }
+
+/// One [`Permission::AccountFiles`] grant: its root, and the plain names of
+/// the files it lets be read in each account's folder.
+#[derive(Debug, Clone)]
+struct Accounts {
+    root: Root,
+    files: Vec<String>,
+}
+
+/// The most entries of an account root looked at, the account folders among
+/// them or not. More is `too_many_entries`.
+const MAX_ACCOUNT_ROOT_ENTRIES: u32 = 256;
 
 /// One granted folder: the known folder it starts from (the walk's
 /// trusted start), the plain names below it, and all its names (for the
@@ -74,6 +95,12 @@ enum Access<'p> {
     /// and never of a file that has another name too (a hard link could make
     /// it any file of the volume; [`HostApi::read_single_file_within`]).
     File(&'p HostPath, Vec<&'p str>),
+    /// The root of an account grant (`account_files`): only listed, and
+    /// only its account folders, under opaque names.
+    AccountRoot(&'p Accounts),
+    /// One file of one account (`account_files`): the opaque name of its
+    /// folder and the file's name, a granted one.
+    AccountFile(&'p Accounts, &'p str, &'p str),
     Refused,
 }
 
@@ -94,6 +121,17 @@ impl Grants {
                         if let Some(root) = resolve_root(host, os, root.known, &root.path) {
                             grants.roots.push(root);
                         }
+                    }
+                }
+                Permission::AccountFiles { root, files } => {
+                    let plain = files.iter().all(|f| is_plain_file_name(f));
+                    if let Some(root) = resolve_root(host, os, root.known, &root.path)
+                        .filter(|root| plain && !root.below.is_empty())
+                    {
+                        grants.accounts.push(Accounts {
+                            root,
+                            files: files.clone(),
+                        });
                     }
                 }
                 Permission::ReadFiles { files } => {
@@ -163,8 +201,44 @@ impl Grants {
                 return Access::File(&file.known, rel);
             }
         }
+        for grant in &self.accounts {
+            let names = &grant.root.names;
+            if parts.len() < names.len() || !same(names) {
+                continue;
+            }
+            match &parts[names.len()..] {
+                [] => return Access::AccountRoot(grant),
+                [folder, file] => {
+                    // The file's name as granted, never the path's spelling.
+                    let granted = grant.files.iter().find(|f| match os {
+                        HostOs::Windows => f.eq_ignore_ascii_case(file),
+                        _ => f == file,
+                    });
+                    if let Some(granted) = granted
+                        && is_account_folder_name(folder)
+                    {
+                        return Access::AccountFile(grant, folder, granted);
+                    }
+                }
+                _ => {}
+            }
+        }
         Access::Refused
     }
+
+    /// The opaque name that stands for the account folder `real` while this
+    /// plugin runs: 32 lower-case hex digits, as a real one, made with keys
+    /// of this start only.
+    fn opaque_name(&self, real: &str) -> String {
+        let one = self.opaque.hash_one(("account folder", 1u8, real));
+        let two = self.opaque.hash_one(("account folder", 2u8, real));
+        format!("{one:016x}{two:016x}")
+    }
+}
+
+/// Whether a granted account file's name is one plain name.
+fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
 }
 
 /// The names of a path: split at its separators, without empty parts and
@@ -272,6 +346,47 @@ impl<'a> GuardedHost<'a> {
         }
     }
 
+    /// The account folders of `grant`'s root, real names, sorted: folders
+    /// only (no link, no file), named as an account's id. More than
+    /// [`MAX_ACCOUNT_FOLDERS`] is `too_many_entries`.
+    fn account_folders(&self, grant: &Accounts) -> Result<Vec<String>, HostError> {
+        let below: Vec<&str> = grant.root.below.iter().map(String::as_str).collect();
+        let entries = self.within(self.inner.list_dir_within(
+            &grant.root.known,
+            &below,
+            MAX_ACCOUNT_ROOT_ENTRIES,
+        ))?;
+        let mut folders: Vec<String> = entries
+            .into_iter()
+            .filter(|e| e.kind == EntryKind::Dir && is_account_folder_name(&e.name))
+            .map(|e| e.name)
+            .collect();
+        if folders.len() > MAX_ACCOUNT_FOLDERS {
+            return Err(HostError::TooManyEntries);
+        }
+        folders.sort();
+        Ok(folders)
+    }
+
+    /// The walk to `file` in the account folder the opaque name `folder`
+    /// stands for, or `not_found` when it stands for none now.
+    fn account_file<'g>(
+        &self,
+        grant: &'g Accounts,
+        folder: &str,
+        file: &'g str,
+    ) -> Result<(&'g HostPath, Vec<String>), HostError> {
+        let real = self
+            .account_folders(grant)?
+            .into_iter()
+            .find(|real| self.grants.opaque_name(real) == folder)
+            .ok_or(HostError::NotFound)?;
+        let mut rel = grant.root.below.clone();
+        rel.push(real);
+        rel.push(file.to_owned());
+        Ok((&grant.root.known, rel))
+    }
+
     /// A host that cannot walk beneath a root is refused, never trusted.
     fn within<T>(&self, answer: Result<T, HostError>) -> Result<T, HostError> {
         match answer {
@@ -308,7 +423,14 @@ impl HostApi for GuardedHost<'_> {
         match self.access(path)? {
             Access::Within(root, rel) => self.within(self.inner.stat_within(root, &rel)),
             Access::File(root, rel) => self.within(self.inner.stat_single_file_within(root, &rel)),
-            _ => self.inner.stat(path),
+            Access::AccountFile(grant, folder, file) => {
+                let (root, rel) = self.account_file(grant, folder, file)?;
+                let rel: Vec<&str> = rel.iter().map(String::as_str).collect();
+                self.within(self.inner.stat_single_file_within(root, &rel))
+            }
+            // The root is only listed.
+            Access::AccountRoot(_) => self.refuse(Refused::Path),
+            Access::Plain | Access::Refused => self.inner.stat(path),
         }
     }
 
@@ -319,8 +441,21 @@ impl HostApi for GuardedHost<'_> {
                 self.within(self.inner.list_dir_within(root, &rel, max_entries))
             }
             // A granted file is read, never listed.
-            Access::File(..) => self.refuse(Refused::Path),
-            _ => self.inner.list_dir(dir, max_entries),
+            Access::File(..) | Access::AccountFile(..) => self.refuse(Refused::Path),
+            Access::AccountRoot(grant) => {
+                let folders = self.account_folders(grant)?;
+                if folders.len() > max_entries as usize {
+                    return Err(HostError::TooManyEntries);
+                }
+                Ok(folders
+                    .iter()
+                    .map(|real| DirEntry {
+                        name: self.grants.opaque_name(real),
+                        kind: EntryKind::Dir,
+                    })
+                    .collect())
+            }
+            Access::Plain | Access::Refused => self.inner.list_dir(dir, max_entries),
         }
     }
 
@@ -335,7 +470,13 @@ impl HostApi for GuardedHost<'_> {
             Access::File(root, rel) => {
                 self.within(self.inner.read_single_file_within(root, &rel, max_bytes))
             }
-            _ => self.inner.read_file(path, max_bytes),
+            Access::AccountFile(grant, folder, file) => {
+                let (root, rel) = self.account_file(grant, folder, file)?;
+                let rel: Vec<&str> = rel.iter().map(String::as_str).collect();
+                self.within(self.inner.read_single_file_within(root, &rel, max_bytes))
+            }
+            Access::AccountRoot(_) => self.refuse(Refused::Path),
+            Access::Plain | Access::Refused => self.inner.read_file(path, max_bytes),
         }
     }
 
@@ -768,6 +909,193 @@ mod tests {
                     "{rel} {asked}"
                 );
             }
+        }
+    }
+
+    const ID_A: &str = "0123456789abcdef0123456789abcdef";
+    const ID_B: &str = "fedcba9876543210fedcba9876543210";
+    const ACCOUNTS: &str = r"C:\Profile\u\Local\launcher\cache\account";
+
+    /// Two made-up account folders, each with the files of the grant beside
+    /// what must never be read, and things beside them that are no account.
+    fn accounts_host() -> FakeHost {
+        let mut host = launcher_host();
+        for id in [ID_A, ID_B] {
+            let dir = format!(r"{ACCOUNTS}\{id}");
+            host.add_file(&format!(r"{dir}\library.json"), id.as_bytes().to_vec());
+            host.add_file(&format!(r"{dir}\other.json"), b"secret".to_vec());
+            host.add_file(&format!(r"{dir}\auth\token.json"), b"secret".to_vec());
+        }
+        host.add_file(&format!(r"{ACCOUNTS}\notes.txt"), b"secret".to_vec());
+        host.add_file(
+            &format!(r"{ACCOUNTS}\ABCDEF0123456789ABCDEF0123456789\library.json"),
+            b"upper case is no account".to_vec(),
+        );
+        host.add_file(
+            &format!(r"{ACCOUNTS}\{ID_A}0\library.json"),
+            b"too long".to_vec(),
+        );
+        host
+    }
+
+    fn accounts_grant() -> Permission {
+        Permission::AccountFiles {
+            root: FolderRoot {
+                known: KnownDir::LocalAppData,
+                path: "launcher/cache/account".into(),
+            },
+            files: vec!["library.json".into()],
+        }
+    }
+
+    #[test]
+    fn an_account_grant_lists_only_account_folders_under_opaque_names() {
+        let host = accounts_host();
+        let grants = Grants::resolve(&[accounts_grant()], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        let listed = guarded.list_dir(&path(ACCOUNTS), 100).unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        let mut read = Vec::new();
+        for entry in &listed {
+            assert_eq!(entry.kind, EntryKind::Dir);
+            assert!(is_account_folder_name(&entry.name), "{}", entry.name);
+            assert!(
+                entry.name != ID_A && entry.name != ID_B,
+                "the real id never shows"
+            );
+            let file = path(&format!(r"{ACCOUNTS}\{}\library.json", entry.name));
+            assert_eq!(guarded.stat(&file).unwrap().kind, EntryKind::File);
+            read.push(String::from_utf8(guarded.read_file(&file, 100).unwrap()).unwrap());
+        }
+        read.sort();
+        assert_eq!(read, [ID_A, ID_B], "each opaque name stands for one folder");
+        // The same names for as long as the grants live; others at the next start.
+        assert_eq!(guarded.list_dir(&path(ACCOUNTS), 100).unwrap(), listed);
+        let again = Grants::resolve(&[accounts_grant()], &host);
+        let other = GuardedHost::new(&host, &again).list_dir(&path(ACCOUNTS), 100);
+        assert_ne!(other.unwrap(), listed);
+    }
+
+    #[test]
+    fn an_account_grant_reads_nothing_else() {
+        let host = accounts_host();
+        let grants = Grants::resolve(&[accounts_grant()], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        let opaque = guarded.list_dir(&path(ACCOUNTS), 100).unwrap()[0]
+            .name
+            .clone();
+        for refused in [
+            format!(r"{ACCOUNTS}\{opaque}"),
+            format!(r"{ACCOUNTS}\{opaque}\other.json"),
+            format!(r"{ACCOUNTS}\{opaque}\auth\token.json"),
+            format!(r"{ACCOUNTS}\{opaque}\library.json\x"),
+            format!(r"{ACCOUNTS}\{opaque}\library.json:stream"),
+            format!(r"{ACCOUNTS}\{opaque}\..\{opaque}\other.json"),
+            format!(r"{ACCOUNTS}\notes.txt"),
+            format!(r"{ACCOUNTS}\library.json"),
+            format!(r"{ACCOUNTS}\ABCDEF0123456789ABCDEF0123456789\library.json"),
+            r"C:\Profile\u\Local\launcher\cache".to_owned(),
+            r"C:\Profile\u\Local\launcher\device.json".to_owned(),
+        ] {
+            assert_eq!(
+                guarded.read_file(&path(&refused), 10),
+                Err(HostError::NotAllowed),
+                "{refused}"
+            );
+            assert_eq!(
+                guarded.list_dir(&path(&refused), 10),
+                Err(HostError::NotAllowed),
+                "{refused}"
+            );
+        }
+        // The root is listed, never read or looked at.
+        assert_eq!(guarded.stat(&path(ACCOUNTS)), Err(HostError::NotAllowed));
+        // The real id is no name the grant answers to: only the opaque one is.
+        for id in [ID_A, ID_B] {
+            assert_eq!(
+                guarded.read_file(&path(&format!(r"{ACCOUNTS}\{id}\library.json")), 10),
+                Err(HostError::NotFound)
+            );
+        }
+        // An opaque name that stands for nothing.
+        assert_eq!(
+            guarded.read_file(
+                &path(&format!(r"{ACCOUNTS}\{}\library.json", "0".repeat(32))),
+                10
+            ),
+            Err(HostError::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_link_in_place_of_an_account_folder_or_its_file_leads_nowhere() {
+        let mut host = accounts_host();
+        host.remove(&format!(r"{ACCOUNTS}\{ID_B}"));
+        host.add_link(&format!(r"{ACCOUNTS}\{ID_B}"), r"C:\Other");
+        host.remove(&format!(r"{ACCOUNTS}\{ID_A}\library.json"));
+        host.add_link(
+            &format!(r"{ACCOUNTS}\{ID_A}\library.json"),
+            r"C:\Profile\u\Local\launcher\device.json",
+        );
+        let grants = Grants::resolve(&[accounts_grant()], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        let listed = guarded.list_dir(&path(ACCOUNTS), 100).unwrap();
+        assert_eq!(listed.len(), 1, "a link is no account folder");
+        let file = path(&format!(r"{ACCOUNTS}\{}\library.json", listed[0].name));
+        assert_eq!(guarded.read_file(&file, 100), Err(HostError::InvalidPath));
+        assert_eq!(guarded.stat(&file), Err(HostError::InvalidPath));
+    }
+
+    #[test]
+    fn more_account_folders_than_the_limit_answer_too_many() {
+        let mut host = accounts_host();
+        for n in 0..MAX_ACCOUNT_FOLDERS {
+            host.add_file(&format!(r"{ACCOUNTS}\{n:032x}\library.json"), b"x".to_vec());
+        }
+        let grants = Grants::resolve(&[accounts_grant()], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        assert_eq!(
+            guarded.list_dir(&path(ACCOUNTS), 100),
+            Err(HostError::TooManyEntries)
+        );
+        // A listing that asks for fewer than there are is too many as well.
+        let host = accounts_host();
+        let grants = Grants::resolve(&[accounts_grant()], &host);
+        let guarded = GuardedHost::new(&host, &grants);
+        assert_eq!(
+            guarded.list_dir(&path(ACCOUNTS), 1),
+            Err(HostError::TooManyEntries)
+        );
+    }
+
+    #[test]
+    fn an_account_grant_with_odd_names_allows_nothing() {
+        let host = accounts_host();
+        for (root, file) in [
+            ("launcher/cache/account", "../device.json"),
+            ("launcher/cache/account", r"auth\token.json"),
+            ("launcher/cache/account", ""),
+            ("launcher/cache/account", ".."),
+            ("launcher/cache/account", "a:b"),
+            ("", "library.json"),
+            ("launcher/../launcher/cache/account", "library.json"),
+        ] {
+            let grants = Grants::resolve(
+                &[Permission::AccountFiles {
+                    root: FolderRoot {
+                        known: KnownDir::LocalAppData,
+                        path: root.into(),
+                    },
+                    files: vec![file.into(), "library.json".into()],
+                }],
+                &host,
+            );
+            let guarded = GuardedHost::new(&host, &grants);
+            assert_eq!(
+                guarded.list_dir(&path(ACCOUNTS), 100),
+                Err(HostError::NotAllowed),
+                "{root} {file}"
+            );
         }
     }
 

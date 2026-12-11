@@ -187,6 +187,7 @@ mod tests {
                 issues,
             },
             incomplete: false,
+            not_installed_incomplete: false,
         };
         let json = serde_json::to_string(&report).unwrap_or_default();
         assert!(

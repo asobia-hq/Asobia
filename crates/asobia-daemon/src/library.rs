@@ -248,8 +248,11 @@ impl Library {
         }
     }
 
-    /// The pictures of each live playable installed copy of `provider`, by the copy's id in the store.
-    fn store_media_jobs(&self, provider: &str) -> Result<Vec<Job>, StoreError> {
+    /// The pictures of each live playable copy of `provider`, by the copy's id in the store:
+    /// the installed ones first, then the rest (Epic's owned games that are not installed),
+    /// so a pass that runs out of its budget has done the games one can play; the next
+    /// pass (the next scan) goes on where it stopped, the cache keeping what came.
+    pub(crate) fn store_media_jobs(&self, provider: &str) -> Result<Vec<Job>, StoreError> {
         self.store.read(|r| {
             let mut jobs = Vec::new();
             for game in r.games()? {
@@ -257,14 +260,19 @@ impl Library {
                     if copy.provider.0 == provider
                         && copy.removed_at.is_none()
                         && copy.record.kind.is_playable()
-                        && matches!(copy.record.install, InstallState::Installed(_))
                         && !copy.record.remote_assets.is_empty()
                     {
-                        jobs.push((copy.record.external_id.0.clone(), copy.record.remote_assets));
+                        let installed = matches!(copy.record.install, InstallState::Installed(_));
+                        jobs.push((
+                            !installed,
+                            (copy.record.external_id.0.clone(), copy.record.remote_assets),
+                        ));
                     }
                 }
             }
-            Ok(jobs)
+            // Stable: the games' order stays within each group.
+            jobs.sort_by_key(|(later, _)| *later);
+            Ok(jobs.into_iter().map(|(_, job)| job).collect())
         })
     }
 
@@ -720,6 +728,9 @@ pub struct SyncSummary {
     pub skipped: usize,
     /// Copies the scan no longer saw, marked removed.
     pub removed: u64,
+    /// Copies the scan no longer saw among installed ones, after a scan that
+    /// did not see every not-installed one: marked not installed, kept.
+    pub uninstalled: u64,
     /// Issues the provider reported (files skipped, folders missing).
     pub issues: usize,
     pub health: Option<HealthState>,
@@ -857,7 +868,13 @@ pub fn sync_store(
             }
             // Only a complete scan says a copy it did not see is gone: after an incomplete
             // one (a manifest unreadable, half-written, over a limit) nothing is removed.
-            if !report.incomplete {
+            // A scan that saw every installed copy but not every not-installed one (Epic
+            // without its owned list) removes nothing either, but a copy it did not see is
+            // no longer installed: it shows Download, never Play on a folder that is gone.
+            if report.incomplete {
+            } else if report.not_installed_incomplete {
+                summary.uninstalled = w.mark_unseen_copies_not_installed(&provider, now)?;
+            } else {
                 summary.removed = w.mark_unseen_copies_removed(&provider, now, now)?;
             }
             for record in playtime.iter().flat_map(|p| &p.records) {
@@ -1267,6 +1284,71 @@ mod tests {
     /// A key a store's game would take is already used by another game: by another id
     /// of the same store (its hash met), or by a game added by hand before the key was
     /// reserved. The store's copy is skipped, never merged into that game.
+    /// Epic's owned list gone (signed out of the launcher): nothing is removed; a game
+    /// uninstalled meanwhile is no longer installed (Download, not Play on a folder that is
+    /// gone) and stays; once the list is back, a game it no longer has goes.
+    #[test]
+    fn a_game_uninstalled_while_the_owned_list_is_gone_shows_download_and_stays() {
+        const V2: &str = r"C:\Profiles\u\Local\com.epicgames.eglv2";
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+        let provider = asobia_provider_epic::EpicProvider::default();
+        let mut host = crate::store_media::tests::fake_epic_with_owned_game();
+        let library = |host: &FakeHost| {
+            let library = Library::new(store.clone(), Arc::new(host.clone()));
+            library.refresh().unwrap_or_else(|e| panic!("{e}"));
+            let mut games: Vec<(String, bool)> = library
+                .view()
+                .games
+                .iter()
+                .map(|g| (g.title.clone(), g.installed))
+                .collect();
+            games.sort();
+            games
+        };
+        let sync =
+            |host: &FakeHost| sync_store(&store, &provider, host).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(sync(&host).games, 2);
+        let both = vec![("Owned Game".to_owned(), false), ("Thing".to_owned(), true)];
+        assert_eq!(library(&host), both);
+
+        host.remove(&format!(r"{V2}\cache\prod\account"));
+        let gone = sync(&host);
+        assert_eq!((gone.removed, gone.uninstalled), (0, 0), "{gone:?}");
+        assert_eq!(library(&host), both, "the owned list stays");
+
+        // Uninstalled by hand: no longer in the install list, and no owned list says it.
+        host.add_file(
+            &format!(r"{V2}\installations.jsonl"),
+            r#"{"version":1,"entries":0}"#.to_owned() + "\n",
+        );
+        let uninstalled = sync(&host);
+        assert_eq!((uninstalled.removed, uninstalled.uninstalled), (0, 1));
+        assert_eq!(
+            library(&host),
+            [
+                ("Owned Game".to_owned(), false),
+                ("Thing".to_owned(), false)
+            ],
+            "listed, and not installed"
+        );
+
+        // The owned list is back, without the other game (refunded): that one goes.
+        let entry = serde_json::json!({"appId": {"namespaceId": "0123456789abcdef0123456789abcdef",
+            "itemId": "11111111111111111111111111111111", "appName": "ThingApp"},
+            "recordType": "APPLICATION", "owned": true});
+        host.add_file(
+            &format!(
+                r"{V2}\cache\prod\account\{}\library-cache.json",
+                "a".repeat(32)
+            ),
+            serde_json::json!({"schemaVersion": 3, "items": [entry]}).to_string(),
+        );
+        let back = sync(&host);
+        assert_eq!(back.removed, 1, "{back:?}");
+        assert_eq!(library(&host), [("Thing".to_owned(), false)]);
+    }
+
     #[test]
     fn a_store_game_never_merges_into_another_game_under_its_key() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));

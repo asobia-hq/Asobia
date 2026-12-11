@@ -1,11 +1,12 @@
-# The Epic provider, layer A: installed games
+# The Epic provider, layer A: installed and owned games
 
-The games the Epic Games Launcher has installed on this computer, read
-from the launcher's own files. **Layer A** means: no account, no network,
-no program of Epic's or anyone else's is run, nothing is written. Layer B
-(owned games that are not installed, installing, updating, cloud saves,
-launching without the launcher) needs a login and an external tool and is
-a separate piece of work (`docs/research/epic-games-plugin.md`).
+The games the Epic Games Launcher has installed on this computer, and (new
+launcher) the games the player owns that are not installed, read from the
+launcher's own files. **Layer A** means: no sign-in, no network, no
+program of Epic's or anyone else's is run, nothing is written. Layer B
+(installing, updating, cloud saves, launching without the launcher) needs a
+login and an external tool and is a separate piece of work
+(`docs/research/epic-games-plugin.md`).
 
 Contract and host rules: `docs/spec/providers.md`. Code:
 `crates/asobia-provider-epic`. The provider talks to the computer only
@@ -22,6 +23,7 @@ through `HostApi`, so it runs as a plugin process unchanged:
 | New launcher (v2): install list | `<LocalAppData>\com.epicgames.eglv2\installations.jsonl` | the truth when it is there (below, "The new launcher (v2)"); its `.prev` only tells that the new launcher is here, it is never read |
 | New launcher (v2): catalog | `<LocalAppData>\com.epicgames.eglv2\cache\prod\catalog-cache.json` | titles, kinds and pictures of installed games |
 | New launcher (v2): old manifests, pictures | `...\com.epicgames.eglv2\import-scan\v1-items\<id>.item`, `...\images\` | a title or kind the catalog lacks; local copies of covers and wide pictures |
+| New launcher (v2): owned games | `...\com.epicgames.eglv2\cache\prod\account\<32 hex>\library-cache.json`, `...\platform-availability-cache.json` (the newest account folder only) | the owned games that are not installed, and which of them run here (below, "Owned games") |
 | The launcher program | `<LocalAppData>\Epic Games\Launcher\EpicGamesLauncher.exe` (the new launcher), then `<Program Files (x86)>` then `<Program Files>`, `Epic Games\Launcher\Portal\Binaries\Win64` (then `Win32`) `\EpicGamesLauncher.exe` | launch plans only |
 
 `<ProgramData>`, `<LocalAppData>` and the two `Program Files` folders come
@@ -38,7 +40,7 @@ cache, `%LOCALAPPDATA%\EpicGamesLauncher\Saved\webcache_*`**: it is an
 embedded browser's profile, with its cookies and session beside the cached
 pages. The provider has no reason to open either, no permission to, and no
 code names them (a test reads the source for it). Of the new launcher's
-folder, everything but the five places above is never read either (below,
+folder, everything but the places above is never read either (below,
 "The new launcher (v2)", "Never read").
 
 ## Permissions
@@ -52,13 +54,14 @@ What the provider declares, and what the plugin's manifest grants
 | `read_folders`: `ProgramData` + `Epic` | the old launcher's manifests, `LauncherInstalled.dat` and the catalog cache: listed and read, walked by handle |
 | `read_folders`: local application data + `com.epicgames.eglv2/import-scan/v1-items`, `com.epicgames.eglv2/images` | the new launcher's old manifests and its copies of pictures |
 | `read_files`: local application data + `com.epicgames.eglv2/installations.jsonl`, `.../cache/prod/catalog-cache.json` | the new launcher's list and catalog: exactly these files, never a listing, nothing beside them, never a file that has a second name (a hard link) (plugin protocol 1.1) |
+| `account_files`: local application data + `com.epicgames.eglv2/cache/prod/account`, files `library-cache.json`, `platform-availability-cache.json`, `playtime-cache.json` | the owned list of each account folder (named by 32 lower-case hex digits, at most 8), which games run here, and Epic's play time (granted for the next step, **not read yet**). The plugin sees each folder under an opaque name, never the id; nothing else in an account folder is reachable (plugin protocol 1.2, `plugins.md`) |
 | `stat_paths` | whether an install folder (any drive) and the launcher's program are there. `stat` only: nothing outside the grants above is listed or read |
 
 No registry, no network, no other folder, and **no grant on
 `com.epicgames.eglv2` itself**: it holds the new launcher's login. As a
 plugin, any other call is refused by the daemon before it reaches the
-computer; a test checks that the grant names exact files and no such
-folder.
+computer; a test checks that the grant names exact files, exactly the one
+account grant (reviewed 11.12.2026) and no such folder.
 
 ## Pictures (the catalog cache)
 
@@ -182,14 +185,81 @@ documented anywhere checked, so the provider does not act on it.
 | `Incomplete` | the folder is there, and `bIsIncompleteInstall` or `bNeedsValidation` is set |
 | `Unavailable` | the manifest exists, the folder does not (a drive not plugged in, or deleted by hand), with a `missing` issue for that game. The card stays; it does not vanish |
 
-`include_not_installed` changes nothing: owned but not installed games are
-in no local file.
+`include_not_installed` adds, on the new launcher only, the owned games
+that are not installed (below, "Owned games"). The old launcher keeps no
+owned list: there it changes nothing.
 
 ## Accounts
 
 None. The manifests do not say whose games they are; the login that would
 say is in a file the provider never reads. `accounts()` is empty and no
-copy has an account.
+copy has an account, also an owned one: an installed game and its owned
+entry are **one copy**, keyed by `AppName` as before.
+
+## Owned games (new launcher)
+
+The new launcher caches the player's whole library, installed and not, in
+an account folder named by the account's id. The provider reads it without
+signing in (code: `owned.rs`):
+
+```text
+<LocalAppData>\com.epicgames.eglv2\cache\prod\account\
+  <32 hex digits>\                     one folder per Epic account that signed in here (a personal id)
+    library-cache.json                 the owned list: items with appId {namespaceId, itemId, appName}, owned, recordType, title
+    platform-availability-cache.json   per game "available" or "incompatible" for this system
+    playtime-cache.json                Epic's play time (granted, not read yet)
+    anything else                      never read (other caches of the account)
+```
+
+- **One account, never a mix.** A computer may keep the folders of every
+  account that ever signed in (a sibling's, an old one), and nothing the
+  provider may read says whose is whose. Only the folder whose
+  `library-cache.json` changed last is read (the account that used the
+  launcher last); the others are counted in one `entry_skipped` issue
+  ("... of N other Epic sign-ins (not shown)"). The folder names are only
+  compared: never in a copy, an issue, a log or the stamp's hash.
+- **What an item gives.** Taken when `owned` is `true` and `recordType`
+  is `APPLICATION` (or absent), with three plain ids (`names.rs`). Its
+  catalog item (by `itemId`, the namespace matching) gives the title,
+  kind and pictures; the list's own `title` stands in for a missing title.
+  The date of purchase, the tags, the relationship id, the times and the
+  state token are never read into anything.
+- **Only games.** Add-ons, tools, programs and items of the `ue`
+  namespace are left out, and so are games the availability file calls
+  `incompatible` for this system. Each group is counted in an
+  `entry_skipped` issue ("library-cache.json: 3 not for this system (not
+  shown)"). An owned item the catalog does not know (its cache is
+  rewritten every half hour) is not shown either, with a `missing` issue.
+- **The copy.** `not_installed`, no account, the `AppName` as id, the
+  catalog title, its pictures by address (and the launcher's own copy of
+  the cover when it keeps one), the store page keys. No `<base>`, no launch
+  plan (`not_launchable`). An owned game that is installed is the install's
+  copy and nothing else; an install line that could not be read (the scan
+  `incomplete`) gives no owned copy at all, so an owned entry never stands in
+  for an installed game.
+- **Not whole.** The owned part is "not whole" (the scan says
+  `not_installed_incomplete`, `providers.md`) when there is no account
+  folder (nobody signed in, or signed out), none has a list, a list cannot
+  be read, it is not JSON or has a key twice in a part that is read, its
+  `schemaVersion` is not 3 (read all the same, with an `unknown_format`
+  issue), it has more than 20 000 items, an item has an odd id, an owned item
+  is not in the catalog yet, more than 8 account folders, or more than 5 000
+  owned games are left to give. The daemon then removes no copy, but turns a
+  copy it no longer sees that was installed into `not_installed`: a game
+  uninstalled while the owned list is gone shows Download, never Play on a
+  folder that is no longer there, and owned games stay listed until a whole
+  list no longer has them. A player who never signed in to the new launcher
+  keeps a game uninstalled through the launcher as a game that is not
+  installed (they own it).
+- **Limits.** Each file at most 16 MiB; at most 20 000 items of the list
+  and of the availability file; at most 8 account folders.
+- **Personal data checked (11.12.2026, on the author's files, keys only):**
+  `library-cache.json` and `platform-availability-cache.json` hold no
+  token, no display name and no e-mail; the typed reader keeps only the
+  fields above, so an unknown field never reaches the model.
+  `playtime-cache.json` holds the account id in each entry (not read yet).
+- **Download.** Not yet: the daemon's `game.install` answers
+  `library.not_installable` for any Epic game.
 
 ## The launch plan
 
@@ -365,11 +435,14 @@ issue and no titles or pictures from it; no file at all is no issue.
 
 ### Noticing changes (v2)
 
-Only `installations.jsonl` counts: its size and time, hashed after the
-word `v2` (so the stamp moves when the new launcher replaces the old one).
-The catalog cache is rewritten every half hour whatever happens: counting
-it would rescan for nothing. A title or picture the cache gains later shows
-at the next scan, the 5 minute backstop's at the latest.
+`installations.jsonl` counts (its size and time, hashed after the word
+`v2`, so the stamp moves when the new launcher replaces the old one), and
+so does each account folder's `library-cache.json` and
+`platform-availability-cache.json` (size and time, the folders taken in the
+order of their lists' times, never by name), with the count of account
+folders. The catalog cache is rewritten every half hour whatever happens:
+counting it would rescan for nothing. A title or picture the cache gains
+later shows at the next scan, the 5 minute backstop's at the latest.
 
 ### Never read
 
@@ -379,9 +452,16 @@ any of these:
 
 `auth\`, `device.json`, `EBWebView\` (its browser profile), `api.json`,
 `logs\` (they hold the launcher's command lines, with `-AUTH_*`),
-`telemetry\`, `settings\`, `account\`, `cache\prod\account\`,
+`telemetry\`, `settings\`, `account\`,
 `cache\prod\launchdarkly\`, `playtime\`, `download\`,
-`recently-played.json`, `last-played.json`, `ue\`, `update-splash\`.
+`recently-played.json`, `last-played.json`, `ue\`, `update-splash\`; and of
+`cache\prod\account\<id>\` everything but its three granted files
+(`collections-cache.json`, `engines-cache.json`, `ue-gates-cache.json`,
+`collection-items-*.json` and whatever comes). The test that reads the
+source allows the words "account" and "playtime" only in a reviewed list of
+names (the account folders' folder, the play time file, the helpers of
+`asobia-api`, a copy's `account: None`; 11.12.2026), and checks `owned.rs`
+and `stamp.rs` too.
 
 ### Not verified (v2)
 
@@ -502,6 +582,10 @@ with the answers:
   copy?", as for any game with unknown saves.
 - **Launch.** Only the command the daemon builds itself
   (`launch_command`), never a `Spawn`.
+- **Owned games.** Each is a game that is not installed, under the key an
+  install of it would have. Their covers and wide pictures are downloaded
+  like an installed game's (`store_media.rs`): the installed games' first,
+  within the pass's budget, the next pass going on.
 - **Play time and accounts:** none (layer A has neither).
 
 Dragging an Epic game's `.exe` onto the window still adds it by hand as a

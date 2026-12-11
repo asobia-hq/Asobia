@@ -278,6 +278,38 @@ fn copies_a_scan_did_not_see_are_marked_removed_and_come_back() {
 }
 
 #[test]
+fn installed_copies_a_scan_did_not_see_become_not_installed_and_stay() {
+    let s = TempStore::new();
+    add_game(&s, "steam-1");
+    let before = at("2026-01-01T00:00:00Z");
+    let installed =
+        s.write(move |w| w.put_copy(&key("steam-1"), &steam(), &installed_copy("1"), before));
+    let owned = s.write(move |w| w.put_copy(&key("steam-1"), &steam(), &bare_copy("2"), before));
+    let scan_start = at("2026-02-01T00:00:00Z");
+    let seen =
+        s.write(move |w| w.put_copy(&key("steam-1"), &steam(), &installed_copy("3"), scan_start));
+    let marked = s.write(move |w| w.mark_unseen_copies_not_installed(&steam(), scan_start));
+    assert_eq!(marked, 1, "only the installed one not seen");
+    let copy = s.read(move |r| r.copy(installed)).unwrap();
+    assert_eq!(copy.record.install, InstallState::NotInstalled);
+    assert_eq!(copy.record.save_roots.base, None, "no folder of it is kept");
+    assert_eq!(copy.removed_at, None, "never removed");
+    assert_eq!(
+        s.read(move |r| r.copy(owned)).unwrap().record.install,
+        InstallState::NotInstalled
+    );
+    assert!(matches!(
+        s.read(move |r| r.copy(seen)).unwrap().record.install,
+        InstallState::Installed(_)
+    ));
+    // Nothing more to mark the second time.
+    assert_eq!(
+        s.write(move |w| w.mark_unseen_copies_not_installed(&steam(), scan_start)),
+        0
+    );
+}
+
+#[test]
 fn a_copy_needs_its_game_and_its_account() {
     let s = TempStore::new();
     let err = s

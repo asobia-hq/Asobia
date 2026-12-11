@@ -41,6 +41,9 @@ pub struct FakeHost {
     registry: BTreeMap<(String, String, String), RegistryValue>,
     /// Keys of paths that refuse access.
     denied: BTreeSet<String>,
+    /// The last change of a path, in seconds since the Unix epoch, where a
+    /// test set one ([`FakeHost::touch`]); none elsewhere.
+    times: BTreeMap<String, i64>,
 }
 
 impl FakeHost {
@@ -51,7 +54,14 @@ impl FakeHost {
             known: BTreeMap::new(),
             registry: BTreeMap::new(),
             denied: BTreeSet::new(),
+            times: BTreeMap::new(),
         }
+    }
+
+    /// Sets the last change `stat` reports for `path` (the path as found,
+    /// after links): seconds since the Unix epoch.
+    pub fn touch(&mut self, path: &str, modified_unix: i64) {
+        self.times.insert(self.key(path), modified_unix);
     }
 
     /// Adds a file (and its parent folders).
@@ -216,7 +226,7 @@ impl HostApi for FakeHost {
     }
 
     fn stat(&self, path: &HostPath) -> Result<FsStat, HostError> {
-        let (_, node) = self.resolve(path.as_str())?;
+        let (key, node) = self.resolve(path.as_str())?;
         let (kind, size) = match node {
             Node::File(bytes) => (EntryKind::File, bytes.len() as u64),
             _ => (EntryKind::Dir, 0),
@@ -224,7 +234,7 @@ impl HostApi for FakeHost {
         Ok(FsStat {
             kind,
             size,
-            modified_unix: None,
+            modified_unix: self.times.get(&key).copied(),
             modified_nanos: None,
         })
     }

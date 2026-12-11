@@ -17,6 +17,7 @@ mod catalog_tests;
 mod hostile;
 mod launch_tests;
 mod loop_test;
+mod owned_tests;
 mod scan_tests;
 mod v2_tests;
 

@@ -11,9 +11,14 @@
 //!
 //! v2 (the new launcher):
 //! installations.jsonl   its size and last change (or "not there")
+//! cache/prod/account/   how many account folders, and of each (by time, never by name):
+//!   library-cache.json                 its size and last change
+//!   platform-availability-cache.json   its size and last change
 //! ```
 //!
-//! For v2 only the install list counts. Its catalog cache is rewritten
+//! For v2 the install list and the owned lists count (the names of the
+//! account folders, personal ids, never go into the hash: the folders are
+//! taken in the order of their lists' times). Its catalog cache is rewritten
 //! about every 30 minutes whatever happens, so counting it would rescan
 //! for nothing; a title or picture the cache gains shows at the next scan
 //! (the backstop's, at the latest). The layout's own word starts the hash,
@@ -28,9 +33,12 @@
 //! move it: the launcher rewrites its manifest when it installs, moves or
 //! removes a game, and an unplugged drive shows at the next scan anyway.
 
-use asobia_api::{EntryKind, FsStat, HostApi, HostError, HostPath};
+use asobia_api::{
+    EntryKind, FsStat, HostApi, HostError, HostPath, MAX_ACCOUNT_FOLDERS, is_account_folder_name,
+};
 
 use crate::limits::{MAX_DIR_ENTRIES, MAX_ITEMS};
+use crate::owned::{ACCOUNTS_DIR, AVAILABILITY_FILE, LIBRARY_FILE};
 use crate::scan::{installed_list_file, is_item_name, manifests_dir};
 use crate::v2::LIST_FILE;
 
@@ -39,6 +47,35 @@ pub(crate) fn stamp_v2(host: &dyn HostApi, root: &HostPath) -> u64 {
     let mut hash = Fnv::new();
     hash.add(b"v2");
     add_stat(&mut hash, host.stat(&root.join(LIST_FILE)));
+    hash.add(b"owned");
+    let dir = root.join(ACCOUNTS_DIR);
+    // The account folders' names are only used to reach their files.
+    match host.list_dir(&dir, 256) {
+        Ok(entries) => {
+            let mut stats: Vec<[Result<FsStat, HostError>; 2]> = entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::Dir && is_account_folder_name(&e.name))
+                .take(MAX_ACCOUNT_FOLDERS + 1)
+                .map(|e| {
+                    let folder = dir.join(&e.name);
+                    [
+                        host.stat(&folder.join(LIBRARY_FILE)),
+                        host.stat(&folder.join(AVAILABILITY_FILE)),
+                    ]
+                })
+                .collect();
+            stats.sort_by_key(|[list, _]| match list {
+                Ok(stat) => (0, stat.modified_unix, stat.modified_nanos, stat.size),
+                Err(_) => (1, None, None, 0),
+            });
+            hash.add(&stats.len().to_le_bytes());
+            for [list, availability] in stats {
+                add_stat(&mut hash, list);
+                add_stat(&mut hash, availability);
+            }
+        }
+        Err(error) => hash.add(error_mark(error)),
+    }
     hash.finish()
 }
 

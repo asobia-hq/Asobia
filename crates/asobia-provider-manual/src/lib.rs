@@ -212,6 +212,7 @@ impl LibraryProvider for ManualProvider {
             accounts_left_out: Vec::new(),
             health: ProviderHealth::from_issues(issues),
             incomplete: false,
+            not_installed_incomplete: false,
         })
     }
 

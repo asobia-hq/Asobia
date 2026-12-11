@@ -866,6 +866,25 @@ fn the_grant_names_exact_files_and_never_the_whole_folder() {
             Permission::ReadFiles { files: list } => {
                 files.extend(list.iter().map(|f| f.path.clone()))
             }
+            Permission::AccountFiles { root, files } => {
+                // The one account grant (reviewed): exactly this folder and
+                // exactly these three files of each account folder in it.
+                assert_eq!(root.known, KnownDir::LocalAppData);
+                assert_eq!(root.path, "com.epicgames.eglv2/cache/prod/account");
+                assert_eq!(
+                    files,
+                    &[
+                        "library-cache.json",
+                        "platform-availability-cache.json",
+                        "playtime-cache.json"
+                    ]
+                );
+                for file in files {
+                    for never in ["auth", "device", "logs", "settings", "token", "/", "\\"] {
+                        assert!(!file.contains(never), "{file}");
+                    }
+                }
+            }
             Permission::ReadStoreFolders => panic!("never any local path"),
             _ => {}
         }
@@ -877,6 +896,13 @@ fn the_grant_names_exact_files_and_never_the_whole_folder() {
             "com.epicgames.eglv2/cache/prod/catalog-cache.json",
             "com.epicgames.eglv2/installations.jsonl",
         ]
+    );
+    assert_eq!(
+        permissions
+            .iter()
+            .filter(|p| matches!(p, Permission::AccountFiles { .. }))
+            .count(),
+        1
     );
 }
 
@@ -923,22 +949,60 @@ fn nothing_beside_the_list_is_read() {
             self.inner.read_registry(key)
         }
     }
+    // An account folder (made-up id) with the owned list, and beside it
+    // what is never read: other caches of the account, its play time (not
+    // read yet), a login folder.
+    let mut inner = v2_host();
+    let account = format!(r"{V2}\cache\prod\account\{}", "c".repeat(32));
+    inner.add_file(
+        &format!(r"{account}\library-cache.json"),
+        json!({"schemaVersion": 3, "items": []}).to_string(),
+    );
+    inner.add_file(
+        &format!(r"{account}\platform-availability-cache.json"),
+        json!({"platform": "Windows", "statuses": {}}).to_string(),
+    );
+    for never in [
+        "playtime-cache.json",
+        "collections-cache.json",
+        r"auth\x.json",
+    ] {
+        inner.add_file(&format!(r"{account}\{never}"), b"never".to_vec());
+    }
     let host = Counting {
-        inner: v2_host(),
+        inner,
         asked: Mutex::new(Vec::new()),
     };
     let epic = EpicProvider::default();
-    let report = epic.scan(&host, &ScanRequest::default()).unwrap();
-    let _ = epic.launch_plan(&host, copy(&report, "ThingApp"));
+    for include_not_installed in [false, true] {
+        let request = ScanRequest {
+            include_not_installed,
+        };
+        let report = epic.scan(&host, &request).unwrap();
+        let _ = epic.launch_plan(&host, copy(&report, "ThingApp"));
+    }
     let _ = epic.change_stamp(&host);
     let asked = host.asked.lock().unwrap().clone();
     assert!(!asked.is_empty());
+    let accounts = format!(r"list {V2}\cache\prod\account");
+    let owned_files = |call: &str| {
+        let Some(rest) = call.strip_prefix(&format!(r"read {V2}\cache\prod\account\")) else {
+            return false;
+        };
+        let Some((folder, file)) = rest.split_once('\\') else {
+            return false;
+        };
+        asobia_api::is_account_folder_name(folder)
+            && ["library-cache.json", "platform-availability-cache.json"].contains(&file)
+    };
     for call in &asked {
         let allowed = call.ends_with(r"\installations.jsonl")
-            || call.ends_with(r"\cache\prod\catalog-cache.json");
+            || call.ends_with(r"\cache\prod\catalog-cache.json")
+            || *call == accounts
+            || owned_files(call);
         assert!(allowed, "{call}");
-        assert!(!call.starts_with("list"), "{call}");
     }
+    assert!(asked.iter().any(|c| owned_files(c)), "{asked:?}");
 }
 
 #[test]
@@ -983,13 +1047,32 @@ fn no_code_of_the_new_launcher_names_what_is_never_read() {
         "played",
         "update-splash",
     ];
+    // The reviewed exceptions (11.12.2026, with the grant `account_files`):
+    // the names of the account folders' folder, of the play time file the
+    // grant names (not read yet), of the account helpers of `asobia-api`, and
+    // a copy's `account: None` (a copy of Epic has no account).
+    // Nothing else may say "account" or "playtime".
+    let allowed = [
+        "accounts_dir",
+        "\"cache/prod/account\"",
+        "playtime_file",
+        "\"playtime-cache.json\"",
+        "max_account_folders",
+        "is_account_folder_name",
+        "account: none,",
+    ];
     for (file, source) in [
         ("v2.rs", include_str!("../v2.rs")),
         ("catalog_v2.rs", include_str!("../catalog_v2.rs")),
         ("layout.rs", include_str!("../layout.rs")),
+        ("owned.rs", include_str!("../owned.rs")),
+        ("stamp.rs", include_str!("../stamp.rs")),
     ] {
         for line in source.lines().filter(|l| !l.trim_start().starts_with("//")) {
-            let lower = line.to_ascii_lowercase();
+            let mut lower = line.to_ascii_lowercase();
+            for token in allowed {
+                lower = lower.replace(token, "");
+            }
             for word in never {
                 assert!(!lower.contains(word), "{file}: {line}");
             }

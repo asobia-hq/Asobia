@@ -73,3 +73,17 @@ pub(crate) const MAX_LOCAL_PICTURE_BYTES: u64 = 16 * 1024 * 1024;
 /// [`MAX_ITEMS`]); past it the scan is incomplete. Keeps the report far below
 /// the line limit of the daemon's channel, whatever the list holds.
 pub(crate) const MAX_V2_INSTALLS: usize = MAX_ITEMS;
+
+/// One file of an account folder of the new launcher (`library-cache.json`,
+/// `platform-availability-cache.json`; a real list measured in December 2026
+/// is about 35 KiB for some 60 owned games).
+pub(crate) const MAX_OWNED_LIST_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Items of the owned list (and entries of the availability list) looked at;
+/// past it the owned list is not whole.
+pub(crate) const MAX_OWNED_ENTRIES: usize = 20_000;
+
+/// Copies of owned games that are not installed one scan gives (as many as
+/// installs, [`MAX_ITEMS`]): past it the owned list is not whole. Keeps the
+/// report far below the line limit of the daemon's channel.
+pub(crate) const MAX_OWNED_GAMES: usize = MAX_ITEMS;

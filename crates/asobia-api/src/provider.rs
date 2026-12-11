@@ -73,6 +73,30 @@ pub enum Permission {
     /// be read (the new Epic launcher keeps its login next to its install
     /// list). Added with plugin protocol 1.1.
     ReadFiles { files: Vec<FolderRoot> },
+    /// Read exactly the files named `files` (plain names) in the folders
+    /// right below `root` whose names are an account's id: 32 lower-case
+    /// hex digits (the new Epic launcher keeps one such folder per account
+    /// that signed in, next to what must never be read). A listing of
+    /// `root` is answered with those folders only, at most
+    /// [`MAX_ACCOUNT_FOLDERS`]; through a plugin each one under an opaque
+    /// name that stands for it for as long as the plugin runs (the real id
+    /// never reaches the plugin). Nothing else in or below them: no
+    /// listing of an account's folder, no other file, no link, no file with
+    /// a second name. Added with plugin protocol 1.2.
+    AccountFiles {
+        root: FolderRoot,
+        files: Vec<String>,
+    },
+}
+
+/// The most account folders an [`Permission::AccountFiles`] listing answers;
+/// a folder with more is `too_many_entries`.
+pub const MAX_ACCOUNT_FOLDERS: usize = 8;
+
+/// Whether `name` is the name of an account's folder under
+/// [`Permission::AccountFiles`]: 32 lower-case hex digits.
+pub fn is_account_folder_name(name: &str) -> bool {
+    name.len() == 32 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A folder a provider may read in (or, in [`Permission::ReadFiles`], one
@@ -116,6 +140,15 @@ pub struct ScanReport {
     /// not see as gone. Absent from older answers (false).
     #[serde(default)]
     pub incomplete: bool,
+    /// Only the games that are **not installed** could not be looked at
+    /// whole (Epic: the list of owned games is not there, cut short or not
+    /// read): every installed copy was seen, a not-installed one missing
+    /// from `copies` may still be the user's. The caller then takes a copy
+    /// it does not see as no longer installed, never as gone. Meaningless
+    /// when `incomplete` is set (that keeps everything). Absent from older
+    /// answers (false). Added with plugin protocol 1.2.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_installed_incomplete: bool,
 }
 
 /// The answer to [`LibraryProvider::accounts`].

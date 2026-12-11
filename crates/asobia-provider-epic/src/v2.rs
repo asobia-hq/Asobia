@@ -108,13 +108,18 @@ pub(crate) struct V2Installed {
     /// False when something could not be looked at whole: a game missing
     /// from `games` may still be installed.
     pub(crate) complete: bool,
+    /// The catalog's items of the installs and of the `more_items` asked
+    /// for, by item id (read once for both).
+    pub(crate) catalog: BTreeMap<String, CatalogItem>,
 }
 
 /// Every install of the new launcher that can be read and trusted, with the
-/// title, kind and pictures its catalog (or its old manifest) gives.
+/// title, kind and pictures its catalog (or its old manifest) gives. The
+/// catalog's items of `more_items` (item ids) are read on the same pass.
 pub(crate) fn read_installed(
     host: &dyn HostApi,
     root: &HostPath,
+    more_items: &BTreeSet<String>,
     issues: &mut Issues,
 ) -> Result<V2Installed, ProviderError> {
     let os = host.os();
@@ -122,12 +127,13 @@ pub(crate) fn read_installed(
     let mut complete = list.complete;
     issues.extend(list.issues);
 
-    let wanted: BTreeSet<String> = list
+    let mut wanted: BTreeSet<String> = list
         .entries
         .iter()
         .filter(|entry| entry.parent.is_none())
         .map(|entry| entry.item_id.clone())
         .collect();
+    wanted.extend(more_items.iter().cloned());
     let catalog = catalog_v2::read_items(host, root, &wanted, issues);
     let app_of_install: BTreeMap<&str, &str> = list
         .entries
@@ -215,7 +221,11 @@ pub(crate) fn read_installed(
         });
     }
     games.sort_by(|a, b| a.game.app_name.cmp(&b.game.app_name));
-    Ok(V2Installed { games, complete })
+    Ok(V2Installed {
+        games,
+        complete,
+        catalog,
+    })
 }
 
 /// The pictures of `game` the launcher keeps on disk, when they are there:
@@ -229,14 +239,30 @@ pub(crate) fn local_pictures(
     root: &HostPath,
     game: &V2Game,
 ) -> Vec<LocalAsset> {
+    local_pictures_of(
+        host,
+        root,
+        game.cover_md5.as_deref(),
+        game.hero_url.as_deref(),
+    )
+}
+
+/// [`local_pictures`] by the name of the cover's copy and the address of the
+/// wide picture.
+pub(crate) fn local_pictures_of(
+    host: &dyn HostApi,
+    root: &HostPath,
+    cover_md5: Option<&str>,
+    hero_url: Option<&str>,
+) -> Vec<LocalAsset> {
     let mut out = Vec::new();
-    let cover = game.cover_md5.as_ref().map(|md5| {
+    let cover = cover_md5.map(|md5| {
         (
             AssetKind::Cover,
             root.join(&format!("{IMAGES_DIR}/{md5}.jpg")),
         )
     });
-    let hero = game.hero_url.as_ref().map(|url| {
+    let hero = hero_url.map(|url| {
         let name = sha1_hex(url.as_bytes());
         (
             AssetKind::Hero,
@@ -271,7 +297,7 @@ pub(crate) fn drawable(bytes: &[u8]) -> bool {
 /// The launcher's name of its cover copy: the `md5` of the first cover
 /// image, when it is 32 lower case hex digits (nothing else may become a
 /// file name).
-fn cover_md5(images: &[crate::catalog::Image]) -> Option<String> {
+pub(crate) fn cover_md5(images: &[crate::catalog::Image]) -> Option<String> {
     images
         .iter()
         .find(|i| i.kind.as_deref() == Some(COVER_TYPE))
@@ -282,7 +308,7 @@ fn cover_md5(images: &[crate::catalog::Image]) -> Option<String> {
 }
 
 /// The address of the first wide picture that is on Epic's picture host.
-fn hero_url(images: &[crate::catalog::Image]) -> Option<String> {
+pub(crate) fn hero_url(images: &[crate::catalog::Image]) -> Option<String> {
     images
         .iter()
         .filter(|i| i.kind.as_deref() == Some(HERO_TYPE))

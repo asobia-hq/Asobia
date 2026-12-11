@@ -67,6 +67,17 @@ impl HostApi for HomeIn {
     ) -> Result<Vec<u8>, HostError> {
         self.real.read_file_within(root, rel, max_bytes)
     }
+    fn stat_single_file_within(&self, root: &HostPath, rel: &[&str]) -> Result<FsStat, HostError> {
+        self.real.stat_single_file_within(root, rel)
+    }
+    fn read_single_file_within(
+        &self,
+        root: &HostPath,
+        rel: &[&str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        self.real.read_single_file_within(root, rel, max_bytes)
+    }
 }
 
 fn text(path: &Path) -> String {
@@ -438,5 +449,91 @@ fn a_link_on_the_way_to_the_granted_folder_is_never_followed() {
     assert_eq!(
         guarded.read_file(&through, 100),
         Err(HostError::InvalidPath)
+    );
+}
+
+/// The account grant (`account_files`, plugin protocol 1.2) on a real disk: a
+/// granted file that is a hard link to a secret elsewhere on the volume is
+/// refused, a junction in place of an account folder is no account folder, and
+/// the files beside the granted one stay out of reach.
+#[test]
+fn an_account_grant_holds_on_a_real_disk() {
+    if asobia_platform::host_os() != HostOs::Windows {
+        return;
+    }
+    const REAL: &str = "0123456789abcdef0123456789abcdef";
+    const LINKED: &str = "fedcba9876543210fedcba9876543210";
+    const JUNCTION: &str = "00000000000000000000000000000001";
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = dir.path().join("launcher").join("account");
+    std::fs::create_dir_all(accounts.join(REAL).join("auth")).unwrap();
+    std::fs::write(accounts.join(REAL).join("library.json"), b"mine").unwrap();
+    std::fs::write(
+        accounts.join(REAL).join("auth").join("token.json"),
+        b"secret",
+    )
+    .unwrap();
+    std::fs::write(accounts.join(REAL).join("device.json"), b"secret").unwrap();
+    std::fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+    std::fs::write(dir.path().join("elsewhere").join("secret.txt"), b"outside").unwrap();
+    std::fs::write(
+        dir.path().join("elsewhere").join("library.json"),
+        b"outside",
+    )
+    .unwrap();
+    std::fs::create_dir_all(accounts.join(LINKED)).unwrap();
+    std::fs::hard_link(
+        dir.path().join("elsewhere").join("secret.txt"),
+        accounts.join(LINKED).join("library.json"),
+    )
+    .unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(accounts.join(JUNCTION))
+        .arg(dir.path().join("elsewhere"))
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let host = HomeIn {
+        home: HostPath::new(text(dir.path())),
+        real: LocalHost::new(),
+    };
+    let grants = Grants::resolve(
+        &[Permission::AccountFiles {
+            root: FolderRoot {
+                known: KnownDir::Home,
+                path: "launcher/account".into(),
+            },
+            files: vec!["library.json".into()],
+        }],
+        &host,
+    );
+    let guarded = GuardedHost::new(&host, &grants);
+    let root = HostPath::new(text(&accounts));
+    let listed = guarded.list_dir(&root, 100).unwrap();
+    assert_eq!(
+        listed.len(),
+        2,
+        "the junction is no account folder: {listed:?}"
+    );
+    let mut answers = Vec::new();
+    for entry in &listed {
+        assert!(entry.name != REAL && entry.name != LINKED);
+        let file = HostPath::new(format!(r"{}\{}\library.json", root.as_str(), entry.name));
+        answers.push(guarded.read_file(&file, 100));
+        for beside in ["device.json", r"auth\token.json"] {
+            let other = HostPath::new(format!(r"{}\{}\{beside}", root.as_str(), entry.name));
+            assert_eq!(guarded.read_file(&other, 100), Err(HostError::NotAllowed));
+        }
+    }
+    assert!(answers.contains(&Ok(b"mine".to_vec())), "{answers:?}");
+    assert!(
+        answers.contains(&Err(HostError::InvalidPath)),
+        "a hard link is refused: {answers:?}"
+    );
+    let through_junction = HostPath::new(format!(r"{}\{JUNCTION}\library.json", root.as_str()));
+    assert_eq!(
+        guarded.read_file(&through_junction, 100),
+        Err(HostError::NotFound)
     );
 }

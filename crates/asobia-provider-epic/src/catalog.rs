@@ -473,13 +473,23 @@ impl<T> Default for Lenient<T> {
     }
 }
 
-/// Which values a [`Lenient`] takes: text for strings, numbers for numbers.
+/// Which values a [`Lenient`] takes: text for strings, numbers for numbers,
+/// `true` and `false` for flags.
 pub(crate) trait Take: Sized {
     fn text(_: &str) -> Option<Self> {
         None
     }
     fn number(_: u64) -> Option<Self> {
         None
+    }
+    fn flag(_: bool) -> Option<Self> {
+        None
+    }
+}
+
+impl Take for bool {
+    fn flag(flag: bool) -> Option<Self> {
+        Some(flag)
     }
 }
 
@@ -521,8 +531,8 @@ impl<'de, T: Take> Deserialize<'de> for Lenient<T> {
             fn visit_i64<E>(self, number: i64) -> Result<Lenient<T>, E> {
                 Ok(Lenient(u64::try_from(number).ok().and_then(T::number)))
             }
-            fn visit_bool<E>(self, _: bool) -> Result<Lenient<T>, E> {
-                Ok(Lenient(None))
+            fn visit_bool<E>(self, flag: bool) -> Result<Lenient<T>, E> {
+                Ok(Lenient(T::flag(flag)))
             }
             fn visit_f64<E>(self, _: f64) -> Result<Lenient<T>, E> {
                 Ok(Lenient(None))

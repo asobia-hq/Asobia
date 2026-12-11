@@ -1,5 +1,6 @@
 //! Epic Games Store provider, layer A: the games the Epic launcher has
-//! installed on this computer, read-only.
+//! installed on this computer, and (new launcher) the games the player owns
+//! that are not installed, from the launcher's own cache. Read-only.
 //!
 //! No account, no network, no program of Epic's or anyone else's is run.
 //! It reads the launcher's own install lists through [`HostApi`] only
@@ -21,6 +22,7 @@
 //! | `v2` | v2: reads `installations.jsonl` (never its `.prev`), titles, kinds, local pictures |
 //! | `catalog` | v1: the pictures of installed games, from the launcher's catalog cache |
 //! | `catalog_v2` | v2: titles, categories and pictures from `catalog-cache.json` |
+//! | `owned` | v2: the owned games, installed or not, from the newest account folder's `library-cache.json` |
 //! | `sha1` | the name of a picture the new launcher keeps (`images/heroes/<sha1>.jpg`) |
 //! | `item` | one manifest: JSON in, checked [`InstalledGame`] out |
 //! | `launch` | the launch plan: the launcher's URL scheme, followed by install folder |
@@ -47,6 +49,7 @@ mod launch;
 mod layout;
 mod limits;
 mod names;
+mod owned;
 mod scan;
 mod sha1;
 mod stamp;
@@ -54,6 +57,8 @@ mod v2;
 
 #[cfg(test)]
 mod tests;
+
+use std::collections::BTreeSet;
 
 use asobia_api::{
     AccountsReport, Capability, CopyRecord, EntryKind, FolderRoot, HealthState, HostApi, HostError,
@@ -115,11 +120,13 @@ impl EpicProvider {
                     .map_err(|cause| ProviderError::Host { cause })?
                     .games
             }
-            Layout::V2 { root, .. } => v2::read_installed(host, &root, &mut issues)?
-                .games
-                .into_iter()
-                .map(|game| game.game)
-                .collect(),
+            Layout::V2 { root, .. } => {
+                v2::read_installed(host, &root, &BTreeSet::new(), &mut issues)?
+                    .games
+                    .into_iter()
+                    .map(|game| game.game)
+                    .collect()
+            }
         };
         Ok(InstalledList {
             games,
@@ -183,12 +190,13 @@ impl EpicProvider {
 /// The permissions the provider needs, and no more (`docs/spec/provider-epic.md`,
 /// "Permissions"): where the known folders are; the old launcher's data
 /// folder under `ProgramData` to read; of the new launcher's folder only
-/// two files (its install list and its catalog cache) and
-/// two folders (its old manifests, its pictures), never the folder itself,
-/// which also holds its login (all walked by handle when it runs as a
-/// plugin); and `stat` anywhere, for the install folders the lists name (on
-/// any drive) and the launcher's program. No other listing or reading, no
-/// registry, no network.
+/// two files (its install list and its catalog cache), two folders (its old
+/// manifests, its pictures) and three named files of each account folder
+/// (the owned list, which games run here, play time), never the folder
+/// itself, which also holds its login (all walked by handle when it runs as
+/// a plugin); and `stat` anywhere, for the install folders the lists name
+/// (on any drive) and the launcher's program. No other listing or reading,
+/// no registry, no network.
 pub fn permissions() -> Vec<Permission> {
     let v2 = |path: &str| FolderRoot {
         known: KnownDir::LocalAppData,
@@ -208,6 +216,14 @@ pub fn permissions() -> Vec<Permission> {
         },
         Permission::ReadFiles {
             files: vec![v2(v2::LIST_FILE), v2(catalog_v2::CATALOG_FILE)],
+        },
+        Permission::AccountFiles {
+            root: v2(owned::ACCOUNTS_DIR),
+            files: vec![
+                owned::LIBRARY_FILE.into(),
+                owned::AVAILABILITY_FILE.into(),
+                owned::PLAYTIME_FILE.into(),
+            ],
         },
         Permission::StatPaths,
     ]
@@ -254,14 +270,12 @@ impl LibraryProvider for EpicProvider {
         })
     }
 
-    /// The installed entries. `include_not_installed` changes nothing:
-    /// games that are owned but not installed are in no local file.
-    fn scan(
-        &self,
-        host: &dyn HostApi,
-        _request: &ScanRequest,
-    ) -> Result<ScanReport, ProviderError> {
+    /// The installed entries; with `include_not_installed`, on the new
+    /// launcher, also the owned games that are not installed (`owned.rs`).
+    /// The old launcher keeps no owned list: there it changes nothing.
+    fn scan(&self, host: &dyn HostApi, request: &ScanRequest) -> Result<ScanReport, ProviderError> {
         let mut issues = Issues::default();
+        let mut not_installed_whole = true;
         let (copies, complete) = match self.find_epic(host)? {
             Layout::V1 { root } => {
                 // A manifest folder that cannot be listed fails the scan: an
@@ -285,12 +299,20 @@ impl LibraryProvider for EpicProvider {
                 root,
                 old_data_left,
             } => {
+                let owned = request
+                    .include_not_installed
+                    .then(|| owned::read_owned(host, &root, &mut issues));
+                let more_items = owned
+                    .iter()
+                    .flat_map(|o| &o.entries)
+                    .map(|e| e.item_id.clone())
+                    .collect();
                 // A list that is no list fails the scan, as above.
-                let installed = v2::read_installed(host, &root, &mut issues)?;
+                let installed = v2::read_installed(host, &root, &more_items, &mut issues)?;
                 if old_data_left {
                     issues.push(old_data_issue());
                 }
-                let copies = installed
+                let mut copies: Vec<CopyRecord> = installed
                     .games
                     .iter()
                     .map(|game| {
@@ -300,6 +322,32 @@ impl LibraryProvider for EpicProvider {
                         copy
                     })
                     .collect();
+                match owned {
+                    // An install line that could not be read may be one of the
+                    // owned games: its copy is not given as not installed.
+                    Some(_) if !installed.complete => not_installed_whole = false,
+                    Some(owned) => {
+                        // Installed under any kind: an installed add-on is no
+                        // owned game to download either.
+                        let names: BTreeSet<&str> = installed
+                            .games
+                            .iter()
+                            .map(|g| g.game.app_name.as_str())
+                            .collect();
+                        let more = owned::not_installed_copies(
+                            host,
+                            &root,
+                            &owned,
+                            &names,
+                            &installed.catalog,
+                            &mut issues,
+                        );
+                        not_installed_whole = more.complete;
+                        copies.extend(more.copies);
+                        copies.sort_by(|a, b| a.external_id.0.cmp(&b.external_id.0));
+                    }
+                    None => not_installed_whole = false,
+                }
                 (copies, installed.complete)
             }
         };
@@ -310,6 +358,7 @@ impl LibraryProvider for EpicProvider {
             accounts_left_out: Vec::new(),
             health: ProviderHealth::from_issues(issues.into_vec()),
             incomplete: !complete,
+            not_installed_incomplete: !not_installed_whole,
         })
     }
 

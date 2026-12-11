@@ -696,3 +696,130 @@ fn a_hard_link_in_place_of_the_new_launchers_list_leads_nowhere() {
         Err(HostError::NotAllowed)
     );
 }
+
+/// A made-up account folder of the new launcher (its name stands in for a
+/// personal id) with the owned list: the installed game and one more that is
+/// not installed, which runs here, with its catalog entry. Beside them what
+/// the plugin must never read.
+const V2_ACCOUNT: &str = "abcdef0123456789abcdef0123456789";
+const V2_OWNED_ITEM: &str = "44444444444444444444444444444444";
+
+fn with_owned_list(epic: &FakeEpicV2) -> PathBuf {
+    let account = epic.data.join("cache/prod/account").join(V2_ACCOUNT);
+    let owned = |app: &str, item: &str| {
+        serde_json::json!({"appId": {"namespaceId": V2_NS, "itemId": item, "appName": app},
+                           "recordType": "APPLICATION", "title": app, "owned": true,
+                           "acquisitionDate": "2026-01-01T00:00:00.000Z", "tags": []})
+    };
+    let list = serde_json::json!({"schemaVersion": 3, "cachedAt": 1, "expiresAt": 2,
+        "items": [owned("ThingApp", V2_ITEM), owned("OwnedGame", V2_OWNED_ITEM)]});
+    write(&account.join("library-cache.json"), list.to_string());
+    let platform = if asobia_platform::host_os() == HostOs::Windows {
+        "Windows"
+    } else {
+        "Linux"
+    };
+    write(
+        &account.join("platform-availability-cache.json"),
+        serde_json::json!({"platform": platform, "statuses": {}}).to_string(),
+    );
+    write(&account.join("playtime-cache.json"), b"not read yet");
+    write(&account.join("collections-cache.json"), b"never read");
+    write(&account.join("auth").join("token.json"), b"secret");
+    let catalog = serde_json::json!({"schemaVersion": 1, "items": {
+        V2_ITEM: {"item": {"id": V2_ITEM, "namespace": V2_NS, "title": "Thing: The Game",
+                           "categories": [{"path": "games"}], "mainGameItem": null,
+                           "keyImages": [{"type": "DieselGameBoxTall",
+                                          "url": "https://cdn1.epicgames.com/thing/tall.jpg",
+                                          "md5": V2_COVER_MD5}]}},
+        V2_OWNED_ITEM: {"item": {"id": V2_OWNED_ITEM, "namespace": V2_NS, "title": "Owned Game",
+                                 "categories": [{"path": "games"}], "mainGameItem": null,
+                                 "keyImages": [{"type": "DieselGameBoxTall",
+                                                "url": "https://cdn1.epicgames.com/owned/tall.jpg"}]}}}});
+    write(
+        &epic.data.join("cache/prod/catalog-cache.json"),
+        catalog.to_string(),
+    );
+    account
+}
+
+#[test]
+fn the_plugin_reads_the_owned_list_through_the_account_grant() {
+    let epic = fake_epic_v2();
+    let account = with_owned_list(&epic);
+    let logs = tempfile::tempdir().unwrap();
+    let (plugin, _log) = plugin(logs.path());
+    let inside = asobia_provider_epic::EpicProvider::default();
+    let host = &epic.host;
+    let request = ScanRequest {
+        include_not_installed: true,
+    };
+    let report = plugin.scan(host, &request).unwrap();
+    assert_eq!(Ok(report.clone()), inside.scan(host, &request));
+    let ids: Vec<(&str, bool)> = report
+        .copies
+        .iter()
+        .map(|c| {
+            (
+                c.external_id.0.as_str(),
+                matches!(c.install, InstallState::Installed(_)),
+            )
+        })
+        .collect();
+    assert_eq!(ids, [("OwnedGame", false), ("ThingApp", true)]);
+    assert!(!report.not_installed_incomplete, "{:?}", report.health);
+    assert_eq!(plugin.change_stamp(host), inside.change_stamp(host));
+    let log = log_text(logs.path());
+    assert!(!log.contains("refused"), "{log}");
+    assert!(!log.contains(V2_ACCOUNT), "{log}");
+    assert!(!serde_json::to_string(&report).unwrap().contains(V2_ACCOUNT));
+
+    // Through the grant: the folder is listed under another name, its other
+    // files and its login are out of reach.
+    let manifest = epic_manifest(&inside);
+    let grants = asobia_plugin::Grants::resolve(&manifest.permissions, host);
+    let guarded = asobia_plugin::GuardedHost::new(host, &grants);
+    let listed = guarded
+        .list_dir(&text(account.parent().unwrap()), 100)
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_ne!(listed[0].name, V2_ACCOUNT);
+    let opaque = account.parent().unwrap().join(&listed[0].name);
+    assert!(
+        guarded
+            .read_file(&text(&opaque.join("library-cache.json")), 100_000)
+            .is_ok()
+    );
+    for never in [
+        opaque.join("collections-cache.json"),
+        opaque.join("auth").join("token.json"),
+        account.join("collections-cache.json"),
+    ] {
+        assert_eq!(
+            guarded.read_file(&text(&never), 100),
+            Err(HostError::NotAllowed),
+            "{}",
+            never.display()
+        );
+    }
+    assert_eq!(
+        guarded.list_dir(&text(&opaque), 100),
+        Err(HostError::NotAllowed)
+    );
+
+    // In the daemon: the game that is not installed is a card that is not
+    // installed, under its own key; the installed one is one card.
+    let store = Store::open(&logs.path().join("asobia.db")).unwrap();
+    let summary = sync_store(&store, plugin.as_ref(), host).unwrap();
+    assert_eq!(summary.games, 2);
+    let library = Library::new(store, Arc::new(host.clone()));
+    library.refresh().unwrap();
+    let view = library.view();
+    let mut games: Vec<(&str, bool)> = view
+        .games
+        .iter()
+        .map(|g| (g.title.as_str(), g.installed))
+        .collect();
+    games.sort();
+    assert_eq!(games, [("Owned Game", false), ("Thing: The Game", true)]);
+}

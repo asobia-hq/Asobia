@@ -29,12 +29,13 @@ check; no OS code), `crates/asobia-plugin-steam` and
 `crates/asobia-platform/src/processes/plugin.rs` (starting and ending the
 process), `crates/asobia-daemon/src/plugins.rs` (which provider runs where).
 
-Version of this protocol: **1.1**.
+Version of this protocol: **1.2**.
 
 | Version | What it added |
 |---|---|
 | 1.0 | the protocol |
 | 1.1 | the known folder `local_app_data` and the permission `read_files` (exact files). A daemon of 1.0 knows neither: the descriptor of a 1.1 plugin that uses them does not parse there, the handshake fails and the plugin is stopped, so nothing else is ever granted in their place. Today both sides are built together from this repository |
+| 1.2 | the permission `account_files` (the files of account folders, under opaque names) and the scan's `not_installed_incomplete` (`providers.md`). A daemon of 1.1 does not know the permission: the handshake fails as for 1.1 above |
 
 ## Processes
 
@@ -303,6 +304,8 @@ it before the real host sees it (`asobia-plugin`'s `GuardedHost`):
 | `host.stat`, `host.list_dir`, `host.read_file` | `read_store_folders` (any local path), or a `read_folders` root the path is in |
 | `host.stat`, `host.read_file` | also a `read_files` file the path names exactly (from 1.1). Never `host.list_dir`, of the file or of its folder |
 | `host.stat` alone | also `stat_paths` (any local path: kind, size, time; no listing, no contents). A path inside a `read_folders` root is still walked from that root by handle |
+| `host.list_dir` of its root | an `account_files` grant (from 1.2): only the account folders, each under an opaque name |
+| `host.stat`, `host.read_file` | also an `account_files` file, `<root>/<opaque name>/<a granted file>` (from 1.2). Never a listing of an account's folder, never the root's `stat` |
 
 `read_folders` is `{"kind":"read_folders","roots":[{"known":"home","path":"Games/X"}]}`:
 a known folder and a path below it, never `..`. The root's names are
@@ -347,6 +350,36 @@ a provider usually reports such a failure as an issue. The daemon writes
 one log line per call that had refusals, with counts by kind only:
 `plugin steam: host calls refused (not granted): paths 3`.
 
+`account_files` (from 1.2) is
+`{"kind":"account_files","root":{"known":"local_app_data","path":"com.epicgames.eglv2/cache/prod/account"},"files":["library-cache.json"]}`:
+the files named by `files` (plain names: no separator, `.`, `..` or `:`)
+in each folder right below `root` that is named like an account's id, 32
+lower-case hex digits. A grant with any other name, or with an empty root,
+allows nothing.
+
+- **The listing.** `host.list_dir` of the root walks it by handle and
+  answers with its folders of that shape only: no file, no link or
+  junction, no other name. More than 8 (`MAX_ACCOUNT_FOLDERS`), or more
+  than 256 entries in the root, is `too_many_entries`. Each folder comes
+  under an **opaque name**: 32 hex digits made from the real name with keys
+  drawn at the plugin's start (`RandomState`), the same for as long as the
+  plugin runs, others at its next start. The real name (a personal id of
+  the store) never reaches the plugin.
+- **The files.** `host.stat` and `host.read_file` of
+  `<root>/<opaque name>/<file>`: the host lists the root again, finds the
+  folder the opaque name stands for (none: `not_found`; the real name in
+  its place is `not_found` too) and walks the root's names, the real
+  folder's name and the grant's own spelling of the file from the known
+  folder by handle (`stat_single_file_within`, `read_single_file_within`):
+  no link on the way or in place of the file, and no file with a second
+  name.
+- **Nothing else.** Not the root's `stat`, not a listing of an account's
+  folder, not another file in it, nothing below it.
+
+The red team test `an_account_grant_holds_on_a_real_disk`
+(`crates/asobia-daemon/tests/redteam_plugin.rs`) stages a real folder with a
+hard link and a junction where account folders should be.
+
 **Be plain about Steam.** Its manifest grants `read_store_folders`, because
 `libraryfolders.vdf` names library folders on any drive. That is any local
 path, within the host's rules: the same reach the built-in provider has.
@@ -360,12 +393,17 @@ roots: `ProgramData` + `Epic` (the old launcher's manifests,
 kept from its import) and `com.epicgames.eglv2/images` (its own copies of
 covers and wide pictures); `read_files` with two files of the new
 launcher, `com.epicgames.eglv2/installations.jsonl` and
-`com.epicgames.eglv2/cache/prod/catalog-cache.json`; and `stat_paths`,
+`com.epicgames.eglv2/cache/prod/catalog-cache.json`; `account_files` (from
+1.2) on `com.epicgames.eglv2/cache/prod/account` with the files
+`library-cache.json`, `platform-availability-cache.json` and
+`playtime-cache.json` (the owned list of each account folder, under opaque
+names; `provider-epic.md`, "Owned games"); and `stat_paths`,
 because the lists name install folders on any drive and the launch plan
 names the launcher's program: the plugin only asks whether they are there.
 **There is no root on `com.epicgames.eglv2` itself**: that folder also
 holds the new launcher's login (`auth\`, `device.json`), its browser
-profile and its logs, and none of it is reachable. The plugin cannot list
+profile and its logs, and none of it is reachable; nor is anything of an
+account folder but its three granted files. The plugin cannot list
 or read anything else, read the registry, or read the launcher's login. The
 plugin's own test runs the real program on made-up folders of both
 launchers through this grant and checks that nothing it asks is refused,
@@ -413,6 +451,8 @@ Epic's the same way:
    {"kind":"read_files","files":[
      {"known":"local_app_data","path":"com.epicgames.eglv2/installations.jsonl"},
      {"known":"local_app_data","path":"com.epicgames.eglv2/cache/prod/catalog-cache.json"}]},
+   {"kind":"account_files","root":{"known":"local_app_data","path":"com.epicgames.eglv2/cache/prod/account"},
+    "files":["library-cache.json","platform-availability-cache.json","playtime-cache.json"]},
    {"kind":"stat_paths"}]}
 ```
 

@@ -66,6 +66,7 @@ pub use launch::{
 };
 pub use path::HostPath;
 pub use provider::{
-    AccountsReport, Capability, FolderRoot, LibraryProvider, Permission, PlaytimeRecord,
-    PlaytimeReport, ProviderDescriptor, ScanReport, ScanRequest,
+    AccountsReport, Capability, FolderRoot, LibraryProvider, MAX_ACCOUNT_FOLDERS, Permission,
+    PlaytimeRecord, PlaytimeReport, ProviderDescriptor, ScanReport, ScanRequest,
+    is_account_folder_name,
 };

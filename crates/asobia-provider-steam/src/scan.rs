@@ -86,6 +86,7 @@ pub(crate) fn scan(host: &dyn HostApi, steam: &HostPath, request: &ScanRequest) 
         // A library that could not be listed, or a manifest the host could not read:
         // the caller must not take the games it did not see as gone.
         incomplete,
+        not_installed_incomplete: false,
     }
 }
 
