@@ -898,7 +898,8 @@ cover it came from; `Backend.requestScheme` answers "" meanwhile and `schemeRead
 the window keeps the colours it has until then (no flash of the hue). Bounds: only a `file:`
 URL that `library_rows::cover_url` makes from an absolute local path (checked again before
 the file is opened: no URL, no network share, no device name), at most 16 MB read by Rust,
-the format decided from the content (PNG, JPEG, WebP, BMP, GIF; never SVG), at most 40
+the format decided from the content (PNG, JPEG, BMP, GIF; never SVG; WebP is on the reader's
+list, but the window's Qt has no WebP plugin, so a WebP cover gives no colour), at most 40
 million pixels by the picture's header before anything is decoded; a broken picture gives no
 colour. Measured 22.11.2026 (smoke test on a busy machine, 600 x 900 covers, sampled at 85 x
 128 px): reading and decoding a JPEG about 1 ms (it decodes at an eighth of its size), a PNG 3
