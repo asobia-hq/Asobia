@@ -340,9 +340,11 @@ adds them as `local_assets` when they are there: the cover as
 `images\<md5>.jpg`, where `md5` is the key image's own field (taken only as
 32 lower case hex digits), the hero as `images\heroes\<SHA-1 of its
 URL>.jpg` (checked on the author's launcher: 62 covers and 53 wide pictures
-matched). A local picture is taken only when the host says it is a file of
-1 byte to 16 MiB; its bytes are not read by the provider. Only playable
-copies get pictures.
+matched). A local picture is taken only when it is a file of 1 byte to 16 MiB
+whose first bytes are JPEG or PNG: the launcher names every copy `.jpg`
+but keeps some (the wide ones) as WebP, which the window cannot draw, and
+then the picture the daemon downloads from the address stands in. Only
+playable copies get pictures.
 
 ### `catalog-cache.json`
 

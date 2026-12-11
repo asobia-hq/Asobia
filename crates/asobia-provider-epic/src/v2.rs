@@ -219,8 +219,11 @@ pub(crate) fn read_installed(
 }
 
 /// The pictures of `game` the launcher keeps on disk, when they are there:
-/// plain files (no link, which the host refuses anyway) of a sane size. Their
-/// content is not read here; the window shows only what decodes as a picture.
+/// plain files (no link, which the host refuses anyway) of a sane size whose
+/// first bytes are JPEG or PNG. The launcher names every copy `.jpg`, but keeps
+/// some as WebP, which the window cannot draw (its Qt has no WebP plugin): such
+/// a copy is left out, and the picture the daemon downloads from the catalog's
+/// address (a JPEG) stands in.
 pub(crate) fn local_pictures(
     host: &dyn HostApi,
     root: &HostPath,
@@ -243,7 +246,9 @@ pub(crate) fn local_pictures(
     for (kind, path) in cover.into_iter().chain(hero) {
         let fits = host.stat(&path).is_ok_and(|stat| {
             stat.kind == EntryKind::File && (1..=MAX_LOCAL_PICTURE_BYTES).contains(&stat.size)
-        });
+        }) && host
+            .read_file(&path, MAX_LOCAL_PICTURE_BYTES)
+            .is_ok_and(|bytes| drawable(&bytes));
         if fits {
             out.push(LocalAsset {
                 kind,
@@ -254,6 +259,13 @@ pub(crate) fn local_pictures(
         }
     }
     out
+}
+
+/// Whether a picture's first bytes say JPEG or PNG, the formats the window draws.
+pub(crate) fn drawable(bytes: &[u8]) -> bool {
+    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF];
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    bytes.starts_with(JPEG) || bytes.starts_with(PNG)
 }
 
 /// The launcher's name of its cover copy: the `md5` of the first cover

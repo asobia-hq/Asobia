@@ -747,6 +747,17 @@ fn the_launchers_own_copies_of_the_pictures_are_used_when_they_are_there() {
         ]
     );
     assert_eq!(game.remote_assets.len(), 2, "the addresses stay as well");
+    // A copy kept as WebP under its `.jpg` name (the launcher does that for wide
+    // pictures): the window cannot draw it, so it is left out and the downloaded
+    // address stands in. A PNG is drawn.
+    host.add_file(&hero, b"RIFF\x10\0\0\0WEBPVP8 ".to_vec());
+    host.add_file(&cover, b"\x89PNG\r\n\x1a\npicture".to_vec());
+    let local: Vec<AssetKind> = copy(&scan(&host), "ThingApp")
+        .local_assets
+        .iter()
+        .map(|a| a.kind)
+        .collect();
+    assert_eq!(local, [AssetKind::Cover]);
     // Not there, or empty: not used. (A link in their place is refused by
     // the real host and by the plugin's walk by handle; the plugin's own test
     // has the grant.)
@@ -936,7 +947,7 @@ fn the_new_launcher_gives_the_same_answers_through_json() {
     let mut host = v2_host();
     host.add_file(
         &format!(r"{V2}\images\{COVER_MD5}.jpg"),
-        b"picture".to_vec(),
+        b"\xFF\xD8\xFFpicture".to_vec(),
     );
     let direct = EpicProvider::default();
     let looped = LoopbackProvider::new(EpicProvider::default());
