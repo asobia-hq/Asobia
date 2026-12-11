@@ -1,0 +1,351 @@
+//! The scheduler with the fake engine: whole jobs on threads.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use super::*;
+use crate::fake::{FakeEngine, FakeGame};
+use crate::queue::SavesCopy;
+
+#[derive(Default)]
+struct Recorder {
+    events: Mutex<Vec<Job>>,
+    saved: Mutex<Option<Saved>>,
+}
+
+impl Sink for Recorder {
+    fn changed(&self, job: &Job) {
+        self.events.lock().unwrap().push(job.clone());
+    }
+    fn save(&self, saved: &Saved) {
+        *self.saved.lock().unwrap() = Some(saved.clone());
+    }
+}
+
+impl Recorder {
+    fn phases(&self, id: &str) -> Vec<Phase> {
+        let mut out: Vec<Phase> = Vec::new();
+        for job in self.events.lock().unwrap().iter().filter(|j| j.id.0 == id) {
+            if out.last() != Some(&job.phase) {
+                out.push(job.phase);
+            }
+        }
+        out
+    }
+    fn stages(&self, id: &str) -> Vec<Stage> {
+        let mut out: Vec<Stage> = Vec::new();
+        for job in self.events.lock().unwrap().iter().filter(|j| j.id.0 == id) {
+            if job.phase == Phase::Running && out.last() != Some(&job.stage) {
+                out.push(job.stage);
+            }
+        }
+        out
+    }
+}
+
+/// Fails every uninstall's saves step when told to; counts the calls.
+#[derive(Default)]
+struct SavesHook {
+    fail: Option<Failure>,
+    calls: AtomicUsize,
+    panic: bool,
+}
+
+impl Hooks for SavesHook {
+    fn before(&self, job: &Job) -> Result<Option<Guard>, Failure> {
+        if job.verb != Verb::Uninstall {
+            return Ok(None);
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert!(!self.panic, "a bug in a hook");
+        match &self.fail {
+            Some(f) => Err(f.clone()),
+            None => Ok(None),
+        }
+    }
+}
+
+fn timing() -> Timing {
+    Timing {
+        progress_every: Duration::ZERO,
+        save_every: Duration::ZERO,
+        rate_window: Duration::from_millis(5),
+    }
+}
+
+fn request(id: &str, game: &str, verb: Verb) -> Request {
+    Request {
+        id: JobId(id.to_owned()),
+        game: game.to_owned(),
+        target: Target {
+            provider: "epic".to_owned(),
+            external_id: format!("App{game}"),
+        },
+        verb,
+        engine: "fake".to_owned(),
+        disk: "D".to_owned(),
+        saves_copy: SavesCopy::Required,
+    }
+}
+
+fn setup(engine: FakeEngine, hooks: Arc<dyn Hooks>) -> (Scheduler, Arc<FakeEngine>, Arc<Recorder>) {
+    let engine = Arc::new(engine);
+    let recorder = Arc::new(Recorder::default());
+    let scheduler = Scheduler::new(
+        Queue::new(1),
+        vec![Arc::clone(&engine) as Arc<dyn InstallEngine>],
+        hooks,
+        Arc::clone(&recorder) as Arc<dyn Sink>,
+        timing(),
+    );
+    (scheduler, engine, recorder)
+}
+
+fn wait_for(what: &str, f: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < deadline, "waited too long for {what}");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn phase_of(s: &Scheduler, id: &str) -> Option<Phase> {
+    s.job(&JobId(id.to_owned())).map(|j| j.phase)
+}
+
+#[test]
+fn an_install_runs_to_the_end_records_its_owner_and_reports_growing_bytes() {
+    let (s, engine, rec) = setup(FakeEngine::new("fake", &["epic"]), Arc::new(NoHooks));
+    assert_eq!(
+        s.engine_for(
+            &Target {
+                provider: "steam".into(),
+                external_id: "10".into()
+            },
+            Verb::Install
+        ),
+        None,
+        "Steam is never an engine's: its own client downloads"
+    );
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("done", || phase_of(&s, "a") == Some(Phase::Done));
+    assert_eq!(
+        rec.phases("a"),
+        [Phase::Queued, Phase::Running, Phase::Done]
+    );
+    let bytes: Vec<u64> = rec
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|j| j.phase == Phase::Running)
+        .map(|j| j.done_bytes)
+        .collect();
+    assert!(bytes.windows(2).all(|w| w[0] <= w[1]), "{bytes:?}");
+    assert!(bytes.len() > 3);
+    assert_eq!(s.owner_of("g").map(|o| o.engine), Some("fake".to_owned()));
+    let saved = rec.saved.lock().unwrap().clone().unwrap();
+    assert!(saved.jobs.is_empty() && saved.owners.len() == 1);
+    assert!(engine.is_installed("Appg"));
+    assert!(!s.busy());
+}
+
+#[test]
+fn a_pause_keeps_the_bytes_and_a_resume_goes_on_from_them() {
+    let (s, engine, rec) = setup(FakeEngine::new("fake", &["epic"]), Arc::new(NoHooks));
+    engine.hold("Appg", 6);
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("six steps", || {
+        s.job(&JobId("a".into())).is_some_and(|j| j.done_bytes > 0) && s.busy()
+    });
+    wait_for("the hold", || {
+        engine.calls().len() == 1
+            && s.job(&JobId("a".into()))
+                .is_some_and(|j| j.done_bytes == FakeGame::default().size / 16 * 6)
+    });
+    s.pause(&JobId("a".into())).unwrap();
+    wait_for("paused", || phase_of(&s, "a") == Some(Phase::Paused));
+    engine.release("Appg");
+    s.resume(&JobId("a".into())).unwrap();
+    wait_for("done", || phase_of(&s, "a") == Some(Phase::Done));
+    let calls = engine.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].resume_from, FakeGame::default().size / 16 * 6);
+    assert_eq!(
+        rec.phases("a"),
+        [
+            Phase::Queued,
+            Phase::Running,
+            Phase::Paused,
+            Phase::Queued,
+            Phase::Running,
+            Phase::Done
+        ]
+    );
+}
+
+#[test]
+fn a_game_that_starts_holds_the_download_and_its_end_lets_it_go_on() {
+    let (s, engine, rec) = setup(FakeEngine::new("fake", &["epic"]), Arc::new(NoHooks));
+    engine.hold("Appg", 3);
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("running", || s.busy());
+    s.set_playing(true);
+    wait_for("held", || phase_of(&s, "a") == Some(Phase::Held));
+    engine.release("Appg");
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        phase_of(&s, "a"),
+        Some(Phase::Held),
+        "nothing runs during play"
+    );
+    s.set_playing(false);
+    wait_for("done", || phase_of(&s, "a") == Some(Phase::Done));
+    assert!(rec.phases("a").contains(&Phase::Held));
+}
+
+#[test]
+fn a_cancel_stops_the_engine_and_changes_no_owner() {
+    let (s, engine, _rec) = setup(FakeEngine::new("fake", &["epic"]), Arc::new(NoHooks));
+    engine.hold("Appg", 2);
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("running", || s.busy());
+    s.cancel(&JobId("a".into())).unwrap();
+    wait_for("cancelled", || phase_of(&s, "a") == Some(Phase::Cancelled));
+    assert!(s.owner_of("g").is_none());
+    assert!(!engine.is_installed("Appg"));
+}
+
+#[test]
+fn an_uninstall_copies_the_saves_first_and_a_failed_copy_removes_nothing() {
+    let hook = Arc::new(SavesHook {
+        fail: Some(Failure::new("saves.scan_incomplete", true)),
+        ..SavesHook::default()
+    });
+    let (s, engine, rec) = setup(
+        FakeEngine::new("fake", &["epic"]),
+        Arc::clone(&hook) as Arc<dyn Hooks>,
+    );
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("installed", || phase_of(&s, "a") == Some(Phase::Done));
+    s.submit(request("b", "g", Verb::Uninstall)).unwrap();
+    wait_for("failed", || phase_of(&s, "b") == Some(Phase::Failed));
+    assert_eq!(hook.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        engine
+            .calls()
+            .iter()
+            .filter(|c| c.verb == Verb::Uninstall)
+            .count(),
+        0,
+        "the files stay when the copy failed"
+    );
+    assert_eq!(
+        s.job(&JobId("b".into())).and_then(|j| j.failure),
+        Some(Failure::new("saves.scan_incomplete", true))
+    );
+    assert_eq!(rec.stages("b"), [Stage::Saves]);
+    assert!(s.owner_of("g").is_some());
+
+    // With a copy that works: saves first, then the files.
+    let hook = Arc::new(SavesHook::default());
+    let (s, engine, rec) = setup(
+        FakeEngine::new("fake", &["epic"]),
+        Arc::clone(&hook) as Arc<dyn Hooks>,
+    );
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("installed", || phase_of(&s, "a") == Some(Phase::Done));
+    s.submit(request("b", "g", Verb::Uninstall)).unwrap();
+    wait_for("removed", || phase_of(&s, "b") == Some(Phase::Done));
+    assert_eq!(rec.stages("b"), [Stage::Saves, Stage::Work]);
+    assert!(s.owner_of("g").is_none() && !engine.is_installed("Appg"));
+}
+
+#[test]
+fn a_hook_that_panics_fails_the_job_and_frees_its_disk() {
+    let hook = Arc::new(SavesHook {
+        panic: true,
+        ..SavesHook::default()
+    });
+    let (s, _engine, _rec) = setup(
+        FakeEngine::new("fake", &["epic"]),
+        Arc::clone(&hook) as Arc<dyn Hooks>,
+    );
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("installed", || phase_of(&s, "a") == Some(Phase::Done));
+    s.submit(request("b", "g", Verb::Uninstall)).unwrap();
+    s.submit(request("c", "h", Verb::Install)).unwrap();
+    wait_for("failed", || phase_of(&s, "b") == Some(Phase::Failed));
+    wait_for("the next job", || phase_of(&s, "c") == Some(Phase::Done));
+}
+
+#[test]
+fn jobs_of_one_disk_take_turns_and_an_engines_failure_is_reported() {
+    let engine = FakeEngine::new("fake", &["epic"]).with_game(
+        "Appbroken",
+        FakeGame {
+            fail: Some((3, Failure::new(crate::kinds::NO_SPACE, false))),
+            ..FakeGame::default()
+        },
+    );
+    let (s, engine, rec) = setup(engine, Arc::new(NoHooks));
+    engine.hold("Appg", 1);
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    s.submit(request("b", "broken", Verb::Install)).unwrap();
+    wait_for("a runs", || phase_of(&s, "a") == Some(Phase::Running));
+    thread::sleep(Duration::from_millis(20));
+    assert_eq!(phase_of(&s, "b"), Some(Phase::Queued), "D is a's");
+    engine.release("Appg");
+    wait_for("b failed", || phase_of(&s, "b") == Some(Phase::Failed));
+    assert_eq!(
+        s.job(&JobId("b".into()))
+            .and_then(|j| j.failure)
+            .map(|f| f.kind),
+        Some("install.no_space".to_owned())
+    );
+    let a_done = rec
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .position(|j| j.id.0 == "a" && j.phase == Phase::Done);
+    let b_runs = rec
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .position(|j| j.id.0 == "b" && j.phase == Phase::Running);
+    assert!(a_done < b_runs, "b started only after a ended");
+}
+
+#[test]
+fn a_shutdown_keeps_the_job_and_the_next_start_goes_on_from_its_bytes() {
+    let (s, engine, rec) = setup(FakeEngine::new("fake", &["epic"]), Arc::new(NoHooks));
+    engine.hold("Appg", 4);
+    s.submit(request("a", "g", Verb::Install)).unwrap();
+    wait_for("four steps", || {
+        s.job(&JobId("a".into()))
+            .is_some_and(|j| j.done_bytes == FakeGame::default().size / 16 * 4)
+    });
+    assert!(s.shutdown(Duration::from_secs(5)));
+    let saved = rec.saved.lock().unwrap().clone().unwrap();
+    assert_eq!(saved.jobs.len(), 1);
+    assert_eq!(saved.jobs[0].phase, Phase::Queued);
+
+    // The next run.
+    let engine = Arc::new(FakeEngine::new("fake", &["epic"]));
+    let recorder = Arc::new(Recorder::default());
+    let again = Scheduler::new(
+        Queue::restore(saved, 1),
+        vec![Arc::clone(&engine) as Arc<dyn InstallEngine>],
+        Arc::new(NoHooks),
+        Arc::clone(&recorder) as Arc<dyn Sink>,
+        timing(),
+    );
+    again.pump();
+    wait_for("done", || phase_of(&again, "a") == Some(Phase::Done));
+    assert_eq!(
+        engine.calls()[0].resume_from,
+        FakeGame::default().size / 16 * 4
+    );
+}

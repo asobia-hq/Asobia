@@ -104,6 +104,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "asobia-install"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "asobia-launch-host"
 version = "0.1.0"
 dependencies = [

@@ -11,6 +11,7 @@ members = [
     "crates/asobia-provider-epic",
     "crates/asobia-provider-manual",
     "crates/asobia-launch-host",
+    "crates/asobia-install",
     "crates/asobia-cli",
     "crates/asobia-daemon",
     "crates/asobia-net",
@@ -39,6 +40,7 @@ asobia-provider-epic = { path = "crates/asobia-provider-epic" }
 asobia-provider-manual = { path = "crates/asobia-provider-manual" }
 asobia-net = { path = "crates/asobia-net" }
 asobia-launch-host = { path = "crates/asobia-launch-host" }
+asobia-install = { path = "crates/asobia-install" }
 asobia-plugin = { path = "crates/asobia-plugin" }
 asobia-daemon = { path = "crates/asobia-daemon" }
 

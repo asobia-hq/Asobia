@@ -1,0 +1,18 @@
+[package]
+name = "asobia-install"
+description = "Asobia's downloads of games: the job queue, the install engine contract, who installed what, and a fake engine for tests."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true

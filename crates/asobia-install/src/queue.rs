@@ -1,0 +1,640 @@
+//! The jobs and the owners as plain data, and every rule of the queue. No threads, no
+//! clock: the [`Scheduler`](crate::Scheduler) calls these in order and runs what
+//! [`Queue::take_starts`] hands out. The invariants (`docs/spec/install.md`,
+//! "Invariants") are tested here, one test each, and together by a property test:
+//!
+//! - **Q1** at most one job per game is active (queued, running, paused or held);
+//! - **Q2** at most `per_disk` jobs run on one disk (a job that was asked to stop still
+//!   runs until its engine returns);
+//! - **Q3** nothing starts while a game runs, and every running job is asked to stop;
+//!   a job held for a game goes on by itself once no game runs, a job the user paused
+//!   does not;
+//! - **Q4** an update, a repair or an uninstall goes only to the engine that installed
+//!   the game (its owner); a game no engine of Asobia installed is not touched;
+//! - **Q5** a finished install records its engine as the owner, a finished uninstall
+//!   forgets it; a failed or cancelled job changes no owner;
+//! - **Q6** after a restart a job that ran or waited goes on from the bytes it had, a
+//!   paused one stays paused, and a finished one is gone;
+//! - **Q7** jobs of one disk start in the order they came.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+/// A job, as the daemon names it (a UUID).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct JobId(pub String);
+
+/// What a job does to a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verb {
+    Install,
+    Update,
+    /// Checks the game's files and fetches what is broken.
+    Repair,
+    /// Removes the game's files (after a copy of its saves, `docs/spec/install.md`).
+    Uninstall,
+}
+
+/// Where a job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Waits for its turn (another job runs on its disk).
+    Queued,
+    Running,
+    /// The user paused it: it waits for the user.
+    Paused,
+    /// A game runs: it waits for it to end, then goes on by itself.
+    Held,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl Phase {
+    /// The job is over: nothing will change it again.
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// What part of its work a running job is in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// The copy of the saves before an uninstall.
+    Saves,
+    /// The engine's own work.
+    #[default]
+    Work,
+}
+
+/// The copy of the saves an uninstall demands before the files go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavesCopy {
+    /// A complete copy, or no uninstall.
+    #[default]
+    Required,
+    /// A copy, even one that misses files: the user was told and said yes.
+    AllowIncomplete,
+    /// No copy: the user said "uninstall without a copy" (nobody knows where the saves
+    /// are, or the game keeps none).
+    Skip,
+}
+
+/// The game in its store, as the engine knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Target {
+    /// The provider of the game's copy, such as `epic`.
+    pub provider: String,
+    /// The copy's id in its store (Epic: the AppName).
+    pub external_id: String,
+}
+
+/// Why a job failed: a stable machine key (the window translates it) and whether the same
+/// job may work if simply tried again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub kind: String,
+    pub retryable: bool,
+}
+
+impl Failure {
+    pub fn new(kind: &str, retryable: bool) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            retryable,
+        }
+    }
+}
+
+/// What a running job was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// The user paused it.
+    Pause,
+    /// A game started.
+    Hold,
+    /// The user cancelled it.
+    Cancel,
+    /// The daemon stops: the job goes on at the next start.
+    Shutdown,
+}
+
+/// One job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: JobId,
+    /// The library's game id.
+    pub game: String,
+    pub target: Target,
+    pub verb: Verb,
+    /// The engine that does it.
+    pub engine: String,
+    /// The disk it works on: jobs of one disk take turns.
+    pub disk: String,
+    pub phase: Phase,
+    /// Bytes done so far; where a job goes on from after a pause or a restart.
+    #[serde(default)]
+    pub done_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub saves_copy: SavesCopy,
+    /// With [`Phase::Failed`].
+    #[serde(default)]
+    pub failure: Option<Failure>,
+    /// The order jobs came in.
+    pub order: u64,
+    /// What the running job was asked to do; never saved.
+    #[serde(skip)]
+    pub stopping: Option<Stop>,
+    /// The part of its work a running job is in; never saved.
+    #[serde(skip)]
+    pub stage: Stage,
+    /// Bytes a second, measured while it runs; never saved.
+    #[serde(skip)]
+    pub rate_bps: Option<u64>,
+}
+
+impl Job {
+    /// Queued, running, paused or held.
+    pub fn is_active(&self) -> bool {
+        !self.phase.is_final()
+    }
+
+    /// Seconds left at the measured rate, when both are known.
+    pub fn eta_s(&self) -> Option<u64> {
+        let rate = self.rate_bps.filter(|&r| r > 0)?;
+        let left = self.total_bytes?.saturating_sub(self.done_bytes);
+        Some(left.div_ceil(rate))
+    }
+}
+
+/// A game an engine of Asobia installed: only that engine updates, repairs or removes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installation {
+    pub game: String,
+    pub target: Target,
+    pub engine: String,
+}
+
+/// A new job.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub id: JobId,
+    pub game: String,
+    pub target: Target,
+    pub verb: Verb,
+    pub engine: String,
+    pub disk: String,
+    pub saves_copy: SavesCopy,
+}
+
+/// What [`Queue::add`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Added {
+    /// A new job, queued.
+    New(JobId),
+    /// The game already had an active job of the same verb: that one (pressing Download
+    /// twice is one download).
+    Existing(JobId),
+}
+
+/// Why [`Queue::add`] refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// The game has an active job of another verb.
+    GameBusy(JobId),
+    /// No engine of Asobia installed the game (its store's own launcher did), or another
+    /// engine did: an update, a repair or an uninstall is not this engine's to do.
+    NotOurs,
+}
+
+/// A job that is over (or unknown) cannot be paused, resumed or cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotActive;
+
+/// How a running job ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum End {
+    Finished,
+    /// The engine stopped because it was asked to ([`Stop`]).
+    Stopped,
+    Failed(Failure),
+}
+
+/// What the queue keeps between runs: the active jobs and the owners.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    pub version: u32,
+    #[serde(default)]
+    pub jobs: Vec<Job>,
+    #[serde(default)]
+    pub owners: Vec<Installation>,
+}
+
+impl Saved {
+    /// The version of [`Saved`] this crate writes and reads.
+    pub const VERSION: u32 = 1;
+}
+
+/// The jobs and the owners; see the module docs for the rules.
+#[derive(Debug, Clone)]
+pub struct Queue {
+    jobs: Vec<Job>,
+    owners: Vec<Installation>,
+    per_disk: usize,
+    playing: bool,
+    /// The daemon stops: nothing starts any more.
+    closed: bool,
+    next_order: u64,
+    /// How many finished jobs stay listed (the window shows what just ended).
+    keep_finished: usize,
+}
+
+impl Queue {
+    /// How many finished jobs a queue keeps listed.
+    pub const KEEP_FINISHED: usize = 8;
+
+    /// An empty queue that runs at most `per_disk` jobs per disk (at least one).
+    pub fn new(per_disk: usize) -> Self {
+        Self {
+            jobs: Vec::new(),
+            owners: Vec::new(),
+            per_disk: per_disk.max(1),
+            playing: false,
+            closed: false,
+            next_order: 0,
+            keep_finished: Self::KEEP_FINISHED,
+        }
+    }
+
+    /// The queue of the last run (Q6): jobs that ran or waited go on from their bytes, a
+    /// paused one stays paused, finished ones are gone.
+    pub fn restore(saved: Saved, per_disk: usize) -> Self {
+        let mut queue = Self::new(per_disk);
+        let mut seen_games = Vec::new();
+        for mut job in saved.jobs {
+            // A file with two jobs for one game (written by hand): the first stays (Q1).
+            if job.phase.is_final() || seen_games.contains(&job.game) {
+                continue;
+            }
+            seen_games.push(job.game.clone());
+            if matches!(job.phase, Phase::Running | Phase::Held) {
+                job.phase = Phase::Queued;
+            }
+            job.stopping = None;
+            job.stage = Stage::default();
+            job.rate_bps = None;
+            job.failure = None;
+            queue.next_order = queue.next_order.max(job.order.saturating_add(1));
+            queue.jobs.push(job);
+        }
+        queue.jobs.sort_by_key(|j| j.order);
+        for owner in saved.owners {
+            queue.set_owner(owner);
+        }
+        queue
+    }
+
+    /// What to keep for the next run.
+    pub fn saved(&self) -> Saved {
+        Saved {
+            version: Saved::VERSION,
+            jobs: self
+                .jobs
+                .iter()
+                .filter(|j| j.is_active())
+                .cloned()
+                .collect(),
+            owners: self.owners.clone(),
+        }
+    }
+
+    /// Every job listed: the active ones and the last few that ended, in the order they
+    /// came.
+    pub fn jobs(&self) -> &[Job] {
+        &self.jobs
+    }
+
+    pub fn get(&self, id: &JobId) -> Option<&Job> {
+        self.jobs.iter().find(|j| &j.id == id)
+    }
+
+    /// The game's active job.
+    pub fn active_of(&self, game: &str) -> Option<&Job> {
+        self.jobs.iter().find(|j| j.game == game && j.is_active())
+    }
+
+    /// The engine of Asobia that installed the game.
+    pub fn owner_of(&self, game: &str) -> Option<&Installation> {
+        self.owners.iter().find(|o| o.game == game)
+    }
+
+    pub fn owners(&self) -> &[Installation] {
+        &self.owners
+    }
+
+    /// Jobs that run now (also those asked to stop that did not yet).
+    pub fn running(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|j| j.phase == Phase::Running)
+            .count()
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playing
+    }
+
+    /// What the running job was asked to do, `None` while it may go on.
+    pub fn stop_of(&self, id: &JobId) -> Option<Stop> {
+        self.get(id)
+            .filter(|j| j.phase == Phase::Running)
+            .and_then(|j| j.stopping)
+    }
+
+    /// A new job (Q1, Q4).
+    pub fn add(&mut self, request: Request) -> Result<Added, Refused> {
+        if let Some(active) = self.active_of(&request.game) {
+            return if active.verb == request.verb {
+                Ok(Added::Existing(active.id.clone()))
+            } else {
+                Err(Refused::GameBusy(active.id.clone()))
+            };
+        }
+        let owner = self.owner_of(&request.game);
+        let ours = owner.is_some_and(|o| o.engine == request.engine);
+        match request.verb {
+            // A game another engine of Asobia installed is that engine's (Q4); one nobody
+            // recorded, or this engine did (installed again after its files went), is free.
+            Verb::Install if owner.is_some() && !ours => return Err(Refused::NotOurs),
+            Verb::Update | Verb::Repair | Verb::Uninstall if !ours => {
+                return Err(Refused::NotOurs);
+            }
+            _ => {}
+        }
+        let phase = if self.playing {
+            Phase::Held
+        } else {
+            Phase::Queued
+        };
+        let id = request.id.clone();
+        self.jobs.push(Job {
+            id: request.id,
+            game: request.game,
+            target: request.target,
+            verb: request.verb,
+            engine: request.engine,
+            disk: request.disk,
+            phase,
+            done_bytes: 0,
+            total_bytes: None,
+            saves_copy: request.saves_copy,
+            failure: None,
+            order: self.next_order,
+            stopping: None,
+            stage: Stage::default(),
+            rate_bps: None,
+        });
+        self.next_order = self.next_order.saturating_add(1);
+        Ok(Added::New(id))
+    }
+
+    /// The user pauses a job: one that waits stops waiting for its turn, one that runs is
+    /// asked to stop. Pausing a paused job changes nothing.
+    pub fn pause(&mut self, id: &JobId) -> Result<(), NotActive> {
+        let job = self.active_mut(id)?;
+        match job.phase {
+            Phase::Queued | Phase::Held => job.phase = Phase::Paused,
+            Phase::Running if job.stopping != Some(Stop::Cancel) => {
+                job.stopping = Some(Stop::Pause);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The user lets a paused job go on: it waits for its turn (or for the game that runs).
+    /// A running job that was asked to pause and did not yet goes on.
+    pub fn resume(&mut self, id: &JobId) -> Result<(), NotActive> {
+        let playing = self.playing;
+        let job = self.active_mut(id)?;
+        match job.phase {
+            Phase::Paused => {
+                job.phase = if playing { Phase::Held } else { Phase::Queued };
+            }
+            Phase::Running if job.stopping == Some(Stop::Pause) => {
+                job.stopping = playing.then_some(Stop::Hold);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The user cancels a job: one that waits ends at once, one that runs is asked to stop
+    /// and ends when its engine returns. What it downloaded is the engine's to keep.
+    pub fn cancel(&mut self, id: &JobId) -> Result<(), NotActive> {
+        let job = self.active_mut(id)?;
+        if job.phase == Phase::Running {
+            job.stopping = Some(Stop::Cancel);
+        } else {
+            job.phase = Phase::Cancelled;
+        }
+        self.trim();
+        Ok(())
+    }
+
+    /// A game started or every game ended (Q3). Returns the jobs that changed.
+    pub fn set_playing(&mut self, playing: bool) -> Vec<JobId> {
+        if self.playing == playing {
+            return Vec::new();
+        }
+        self.playing = playing;
+        let mut changed = Vec::new();
+        for job in &mut self.jobs {
+            let before = (job.phase, job.stopping);
+            match (playing, job.phase, job.stopping) {
+                (true, Phase::Queued, _) => job.phase = Phase::Held,
+                (true, Phase::Running, None) => job.stopping = Some(Stop::Hold),
+                (false, Phase::Held, _) => job.phase = Phase::Queued,
+                (false, Phase::Running, Some(Stop::Hold)) => job.stopping = None,
+                _ => {}
+            }
+            if (job.phase, job.stopping) != before {
+                changed.push(job.id.clone());
+            }
+        }
+        changed
+    }
+
+    /// The daemon stops: nothing starts any more, and every running job is asked to stop,
+    /// to go on at the next start. One the user paused or cancelled keeps that word.
+    pub fn shutdown(&mut self) {
+        self.closed = true;
+        for job in &mut self.jobs {
+            if job.phase == Phase::Running && matches!(job.stopping, None | Some(Stop::Hold)) {
+                job.stopping = Some(Stop::Shutdown);
+            }
+        }
+    }
+
+    /// The queued jobs that may start now (Q2, Q3, Q7), marked running, in order.
+    pub fn take_starts(&mut self) -> Vec<JobId> {
+        if self.playing || self.closed {
+            return Vec::new();
+        }
+        let mut busy: HashMap<String, usize> = HashMap::new();
+        for job in self.jobs.iter().filter(|j| j.phase == Phase::Running) {
+            *busy.entry(job.disk.clone()).or_default() += 1;
+        }
+        let mut order: Vec<usize> = (0..self.jobs.len())
+            .filter(|&i| self.jobs[i].phase == Phase::Queued)
+            .collect();
+        order.sort_by_key(|&i| self.jobs[i].order);
+        let mut started = Vec::new();
+        for i in order {
+            let job = &mut self.jobs[i];
+            let running = busy.entry(job.disk.clone()).or_default();
+            if *running >= self.per_disk {
+                continue;
+            }
+            *running += 1;
+            job.phase = Phase::Running;
+            job.stopping = None;
+            // An uninstall starts with the copy of the saves, unless the user said none.
+            job.stage = if job.verb == Verb::Uninstall && job.saves_copy != SavesCopy::Skip {
+                Stage::Saves
+            } else {
+                Stage::Work
+            };
+            job.failure = None;
+            started.push(job.id.clone());
+        }
+        started
+    }
+
+    /// The engine's word on how far a running job is. Bytes never go back while it runs.
+    pub fn progress(&mut self, id: &JobId, done: u64, total: Option<u64>) {
+        if let Some(job) = self.running_mut(id) {
+            job.total_bytes = total.or(job.total_bytes);
+            job.done_bytes = match job.total_bytes {
+                Some(total) => done.min(total),
+                None => done,
+            };
+        }
+    }
+
+    pub fn set_stage(&mut self, id: &JobId, stage: Stage) {
+        if let Some(job) = self.running_mut(id) {
+            job.stage = stage;
+        }
+    }
+
+    pub fn set_rate(&mut self, id: &JobId, rate_bps: Option<u64>) {
+        if let Some(job) = self.running_mut(id) {
+            job.rate_bps = rate_bps;
+        }
+    }
+
+    /// A running job's engine returned (Q5).
+    pub fn finished(&mut self, id: &JobId, end: End) {
+        let playing = self.playing;
+        let Some(job) = self.running_mut(id) else {
+            return;
+        };
+        let stopping = job.stopping.take();
+        job.rate_bps = None;
+        job.stage = Stage::default();
+        let mut owner_change = None;
+        match end {
+            End::Finished => {
+                job.phase = Phase::Done;
+                if let Some(total) = job.total_bytes {
+                    job.done_bytes = total;
+                }
+                owner_change = Some(match job.verb {
+                    Verb::Uninstall => (job.game.clone(), None),
+                    Verb::Install | Verb::Update | Verb::Repair => (
+                        job.game.clone(),
+                        Some(Installation {
+                            game: job.game.clone(),
+                            target: job.target.clone(),
+                            engine: job.engine.clone(),
+                        }),
+                    ),
+                });
+            }
+            End::Stopped => {
+                job.phase = match stopping {
+                    Some(Stop::Pause) => Phase::Paused,
+                    Some(Stop::Cancel) => Phase::Cancelled,
+                    Some(Stop::Hold) if playing => Phase::Held,
+                    Some(Stop::Hold | Stop::Shutdown) | None => Phase::Queued,
+                };
+            }
+            End::Failed(failure) => {
+                if stopping == Some(Stop::Cancel) {
+                    job.phase = Phase::Cancelled;
+                } else {
+                    job.phase = Phase::Failed;
+                    job.failure = Some(failure);
+                }
+            }
+        }
+        match owner_change {
+            Some((game, Some(owner))) => {
+                self.owners.retain(|o| o.game != game);
+                self.owners.push(owner);
+            }
+            Some((game, None)) => self.owners.retain(|o| o.game != game),
+            None => {}
+        }
+        self.trim();
+    }
+
+    // ----- inside -------------------------------------------------------------
+
+    fn active_mut(&mut self, id: &JobId) -> Result<&mut Job, NotActive> {
+        self.jobs
+            .iter_mut()
+            .find(|j| &j.id == id && j.is_active())
+            .ok_or(NotActive)
+    }
+
+    fn running_mut(&mut self, id: &JobId) -> Option<&mut Job> {
+        self.jobs
+            .iter_mut()
+            .find(|j| &j.id == id && j.phase == Phase::Running)
+    }
+
+    fn set_owner(&mut self, owner: Installation) {
+        self.owners.retain(|o| o.game != owner.game);
+        self.owners.push(owner);
+    }
+
+    /// Only the newest finished jobs stay listed.
+    fn trim(&mut self) {
+        let finished = self.jobs.iter().filter(|j| !j.is_active()).count();
+        let mut extra = finished.saturating_sub(self.keep_finished);
+        if extra == 0 {
+            return;
+        }
+        self.jobs.retain(|j| {
+            if extra > 0 && !j.is_active() {
+                extra -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;

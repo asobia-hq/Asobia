@@ -55,6 +55,10 @@ fn rule_for(krate: &str) -> Option<Allowed> {
         // (the save engine) and sessions (the store). No provider, no
         // protocol: the callers bring those.
         "asobia-launch-host" => Allowed::Only(&[API, "asobia-core", PLATFORM, SAVES, STORE]),
+        // The queue of Asobia's own downloads and the install engine contract: plain
+        // rules on threads, no OS, no protocol, no store. The daemon wires it; the
+        // window's fake daemon runs it with the fake engine.
+        "asobia-install" => Allowed::Only(&[]),
         "asobia-cli" => Allowed::Any,
         // The daemon wires the pieces together: the store, the providers
         // (through the OS host), the protocol and the channel. It names
@@ -68,6 +72,8 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             NET,
             "asobia-core",
             "asobia-launch-host",
+            // Asobia's own downloads: the queue, the engine contract, the fake engine.
+            "asobia-install",
             "asobia-provider-steam",
             // Epic, layer A: the daemon reads Epic's files itself (with its
             // own host) to check what the Epic plugin's plans run and where

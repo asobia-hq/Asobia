@@ -1,0 +1,432 @@
+//! The queue run on threads: one thread per running job, the engine's progress passed on
+//! at a measured pace, the saves hook before an uninstall, the queue kept by the caller.
+//!
+//! Every change of the queue happens under one lock, and the news of it (`Sink::changed`)
+//! and the file of it (`Sink::save`) go out under the same lock: a window never sees an
+//! old state after a newer one, and the file never goes back.
+
+use std::collections::HashMap;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::engine::{Control, InstallEngine, RunEnd, Work};
+use crate::kinds;
+use crate::queue::{
+    Added, End, Failure, Installation, Job, JobId, NotActive, Phase, Queue, Refused, Request,
+    Saved, Stage, Stop, Target, Verb,
+};
+
+/// Whatever a hook must hold until the job's engine returned (the daemon: the game's
+/// launch lock, so nobody starts the game while its files go).
+pub type Guard = Box<dyn Send>;
+
+/// What the caller does around a job, on the job's thread.
+pub trait Hooks: Send + Sync {
+    /// Before the engine runs. The daemon copies the saves before an uninstall here. An
+    /// error ends the job failed, and the engine never runs.
+    fn before(&self, job: &Job) -> Result<Option<Guard>, Failure>;
+}
+
+/// Hooks that do nothing.
+pub struct NoHooks;
+
+impl Hooks for NoHooks {
+    fn before(&self, _job: &Job) -> Result<Option<Guard>, Failure> {
+        Ok(None)
+    }
+}
+
+/// Where the news goes.
+pub trait Sink: Send + Sync {
+    /// A job changed (its phase, its stage, its progress).
+    fn changed(&self, job: &Job);
+    /// What to keep for the next run, after every change that matters (progress at most
+    /// every [`Timing::save_every`]).
+    fn save(&self, saved: &Saved);
+}
+
+/// The pace of the news.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// At most one progress event per job this often.
+    pub progress_every: Duration,
+    /// The bytes done are kept at most this often while a job runs.
+    pub save_every: Duration,
+    /// The window the rate is measured over.
+    pub rate_window: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            progress_every: Duration::from_millis(250),
+            save_every: Duration::from_secs(2),
+            rate_window: Duration::from_secs(1),
+        }
+    }
+}
+
+/// The queue on threads; see the module docs.
+#[derive(Clone)]
+pub struct Scheduler {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    queue: Mutex<Queue>,
+    /// Told whenever a job's engine returned.
+    ended: Condvar,
+    engines: Vec<Arc<dyn InstallEngine>>,
+    hooks: Arc<dyn Hooks>,
+    sink: Arc<dyn Sink>,
+    timing: Timing,
+    meters: Mutex<HashMap<JobId, Meter>>,
+}
+
+/// The pace of one running job's news.
+struct Meter {
+    last_emit: Instant,
+    last_save: Instant,
+    window_start: Instant,
+    window_bytes: u64,
+}
+
+impl Scheduler {
+    /// A scheduler over `queue` (a fresh one, or the last run's). Nothing runs until
+    /// [`Scheduler::pump`].
+    pub fn new(
+        queue: Queue,
+        engines: Vec<Arc<dyn InstallEngine>>,
+        hooks: Arc<dyn Hooks>,
+        sink: Arc<dyn Sink>,
+        timing: Timing,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                queue: Mutex::new(queue),
+                ended: Condvar::new(),
+                engines,
+                hooks,
+                sink,
+                timing,
+                meters: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// The engines' ids, in the order they are asked.
+    pub fn engines(&self) -> Vec<String> {
+        self.inner
+            .engines
+            .iter()
+            .map(|e| e.id().to_owned())
+            .collect()
+    }
+
+    /// The first engine that can do `verb` for this game, and the disk it would use.
+    pub fn engine_for(&self, target: &Target, verb: Verb) -> Option<(String, String)> {
+        self.inner
+            .engines
+            .iter()
+            .find(|e| e.can(target, verb))
+            .map(|e| (e.id().to_owned(), e.disk(target)))
+    }
+
+    /// The engine `id`'s disk for this game, if it can do `verb` for it.
+    pub fn engine_disk(&self, id: &str, target: &Target, verb: Verb) -> Option<String> {
+        self.inner
+            .engines
+            .iter()
+            .find(|e| e.id() == id && e.can(target, verb))
+            .map(|e| e.disk(target))
+    }
+
+    /// A new job; it starts when its turn comes.
+    pub fn submit(&self, request: Request) -> Result<Added, Refused> {
+        let added = {
+            let mut queue = self.inner.lock();
+            let added = queue.add(request)?;
+            if let Added::New(id) = &added {
+                self.inner.announce(&queue, std::slice::from_ref(id), true);
+            }
+            added
+        };
+        self.pump();
+        Ok(added)
+    }
+
+    pub fn pause(&self, id: &JobId) -> Result<(), NotActive> {
+        self.change(id, Queue::pause)
+    }
+
+    pub fn resume(&self, id: &JobId) -> Result<(), NotActive> {
+        self.change(id, Queue::resume)
+    }
+
+    pub fn cancel(&self, id: &JobId) -> Result<(), NotActive> {
+        self.change(id, Queue::cancel)
+    }
+
+    /// A game started (`true`) or every game ended (`false`).
+    pub fn set_playing(&self, playing: bool) {
+        {
+            let mut queue = self.inner.lock();
+            let changed = queue.set_playing(playing);
+            if !changed.is_empty() {
+                self.inner.announce(&queue, &changed, true);
+            }
+        }
+        if !playing {
+            self.pump();
+        }
+    }
+
+    /// Every job listed, in the order they came.
+    pub fn jobs(&self) -> Vec<Job> {
+        self.inner.lock().jobs().to_vec()
+    }
+
+    pub fn job(&self, id: &JobId) -> Option<Job> {
+        self.inner.lock().get(id).cloned()
+    }
+
+    /// The game's active job.
+    pub fn active_of(&self, game: &str) -> Option<Job> {
+        self.inner.lock().active_of(game).cloned()
+    }
+
+    pub fn owner_of(&self, game: &str) -> Option<Installation> {
+        self.inner.lock().owner_of(game).cloned()
+    }
+
+    pub fn owners(&self) -> Vec<Installation> {
+        self.inner.lock().owners().to_vec()
+    }
+
+    /// Whether any job runs now: the daemon then stays.
+    pub fn busy(&self) -> bool {
+        self.inner.lock().running() > 0
+    }
+
+    /// Starts every job whose turn it is.
+    pub fn pump(&self) {
+        let started = {
+            let mut queue = self.inner.lock();
+            let started = queue.take_starts();
+            if !started.is_empty() {
+                self.inner.announce(&queue, &started, true);
+            }
+            started
+        };
+        for id in started {
+            let inner = Arc::clone(&self.inner);
+            let thread_id = id.clone();
+            let spawned = thread::Builder::new()
+                .name("install job".into())
+                .spawn(move || run_job(&inner, &thread_id));
+            if spawned.is_err() {
+                self.inner
+                    .finish(&id, End::Failed(Failure::new(kinds::FAILED, true)));
+            }
+        }
+    }
+
+    /// The daemon stops: running jobs are asked to stop (they go on at the next start)
+    /// and are waited for up to `wait`. True when none is left running.
+    pub fn shutdown(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        let mut queue = self.inner.lock();
+        queue.shutdown();
+        while queue.running() > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            queue = match self.inner.ended.wait_timeout(queue, left) {
+                Ok((queue, _)) => queue,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+        self.inner.sink.save(&queue.saved());
+        true
+    }
+
+    fn change(
+        &self,
+        id: &JobId,
+        f: fn(&mut Queue, &JobId) -> Result<(), NotActive>,
+    ) -> Result<(), NotActive> {
+        {
+            let mut queue = self.inner.lock();
+            f(&mut queue, id)?;
+            self.inner.announce(&queue, std::slice::from_ref(id), true);
+        }
+        self.pump();
+        Ok(())
+    }
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn meters(&self) -> MutexGuard<'_, HashMap<JobId, Meter>> {
+        self.meters.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Tells the sink of `ids` (each still listed), and keeps the queue when `save`.
+    fn announce(&self, queue: &Queue, ids: &[JobId], save: bool) {
+        for id in ids {
+            if let Some(job) = queue.get(id) {
+                self.sink.changed(job);
+            }
+        }
+        if save {
+            self.sink.save(&queue.saved());
+        }
+    }
+
+    fn set_stage(&self, id: &JobId, stage: Stage) {
+        let mut queue = self.lock();
+        queue.set_stage(id, stage);
+        self.announce(&queue, std::slice::from_ref(id), false);
+    }
+
+    fn finish(&self, id: &JobId, end: End) {
+        self.meters().remove(id);
+        {
+            let mut queue = self.lock();
+            queue.finished(id, end);
+            self.announce(&queue, std::slice::from_ref(id), true);
+        }
+        self.ended.notify_all();
+    }
+
+    fn engine(&self, id: &str) -> Option<Arc<dyn InstallEngine>> {
+        self.engines.iter().find(|e| e.id() == id).cloned()
+    }
+}
+
+/// One job on its thread: the hook, the engine, the end. A panic on the way ends the job
+/// failed instead of keeping its disk forever.
+fn run_job(inner: &Arc<Inner>, id: &JobId) {
+    let ran = panic::catch_unwind(AssertUnwindSafe(|| run_steps(inner, id)));
+    let end = ran.unwrap_or_else(|_| End::Failed(Failure::new(kinds::FAILED, true)));
+    let scheduler = Scheduler {
+        inner: Arc::clone(inner),
+    };
+    inner.finish(id, end);
+    scheduler.pump();
+}
+
+fn run_steps(inner: &Arc<Inner>, id: &JobId) -> End {
+    let Some(job) = inner.lock().get(id).cloned() else {
+        return End::Stopped;
+    };
+    let Some(engine) = inner.engine(&job.engine) else {
+        return End::Failed(Failure::new(kinds::FAILED, false));
+    };
+    // The stage is `saves` from the start when the job copies them (`Queue::take_starts`).
+    let copies_saves = job.stage == Stage::Saves;
+    let guard = match inner.hooks.before(&job) {
+        Ok(guard) => guard,
+        Err(failure) => return End::Failed(failure),
+    };
+    // Paused or cancelled while the saves were copied: the engine never starts.
+    if inner.lock().stop_of(id).is_some() {
+        return End::Stopped;
+    }
+    if copies_saves {
+        inner.set_stage(id, Stage::Work);
+    }
+    let now = Instant::now();
+    inner.meters().insert(
+        id.clone(),
+        Meter {
+            last_emit: now,
+            last_save: now,
+            window_start: now,
+            window_bytes: job.done_bytes,
+        },
+    );
+    let work = Work {
+        job: id.clone(),
+        target: job.target.clone(),
+        verb: job.verb,
+        resume_from: job.done_bytes,
+    };
+    let control = JobControl {
+        inner: Arc::clone(inner),
+        id: id.clone(),
+    };
+    let end = engine.run(&work, &control);
+    drop(guard);
+    match end {
+        Ok(RunEnd::Finished) => End::Finished,
+        Ok(RunEnd::Stopped) => End::Stopped,
+        Err(failure) => End::Failed(failure),
+    }
+}
+
+/// The scheduler's side of one run.
+struct JobControl {
+    inner: Arc<Inner>,
+    id: JobId,
+}
+
+impl Control for JobControl {
+    fn progress(&self, done: u64, total: Option<u64>) {
+        let timing = self.inner.timing;
+        let now = Instant::now();
+        let (emit, save, rate) = {
+            let mut meters = self.inner.meters();
+            let Some(meter) = meters.get_mut(&self.id) else {
+                return;
+            };
+            let mut rate = None;
+            let window = now.duration_since(meter.window_start);
+            if window >= timing.rate_window {
+                let bytes = done.saturating_sub(meter.window_bytes);
+                let ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX).max(1);
+                rate = Some(bytes.saturating_mul(1000) / ms);
+                meter.window_start = now;
+                meter.window_bytes = done;
+            }
+            let emit = now.duration_since(meter.last_emit) >= timing.progress_every;
+            if emit {
+                meter.last_emit = now;
+            }
+            let save = now.duration_since(meter.last_save) >= timing.save_every;
+            if save {
+                meter.last_save = now;
+            }
+            (emit, save, rate)
+        };
+        let mut queue = self.inner.lock();
+        queue.progress(&self.id, done, total);
+        if rate.is_some() {
+            queue.set_rate(&self.id, rate);
+        }
+        if emit {
+            self.inner
+                .announce(&queue, std::slice::from_ref(&self.id), save);
+        } else if save {
+            self.inner.sink.save(&queue.saved());
+        }
+    }
+
+    fn stop(&self) -> Option<Stop> {
+        let queue = self.inner.lock();
+        match queue.get(&self.id) {
+            Some(job) if job.phase == Phase::Running => job.stopping,
+            // Gone or no longer running: nothing to do here any more.
+            _ => Some(Stop::Cancel),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
