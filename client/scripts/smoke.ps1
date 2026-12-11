@@ -5,6 +5,9 @@
 # Usage (from the client folder):
 #   .\scripts\smoke.ps1 [normal|slow|fail|hostile|big] [-Lang ru|en] [-Seconds 480]
 #   .\scripts\smoke.ps1 -All          every scenario, in English and Russian
+#
+# The ordinary scenario is followed by a check of the covers on the GPU (qml/SmokeCovers.qml):
+# the walk itself renders in software, which draws none.
 param(
     # The scenario comes first: it is what a positional argument names, as above.
     [ValidateSet('normal', 'slow', 'fail', 'hostile', 'big')][string]$Fake = 'normal',
@@ -293,6 +296,18 @@ function Invoke-Smoke([string]$lang, [string]$fake) {
     return $code
 }
 
+# The covers at every screen scale, drawn by the GPU with no window anywhere, on a 150 % screen
+# for the cards' own decode width (qml/SmokeCovers.qml).
+function Invoke-CoversCheck {
+    $kept = $env:ASOBIA_PROBE, $env:QT_QUICK_BACKEND, $env:QT_SCALE_FACTOR
+    $env:ASOBIA_PROBE, $env:QT_QUICK_BACKEND, $env:QT_SCALE_FACTOR = 'covers', 'rhi', '1.5'
+    try {
+        Invoke-Smoke 'en' 'normal'
+    } finally {
+        $env:ASOBIA_PROBE, $env:QT_QUICK_BACKEND, $env:QT_SCALE_FACTOR = $kept
+    }
+}
+
 $covers = New-SmokeCovers
 if ($All) {
     $failed = 0
@@ -303,9 +318,19 @@ if ($All) {
             if ($out[-1] -ne 0) { $failed += 1 }
         }
     }
+    $out = Invoke-CoversCheck
+    $out | Select-Object -SkipLast 1
+    if ($out[-1] -ne 0) { $failed += 1 }
     "scenarios failed: $failed"
     exit $failed
 }
 $out = Invoke-Smoke $Lang $Fake
 $out | Select-Object -SkipLast 1
-exit $out[-1]
+$code = $out[-1]
+# Not when this run is itself one probe or bench (ASOBIA_PROBE, ASOBIA_BENCH set outside).
+if ($Fake -eq 'normal' -and -not $env:ASOBIA_PROBE -and -not $env:ASOBIA_BENCH) {
+    $out = Invoke-CoversCheck
+    $out | Select-Object -SkipLast 1
+    if ($code -eq 0) { $code = $out[-1] }
+}
+exit $code

@@ -158,6 +158,11 @@ Item {
         id: addGameWalk
         smoke: smoke
     }
+    // ASOBIA_PROBE=covers: covers at every screen scale, on the GPU.
+    SmokeCovers {
+        id: coversProbe
+        smoke: smoke
+    }
     // The game page's tabs (About, History, Saves), before that.
     SmokeTabs {
         id: tabsWalk
@@ -989,6 +994,8 @@ Item {
                 tabsShots.begin()
             if (smoke.probe === "layout")
                 layoutProbe.begin()
+            if (smoke.probe === "covers")
+                coversProbe.begin()
             if (smoke.probe === "marquee")
                 marqueeProbe.start()
             if (smoke.probe === "picker")
