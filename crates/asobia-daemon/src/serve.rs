@@ -8,9 +8,11 @@
 //! scan thread: Steam, the games added by hand -> store -> view, then "ready"
 //! accept thread: one connection thread per client (at most MAX_CONNECTIONS)
 //! main thread: closes connections that do not greet in time, and stops
-//!              once no client was connected for `linger` and no launch runs
+//!              once no client was connected for `linger` and no launch or
+//!              download runs
 //!   │
-//! stop: no more accepts, launches let go of their games, every connection
+//! stop: no more accepts, downloads stop (to go on at the next start),
+//!       launches let go of their games, every connection
 //!       closed, store closed -> Stopped
 //! ```
 //!
@@ -24,6 +26,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use asobia_api::LibraryProvider;
+use asobia_install::InstallEngine;
 use asobia_net::{Fetch, HttpsClient};
 use asobia_platform::LocalHost;
 use asobia_platform::channel::{ChannelError, Closer, Listener, Stream, write_redirect};
@@ -35,6 +38,7 @@ use asobia_rpc::{Limits, Server, ServerInfo, StreamTransport};
 use asobia_store::Store;
 
 use crate::config::Config;
+use crate::install::{InstallSetup, Installs};
 use crate::launch::{LaunchSetup, LaunchWorld, Launcher, Providers, default_vault_dir};
 use crate::library::{Library, sync_steam, sync_store};
 use crate::live::{Live, LiveTiming, SteamWorld, steam_stamp};
@@ -127,6 +131,19 @@ pub fn run_with_launch(
     stop: &AtomicBool,
     outside: Outside,
     world: LaunchWorld,
+) -> Outcome {
+    run_with_installs(config, log_to_stderr, stop, outside, world, Vec::new())
+}
+
+/// [`run_with_launch`] with the install engines given (`install/`). A normal run has none
+/// yet; tests hand in the fake engine.
+pub fn run_with_installs(
+    config: &Config,
+    log_to_stderr: bool,
+    stop: &AtomicBool,
+    outside: Outside,
+    world: LaunchWorld,
+    engines: Vec<Arc<dyn InstallEngine>>,
 ) -> Outcome {
     let (listener, moved) = match take_channel(config) {
         Ok(taken) => taken,
@@ -298,7 +315,19 @@ pub fn run_with_launch(
     settings.apply_stored();
     let playing = Arc::clone(&launcher);
     quiet.start(move || playing.running_games());
+    let installs = Installs::new(InstallSetup {
+        library: Arc::clone(&library),
+        launcher: Arc::clone(&launcher),
+        opener: Arc::clone(&outside.opener),
+        log: Arc::clone(&log),
+        data_dir: config.data_dir.clone(),
+        engines,
+    });
+    if let Err(e) = library.refresh() {
+        log.line(&format!("cannot read the library: {}", e.key()));
+    }
     let services = Services {
+        installs: Arc::clone(&installs),
         opener: outside.opener,
         trailers,
         settings,
@@ -324,6 +353,8 @@ pub fn run_with_launch(
     // The library follows Steam from now on (`live.rs`); a change reaches the windows as
     // `library.changed`.
     let events = server.events();
+    installs.set_events(events.clone());
+    installs.start();
     let announced = events.clone();
     store_media.set_announce(Arc::new(move || {
         let _ = announced.emit::<LibraryChangedEvent>(LibraryChanged {});
@@ -364,6 +395,7 @@ pub fn run_with_launch(
         log.line("cannot start the accept thread");
         quiet.shutdown();
         store_media.shutdown();
+        installs.shutdown(CLOSE_WAIT);
         for plugin in steam_plugin.iter().chain(&other_plugins) {
             plugin.shutdown();
         }
@@ -374,7 +406,9 @@ pub fn run_with_launch(
         return Outcome::Failed("daemon.thread");
     };
 
-    watch(config, &connections, &log, stop, &|| launcher.busy());
+    watch(config, &connections, &log, stop, &|| {
+        launcher.busy() || installs.busy()
+    });
 
     stopper.stop();
     // Every wait of the stop comes out of one budget, so a disk that does not
@@ -396,6 +430,11 @@ pub fn run_with_launch(
         log.line(
             "the library watch did not end in time (a scan held by a disk?); stopping without it",
         );
+    }
+    // Downloads stop to go on at the next start; an uninstall that copies saves holds the
+    // game's lock, so before the launches.
+    if !installs.shutdown(CLOSE_WAIT.min(left())) {
+        log.line("stopping while a download did not stop in time; it goes on at the next start");
     }
     if !launcher.stop_all(CLOSE_WAIT.min(left())) {
         log.line("stopping while a launch did not let go of its game in time");

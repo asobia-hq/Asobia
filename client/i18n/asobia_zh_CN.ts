@@ -1888,5 +1888,177 @@
             <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
             <translation>我准备期间，“%1”在它的商店里发生了变化（比如更新或移动了）。请再按一次“开始游戏”。</translation>
         </message>
+        <message id="format.percent">
+            <source>%1%</source>
+            <translation>%1%</translation>
+        </message>
+        <message id="install.left_moment">
+            <source>less than a minute left</source>
+            <translation>还剩不到一分钟</translation>
+        </message>
+        <message id="install.left">
+            <source>%1 left</source>
+            <translation>还剩 %1</translation>
+        </message>
+        <message id="install.state.queued">
+            <source>In the queue</source>
+            <translation>排队中</translation>
+        </message>
+        <message id="install.state.paused">
+            <source>Paused</source>
+            <translation>已暂停</translation>
+        </message>
+        <message id="install.state.held">
+            <source>Paused while you play</source>
+            <translation>你玩游戏时先暂停</translation>
+        </message>
+        <message id="install.state.failed">
+            <source>Didn't work</source>
+            <translation>没有成功</translation>
+        </message>
+        <message id="install.state.saves">
+            <source>Copying the saves first</source>
+            <translation>先备份存档</translation>
+        </message>
+        <message id="install.state.updating">
+            <source>Updating</source>
+            <translation>正在更新</translation>
+        </message>
+        <message id="install.state.repairing">
+            <source>Checking files</source>
+            <translation>正在检查文件</translation>
+        </message>
+        <message id="install.state.removing">
+            <source>Deleting from the disk</source>
+            <translation>正在从磁盘删除</translation>
+        </message>
+        <message id="install.state.downloading">
+            <source>Downloading</source>
+            <translation>正在下载</translation>
+        </message>
+        <message id="install.of">
+            <source>%1 of %2</source>
+            <translation>%1 / %2</translation>
+        </message>
+        <message id="format.per_second">
+            <source>%1/s</source>
+            <translation>%1/s</translation>
+        </message>
+        <message id="install.cancelled_uninstall">
+            <source>I didn't delete “%1”: it stays on the disk.</source>
+            <translation>没有删除“%1”，它还在磁盘上。</translation>
+        </message>
+        <message id="install.cancelled">
+            <source>I stopped “%1”. What's downloaded stays for next time.</source>
+            <translation>已停止“%1”。已下载的部分会留到下次。</translation>
+        </message>
+        <message id="install.done.update">
+            <source>“%1” is up to date.</source>
+            <translation>“%1”已是最新版本。</translation>
+        </message>
+        <message id="install.done.repair">
+            <source>The files of “%1” are in order.</source>
+            <translation>“%1”的文件都没问题。</translation>
+        </message>
+        <message id="install.done.uninstall">
+            <source>“%1” is off the disk.</source>
+            <translation>“%1”已从磁盘删除。</translation>
+        </message>
+        <message id="install.done.install">
+            <source>“%1” is downloaded. Have fun!</source>
+            <translation>“%1”下载好了，玩得开心！</translation>
+        </message>
+        <message id="install.error.no_space">
+            <source>There isn't enough room on the disk for “%1”.</source>
+            <translation>磁盘空间不够放下“%1”。</translation>
+        </message>
+        <message id="install.error.cannot_write">
+            <source>I can't write to the game's folder.</source>
+            <translation>我没法写入游戏的文件夹。</translation>
+        </message>
+        <message id="install.error.unreachable">
+            <source>The store doesn't answer. Try again a bit later.</source>
+            <translation>商店没有回应，请稍后再试。</translation>
+        </message>
+        <message id="install.error.failed">
+            <source>Something went wrong with “%1”. Try again.</source>
+            <translation>“%1”出了点问题，请再试一次。</translation>
+        </message>
+        <message id="install.error.not_ours">
+            <source>This game was installed by its store's own app, so remove or fix it there.</source>
+            <translation>这款游戏是用它商店自己的应用安装的，请在那边删除或修复。</translation>
+        </message>
+        <message id="install.error.game_busy">
+            <source>I'm already busy with this game. Wait until I finish.</source>
+            <translation>我已经在处理这款游戏了，等我做完吧。</translation>
+        </message>
+        <message id="install.error.game_running">
+            <source>The game is running. Close it first, then try again.</source>
+            <translation>游戏正在运行。请先关掉它，再试一次。</translation>
+        </message>
+        <message id="install.error.unknown_paths">
+            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
+            <translation>我不知道这款游戏的存档放在哪，所以没有删除它。</translation>
+        </message>
+        <message id="install.error.saves">
+            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
+            <translation>没能备份全部存档，所以游戏还留在磁盘上。</translation>
+        </message>
+        <message id="shell.queued">
+            <source>“%1” is in the downloads</source>
+            <translation>“%1”已加入下载</translation>
+        </message>
+        <message id="downloads.pause">
+            <source>Pause</source>
+            <translation>暂停</translation>
+        </message>
+        <message id="downloads.resume">
+            <source>Go on</source>
+            <translation>继续</translation>
+        </message>
+        <message id="downloads.cancel">
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message id="game.menu.check_files">
+            <source>Check files</source>
+            <translation>检查文件</translation>
+        </message>
+        <message id="game.menu.uninstall">
+            <source>Delete from disk</source>
+            <translation>从磁盘删除</translation>
+        </message>
+        <message id="game.uninstall_confirm.title">
+            <source>Delete “%1” from the disk?</source>
+            <translation>要从磁盘删除“%1”吗？</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_unknown">
+            <source>I don't know where this game keeps its saves, so I won't make a copy. Its files will be gone for good.</source>
+            <translation>我不知道这款游戏的存档放在哪，所以不会备份。它的文件会被彻底删除。</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_off">
+            <source>This game keeps no saves, so I'll just delete its files.</source>
+            <translation>这款游戏没有存档，所以我会直接删除它的文件。</translation>
+        </message>
+        <message id="game.uninstall_confirm.body">
+            <source>First I'll make a copy of its saves, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>我会先备份它的存档，再删除游戏文件。备份会留在 Asobia 里。</translation>
+        </message>
+        <message id="game.uninstall_confirm.cancel">
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete">
+            <source>Delete</source>
+            <translation>删除</translation>
+        </message>
+        <message id="downloads.count">
+            <source>Downloads · %1</source>
+            <translation>下载 · %1</translation>
+        </message>
+        <message id="downloads.title">
+            <source>Downloads</source>
+            <translation>下载</translation>
+        </message>
     </context>
 </TS>

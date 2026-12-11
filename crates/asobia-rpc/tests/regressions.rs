@@ -171,6 +171,7 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
             state: Default::default(),
             hidden: false,
             install_block: None,
+            installed_by: None,
         };
         Ok(LibraryListResult {
             games: vec![game],

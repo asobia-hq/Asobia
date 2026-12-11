@@ -126,6 +126,9 @@ pub struct Library {
     /// Providers whose copies are kept but not served this run (Epic turned off, or its
     /// data folder gone): their copies show as not installed, never as playable.
     inactive: RwLock<std::collections::HashSet<String>>,
+    /// Providers whose games an install engine of Asobia downloads (`install/`): a copy
+    /// of theirs that is not installed gets Download instead of `install_block: later`.
+    engines: RwLock<std::collections::HashSet<String>>,
     /// The pictures stores publish at an address, downloaded by the daemon
     /// (`store_media.rs`); `None` until the daemon hands them in.
     store_media: RwLock<Option<Arc<StoreMedia>>>,
@@ -155,6 +158,7 @@ impl Library {
             seeds: RwLock::new(HashMap::new()),
             save_states: RwLock::new(HashMap::new()),
             inactive: RwLock::new(std::collections::HashSet::new()),
+            engines: RwLock::new(std::collections::HashSet::new()),
             store_media: RwLock::new(None),
             epic_store: RwLock::new(None),
             refreshing: Mutex::new(()),
@@ -299,6 +303,48 @@ impl Library {
         }
     }
 
+    /// The providers an install engine of Asobia serves (see the field), for the next
+    /// [`Library::refresh`].
+    pub fn set_engine_providers(&self, providers: std::collections::HashSet<String>) {
+        match self.engines.write() {
+            Ok(mut kept) => *kept = providers,
+            Err(poisoned) => *poisoned.into_inner() = providers,
+        }
+    }
+
+    /// The copies an install engine could work on for a game the window shows
+    /// (`game.install` and the rest, `install/`): every live, playable copy of a store
+    /// other than Steam, installed ones first. `Err(None)` for a game the library does
+    /// not show, `Err(Some(e))` when the store could not be read.
+    pub fn engine_copies(&self, id: &GameId) -> Result<Vec<EngineCopy>, Option<StoreError>> {
+        if !self.view().games.iter().any(|g| &g.id == id) {
+            return Err(None);
+        }
+        let key = GameKey::new(id.0.clone()).map_err(|_| None)?;
+        let copies = self.store.read(|r| r.copies_of_game(&key)).map_err(Some)?;
+        let mut out: Vec<EngineCopy> = copies
+            .iter()
+            .filter(|c| {
+                c.removed_at.is_none()
+                    && c.record.kind.is_playable()
+                    && c.provider.0 != STEAM_PROVIDER_ID
+            })
+            .map(|c| EngineCopy {
+                provider: c.provider.0.clone(),
+                external_id: c.record.external_id.0.clone(),
+                state: match c.record.install {
+                    InstallState::Installed(_) => EngineCopyState::Installed,
+                    InstallState::NotInstalled => EngineCopyState::NotInstalled,
+                    InstallState::Incomplete(_) | InstallState::Unavailable => {
+                        EngineCopyState::FilesThere
+                    }
+                },
+            })
+            .collect();
+        out.sort_by_key(|c| c.state != EngineCopyState::Installed);
+        Ok(out)
+    }
+
     /// What the save layers say of each game, for the next [`Library::refresh`].
     pub fn set_save_states(&self, states: HashMap<String, Protection>) {
         match self.save_states.write() {
@@ -357,6 +403,10 @@ impl Library {
             Ok(inactive) => inactive.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
+        let engines = match self.engines.read() {
+            Ok(engines) => engines.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
         let media = self.store_media();
         let games = self.store.read(|r| {
             build_games(
@@ -364,7 +414,7 @@ impl Library {
                 host.as_ref(),
                 secret,
                 (&seeds, &states),
-                &inactive,
+                (&inactive, &engines),
                 media.as_deref(),
             )
         })?;
@@ -706,6 +756,24 @@ fn epic_page(copies: &[&StoredCopy]) -> Option<StorePageRef> {
         .find_map(|c| c.record.store_page.clone())
 }
 
+/// A copy an install engine could work on ([`Library::engine_copies`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineCopy {
+    pub provider: String,
+    pub external_id: String,
+    pub state: EngineCopyState,
+}
+
+/// Where an [`EngineCopy`]'s files are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineCopyState {
+    Installed,
+    NotInstalled,
+    /// Files may be there but cannot be played (a folder that cannot be reached, a
+    /// download that did not finish): never a fresh download over them.
+    FilesThere,
+}
+
 /// A game's Steam app, as `game.install` and `game.trailer` need it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamApp {
@@ -915,7 +983,10 @@ fn build_games(
     host: &dyn HostApi,
     secret: [u8; 32],
     (seeds, save_states): (&HashMap<String, String>, &HashMap<String, Protection>),
-    inactive: &std::collections::HashSet<String>,
+    (inactive, engines): (
+        &std::collections::HashSet<String>,
+        &std::collections::HashSet<String>,
+    ),
     media: Option<&StoreMedia>,
 ) -> Result<Vec<GameSummary>, StoreError> {
     // A copy of a provider not served this run is kept, but never shown as playable.
@@ -955,7 +1026,7 @@ fn build_games(
         let install_block = if installed {
             None
         } else {
-            install_block(live.first().copied(), &provider, inactive)
+            install_block(live.first().copied(), &provider, inactive, engines)
         };
         let game_accounts = accounts.of_game(r, &game.key)?;
         // Not installed and only accounts the user signed out of have it: not theirs now.
@@ -1010,6 +1081,8 @@ fn build_games(
             // Out of every listing that does not ask for hidden games (`page`).
             hidden: game.hidden,
             install_block,
+            // The install queue marks it for each listing (`install::Installs::mark`).
+            installed_by: None,
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1024,10 +1097,17 @@ fn build_games(
 /// in, a folder moved or deleted), one that is not whole for its store, and any other (an owned
 /// game) for Asobia's own Epic downloads. Never a link that would start a download of a game
 /// whose files are there. Other stores keep the window's Download as before.
+///
+/// Protocol 1.15: a copy that is not installed (`not_installed`, also while Epic's
+/// launcher is not served) of a provider an install engine of Asobia serves (`engines`)
+/// gets Download: Asobia downloads it itself (`install/`, `docs/spec/install.md`). A card
+/// with no copy left, a folder that cannot be reached and an unfinished download keep
+/// their block.
 fn install_block(
     copy: Option<&StoredCopy>,
     provider: &str,
     inactive: &std::collections::HashSet<String>,
+    engines: &std::collections::HashSet<String>,
 ) -> Option<InstallBlock> {
     if provider != EPIC_PROVIDER_ID {
         return None;
@@ -1036,6 +1116,9 @@ fn install_block(
         return Some(InstallBlock::Later);
     };
     let has_files = !matches!(copy.record.install, InstallState::NotInstalled);
+    if !has_files && engines.contains(&copy.provider.0) {
+        return None;
+    }
     if inactive.contains(&copy.provider.0) {
         return Some(if has_files {
             InstallBlock::StoreMissing
@@ -1569,8 +1652,9 @@ mod tests {
         };
         let served = std::collections::HashSet::new();
         let off: std::collections::HashSet<String> = ["epic".to_owned()].into_iter().collect();
+        let none = std::collections::HashSet::new();
         let block = |state: InstallState, inactive: &std::collections::HashSet<String>| {
-            install_block(Some(&copy("epic", state)), "epic", inactive)
+            install_block(Some(&copy("epic", state)), "epic", inactive, &none)
         };
         assert_eq!(
             block(InstallState::NotInstalled, &served),
@@ -1603,13 +1687,39 @@ mod tests {
         );
         // A card kept for its saves with no live copy: still no Download for Epic.
         assert_eq!(
-            install_block(None, "epic", &served),
+            install_block(None, "epic", &served, &none),
             Some(InstallBlock::Later)
         );
         // Other stores keep Download.
-        assert_eq!(install_block(None, "steam", &served), None);
+        assert_eq!(install_block(None, "steam", &served, &none), None);
         let steam = copy("steam", InstallState::NotInstalled);
-        assert_eq!(install_block(Some(&steam), "steam", &served), None);
+        assert_eq!(install_block(Some(&steam), "steam", &served, &none), None);
+
+        // 1.15: with an install engine for Epic, a game that is not installed gets
+        // Download, also while Epic's launcher is not served; files that may be there and
+        // a card with no copy keep their block.
+        let engines: std::collections::HashSet<String> = ["epic".to_owned()].into_iter().collect();
+        let with_engine = |state: InstallState, inactive: &std::collections::HashSet<String>| {
+            install_block(Some(&copy("epic", state)), "epic", inactive, &engines)
+        };
+        assert_eq!(with_engine(InstallState::NotInstalled, &served), None);
+        assert_eq!(with_engine(InstallState::NotInstalled, &off), None);
+        assert_eq!(
+            with_engine(InstallState::Unavailable, &served),
+            Some(InstallBlock::FolderMissing)
+        );
+        assert_eq!(
+            with_engine(InstallState::Incomplete(installation()), &served),
+            Some(InstallBlock::Unfinished)
+        );
+        assert_eq!(
+            with_engine(InstallState::Installed(installation()), &off),
+            Some(InstallBlock::StoreMissing)
+        );
+        assert_eq!(
+            install_block(None, "epic", &served, &engines),
+            Some(InstallBlock::Later)
+        );
     }
 
     /// A key a store's game would take is already used by another game: by another id

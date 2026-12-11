@@ -20,6 +20,10 @@ use asobia_rpc::methods::GameRef;
 use asobia_rpc::methods::add::{
     AddParams, InspectParams, LibraryAdd, LibraryIdentify, LibraryInspect,
 };
+use asobia_rpc::methods::installs::{
+    GameRepair, GameUninstall, GameUpdate, InstallsCancel, InstallsList, InstallsPause,
+    InstallsResume, UninstallParams,
+};
 use asobia_rpc::methods::jobs::{JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
@@ -44,7 +48,7 @@ use asobia_rpc::methods::tabs::{
 };
 use asobia_rpc::{CallContext, Router, RpcError};
 
-use crate::install;
+use crate::install::Installs;
 use crate::launch::Launcher;
 use crate::library::{Library, StorePage, View};
 use crate::log::Log;
@@ -99,6 +103,10 @@ pub const FEATURES: &[&str] = &[
     // 1.12: `game.trailer`'s `from_ms` and `release`, and `start_ms` in its answer (a quality
     // switch in the media viewer where the trailer is; trailers/media/views.rs).
     "trailer_switch",
+    // 1.15: Asobia's own downloads: `game.install` answers a job, `game.update`,
+    // `game.repair`, `game.uninstall`, `installs.*`, `install.changed`,
+    // `GameSummary.installed_by` (install/).
+    "installs",
 ];
 
 /// What the methods reach outside the library: the system's handler of
@@ -114,6 +122,8 @@ pub struct Services {
     pub manual: Arc<ManualGames>,
     /// `library.identify` (1.6, a prototype).
     pub identifier: Arc<crate::identify::Identifier>,
+    /// `game.install` and Asobia's own downloads (1.15).
+    pub installs: Arc<Installs>,
 }
 
 pub fn router(library: Arc<Library>, services: Services) -> Router {
@@ -121,7 +131,48 @@ pub fn router(library: Arc<Library>, services: Services) -> Router {
     let router = game_action_methods(router, Arc::clone(&library), &services);
     let router = saves_methods(router, Arc::clone(&library), &services);
     let router = tab_methods(router, Arc::clone(&library), &services);
+    let router = install_methods(router, Arc::clone(&library), &services);
     base_router(router, library, services)
+}
+
+/// The `installs` methods (protocol 1.15): Asobia's own downloads (`install/`).
+fn install_methods(router: Router, library: Arc<Library>, services: &Services) -> Router {
+    let (updater, repairer, remover, lister) = (
+        Arc::clone(&services.installs),
+        Arc::clone(&services.installs),
+        Arc::clone(&services.installs),
+        Arc::clone(&services.installs),
+    );
+    let (pauser, resumer, canceller) = (
+        Arc::clone(&services.installs),
+        Arc::clone(&services.installs),
+        Arc::clone(&services.installs),
+    );
+    let (update_library, repair_library, remove_library) =
+        (Arc::clone(&library), Arc::clone(&library), library);
+    router
+        .method::<GameUpdate, _>(move |params: GameRef, ctx| {
+            ready(&update_library, ctx)?;
+            updater.update(&params.game, asobia_install::Verb::Update)
+        })
+        .method::<GameRepair, _>(move |params: GameRef, ctx| {
+            ready(&repair_library, ctx)?;
+            repairer.update(&params.game, asobia_install::Verb::Repair)
+        })
+        .method::<GameUninstall, _>(move |params: UninstallParams, ctx| {
+            ready(&remove_library, ctx)?;
+            remover.uninstall(&params)
+        })
+        .method::<InstallsList, _>(move |_: NoParams, ctx| Ok(lister.list(ctx.events())))
+        .method::<InstallsPause, _>(move |params: JobRef, _| {
+            pauser.pause(&params.job).map(|()| NoResult {})
+        })
+        .method::<InstallsResume, _>(move |params: JobRef, _| {
+            resumer.resume(&params.job).map(|()| NoResult {})
+        })
+        .method::<InstallsCancel, _>(move |params: JobRef, _| {
+            canceller.cancel(&params.job).map(|()| NoResult {})
+        })
 }
 
 /// The `game_actions` methods (protocol 1.6): the card menu's hide, remove
@@ -343,7 +394,9 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
     let settings_library = Arc::clone(&library);
     let looker = library;
     let get_log = Arc::clone(&services.log);
-    let install_services = services.clone();
+    let installs = Arc::clone(&services.installs);
+    let list_installs = Arc::clone(&services.installs);
+    let get_installs = Arc::clone(&services.installs);
     let reader = Arc::clone(&services.settings);
     let writer = Arc::clone(&services.settings);
     let sizer = Arc::clone(&services.trailers);
@@ -398,6 +451,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
             let state_seq = ctx.events().state_seq();
             let mut result = page(&lister.view(), &params, state_seq)?;
             launcher.mark(&mut result.games);
+            list_installs.mark(&mut result.games);
             Ok(result)
         })
         .method::<GameGet, _>(move |params: GameRef, ctx| {
@@ -407,6 +461,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
             match getter.details(&params.game) {
                 Ok(mut d) => Ok(GameDetails {
                     state: {
+                        get_installs.mark(std::slice::from_mut(&mut d.game));
                         d.game.state = get_states.state_of(&params.game);
                         d.game.state
                     },
@@ -426,9 +481,7 @@ fn base_router(router: Router, library: Arc<Library>, services: Services) -> Rou
         })
         .method::<GameInstall, _>(move |params: GameRef, ctx| {
             ready(&installer, ctx)?;
-            let s = &install_services;
-            install::install(&installer, s.opener.as_ref(), &s.log, &params.game)
-                .map(|()| NoResult {})
+            installs.install(&params.game)
         })
         .method::<GameTrailer, _>(move |params: GameTrailerParams, ctx| {
             ready(&looker, ctx)?;
@@ -594,6 +647,7 @@ mod tests {
                     state: Default::default(),
                     hidden: false,
                     install_block: None,
+                    installed_by: None,
                 })
                 .collect(),
         }

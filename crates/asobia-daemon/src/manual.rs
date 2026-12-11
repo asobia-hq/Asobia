@@ -638,7 +638,7 @@ fn skippable(error: &StoreError) -> bool {
 
 /// Writes `name` in `dir` whole: into a draft of its own name, synced,
 /// then renamed over the old file.
-fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let draft = dir.join(format!("{name}.{}.part", uuid::Uuid::now_v7()));
     let written = (|| {

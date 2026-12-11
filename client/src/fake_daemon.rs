@@ -8,7 +8,7 @@
 //!
 //! | Value | Behaviour |
 //! |---|---|
-//! | (unset) | eight ordinary games |
+//! | (unset) | eleven ordinary games |
 //! | `slow` | the first page of `library.list` takes 3 s |
 //! | `fail` | the first `library.list` fails with `rpc.internal`; later ones work |
 //! | `hostile` | adds games with markup, control characters and a 5000-character title, a duplicate id, an unknown provider, a broken colour, the largest playtime and trailers the window must not play |
@@ -222,10 +222,18 @@ fn start_full(
             // The switch where the trailer is (protocol 1.12): `from_ms`, `release` and
             // `start_ms`, `fake_stream.rs`.
             crate::daemon_link::FEATURE_TRAILER_SWITCH.into(),
+            // Asobia's own downloads (protocol 1.15): the real queue with the fake engine,
+            // `fake_install.rs`.
+            crate::install_link::FEATURE_INSTALLS.into(),
         ],
     };
-    let server = Server::new(router(mode, stream, movie_streams), info);
+    let installs = crate::fake_install::FakeInstalls::new();
+    let server = Server::new(
+        router(mode, stream, movie_streams, Arc::clone(&installs)),
+        info,
+    );
     let events = server.events();
+    installs.set_events(events.clone());
     let connection = server.connection(daemon_side);
     std::thread::Builder::new()
         .name("fake daemon".into())
@@ -441,8 +449,18 @@ fn downloading() -> bool {
     FIRST_ASKED.get_or_init(Instant::now).elapsed() < FAKE_DOWNLOAD
 }
 
-fn router(mode: Mode, stream: Option<Arc<FakeStream>>, movie_streams: MovieStreams) -> Router {
+fn router(
+    mode: Mode,
+    stream: Option<Arc<FakeStream>>,
+    movie_streams: MovieStreams,
+    installs: Arc<crate::fake_install::FakeInstalls>,
+) -> Router {
     let library = Arc::new(games(mode, Timestamp::now()));
+    let (list_installs, get_installs, install_queue) = (
+        Arc::clone(&installs),
+        Arc::clone(&installs),
+        Arc::clone(&installs),
+    );
     // The card menu's answers of this daemon (protocol 1.6), one set per start.
     let actions = Arc::new(Mutex::new(Actions::default()));
     let failed_once = Arc::new(AtomicBool::new(false));
@@ -475,6 +493,7 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>, movie_streams: MovieStrea
     let saves_page = Arc::clone(&saves);
     let tabs_library = Arc::clone(&saves_page);
     let router = crate::fake_saves::methods(crate::fake_add::methods(Router::new()), saves_page);
+    let router = install_methods(router, Arc::clone(&tabs_library), installs);
     crate::fake_tabs::methods(router, tabs_library, mode)
         .method::<GameLaunch, _>(move |params: GameLaunchParams, ctx| {
             let game = find(
@@ -525,9 +544,12 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>, movie_streams: MovieStrea
             // With the games added in this process (`fake_add.rs`) and the actions
             // taken: each of both is a new version. Hidden games leave a listing
             // that does not ask for them, as the real daemon does.
-            let version =
-                LIBRARY_VERSION + crate::fake_add::added_count() + locked(&list_actions).taken;
-            let all = with_actions(&crate::fake_add::with_added(&list), &list_actions);
+            let version = LIBRARY_VERSION
+                + crate::fake_add::added_count()
+                + locked(&list_actions).taken
+                + list_installs.revision();
+            let mut all = with_actions(&crate::fake_add::with_added(&list), &list_actions);
+            list_installs.apply(&mut all);
             let all: Vec<GameSummary> = match params.include_hidden {
                 Some(true) => all,
                 _ => all.into_iter().filter(|g| !g.hidden).collect(),
@@ -540,10 +562,9 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>, movie_streams: MovieStrea
         })
         .method::<GameGet, _>(move |params: GameRef, ctx| {
             let state_seq = ctx.events().state_seq();
-            let mut game = find(
-                &with_actions(&crate::fake_add::with_added(&get), &get_actions),
-                &params.game,
-            )?;
+            let mut games = with_actions(&crate::fake_add::with_added(&get), &get_actions);
+            get_installs.apply(&mut games);
+            let mut game = find(&games, &params.game)?;
             // The made-up snapshots follow the listing, not this process's sessions.
             let snapshots = snapshots(&game);
             get_plays.apply(&mut game);
@@ -562,15 +583,18 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>, movie_streams: MovieStrea
             if let Ok(mut asks) = INSTALL_ASKS.lock() {
                 asks.push(params.game.0.clone());
             }
-            let game = find(
-                &with_actions(&crate::fake_add::with_added(&install), &install_actions),
-                &params.game,
-            )?;
-            if game.installed || game.provider != "steam" {
+            let mut games = with_actions(&crate::fake_add::with_added(&install), &install_actions);
+            install_queue.apply(&mut games);
+            let game = find(&games, &params.game)?;
+            // Not Steam: a job of Asobia's own queue (protocol 1.15).
+            if game.provider != "steam" {
+                return install_queue.install(&game);
+            }
+            if game.installed {
                 return Err(RpcError::new(codes::NOT_INSTALLABLE));
             }
             INSTALL_CALLS.fetch_add(1, Ordering::AcqRel);
-            Ok(NoResult {})
+            Ok(Default::default())
         })
         .method::<GameTrailer, _>(move |params: GameTrailerParams, _| {
             let game = find(
@@ -620,6 +644,63 @@ fn router(mode: Mode, stream: Option<Arc<FakeStream>>, movie_streams: MovieStrea
                 state_seq,
             })
         })
+}
+
+/// The `installs` methods (protocol 1.15) over the fake queue (`fake_install.rs`).
+fn install_methods(
+    router: Router,
+    library: Arc<Vec<GameSummary>>,
+    installs: Arc<crate::fake_install::FakeInstalls>,
+) -> Router {
+    use asobia_rpc::methods::installs::{
+        GameRepair, GameUninstall, GameUpdate, InstallsCancel, InstallsList, InstallsPause,
+        InstallsResume, UninstallParams,
+    };
+    let shown = move |installs: &crate::fake_install::FakeInstalls, id: &GameId| {
+        let mut games = crate::fake_add::with_added(&library);
+        installs.apply(&mut games);
+        find(&games, id)
+    };
+    let shown = Arc::new(shown);
+    let (i1, i2, i3, i4, i5, i6, i7) = (
+        Arc::clone(&installs),
+        Arc::clone(&installs),
+        Arc::clone(&installs),
+        Arc::clone(&installs),
+        Arc::clone(&installs),
+        Arc::clone(&installs),
+        installs,
+    );
+    let (s1, s2, s3) = (Arc::clone(&shown), Arc::clone(&shown), shown);
+    router
+        .method::<GameUpdate, _>(move |params: GameRef, _| {
+            let game = s1(&i1, &params.game)?;
+            i1.update(&game, asobia_install::Verb::Update)
+        })
+        .method::<GameRepair, _>(move |params: GameRef, _| {
+            let game = s2(&i2, &params.game)?;
+            i2.update(&game, asobia_install::Verb::Repair)
+        })
+        .method::<GameUninstall, _>(move |params: UninstallParams, _| {
+            let game = s3(&i3, &params.game)?;
+            i3.uninstall(&game, &params)
+        })
+        .method::<InstallsList, _>(move |_: NoParams, ctx| Ok(i4.list(ctx.events())))
+        .method::<InstallsPause, _>(move |params: JobRef, _| {
+            i5.control("pause", &params.job).map(|()| NoResult {})
+        })
+        .method::<InstallsResume, _>(move |params: JobRef, _| {
+            i6.control("resume", &params.job).map(|()| NoResult {})
+        })
+        .method::<InstallsCancel, _>(move |params: JobRef, _| {
+            i7.control("cancel", &params.job).map(|()| NoResult {})
+        })
+}
+
+/// The ordinary games, for tests of other modules.
+#[cfg(test)]
+pub(crate) fn fake_games() -> Vec<GameSummary> {
+    games(Mode::Normal, Timestamp::now())
 }
 
 /// Sleeps, but stops early (with `rpc.cancelled`) when the caller cancels or hangs up.
@@ -789,8 +870,21 @@ const GAMES: &[Row] = &[
         Some("#b5483b"),
         Protection::Known,
     ),
+    // A game the player owns on Epic and has not installed, which Asobia downloads itself
+    // (protocol 1.15): the fake engine's game (`fake_install.rs`).
+    (
+        crate::fake_install::ZINNIA_ID,
+        "Zinnia Falls",
+        "epic",
+        false,
+        0,
+        None,
+        Some("#2f7f8f"),
+        Protection::Known,
+    ),
     // A game the player owns on Epic and has not installed (the new launcher's owned list):
-    // no Download yet, the page says why (`install_block: later`, protocol 1.14).
+    // no Download, the page says why (`install_block: later`, protocol 1.14), as a daemon
+    // without an engine for it shows it.
     (
         EPIC_OWNED_ID,
         "Zephyr Vale",
@@ -982,6 +1076,7 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 state: PlayState::Idle,
                 hidden: false,
                 install_block: None,
+                installed_by: None,
             },
         )
         .collect();

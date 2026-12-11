@@ -1906,5 +1906,177 @@
             <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
             <translation>“%1” mudou na loja enquanto eu preparava o jogo (uma atualização ou uma mudança de pasta, por exemplo). Aperte Jogar de novo.</translation>
         </message>
+        <message id="format.percent">
+            <source>%1%</source>
+            <translation>%1%</translation>
+        </message>
+        <message id="install.left_moment">
+            <source>less than a minute left</source>
+            <translation>falta menos de um minuto</translation>
+        </message>
+        <message id="install.left">
+            <source>%1 left</source>
+            <translation>faltam %1</translation>
+        </message>
+        <message id="install.state.queued">
+            <source>In the queue</source>
+            <translation>Na fila</translation>
+        </message>
+        <message id="install.state.paused">
+            <source>Paused</source>
+            <translation>Pausado</translation>
+        </message>
+        <message id="install.state.held">
+            <source>Paused while you play</source>
+            <translation>Pausado enquanto você joga</translation>
+        </message>
+        <message id="install.state.failed">
+            <source>Didn't work</source>
+            <translation>Não deu certo</translation>
+        </message>
+        <message id="install.state.saves">
+            <source>Copying the saves first</source>
+            <translation>Primeiro copio os saves</translation>
+        </message>
+        <message id="install.state.updating">
+            <source>Updating</source>
+            <translation>Atualizando</translation>
+        </message>
+        <message id="install.state.repairing">
+            <source>Checking files</source>
+            <translation>Verificando arquivos</translation>
+        </message>
+        <message id="install.state.removing">
+            <source>Deleting from the disk</source>
+            <translation>Apagando do disco</translation>
+        </message>
+        <message id="install.state.downloading">
+            <source>Downloading</source>
+            <translation>Baixando</translation>
+        </message>
+        <message id="install.of">
+            <source>%1 of %2</source>
+            <translation>%1 de %2</translation>
+        </message>
+        <message id="format.per_second">
+            <source>%1/s</source>
+            <translation>%1/s</translation>
+        </message>
+        <message id="install.cancelled_uninstall">
+            <source>I didn't delete “%1”: it stays on the disk.</source>
+            <translation>Não apaguei “%1”: ele continua no disco.</translation>
+        </message>
+        <message id="install.cancelled">
+            <source>I stopped “%1”. What's downloaded stays for next time.</source>
+            <translation>Parei “%1”. O que já baixou fica para a próxima vez.</translation>
+        </message>
+        <message id="install.done.update">
+            <source>“%1” is up to date.</source>
+            <translation>“%1” está atualizado.</translation>
+        </message>
+        <message id="install.done.repair">
+            <source>The files of “%1” are in order.</source>
+            <translation>Os arquivos de “%1” estão em ordem.</translation>
+        </message>
+        <message id="install.done.uninstall">
+            <source>“%1” is off the disk.</source>
+            <translation>“%1” saiu do disco.</translation>
+        </message>
+        <message id="install.done.install">
+            <source>“%1” is downloaded. Have fun!</source>
+            <translation>“%1” foi baixado. Divirta-se!</translation>
+        </message>
+        <message id="install.error.no_space">
+            <source>There isn't enough room on the disk for “%1”.</source>
+            <translation>Não há espaço suficiente no disco para “%1”.</translation>
+        </message>
+        <message id="install.error.cannot_write">
+            <source>I can't write to the game's folder.</source>
+            <translation>Não consigo gravar na pasta do jogo.</translation>
+        </message>
+        <message id="install.error.unreachable">
+            <source>The store doesn't answer. Try again a bit later.</source>
+            <translation>A loja não responde. Tente de novo daqui a pouco.</translation>
+        </message>
+        <message id="install.error.failed">
+            <source>Something went wrong with “%1”. Try again.</source>
+            <translation>Algo deu errado com “%1”. Tente de novo.</translation>
+        </message>
+        <message id="install.error.not_ours">
+            <source>This game was installed by its store's own app, so remove or fix it there.</source>
+            <translation>Este jogo foi instalado pelo app da loja dele, então apague ou conserte por lá.</translation>
+        </message>
+        <message id="install.error.game_busy">
+            <source>I'm already busy with this game. Wait until I finish.</source>
+            <translation>Já estou cuidando deste jogo. Espere eu terminar.</translation>
+        </message>
+        <message id="install.error.game_running">
+            <source>The game is running. Close it first, then try again.</source>
+            <translation>O jogo está rodando. Feche-o primeiro e tente de novo.</translation>
+        </message>
+        <message id="install.error.unknown_paths">
+            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
+            <translation>Não sei onde este jogo guarda os saves, então não apaguei.</translation>
+        </message>
+        <message id="install.error.saves">
+            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
+            <translation>Não consegui copiar todos os saves, então deixei o jogo no disco.</translation>
+        </message>
+        <message id="shell.queued">
+            <source>“%1” is in the downloads</source>
+            <translation>“%1” está nos downloads</translation>
+        </message>
+        <message id="downloads.pause">
+            <source>Pause</source>
+            <translation>Pausar</translation>
+        </message>
+        <message id="downloads.resume">
+            <source>Go on</source>
+            <translation>Continuar</translation>
+        </message>
+        <message id="downloads.cancel">
+            <source>Cancel</source>
+            <translation>Cancelar</translation>
+        </message>
+        <message id="game.menu.check_files">
+            <source>Check files</source>
+            <translation>Verificar arquivos</translation>
+        </message>
+        <message id="game.menu.uninstall">
+            <source>Delete from disk</source>
+            <translation>Apagar do disco</translation>
+        </message>
+        <message id="game.uninstall_confirm.title">
+            <source>Delete “%1” from the disk?</source>
+            <translation>Apagar “%1” do disco?</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_unknown">
+            <source>I don't know where this game keeps its saves, so I won't make a copy. Its files will be gone for good.</source>
+            <translation>Não sei onde este jogo guarda os saves, então não vou fazer uma cópia. Os arquivos dele vão sumir de vez.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_off">
+            <source>This game keeps no saves, so I'll just delete its files.</source>
+            <translation>Este jogo não tem saves, então só vou apagar os arquivos dele.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body">
+            <source>First I'll make a copy of its saves, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>Primeiro faço uma cópia dos saves, depois apago os arquivos do jogo. A cópia fica no Asobia.</translation>
+        </message>
+        <message id="game.uninstall_confirm.cancel">
+            <source>Cancel</source>
+            <translation>Cancelar</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete">
+            <source>Delete</source>
+            <translation>Apagar</translation>
+        </message>
+        <message id="downloads.count">
+            <source>Downloads · %1</source>
+            <translation>Downloads · %1</translation>
+        </message>
+        <message id="downloads.title">
+            <source>Downloads</source>
+            <translation>Downloads</translation>
+        </message>
     </context>
 </TS>

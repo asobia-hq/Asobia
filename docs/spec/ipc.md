@@ -250,7 +250,10 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `library.changed` event (feature `live_library`); 1.12 `game.trailer`'s
   `from_ms` and `release` and the answer's `start_ms` (feature
   `trailer_switch`); 1.13 `GameSummary.header`; 1.14
-  `GameSummary.install_block`.
+  `GameSummary.install_block`; 1.15 Asobia's own downloads (`game.install`
+  answers a job for a store Asobia downloads itself, `game.update`,
+  `game.repair`, `game.uninstall`, `installs.*`, the `install.changed` event,
+  `GameSummary.installed_by`; feature `installs`, see `install.md`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -400,6 +403,12 @@ Every failed call answers with this error object:
 | 1508 | `add.already_added` | no | `library.add`: the program is in the library already (`params.game`) |
 | 1509 | `add.steam_game` | no | `library.add`: a Steam game; Steam's games come from Steam |
 | 1510 | `add.not_saved` | yes | `library.add`, (1.6) `game.remove`: the games file could not be read or written just now |
+| 1601 | `install.not_ours` | no | (1.15) `game.update`, `game.repair`, `game.uninstall`: no engine of Asobia installed the game (its store's own launcher did, or another engine): Asobia does not touch it |
+| 1602 | `install.game_busy` | no | (1.15) the game has a job of another kind in the queue already (`params.job`) |
+| 1603 | `install.no_space` | no | (1.15) a job failed: not enough free space on the disk |
+| 1604 | `install.cannot_write` | no | (1.15) a job failed: the folder cannot be written to |
+| 1605 | `install.unreachable` | yes | (1.15) a job failed: the store's servers did not answer |
+| 1606 | `install.failed` | yes | (1.15) a job failed for another reason of its engine |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -430,7 +439,7 @@ Every failed call answers with this error object:
 | 3018 | `launch.store_refused` | yes | 1.6: the store's client said it will not start the game; `params.reason`: `not_owned` (the account signed in to the client does not own it), `not_installed` or `other`. Nothing started |
 | 3019 | `launch.plan_changed` | yes | what the launch was checked against changed before the start: the store's files now name another command or folder (an Epic game updated or moved while the copy before it was made); `params.what`. Nothing started |
 
-Ranges: 1xxx protocol and core (14xx settings, 15xx adding games), 2xxx saves, 3xxx launch, 4xxx providers,
+Ranges: 1xxx protocol and core (14xx settings, 15xx adding games, 16xx Asobia's own downloads), 2xxx saves, 3xxx launch, 4xxx providers,
 5xxx plugins. A code never changes meaning once released.
 
 ## Events
@@ -487,7 +496,14 @@ client does not know read as `unknown`.
 | `game.set_hidden` (1.6, feature `game_actions`) | `{game: GameId, hidden: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
 | `game.remove` (1.6, feature `game_actions`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_manual`, `add.not_saved`, `library.not_saved` |
 | `game.set_no_saves` (1.6, feature `game_actions`) | `{game: GameId, no_saves: bool}` | `{}` | `library.unknown_game`, `library.not_saved` |
-| `game.install` (1.1, feature `install`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installable`, `library.store_unavailable` |
+| `game.install` (1.1, feature `install`; 1.15: a job, feature `installs`) | `{game: GameId}` | `{job?: JobId}` (`{}` for Steam's own dialog and before 1.15) | `library.unknown_game`, `library.not_installable`, `library.store_unavailable`; 1.15: `install.game_busy`, `install.not_ours` |
+| `game.update` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `install.not_ours`, `install.game_busy` |
+| `game.repair` (1.15, feature `installs`) | `{game: GameId}` | `{job: JobId}` | `library.unknown_game`, `install.not_ours`, `install.game_busy` |
+| `game.uninstall` (1.15, feature `installs`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `install.not_ours`, `install.game_busy`, `saves.game_running`, `saves.unknown_paths`; the job's: the copy's `saves.*`, `launch.pre_snapshot_incomplete`, the engine's `install.*` |
+| `installs.list` (1.15, feature `installs`) | `{}` | `{jobs: InstallJob[], state_seq: u64}` | |
+| `installs.pause` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
+| `installs.resume` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
+| `installs.cancel` (1.15, feature `installs`) | `{job: JobId}` | `{}` | `jobs.unknown_job` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080", from_ms?: u32, release?: bool}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`; 1.12: `from_ms`, `release`, feature `trailer_switch`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32, quality?: string, start_ms?: u32}` (1.9: `length_ms`; 1.10: `quality`; 1.12: `start_ms`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
@@ -538,6 +554,7 @@ type GameSummary = {
   hidden?: bool,               // 1.6: the user hid it from the library (see "Hiding and removing games");
                                // sent only when true, and only to a listing that asked for hidden games
   install_block?: InstallBlock, // 1.14: a game that is not installed has no Download, and why (see "Installing")
+  installed_by?: string,       // 1.15: the install engine of Asobia that installed it (see "Asobia's own downloads")
 }
 type InstallBlock = "later" | "folder_missing" | "unfinished" | "store_missing"   // a value the window does not know: still no Download
 type GameAccount = {
@@ -1441,6 +1458,38 @@ only Epic games get one:
 A daemon before 1.14 never sends it: the window keeps Download, and such a
 daemon answers `library.not_installable` for an Epic game as before.
 
+**Asobia's own downloads** (1.15, feature `installs`; the rules in
+`install.md`). Every store but Steam is downloaded by Asobia itself, through
+an install engine (later legendary, then Asobia's own), never through the
+store's own launcher (the author, 11.12.2026). A game of such a store that is
+not installed (its copy `not_installed`) gets no `install_block` once the
+daemon has an engine for its store; `game.install` then answers `{job}`, and
+the job's progress comes as `install.changed`. Steam stays as above: its
+games are Steam's to download (its DRM needs its client), and the answer is
+`{}`. `folder_missing` and `unfinished` keep their block (never a fresh
+download over files that may be there). This step has no real engine: only
+tests and the window's fake daemon run one (the fake engine), so a real daemon
+still sends `later` for Epic.
+
+- `installs.list` gives the queue: the active jobs and the last few that
+  ended (at most 8), in the order they came, with the `state_seq` it was taken
+  at. `install.changed` carries the whole job each time.
+- `game.update`, `game.repair` and `game.uninstall` go only to the engine that
+  installed the game (`GameSummary.installed_by`); a game its store's own
+  launcher installed is `install.not_ours`.
+- `game.uninstall` takes a copy of the saves first, by the rules of a launch's
+  copy before (`pre_snapshot`): the job's `stage` is `saves`, then `work`. A copy
+  that fails ends the job failed with its error, and the files stay. The window
+  asks the user before it calls it.
+- One job runs per disk; the others are `queued`. While any game runs, every
+  job is `held` and goes on by itself once no game runs (principle 5). A job the
+  user paused (`installs.pause`) stays `paused` until `installs.resume`.
+- A job that ran when the daemon stopped goes on at its next start, from the
+  bytes it had; a paused one stays paused. Cancelling keeps what was downloaded
+  for the next try (the engine's own files).
+- The window's words for each state and error are in `install.md`, "The
+  window".
+
 **Covers.** `GameSummary.cover` is the absolute local path of a picture
 for the card (portrait, 2:3): one the store already keeps on disk (Steam's
 `appcache/librarycache/<appid>/library_600x900.jpg`), later one of the
@@ -1696,6 +1745,7 @@ version is newer.
 |---|---|
 | `job.progress` | `JobProgress` |
 | `library.changed` (1.11, feature `live_library`) | `{}` (only `seq`): the library's games changed without a request, list again |
+| `install.changed` (1.15, feature `installs`) | `InstallJob`: a job of Asobia's downloads changed (state, stage, progress at most 4 times a second) |
 | `game.state` | `{game: GameId, state: PlayState, session?: string, since: Time, playtime_s?: u64, last_played?: Time, copy?: bool}` (1.4: `playtime_s` and `last_played` with `idle` after a session; 1.6: `copy` with the states of a launch, see "Launching") |
 
 ```ts
@@ -1713,6 +1763,15 @@ type JobProgress = {
                                //     Steam Cloud folder left as they are, Steam runs)
                                //   game.launch: LaunchResult (1.4)
   error?: Error,               // only with "failed": the error object above
+}
+type InstallJob = {             // 1.15
+  job: JobId, game: GameId,
+  verb: "install" | "update" | "repair" | "uninstall",
+  state: "queued" | "running" | "paused" | "held" | "done" | "failed" | "cancelled",
+  stage?: "saves" | "work",    // while it runs: the copy of the saves before an uninstall, then the engine
+  done_bytes: u64, total_bytes?: u64,
+  rate_bps?: u64, eta_s?: u64, // measured while it runs
+  error?: Error,               // only with "failed"
 }
 ```
 

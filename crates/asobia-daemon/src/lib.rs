@@ -42,8 +42,8 @@
 //! | `ludusavi` | the ludusavi manifest: downloaded at most once a day into the data folder, read on a thread |
 //! | `ludusavi_index` | the manifest's compact index on disk: the daemon asks it for a game at a time instead of keeping the whole manifest in memory |
 //! | `save_sources` | where saves are when nobody gave rules: Steam Cloud of the last scan, the ludusavi manifest |
-//! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*`, `game.sessions`, `game.about` |
-//! | `install` | `game.install`: `steam://install/<appid>` through the system's link handler |
+//! | `methods` | the protocol methods: `library.list` with paging, `game.install`, `game.trailer`, `settings.*`, `trailers.cache.*`, `game.sessions`, `game.about`, the `installs` methods |
+//! | `install` | `game.install`: Steam's own dialog for a Steam game, else Asobia's own queue (1.15: `game.update`, `game.repair`, `game.uninstall`, `installs.*`, `install.changed`; `docs/spec/install.md`) |
 //! | `launch` | `game.launch`, `jobs.cancel`: the launch pipeline on a thread per game, the providers that launch, where the saves are |
 //! | `trailers` | `game.trailer`: Steam store movies, rate-limited, cached on disk; the trailer cache's size and clearing; `game.about`: the store's text (`trailers/store/about.rs`) |
 //! | `plain_text` | the store's HTML as plain text, bounded (`game.about`) |
@@ -80,7 +80,7 @@ pub mod trust;
 pub use config::{Config, EpicRuns, SteamRuns};
 pub use launch::LaunchWorld;
 pub use quiet::NoQuiet;
-pub use serve::{Outcome, Outside, run, run_until, run_with, run_with_launch};
+pub use serve::{Outcome, Outside, run, run_until, run_with, run_with_installs, run_with_launch};
 
 /// Exit codes of the program.
 pub mod exit {

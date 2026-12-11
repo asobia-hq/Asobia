@@ -19,7 +19,14 @@
 //! | `game.set_hidden` (1.6) | [`library::SetHiddenParams`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.remove` (1.6) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.set_no_saves` (1.6) | [`library::SetNoSavesParams`] | [`NoResult`](crate::method::NoResult) |
-//! | `game.install` (1.1) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
+//! | `game.install` (1.1; 1.15: a job of Asobia's queue) | [`GameRef`] | [`installs::InstallStarted`] |
+//! | `game.update` (1.15) | [`GameRef`] | [`installs::InstallStarted`] |
+//! | `game.repair` (1.15) | [`GameRef`] | [`installs::InstallStarted`] |
+//! | `game.uninstall` (1.15) | [`installs::UninstallParams`] | [`installs::InstallStarted`] |
+//! | `installs.list` (1.15) | [`NoParams`](crate::method::NoParams) | [`installs::InstallsListResult`] |
+//! | `installs.pause` (1.15) | [`jobs::JobRef`] | [`NoResult`](crate::method::NoResult) |
+//! | `installs.resume` (1.15) | [`jobs::JobRef`] | [`NoResult`](crate::method::NoResult) |
+//! | `installs.cancel` (1.15) | [`jobs::JobRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.trailer` (1.1; 1.9: `movie`, `lang`; 1.10: `quality`; 1.12: `from_ms`, `release`) | [`library::GameTrailerParams`] | [`library::GameTrailerResult`] |
 //! | `game.launch` (1.4) | [`launch::GameLaunchParams`] | [`jobs::JobTicket`] |
 //! | `saves.list` | [`GameRef`] | [`saves::SavesListResult`] |
@@ -48,12 +55,14 @@
 //! | `job.progress` | [`events::JobProgress`] |
 //! | `game.state` | [`events::GameStateChanged`] |
 //! | `library.changed` (1.11) | [`events::LibraryChanged`] |
+//! | `install.changed` (1.15) | [`installs::InstallJob`] |
 
 use serde::{Deserialize, Serialize};
 
 pub mod add;
 pub mod events;
 pub mod handshake;
+pub mod installs;
 pub mod jobs;
 pub mod launch;
 pub mod library;
@@ -65,7 +74,7 @@ pub mod tabs;
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion = handshake::ProtocolVersion {
     major: 1,
-    minor: 14,
+    minor: 15,
 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`

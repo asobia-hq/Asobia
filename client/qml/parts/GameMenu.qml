@@ -11,14 +11,16 @@ import Asobia.App
 // them again, and remove a game the user added by hand (the daemon's games file loses it;
 // its save copies stay) - the removal asks first, in the kit's dialog. The three go to the
 // daemon (protocol 1.6, feature `game_actions`); a daemon without them serves no menu at
-// all.
+// all. A game Asobia downloaded itself (protocol 1.15, `installedBy`) also gets "Check
+// files" and "Delete from disk"; the deletion asks first and says what happens to the saves
+// (a copy first, or none when nobody knows where they are).
 Menu {
     id: menu
 
     required property var shell
     required property var backend
     // The game the menu is about: { gameId, name, provider, providerName, protection,
-    // hidden, cover }.
+    // hidden, cover, installed, installedBy }.
     property var game: null
     // The id of the game whose menu is open, "" when it is closed (its card stays lit).
     readonly property string openId: open && game ? game.gameId : ""
@@ -31,6 +33,21 @@ Menu {
     readonly property alias confirmDialog: confirm
     readonly property alias confirmCancel: confirmCancel
     readonly property alias confirmRemove: confirmRemove
+    // The question before "Delete from disk".
+    readonly property alias uninstallDialog: uninstallConfirm
+    readonly property alias uninstallCancel: uninstallCancel
+    readonly property alias uninstallDelete: uninstallDelete
+    // Asobia downloaded the game itself and it is on the disk: it may check or delete it.
+    readonly property bool ours: game !== null && game.installed === true && (game.installedBy || "") !== ""
+    // What each item does, in the order shown (`items`).
+    readonly property var actions: {
+        const list = ["hide", "no_saves"]
+        if (menu.ours)
+            list.push("repair", "uninstall")
+        if (menu.game && menu.game.provider === "manual")
+            list.push("remove")
+        return list
+    }
 
     //% "Game menu"
     name: qsTrId("game.menu")
@@ -51,6 +68,19 @@ Menu {
                     ? { label: qsTrId("game.menu.copy_saves"), icon: "save" }
                     //% "Don't copy saves"
                     : { label: qsTrId("game.menu.skip_saves"), icon: "save_off" })
+        // A game Asobia downloaded itself: its files can be checked, or deleted (below the
+        // divider, with the removal).
+        if (menu.ours) {
+            //% "Check files"
+            items.push({ label: qsTrId("game.menu.check_files"), icon: "check" })
+            items.push({
+                //% "Delete from disk"
+                label: qsTrId("game.menu.uninstall"),
+                icon: "delete",
+                danger: true,
+                group: "remove"
+            })
+        }
         // Only a game added by hand can be removed: a store's game comes from the store.
         // It stands apart, below a divider.
         if (menu.game.provider === "manual")
@@ -149,7 +179,9 @@ Menu {
             providerName: card.providerName,
             protection: card.protection,
             hidden: card.hidden,
-            cover: card.cover
+            cover: card.cover,
+            installed: card.installed,
+            installedBy: menu.shell.installedBy(card.gameId)
         }
         const at = card.mapToItem(menu, x === undefined ? 0 : x, y === undefined ? 0 : y)
         menu.show(at.x, at.y)
@@ -158,12 +190,23 @@ Menu {
     onTriggered: index => {
         if (!menu.game)
             return
-        if (index === menu.hideIndex)
+        switch (menu.actions[index]) {
+        case "hide":
             backend.setHidden(menu.game.gameId, !menu.game.hidden)
-        else if (index === menu.noSavesIndex)
+            break
+        case "no_saves":
             backend.setNoSaves(menu.game.gameId, menu.game.protection !== "off")
-        else if (index === menu.removeIndex)
+            break
+        case "repair":
+            menu.shell.repair(menu.game)
+            break
+        case "uninstall":
+            uninstallConfirm.open = true
+            break
+        case "remove":
             confirm.open = true
+            break
+        }
     }
 
     // A failed action says why in words (the snackbar); the menu may be closed by then.
@@ -217,6 +260,61 @@ Menu {
                         confirm.open = false
                         if (menu.game)
                             backend.removeGame(menu.game.gameId)
+                    }
+                }
+            }
+        }
+        onDismissed: open = false
+    }
+    // The question before "Delete from disk" (Asobia's own downloads, protocol 1.15). It says
+    // what happens to the saves: a copy first; none when nobody knows where they are (the
+    // daemon is then told to go on without one); none needed for a game that keeps no saves.
+    ModalDialog {
+        id: uninstallConfirm
+        parent: menu.parent
+        anchors.fill: parent
+        returnFocus: menu.returnFocus
+        readonly property string protection: menu.game ? menu.game.protection : ""
+        //% "Delete “%1” from the disk?"
+        title: menu.game ? qsTrId("game.uninstall_confirm.title").arg(menu.game.name) : ""
+        M3Text {
+            width: parent ? parent.width : 0
+            role: "bodyLarge"
+            wrapMode: Text.Wrap
+            text: uninstallConfirm.protection === "unknown_paths"
+                  //% "I don't know where this game keeps its saves, so I won't make a copy. Its files will be gone for good."
+                  ? qsTrId("game.uninstall_confirm.body_unknown")
+                  : uninstallConfirm.protection === "off"
+                  //% "This game keeps no saves, so I'll just delete its files."
+                  ? qsTrId("game.uninstall_confirm.body_off")
+                  //% "First I'll make a copy of its saves, then delete the game's files. The copy stays in Asobia."
+                  : qsTrId("game.uninstall_confirm.body")
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
+        footer: Item {
+            width: parent ? parent.width : 0
+            height: 40
+            Row {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+                Button {
+                    id: uninstallCancel
+                    variant: "text"
+                    //% "Cancel"
+                    label: qsTrId("game.uninstall_confirm.cancel")
+                    onClicked: uninstallConfirm.open = false
+                }
+                Button {
+                    id: uninstallDelete
+                    variant: "filled"
+                    //% "Delete"
+                    label: qsTrId("game.uninstall_confirm.delete")
+                    onClicked: {
+                        uninstallConfirm.open = false
+                        if (menu.game)
+                            menu.shell.uninstall(menu.game, uninstallConfirm.protection === "unknown_paths" ? "skip" : "required")
                     }
                 }
             }

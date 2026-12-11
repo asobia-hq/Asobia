@@ -133,6 +133,10 @@ impl InstallEngine for FakeEngine {
         &self.id
     }
 
+    fn stores(&self) -> Vec<String> {
+        self.providers.clone()
+    }
+
     fn can(&self, target: &Target, _verb: Verb) -> bool {
         self.providers.contains(&target.provider)
     }

@@ -74,6 +74,7 @@ use crate::library::Library;
 use crate::log::Log;
 use crate::trust::TrustedRoots;
 
+pub use copies::UninstallCopy;
 pub use home::locate;
 pub use providers::Providers;
 

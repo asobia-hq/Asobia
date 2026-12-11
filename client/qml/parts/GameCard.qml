@@ -57,6 +57,7 @@ Item {
     readonly property real shownScale: resize.value * fluidScale
     readonly property Item coverArt: coverLoader.item
     readonly property alias previewItem: preview
+    readonly property alias jobBar: jobBar
 
     // ---- trailer preview: once the card has been lit for Theme.trailerDelay (skimming the
     // grid starts nothing), until it goes dark. Off in the Feather mode and with reduced
@@ -80,7 +81,12 @@ Item {
     // menu plainly belongs to it; it plays no trailer and shows no play button meanwhile.
     readonly property bool menuOpen: shell.gameMenu.openId === gameId
     readonly property bool lit: active || menuOpen
-    readonly property string fact: hidden
+    // Asobia's own download of the game while it is on its way (protocol 1.15), else null:
+    // the line under the title says what happens, and a bar on the cover how far.
+    readonly property var job: shell ? shell.jobOf(gameId) : null
+    readonly property string fact: job !== null
+                                   ? Format.jobState(job)
+                                   : hidden
                                    //% "Hidden"
                                    ? qsTrId("card.hidden")
                                    : playtime > 0
@@ -421,6 +427,18 @@ Item {
                 source: card.trailer
                 radius: corner.value
                 active: card.previewing
+            }
+            // How far its download is (Asobia's own, protocol 1.15).
+            DownloadBar {
+                id: jobBar
+                visible: card.job !== null
+                z: 2
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: Theme.space150
+                progress: Format.jobProgress(card.job)
+                waiting: card.job !== null && card.job.state !== "running"
             }
 
             // Quick play: a circle that pops in, then morphs into a cookie under the pointer.

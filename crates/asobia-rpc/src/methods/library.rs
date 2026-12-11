@@ -196,6 +196,12 @@ pub struct GameSummary {
     /// installed, or Download is offered as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_block: Option<InstallBlock>,
+    /// The install engine of Asobia that installed the game (protocol 1.15, feature
+    /// `installs`), such as `legendary`: only it updates, repairs and removes the game, and
+    /// the menu offers "Uninstall" only then. `None` (or missing): no engine of Asobia
+    /// installed it (its store's own launcher did, or it is not installed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_by: Option<String>,
 }
 
 /// Why a game that is not installed has no Download (protocol 1.14).
@@ -268,16 +274,19 @@ impl std::fmt::Debug for GameAccount {
     }
 }
 
-/// Opens the store's own download of a game that is not installed
-/// (protocol 1.1, feature `install`). For Steam: `steam://install/<appid>`,
-/// which starts the Steam client if it does not run and shows its install
-/// dialog. The window calls it only when the user presses Download.
+/// Downloads a game that is not installed (protocol 1.1, feature `install`). For Steam:
+/// `steam://install/<appid>`, which starts the Steam client if it does not run and shows
+/// its install dialog (Steam's games are Steam's to download). From 1.15 (feature
+/// `installs`), a game of a store Asobia downloads itself gets a job of Asobia's queue
+/// instead (`docs/spec/install.md`), and the answer names it. The window calls it only
+/// when the user presses Download.
 pub struct GameInstall;
 
 impl Method for GameInstall {
     const NAME: &'static str = "game.install";
     type Params = GameRef;
-    type Result = crate::method::NoResult;
+    /// `{}` before 1.15 and for a store's own dialog; `{job}` for a job of the queue.
+    type Result = super::installs::InstallStarted;
 }
 
 /// Opens the game's install folder in the system's file manager (protocol 1.7, feature

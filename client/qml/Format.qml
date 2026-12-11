@@ -89,6 +89,131 @@ QtObject {
         return qsTrId("game.install_other")
     }
 
+    // ---- Asobia's own downloads (protocol 1.15, docs/spec/install.md, "The window"). A job is
+    // the window's JSON row: { job, game, verb, state, stage, done, total, rate, eta, error }.
+
+    // How far a job is, 0..1; -1 while the size is not known.
+    function jobProgress(job) {
+        if (!job || !(job.total > 0))
+            return -1
+        return Math.max(0, Math.min(1, job.done / job.total))
+    }
+    // "34%"
+    function percent(fraction) {
+        //% "%1%"
+        return qsTrId("format.percent").arg(Math.floor(Math.max(0, Math.min(1, fraction)) * 100))
+    }
+    // Seconds left as "less than a minute", "12 min left", "2.5 h left".
+    function timeLeft(seconds) {
+        if (seconds < 0)
+            return ""
+        if (seconds < 60)
+            //% "less than a minute left"
+            return qsTrId("install.left_moment")
+        //% "%1 left"
+        return qsTrId("install.left").arg(playtime(seconds))
+    }
+    // What a job does now, short (the card's line, the queue's pill): "Downloading · 34%",
+    // "In the queue", "Paused while you play".
+    function jobState(job) {
+        if (!job)
+            return ""
+        switch (job.state) {
+        //% "In the queue"
+        case "queued": return qsTrId("install.state.queued")
+        //% "Paused"
+        case "paused": return qsTrId("install.state.paused")
+        //% "Paused while you play"
+        case "held": return qsTrId("install.state.held")
+        //% "Didn't work"
+        case "failed": return qsTrId("install.state.failed")
+        case "running": break
+        default: return ""
+        }
+        if (job.stage === "saves")
+            //% "Copying the saves first"
+            return qsTrId("install.state.saves")
+        const p = jobProgress(job)
+        const along = p >= 0 ? " · " + percent(p) : ""
+        switch (job.verb) {
+        //% "Updating"
+        case "update": return qsTrId("install.state.updating") + along
+        //% "Checking files"
+        case "repair": return qsTrId("install.state.repairing") + along
+        //% "Deleting from the disk"
+        case "uninstall": return qsTrId("install.state.removing")
+        }
+        //% "Downloading"
+        return qsTrId("install.state.downloading") + along
+    }
+    // The longer line of a running job: "1.2 GB of 3.4 GB · 18 MB/s · 12 min left".
+    function jobDetail(job) {
+        if (!job || job.state !== "running" || job.stage === "saves" || job.verb === "uninstall")
+            return ""
+        const parts = []
+        if (job.total > 0)
+            //% "%1 of %2"
+            parts.push(qsTrId("install.of").arg(bytes(job.done)).arg(bytes(job.total)))
+        if (job.rate > 0)
+            //% "%1/s"
+            parts.push(qsTrId("format.per_second").arg(bytes(job.rate)))
+        if (job.eta >= 0)
+            parts.push(timeLeft(job.eta))
+        return parts.join(" · ")
+    }
+    // A job that ended, said in the snackbar: done, cancelled, or why it failed. `name` is the
+    // game's title.
+    function jobEnded(job, name) {
+        if (!job)
+            return ""
+        if (job.state === "cancelled" && job.verb === "uninstall")
+            //% "I didn't delete “%1”: it stays on the disk."
+            return qsTrId("install.cancelled_uninstall").arg(name)
+        if (job.state === "cancelled")
+            //% "I stopped “%1”. What's downloaded stays for next time."
+            return qsTrId("install.cancelled").arg(name)
+        if (job.state === "failed")
+            return installError(job.error, name)
+        if (job.state !== "done")
+            return ""
+        switch (job.verb) {
+        //% "“%1” is up to date."
+        case "update": return qsTrId("install.done.update").arg(name)
+        //% "The files of “%1” are in order."
+        case "repair": return qsTrId("install.done.repair").arg(name)
+        //% "“%1” is off the disk."
+        case "uninstall": return qsTrId("install.done.uninstall").arg(name)
+        }
+        //% "“%1” is downloaded. Have fun!"
+        return qsTrId("install.done.install").arg(name)
+    }
+    // Why a job (or the call that asked for it) did not work. The copy of the saves before an
+    // uninstall says it kept the game.
+    function installError(kind, name) {
+        switch (kind) {
+        //% "There isn't enough room on the disk for “%1”."
+        case "install.no_space": return qsTrId("install.error.no_space").arg(name)
+        //% "I can't write to the game's folder."
+        case "install.cannot_write": return qsTrId("install.error.cannot_write")
+        //% "The store doesn't answer. Try again a bit later."
+        case "install.unreachable": return qsTrId("install.error.unreachable")
+        //% "Something went wrong with “%1”. Try again."
+        case "install.failed": return qsTrId("install.error.failed").arg(name)
+        //% "This game was installed by its store's own app, so remove or fix it there."
+        case "install.not_ours": return qsTrId("install.error.not_ours")
+        //% "I'm already busy with this game. Wait until I finish."
+        case "install.game_busy": return qsTrId("install.error.game_busy")
+        //% "The game is running. Close it first, then try again."
+        case "saves.game_running": return qsTrId("install.error.game_running")
+        //% "I don't know where this game keeps its saves, so I didn't delete it."
+        case "saves.unknown_paths": return qsTrId("install.error.unknown_paths")
+        }
+        if (kind.startsWith("saves.") || kind === "launch.pre_snapshot_incomplete")
+            //% "I couldn't copy all the saves, so I left the game on the disk."
+            return qsTrId("install.error.saves")
+        return errorKind(kind)
+    }
+
     // A size in bytes as "0 MB", "312 MB", "1.4 GB" (the trailer cache).
     function bytes(n) {
         if (!n || n <= 0)

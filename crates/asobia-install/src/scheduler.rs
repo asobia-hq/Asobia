@@ -91,6 +91,8 @@ struct Meter {
     last_save: Instant,
     window_start: Instant,
     window_bytes: u64,
+    /// Progress came that was not passed on yet (it came too soon after the last).
+    pending: bool,
 }
 
 impl Scheduler {
@@ -123,6 +125,14 @@ impl Scheduler {
             .iter()
             .map(|e| e.id().to_owned())
             .collect()
+    }
+
+    /// The providers some engine downloads the games of.
+    pub fn stores(&self) -> Vec<String> {
+        let mut stores: Vec<String> = self.inner.engines.iter().flat_map(|e| e.stores()).collect();
+        stores.sort();
+        stores.dedup();
+        stores
     }
 
     /// The first engine that can do `verb` for this game, and the disk it would use.
@@ -350,6 +360,7 @@ fn run_steps(inner: &Arc<Inner>, id: &JobId) -> End {
             last_save: now,
             window_start: now,
             window_bytes: job.done_bytes,
+            pending: false,
         },
     );
     let work = Work {
@@ -399,6 +410,7 @@ impl Control for JobControl {
             if emit {
                 meter.last_emit = now;
             }
+            meter.pending = !emit;
             let save = now.duration_since(meter.last_save) >= timing.save_every;
             if save {
                 meter.last_save = now;
@@ -419,7 +431,27 @@ impl Control for JobControl {
     }
 
     fn stop(&self) -> Option<Stop> {
+        // The last progress before a long wait (a slow server, a held step) still reaches
+        // the window: engines ask this often, and it passes on what was held back.
+        let flush = {
+            let mut meters = self.inner.meters();
+            match meters.get_mut(&self.id) {
+                Some(meter)
+                    if meter.pending
+                        && meter.last_emit.elapsed() >= self.inner.timing.progress_every =>
+                {
+                    meter.pending = false;
+                    meter.last_emit = Instant::now();
+                    true
+                }
+                _ => false,
+            }
+        };
         let queue = self.inner.lock();
+        if flush {
+            self.inner
+                .announce(&queue, std::slice::from_ref(&self.id), false);
+        }
         match queue.get(&self.id) {
             Some(job) if job.phase == Phase::Running => job.stopping,
             // Gone or no longer running: nothing to do here any more.

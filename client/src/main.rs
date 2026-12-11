@@ -32,12 +32,14 @@ mod cover_seed;
 mod daemon_link;
 mod fake_add;
 mod fake_daemon;
+mod fake_install;
 mod fake_launch;
 mod fake_media;
 mod fake_saves;
 mod fake_stream;
 mod fake_tabs;
 mod hero_shade;
+mod install_link;
 mod launch_link;
 mod library_rows;
 #[cfg(feature = "qml-live")]

@@ -135,6 +135,10 @@ FocusScope {
     // "other"; "" when Download is offered. The button is then off and a line under it says why.
     readonly property string installBlock: game && shell && !installed ? shell.installBlockOf(game.gameId) : ""
     readonly property alias installNote: installNote
+    // Asobia's own download of the game while it is on its way (protocol 1.15), else null: the
+    // block of the job (what happens, how far, pause and cancel) stands where Play is.
+    readonly property var job: game && shell ? shell.jobOf(game.gameId) : null
+    readonly property alias jobBlock: jobBlock
     // What the daemon does with the game now ("idle", "launching", "running", "exiting"),
     // and its play time and last play as the latest session left them (the shell's news).
     readonly property string playState: game ? shell.playStateOf(game.gameId) : "idle"
@@ -1100,6 +1104,7 @@ FocusScope {
 
                             Button {
                                 id: playButton
+                                visible: detail.job === null
                                 size: "medium"
                                 variant: "filled"
                                 icon: Format.playIcon(detail.playState, detail.installed)
@@ -1113,6 +1118,71 @@ FocusScope {
                             // No saves or mods button here (the author, 03.12.2026): the saves have
                             // their own tab under the hero, mods come later. The folder stays, for a
                             // game that is installed: a game that is not has no folder to show.
+                            // A download on its way (Asobia's own): what it does, how far, its
+                            // pause (or go on) and cancel.
+                            Row {
+                                id: jobBlock
+                                visible: detail.job !== null
+                                spacing: Theme.space150
+                                readonly property bool canPause: detail.job !== null
+                                                                 && (detail.job.state === "queued" || detail.job.state === "running"
+                                                                     || detail.job.state === "held")
+                                readonly property alias pauseButton: jobPause
+                                readonly property alias cancelButton: jobCancel
+                                readonly property alias stateText: jobState
+                                Column {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.min(Theme.downloadsWidth, page.infoW - 2 * (Theme.space700 + Theme.space150))
+                                    spacing: Theme.space75
+                                    M3Text {
+                                        id: jobState
+                                        width: parent.width
+                                        role: "titleMedium"
+                                        color: page.onArt
+                                        elide: Text.ElideRight
+                                        text: Format.jobState(detail.job)
+                                        Accessible.role: Accessible.StaticText
+                                        Accessible.name: text
+                                    }
+                                    DownloadBar {
+                                        width: parent.width
+                                        progress: Format.jobProgress(detail.job)
+                                        waiting: detail.job !== null && detail.job.state !== "running"
+                                        label: jobState.text
+                                    }
+                                    M3Text {
+                                        width: parent.width
+                                        visible: text !== ""
+                                        role: "bodyMedium"
+                                        color: page.onArtQuiet
+                                        elide: Text.ElideRight
+                                        text: Format.jobDetail(detail.job)
+                                    }
+                                }
+                                IconButton {
+                                    id: jobPause
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    size: 56
+                                    variant: "tonal"
+                                    icon: jobBlock.canPause ? "pause" : "play_arrow"
+                                    tip: jobBlock.canPause
+                                         //% "Pause"
+                                         ? qsTrId("downloads.pause")
+                                         //% "Go on"
+                                         : qsTrId("downloads.resume")
+                                    onClicked: if (detail.job) detail.shell.controlJob(jobBlock.canPause ? "pause" : "resume", detail.job.job)
+                                }
+                                IconButton {
+                                    id: jobCancel
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    size: 56
+                                    variant: "tonal"
+                                    icon: "close"
+                                    //% "Cancel"
+                                    tip: qsTrId("downloads.cancel")
+                                    onClicked: if (detail.job) detail.shell.controlJob("cancel", detail.job.job)
+                                }
+                            }
                             IconButton {
                                 id: folderButton
                                 visible: detail.shell.installedNow(detail.game)

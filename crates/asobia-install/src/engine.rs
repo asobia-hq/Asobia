@@ -42,6 +42,10 @@ pub trait InstallEngine: Send + Sync {
     /// A stable short id, such as `legendary`: it names the owner of what it installed.
     fn id(&self) -> &str;
 
+    /// The providers whose games it downloads, such as `epic`: their games that are not
+    /// installed get Download in the window.
+    fn stores(&self) -> Vec<String>;
+
     /// Whether it can do `verb` for this game at all (its store, its kind).
     fn can(&self, target: &Target, verb: Verb) -> bool;
 

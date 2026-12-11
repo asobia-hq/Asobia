@@ -27,7 +27,7 @@ Item {
     required property var backend
 
     readonly property string fake: backend.env("ASOBIA_FAKE")
-    // The eight ordinary games of the fake daemon (src/fake_daemon.rs), with their ids. Never
+    // The eleven ordinary games of the fake daemon (src/fake_daemon.rs), with their ids. Never
     // with a real daemon (ASOBIA_DAEMON=real): these checks press Download, and a real daemon
     // would open the store's download.
     readonly property bool ordinary: backend.serverName === "asobia-fake-daemon"
@@ -156,6 +156,11 @@ Item {
     // Adding a game of one's own, before that.
     SmokeAddGame {
         id: addGameWalk
+        smoke: smoke
+    }
+    // Asobia's own downloads, after adding a game.
+    SmokeInstalls {
+        id: installsWalk
         smoke: smoke
     }
     // ASOBIA_PROBE=covers: covers at every screen scale, on the GPU.
@@ -1039,7 +1044,8 @@ Item {
             if (smoke.ordinary)
                 tabsProbe.start()
             if (smoke.fake === "hostile")
-                smoke.check("duplicate id dropped: " + b.total, b.total === 14)
+                // The eleven ordinary games and the hostile ones, one duplicate fewer.
+                smoke.check("duplicate id dropped: " + b.total, b.total === 15)
             if (smoke.fake === "big") {
                 const want = parseInt(b.env("ASOBIA_FAKE_GAMES") || "30000")
                 smoke.check("big library complete: " + b.total, b.total === want)
@@ -4022,6 +4028,8 @@ import Asobia.App
                 // Adding a game of one's own (SmokeAddGame.qml), then the settings page last
                 // (SmokeSettings.qml): it finishes the test.
                 () => { addGameWalk.begin(() => extra.next()); return "wait" },
+                // Asobia's own downloads with the fake engine (SmokeInstalls.qml).
+                () => { installsWalk.begin(() => extra.next()); return "wait" },
                 // The Saves page (SmokeSaves.qml).
                 () => { savesWalk.begin(() => extra.next()); return "wait" },
                 // The settings over the screen and the rail around a game page (SmokeOverlay.qml).

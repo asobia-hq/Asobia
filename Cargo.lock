@@ -82,6 +82,7 @@ version = "0.1.0"
 dependencies = [
  "asobia-api",
  "asobia-core",
+ "asobia-install",
  "asobia-launch-host",
  "asobia-net",
  "asobia-platform",

@@ -1927,5 +1927,177 @@
             <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
             <translation>Пока шла подготовка к запуску, игра «%1» изменилась в своём магазине (обновилась или переехала, например). Нажми «Играть» ещё раз.</translation>
         </message>
+        <message id="format.percent">
+            <source>%1%</source>
+            <translation>%1 %</translation>
+        </message>
+        <message id="install.left_moment">
+            <source>less than a minute left</source>
+            <translation>осталось меньше минуты</translation>
+        </message>
+        <message id="install.left">
+            <source>%1 left</source>
+            <translation>ещё %1</translation>
+        </message>
+        <message id="install.state.queued">
+            <source>In the queue</source>
+            <translation>В очереди</translation>
+        </message>
+        <message id="install.state.paused">
+            <source>Paused</source>
+            <translation>На паузе</translation>
+        </message>
+        <message id="install.state.held">
+            <source>Paused while you play</source>
+            <translation>Пауза, пока ты играешь</translation>
+        </message>
+        <message id="install.state.failed">
+            <source>Didn't work</source>
+            <translation>Не получилось</translation>
+        </message>
+        <message id="install.state.saves">
+            <source>Copying the saves first</source>
+            <translation>Сначала копирую сохранения</translation>
+        </message>
+        <message id="install.state.updating">
+            <source>Updating</source>
+            <translation>Обновляю</translation>
+        </message>
+        <message id="install.state.repairing">
+            <source>Checking files</source>
+            <translation>Проверяю файлы</translation>
+        </message>
+        <message id="install.state.removing">
+            <source>Deleting from the disk</source>
+            <translation>Удаляю с диска</translation>
+        </message>
+        <message id="install.state.downloading">
+            <source>Downloading</source>
+            <translation>Качаю</translation>
+        </message>
+        <message id="install.of">
+            <source>%1 of %2</source>
+            <translation>%1 из %2</translation>
+        </message>
+        <message id="format.per_second">
+            <source>%1/s</source>
+            <translation>%1/с</translation>
+        </message>
+        <message id="install.cancelled_uninstall">
+            <source>I didn't delete “%1”: it stays on the disk.</source>
+            <translation>Удаление «%1» отменено, игра осталась на диске.</translation>
+        </message>
+        <message id="install.cancelled">
+            <source>I stopped “%1”. What's downloaded stays for next time.</source>
+            <translation>Загрузка «%1» остановлена. Скачанное останется до следующего раза.</translation>
+        </message>
+        <message id="install.done.update">
+            <source>“%1” is up to date.</source>
+            <translation>Игра «%1» обновлена.</translation>
+        </message>
+        <message id="install.done.repair">
+            <source>The files of “%1” are in order.</source>
+            <translation>Файлы «%1» в порядке.</translation>
+        </message>
+        <message id="install.done.uninstall">
+            <source>“%1” is off the disk.</source>
+            <translation>Игра «%1» удалена с диска.</translation>
+        </message>
+        <message id="install.done.install">
+            <source>“%1” is downloaded. Have fun!</source>
+            <translation>Игра «%1» скачана. Можно играть!</translation>
+        </message>
+        <message id="install.error.no_space">
+            <source>There isn't enough room on the disk for “%1”.</source>
+            <translation>Для «%1» не хватает места на диске.</translation>
+        </message>
+        <message id="install.error.cannot_write">
+            <source>I can't write to the game's folder.</source>
+            <translation>Не могу записывать в папку игры.</translation>
+        </message>
+        <message id="install.error.unreachable">
+            <source>The store doesn't answer. Try again a bit later.</source>
+            <translation>Магазин не отвечает. Попробуй чуть позже.</translation>
+        </message>
+        <message id="install.error.failed">
+            <source>Something went wrong with “%1”. Try again.</source>
+            <translation>С «%1» что-то пошло не так. Попробуй ещё раз.</translation>
+        </message>
+        <message id="install.error.not_ours">
+            <source>This game was installed by its store's own app, so remove or fix it there.</source>
+            <translation>Эту игру ставило приложение её магазина: удалить или проверить её можно там.</translation>
+        </message>
+        <message id="install.error.game_busy">
+            <source>I'm already busy with this game. Wait until I finish.</source>
+            <translation>С этой игрой у меня уже есть дело. Дождись, пока закончу.</translation>
+        </message>
+        <message id="install.error.game_running">
+            <source>The game is running. Close it first, then try again.</source>
+            <translation>Игра запущена. Закрой её и попробуй снова.</translation>
+        </message>
+        <message id="install.error.unknown_paths">
+            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
+            <translation>Не знаю, где сохранения этой игры, поэтому её не удаляю.</translation>
+        </message>
+        <message id="install.error.saves">
+            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
+            <translation>Не получилось скопировать все сохранения, поэтому игра осталась на диске.</translation>
+        </message>
+        <message id="shell.queued">
+            <source>“%1” is in the downloads</source>
+            <translation>«%1» в загрузках</translation>
+        </message>
+        <message id="downloads.pause">
+            <source>Pause</source>
+            <translation>Пауза</translation>
+        </message>
+        <message id="downloads.resume">
+            <source>Go on</source>
+            <translation>Продолжить</translation>
+        </message>
+        <message id="downloads.cancel">
+            <source>Cancel</source>
+            <translation>Отменить</translation>
+        </message>
+        <message id="game.menu.check_files">
+            <source>Check files</source>
+            <translation>Проверить файлы</translation>
+        </message>
+        <message id="game.menu.uninstall">
+            <source>Delete from disk</source>
+            <translation>Удалить с диска</translation>
+        </message>
+        <message id="game.uninstall_confirm.title">
+            <source>Delete “%1” from the disk?</source>
+            <translation>Удалить «%1» с диска?</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_unknown">
+            <source>I don't know where this game keeps its saves, so I won't make a copy. Its files will be gone for good.</source>
+            <translation>Не знаю, где сохранения этой игры, поэтому копию не сделаю. Файлы удалятся насовсем.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_off">
+            <source>This game keeps no saves, so I'll just delete its files.</source>
+            <translation>У этой игры нет сохранений, поэтому просто удалю её файлы.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body">
+            <source>First I'll make a copy of its saves, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>Сначала сделаю копию сохранений, потом удалю файлы игры. Копия останется в Asobia.</translation>
+        </message>
+        <message id="game.uninstall_confirm.cancel">
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete">
+            <source>Delete</source>
+            <translation>Удалить</translation>
+        </message>
+        <message id="downloads.count">
+            <source>Downloads · %1</source>
+            <translation>Загрузки · %1</translation>
+        </message>
+        <message id="downloads.title">
+            <source>Downloads</source>
+            <translation>Загрузки</translation>
+        </message>
     </context>
 </TS>

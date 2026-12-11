@@ -118,6 +118,22 @@ Window {
     // { state, playtime, lastPlayed } (-1: not told). The card has it from its row too.
     property var playNews: ({})
     readonly property alias launchSheet: launchSheet
+    // ---- Asobia's own downloads (protocol 1.15, docs/spec/install.md, "The window"): the
+    // queue's jobs as the backend keeps them ({ job, game, verb, state, stage, done, total,
+    // rate, eta, error }), the ones on their way, and the list at the bottom trailing corner
+    // (parts/Downloads.qml).
+    readonly property var installJobs: {
+        try {
+            const jobs = JSON.parse(appBackend.installJobs)
+            return Array.isArray(jobs) ? jobs : []
+        } catch (e) {
+            return []
+        }
+    }
+    readonly property var activeJobs: installJobs.filter(j => app.jobActive(j))
+    readonly property alias downloads: downloads
+    // The state each job had when last seen: a job that ends is told once in the snackbar.
+    property var jobsSeen: ({})
     // The Saves page (pages/Saves.qml), the rail's second destination.
     readonly property alias savesPage: savesPage
     // The screenshot viewer over the window (parts/MediaViewer.qml), opened by the game
@@ -201,7 +217,23 @@ Window {
             detail.lastSnapshot = lastSnapshot
             detail.detailsKnown = true
         }
-        onInstallFinished: (id, errorKind) => {
+        // Download was pressed: a job of Asobia's queue took it (protocol 1.15), or the
+        // store's own download opened (Steam), or it was refused.
+        onInstallFinished: (id, errorKind, job) => {
+            const name = appBackend.gameName(id)
+            if (errorKind !== "")
+                app.notify(Format.installError(errorKind, name), "info")
+            else if (job !== "")
+                //% "“%1” is in the downloads"
+                app.notify(qsTrId("shell.queued").arg(name), "download")
+        }
+        // "Delete from disk" or "Check files" was refused at once; once taken, the job's news
+        // come as installJobs.
+        onInstallActed: (id, verb, errorKind) => {
+            if (errorKind !== "")
+                app.notify(Format.installError(errorKind, appBackend.gameName(id)), "info")
+        }
+        onInstallControlled: (job, action, errorKind) => {
             if (errorKind !== "")
                 app.notify(Format.errorKind(errorKind), "info")
         }
@@ -851,10 +883,71 @@ Window {
             notify(qsTrId("shell.no_install").arg(game.name), "download")
             return
         }
+        // On its way already: the downloads list shows it.
+        if (jobOf(game.gameId) !== null) {
+            downloads.openList(Theme.keyboard)
+            return
+        }
         appBackend.install(game.gameId)
-        //% "Opening the download of “%1” in its store"
-        notify(qsTrId("shell.installing").arg(game.name), "download")
+        // A store's own download says so at once; Asobia's queue answers with the job
+        // (onInstallFinished).
+        if (!appBackend.canQueue || appBackend.gameProvider(game.gameId) === "steam")
+            //% "Opening the download of “%1” in its store"
+            notify(qsTrId("shell.installing").arg(game.name), "download")
     }
+    // ---- Asobia's own downloads (protocol 1.15)
+    function jobActive(job) {
+        return job !== null && job !== undefined
+               && (job.state === "queued" || job.state === "running" || job.state === "paused" || job.state === "held")
+    }
+    // The game's job that is on its way, or null.
+    function jobOf(id) {
+        for (let i = 0; i < activeJobs.length; i++) {
+            if (activeJobs[i].game === id)
+                return activeJobs[i]
+        }
+        return null
+    }
+    // The engine of Asobia that installed the game ("" for none): only then can Asobia check
+    // its files or delete it.
+    function installedBy(id) {
+        appBackend.libraryRevision
+        return appBackend.installedByOf(id)
+    }
+    function gameName(id) {
+        return appBackend.gameName(id)
+    }
+    // Pause, go on, cancel (parts/Downloads.qml, the game page).
+    function controlJob(action, job) {
+        appBackend.installControl(action, job)
+    }
+    // "Check files" (game.repair) of a game Asobia installed.
+    function repair(game) {
+        if (game)
+            appBackend.installAct("repair", game.gameId, "required")
+    }
+    // "Delete from disk" (game.uninstall), after the user said yes (parts/GameMenu.qml):
+    // `policy` is the copy of the saves before it (required, or skip when nobody knows where
+    // the saves are).
+    function uninstall(game, policy) {
+        if (game)
+            appBackend.installAct("uninstall", game.gameId, policy)
+    }
+    onInstallJobsChanged: {
+        const seen = {}
+        for (const job of installJobs) {
+            const before = jobsSeen[job.job]
+            seen[job.job] = job.state
+            // Only a job seen on its way and now over is told (not the ended ones of a list).
+            if (before !== undefined && before !== job.state && !jobActive(job) && jobActive({ state: before })) {
+                const text = Format.jobEnded(job, appBackend.gameName(job.game))
+                if (text !== "")
+                    notify(text, job.state === "done" ? "download_done" : "info")
+            }
+        }
+        jobsSeen = seen
+    }
+
     // Why a game that is not installed has no Download (protocol 1.14), as the library's row
     // the last load left says: "" when Download is offered (also for an unknown game).
     function installBlockOf(id) {
@@ -1334,6 +1427,18 @@ Window {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: Theme.space300
                 z: 60
+            }
+            // Asobia's own downloads on their way: a button at the bottom trailing corner and
+            // the list it opens (parts/Downloads.qml).
+            Downloads {
+                id: downloads
+                anchors.right: parent.right
+                anchors.rightMargin: pane.side
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Theme.space300
+                z: 61
+                shell: app
+                jobs: app.activeJobs
             }
             Spring {
                 id: snackRoom

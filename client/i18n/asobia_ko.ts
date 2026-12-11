@@ -1888,5 +1888,177 @@
             <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
             <translation>준비하는 동안 스토어에서 "%1"이(가) 바뀌었어요(업데이트나 이동 등). 다시 플레이를 눌러 주세요.</translation>
         </message>
+        <message id="format.percent">
+            <source>%1%</source>
+            <translation>%1%</translation>
+        </message>
+        <message id="install.left_moment">
+            <source>less than a minute left</source>
+            <translation>1분도 안 남았어요</translation>
+        </message>
+        <message id="install.left">
+            <source>%1 left</source>
+            <translation>%1 남음</translation>
+        </message>
+        <message id="install.state.queued">
+            <source>In the queue</source>
+            <translation>대기 중</translation>
+        </message>
+        <message id="install.state.paused">
+            <source>Paused</source>
+            <translation>일시정지됨</translation>
+        </message>
+        <message id="install.state.held">
+            <source>Paused while you play</source>
+            <translation>플레이하는 동안 일시정지</translation>
+        </message>
+        <message id="install.state.failed">
+            <source>Didn't work</source>
+            <translation>실패했어요</translation>
+        </message>
+        <message id="install.state.saves">
+            <source>Copying the saves first</source>
+            <translation>먼저 세이브 데이터를 복사하는 중</translation>
+        </message>
+        <message id="install.state.updating">
+            <source>Updating</source>
+            <translation>업데이트 중</translation>
+        </message>
+        <message id="install.state.repairing">
+            <source>Checking files</source>
+            <translation>파일 확인 중</translation>
+        </message>
+        <message id="install.state.removing">
+            <source>Deleting from the disk</source>
+            <translation>디스크에서 삭제 중</translation>
+        </message>
+        <message id="install.state.downloading">
+            <source>Downloading</source>
+            <translation>다운로드 중</translation>
+        </message>
+        <message id="install.of">
+            <source>%1 of %2</source>
+            <translation>%1 / %2</translation>
+        </message>
+        <message id="format.per_second">
+            <source>%1/s</source>
+            <translation>%1/s</translation>
+        </message>
+        <message id="install.cancelled_uninstall">
+            <source>I didn't delete “%1”: it stays on the disk.</source>
+            <translation>“%1”은(는) 삭제하지 않았어요. 디스크에 그대로 있어요.</translation>
+        </message>
+        <message id="install.cancelled">
+            <source>I stopped “%1”. What's downloaded stays for next time.</source>
+            <translation>“%1” 다운로드를 멈췄어요. 받은 부분은 다음에 이어서 받아요.</translation>
+        </message>
+        <message id="install.done.update">
+            <source>“%1” is up to date.</source>
+            <translation>“%1”이(가) 최신 상태예요.</translation>
+        </message>
+        <message id="install.done.repair">
+            <source>The files of “%1” are in order.</source>
+            <translation>“%1”의 파일에 문제가 없어요.</translation>
+        </message>
+        <message id="install.done.uninstall">
+            <source>“%1” is off the disk.</source>
+            <translation>“%1”을(를) 디스크에서 지웠어요.</translation>
+        </message>
+        <message id="install.done.install">
+            <source>“%1” is downloaded. Have fun!</source>
+            <translation>“%1” 다운로드가 끝났어요. 즐겁게 플레이하세요!</translation>
+        </message>
+        <message id="install.error.no_space">
+            <source>There isn't enough room on the disk for “%1”.</source>
+            <translation>디스크에 “%1”을(를) 넣을 공간이 부족해요.</translation>
+        </message>
+        <message id="install.error.cannot_write">
+            <source>I can't write to the game's folder.</source>
+            <translation>게임 폴더에 쓸 수 없어요.</translation>
+        </message>
+        <message id="install.error.unreachable">
+            <source>The store doesn't answer. Try again a bit later.</source>
+            <translation>스토어가 응답하지 않아요. 잠시 후 다시 해 보세요.</translation>
+        </message>
+        <message id="install.error.failed">
+            <source>Something went wrong with “%1”. Try again.</source>
+            <translation>“%1”에 문제가 생겼어요. 다시 해 보세요.</translation>
+        </message>
+        <message id="install.error.not_ours">
+            <source>This game was installed by its store's own app, so remove or fix it there.</source>
+            <translation>이 게임은 스토어 앱으로 설치했어요. 삭제나 복구는 거기서 해 주세요.</translation>
+        </message>
+        <message id="install.error.game_busy">
+            <source>I'm already busy with this game. Wait until I finish.</source>
+            <translation>이미 이 게임 작업을 하고 있어요. 끝날 때까지 기다려 주세요.</translation>
+        </message>
+        <message id="install.error.game_running">
+            <source>The game is running. Close it first, then try again.</source>
+            <translation>게임이 실행 중이에요. 먼저 게임을 종료한 다음 다시 해 보세요.</translation>
+        </message>
+        <message id="install.error.unknown_paths">
+            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
+            <translation>이 게임의 세이브 데이터 위치를 몰라서 삭제하지 않았어요.</translation>
+        </message>
+        <message id="install.error.saves">
+            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
+            <translation>세이브 데이터를 전부 복사하지 못해서 게임을 디스크에 그대로 뒀어요.</translation>
+        </message>
+        <message id="shell.queued">
+            <source>“%1” is in the downloads</source>
+            <translation>“%1”을(를) 다운로드에 넣었어요</translation>
+        </message>
+        <message id="downloads.pause">
+            <source>Pause</source>
+            <translation>일시정지</translation>
+        </message>
+        <message id="downloads.resume">
+            <source>Go on</source>
+            <translation>계속</translation>
+        </message>
+        <message id="downloads.cancel">
+            <source>Cancel</source>
+            <translation>취소</translation>
+        </message>
+        <message id="game.menu.check_files">
+            <source>Check files</source>
+            <translation>파일 확인</translation>
+        </message>
+        <message id="game.menu.uninstall">
+            <source>Delete from disk</source>
+            <translation>디스크에서 삭제</translation>
+        </message>
+        <message id="game.uninstall_confirm.title">
+            <source>Delete “%1” from the disk?</source>
+            <translation>“%1”을(를) 디스크에서 삭제할까요?</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_unknown">
+            <source>I don't know where this game keeps its saves, so I won't make a copy. Its files will be gone for good.</source>
+            <translation>이 게임의 세이브 데이터 위치를 몰라서 복사본은 만들지 않아요. 파일은 완전히 사라져요.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_off">
+            <source>This game keeps no saves, so I'll just delete its files.</source>
+            <translation>이 게임은 세이브 데이터가 없어서 파일만 삭제할게요.</translation>
+        </message>
+        <message id="game.uninstall_confirm.body">
+            <source>First I'll make a copy of its saves, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>먼저 세이브 데이터를 복사한 다음 게임 파일을 삭제할게요. 복사본은 Asobia에 남아요.</translation>
+        </message>
+        <message id="game.uninstall_confirm.cancel">
+            <source>Cancel</source>
+            <translation>취소</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete">
+            <source>Delete</source>
+            <translation>삭제</translation>
+        </message>
+        <message id="downloads.count">
+            <source>Downloads · %1</source>
+            <translation>다운로드 · %1</translation>
+        </message>
+        <message id="downloads.title">
+            <source>Downloads</source>
+            <translation>다운로드</translation>
+        </message>
     </context>
 </TS>

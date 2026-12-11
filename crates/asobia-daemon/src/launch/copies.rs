@@ -76,6 +76,23 @@ const MAX_LABEL_CHARS: usize = 200;
 /// The marker every vault has (`docs/spec/vault-format.md`).
 const VAULT_MARKER: &str = "VAULT";
 
+/// The manifest's `source` of a copy on request.
+const MANUAL_SOURCE: &str = "daemon copy";
+
+/// The manifest's `source` of the copy before an uninstall (`docs/spec/install.md`).
+const UNINSTALL_SOURCE: &str = "before uninstall";
+
+/// The copy of the saves an uninstall demands (`install.md`, "Uninstalling").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UninstallCopy {
+    /// A complete copy, or no uninstall.
+    Required,
+    /// A copy, even one that misses files.
+    AllowIncomplete,
+    /// No copy: the user said so.
+    Skip,
+}
+
 impl Launcher {
     /// A game the Saves page may show, as a vault key: one the library shows, or one
     /// whose copies are still in the vault (no longer in the library; its saves stay).
@@ -426,7 +443,7 @@ impl Launcher {
         let spawned = thread::Builder::new()
             .name("snapshot".into())
             .spawn(move || {
-                let outcome = launcher.run_snapshot(&key, &work, label.as_deref());
+                let outcome = launcher.run_snapshot(&key, &work, label.as_deref(), MANUAL_SOURCE);
                 drop(lock);
                 match outcome {
                     Ok(summary) => emit(
@@ -463,6 +480,7 @@ impl Launcher {
         key: &GameKey,
         work: &Work,
         label: Option<&str>,
+        source: &str,
     ) -> Result<Option<SnapshotSummary>, RpcError> {
         let log = &self.setup.log;
         let report = asobia_launch_host::saves::scan(&work.home, &work.saves);
@@ -494,12 +512,10 @@ impl Launcher {
         {
             return Ok(None);
         }
-        let mut info = work
-            .new_snapshot(VaultKind::Manual, "daemon copy")
-            .map_err(|m| {
-                log.line(&format!("saves: {m}"));
-                RpcError::new(codes::VAULT_UNAVAILABLE)
-            })?;
+        let mut info = work.new_snapshot(VaultKind::Manual, source).map_err(|m| {
+            log.line(&format!("saves: {m}"));
+            RpcError::new(codes::VAULT_UNAVAILABLE)
+        })?;
         info.label = label.map(str::to_owned);
         let manifest = vault
             .capture_scan(info, &report, &ReadOptions::default())
@@ -516,6 +532,66 @@ impl Launcher {
             manifest.complete
         ));
         Ok(Some(summary_of(&manifest, false)))
+    }
+
+    /// The checks of `game.uninstall` that answer at once (`install.md`, "Uninstalling"):
+    /// Asobia does not follow the game, its launch lock is free, no program runs from its
+    /// folder, and its save rules are known, unless no copy is wanted (`Skip`, or the
+    /// user's word that the game keeps no saves).
+    pub fn check_uninstall(&self, id: &GameId, copy: UninstallCopy) -> Result<(), RpcError> {
+        let key = GameKey::new(id.0.clone()).map_err(|_| RpcError::new(codes::UNKNOWN_GAME))?;
+        let lock = self.hold_for_saves(&key)?;
+        let wanted = copy != UninstallCopy::Skip && !self.keeps_no_saves(&key);
+        let checked = self.prepare_with(&key, wanted).map(|_| ());
+        drop(lock);
+        checked
+    }
+
+    /// The copy of the saves before an uninstall, on the job's thread. Holds the game's
+    /// launch lock and gives it back to be held until the files are gone (nobody starts
+    /// the game meanwhile). A copy that cannot be made, or (when `Required`) misses files,
+    /// is an error: the files stay. No save file anywhere is no error (nothing to keep).
+    pub fn copy_before_uninstall(
+        &self,
+        id: &GameId,
+        copy: UninstallCopy,
+    ) -> Result<File, RpcError> {
+        let key = GameKey::new(id.0.clone()).map_err(|_| RpcError::new(codes::UNKNOWN_GAME))?;
+        let lock = self.hold_for_saves(&key)?;
+        if copy == UninstallCopy::Skip || self.keeps_no_saves(&key) {
+            // Still not under a running game.
+            self.prepare_with(&key, false)?;
+            self.setup
+                .log
+                .line("install: an uninstall without a copy of the saves");
+            return Ok(lock);
+        }
+        let work = self.prepare(&key)?;
+        match self.run_snapshot(&key, &work, None, UNINSTALL_SOURCE) {
+            Ok(Some(summary)) if !summary.complete && copy == UninstallCopy::Required => {
+                Err(RpcError::new(codes::LAUNCH_PRE_SNAPSHOT_INCOMPLETE))
+            }
+            Ok(_) => Ok(lock),
+            Err(e) if e.kind == codes::NO_SAVES_FOUND.kind => Ok(lock),
+            Err(e)
+                if e.kind == codes::SCAN_INCOMPLETE.kind
+                    && copy == UninstallCopy::AllowIncomplete =>
+            {
+                Ok(lock)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The user's word that the game keeps no saves (`game.set_no_saves`). A read that
+    /// fails counts as "has saves".
+    fn keeps_no_saves(&self, key: &GameKey) -> bool {
+        self.setup
+            .store
+            .read(|r| r.game(key))
+            .ok()
+            .flatten()
+            .is_some_and(|game| game.no_save)
     }
 
     /// The game's launch lock, refused while Asobia follows the game or another

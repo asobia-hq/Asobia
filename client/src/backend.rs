@@ -66,6 +66,13 @@ pub mod qobject {
         #[qproperty(QStringList, accounts)]
         // The daemon opens a store's download (`game.install`, protocol 1.1).
         #[qproperty(bool, can_install, cxx_name = "canInstall")]
+        // The daemon downloads the games of every store but Steam itself (protocol 1.15, feature
+        // `installs`): their Download queues a job, and the jobs show (`installJobs`).
+        #[qproperty(bool, can_queue, cxx_name = "canQueue")]
+        // The jobs of Asobia's own downloads as one JSON array, in the order they came
+        // (`install_link::to_json`: job, game, verb, state, stage, done, total, rate, eta,
+        // error). "[]" without them.
+        #[qproperty(QString, install_jobs, cxx_name = "installJobs")]
         // The daemon looks trailers up online (`game.trailer`, protocol 1.1).
         #[qproperty(bool, can_trailers, cxx_name = "canTrailers")]
         // The daemon answers `game.get` with the game page's pictures (protocol 1.3).
@@ -239,11 +246,33 @@ pub mod qobject {
         #[cxx_name = "movieStart"]
         fn movie_start(self: Pin<&mut Backend>, ticket: i32, start_ms: i32);
 
-        /// The answer to `install`: `error_kind` is "" when the store's download was opened,
-        /// else the machine key the window translates.
+        /// The answer to `install`: `error_kind` is "" when the store's download was opened
+        /// or (protocol 1.15) a job of Asobia's queue took it (`job`, "" for the store's own
+        /// dialog), else the machine key the window translates.
         #[qsignal]
         #[cxx_name = "installFinished"]
-        fn install_finished(self: Pin<&mut Backend>, id: QString, error_kind: QString);
+        fn install_finished(
+            self: Pin<&mut Backend>,
+            id: QString,
+            error_kind: QString,
+            job: QString,
+        );
+
+        /// The answer to `installAct` (`verb`: `update`, `repair`, `uninstall`): `error_kind`
+        /// is "" when a job took it, else the machine key the window translates.
+        #[qsignal]
+        #[cxx_name = "installActed"]
+        fn install_acted(self: Pin<&mut Backend>, id: QString, verb: QString, error_kind: QString);
+
+        /// The answer to `installControl` (`action`: `pause`, `resume`, `cancel`).
+        #[qsignal]
+        #[cxx_name = "installControlled"]
+        fn install_controlled(
+            self: Pin<&mut Backend>,
+            job: QString,
+            action: QString,
+            error_kind: QString,
+        );
 
         /// The answer to `openFolder`: `error_kind` is "" when the file manager was asked to
         /// show the folder, else the machine key the window translates.
@@ -491,6 +520,26 @@ pub mod qobject {
         /// (`game.install`); ends with `installFinished`. Only on the user's press.
         #[qinvokable]
         fn install(self: Pin<&mut Backend>, id: &QString);
+
+        /// The install engine of Asobia that installed the game (protocol 1.15), such as
+        /// `legendary`; "" for none and for an unknown id. Only then can Asobia remove it.
+        #[qinvokable]
+        #[cxx_name = "installedByOf"]
+        fn installed_by_of(self: &Backend, id: &QString) -> QString;
+
+        /// `game.update`, `game.repair` or `game.uninstall` (`verb`) of a game an engine of
+        /// Asobia installed; `policy` is the copy of the saves an uninstall demands
+        /// (`required`, `allow_incomplete`, `skip`). Ends with `installActed`. Only on the
+        /// user's press (an uninstall after the user said yes).
+        #[qinvokable]
+        #[cxx_name = "installAct"]
+        fn install_act(self: Pin<&mut Backend>, verb: &QString, id: &QString, policy: &QString);
+
+        /// Pauses, resumes or cancels a job of the queue (`action`: `pause`, `resume`,
+        /// `cancel`); ends with `installControlled`.
+        #[qinvokable]
+        #[cxx_name = "installControl"]
+        fn install_control(self: Pin<&mut Backend>, action: &QString, job: &QString);
 
         /// Shows the game's install folder in the file manager (`game.open_folder`); ends with
         /// `folderOpened`, also when it cannot ask. Only on the user's press.
@@ -1015,6 +1064,7 @@ use crate::card_art;
 use crate::cover_seed::{self, SeedWorker};
 use crate::daemon_link::{self, Link, TrailerState};
 use crate::hero_shade;
+use crate::install_link;
 use crate::launch_link::{self, News};
 use crate::library_rows::{self, Filter, Row, SORT_BY_NAME};
 use crate::look_cache;
@@ -1097,6 +1147,15 @@ pub struct BackendRust {
     stores: QStringList,
     accounts: QStringList,
     can_install: bool,
+    can_queue: bool,
+    install_jobs: QString,
+    /// The queue's jobs behind `install_jobs` (`install_link`).
+    jobs: Vec<install_link::JobRow>,
+    /// The `state_seq` of the queue's last listing: only newer `install.changed` apply.
+    jobs_seq: u64,
+    /// The queue was listed on this connection; until then its news wait in `jobs_early`.
+    jobs_listed: bool,
+    jobs_early: Vec<(u64, install_link::JobRow)>,
     can_trailers: bool,
     can_details: bool,
     can_launch: bool,
@@ -1189,6 +1248,12 @@ impl Default for BackendRust {
             stores: QStringList::default(),
             accounts: QStringList::default(),
             can_install: false,
+            can_queue: false,
+            install_jobs: QString::from("[]"),
+            jobs: Vec::new(),
+            jobs_seq: 0,
+            jobs_listed: false,
+            jobs_early: Vec::new(),
             can_trailers: false,
             can_details: false,
             can_launch: false,
@@ -1725,6 +1790,10 @@ impl qobject::Backend {
             });
         let can_trailer_cache = self.cache_link().is_some();
         let can_launch = self.link.as_ref().is_some_and(launch_link::can_launch);
+        let can_queue = self
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.client.is_closed() && install_link::can_queue(link));
         let can_add_games = self.add_link().is_some();
         let can_saves = self
             .link
@@ -1786,8 +1855,12 @@ impl qobject::Backend {
         self.as_mut().set_can_details(can_details);
         self.as_mut().set_can_trailer_cache(can_trailer_cache);
         self.as_mut().set_can_launch(can_launch);
-        if let Some(link) = self.link.clone().filter(|_| can_launch) {
+        self.as_mut().set_can_queue(can_queue);
+        if let Some(link) = self.link.clone().filter(|_| can_launch || can_queue) {
             self.as_mut().follow_events(&link);
+        }
+        if let Some(link) = self.link.clone().filter(|_| can_queue) {
+            self.as_mut().list_jobs(&link);
         }
         self.as_mut().set_can_add_games(can_add_games);
         self.as_mut().set_can_saves(can_saves);
@@ -2344,21 +2417,23 @@ impl qobject::Backend {
             .clone()
             .filter(|link| !link.client.is_closed() && self.can_install);
         let Some(link) = link else {
-            self.install_finished(qid, QString::from("link.unsupported"));
+            self.install_finished(qid, QString::from("link.unsupported"), QString::default());
             return;
         };
         let qt = self.qt_thread();
         let spawned = std::thread::Builder::new()
             .name("game install".into())
             .spawn(move || {
-                let kind = match daemon_link::install(&link, &id) {
-                    Ok(()) => String::new(),
-                    Err(e) => e.kind(),
+                let (kind, job) = match daemon_link::install(&link, &id) {
+                    Ok(job) => (String::new(), job.unwrap_or_default()),
+                    Err(e) => (e.kind(), String::new()),
                 };
                 if !kind.is_empty() {
                     crate::log(&format!("install failed: {kind}"));
                 }
-                let _ = qt.queue(move |this| this.install_finished(qid, QString::from(&kind)));
+                let _ = qt.queue(move |this| {
+                    this.install_finished(qid, QString::from(&kind), QString::from(&job));
+                });
             });
         if spawned.is_err() {
             crate::log("install: the thread could not start");
@@ -2393,6 +2468,140 @@ impl qobject::Backend {
         if spawned.is_err() {
             crate::log("game folder: the thread could not start");
         }
+    }
+
+    pub fn installed_by_of(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        self.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| QString::from(&r.installed_by))
+            .unwrap_or_default()
+    }
+
+    pub fn install_act(self: Pin<&mut Self>, verb: &QString, id: &QString, policy: &QString) {
+        let (qid, qverb) = (id.clone(), verb.clone());
+        let verb = verb.to_string();
+        let link = self.link.clone().filter(|link| {
+            !link.client.is_closed()
+                && self.can_queue
+                && matches!(verb.as_str(), "update" | "repair" | "uninstall")
+        });
+        let Some(link) = link else {
+            self.install_acted(qid, qverb, QString::from("link.unsupported"));
+            return;
+        };
+        let (id, policy) = (id.to_string(), policy.to_string());
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("game install act".into())
+            .spawn(move || {
+                let kind = match install_link::act(&link, &verb, &id, &policy) {
+                    Ok(_) => String::new(),
+                    Err(e) => e.kind(),
+                };
+                if !kind.is_empty() {
+                    // The machine key only: no game id.
+                    crate::log(&format!("install {verb} refused: {kind}"));
+                }
+                let _ = qt.queue(move |this| this.install_acted(qid, qverb, QString::from(&kind)));
+            });
+        if spawned.is_err() {
+            crate::log("install act: the thread could not start");
+        }
+    }
+
+    pub fn install_control(self: Pin<&mut Self>, action: &QString, job: &QString) {
+        let (qjob, qaction) = (job.clone(), action.clone());
+        let action = action.to_string();
+        let link = self.link.clone().filter(|link| {
+            !link.client.is_closed()
+                && self.can_queue
+                && matches!(action.as_str(), "pause" | "resume" | "cancel")
+        });
+        let Some(link) = link else {
+            self.install_controlled(qjob, qaction, QString::from("link.unsupported"));
+            return;
+        };
+        let job = job.to_string();
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("install control".into())
+            .spawn(move || {
+                let kind = match install_link::control(&link, &action, &job) {
+                    Ok(()) => String::new(),
+                    Err(e) => e.kind(),
+                };
+                if !kind.is_empty() {
+                    crate::log(&format!("install {action} refused: {kind}"));
+                }
+                let _ = qt.queue(move |this| {
+                    this.install_controlled(qjob, qaction, QString::from(&kind));
+                });
+            });
+        if spawned.is_err() {
+            crate::log("install control: the thread could not start");
+        }
+    }
+
+    /// Lists the queue in the background once per load; the news that came meanwhile are
+    /// applied over it (`apply_jobs`).
+    fn list_jobs(mut self: Pin<&mut Self>, link: &Link) {
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.jobs_listed = false;
+        }
+        let link = link.clone();
+        let qt = self.qt_thread();
+        let spawned = std::thread::Builder::new()
+            .name("install list".into())
+            .spawn(move || match install_link::list(&link) {
+                Ok((rows, seq)) => {
+                    let _ = qt.queue(move |this| this.apply_jobs(rows, seq));
+                }
+                Err(e) => crate::log(&format!("install list failed: {}", e.kind())),
+            });
+        if spawned.is_err() {
+            crate::log("install list: the thread could not start");
+        }
+    }
+
+    /// The queue's listing, on the Qt thread: it replaces the jobs, then the news that came
+    /// after it was taken apply.
+    fn apply_jobs(mut self: Pin<&mut Self>, rows: Vec<install_link::JobRow>, seq: u64) {
+        let json = {
+            let mut r = self.as_mut().rust_mut();
+            r.jobs = rows;
+            r.jobs_seq = seq;
+            r.jobs_listed = true;
+            let early = std::mem::take(&mut r.jobs_early);
+            for (news_seq, row) in early {
+                if news_seq > seq {
+                    install_link::merge(&mut r.jobs, row);
+                }
+            }
+            install_link::to_json(&r.jobs)
+        };
+        self.set_install_jobs(QString::from(&json));
+    }
+
+    /// One `install.changed`, on the Qt thread.
+    fn apply_job(mut self: Pin<&mut Self>, seq: u64, row: install_link::JobRow) {
+        let json = {
+            let mut r = self.as_mut().rust_mut();
+            if !r.jobs_listed {
+                if r.jobs_early.len() < install_link::MAX_JOBS * 4 {
+                    r.jobs_early.push((seq, row));
+                }
+                return;
+            }
+            if seq <= r.jobs_seq {
+                return;
+            }
+            install_link::merge(&mut r.jobs, row);
+            install_link::to_json(&r.jobs)
+        };
+        self.set_install_jobs(QString::from(&json));
     }
 
     pub fn smoke_install_calls(&self) -> QString {
@@ -2527,6 +2736,13 @@ impl qobject::Backend {
                             // The daemon's scan found the games changed (1.11): list again.
                             if library_rows::is_library_changed(&event) {
                                 if qt.queue(|this| this.refresh_library()).is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            // A job of Asobia's downloads changed (1.15).
+                            if let Some((seq, row)) = install_link::news(&event) {
+                                if qt.queue(move |this| this.apply_job(seq, row)).is_err() {
                                     return;
                                 }
                                 continue;

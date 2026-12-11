@@ -1,0 +1,258 @@
+import QtQuick
+import Asobia.Kit
+import Asobia.App
+
+// The smoke test's walk through Asobia's own downloads (protocol 1.15, docs/spec/install.md,
+// "The window"), run by Smoke.qml after adding a game; `begin(done)` holds the walk and calls
+// `done` at the end. Only against the fake daemon's ordinary library: its queue is the real
+// one (asobia-install) with the fake engine, which downloads nothing (src/fake_install.rs).
+// Zinnia Falls is the Epic game it downloads.
+//
+// It checks: Download of Zinnia Falls queues a job (the snackbar says so) and asks nothing of
+// Zephyr Vale, which keeps no Download; the card says what happens and shows a bar; the
+// downloads button comes, has a name and a keyboard path, opens its list with the focus on the
+// row's first button, and Esc closes it again; pause and go on; the game page shows the job
+// instead of Play; the download ends installed by Asobia, the snackbar says so and the button
+// goes; "Check files" fails in words (the fake store does not answer); "Delete from disk" asks
+// first, says it copies the saves, copies them, then the game is not installed again; a
+// cancelled download says what's downloaded stays, and the game stays not installed.
+Item {
+    id: s
+
+    required property var smoke
+    readonly property var shell: smoke.shell
+    readonly property var backend: smoke.backend
+    readonly property string zinnia: "epic-zinniafalls-7a2c9e14b3d05f68"
+    readonly property string zephyr: "epic-zephyrvale-0d4e2c1b9a8f7e65"
+    property var steps: []
+    property var done: null
+
+    function job() {
+        return shell.jobOf(zinnia)
+    }
+    function card() {
+        const row = backend.indexOf(zinnia)
+        if (row >= 0)
+            shell.grid.positionViewAtIndex(row, GridView.Contain)
+        return shell.cardOf(zinnia)
+    }
+    function game() {
+        return { gameId: zinnia, name: backend.gameName(zinnia) }
+    }
+    function menuFor(c) {
+        shell.gameMenu.showFor(c)
+        return shell.gameMenu
+    }
+
+    function begin(done) {
+        s.done = done
+        if (!smoke.ordinary || !backend.canQueue) {
+            smoke.check("downloads: the fake daemon has Asobia's queue (" + backend.canQueue + ")",
+                        !smoke.ordinary || backend.canQueue)
+            done()
+            return
+        }
+        smoke.hangGuard.interval = smoke.hangGuard.interval + 90000
+        smoke.hangGuard.restart()
+        steps = [
+            () => {
+                smoke.check("downloads: Zinnia Falls is not installed and has Download",
+                            backend.isInstalled(zinnia) === 0 && backend.installBlockOf(zinnia) === ""
+                            && s.job() === null)
+                smoke.check("downloads: Zephyr Vale still has no Download (no engine for it)",
+                            backend.installBlockOf(zephyr) === "later")
+                smoke.check("downloads: no downloads button while the queue is empty",
+                            !shell.downloads.shown && !shell.downloads.visible)
+                shell.install(s.game())
+                return waitUntil(() => s.job() !== null, 5000)
+            },
+            () => {
+                smoke.check("downloads: Download queues a job (" + (s.job() ? s.job().state : "none") + ")",
+                            s.job() !== null && s.job().verb === "install")
+                return waitUntil(() => shell.snackbar.message === qsTrId("shell.queued").arg(backend.gameName(zinnia)), 3000)
+            },
+            () => {
+                smoke.check("downloads: the snackbar says it is in the downloads (" + shell.snackbar.message + ")",
+                            shell.snackbar.shown && shell.snackbar.message === qsTrId("shell.queued").arg(backend.gameName(zinnia)))
+                const asked = backend.smokeInstallCalls().split(",")
+                smoke.check("downloads: Steam's dialog was not asked for it",
+                            asked.indexOf(zinnia) >= 0 && asked.indexOf(zephyr) < 0)
+                return waitUntil(() => s.job() !== null && s.job().state === "running" && s.job().done > 0, 5000)
+            },
+            () => {
+                const c = s.card()
+                smoke.check("downloads: the card says it downloads and shows a bar (" + (c ? c.fact : "no card") + ")",
+                            c !== null && c.job !== null && c.jobBar.visible
+                            && c.fact.startsWith(qsTrId("install.state.downloading")))
+                const d = shell.downloads
+                smoke.check("downloads: the button shows, named, on the Tab path (" + d.button.label + ")",
+                            d.shown && d.visible && d.button.Accessible.name !== "" && d.button.activeFocusOnTab)
+                d.openList(true)
+            },
+            500,
+            () => {
+                const d = shell.downloads
+                const row = d.rows.itemAt(0)
+                smoke.check("downloads: the list opens with the game, its focus on the row's first button",
+                            d.expanded && d.list.visible && d.rows.count === 1 && row !== null
+                            && row.name === backend.gameName(zinnia) && row.pauseButton.activeFocus)
+                backend.smokeKey(Qt.Key_Escape, 0)
+            },
+            500,
+            () => {
+                const d = shell.downloads
+                smoke.check("downloads: Esc closes the list and gives the focus back to the button",
+                            !d.expanded && d.button.activeFocus)
+                const j = s.job()
+                if (j)
+                    shell.controlJob("pause", j.job)
+                return waitUntil(() => s.job() !== null && s.job().state === "paused", 5000)
+            },
+            () => {
+                const c = s.card()
+                smoke.check("downloads: pause holds the job and the card says so",
+                            s.job() !== null && s.job().state === "paused" && c !== null
+                            && c.fact === qsTrId("install.state.paused"))
+                // The game page shows the job where Play is.
+                if (c)
+                    shell.openDetail(c)
+            },
+            1600,
+            () => {
+                const detail = shell.gamePage
+                smoke.check("downloads: the page shows the job instead of Play",
+                            detail.jobBlock.visible && !detail.playButton.visible
+                            && detail.jobBlock.stateText.text === qsTrId("install.state.paused")
+                            && detail.jobBlock.pauseButton.Accessible.name === qsTrId("downloads.resume"))
+                smoke.shot("-page-download")
+                detail.jobBlock.pauseButton.clicked()
+                return waitUntil(() => s.job() !== null && s.job().state === "running", 5000)
+            },
+            () => {
+                smoke.check("downloads: go on from the page runs the job again",
+                            s.job() !== null && s.job().state === "running"
+                            && shell.gamePage.jobBlock.pauseButton.Accessible.name === qsTrId("downloads.pause"))
+                return waitUntil(() => s.job() === null && backend.isInstalled(zinnia) === 1, 20000)
+            },
+            () => {
+                smoke.check("downloads: the download ends installed by Asobia",
+                            backend.isInstalled(zinnia) === 1 && shell.installedBy(zinnia) === "fake")
+                smoke.check("downloads: the page shows Play again",
+                            !shell.gamePage.jobBlock.visible && shell.gamePage.playButton.visible
+                            && shell.gamePage.installed)
+                return waitUntil(() => shell.snackbar.message === qsTrId("install.done.install").arg(backend.gameName(zinnia)), 3000)
+            },
+            () => {
+                smoke.check("downloads: the snackbar says it is downloaded (" + shell.snackbar.message + ")",
+                            shell.snackbar.message === qsTrId("install.done.install").arg(backend.gameName(zinnia)))
+                shell.closeDetail()
+            },
+            1200,
+            () => {
+                smoke.check("downloads: the button goes with the queue", !shell.downloads.shown)
+                // "Check files": the fake store does not answer.
+                const c = s.card()
+                const menu = c ? s.menuFor(c) : null
+                smoke.check("downloads: the menu offers Check files and Delete from disk ("
+                            + (menu ? menu.actions.join(",") : "") + ")",
+                            menu !== null && menu.actions.indexOf("repair") >= 0 && menu.actions.indexOf("uninstall") >= 0)
+                if (menu)
+                    menu.trigger(menu.actions.indexOf("repair"))
+                return waitUntil(() => shell.snackbar.message === qsTrId("install.error.unreachable"), 5000)
+            },
+            () => {
+                smoke.check("downloads: a failed check of files says why in words (" + shell.snackbar.message + ")",
+                            shell.snackbar.message === qsTrId("install.error.unreachable")
+                            && backend.isInstalled(zinnia) === 1)
+                const c = s.card()
+                const menu = c ? s.menuFor(c) : null
+                if (menu)
+                    menu.trigger(menu.actions.indexOf("uninstall"))
+            },
+            600,
+            () => {
+                const menu = shell.gameMenu
+                smoke.check("downloads: Delete from disk asks first and says it copies the saves",
+                            menu.uninstallDialog.open && menu.uninstallDialog.title === qsTrId("game.uninstall_confirm.title").arg(backend.gameName(zinnia)))
+                smoke.check("downloads: nothing is deleted before the yes", backend.isInstalled(zinnia) === 1 && s.job() === null)
+                smoke.shot("-uninstall-question")
+                menu.uninstallDelete.clicked()
+                return waitUntil(() => s.job() !== null && s.job().stage === "saves", 5000)
+            },
+            () => {
+                smoke.check("downloads: the saves are copied first (" + Format.jobState(s.job()) + ")",
+                            s.job() !== null && s.job().verb === "uninstall"
+                            && Format.jobState(s.job()) === qsTrId("install.state.saves"))
+                return waitUntil(() => s.job() === null && backend.isInstalled(zinnia) === 0, 15000)
+            },
+            () => {
+                smoke.check("downloads: then the game is off the disk, and Download again",
+                            backend.isInstalled(zinnia) === 0 && shell.installedBy(zinnia) === ""
+                            && backend.installBlockOf(zinnia) === "")
+                return waitUntil(() => shell.snackbar.message === qsTrId("install.done.uninstall").arg(backend.gameName(zinnia)), 3000)
+            },
+            () => {
+                smoke.check("downloads: the snackbar says it is off the disk (" + shell.snackbar.message + ")",
+                            shell.snackbar.message === qsTrId("install.done.uninstall").arg(backend.gameName(zinnia)))
+                // A cancelled download.
+                shell.install(s.game())
+                return waitUntil(() => s.job() !== null && s.job().state === "running", 5000)
+            },
+            () => {
+                const row = shell.downloads.rows.itemAt(0)
+                if (row)
+                    row.cancelButton.clicked()
+                return waitUntil(() => s.job() === null, 5000)
+            },
+            () => {
+                smoke.check("downloads: cancel ends the job, the game stays not installed",
+                            s.job() === null && backend.isInstalled(zinnia) === 0)
+                return waitUntil(() => shell.snackbar.message === qsTrId("install.cancelled").arg(backend.gameName(zinnia)), 3000)
+            },
+            () => {
+                smoke.check("downloads: the snackbar says what's downloaded stays (" + shell.snackbar.message + ")",
+                            shell.snackbar.message === qsTrId("install.cancelled").arg(backend.gameName(zinnia)))
+                s.done()
+            }
+        ]
+        next()
+    }
+
+    // Holds the walk until `condition` holds (checked every 50 ms), at most `ms`.
+    function waitUntil(condition, ms) {
+        poll.condition = condition
+        poll.deadline = Date.now() + ms
+        poll.start()
+        return "wait"
+    }
+    Timer {
+        id: poll
+        property var condition: null
+        property real deadline: 0
+        interval: 50
+        repeat: true
+        onTriggered: {
+            if (condition() || Date.now() > deadline) {
+                stop()
+                s.next()
+            }
+        }
+    }
+
+    function next() {
+        while (steps.length > 0) {
+            const step = steps.shift()
+            if (typeof step === "number") {
+                pause.interval = step
+                pause.restart()
+                return
+            }
+            if (step() === "wait")
+                return
+        }
+    }
+    Timer {
+        id: pause
+        onTriggered: s.next()
+    }
+}

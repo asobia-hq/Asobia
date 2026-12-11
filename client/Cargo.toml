@@ -18,6 +18,7 @@ members = ["kit"]
 qml-live = []
 
 [dependencies]
+asobia-install = { path = "../crates/asobia-install" }
 asobia-platform = { path = "../crates/asobia-platform" }
 asobia-rpc = { path = "../crates/asobia-rpc" }
 asobia-ui-kit = { path = "kit" }

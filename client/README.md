@@ -24,10 +24,12 @@ client/
     backend.rs              Backend: the QML list model + the door to the daemon (cxx-qt bridge)
     daemon_link.rs          connect (or start the daemon), hello, library.list (plain Rust)
     launch_link.rs          Play: game.launch, and the daemon's events a launch is followed by
+    install_link.rs         Asobia's own downloads: the queue's methods and install.changed (plain Rust)
     fake_daemon.rs          the stand-in daemon with made-up games (smoke test, development)
     fake_add.rs             its library.inspect and library.add: made-up answers by the path's text
     add_game.rs             adding a game of your own: what a drag carries, inspect, add (plain Rust)
     fake_launch.rs          its made-up launches (nothing is ever started)
+    fake_install.rs         its queue of downloads: the real queue with the fake engine (nothing is downloaded)
     saves_link.rs           the Saves page: the 1.6 saves.* methods it may call, restore ends (plain Rust)
     fake_saves.rs           the fake daemon's copies, places, pins and restores (nothing on disk)
     library_rows.rs         rows of the grid: search, filters, sort, the stores (plain Rust)
@@ -57,6 +59,7 @@ client/
     SmokeSettings.qml       its walk through the settings page
     SmokeOverlay.qml        its walk through the settings sheet and the rail around a game page
     SmokeAddGame.qml        its walk through adding a game of one's own
+    SmokeInstalls.qml       its walk through Asobia's own downloads
     SmokeTabs.qml           its walk through the game page's tabs
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
     SmokeCovers.qml         its check of covers at every screen scale, on the GPU (scene: CoverBench.qml)
@@ -223,6 +226,25 @@ the card or a key shows the same line in the snackbar without asking the daemon
 owned Epic game (Zephyr Vale) and checks all three (`-page-no-download` with a shot), that
 neither a press nor Enter on the page asks the fake daemon (`Backend.smokeInstallCalls`), and
 that the page follows the library's row, not the copy of the game it opened with.
+
+### Downloads
+
+A store Asobia downloads itself (protocol 1.15, feature `installs`; every store but Steam,
+through an install engine of the daemon; `docs/spec/install.md`) gets Download as a job of the
+daemon's queue: `game.install` answers the job, and its news come as `install.changed` on the
+events thread (`install_link.rs`; the backend lists the queue once per load and applies only news
+newer than the listing). `Backend.installJobs` is the queue as one JSON array, `Main.qml` reads
+it into `installJobs`, `activeJobs` and `jobOf(id)`. The card says what happens under its title
+and shows a bar on its cover (`parts/DownloadBar.qml`); the game page shows the job where Play
+is, with a pause (or go on) and a cancel; the downloads button at the bottom trailing corner
+opens a compact list of the jobs (`parts/Downloads.qml`; Esc closes it). The end of a job is said
+once in the snackbar. The card menu of a game Asobia installed (`GameSummary.installed_by`,
+`Backend.installedByOf`) has "Check files" and "Delete from disk"; the deletion asks first and
+says what happens to the saves (a copy first, none when nobody knows where they are). The fake
+daemon downloads its Epic game Zinnia Falls with the fake engine in about four seconds
+(`ASOBIA_FAKE_INSTALL_TICK_MS`, 100 by default, times 40 steps); its "Check files" fails as a
+store that does not answer, so the failure's words show. The smoke test walks all of it
+(`qml/SmokeInstalls.qml`). No real daemon has an engine yet.
 ### Adding a game of your own
 
 A program (`.exe`) or its shortcut (`.lnk`) dropped anywhere on the window, or picked with the

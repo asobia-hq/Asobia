@@ -416,6 +416,10 @@ QtObject {
     // ------------------------------------------------------------------ layout (px)
     readonly property real cardTextHeight: 54          // title and fact under a cover
     readonly property real cardCaptionGap: 8           // from a cover down to its title
+    // A download's line (M3's linear progress indicator: a 4 px track), on a cover, on the
+    // game page and in the downloads list; the list's width at most.
+    readonly property real downloadBarHeight: 4
+    readonly property real downloadsWidth: 360
     // A lit (hovered or focused) game card: its tonal container pads the cover by
     // cardActivePad, and its corner is the cover's corner plus that padding (concentric,
     // cornerCardActive + 8 = 32). The caption moves in by cardCaptionInset, so the text keeps

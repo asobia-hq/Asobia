@@ -145,14 +145,15 @@ pub fn clear_trailer_cache(link: &Link) -> Result<TrailerCacheCleared, LinkError
         .map_err(LinkError::Call)
 }
 
-/// `game.install`: the daemon opens the store's download of the game.
-pub fn install(link: &Link, id: &str) -> Result<(), LinkError> {
+/// `game.install`: the daemon opens the store's download of the game (Steam), or (protocol
+/// 1.15) queues a job of its own downloads, whose id it answers.
+pub fn install(link: &Link, id: &str) -> Result<Option<String>, LinkError> {
     let params = GameRef {
         game: GameId(id.to_owned()),
     };
     link.client
         .call::<GameInstall>(&params)
-        .map(drop)
+        .map(|started| started.job.map(|job| job.0))
         .map_err(LinkError::Call)
 }
 
@@ -1405,6 +1406,7 @@ mod tests {
                         state: Default::default(),
                         hidden: false,
                         install_block: None,
+                        installed_by: None,
                     }],
                     state_seq: 0,
                     next_cursor: Some("again".into()),

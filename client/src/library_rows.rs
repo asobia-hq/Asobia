@@ -77,6 +77,10 @@ pub struct Row {
     /// `folder_missing`, `unfinished`, `store_missing`, `other`; protocol 1.14); empty when Download is offered
     /// (or the game is installed).
     pub install_block: &'static str,
+    /// The install engine of Asobia that installed the game (protocol 1.15), such as
+    /// `legendary`: the card menu offers to remove it from the disk only then. Empty for
+    /// none, and for a word that is not a plain engine id ([`engine_id`]).
+    pub installed_by: String,
 }
 
 /// One account of a game, as the window shows it.
@@ -261,6 +265,12 @@ impl Row {
             } else {
                 game.install_block.map_or("", install_block_name)
             },
+            installed_by: game
+                .installed_by
+                .as_deref()
+                .filter(|e| engine_id(e))
+                .unwrap_or_default()
+                .to_owned(),
         }
     }
 
@@ -699,6 +709,14 @@ pub fn play_state_name(state: PlayState) -> &'static str {
     }
 }
 
+/// An install engine's id as the window takes it: 1 to 32 of `a-z`, `0-9`, `_`, `-`.
+pub fn engine_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
 /// The wire name of a reason why a game has no Download (protocol 1.14).
 pub fn install_block_name(block: InstallBlock) -> &'static str {
     match block {
@@ -847,6 +865,7 @@ mod tests {
             state: PlayState::Idle,
             hidden: false,
             install_block: None,
+            installed_by: None,
         }
     }
 

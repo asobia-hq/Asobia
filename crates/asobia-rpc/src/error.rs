@@ -38,7 +38,8 @@ const fn code(code: i64, kind: &'static str, retryable: bool) -> Code {
 
 /// Error codes, their kinds and whether they are retryable. This is the one
 /// table: `docs/spec/ipc.md` shows the same rows, and a test compares them.
-/// Ranges: negative numbers are JSON-RPC's own; 1xxx protocol and core,
+/// Ranges: negative numbers are JSON-RPC's own; 1xxx protocol and core (16xx: Asobia's
+/// own downloads),
 /// 2xxx saves, 3xxx launch, 4xxx providers, 5xxx plugins. A code never
 /// changes meaning once released.
 pub mod codes {
@@ -134,6 +135,20 @@ pub mod codes {
     /// `library.add`, 1.6 `game.remove`: the games file could not be read or
     /// written just now.
     pub const ADD_NOT_SAVED: Code = code(1510, "add.not_saved", true);
+    // ----- 16xx: Asobia's own downloads (protocol 1.15) -------------------------
+    /// `game.update`, `game.repair`, `game.uninstall`: no engine of Asobia installed the
+    /// game (its store's own launcher did, or another engine): Asobia does not touch it.
+    pub const INSTALL_NOT_OURS: Code = code(1601, "install.not_ours", false);
+    /// The game has a job of another kind in the queue already (`params.job`).
+    pub const INSTALL_GAME_BUSY: Code = code(1602, "install.game_busy", false);
+    /// A job failed: not enough free space on the disk.
+    pub const INSTALL_NO_SPACE: Code = code(1603, "install.no_space", false);
+    /// A job failed: the folder cannot be written to.
+    pub const INSTALL_CANNOT_WRITE: Code = code(1604, "install.cannot_write", false);
+    /// A job failed: the store's servers did not answer.
+    pub const INSTALL_UNREACHABLE: Code = code(1605, "install.unreachable", true);
+    /// A job failed for another reason of its engine.
+    pub const INSTALL_FAILED: Code = code(1606, "install.failed", true);
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
     /// The files changed since `saves.restore.plan`; plan again.
@@ -241,6 +256,12 @@ pub mod codes {
         ADD_ALREADY_ADDED,
         ADD_STEAM_GAME,
         ADD_NOT_SAVED,
+        INSTALL_NOT_OURS,
+        INSTALL_GAME_BUSY,
+        INSTALL_NO_SPACE,
+        INSTALL_CANNOT_WRITE,
+        INSTALL_UNREACHABLE,
+        INSTALL_FAILED,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,
         NOTHING_TO_UNDO,

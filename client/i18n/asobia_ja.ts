@@ -1888,5 +1888,177 @@
             <source>“%1” changed in its store while I was getting it ready (an update or a move, say). Press Play again.</source>
             <translation>準備している間に「%1」がストアで変わりました（アップデートや移動など）。もう一度「プレイ」を押してください。</translation>
         </message>
+        <message id="format.percent">
+            <source>%1%</source>
+            <translation>%1%</translation>
+        </message>
+        <message id="install.left_moment">
+            <source>less than a minute left</source>
+            <translation>残り1分未満</translation>
+        </message>
+        <message id="install.left">
+            <source>%1 left</source>
+            <translation>残り%1</translation>
+        </message>
+        <message id="install.state.queued">
+            <source>In the queue</source>
+            <translation>順番待ち</translation>
+        </message>
+        <message id="install.state.paused">
+            <source>Paused</source>
+            <translation>一時停止中</translation>
+        </message>
+        <message id="install.state.held">
+            <source>Paused while you play</source>
+            <translation>プレイ中は一時停止</translation>
+        </message>
+        <message id="install.state.failed">
+            <source>Didn't work</source>
+            <translation>うまくいきませんでした</translation>
+        </message>
+        <message id="install.state.saves">
+            <source>Copying the saves first</source>
+            <translation>先にセーブデータをコピー中</translation>
+        </message>
+        <message id="install.state.updating">
+            <source>Updating</source>
+            <translation>更新中</translation>
+        </message>
+        <message id="install.state.repairing">
+            <source>Checking files</source>
+            <translation>ファイルを確認中</translation>
+        </message>
+        <message id="install.state.removing">
+            <source>Deleting from the disk</source>
+            <translation>ディスクから削除中</translation>
+        </message>
+        <message id="install.state.downloading">
+            <source>Downloading</source>
+            <translation>ダウンロード中</translation>
+        </message>
+        <message id="install.of">
+            <source>%1 of %2</source>
+            <translation>%1 / %2</translation>
+        </message>
+        <message id="format.per_second">
+            <source>%1/s</source>
+            <translation>%1/s</translation>
+        </message>
+        <message id="install.cancelled_uninstall">
+            <source>I didn't delete “%1”: it stays on the disk.</source>
+            <translation>「%1」は削除していません。ディスクに残っています。</translation>
+        </message>
+        <message id="install.cancelled">
+            <source>I stopped “%1”. What's downloaded stays for next time.</source>
+            <translation>「%1」を止めました。ダウンロード済みの分は次回に使います。</translation>
+        </message>
+        <message id="install.done.update">
+            <source>“%1” is up to date.</source>
+            <translation>「%1」は最新です。</translation>
+        </message>
+        <message id="install.done.repair">
+            <source>The files of “%1” are in order.</source>
+            <translation>「%1」のファイルは問題ありません。</translation>
+        </message>
+        <message id="install.done.uninstall">
+            <source>“%1” is off the disk.</source>
+            <translation>「%1」をディスクから削除しました。</translation>
+        </message>
+        <message id="install.done.install">
+            <source>“%1” is downloaded. Have fun!</source>
+            <translation>「%1」のダウンロードが終わりました。楽しんでね！</translation>
+        </message>
+        <message id="install.error.no_space">
+            <source>There isn't enough room on the disk for “%1”.</source>
+            <translation>ディスクに「%1」を入れる空きがありません。</translation>
+        </message>
+        <message id="install.error.cannot_write">
+            <source>I can't write to the game's folder.</source>
+            <translation>ゲームのフォルダーに書き込めません。</translation>
+        </message>
+        <message id="install.error.unreachable">
+            <source>The store doesn't answer. Try again a bit later.</source>
+            <translation>ストアが応答しません。少し待ってからもう一度どうぞ。</translation>
+        </message>
+        <message id="install.error.failed">
+            <source>Something went wrong with “%1”. Try again.</source>
+            <translation>「%1」で問題が起きました。もう一度どうぞ。</translation>
+        </message>
+        <message id="install.error.not_ours">
+            <source>This game was installed by its store's own app, so remove or fix it there.</source>
+            <translation>このゲームはストアのアプリで入れたものなので、削除や修復はそちらでどうぞ。</translation>
+        </message>
+        <message id="install.error.game_busy">
+            <source>I'm already busy with this game. Wait until I finish.</source>
+            <translation>このゲームの作業がもう進んでいます。終わるまで待ってね。</translation>
+        </message>
+        <message id="install.error.game_running">
+            <source>The game is running. Close it first, then try again.</source>
+            <translation>ゲームが起動中です。先に終了してから、もう一度どうぞ。</translation>
+        </message>
+        <message id="install.error.unknown_paths">
+            <source>I don't know where this game keeps its saves, so I didn't delete it.</source>
+            <translation>このゲームのセーブデータの場所がわからないので、削除しませんでした。</translation>
+        </message>
+        <message id="install.error.saves">
+            <source>I couldn't copy all the saves, so I left the game on the disk.</source>
+            <translation>セーブデータを全部コピーできなかったので、ゲームはディスクに残しました。</translation>
+        </message>
+        <message id="shell.queued">
+            <source>“%1” is in the downloads</source>
+            <translation>「%1」をダウンロードに入れました</translation>
+        </message>
+        <message id="downloads.pause">
+            <source>Pause</source>
+            <translation>一時停止</translation>
+        </message>
+        <message id="downloads.resume">
+            <source>Go on</source>
+            <translation>再開</translation>
+        </message>
+        <message id="downloads.cancel">
+            <source>Cancel</source>
+            <translation>キャンセル</translation>
+        </message>
+        <message id="game.menu.check_files">
+            <source>Check files</source>
+            <translation>ファイルを確認</translation>
+        </message>
+        <message id="game.menu.uninstall">
+            <source>Delete from disk</source>
+            <translation>ディスクから削除</translation>
+        </message>
+        <message id="game.uninstall_confirm.title">
+            <source>Delete “%1” from the disk?</source>
+            <translation>「%1」をディスクから削除しますか？</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_unknown">
+            <source>I don't know where this game keeps its saves, so I won't make a copy. Its files will be gone for good.</source>
+            <translation>このゲームのセーブデータの場所がわからないので、コピーはしません。ファイルは完全に消えます。</translation>
+        </message>
+        <message id="game.uninstall_confirm.body_off">
+            <source>This game keeps no saves, so I'll just delete its files.</source>
+            <translation>このゲームにはセーブデータがないので、ファイルだけ削除します。</translation>
+        </message>
+        <message id="game.uninstall_confirm.body">
+            <source>First I'll make a copy of its saves, then delete the game's files. The copy stays in Asobia.</source>
+            <translation>先にセーブデータをコピーしてから、ゲームのファイルを削除します。コピーは Asobia に残ります。</translation>
+        </message>
+        <message id="game.uninstall_confirm.cancel">
+            <source>Cancel</source>
+            <translation>キャンセル</translation>
+        </message>
+        <message id="game.uninstall_confirm.delete">
+            <source>Delete</source>
+            <translation>削除</translation>
+        </message>
+        <message id="downloads.count">
+            <source>Downloads · %1</source>
+            <translation>ダウンロード · %1</translation>
+        </message>
+        <message id="downloads.title">
+            <source>Downloads</source>
+            <translation>ダウンロード</translation>
+        </message>
     </context>
 </TS>
