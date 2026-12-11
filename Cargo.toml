@@ -47,8 +47,8 @@ asobia-daemon = { path = "crates/asobia-daemon" }
 blake3 = "1.8.7"                                                          # CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception
 jiff = { version = "1.0.0", default-features = false, features = ["std", "serde"] }  # Unlicense OR MIT
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }  # MIT (bundled SQLite 3.54.1: public domain; asobia-store only)
-serde = { version = "1.0.229", features = ["derive"] }                    # MIT OR Apache-2.0
-serde_json = { version = "1.0.154", features = ["raw_value"] }             # MIT OR Apache-2.0 (raw_value: the plugin host reads a plugin's answer without a JSON tree)
+serde = { version = "1.0.230", features = ["derive"] }                    # MIT OR Apache-2.0
+serde_json = { version = "1.0.157", features = ["raw_value"] }             # MIT OR Apache-2.0 (raw_value: the plugin host reads a plugin's answer without a JSON tree)
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }  # MIT OR Apache-2.0 (YAML, ludusavi manifest)
 thiserror = "2.0.21"                                                      # MIT OR Apache-2.0
 uuid = { version = "1.29.2", features = ["v4", "v7", "serde"] }           # Apache-2.0 OR MIT
