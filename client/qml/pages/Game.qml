@@ -58,6 +58,13 @@ FocusScope {
     property bool detailsKnown: false
     property string hero: ""
     property string logo: ""
+    // Where the store sets the logo on its art (game.get 1.14, set by the shell):
+    // "bottom_left", "upper_center", "center_center", "bottom_center", or "" for the page's
+    // own place (bottom left, above Play); the logo's box in whole percent of the art's width
+    // and height (0: the store does not say).
+    property string logoPin: ""
+    property int logoWidthPct: 0
+    property int logoHeightPct: 0
     property int snapshots: -1
     property real lastSnapshot: 0
     // Less motion when this opening started (the shell sets it): a crossfade.
@@ -421,7 +428,23 @@ FocusScope {
             // it, with their spacers of 28 and 22 px). The title in words keeps to the same box
             // (titleText), so it never runs under the button either.
             readonly property real logoH: Math.round(Math.max(64, Math.min(180, height * 0.19,
-                heroH * 0.92 - (28 + actions.height + 22 + meta.height) - (topBar.backButton.y + topBar.backButton.height + Theme.space200))))
+                heroH * 0.92 - (Theme.gameLogoGap + actions.height + 22 + meta.height) - logoFreeTop)))
+            // The top of the room a logo has on the art: a spacer below the back button.
+            readonly property real logoFreeTop: topBar.backButton.y + topBar.backButton.height + Theme.space200
+            // A logo the store sets somewhere else than the page's own place (bottom left, above
+            // Play) stands on the art by itself, centred across it: at the top of its room, in
+            // the middle or at the bottom, above the buttons (Steam's logo_position).
+            readonly property bool logoFree: logoBox.logoShown
+                                             && ["upper_center", "center_center", "bottom_center"].indexOf(detail.logoPin) >= 0
+            // Above Play by the logo's gap: where the column without the logo starts (worked out
+            // as the column stacks, not read from it, so it holds before the column's next
+            // layout too).
+            readonly property real logoFreeBottom: Math.round(heroH * 0.92) - (actions.height + 22 + meta.height) - Theme.gameLogoGap
+            readonly property point logoFreeAt: Qt.point(
+                Math.round((width - logoBox.width) / 2),
+                Math.round(detail.logoPin === "upper_center" ? logoFreeTop
+                           : detail.logoPin === "bottom_center" ? logoFreeBottom - logoBox.height
+                           : logoFreeTop + (logoFreeBottom - logoFreeTop - logoBox.height) / 2))
             readonly property real ledgerW: panes.supportingWidth
             // The light theme's art is a dark island: it ends in its own rounded edge instead of
             // fading into the light page, and what stands on it is light, as in the dark theme
@@ -526,9 +549,13 @@ FocusScope {
                                      : (logoImage.implicitHeight > 0 ? logoImage.implicitWidth / logoImage.implicitHeight : 2)
                 const ratio = Math.max(0.05, fx * aspect / Math.max(0.001, fy))
                 let w = Math.sqrt(Theme.gameLogoArea * ratio), h = w / ratio
-                // No taller than the hero leaves room for (page.logoH: a low hero, a small logo).
-                const k = Math.min(1, Math.min(Theme.gameLogoMaxWidth, width * 0.45) / w,
-                                   Math.min(Theme.gameLogoMaxHeight, logoH) / h)
+                // No taller than the hero leaves room for (page.logoH: a low hero, a small logo),
+                // and no larger than the box the store gives it, if it gives one (its share of
+                // the art; 100 % is the whole art).
+                const boxW = detail.logoWidthPct > 0 ? width * detail.logoWidthPct / 100 : Infinity
+                const boxH = detail.logoHeightPct > 0 ? heroH * detail.logoHeightPct / 100 : Infinity
+                const k = Math.min(1, Math.min(Theme.gameLogoMaxWidth, width * 0.45, boxW) / w,
+                                   Math.min(Theme.gameLogoMaxHeight, logoH, boxH) / h)
                 w *= k
                 h *= k
                 return { w: Math.round(w), h: Math.round(h), fx: fx, fy: fy, x0: known ? t[0] : 0, y0: known ? t[1] : 0 }
@@ -541,7 +568,7 @@ FocusScope {
             // by Theme.heroSpotPad, the radii Theme.heroSpotReach of that), its soft edge beyond.
             // An ellipse around the text itself floated on the art as a dark blot, which read as
             // dirt on light art (the design review, 06.12.2026).
-            readonly property rect infoBox: Qt.rect(info.x, info.y, Math.max(logoBox.width, actions.width, meta.width), info.height)
+            readonly property rect infoBox: Qt.rect(info.x, info.y, Math.max(logoFree ? 0 : logoBox.width, actions.width, meta.width), info.height)
             readonly property point spotCentre: Qt.point(0, heroH)
             readonly property size spotHalf: Qt.size(
                 Math.max(1, (infoBox.x + infoBox.width + Theme.heroSpotPad) * Theme.heroSpotReach),
@@ -593,9 +620,9 @@ FocusScope {
                     return 0
                 let box = Qt.rect(info.x + meta.x, info.y + meta.y, meta.width, meta.height)
                 if (titleText.visible) {
-                    const top = info.y + logoBox.y + titleText.y + titleText.height - titleText.contentHeight
-                    const left = Math.min(box.x, info.x + logoBox.x)
-                    box = Qt.rect(left, top, Math.max(box.x + box.width, info.x + logoBox.x + titleText.contentWidth) - left,
+                    const top = logoBox.y + titleText.y + titleText.height - titleText.contentHeight
+                    const left = Math.min(box.x, logoBox.x)
+                    box = Qt.rect(left, top, Math.max(box.x + box.width, logoBox.x + titleText.contentWidth) - left,
                                   box.y + box.height - top)
                 }
                 const c = spotCentre, r = spotHalf
@@ -618,7 +645,7 @@ FocusScope {
                 const g = detail.game
                 if (!g || !logoBox.logoShown || !artSampled || logoTrim.length !== 5)
                     return [0, 0]
-                const x = info.x + logoBox.x, y = info.y + logoBox.y
+                const x = logoBox.x, y = logoBox.y
                 const h = detail.backend.logoHalo(g.gameId, [(x - artX) / artW, (y - artY) / artH,
                                                              (x + logoBox.width - artX) / artW, (y + logoBox.height - artY) / artH])
                 return h.length === 2 ? h : [0, 0]
@@ -1011,78 +1038,15 @@ FocusScope {
                         width: page.infoW
                         spacing: 0
 
-                        // The logo, or the title in words. Nothing until `game.get` answered, so the
-                        // title never flashes before the logo.
+                        // The logo's place in the column. The logo itself (logoBox, below) stands
+                        // here unless the store sets it elsewhere on the art (page.logoFree).
                         Item {
-                            id: logoBox
-                            width: logoShown ? page.logoFit.w : page.logoW
-                            height: logoShown ? page.logoFit.h : page.logoH
-                            opacity: riseLogo.value
-                            transform: Translate { y: (detail.plain ? 0 : Theme.openRiseLogo) * (1 - riseLogo.value) }
-                            readonly property bool logoShown: detail.logo !== "" && logoImage.status !== Image.Error
-
-                            // The whole picture, placed so that its drawn part fills the box.
-                            Image {
-                                id: logoImage
-                                x: -page.logoFit.x0 * width
-                                y: -page.logoFit.y0 * height
-                                width: page.logoFit.w / page.logoFit.fx
-                                height: page.logoFit.h / page.logoFit.fy
-                                source: detail.logo
-                                fillMode: Image.Stretch
-                                asynchronous: true
-                                visible: logoBox.logoShown && status === Image.Ready
-                                // A soft shadow keeps a logo's edge on any art; a logo lost on its art gets
-                                // a wide halo of the other brightness instead (page.logoHalo).
-                                readonly property real halo: haloSpring.value
-                                readonly property bool lightHalo: page.logoHalo[1] > 0.5
-                                Spring {
-                                    id: haloSpring
-                                    motion: "effectsDefault"
-                                    epsilon: 0.005
-                                    target: page.logoHalo[0]
-                                }
-                                layer.enabled: visible
-                                layer.effect: MultiEffect {
-                                    shadowEnabled: true
-                                    shadowColor: logoImage.lightHalo && logoImage.halo > 0.01 ? page.onArt : Theme.shadow
-                                    shadowOpacity: detail.lerp(0.55, 0.95, logoImage.halo)
-                                    shadowBlur: detail.lerp(0.5, 1, logoImage.halo)
-                                    shadowScale: detail.lerp(1, 1.04, logoImage.halo)
-                                    shadowVerticalOffset: detail.lerp(2, 0, logoImage.halo)
-                                }
-                                Accessible.role: Accessible.Heading
-                                Accessible.name: detail.game ? detail.game.name : ""
-                            }
-                            // The title in words fills the logo's box and no more: its size follows
-                            // the window's width, and where two lines of it would not fit the box
-                            // (a low hero), it shrinks until they do. It grew upwards out of the box
-                            // before and ran under the back button (the design review, 06.12.2026).
-                            M3Text {
-                                id: titleText
-                                anchors.fill: parent
-                                visible: detail.detailsKnown && !logoBox.logoShown
-                                role: "displayLarge"
-                                sizeOverride: Math.round(Math.max(Theme.gameTitleMinSize, Math.min(Theme.gameTitleMaxSize, page.width * 0.045)))
-                                fontSizeMode: Text.Fit
-                                minimumPixelSize: Theme.gameTitleFitMinSize
-                                weight: Theme.weightGameTitle
-                                widthAxis: 112
-                                text: detail.game ? detail.game.name : ""
-                                color: page.onArt
-                                wrapMode: Text.WordWrap
-                                maximumLineCount: 2
-                                elide: Text.ElideRight
-                                lineHeightMode: Text.ProportionalHeight
-                                lineHeight: 0.98
-                                verticalAlignment: Text.AlignBottom
-                                font.letterSpacing: Theme.gameTitleTracking
-                                Accessible.role: Accessible.Heading
-                                Accessible.name: text
-                            }
+                            id: logoSlot
+                            width: page.logoFree ? 0 : logoBox.width
+                            height: page.logoFree ? 0 : logoBox.height
                         }
 
-                        Item { width: 1; height: 28 }
+                        Item { width: 1; height: page.logoFree ? 0 : Theme.gameLogoGap }
 
                         // Play (or Download), then the folder.
                         Row {
@@ -1146,6 +1110,80 @@ FocusScope {
                                 color: page.onArtQuiet
                                 text: Format.lastPlayedLine(detail.lastPlayed)
                             }
+                        }
+                    }
+
+                    // The logo, or the title in words. Nothing until `game.get` answered, so the
+                    // title never flashes before the logo. In its slot of the column above Play,
+                    // or where the store sets it on the art (page.logoFree, page.logoFreeAt).
+                    Item {
+                        id: logoBox
+                        x: page.logoFree ? page.logoFreeAt.x : info.x + logoSlot.x
+                        y: page.logoFree ? page.logoFreeAt.y : info.y + logoSlot.y
+                        width: logoShown ? page.logoFit.w : page.logoW
+                        height: logoShown ? page.logoFit.h : page.logoH
+                        opacity: riseLogo.value
+                        transform: Translate { y: (detail.plain ? 0 : Theme.openRiseLogo) * (1 - riseLogo.value) }
+                        readonly property bool logoShown: detail.logo !== "" && logoImage.status !== Image.Error
+
+                        // The whole picture, placed so that its drawn part fills the box.
+                        Image {
+                            id: logoImage
+                            x: -page.logoFit.x0 * width
+                            y: -page.logoFit.y0 * height
+                            width: page.logoFit.w / page.logoFit.fx
+                            height: page.logoFit.h / page.logoFit.fy
+                            source: detail.logo
+                            fillMode: Image.Stretch
+                            asynchronous: true
+                            visible: logoBox.logoShown && status === Image.Ready
+                            // A soft shadow keeps a logo's edge on any art; a logo lost on its art gets
+                            // a wide halo of the other brightness instead (page.logoHalo).
+                            readonly property real halo: haloSpring.value
+                            readonly property bool lightHalo: page.logoHalo[1] > 0.5
+                            Spring {
+                                id: haloSpring
+                                motion: "effectsDefault"
+                                epsilon: 0.005
+                                target: page.logoHalo[0]
+                            }
+                            layer.enabled: visible
+                            layer.effect: MultiEffect {
+                                shadowEnabled: true
+                                shadowColor: logoImage.lightHalo && logoImage.halo > 0.01 ? page.onArt : Theme.shadow
+                                shadowOpacity: detail.lerp(0.55, 0.95, logoImage.halo)
+                                shadowBlur: detail.lerp(0.5, 1, logoImage.halo)
+                                shadowScale: detail.lerp(1, 1.04, logoImage.halo)
+                                shadowVerticalOffset: detail.lerp(2, 0, logoImage.halo)
+                            }
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: detail.game ? detail.game.name : ""
+                        }
+                        // The title in words fills the logo's box and no more: its size follows
+                        // the window's width, and where two lines of it would not fit the box
+                        // (a low hero), it shrinks until they do. It grew upwards out of the box
+                        // before and ran under the back button (the design review, 06.12.2026).
+                        M3Text {
+                            id: titleText
+                            anchors.fill: parent
+                            visible: detail.detailsKnown && !logoBox.logoShown
+                            role: "displayLarge"
+                            sizeOverride: Math.round(Math.max(Theme.gameTitleMinSize, Math.min(Theme.gameTitleMaxSize, page.width * 0.045)))
+                            fontSizeMode: Text.Fit
+                            minimumPixelSize: Theme.gameTitleFitMinSize
+                            weight: Theme.weightGameTitle
+                            widthAxis: 112
+                            text: detail.game ? detail.game.name : ""
+                            color: page.onArt
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                            lineHeightMode: Text.ProportionalHeight
+                            lineHeight: 0.98
+                            verticalAlignment: Text.AlignBottom
+                            font.letterSpacing: Theme.gameTitleTracking
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
                         }
                     }
 
