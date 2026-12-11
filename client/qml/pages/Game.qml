@@ -1552,7 +1552,7 @@ FocusScope {
                 anchors.fill: parent
                 visible: detail.game !== null && detail.game.cover !== ""
                 source: visible ? detail.game.cover : ""
-                sourceSize.width: Math.min(300, Math.ceil(detail.cardCoverDecode))
+                sourceSize.width: detail.cardCoverDecode
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 scale: flyer.zoom

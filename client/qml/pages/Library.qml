@@ -44,9 +44,7 @@ Item {
     // Until 27.11.2026 the steps were all there was: the cards glided on springs into each
     // step, about eight a second, which on a 165 Hz screen looked like a grid moving at a far
     // lower frame rate (the resize bench: the shown card width up to 28 px off the window's,
-    // 58 springs running per frame). Covers keep a constant size and only scale (GameCard):
-    // an image-filled Shape must never change size every frame (it leaks in Qt 6.11 and 6.12,
-    // spike S1).
+    // 58 springs running per frame). Covers keep a constant size and only scale (GameCard).
     readonly property real cardWidthStep: 4
     // Pixels of room a column count keeps past its threshold before the grid changes.
     readonly property real columnHysteresis: 12

@@ -17,6 +17,8 @@ const QML_FILES: &[&str] = &[
     "qml/Smoke.qml",
     "qml/TextAudit.qml",
     "qml/VideoBench.qml",
+    "qml/CoverBench.qml",
+    "qml/SmokeCovers.qml",
     "qml/pages/Library.qml",
     "qml/pages/Game.qml",
     "qml/pages/Settings.qml",

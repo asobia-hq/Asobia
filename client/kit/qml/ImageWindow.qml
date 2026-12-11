@@ -6,7 +6,7 @@ import QtQuick
 // every frame for nothing: the decoded picture itself is the texture of
 // kit/shaders/windowclip.frag, with no offscreen layer and no Shape, and only the quad and the
 // shader's numbers change. For pictures that morph between sizes, as the About tab's carousel
-// does (RoundedImage must not be resized every frame, and RoundClip makes a new texture for
+// does (RoundedImage has no frame larger than itself, and RoundClip makes a new texture for
 // each new size).
 //
 // Two sources: `source` shows first, and `detailSource` (a sharper copy, the full picture)

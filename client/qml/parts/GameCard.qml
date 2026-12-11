@@ -40,10 +40,12 @@ Item {
     property real cardWidth: 180
     readonly property real coverHeight: Math.round(cardWidth * 1.5)
     readonly property real cardHeight: coverHeight + Theme.cardTextHeight
-    // The cover image's own layout width (the widest card) and decode width. The game page's
-    // flying cover asks for the same decode width, so it starts from the pixmap cache.
+    // The cover image's own layout width (the widest card) and decode width: the screen's
+    // pixels (a drawn card is asked for in the window's, Qt multiplies them: RoundedImage.qml).
+    // The game page's flying cover asks for the same width, so it starts from the pixmap cache.
     readonly property real coverBaseWidth: 220
-    readonly property int coverDecodeWidth: 220
+    readonly property int coverDecodeWidth: cover.startsWith("file:") ? Math.ceil(coverBaseWidth * Screen.devicePixelRatio)
+                                                                      : coverBaseWidth
     readonly property alias coverItem: coverSlot
     readonly property alias body: body
     readonly property alias containerItem: container
@@ -552,9 +554,9 @@ Item {
         }
     }
 
-    // The cover image is laid out once at the widest card size and scaled to the card: an
-    // image-filled Shape never changes size, also not when the grid's layout steps (see
-    // `resize` above and Library.qml). Its corner is divided by the scale, so it looks the same.
+    // The cover image is laid out once at the widest card size and scaled to the card, also when
+    // the grid's layout steps (see `resize` above and Library.qml). Its corner is divided by the
+    // scale, so it looks the same.
     Component {
         id: coverComp
         RoundedImage {

@@ -59,6 +59,7 @@ client/
     SmokeAddGame.qml        its walk through adding a game of one's own
     SmokeTabs.qml           its walk through the game page's tabs
     VideoBench.qml          the smoke test's scene of clipped videos (probes, bench)
+    SmokeCovers.qml         its check of covers at every screen scale, on the GPU (scene: CoverBench.qml)
     pages/Library.qml       the library grid with search, sort and filters
     pages/Game.qml          the game page and its opening out of the cover
     pages/Settings.qml      the settings: sections, search, rows from data (a sheet over the screen)
@@ -540,6 +541,11 @@ pixels with any magenta tint more than a device pixel outside each rounded recta
 way must leave none) and saves `<ASOBIA_SMOKE_SHOT>-video-<way>-<scale>.png`; `videobench`
 logs the CPU and GPU time per frame and how often a still scene asks to be redrawn, for each
 way of clipping (`video bench ...` lines and `-bench-<way>.png`).
+
+`ASOBIA_PROBE=covers` (same environment) checks that covers are whole and sharp at every screen
+scale (`qml/SmokeCovers.qml`): `RenderBench` renders a cover file in the kit's `RoundedImage` at
+100, 125, 150 and 200 %, and the cover's disc must be in its place to the pixel. `smoke.ps1
+normal` runs it after the walk, which renders in software and draws no covers at all.
 
 `ASOBIA_BENCH=resize` replaces the walk with a scripted window drag (6 px per frame: 1600 to
 1100, to 1900, to 1500 px) and logs a `bench frame` line per frame (time since the last frame,
@@ -1025,9 +1031,13 @@ The QML rules of the agent notes apply; the short version:
 - Containers are `Surface`s.
 - Every interactive element has an accessible role and name, and a keyboard path.
 - Every string through `qsTrId`; the kit takes its texts as properties from the app.
-- **No image-filled `Shape` changes size every frame.** Resizing one leaks several MB per
-  open in Qt 6.11.3 and still in 6.12.0 (spike S1): a card's cover is laid out once at the
-  widest card size and scaled to the card (`parts/GameCard.qml`). The game page's opening
+- **No image-filled `Shape`.** One whose size changes every frame leaks several MB per open in
+  Qt 6.11.3 and still in 6.12.0 (spike S1), and `fillItem` lays a picture from a file out too
+  small at any screen scale but 100 % (until 11.12.2026 covers filled only the top left two
+  thirds of their frame at 150 %). A picture with round corners is the kit's `RoundedImage`
+  (`kit/shaders/windowclip.frag`); ask for a file at the screen's pixels (`decodeWidth`). A
+  card's cover is laid out once at the widest card size and scaled to the card
+  (`parts/GameCard.qml`). The game page's opening
   (`pages/Game.qml`) uses no Shape for anything that grows: the page keeps its full size and is
   seen through a window (`kit/qml/ClipWindow.qml`, a texture and a shader only while it moves),
   and the cover in the window is a plain `Image`. The hero art is clipped by
