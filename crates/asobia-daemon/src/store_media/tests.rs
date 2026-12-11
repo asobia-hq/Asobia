@@ -312,9 +312,14 @@ fn a_png_is_kept_and_a_webp_is_not() {
     png.extend_from_slice(&[8, 2, 0, 0, 0]);
     let crc = crc32(&png[ihdr_at..]);
     png.extend_from_slice(&crc.to_be_bytes());
-    png.extend_from_slice(&[0, 0, 0, 4, b'I', b'D', b'A', b'T', 1, 2, 3, 4, 0, 0, 0, 0]);
+    // An image data chunk with its own CRC (review: a CRC of 0 made the test's PNG a broken
+    // one, which the loader's checks, that stop at the first `IDAT`, do not look at).
+    let idat_at = png.len() + 4;
+    png.extend_from_slice(&[0, 0, 0, 4, b'I', b'D', b'A', b'T', 1, 2, 3, 4]);
+    let crc = crc32(&png[idat_at..]);
+    png.extend_from_slice(&crc.to_be_bytes());
     png.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
-    let mut webp = b"RIFF    WEBPVP8L".to_vec();
+    let mut webp = b"RIFF\0\0\0\0WEBPVP8L".to_vec();
     let payload = [0x2F, 99, 0xC0, 0x18, 0, 0, 0, 0, 0];
     webp.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     webp.extend_from_slice(&payload);
@@ -336,6 +341,25 @@ fn a_png_is_kept_and_a_webp_is_not() {
         files_under(s.dir.path(), "epic")
     );
     assert_eq!(s.cdn.asked().len(), 2, "both were asked for once");
+}
+
+/// The WebP files an older daemon kept go as soon as the provider's folder is first used in
+/// a run, also with the network off (no pass would trim it then); the window never saw them.
+/// Files that are not the daemon's stay.
+#[test]
+fn old_webp_files_go_when_the_folder_is_first_used_even_offline() {
+    let s = setup();
+    let assets = standard_assets();
+    let url = HttpsUrl::new(COVER, &[HOST]).unwrap();
+    let stem = Pictures::stem(OWNER, &url);
+    let folder = s.dir.path().join("cache").join("store-media").join("epic");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{stem}.webp")), b"RIFF....WEBPVP8 ").unwrap();
+    std::fs::write(folder.join("notes.webp"), b"mine").unwrap();
+    s.online.store(false, Ordering::Release);
+    assert_eq!(s.media.picture("epic", &assets, AssetKind::Cover), None);
+    assert_eq!(files_under(s.dir.path(), "epic"), ["notes.webp"]);
+    assert!(s.cdn.asked().is_empty());
 }
 
 /// CRC-32 as PNG uses it.

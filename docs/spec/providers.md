@@ -232,9 +232,10 @@ daemon does, and the provider's word is only a proposal:
 - only a picture whose first bytes are JPEG or PNG and whose end is
   the format's own is kept; the type the server says does not count. A WebP
   is refused (logged as `media.not_drawable`, remembered as the URL's
-  failure): the window's Qt has no WebP plugin and would draw nothing. A
-  WebP file an older daemon kept is not shown and the cache's trim takes it
-  away;
+  failure): the window's Qt has no WebP plugin and would draw nothing; its
+  download ends at its first piece. A WebP file an older daemon kept is not
+  shown and is taken away the first time the folder is used in a run (with
+  the network off too) and by the cache's trim;
 - the window never sees the URL. It gets the local file of a picture that
   is already in the cache, in the same `cover` and `hero` fields a store's
   own local pictures fill (a local file wins when both exist: it needs no

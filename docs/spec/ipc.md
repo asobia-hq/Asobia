@@ -1021,7 +1021,9 @@ turns an id into a local file the window only reads.
    extension comes from the bytes, not the URL. A WebP (`RIFF`..`WEBP`) is
    thrown away too (the log says `media.not_drawable`, and it counts as the
    picture's failure): the window's Qt has no WebP plugin, so it could not
-   draw it. Then it is renamed into
+   draw it. The first 12 bytes decide: a body that starts as no JPEG or PNG
+   (a WebP, a page of text) is cut there, at its first piece, not downloaded
+   whole to be thrown away. Then it is renamed into
    place. If the store lists only one size, the other is answered with it,
    under the cap of the URL actually fetched; a movie's still has one URL,
    so `thumb` and `full` give one file. Every ask that misses the cache is
@@ -1051,7 +1053,9 @@ turns an id into a local file the window only reads.
    store changed (its URL carries a new `t=`) is a new file. 256 MiB at most:
    past it the oldest files go (one clean-up at a time, never the file just
    written), and drafts of a download that died; a `.webp` an older daemon
-   kept there is taken away by the same clean-up and never served. A picture in the cache is
+   kept there is taken away by the same clean-up and never served (in a
+   store's folder, `cache/store-media/<provider>`, also the first time the
+   folder is used in a run, with the network off too). A picture in the cache is
    served with no network, also while the network is switched off, as long as
    the stored answer that names its URL is still fresh (anything else is then
    `net.unavailable`, nothing asked); it is looked at again each time (a

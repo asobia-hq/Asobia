@@ -571,27 +571,38 @@ impl StoreMedia {
     }
 
     /// The loader of a provider's folder; `None` for a provider id that is not
-    /// a plain folder name or has no media hosts.
+    /// a plain folder name or has no media hosts. The first time in a run, the WebP files an
+    /// older daemon kept there are taken away (`Pictures::drop_old_webp`): also with the
+    /// network off or the store not served, when no pass would ever trim the folder.
     fn loader(&self, provider: &str) -> Option<Arc<Pictures>> {
         if !is_provider_folder(provider) || self.hosts_of(provider).is_empty() {
             return None;
         }
-        let mut loaders = lock(&self.loaders);
-        let loader = loaders.entry(provider.to_owned()).or_insert_with(|| {
-            let loader = Pictures::in_folder(
-                Arc::clone(&self.fetch),
-                &self.data_dir,
-                &["cache", "store-media", provider],
-                self.caps,
-                Arc::clone(&self.log),
-            )
-            .with_failure_steps(&FAIL_STEPS);
-            Arc::new(match &self.switch {
-                Some(switch) => loader.with_switch(Arc::clone(switch)),
-                None => loader,
-            })
-        });
-        Some(Arc::clone(loader))
+        let mut created = false;
+        let loader = {
+            let mut loaders = lock(&self.loaders);
+            let loader = loaders.entry(provider.to_owned()).or_insert_with(|| {
+                created = true;
+                let loader = Pictures::in_folder(
+                    Arc::clone(&self.fetch),
+                    &self.data_dir,
+                    &["cache", "store-media", provider],
+                    self.caps,
+                    Arc::clone(&self.log),
+                )
+                .with_failure_steps(&FAIL_STEPS);
+                Arc::new(match &self.switch {
+                    Some(switch) => loader.with_switch(Arc::clone(switch)),
+                    None => loader,
+                })
+            });
+            Arc::clone(loader)
+        };
+        // Outside the table's lock: another provider's loader does not wait for the disk.
+        if created {
+            loader.drop_old_webp();
+        }
+        Some(loader)
     }
 }
 

@@ -397,28 +397,59 @@ fn jpeg_structure_ok<R: Read + Seek>(file: &mut R, len: u64) -> bool {
 /// The most marker segments walked before a picture's first scan.
 const MAX_JPEG_SEGMENTS: usize = 256;
 
-/// The first and the last bytes written through it are kept to look at.
+/// The first and the last bytes written through it are kept to look at. Once the first
+/// [`Sniff::DECIDE`] bytes are known and are no picture the window can draw (a WebP, a page
+/// of text), it takes nothing more: the download ends at its first piece instead of running
+/// to its end only to be thrown away (review: a WebP of up to 8 MiB came again and again).
 struct Sniff<W: Write> {
     inner: W,
     head: Vec<u8>,
     tail: Vec<u8>,
+    /// Why it stopped taking bytes: the machine word of the source's failure.
+    refused: Option<&'static str>,
 }
 
 impl<W: Write> Sniff<W> {
     const HEAD: usize = 16;
     const TAIL: usize = 32;
+    /// Enough to tell a JPEG (3 bytes), a PNG (8) and a WebP (12) apart.
+    const DECIDE: usize = 12;
 
     fn new(inner: W) -> Self {
         Self {
             inner,
             head: Vec::new(),
             tail: Vec::new(),
+            refused: None,
         }
     }
 }
 
+/// Why the first bytes of a body are no picture the window draws, once there are at least
+/// [`Sniff::DECIDE`] of them (or the body is over): `None` while they could still be one.
+fn undrawable(head: &[u8], whole: bool) -> Option<&'static str> {
+    if (head.len() < Sniff::<Vec<u8>>::DECIDE && !whole) || Kind::of(head).is_some() {
+        return None;
+    }
+    Some(if is_webp(head) {
+        // A picture, but none the window can draw: the same address would give the same
+        // again, so it is remembered as the source's failure.
+        "media.not_drawable"
+    } else {
+        "media.not_a_picture"
+    })
+}
+
 impl<W: Write> Write for Sniff<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.refused.is_none() && self.head.len() < Self::HEAD {
+            let mut first = self.head.clone();
+            first.extend_from_slice(&buf[..buf.len().min(Self::HEAD - self.head.len())]);
+            self.refused = undrawable(&first, false);
+        }
+        if self.refused.is_some() {
+            return Err(std::io::Error::other("no picture the window draws"));
+        }
         let n = self.inner.write(buf)?;
         let seen = &buf[..n];
         let room = Self::HEAD.saturating_sub(self.head.len());
@@ -893,23 +924,22 @@ impl Pictures {
         }
         let mut sink = Sniff::new(file);
         let fetched = self.fetch.get_into(url, self.cap_of(role), &mut sink);
+        let refused = sink.refused;
         let finished = fetched
             .map_err(|e| match e {
                 NetError::TooLarge => NotKept::source("media.too_large"),
-                // The disk said no: this computer's trouble, not the source's.
-                NetError::Sink => NotKept::IO,
+                // The first bytes were no picture the window draws (the source's), else the
+                // disk said no: this computer's trouble, not the source's.
+                NetError::Sink => refused.map_or(NotKept::IO, NotKept::source),
                 // The network switch refused it or was turned under it: nothing failed.
                 NetError::SwitchedOff => NotKept::GATE,
                 other => NotKept::source(other.key()),
             })
             .and_then(|written| {
-                let kind = Kind::of(&sink.head).ok_or(if is_webp(&sink.head) {
-                    // A picture, but none the window can draw: the same address would give
-                    // the same again, so it is remembered as the source's failure.
-                    NotKept::source("media.not_drawable")
-                } else {
-                    NotKept::source("media.not_a_picture")
-                })?;
+                // A body shorter than `Sniff::DECIDE` was never judged on the way.
+                let kind = Kind::of(&sink.head).ok_or(NotKept::source(
+                    undrawable(&sink.head, true).unwrap_or("media.not_a_picture"),
+                ))?;
                 if !kind.complete(&sink.tail, written) {
                     return Err(NotKept::source("media.cut_short"));
                 }
@@ -968,6 +998,26 @@ impl Pictures {
         let path = self.dir.join(&name);
         self.trim(Some(&path));
         Ok((path, written))
+    }
+
+    /// Takes away the WebP files an older daemon kept here (never served: the window cannot
+    /// draw them) without waiting for a download's trim, so a folder no download fills again
+    /// (the network off, a store not served this run) is cleaned too. Nothing is touched when
+    /// the folder is a link; a file another program holds stays until the next time.
+    pub fn drop_old_webp(&self) {
+        let _alone = self.trimming.lock().unwrap_or_else(|p| p.into_inner());
+        let Ok(dir) = self.folder(false) else {
+            return;
+        };
+        let Ok(entries) = dir.entries() else {
+            return;
+        };
+        for entry in entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::File && is_old_webp_name(&e.name))
+        {
+            let _ = dir.remove_file(&entry.name);
+        }
     }
 
     /// Takes the oldest of the daemon's picture files away until the folder
@@ -1314,6 +1364,80 @@ mod tests {
             4,
             "remembered as failing"
         );
+    }
+
+    /// Streams its body in pieces of `piece` bytes and counts the bytes the sink took.
+    struct Pieces {
+        body: Vec<u8>,
+        piece: usize,
+        taken: AtomicUsize,
+        asked: AtomicUsize,
+    }
+
+    impl Fetch for Pieces {
+        fn get(&self, _: &HttpsUrl, _: u64) -> Result<Vec<u8>, NetError> {
+            Err(NetError::Status(404))
+        }
+
+        fn get_into(&self, _: &HttpsUrl, _: u64, sink: &mut dyn Write) -> Result<u64, NetError> {
+            self.asked.fetch_add(1, Ordering::AcqRel);
+            for piece in self.body.chunks(self.piece) {
+                sink.write_all(piece).map_err(|_| NetError::Sink)?;
+                self.taken.fetch_add(piece.len(), Ordering::AcqRel);
+            }
+            Ok(self.body.len() as u64)
+        }
+    }
+
+    fn pieces(body: Vec<u8>, piece: usize) -> (tempfile::TempDir, Arc<Pieces>, Pictures) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Pieces {
+            body,
+            piece,
+            taken: AtomicUsize::new(0),
+            asked: AtomicUsize::new(0),
+        });
+        let log = Arc::new(Log::open(dir.path(), false));
+        let pictures = Pictures::new(fake.clone(), dir.path(), PictureCaps::default(), log);
+        (dir, fake, pictures)
+    }
+
+    /// A body whose first bytes are no picture the window draws (a WebP, a page of text) is
+    /// cut at its first piece, not downloaded whole only to be thrown away (review: a WebP of
+    /// up to 8 MiB came again after every restart and every wait). It is the source's
+    /// failure, remembered as before, and leaves no draft.
+    #[test]
+    fn a_body_the_window_cannot_draw_is_cut_at_its_first_piece() {
+        let mut big_webp = webp();
+        big_webp.resize(4 * 1024 * 1024, 0);
+        let mut page = b"<!doctype html><html>busy</html>".to_vec();
+        page.resize(4 * 1024 * 1024, b' ');
+        for (body, why) in [
+            (big_webp, "media.not_drawable"),
+            (page, "media.not_a_picture"),
+        ] {
+            let (dir, fake, p) = pieces(body, 64 * 1024);
+            let err = get(&p, MediaSize::Full, U1).unwrap_err();
+            assert_eq!(err.kind, codes::NET_UNAVAILABLE.kind, "{why}");
+            assert_eq!(fake.taken.load(Ordering::Acquire), 0, "{why}");
+            assert_eq!(names(dir.path()), Vec::<String>::new(), "{why}: no draft");
+            let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+            assert!(log.contains(&format!("picture: not kept: {why}")), "{log}");
+            assert!(get(&p, MediaSize::Full, U1).is_err());
+            assert_eq!(fake.asked.load(Ordering::Acquire), 1, "{why}: remembered");
+        }
+    }
+
+    /// The first bytes are judged only once there are enough of them: a JPEG and a PNG that
+    /// come a few bytes at a time are kept whole.
+    #[test]
+    fn a_picture_in_tiny_pieces_is_judged_once_its_first_bytes_are_there() {
+        for body in [jpeg(4000), png()] {
+            let (_dir, fake, p) = pieces(body.clone(), 3);
+            let path = get(&p, MediaSize::Full, U1).unwrap();
+            assert_eq!(std::fs::read(path).unwrap(), body);
+            assert_eq!(fake.taken.load(Ordering::Acquire), body.len());
+        }
     }
 
     /// A WebP an older daemon kept in the cache is not served (the window would show
