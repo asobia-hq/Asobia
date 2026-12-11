@@ -21,8 +21,8 @@ pub enum Node {
     U64(u64),
     /// Type `0x0A`.
     I64(i64),
-    /// Type `0x03`, a value the parser skips.
-    Float,
+    /// Type `0x03`: skipped by the parser, but where a percent of the logo's box is read.
+    Float(f32),
 }
 
 /// One app: its id and a tree like `{"appinfo": {"common": {...}}}`.
@@ -41,7 +41,7 @@ pub fn app(appid: u32, name: &str, kind: &str) -> Record {
         ("name", Node::Str(name.into())),
         ("type", Node::Str(kind.into())),
         ("gameid", Node::I64(i64::from(appid))),
-        ("ratio", Node::Float),
+        ("ratio", Node::Float(1.5)),
     ]);
     Record {
         appid,
@@ -307,7 +307,7 @@ fn write_object(
             Node::Obj(_) => 0x00,
             Node::Str(_) => 0x01,
             Node::I32(_) => 0x02,
-            Node::Float => 0x03,
+            Node::Float(_) => 0x03,
             Node::U64(_) => 0x07,
             Node::I64(_) => 0x0A,
         };
@@ -320,7 +320,7 @@ fn write_object(
                 out.push(0);
             }
             Node::I32(n) => out.extend(n.to_le_bytes()),
-            Node::Float => out.extend(0f32.to_le_bytes()),
+            Node::Float(value) => out.extend(value.to_le_bytes()),
             Node::U64(n) => out.extend(n.to_le_bytes()),
             Node::I64(n) => out.extend(n.to_le_bytes()),
         }

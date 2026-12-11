@@ -11,7 +11,7 @@ use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_store::Store;
 
 use super::*;
-use crate::library::{Library, sync_store};
+use crate::library::{Library, PASS_PROGRESS_EVERY, sync_store};
 
 /// What a pass downloads for one game, as most tests write it: the game and its pictures.
 type Job = (String, Vec<RemoteAsset>);
@@ -1940,4 +1940,55 @@ fn a_games_own_store_cover_comes_before_a_daemon_owners() {
     let cover = library.view().games[0].cover.clone().unwrap();
     assert_eq!(std::fs::read(cover).unwrap(), jpeg(60), "Epic's own cover");
     assert!(s.media.queued_picture(&id, AssetKind::Cover).is_some());
+}
+
+#[test]
+fn a_long_pass_shows_its_first_picture_before_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let cdn = Arc::new(Cdn::default());
+    let log = Arc::new(Log::open(dir.path(), false));
+    let media = Arc::new(
+        StoreMedia::new(cdn.clone(), dir.path(), log, Arc::new(|| true)).with_one_worker(),
+    );
+    let store = Store::open(&dir.path().join("asobia.db")).unwrap();
+    let library = Arc::new(Library::new(
+        store,
+        Arc::new(FakeHost::new(HostOs::Windows)),
+    ));
+    library.set_store_media(Arc::clone(&media));
+    let announced = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&announced);
+    media.set_announce(Arc::new(move || {
+        counter.fetch_add(1, Ordering::AcqRel);
+    }));
+    let wants: Vec<Want> = (0..3)
+        .map(|n| {
+            let url = format!("https://shared.akamai.steamstatic.com/c{n}.jpg");
+            cdn.put(&url, jpeg(300));
+            want(AssetKind::Cover, &url, &format!("steam-{n}"))
+        })
+        .collect();
+    // How many times the windows had been told when each request went out.
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let (told_at, count) = (Arc::clone(&told), Arc::clone(&announced));
+    cdn.during_get(Box::new(move || {
+        told_at.lock().unwrap().push(count.load(Ordering::Acquire));
+    }));
+    assert!(library.queue_media(STEAM_STORE_OWNER, wants));
+    wait_for("the pass to end", || {
+        told.lock().unwrap().len() == 3 && media.begin(STEAM_STORE_OWNER).is_some()
+    });
+    let told = told.lock().unwrap().clone();
+    assert_eq!(told[0], 0);
+    assert_eq!(
+        told[1], 1,
+        "the first cover is shown before the next request: {told:?}"
+    );
+    assert_eq!(
+        told[2], 1,
+        "then at most once every {PASS_PROGRESS_EVERY:?}: {told:?}"
+    );
+    wait_for("the end of the pass shown", || {
+        announced.load(Ordering::Acquire) >= 2
+    });
 }

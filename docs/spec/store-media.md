@@ -74,7 +74,11 @@ other host is dropped. Widening the list is a change of this spec.
   that changes nothing starts no pass.
 - When a daemon owner's wants change, the window's view is built again
   after the next pass even if it downloads nothing (the new URL may already
-  be in the cache, a game may be gone). A pass running when they change ends
+  be in the cache, a game may be gone). A pass also builds it while it
+  runs, for what it kept so far: after its first new picture, then at most
+  once every 2 s (`PASS_PROGRESS_EVERY`), so a long pass (a first Steam
+  scan: hundreds of pictures) shows its covers as they come, not all at its
+  end. A pass running when they change ends
   at its next picture, and one more pass runs with the new wants.
 - An owner with no hosts gets no request and no folder. An owner's name
   must be a plain folder name (lower case letters, digits, `-`, `_`, at
@@ -103,13 +107,21 @@ After every Steam scan the daemon (`steam_art.rs`):
 - queues only the **gaps**: a kind the copy's `librarycache` already has a
   picture of (any language, any size) is not asked (the media plan shows
   the local file first anyway). Every playable Steam copy the scan saw
-  counts, installed or not (a card shows its cover either way). A game with
-  no gap now lets go of what was held for it, then the rest is queued in
-  one call;
+  counts, installed or not (a card shows its cover either way). What the
+  scan says replaces what was held, in one call (`StoreMedia::replace`),
+  game by game:
+
+  | The scan saw the game | What was held for it, and its logo's place |
+  |---|---|
+  | with art from appinfo (even if no name of it was taken) | what this scan says: its gaps, or nothing when it has none |
+  | without any art (appinfo not read, a broken record, an app appinfo does not know) | kept: an unreadable appinfo is not "no pictures" |
+  | not at all, after a whole scan | gone: the game has no playable Steam copy now |
+  | not at all, after an incomplete scan (a library or manifest not read) | kept, as its copy is |
+
 - asks nothing for the program's icon (`clienticon`, an ICO): the cache
   keeps only JPEG and PNG. The community icon (JPEG) stands in for it;
 - keeps where each Steam game's logo sits, for `game.get`'s
-  `logo_position` (`ipc.md`, protocol 1.14), in memory until the next scan.
+  `logo_position` (`ipc.md`, protocol 1.14), in memory, by the same table.
 
 Steam's made-up portrait (its wide picture over a blur, for many older
 games) is not a gap filled here: appinfo then names no cover, or one that

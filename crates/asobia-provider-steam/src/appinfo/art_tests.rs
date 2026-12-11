@@ -24,7 +24,7 @@ fn assets_full(position: Node) -> Node {
                     "image",
                     by_language(&[
                         ("english", "library_600x900.jpg"),
-                        ("russian", "library_600x900_russian.jpg"),
+                        ("german", "library_600x900_german.jpg"),
                     ]),
                 ),
                 (
@@ -133,7 +133,14 @@ fn a_percent_may_be_text_or_a_number_and_is_rounded() {
         // Not a percent we keep: zero, negative, past the cap, not a number.
         (s("0"), Node::I32(-5), (None, None)),
         (s("1e9"), s("NaN"), (None, None)),
-        (s("wide"), Node::Float, (None, None)),
+        (s("wide"), Node::Float(-1.0), (None, None)),
+        // A float, as a newer Steam may write it.
+        (Node::Float(36.06), Node::Float(99.6), (Some(36), Some(100))),
+        (
+            Node::Float(f32::NAN),
+            Node::Float(f32::INFINITY),
+            (None, None),
+        ),
     ] {
         let art = art_of(
             41,

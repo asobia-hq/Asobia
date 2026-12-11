@@ -208,6 +208,40 @@ impl Queue {
     }
 }
 
+/// Wants by game, in the order the games are first named: a want whose game is no game key of
+/// the library (`GameKey`) is dropped, as is one whose address is over [`MAX_URL_CHARS`] or
+/// that repeats one of its game's; at most [`MAX_WANTS_PER_GAME`] of a game are kept. A game
+/// named only by wants that are dropped is still named, with none.
+fn by_game(wants: Vec<Want>) -> Vec<(String, Vec<Want>)> {
+    let mut by_game: Vec<(String, Vec<Want>)> = Vec::new();
+    let mut at_game: HashMap<String, usize> = HashMap::new();
+    for want in wants {
+        // A key the library could not have names no game.
+        if GameKey::new(want.game.as_str()).is_err() {
+            continue;
+        }
+        let at = match at_game.get(&want.game) {
+            Some(&at) => at,
+            None => {
+                at_game.insert(want.game.clone(), by_game.len());
+                by_game.push((want.game.clone(), Vec::new()));
+                by_game.len() - 1
+            }
+        };
+        let list = &mut by_game[at].1;
+        // An address longer than a request may carry is never asked: it is not held
+        // either (its game is still named, so what it had before goes). A repeat takes
+        // no place of another picture.
+        if want.url.len() <= MAX_URL_CHARS
+            && list.len() < MAX_WANTS_PER_GAME
+            && !list.contains(&want)
+        {
+            list.push(want);
+        }
+    }
+    by_game
+}
+
 /// The store media of one daemon run.
 pub struct StoreMedia {
     fetch: Arc<dyn Fetch>,
@@ -343,33 +377,20 @@ impl StoreMedia {
     /// scan found in one call, not game by game.
     pub fn queue(&self, owner: &str, wants: Vec<Want>) -> Option<bool> {
         daemon_owner_hosts(owner)?;
-        let mut by_game: Vec<(String, Vec<Want>)> = Vec::new();
-        let mut at_game: HashMap<String, usize> = HashMap::new();
-        for want in wants {
-            // A key the library could not have names no game.
-            if GameKey::new(want.game.as_str()).is_err() {
-                continue;
-            }
-            let at = match at_game.get(&want.game) {
-                Some(&at) => at,
-                None => {
-                    at_game.insert(want.game.clone(), by_game.len());
-                    by_game.push((want.game.clone(), Vec::new()));
-                    by_game.len() - 1
-                }
-            };
-            let list = &mut by_game[at].1;
-            // An address longer than a request may carry is never asked: it is not held
-            // either (its game is still named, so what it had before goes). A repeat takes
-            // no place of another picture.
-            if want.url.len() <= MAX_URL_CHARS
-                && list.len() < MAX_WANTS_PER_GAME
-                && !list.contains(&want)
-            {
-                list.push(want);
-            }
-        }
-        Some(self.change_queue(owner, by_game))
+        Some(self.change_queue(owner, by_game(wants), None))
+    }
+
+    /// [`StoreMedia::queue`] in place of everything the owner held: a held game `wants` do
+    /// not name keeps what it had only when `keep` says so, else it goes. One change, so at
+    /// most one pass (a producer that saw its whole world: one Steam scan, `steam_art.rs`).
+    pub fn replace(
+        &self,
+        owner: &str,
+        wants: Vec<Want>,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> Option<bool> {
+        daemon_owner_hosts(owner)?;
+        Some(self.change_queue(owner, by_game(wants), Some(keep)))
     }
 
     /// Lets go of what a daemon owner holds for `games`: `None` for an owner that is not a
@@ -380,16 +401,29 @@ impl StoreMedia {
             .iter()
             .map(|g| ((*g).to_owned(), Vec::new()))
             .collect();
-        Some(self.change_queue(owner, by_game))
+        Some(self.change_queue(owner, by_game, None))
     }
 
-    /// Puts each game's new wants in place of its old ones (none: the game goes); whether
-    /// anything changed.
-    fn change_queue(&self, owner: &str, by_game: Vec<(String, Vec<Want>)>) -> bool {
+    /// Puts each game's new wants in place of its old ones (none: the game goes); with
+    /// `keep`, a held game not named goes too unless `keep` says so. Whether anything changed.
+    fn change_queue(
+        &self,
+        owner: &str,
+        by_game: Vec<(String, Vec<Want>)>,
+        keep: Option<&dyn Fn(&str) -> bool>,
+    ) -> bool {
         let changed = {
             let mut queues = lock(&self.queues);
             let queue = queues.entry(owner.to_owned()).or_default();
             let mut changed = false;
+            if let Some(keep) = keep {
+                let named: HashSet<&str> = by_game.iter().map(|(g, _)| g.as_str()).collect();
+                let before = queue.games.len();
+                queue
+                    .games
+                    .retain(|game, _| named.contains(game.as_str()) || keep(game));
+                changed |= queue.games.len() != before;
+            }
             for (game, list) in by_game {
                 queue.turn += 1;
                 let turn = queue.turn;
@@ -578,6 +612,18 @@ impl StoreMedia {
     /// list, and the database's own cut of `remote_assets`), so two copies of one game both
     /// have theirs looked at.
     pub fn fetch(&self, owner: &str, wants: &[Want]) -> usize {
+        self.fetch_with_progress(owner, wants, &|| {})
+    }
+
+    /// [`StoreMedia::fetch`], calling `progress` after each picture newly kept, from the
+    /// worker that kept it, with no download place held (the library builds the view again
+    /// there, so a long pass shows its first pictures before it ends).
+    pub fn fetch_with_progress(
+        &self,
+        owner: &str,
+        wants: &[Want],
+        progress: &(dyn Fn() + Sync),
+    ) -> usize {
         if !self.allowed() {
             if !wants.is_empty() {
                 self.mark_interrupted(owner);
@@ -800,6 +846,9 @@ impl StoreMedia {
                 }
                 // The place goes back before anything waits.
                 drop(place);
+                if got.is_ok() {
+                    progress();
+                }
                 match refused.get() {
                     Some(verdict) if ends(verdict) => break,
                     Some(Verdict::Wait) => {

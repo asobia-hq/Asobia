@@ -326,8 +326,9 @@ itself (`store-media.md`, "Steam's art for the gaps"):
 - `logo_position`: `pin` one of `bottom_left`, `upper_center`,
   `center_center`, `bottom_center` (Steam's `BottomLeft`, `UpperCenter`,
   `CenterCenter`, `BottomCenter`; another word gives no position), and the
-  logo's box in whole percent of the art (`width_pct`, `height_pct`; Steam
-  writes them as text or as numbers, both are read and rounded; 0 and less,
+  logo's box in whole percent of the hero's box (`width_pct`, `height_pct`;
+  Steam writes them as text or as numbers, both are read and rounded, a
+  binary float too; 0 and less,
   and over 1000, are left out). A pin a newer plugin names that this side
   does not know reads as no position, not as a broken answer;
 - the provider keeps a name of at most 128 bytes; the daemon takes only the

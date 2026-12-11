@@ -42,7 +42,7 @@ use jiff::Timestamp;
 
 use crate::accounts::{AccountBook, account_secret, random_secret};
 use crate::media_plan::{self, Source};
-use crate::steam_art::FoundArt;
+use crate::steam_art::ArtScan;
 use crate::store_media::{MAX_WANTS_PER_GAME, StoreMedia, Want};
 use crate::trailers::epic::EpicStore;
 
@@ -210,6 +210,22 @@ impl Library {
         self.after_queue(owner, media.queue(owner, wants))
     }
 
+    /// Holds `wants` for a daemon owner in place of all it held (`StoreMedia::replace`: a
+    /// held game they do not name stays only when `keep` says so) and, when that changed
+    /// anything, starts its pass. False, and nothing done, for an owner that is not a daemon
+    /// owner or without store media.
+    pub fn replace_media(
+        self: &Arc<Self>,
+        owner: &str,
+        wants: Vec<Want>,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let Some(media) = self.store_media() else {
+            return false;
+        };
+        self.after_queue(owner, media.replace(owner, wants, keep))
+    }
+
     /// Lets go of what a daemon owner holds for `games` (`StoreMedia::forget`), and builds
     /// the view again when it held anything. False for an owner that is not a daemon owner
     /// or without store media.
@@ -269,7 +285,23 @@ impl Library {
                         // Pictures kept, and files the trim took away, both change what the
                         // window may show: the view is built again from what is in the cache.
                         Ok((wants, unread)) => {
-                            let changed = media.fetch(&named, &wants) > 0;
+                            // A long pass (a first Steam scan: hundreds of pictures) shows
+                            // what it kept as it goes: the first picture at once, then at
+                            // most once every PASS_PROGRESS_EVERY, never two at a time.
+                            let shown: Mutex<Option<Instant>> = Mutex::new(None);
+                            let progress = || {
+                                let Ok(mut last) = shown.try_lock() else {
+                                    return;
+                                };
+                                if last.is_some_and(|at| at.elapsed() < PASS_PROGRESS_EVERY) {
+                                    return;
+                                }
+                                if library.refresh().is_ok() {
+                                    media.announce();
+                                }
+                                *last = Some(Instant::now());
+                            };
+                            let changed = media.fetch_with_progress(&named, &wants, &progress) > 0;
                             if (changed || unread) && library.refresh().is_ok() {
                                 media.announce();
                             }
@@ -354,17 +386,23 @@ impl Library {
         }
     }
 
-    /// Where the store sets each game's logo, by game id (the last Steam scan's,
-    /// `steam_art.rs`): replaces what was set.
-    pub fn set_logo_positions(&self, positions: HashMap<String, LogoPosition>) {
-        match self.logo_positions.write() {
-            Ok(mut kept) => *kept = positions,
-            Err(poisoned) => *poisoned.into_inner() = positions,
-        }
+    /// Where the store sets each game's logo, by game id (a Steam scan's, `steam_art.rs`):
+    /// a place set before stays only when `keep` says so, then `found` is put in.
+    pub fn update_logo_positions(
+        &self,
+        keep: &dyn Fn(&str) -> bool,
+        found: HashMap<String, LogoPosition>,
+    ) {
+        let mut kept = match self.logo_positions.write() {
+            Ok(kept) => kept,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        kept.retain(|game, _| keep(game));
+        kept.extend(found);
     }
 
     /// Where the store sets the logo of game `key`, if it said.
-    fn logo_position(&self, key: &str) -> Option<LogoPosition> {
+    pub(crate) fn logo_position(&self, key: &str) -> Option<LogoPosition> {
         match self.logo_positions.read() {
             Ok(kept) => kept.get(key).copied(),
             Err(poisoned) => poisoned.into_inner().get(key).copied(),
@@ -817,10 +855,10 @@ pub struct SyncSummary {
     /// The values of `<storeUserId>` for Steam games (both forms of each account
     /// with a `userdata` folder; `Debug` hides them).
     pub store_user_ids: Vec<StoreUserId>,
-    /// The store's art of each playable Steam copy written, with the kinds its
-    /// `librarycache` has (`steam_art.rs`). Kept in memory only: the database does not hold
-    /// it.
-    pub steam_art: Vec<FoundArt>,
+    /// What the scan said of the store's art of each playable Steam copy written, with the
+    /// kinds its `librarycache` has (`steam_art.rs`). Kept in memory only: the database does
+    /// not hold it.
+    pub steam_art: ArtScan,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -839,6 +877,10 @@ impl SyncError {
         }
     }
 }
+
+/// How often a running store media pass builds the view again for what it kept so far
+/// ([`Library::fetch_store_media`]); the first picture of a pass is shown at once.
+pub const PASS_PROGRESS_EVERY: Duration = Duration::from_secs(2);
 
 /// Scans Steam and writes what it found into the store ([`sync_store`]).
 pub fn sync_steam(
@@ -943,17 +985,15 @@ pub fn sync_store(
                 match w.put_copy(&key, &provider, copy, now) {
                     Ok(_) => {
                         summary.games += 1;
-                        if provider.0 == STEAM_PROVIDER_ID
-                            && let Some(art) = &copy.store_art
-                        {
+                        if provider.0 == STEAM_PROVIDER_ID {
                             let local: Vec<AssetKind> =
                                 copy.local_assets.iter().map(|a| a.kind).collect();
-                            summary.steam_art.extend(crate::steam_art::found(
+                            summary.steam_art.saw(
                                 key.as_str(),
                                 &copy.external_id.0,
-                                art,
+                                copy.store_art.as_ref(),
                                 &local,
-                            ));
+                            );
                         }
                     }
                     Err(e) if skippable(&e) => summary.skipped += 1,
@@ -965,6 +1005,8 @@ pub fn sync_store(
             if !report.incomplete {
                 summary.removed = w.mark_unseen_copies_removed(&provider, now, now)?;
             }
+            // The same for the art: a game a whole scan did not see lets go of what was held.
+            summary.steam_art.whole = !report.incomplete;
             for record in playtime.iter().flat_map(|p| &p.records) {
                 match w.put_playtime_import(&provider, record, now) {
                     Ok(()) => summary.playtimes += 1,

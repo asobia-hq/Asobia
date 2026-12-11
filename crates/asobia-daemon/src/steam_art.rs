@@ -3,12 +3,22 @@
 //!
 //! ```text
 //! a Steam scan -> each playable copy's store_art (appinfo: file names, the icon's hash,
-//!                 where the logo sits) and the kinds its librarycache already has
+//!                 where the logo sits) and the kinds its librarycache already has (ArtScan)
 //!   -> found(): what the daemon keeps of them (names checked here, never an address)
 //!   -> wants(): for each kind the copy has no local picture of, one address this module
-//!               builds itself on Steam's hosts -> Library::queue_media("steam-store")
+//!               builds itself on Steam's hosts -> Library::replace_media("steam-store")
 //!   -> logo_positions(): where each game's logo sits -> Library (game.get, protocol 1.14)
 //! ```
+//!
+//! **What one scan replaces.** The pictures held for `steam-store` and the logos' places are
+//! the last scans' word, game by game:
+//!
+//! | The scan saw the game | What was held for it, and its logo's place |
+//! |---|---|
+//! | with art from appinfo (even if no name of it was taken) | what this scan says, in place of it (nothing left to fill: it goes) |
+//! | without any art (appinfo not read, a broken record, an app appinfo does not know) | kept: an unreadable appinfo is not "no pictures" |
+//! | not at all, and the scan was whole | gone: the game has no playable Steam copy now |
+//! | not at all, and the scan was incomplete (a library or manifest not read) | kept, as its copy is |
 //!
 //! **What may be asked.** The provider (maybe a plugin) gives names only, and a name is taken
 //! only when it is one of the shapes Steam writes: a file `<name>.jpg` or `<name>.png`
@@ -35,7 +45,7 @@
 //! What the network switch, a running game, the budgets and the cache do with the wants is
 //! the store media's (`store_media.rs`, `docs/spec/store-media.md`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use asobia_api::{AssetKind, LogoPin, LogoPosition, StoreArt};
@@ -66,17 +76,45 @@ const COMMUNITY_ICONS: &str =
 /// The longest file name taken (before `.jpg` / `.png`).
 const MAX_FILE_STEM: usize = 64;
 
+/// What one Steam scan said of the store's art (module docs, "What one scan replaces").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArtScan {
+    /// Each playable copy appinfo named art for, as the daemon keeps it (maybe no name left).
+    pub found: Vec<FoundArt>,
+    /// The games of playable copies the scan saw without any art from appinfo.
+    pub unnamed: Vec<String>,
+    /// The scan saw every copy (its report was not incomplete).
+    pub whole: bool,
+}
+
+impl ArtScan {
+    /// One playable copy the scan saw, of game `game` (its key) and Steam app `app`, with the
+    /// art appinfo named for it, if any, and the kinds its `librarycache` has.
+    pub fn saw(&mut self, game: &str, app: &str, art: Option<&StoreArt>, local: &[AssetKind]) {
+        match art {
+            Some(art) => self.found.extend(found(game, app, art, local)),
+            None => self.unnamed.push(game.to_owned()),
+        }
+    }
+
+    /// Whether what was held for `game` (its pictures, its logo's place) stays after this
+    /// scan when the scan itself gives it nothing.
+    fn keeps(&self, named: &HashSet<&str>, unnamed: &HashSet<&str>, game: &str) -> bool {
+        unnamed.contains(game) || (!self.whole && !named.contains(game))
+    }
+}
+
 /// What the daemon keeps of one copy's art: the names in a shape Steam writes, the rest
-/// dropped; `None` when nothing is left, or when the app id is not digits.
+/// dropped (all of them maybe: the game then needs nothing from here); `None` when the app id
+/// is not digits.
 pub fn found(game: &str, app: &str, art: &StoreArt, local: &[AssetKind]) -> Option<FoundArt> {
     if !crate::trust::plain_id(app) {
         return None;
     }
-    let art = sane(art);
-    (art != StoreArt::default()).then(|| FoundArt {
+    Some(FoundArt {
         game: game.to_owned(),
         app: app.to_owned(),
-        art,
+        art: sane(art),
         local: local.to_vec(),
     })
 }
@@ -176,14 +214,16 @@ pub fn wants(found: &[FoundArt]) -> (Vec<Want>, Vec<String>) {
 }
 
 /// What one Steam scan found, to the library: where each logo sits (for the game page), then
-/// the games that need nothing now let go of what was held for them, then the gaps are
-/// queued for `steam-store` in one call (which starts its pass when they changed).
-pub fn hand_to_library(library: &Arc<Library>, found: &[FoundArt]) {
-    let (wants, complete) = wants(found);
-    library.set_logo_positions(logo_positions(found));
-    let complete: Vec<&str> = complete.iter().map(String::as_str).collect();
-    library.forget_media(STEAM_STORE_OWNER, &complete);
-    library.queue_media(STEAM_STORE_OWNER, wants);
+/// the gaps for `steam-store`, in place of what was held, in one call (which starts its pass
+/// when they changed). What stays of before: module docs, "What one scan replaces".
+pub fn hand_to_library(library: &Arc<Library>, scan: &ArtScan) {
+    let named: HashSet<&str> = scan.found.iter().map(|f| f.game.as_str()).collect();
+    let unnamed: HashSet<&str> = scan.unnamed.iter().map(String::as_str).collect();
+    let keep = |game: &str| scan.keeps(&named, &unnamed, game);
+    library.update_logo_positions(&keep, logo_positions(&scan.found));
+    // The games that need nothing now are named by no want, and are not kept: they go.
+    let (wants, _complete) = wants(&scan.found);
+    library.replace_media(STEAM_STORE_OWNER, wants, &keep);
 }
 
 /// Where each game's logo sits, by game key, as the window's protocol says it.

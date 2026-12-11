@@ -132,7 +132,10 @@ fn a_name_in_any_other_shape_than_steams_is_dropped_and_builds_no_address() {
             icon: Some(bad.into()),
             ..StoreArt::default()
         };
-        assert_eq!(found("steam-1", "1", &art, &[]), None, "{bad:?}");
+        // Nothing is left: the game needs nothing from Steam's hosts.
+        let kept = found("steam-1", "1", &art, &[]).unwrap();
+        assert_eq!(kept.art, StoreArt::default(), "{bad:?}");
+        assert_eq!(wants(&[kept]).0, [], "{bad:?}");
     }
     let long = format!("{}.png", "a".repeat(MAX_FILE_STEM + 1));
     assert_eq!(
@@ -206,9 +209,42 @@ fn the_logos_place_is_kept_by_game_without_an_unknown_pin_or_odd_percents() {
 
 const STEAM: &str = r"C:\Steam";
 
-/// A Steam provider that gives fixed copies: game 10 with its cover in `librarycache` and the
-/// rest of its art named by appinfo; game 20 with every picture of its own.
-struct ArtSteam;
+/// A Steam provider that gives [`two_games`] until a test hands it other copies.
+struct ArtSteam {
+    copies: std::sync::Mutex<Vec<CopyRecord>>,
+    incomplete: AtomicBool,
+}
+
+impl ArtSteam {
+    fn new() -> Self {
+        Self {
+            copies: std::sync::Mutex::new(two_games()),
+            incomplete: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Game 10 with its cover in `librarycache` and the rest of its art named by appinfo; game
+/// 20 with every picture of its own.
+fn two_games() -> Vec<CopyRecord> {
+    vec![
+        steam_copy(
+            "10",
+            &[(AssetKind::Cover, "library_600x900.jpg")],
+            full_art(),
+        ),
+        steam_copy(
+            "20",
+            &[
+                (AssetKind::Cover, "library_600x900.jpg"),
+                (AssetKind::Logo, "logo.png"),
+                (AssetKind::Hero, "library_hero.jpg"),
+                (AssetKind::Icon, &format!("{ICON}.jpg")),
+            ],
+            full_art(),
+        ),
+    ]
+}
 
 fn steam_copy(id: &str, local: &[(AssetKind, &str)], art: StoreArt) -> CopyRecord {
     CopyRecord {
@@ -259,28 +295,12 @@ impl LibraryProvider for ArtSteam {
 
     fn scan(&self, _: &dyn HostApi, _: &ScanRequest) -> Result<ScanReport, ProviderError> {
         Ok(ScanReport {
-            copies: vec![
-                steam_copy(
-                    "10",
-                    &[(AssetKind::Cover, "library_600x900.jpg")],
-                    full_art(),
-                ),
-                steam_copy(
-                    "20",
-                    &[
-                        (AssetKind::Cover, "library_600x900.jpg"),
-                        (AssetKind::Logo, "logo.png"),
-                        (AssetKind::Hero, "library_hero.jpg"),
-                        (AssetKind::Icon, &format!("{ICON}.jpg")),
-                    ],
-                    full_art(),
-                ),
-            ],
+            copies: self.copies.lock().unwrap().clone(),
             accounts: Vec::new(),
             store_user_ids: Vec::new(),
             accounts_left_out: Vec::new(),
             health: ProviderHealth::from_issues(Vec::new()),
-            incomplete: false,
+            incomplete: self.incomplete.load(Ordering::Acquire),
         })
     }
 }
@@ -307,15 +327,54 @@ const TEN_ICON: &str = "https://cdn.cloudflare.steamstatic.com/steamcommunity/pu
 
 /// A library on `s`'s store media after one scan of [`ArtSteam`], its art handed over.
 fn scanned(s: &crate::store_media::tests::Setup) -> Arc<Library> {
-    let host = steam_host();
-    let store = Store::open(&s.dir.path().join("asobia.db")).unwrap();
-    let library = Arc::new(Library::new(store.clone(), Arc::new(host.clone())));
-    library.set_store_media(Arc::clone(&s.media));
-    let summary = sync_store(&store, &ArtSteam, &host).unwrap();
-    assert_eq!(summary.steam_art.len(), 2, "both games' art is kept");
-    library.refresh().unwrap();
-    hand_to_library(&library, &summary.steam_art);
-    library
+    Scanned::new(s).library
+}
+
+/// A library, its database and the Steam it scans, for scans one after the other.
+struct Scanned {
+    library: Arc<Library>,
+    store: Store,
+    host: FakeHost,
+    steam: ArtSteam,
+}
+
+impl Scanned {
+    /// After one scan of [`two_games`].
+    fn new(s: &crate::store_media::tests::Setup) -> Self {
+        let host = steam_host();
+        let store = Store::open(&s.dir.path().join("asobia.db")).unwrap();
+        let library = Arc::new(Library::new(store.clone(), Arc::new(host.clone())));
+        library.set_store_media(Arc::clone(&s.media));
+        let scanned = Self {
+            library,
+            store,
+            host,
+            steam: ArtSteam::new(),
+        };
+        let art = scanned.scan(two_games(), false);
+        assert_eq!(art.found.len(), 2, "both games' art is kept");
+        scanned
+    }
+
+    /// One more scan, of `copies` (`incomplete`: a library or a manifest not read), its art
+    /// handed over as the daemon does (`serve.rs`).
+    fn scan(&self, copies: Vec<CopyRecord>, incomplete: bool) -> ArtScan {
+        *self.steam.copies.lock().unwrap() = copies;
+        self.steam.incomplete.store(incomplete, Ordering::Release);
+        let summary = sync_store(&self.store, &self.steam, &self.host).unwrap();
+        self.library.refresh().unwrap();
+        hand_to_library(&self.library, &summary.steam_art);
+        summary.steam_art
+    }
+}
+
+/// What `steam-store` holds for `game`.
+fn held(s: &crate::store_media::tests::Setup, game: &str) -> usize {
+    s.media
+        .queued(STEAM_STORE_OWNER)
+        .iter()
+        .filter(|w| w.game == game)
+        .count()
 }
 
 #[test]
@@ -444,8 +503,85 @@ fn a_game_whose_gaps_are_filled_by_steam_itself_lets_go_of_its_wants() {
         )
         .unwrap(),
     ];
-    hand_to_library(&library, &found);
+    hand_to_library(
+        &library,
+        &ArtScan {
+            found,
+            unnamed: Vec::new(),
+            whole: false,
+        },
+    );
     assert!(s.media.queued(STEAM_STORE_OWNER).is_empty());
+}
+
+#[test]
+fn a_game_a_whole_scan_no_longer_sees_lets_go_of_its_pictures_and_its_logos_place() {
+    let s = setup();
+    s.online.store(false, Ordering::Release);
+    let scanned = Scanned::new(&s);
+    assert_eq!(held(&s, "steam-10"), 3);
+    assert!(scanned.library.logo_position("steam-10").is_some());
+    // Game 10 left Steam (uninstalled, or a played game no longer listed): a whole scan.
+    let only_twenty: Vec<CopyRecord> = two_games().into_iter().skip(1).collect();
+    scanned.scan(only_twenty.clone(), true);
+    assert_eq!(
+        held(&s, "steam-10"),
+        3,
+        "an incomplete scan says nothing of a game it did not see"
+    );
+    assert!(scanned.library.logo_position("steam-10").is_some());
+    scanned.scan(only_twenty, false);
+    assert_eq!(
+        held(&s, "steam-10"),
+        0,
+        "{:?}",
+        s.media.queued(STEAM_STORE_OWNER)
+    );
+    assert_eq!(scanned.library.logo_position("steam-10"), None);
+    assert!(
+        scanned.library.logo_position("steam-20").is_some(),
+        "game 20 keeps its place"
+    );
+}
+
+#[test]
+fn a_game_appinfo_says_nothing_of_this_time_keeps_what_it_had() {
+    let s = setup();
+    s.online.store(false, Ordering::Release);
+    let scanned = Scanned::new(&s);
+    // Steam rewrites appinfo during the scan: no art for any game, the copies all seen.
+    let no_art: Vec<CopyRecord> = two_games()
+        .into_iter()
+        .map(|c| CopyRecord {
+            store_art: None,
+            ..c
+        })
+        .collect();
+    let art = scanned.scan(no_art, false);
+    assert_eq!(art.unnamed, ["steam-10", "steam-20"]);
+    assert_eq!(held(&s, "steam-10"), 3);
+    assert!(
+        scanned.library.logo_position("steam-10").is_some()
+            && scanned.library.logo_position("steam-20").is_some(),
+        "the logos stay where the store set them, in step with the pictures"
+    );
+}
+
+#[test]
+fn a_game_whose_every_name_is_dropped_lets_go_of_its_pictures_and_its_logos_place() {
+    let s = setup();
+    s.online.store(false, Ordering::Release);
+    let scanned = Scanned::new(&s);
+    let mut games = two_games();
+    games[0].store_art = Some(StoreArt {
+        cover: Some("../library_600x900.jpg".into()),
+        logo: Some("https://evil.test/logo.png".into()),
+        ..StoreArt::default()
+    });
+    let art = scanned.scan(games, false);
+    assert!(art.unnamed.is_empty());
+    assert_eq!(held(&s, "steam-10"), 0);
+    assert_eq!(scanned.library.logo_position("steam-10"), None);
 }
 
 /// The game ids of [`ArtSteam`]'s games in the library.

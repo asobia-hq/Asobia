@@ -14,7 +14,7 @@
 //! ```text
 //! common
 //!   library_assets_full
-//!     library_capsule  image { english "library_600x900.jpg", russian ... }  image2x { ... }
+//!     library_capsule  image { english "library_600x900.jpg", german ... }  image2x { ... }
 //!     library_hero     image { english "<40 hex>/library_hero.jpg" }          (newer apps: a hash)
 //!     library_logo     image { ... }  logo_position { pinned_position "BottomLeft"
 //!                                                     width_pct "36.06" height_pct 100 }
@@ -24,8 +24,8 @@
 //!
 //! One name per picture is kept: the English normal size, else the English
 //! double size, else the first other language's normal size, else its
-//! double size. A percent is text or a number (both are seen) and is kept
-//! rounded. The names are kept as written, within [`MAX_ART_NAME_BYTES`]:
+//! double size. A percent is text or a number (both are seen; a float, type
+//! `0x03`, is read too) and is kept rounded. The names are kept as written, within [`MAX_ART_NAME_BYTES`]:
 //! what they may be is checked where an address is built (the daemon).
 //! `library_assets` (without `_full`) repeats the position and is not read.
 //!
@@ -69,7 +69,8 @@
 //! | `0x00` | object: pairs until its end byte |
 //! | `0x01` | NUL-ended text |
 //! | `0x02` | i32 |
-//! | `0x03`, `0x04`, `0x06` | float, pointer, color: four bytes we skip |
+//! | `0x03` | f32: read only as the logo's percent, else skipped |
+//! | `0x04`, `0x06` | pointer, color: four bytes we skip |
 //! | `0x05` | UTF-16 text ended by two zero bytes, skipped |
 //! | `0x07` | u64 |
 //! | `0x0A` | i64 |
@@ -571,8 +572,10 @@ fn walk(
                 key,
                 u64::try_from(i64::from_le_bytes(r.array()?)).ok(),
             ),
-            // float, pointer, color: four bytes we do not use
-            0x03 | 0x04 | 0x06 => {
+            // A float: only a percent of the logo's box is kept of one.
+            0x03 => found.float(section, key, f32::from_le_bytes(r.array()?)),
+            // pointer, color: four bytes we do not use
+            0x04 | 0x06 => {
                 r.take(4)?;
             }
             0x05 => r.skip_wide_string()?,
@@ -739,6 +742,19 @@ impl Found {
             }
             (Section::Common, Key::ClientIcon) => {
                 self.info.art.client_icon = self.info.art.client_icon.take().or_else(name);
+            }
+            _ => {}
+        }
+    }
+
+    /// A float value: a percent of the logo's box, rounded; any other is not used.
+    fn float(&mut self, section: Section, key: Key, value: f32) {
+        match (section, key) {
+            (Section::LogoPosition, Key::WidthPct) => {
+                self.width_pct = self.width_pct.or_else(|| pct_of(f64::from(value)));
+            }
+            (Section::LogoPosition, Key::HeightPct) => {
+                self.height_pct = self.height_pct.or_else(|| pct_of(f64::from(value)));
             }
             _ => {}
         }

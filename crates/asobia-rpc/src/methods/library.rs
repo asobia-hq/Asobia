@@ -467,8 +467,14 @@ pub struct GameDetails {
     pub logo: Option<String>,
     /// Where the store sets the logo on its wide art (protocol 1.14; Steam's
     /// `logo_position`), only with a logo of that store. `None` (or missing, from older
-    /// daemons): the window's own place, at the bottom left above Play.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// daemons): the window's own place, at the bottom left above Play. A place this window
+    /// cannot read is read as none: it never fails the whole answer (the page would lose its
+    /// art and snapshots for a logo's place).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_place"
+    )]
     pub logo_position: Option<LogoPosition>,
 }
 
@@ -476,12 +482,39 @@ pub struct GameDetails {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogoPosition {
     pub pin: LogoPin,
-    /// The logo's box as a share of the art's width and height, in whole percent (100: the
-    /// whole art; more is possible). Missing: the store does not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The logo's box as a share of the width and the height of the hero's box (the area the
+    /// art is drawn to fill, cropped as it must be), in whole percent (100: the whole box;
+    /// more is possible). Missing: the store does not say. Read leniently: a number with a
+    /// fraction is rounded, anything else is as if not said.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_pct"
+    )]
     pub width_pct: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_pct"
+    )]
     pub height_pct: Option<u16>,
+}
+
+/// [`GameDetails::logo_position`]: a place that does not read is none.
+fn lenient_place<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LogoPosition>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// A percent of [`LogoPosition`]: a number from 0 to 65535, rounded; anything else is none.
+fn lenient_pct<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(value
+        .and_then(|v| v.as_f64())
+        .map(f64::round)
+        .filter(|n| (0.0..=f64::from(u16::MAX)).contains(n))
+        // Within 0..=65535 after the check, so the cast cannot wrap.
+        .map(|n| n as u16))
 }
 
 /// The point of the wide art a logo is pinned to (protocol 1.14).
@@ -671,6 +704,74 @@ mod tests {
         .unwrap();
         assert_eq!(with.hero.as_deref(), Some(r"C:\S\library_hero.jpg"));
         assert_eq!(with.logo.as_deref(), Some(r"C:\S\logo.png"));
+    }
+
+    #[test]
+    fn a_logos_place_that_does_not_read_is_none_and_never_fails_the_page() {
+        let summary = serde_json::json!({
+            "id": "steam-1", "title": "T", "sort_title": "t", "provider": "steam",
+            "installed": true, "protection": "protected",
+        });
+        let read = |place: serde_json::Value| {
+            let mut details = serde_json::json!({
+                "game": summary, "state": "idle", "snapshot_count": 2, "state_seq": 7,
+                "logo": r"C:\S\logo.png",
+            });
+            if !place.is_null() {
+                details["logo_position"] = place;
+            }
+            serde_json::from_value::<GameDetails>(details)
+                .map(|d| d.logo_position)
+                .map_err(|e| e.to_string())
+        };
+        // A daemon before 1.14: none, and none goes over the wire either.
+        assert_eq!(read(serde_json::Value::Null), Ok(None));
+        let none: GameDetails = serde_json::from_value(serde_json::json!({
+            "game": summary, "state": "idle", "state_seq": 7,
+        }))
+        .unwrap();
+        assert!(
+            serde_json::to_value(&none)
+                .unwrap()
+                .get("logo_position")
+                .is_none()
+        );
+        let place = |pin, width_pct, height_pct| {
+            Ok(Some(LogoPosition {
+                pin,
+                width_pct,
+                height_pct,
+            }))
+        };
+        assert_eq!(
+            read(serde_json::json!({"pin": "center_center", "width_pct": 40, "height_pct": 60})),
+            place(LogoPin::CenterCenter, Some(40), Some(60))
+        );
+        // A pin of a newer daemon: as if none was named (the window's own place).
+        assert_eq!(
+            read(serde_json::json!({"pin": "upper_left"})),
+            place(LogoPin::Unknown, None, None)
+        );
+        // A percent with a fraction is rounded; one that is no percent is not said.
+        assert_eq!(
+            read(
+                serde_json::json!({"pin": "bottom_left", "width_pct": 36.06, "height_pct": "wide"})
+            ),
+            place(LogoPin::BottomLeft, Some(36), None)
+        );
+        assert_eq!(
+            read(serde_json::json!({"pin": "bottom_left", "width_pct": -1, "height_pct": 1e9})),
+            place(LogoPin::BottomLeft, None, None)
+        );
+        // A place that does not read at all is none, and the rest of the page still comes.
+        for odd in [
+            serde_json::json!({"pin": 5}),
+            serde_json::json!({"width_pct": 30}),
+            serde_json::json!("center_center"),
+            serde_json::json!([1, 2]),
+        ] {
+            assert_eq!(read(odd.clone()), Ok(None), "{odd}");
+        }
     }
 
     #[test]
