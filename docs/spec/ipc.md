@@ -249,7 +249,8 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `trailers.quality` setting (feature `trailer_quality`); 1.11 the
   `library.changed` event (feature `live_library`); 1.12 `game.trailer`'s
   `from_ms` and `release` and the answer's `start_ms` (feature
-  `trailer_switch`); 1.13 `GameSummary.header`.
+  `trailer_switch`); 1.13 `GameSummary.header`; 1.14
+  `GameSummary.install_block`.
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -536,7 +537,9 @@ type GameSummary = {
   header?: string,             // 1.13: the store's wide picture (cover rules), see "Covers"
   hidden?: bool,               // 1.6: the user hid it from the library (see "Hiding and removing games");
                                // sent only when true, and only to a listing that asked for hidden games
+  install_block?: InstallBlock, // 1.14: a game that is not installed has no Download, and why (see "Installing")
 }
+type InstallBlock = "later" | "drive_missing" | "unfinished"   // a value the window does not know: still no Download
 type GameAccount = {
   key: string,                 // opaque and stable: `steam-` and 10 hex digits, see below
   name?: string,               // as the store shows it (personal data, see below)
@@ -1420,6 +1423,22 @@ install dialog; Asobia writes nothing. Only a strict app id (digits, no
 leading zero) of a Steam copy the daemon knows becomes a link, and the
 opener refuses any other scheme. The window calls it only when the user
 presses Download; tests use a fake opener and never start Steam.
+
+**No Download** (1.14). `GameSummary.install_block` is set for a game that
+is not installed when Download cannot be offered; the window then shows its
+button off, says why in a line under it, and never calls `game.install` (a
+press elsewhere, on the card or with a key, shows the same line). Today
+only Epic games get one:
+
+| Value | When | The window's line (English source; `game.install_*`) |
+|---|---|---|
+| `later` | an Epic game that is owned and not installed (the new launcher's owned list, `provider-epic.md`), or any Epic game while Epic is not served this run: Asobia cannot download Epic games yet | "I can't download Epic games yet. I'm learning, it's coming soon." |
+| `drive_missing` | an Epic copy whose folder cannot be reached (`unavailable`): never a fresh download of a game whose files are on a drive that is not plugged in | "I can't see this game's folder. Plug in the drive it's on." |
+| `unfinished` | an Epic copy that is not whole (`incomplete`) | "This game didn't finish downloading. I can't finish it myself yet." |
+| (another value) | a reason of a newer daemon | "I can't download this game from here yet." |
+
+A daemon before 1.14 never sends it: the window keeps Download, and such a
+daemon answers `library.not_installable` for an Epic game as before.
 
 **Covers.** `GameSummary.cover` is the absolute local path of a picture
 for the card (portrait, 2:3): one the store already keeps on disk (Steam's

@@ -258,8 +258,9 @@ signing in (code: `owned.rs`):
   token, no display name and no e-mail; the typed reader keeps only the
   fields above, so an unknown field never reaches the model.
   `playtime-cache.json` holds the account id in each entry (not read yet).
-- **Download.** Not yet: the daemon's `game.install` answers
-  `library.not_installable` for any Epic game.
+- **Download.** Not yet: the window shows the button off with a line that
+  says why (`ipc.md`, `install_block`), and the daemon's `game.install`
+  answers `library.not_installable` for any Epic game.
 
 ## The launch plan
 
@@ -586,6 +587,10 @@ with the answers:
   install of it would have. Their covers and wide pictures are downloaded
   like an installed game's (`store_media.rs`): the installed games' first,
   within the pass's budget, the next pass going on.
+- **No Download.** The listing says `install_block` (`ipc.md`): `later`
+  for an owned game (and any Epic game of a store not served this run),
+  `drive_missing` for an unavailable one, `unfinished` for an incomplete
+  one. `game.install` stays Steam's only.
 - **Play time and accounts:** none (layer A has neither).
 
 Dragging an Epic game's `.exe` onto the window still adds it by hand as a

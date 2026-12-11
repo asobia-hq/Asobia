@@ -480,6 +480,13 @@ pub mod qobject {
         #[cxx_name = "isInstalled"]
         fn is_installed(self: &Backend, id: &QString) -> i32;
 
+        /// Why a game that is not installed has no Download (protocol 1.14): `later`,
+        /// `drive_missing`, `unfinished` or `other`; "" when Download is offered, for an
+        /// installed game and for an unknown id.
+        #[qinvokable]
+        #[cxx_name = "installBlockOf"]
+        fn install_block_of(self: &Backend, id: &QString) -> QString;
+
         /// Asks the daemon to open the store's download of a game that is not installed
         /// (`game.install`); ends with `installFinished`. Only on the user's press.
         #[qinvokable]
@@ -2310,6 +2317,16 @@ impl qobject::Backend {
             .iter()
             .find(|r| r.id == id)
             .map_or(-1, |r| i32::from(r.installed))
+    }
+
+    pub fn install_block_of(&self, id: &QString) -> QString {
+        let id = id.to_string();
+        let block = self
+            .rows
+            .iter()
+            .find(|r| r.id == id)
+            .map_or("", |r| r.install_block);
+        QString::from(block)
     }
 
     pub fn install(self: Pin<&mut Self>, id: &QString) {

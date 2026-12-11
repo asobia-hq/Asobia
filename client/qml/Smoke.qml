@@ -1039,7 +1039,7 @@ Item {
             if (smoke.ordinary)
                 tabsProbe.start()
             if (smoke.fake === "hostile")
-                smoke.check("duplicate id dropped: " + b.total, b.total === 13)
+                smoke.check("duplicate id dropped: " + b.total, b.total === 14)
             if (smoke.fake === "big") {
                 const want = parseInt(b.env("ASOBIA_FAKE_GAMES") || "30000")
                 smoke.check("big library complete: " + b.total, b.total === want)
@@ -2485,6 +2485,39 @@ import Asobia.App
                     // The fake daemon only counts the call: nothing is opened, no store starts.
                     if (smoke.shell.selected && smoke.shell.selected.gameId === "steam-900003")
                         detail.playButton.clicked()
+                    smoke.shell.closeDetail()
+                },
+                1200,
+                // An Epic game the player owns and has not installed (protocol 1.14): Download
+                // is off, a line under it says why, and a press asks the daemon nothing (the
+                // snackbar says the same line).
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const id = "epic-zephyrvale-0d4e2c1b9a8f7e65"
+                    const row = smoke.backend.indexOf(id)
+                    if (row >= 0)
+                        grid.positionViewAtIndex(row, GridView.Contain)
+                    const owned = smoke.shell.cardOf(id)
+                    smoke.check("no download: the owned Epic game is on screen", owned !== null)
+                    if (owned)
+                        smoke.shell.openDetail(owned)
+                },
+                1600,
+                () => {
+                    if (!smoke.ordinary)
+                        return
+                    const detail = smoke.shell.gamePage
+                    smoke.check("no download: the owned Epic game's Download is off (" + detail.installBlock + ")",
+                                detail.installBlock === "later" && !detail.playButton.enabled
+                                && detail.playButton.icon === "download")
+                    smoke.check("no download: a line under it says why",
+                                detail.installNote.visible && detail.installNote.text === qsTrId("game.install_later"))
+                    smoke.shot("-page-no-download")
+                    smoke.shell.install(smoke.shell.selected)
+                    smoke.check("no download: a press says the same and asks the daemon nothing",
+                                smoke.shell.snackbar.shown && smoke.shell.snackbar.message === qsTrId("game.install_later")
+                                && smoke.backend.installBlockOf("epic-zephyrvale-0d4e2c1b9a8f7e65") === "later")
                     smoke.shell.closeDetail()
                 },
                 1200,

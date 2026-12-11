@@ -128,6 +128,11 @@ FocusScope {
     // (shell.gameAccounts).
     readonly property var accounts: game && shell ? shell.gameAccounts(game.gameId) : []
     readonly property bool installed: game ? game.installed !== false : true
+    // Why a game that is not installed has no Download (protocol 1.14): "later" (an Epic game:
+    // Asobia cannot download those yet), "drive_missing", "unfinished", "other"; "" when
+    // Download is offered. The button is then off and a line under it says why.
+    readonly property string installBlock: game && shell && !installed ? shell.installBlockOf(game.gameId) : ""
+    readonly property alias installNote: installNote
     // What the daemon does with the game now ("idle", "launching", "running", "exiting"),
     // and its play time and last play as the latest session left them (the shell's news).
     readonly property string playState: game ? shell.playStateOf(game.gameId) : "idle"
@@ -421,7 +426,7 @@ FocusScope {
             // it, with their spacers of 28 and 22 px). The title in words keeps to the same box
             // (titleText), so it never runs under the button either.
             readonly property real logoH: Math.round(Math.max(64, Math.min(180, height * 0.19,
-                heroH * 0.92 - (28 + actions.height + 22 + meta.height) - (topBar.backButton.y + topBar.backButton.height + Theme.space200))))
+                heroH * 0.92 - (28 + actions.height + (installNote.visible ? installNote.height : 0) + 22 + meta.height) - (topBar.backButton.y + topBar.backButton.height + Theme.space200))))
             readonly property real ledgerW: panes.supportingWidth
             // The light theme's art is a dark island: it ends in its own rounded edge instead of
             // fading into the light page, and what stands on it is light, as in the dark theme
@@ -1097,6 +1102,10 @@ FocusScope {
                                 variant: "filled"
                                 icon: Format.playIcon(detail.playState, detail.installed)
                                 label: Format.playLabel(detail.playState, detail.installed)
+                                // Off (and out of the Tab order) when there is no Download to
+                                // offer: the line below says why.
+                                enabled: detail.installed || detail.installBlock === ""
+                                Accessible.description: installNote.visible ? installNote.text : ""
                                 onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
                             }
                             // No saves or mods button here (the author, 03.12.2026): the saves have
@@ -1112,6 +1121,19 @@ FocusScope {
                                 tip: qsTrId("game.folder")
                                 onClicked: detail.shell.openFolder(detail.game)
                             }
+                        }
+
+                        // Why there is no Download (protocol 1.14), in plain words.
+                        M3Text {
+                            id: installNote
+                            visible: detail.installBlock !== ""
+                            width: Math.min(implicitWidth, page.infoW)
+                            topPadding: Theme.space150
+                            role: "bodyMedium"
+                            color: page.onArtQuiet
+                            wrapMode: Text.Wrap
+                            opacity: riseActions.value
+                            text: Format.installBlockText(detail.installBlock)
                         }
 
                         Item { width: 1; height: 22 }

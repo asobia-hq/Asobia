@@ -1404,6 +1404,7 @@ mod tests {
                         header: None,
                         state: Default::default(),
                         hidden: false,
+                        install_block: None,
                     }],
                     state_seq: 0,
                     next_cursor: Some("again".into()),

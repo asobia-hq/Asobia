@@ -266,6 +266,22 @@
             <source>Download</source>
             <translation>Herunterladen</translation>
         </message>
+        <message id="game.install_later">
+            <source>I can't download Epic games yet. I'm learning, it's coming soon.</source>
+            <translation>Epic-Spiele kann ich noch nicht herunterladen. Ich lerne es gerade, bald klappt es.</translation>
+        </message>
+        <message id="game.install_drive_missing">
+            <source>I can't see this game's folder. Plug in the drive it's on.</source>
+            <translation>Ich sehe den Ordner dieses Spiels nicht. Schließ das Laufwerk an, auf dem es liegt.</translation>
+        </message>
+        <message id="game.install_unfinished">
+            <source>This game didn't finish downloading. I can't finish it myself yet.</source>
+            <translation>Dieses Spiel wurde nicht fertig heruntergeladen. Selbst fertig laden kann ich es noch nicht.</translation>
+        </message>
+        <message id="game.install_other">
+            <source>I can't download this game from here yet.</source>
+            <translation>Dieses Spiel kann ich von hier aus noch nicht herunterladen.</translation>
+        </message>
         <message id="game.ledger_from">
             <source>From</source>
             <translation>Von</translation>

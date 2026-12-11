@@ -71,6 +71,22 @@ QtObject {
         return installed ? "play_arrow" : "download"
     }
 
+    // Why a game that is not installed has no Download (protocol 1.14), as the line under its
+    // button says it; "" for none.
+    function installBlockText(block) {
+        switch (block) {
+        //% "I can't download Epic games yet. I'm learning, it's coming soon."
+        case "later": return qsTrId("game.install_later")
+        //% "I can't see this game's folder. Plug in the drive it's on."
+        case "drive_missing": return qsTrId("game.install_drive_missing")
+        //% "This game didn't finish downloading. I can't finish it myself yet."
+        case "unfinished": return qsTrId("game.install_unfinished")
+        case "": return ""
+        }
+        //% "I can't download this game from here yet."
+        return qsTrId("game.install_other")
+    }
+
     // A size in bytes as "0 MB", "312 MB", "1.4 GB" (the trailer cache).
     function bytes(n) {
         if (!n || n <= 0)

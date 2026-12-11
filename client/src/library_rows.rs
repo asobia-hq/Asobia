@@ -6,7 +6,7 @@
 //! The bridge (`backend.rs`) turns the result into fine-grained model signals so the grid can
 //! animate the cards that stay.
 
-use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
+use asobia_rpc::methods::library::{GameSummary, InstallBlock, PlayState, Protection};
 use material_colors::color::Argb;
 
 use crate::scheme;
@@ -73,6 +73,10 @@ pub struct Row {
     /// The user hid the game from the library (protocol 1.6): the row is out of the grid
     /// unless the "show hidden" filter is on, and its card's menu offers to bring it back.
     pub hidden: bool,
+    /// Why a game that is not installed has no Download, as its wire name (`later`,
+    /// `drive_missing`, `unfinished`, `other`; protocol 1.14); empty when Download is offered
+    /// (or the game is installed).
+    pub install_block: &'static str,
 }
 
 /// One account of a game, as the window shows it.
@@ -252,6 +256,11 @@ impl Row {
             accounts: account_rows(game),
             play_state: play_state_name(game.state),
             hidden: game.hidden,
+            install_block: if game.installed {
+                ""
+            } else {
+                game.install_block.map_or("", install_block_name)
+            },
         }
     }
 
@@ -690,6 +699,16 @@ pub fn play_state_name(state: PlayState) -> &'static str {
     }
 }
 
+/// The wire name of a reason why a game has no Download (protocol 1.14).
+pub fn install_block_name(block: InstallBlock) -> &'static str {
+    match block {
+        InstallBlock::Later => "later",
+        InstallBlock::DriveMissing => "drive_missing",
+        InstallBlock::Unfinished => "unfinished",
+        InstallBlock::Other => "other",
+    }
+}
+
 pub fn protection_name(p: Protection) -> &'static str {
     match p {
         Protection::Protected => "protected",
@@ -826,6 +845,7 @@ mod tests {
             header: None,
             state: PlayState::Idle,
             hidden: false,
+            install_block: None,
         }
     }
 
@@ -842,6 +862,29 @@ mod tests {
 
     fn shown(rows: &[Row]) -> Vec<usize> {
         view(rows, "", &Filter::default(), SORT_BY_NAME, NOW).visible
+    }
+
+    #[test]
+    fn a_reason_for_no_download_is_kept_only_for_a_game_that_is_not_installed() {
+        let mut owned = game("e", "Echo", "epic", false, 0, None);
+        owned.install_block = Some(InstallBlock::Later);
+        let mut unplugged = game("f", "Foxtrot", "epic", false, 0, None);
+        unplugged.install_block = Some(InstallBlock::DriveMissing);
+        // A daemon that says a reason for an installed game: it has Play all the same.
+        let mut odd = game("g", "Golf", "epic", true, 0, None);
+        odd.install_block = Some(InstallBlock::Unfinished);
+        let newer: GameSummary = serde_json::from_value(serde_json::json!({
+            "id": "h", "title": "Hotel", "sort_title": "hotel", "provider": "epic",
+            "installed": false, "protection": "protected", "install_block": "from_the_future"
+        }))
+        .unwrap();
+        let plain = game("i", "India", "steam", false, 0, None);
+        let blocks: Vec<&str> = rows(&[owned, unplugged, odd, newer, plain])
+            .0
+            .iter()
+            .map(|r| r.install_block)
+            .collect();
+        assert_eq!(blocks, ["later", "drive_missing", "", "other", ""]);
     }
 
     #[test]

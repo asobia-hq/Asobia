@@ -264,6 +264,22 @@
             <source>Download</source>
             <translation>다운로드</translation>
         </message>
+        <message id="game.install_later">
+            <source>I can't download Epic games yet. I'm learning, it's coming soon.</source>
+            <translation>Epic 게임은 아직 다운로드할 수 없어요. 배우는 중이라 곧 할 수 있어요.</translation>
+        </message>
+        <message id="game.install_drive_missing">
+            <source>I can't see this game's folder. Plug in the drive it's on.</source>
+            <translation>이 게임의 폴더가 보이지 않아요. 게임이 있는 드라이브를 연결해 주세요.</translation>
+        </message>
+        <message id="game.install_unfinished">
+            <source>This game didn't finish downloading. I can't finish it myself yet.</source>
+            <translation>이 게임은 다운로드가 끝나지 않았어요. 이어서 받는 건 아직 못 해요.</translation>
+        </message>
+        <message id="game.install_other">
+            <source>I can't download this game from here yet.</source>
+            <translation>이 게임은 아직 여기서 다운로드할 수 없어요.</translation>
+        </message>
         <message id="game.ledger_from">
             <source>From</source>
             <translation>시작</translation>

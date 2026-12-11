@@ -27,6 +27,7 @@ fn game(id: &str, title: &str) -> GameSummary {
         header: None,
         state: PlayState::Idle,
         hidden: false,
+        install_block: None,
     }
 }
 

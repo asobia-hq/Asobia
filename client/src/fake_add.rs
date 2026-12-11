@@ -204,6 +204,7 @@ fn add(params: &AddParams) -> Result<AddResult, RpcError> {
         header: None,
         state: PlayState::Idle,
         hidden: false,
+        install_block: None,
     };
     added.push((params.path.clone(), game.clone()));
     Ok(AddResult { game })

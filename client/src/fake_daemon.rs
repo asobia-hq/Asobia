@@ -73,8 +73,9 @@ use asobia_rpc::methods::jobs::{JobRef, JobsCancel};
 use asobia_rpc::methods::launch::{GameLaunch, GameLaunchParams};
 use asobia_rpc::methods::library::{
     GameAccount, GameDetails, GameGet, GameInstall, GameRemove, GameSetHidden, GameSetNoSaves,
-    GameSummary, GameTrailer, GameTrailerParams, GameTrailerResult, LIBRARY_PAGE_MAX, LibraryList,
-    LibraryListParams, LibraryListResult, PlayState, Protection, SetHiddenParams, SetNoSavesParams,
+    GameSummary, GameTrailer, GameTrailerParams, GameTrailerResult, InstallBlock, LIBRARY_PAGE_MAX,
+    LibraryList, LibraryListParams, LibraryListResult, PlayState, Protection, SetHiddenParams,
+    SetNoSavesParams,
 };
 use asobia_rpc::methods::media::{
     TrailerCache, TrailerCacheClear, TrailerCacheCleared, TrailerCacheGet,
@@ -776,7 +777,22 @@ const GAMES: &[Row] = &[
         Some("#b5483b"),
         Protection::Known,
     ),
+    // A game the player owns on Epic and has not installed (the new launcher's owned list):
+    // no Download yet, the page says why (`install_block: later`, protocol 1.14).
+    (
+        EPIC_OWNED_ID,
+        "Zephyr Vale",
+        "epic",
+        false,
+        0,
+        None,
+        Some("#4a8f6d"),
+        Protection::UnknownPaths,
+    ),
 ];
+
+/// The made-up Epic game that is owned and not installed (the smoke test looks for it).
+pub const EPIC_OWNED_ID: &str = "epic-zephyrvale-0d4e2c1b9a8f7e65";
 
 /// The games with a trailer and its clip in `ASOBIA_FAKE_TRAILERS`.
 const TRAILERS: &[(&str, &str)] = &[
@@ -953,11 +969,15 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 header: picture_for(HEADERS, id),
                 state: PlayState::Idle,
                 hidden: false,
+                install_block: None,
             },
         )
         .collect();
     for game in &mut games {
         game.accounts = accounts_for(game);
+        if game.id.0 == EPIC_OWNED_ID {
+            game.install_block = Some(InstallBlock::Later);
+        }
     }
     match mode {
         Mode::Hostile => games.extend(hostile(&games)),

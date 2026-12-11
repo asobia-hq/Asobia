@@ -840,6 +840,12 @@ Window {
     function install(game) {
         if (!game)
             return
+        // No Download for this game (protocol 1.14): say why, ask the daemon nothing.
+        const block = installBlockOf(game.gameId)
+        if (block !== "") {
+            notify(Format.installBlockText(block), "download")
+            return
+        }
         if (!appBackend.canInstall) {
             //% "Download “%1” in its store: this Asobia service cannot start downloads"
             notify(qsTrId("shell.no_install").arg(game.name), "download")
@@ -848,6 +854,12 @@ Window {
         appBackend.install(game.gameId)
         //% "Opening the download of “%1” in its store"
         notify(qsTrId("shell.installing").arg(game.name), "download")
+    }
+    // Why a game that is not installed has no Download (protocol 1.14), as the library's row
+    // the last load left says: "" when Download is offered (also for an unknown game).
+    function installBlockOf(id) {
+        appBackend.libraryRevision
+        return appBackend.installBlockOf(id)
     }
     // Whether the game is installed now: the library's row as the last load left it (a scan
     // may have found it gone since the page opened), else what the page opened with.

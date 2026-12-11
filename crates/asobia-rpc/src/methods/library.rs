@@ -190,6 +190,30 @@ pub struct GameSummary {
     /// with `game.set_hidden`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Why Download cannot be offered for a game that is not installed (protocol
+    /// 1.14): the window shows its button off, with a line that says why, and never
+    /// calls `game.install`. `None` (or missing, from older daemons): the game is
+    /// installed, or Download is offered as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_block: Option<InstallBlock>,
+}
+
+/// Why a game that is not installed has no Download (protocol 1.14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallBlock {
+    /// Asobia cannot download games of this store yet (Epic, until its own
+    /// downloads come).
+    Later,
+    /// The store says the game is installed, but its folder cannot be reached
+    /// (a drive that is not plugged in).
+    DriveMissing,
+    /// The game's files are there but not whole (the store was downloading or
+    /// updating it).
+    Unfinished,
+    /// A reason of a newer daemon: still no Download.
+    #[serde(other)]
+    Other,
 }
 
 /// The most accounts one game lists (a library page must stay small).
@@ -702,6 +726,7 @@ mod tests {
         assert!(serde_json::to_value(&game).unwrap().get("hidden").is_none());
         let hidden = GameSummary {
             hidden: true,
+            install_block: None,
             ..game
         };
         let sent = serde_json::to_value(&hidden).unwrap();

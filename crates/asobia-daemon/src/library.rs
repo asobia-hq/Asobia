@@ -32,7 +32,7 @@ use asobia_provider_epic::EPIC_PROVIDER_ID;
 use asobia_provider_steam::STEAM_PROVIDER_ID;
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
-use asobia_rpc::methods::library::{GameSummary, PlayState, Protection};
+use asobia_rpc::methods::library::{GameSummary, InstallBlock, PlayState, Protection};
 use asobia_rpc::methods::saves::{SnapshotKind, SnapshotSummary};
 use asobia_rpc::methods::tabs::{GameSessionsResult, PlaySession};
 use asobia_rpc::methods::{GameId, SnapshotId};
@@ -993,10 +993,32 @@ fn build_games(
             state: PlayState::Idle,
             // Out of every listing that does not ask for hidden games (`page`).
             hidden: game.hidden,
+            install_block: if installed {
+                None
+            } else {
+                live.first().and_then(|c| install_block(c))
+            },
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
+}
+
+/// Why the window offers no Download for a game whose first copy is `copy` and that is not
+/// installed (protocol 1.14): only Steam's download is opened today (`install.rs`), so an
+/// Epic copy has none: one whose folder cannot be reached waits for its drive, one that is
+/// not whole for its store, and any other (an owned game, or a store not served this run)
+/// for Asobia's own Epic downloads. Never a link that would start a download of a game whose
+/// files are there. Other stores keep the window's Download as before.
+fn install_block(copy: &StoredCopy) -> Option<InstallBlock> {
+    if copy.provider.0 != EPIC_PROVIDER_ID {
+        return None;
+    }
+    Some(match copy.record.install {
+        InstallState::Unavailable => InstallBlock::DriveMissing,
+        InstallState::Incomplete(_) => InstallBlock::Unfinished,
+        InstallState::Installed(_) | InstallState::NotInstalled => InstallBlock::Later,
+    })
 }
 
 /// Lower case, no trademark signs, single spaces, no leading "the".
@@ -1347,6 +1369,57 @@ mod tests {
         let back = sync(&host);
         assert_eq!(back.removed, 1, "{back:?}");
         assert_eq!(library(&host), [("Thing".to_owned(), false)]);
+    }
+
+    /// No Download for an Epic game: an owned one waits for Asobia's own downloads, one on a
+    /// drive that is not plugged in for the drive, one not whole for its store. An installed
+    /// one has no reason at all (it has Play).
+    #[test]
+    fn an_epic_game_that_is_not_installed_says_why_it_has_no_download() {
+        let blocks = |host: &FakeHost| {
+            let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+            let store =
+                Store::open(&dir.path().join("asobia.db")).unwrap_or_else(|e| panic!("{e}"));
+            sync_store(&store, &asobia_provider_epic::EpicProvider::default(), host)
+                .unwrap_or_else(|e| panic!("{e}"));
+            let library = Library::new(store, Arc::new(host.clone()));
+            library.refresh().unwrap_or_else(|e| panic!("{e}"));
+            let mut out: Vec<(String, Option<InstallBlock>)> = library
+                .view()
+                .games
+                .iter()
+                .map(|g| (g.title.clone(), g.install_block))
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out
+        };
+        let owned = crate::store_media::tests::fake_epic_with_owned_game();
+        assert_eq!(
+            blocks(&owned),
+            [
+                ("Owned Game".to_owned(), Some(InstallBlock::Later)),
+                ("Thing".to_owned(), None)
+            ]
+        );
+        let mut old = fake_epic(&[("one", r"D:\Games\One"), ("two", r"D:\Games\Two")]);
+        old.remove(r"D:\Games\Two");
+        let manifests = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+        old.add_dir(r"D:\Games\Three");
+        old.add_file(
+            &format!(r"{manifests}\9.item"),
+            serde_json::json!({"AppName": "three", "DisplayName": "Game three",
+                "InstallLocation": r"D:\Games\Three", "AppCategories": ["games"],
+                "bIsIncompleteInstall": true})
+            .to_string(),
+        );
+        assert_eq!(
+            blocks(&old),
+            [
+                ("Game one".to_owned(), None),
+                ("Game three".to_owned(), Some(InstallBlock::Unfinished)),
+                ("Game two".to_owned(), Some(InstallBlock::DriveMissing)),
+            ]
+        );
     }
 
     #[test]

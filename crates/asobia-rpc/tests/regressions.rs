@@ -170,6 +170,7 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
             header: None,
             state: Default::default(),
             hidden: false,
+            install_block: None,
         };
         Ok(LibraryListResult {
             games: vec![game],

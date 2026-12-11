@@ -593,6 +593,7 @@ mod tests {
                     header: None,
                     state: Default::default(),
                     hidden: false,
+                    install_block: None,
                 })
                 .collect(),
         }
