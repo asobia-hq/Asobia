@@ -5,6 +5,9 @@
 //!   -> otherwise, one request per app at a time, under the rate limit:
 //!      GET https://store.steampowered.com/api/appdetails?appids=<id>&filters=movies
 //!      (asobia-net: https only, pinned host, 5 s connect, 10 s in all, 1 MiB)
+//!      (`success: false`, the store's "I do not know it" for an app it hides
+//!      in the region it reads from the address: asked once more with &cc=us,
+//!      the same cache file either way; see `get_appdetails`)
 //!   -> the movies, each URL checked (https, Steam's own video hosts, .m3u8)
 //!   -> cached: movies 7 days, none 1 day, a failure 10 minutes
 //!   -> the first highlighted HLS playlist (else any)
@@ -64,6 +67,25 @@ pub const RATE_EVERY: Duration = Duration::from_millis(1500);
 
 /// The folder of the cache, under the data folder.
 pub const CACHE_FOLDER: [&str; 2] = ["cache", "steam-store"];
+
+/// The store region of the second ask, when the first said `success: false`
+/// (`get_appdetails`). An app the store hides in the region it reads from the address
+/// answers `success: false` there and in full with `cc=us`, text still in the language
+/// asked.
+pub const RETRY_REGION: &str = "us";
+
+/// What one `appdetails` ask brought (`get_appdetails`).
+pub(super) enum Asked {
+    /// The answer's bytes (the second ask's, when there was one).
+    Body(Vec<u8>),
+    /// No answer: the machine word of the failure, for the log.
+    Failed(&'static str),
+    /// The network switch refused it or was turned under it: nothing to remember.
+    SwitchedOff,
+    /// The second ask did not fit the rate limit: nothing to remember either, the next
+    /// lookup asks both again.
+    RateLimited,
+}
 
 /// The largest cache file read back.
 const MAX_CACHE_BYTES: u64 = 64 * 1024;
@@ -251,11 +273,9 @@ impl StoreData {
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
             let token = self.token();
-            // Refused by the switch, before or after the answer came: no answer of the store's,
-            // nothing remembered.
-            let Some(entry) = self.ask_store(appid) else {
-                return Err(RpcError::new(codes::NET_UNAVAILABLE));
-            };
+            // Refused by the switch, before or after the answer came, or a second ask held
+            // back: no answer of the store's, nothing remembered.
+            let entry = self.ask_store(appid)?;
             if !self.keep(token, appid, &entry) {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             }
@@ -316,9 +336,10 @@ impl StoreData {
         Some(answer(&entry).ok().flatten())
     }
 
-    /// The store's answer as an entry; `None` when the network switch refused the request or
-    /// was turned under it (`net.switched_off`): that is no answer to remember.
-    fn ask_store(&self, appid: u32) -> Option<Entry> {
+    /// The store's answer as an entry. `net.unavailable` when the network switch refused the
+    /// request or was turned under it (`net.switched_off`), `net.rate_limited` when the second
+    /// ask did not fit the limit: neither is an answer to remember.
+    fn ask_store(&self, appid: u32) -> Result<Entry, RpcError> {
         let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&filters=movies");
         let failed = |log: &Log, key: &str| {
             log.line(&format!("store data: request failed: {key}"));
@@ -329,15 +350,13 @@ impl StoreData {
                 movies: Vec::new(),
             }
         };
-        let Some(url) = HttpsUrl::new(&raw, &[STORE_HOST]) else {
-            return Some(failed(&self.log, NetError::RefusedUrl.key()));
+        let body = match self.get_appdetails(&raw, appid, MAX_ANSWER_BYTES) {
+            Asked::Body(body) => body,
+            Asked::Failed(key) => return Ok(failed(&self.log, key)),
+            Asked::SwitchedOff => return Err(RpcError::new(codes::NET_UNAVAILABLE)),
+            Asked::RateLimited => return Err(RpcError::new(codes::NET_RATE_LIMITED)),
         };
-        let body = match self.fetch.get(&url, MAX_ANSWER_BYTES) {
-            Ok(body) => body,
-            Err(NetError::SwitchedOff) => return None,
-            Err(e) => return Some(failed(&self.log, e.key())),
-        };
-        Some(match movies_of(&body, appid) {
+        Ok(match movies_of(&body, appid) {
             Some(movies) => {
                 let outcome = if movies.is_empty() {
                     Outcome::None
@@ -357,6 +376,43 @@ impl StoreData {
             }
             None => failed(&self.log, "store.unreadable_answer"),
         })
+    }
+
+    /// GETs the `appdetails` URL `raw` (for `appid`, at most `max` bytes). When the store
+    /// answers `success: false` (it does not know the app, or hides it in the region it
+    /// reads from the address), it is asked **once** more with `&cc=`[`RETRY_REGION`], and
+    /// that answer is the one: whatever it says, there is no third ask. The second ask takes
+    /// its own place in the rate limit; without one it is [`Asked::RateLimited`]. The caller
+    /// keeps the answer under the same name as before (the region is not in the cache's
+    /// key: one app and language is one file).
+    pub(super) fn get_appdetails(&self, raw: &str, appid: u32, max: u64) -> Asked {
+        let first = self.get_once(raw, max);
+        let Asked::Body(body) = &first else {
+            return first;
+        };
+        if !store_does_not_know(body, appid) {
+            return first;
+        }
+        if !self.limit.try_take() {
+            self.log
+                .line("store data: unknown here, the second ask held back by the rate limit");
+            return Asked::RateLimited;
+        }
+        self.log.line(&format!(
+            "store data: unknown here, asked again as region {RETRY_REGION}"
+        ));
+        self.get_once(&format!("{raw}&cc={RETRY_REGION}"), max)
+    }
+
+    fn get_once(&self, raw: &str, max: u64) -> Asked {
+        let Some(url) = HttpsUrl::new(raw, &[STORE_HOST]) else {
+            return Asked::Failed(NetError::RefusedUrl.key());
+        };
+        match self.fetch.get(&url, max) {
+            Ok(body) => Asked::Body(body),
+            Err(NetError::SwitchedOff) => Asked::SwitchedOff,
+            Err(e) => Asked::Failed(e.key()),
+        }
     }
 
     fn path(&self, appid: u32) -> Option<PathBuf> {
@@ -496,6 +552,21 @@ fn movies_of(body: &[u8], appid: u32) -> Option<Vec<Movie>> {
     Some(movies)
 }
 
+/// Whether an `appdetails` answer is the store's `{"<appid>": {"success": false}}`. Anything
+/// else (an answer that says nothing of the app, or that is no JSON) is not: it is no word of
+/// the store's about the app, and asking again in another region would not change it.
+fn store_does_not_know(body: &[u8], appid: u32) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|o| o.get(&appid.to_string()))
+        .and_then(Value::as_object)
+        .and_then(|app| app.get("success"))
+        .and_then(Value::as_bool)
+        == Some(false)
+}
+
 fn movie_of(movie: &serde_json::Map<String, Value>) -> Movie {
     let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
     Movie {
@@ -542,8 +613,13 @@ pub(crate) mod fake {
     #[derive(Default)]
     pub(crate) struct FakeStore {
         pub(crate) answers: Mutex<BTreeMap<String, Result<Vec<u8>, NetError>>>,
+        /// The answers to an ask with `&cc=us`, by app id, when they differ from
+        /// [`FakeStore::answers`] (the store hides some apps in the region it reads).
+        pub(crate) answers_us: Mutex<BTreeMap<String, Result<Vec<u8>, NetError>>>,
         pub(crate) asked: AtomicUsize,
         pub(crate) last_url: Mutex<Option<String>>,
+        /// Every URL asked, in order.
+        pub(crate) urls: Mutex<Vec<String>>,
         /// Answers that take this long, by app id.
         pub(crate) slow: Mutex<BTreeMap<String, std::time::Duration>>,
     }
@@ -553,6 +629,9 @@ pub(crate) mod fake {
             self.asked.fetch_add(1, Ordering::AcqRel);
             if let Ok(mut last) = self.last_url.lock() {
                 *last = Some(url.as_str().to_owned());
+            }
+            if let Ok(mut urls) = self.urls.lock() {
+                urls.push(url.as_str().to_owned());
             }
             let appid = url
                 .as_str()
@@ -565,11 +644,21 @@ pub(crate) mod fake {
             if let Some(delay) = delay {
                 std::thread::sleep(delay);
             }
-            let answer = self
-                .answers
-                .lock()
-                .ok()
-                .and_then(|a| a.get(&appid).cloned())
+            let in_us = url.as_str().ends_with("&cc=us");
+            let answer = in_us
+                .then(|| {
+                    self.answers_us
+                        .lock()
+                        .ok()
+                        .and_then(|a| a.get(&appid).cloned())
+                })
+                .flatten()
+                .or_else(|| {
+                    self.answers
+                        .lock()
+                        .ok()
+                        .and_then(|a| a.get(&appid).cloned())
+                })
                 .unwrap_or(Err(NetError::Unreachable))?;
             if answer.len() as u64 > max_bytes {
                 return Err(NetError::TooLarge);
@@ -712,11 +801,9 @@ mod tests {
             "30",
             Ok(br#"{"30":{"success":true,"data":[]}}"#.to_vec()),
         );
-        set(&store, "31", Ok(br#"{"31":{"success":false}}"#.to_vec()));
         set(&store, "32", Ok(b"<html>busy</html>".to_vec()));
         set(&store, "33", Ok(br#"{"99":{"success":true}}"#.to_vec()));
         assert_eq!(trailers.of_steam_app("30").unwrap(), None);
-        assert_eq!(trailers.of_steam_app("31").unwrap(), None);
         for odd in ["32", "33"] {
             assert_eq!(
                 trailers.of_steam_app(odd).unwrap_err().kind,
@@ -724,6 +811,11 @@ mod tests {
                 "{odd}"
             );
         }
+        // Unknown takes two asks (the second as region us): a store of its own, so the
+        // burst of 4 is not what is tested.
+        let (_dir2, store2, trailers2) = setup();
+        set(&store2, "31", Ok(br#"{"31":{"success":false}}"#.to_vec()));
+        assert_eq!(trailers2.of_steam_app("31").unwrap(), None);
         // Not a strict Steam id: never asked.
         let before = store.asked.load(Ordering::Acquire);
         for id in [
@@ -738,6 +830,135 @@ mod tests {
             assert_eq!(trailers.of_steam_app(id).unwrap(), None, "{id:?}");
         }
         assert_eq!(store.asked.load(Ordering::Acquire), before);
+    }
+
+    fn set_us(store: &FakeStore, appid: &str, answer: Result<Vec<u8>, NetError>) {
+        store
+            .answers_us
+            .lock()
+            .unwrap()
+            .insert(appid.to_owned(), answer);
+    }
+
+    /// The store hides some apps in the region it reads from the address (`success: false`):
+    /// asked once more as region us, and that answer is kept under the same file name.
+    #[test]
+    fn an_app_the_store_hides_here_is_asked_once_more_as_region_us() {
+        let (dir, store, trailers) = setup();
+        set(&store, "34", Ok(br#"{"34":{"success":false}}"#.to_vec()));
+        set_us(&store, "34", Ok(answer_with(34, &movie(HLS, true))));
+        assert_eq!(trailers.of_steam_app("34").unwrap().as_deref(), Some(HLS));
+        assert_eq!(
+            *store.urls.lock().unwrap(),
+            [
+                "https://store.steampowered.com/api/appdetails?appids=34&filters=movies",
+                "https://store.steampowered.com/api/appdetails?appids=34&filters=movies&cc=us",
+            ]
+        );
+        // Kept as before: one file per app, the region is not in its name.
+        let folder = dir.path().join(CACHE_FOLDER[0]).join(CACHE_FOLDER[1]);
+        let names: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["34.json"]);
+        assert_eq!(trailers.of_steam_app("34").unwrap().as_deref(), Some(HLS));
+        assert_eq!(store.asked.load(Ordering::Acquire), 2, "from the cache now");
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        assert!(log.contains("asked again as region us"), "{log}");
+        assert!(!log.contains("34"), "{log}");
+    }
+
+    /// One second ask, never more: unknown in both regions is "no movie", remembered as
+    /// before. A known app, and an answer that is no word of the store's, are asked once.
+    #[test]
+    fn the_second_ask_is_the_last_and_only_follows_success_false() {
+        let (_dir, store, trailers) = setup();
+        set(&store, "35", Ok(br#"{"35":{"success":false}}"#.to_vec()));
+        assert_eq!(trailers.of_steam_app("35").unwrap(), None);
+        assert_eq!(trailers.of_steam_app("35").unwrap(), None);
+        assert_eq!(store.asked.load(Ordering::Acquire), 2);
+        set(&store, "36", Ok(answer_with(36, &movie(HLS, true))));
+        assert_eq!(trailers.of_steam_app("36").unwrap().as_deref(), Some(HLS));
+        assert_eq!(store.asked.load(Ordering::Acquire), 3);
+        set(&store, "37", Ok(br#"{"37":{}}"#.to_vec()));
+        assert_eq!(trailers.of_steam_app("37").unwrap(), None);
+        assert_eq!(store.asked.load(Ordering::Acquire), 4);
+        assert!(
+            store.urls.lock().unwrap()[2..]
+                .iter()
+                .all(|u| !u.contains("cc=")),
+            "{:?}",
+            store.urls.lock().unwrap()
+        );
+    }
+
+    /// The second ask takes its own place in the rate limit: without one it is
+    /// `net.rate_limited` and nothing is kept (not a day of "unknown").
+    #[test]
+    fn the_second_ask_needs_its_own_place_in_the_rate_limit() {
+        let (dir, store, trailers) = setup();
+        for appid in 41..=43 {
+            set(&store, &appid.to_string(), Ok(answer_with(appid, "")));
+            trailers.of_steam_app(&appid.to_string()).unwrap();
+        }
+        set(&store, "38", Ok(br#"{"38":{"success":false}}"#.to_vec()));
+        set_us(&store, "38", Ok(answer_with(38, &movie(HLS, true))));
+        let held = trailers.of_steam_app("38").unwrap_err();
+        assert_eq!(held.kind, "net.rate_limited");
+        assert_eq!(store.asked.load(Ordering::Acquire), 4);
+        let kept = dir
+            .path()
+            .join(CACHE_FOLDER[0])
+            .join(CACHE_FOLDER[1])
+            .join("38.json");
+        assert!(!kept.exists());
+    }
+
+    /// A file kept before the second ask existed reads as it did: the same name, the same
+    /// shape, no request. An "unknown" kept then stays unknown until it ages out.
+    #[test]
+    fn answers_kept_before_the_second_ask_are_read_as_they_were() {
+        let (dir, store, trailers) = setup();
+        let folder = dir.path().join(CACHE_FOLDER[0]).join(CACHE_FOLDER[1]);
+        std::fs::create_dir_all(&folder).unwrap();
+        let now = unix_now();
+        std::fs::write(
+            folder.join("39.json"),
+            format!(
+                r#"{{"v":1,"fetched_at":{now},"outcome":"movies","movies":[{{"hls":"{HLS}","highlight":true}}]}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("45.json"),
+            format!(r#"{{"v":1,"fetched_at":{now},"outcome":"none","movies":[]}}"#),
+        )
+        .unwrap();
+        assert_eq!(trailers.of_steam_app("39").unwrap().as_deref(), Some(HLS));
+        assert_eq!(trailers.of_steam_app("45").unwrap(), None);
+        assert_eq!(store.asked.load(Ordering::Acquire), 0);
+    }
+
+    /// The network switch turned off under the second ask: nothing remembered, so turning it
+    /// on again asks at once.
+    #[test]
+    fn a_second_ask_the_switch_refused_is_not_remembered() {
+        let (dir, store, trailers) = setup();
+        set(&store, "46", Ok(br#"{"46":{"success":false}}"#.to_vec()));
+        set_us(&store, "46", Err(NetError::SwitchedOff));
+        assert_eq!(
+            trailers.of_steam_app("46").unwrap_err().kind,
+            "net.unavailable"
+        );
+        let kept = dir
+            .path()
+            .join(CACHE_FOLDER[0])
+            .join(CACHE_FOLDER[1])
+            .join("46.json");
+        assert!(!kept.exists());
+        set_us(&store, "46", Ok(answer_with(46, &movie(HLS, true))));
+        assert_eq!(trailers.of_steam_app("46").unwrap().as_deref(), Some(HLS));
     }
 
     #[test]

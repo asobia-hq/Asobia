@@ -5,6 +5,8 @@
 //!   -> otherwise, one request per app and language at a time, under the
 //!      same rate limit as the movie list:
 //!      GET https://store.steampowered.com/api/appdetails?appids=<id>&l=<language>
+//!      (`success: false`: asked once more with &cc=us, as the movie list is;
+//!      the same cache file either way)
 //!   -> description, developers, publishers, release date, genres and the
 //!      PC requirements, each turned into plain text (`plain_text.rs`)
 //!   -> cached: text 14 days, an app the store does not know 1 day, a
@@ -23,7 +25,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use asobia_net::{HttpsUrl, NetError};
 use asobia_rpc::RpcError;
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::tabs::AboutText;
@@ -32,7 +33,7 @@ use serde_json::{Map, Value};
 
 use super::super::switch::Token;
 use super::media_list::{PictureId, PictureUrls, StoredMedia, media_of};
-use super::{STORE_HOST, StoreData, strict_appid, unix_now};
+use super::{Asked, STORE_HOST, StoreData, strict_appid, unix_now};
 use crate::plain_text::{
     MAX_TEXT_CHARS, clean_list, html_to_text, one_line, requirements_text, tidy_bounded,
 };
@@ -182,10 +183,9 @@ impl StoreData {
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
             let token = self.token();
-            // Refused by the switch, before or after the answer came: nothing remembered.
-            let Some(entry) = self.ask_about(appid, language) else {
-                return Err(RpcError::new(codes::NET_UNAVAILABLE));
-            };
+            // Refused by the switch, before or after the answer came, or a second ask held
+            // back by the rate limit: nothing remembered.
+            let entry = self.ask_about(appid, language)?;
             if !self.keep_about(token, appid, language, &entry) {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             }
@@ -244,23 +244,23 @@ impl StoreData {
         Ok(answer.media.movie_hls(n))
     }
 
-    /// The store's answer as an entry; `None` when the network switch refused it
-    /// (`net.switched_off`).
-    fn ask_about(&self, appid: u32, language: &str) -> Option<Entry> {
+    /// The store's answer as an entry (a `success: false` asked once more in another region,
+    /// `StoreData::get_appdetails`). `net.unavailable` when the network switch refused it
+    /// (`net.switched_off`), `net.rate_limited` when the second ask did not fit the limit:
+    /// neither is remembered.
+    fn ask_about(&self, appid: u32, language: &str) -> Result<Entry, RpcError> {
         let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&l={language}");
         let failed = |log: &crate::log::Log, key: &str| {
             log.line(&format!("store data: text request failed: {key}"));
             Entry::new(Kind::Failed, None, StoredMedia::default())
         };
-        let Some(url) = HttpsUrl::new(&raw, &[STORE_HOST]) else {
-            return Some(failed(&self.log, NetError::RefusedUrl.key()));
+        let body = match self.get_appdetails(&raw, appid, MAX_ANSWER_BYTES) {
+            Asked::Body(body) => body,
+            Asked::Failed(key) => return Ok(failed(&self.log, key)),
+            Asked::SwitchedOff => return Err(RpcError::new(codes::NET_UNAVAILABLE)),
+            Asked::RateLimited => return Err(RpcError::new(codes::NET_RATE_LIMITED)),
         };
-        let body = match self.fetch.get(&url, MAX_ANSWER_BYTES) {
-            Ok(body) => body,
-            Err(NetError::SwitchedOff) => return None,
-            Err(e) => return Some(failed(&self.log, e.key())),
-        };
-        Some(match about_of(&body, appid) {
+        Ok(match about_of(&body, appid) {
             Some(Some((about, media))) => {
                 self.log.line("store data: text fetched");
                 Entry::new(Kind::Text, about, media)
@@ -480,6 +480,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
+    use asobia_net::NetError;
+
     use super::super::fake::FakeStore;
     use super::*;
     use crate::log::Log;
@@ -614,7 +616,8 @@ mod tests {
         set(&store, "11", Ok(br#"{"11":{"success":false}}"#.to_vec()));
         assert_eq!(ask(&data, "11", None).unwrap(), None);
         assert_eq!(ask(&data, "11", None).unwrap(), None);
-        assert_eq!(store.asked.load(Ordering::Acquire), 1);
+        // Asked once more as region us (it said the same), then remembered.
+        assert_eq!(store.asked.load(Ordering::Acquire), 2);
         // Nothing but empty fields is no text either.
         set(
             &store,
@@ -622,6 +625,135 @@ mod tests {
             Ok(br#"{"12":{"success":true,"data":{"pc_requirements":[]}}}"#.to_vec()),
         );
         assert_eq!(ask(&data, "12", None).unwrap(), None);
+    }
+
+    fn set_us(store: &FakeStore, appid: &str, answer: Result<Vec<u8>, NetError>) {
+        store
+            .answers_us
+            .lock()
+            .unwrap()
+            .insert(appid.to_owned(), answer);
+    }
+
+    /// The store hides some apps in the region it reads from the address: `success: false`,
+    /// and with `cc=us` the whole page, text in the language asked. Asked once more so, kept
+    /// under the same name.
+    #[test]
+    fn an_app_the_store_hides_here_gets_its_text_and_pictures_as_region_us() {
+        let (dir, store, data) = setup();
+        set(&store, "15", Ok(br#"{"15":{"success":false}}"#.to_vec()));
+        let mut page: Value = serde_json::from_slice(&answer_json(15)).unwrap();
+        page["15"]["data"]["screenshots"] = serde_json::json!([{"id": 0,
+            "path_thumbnail": "https://shared.akamai.steamstatic.com/a/ss.600x338.jpg?t=1",
+            "path_full": "https://shared.akamai.steamstatic.com/a/ss.1920x1080.jpg?t=1"}]);
+        set_us(&store, "15", Ok(serde_json::to_vec(&page).unwrap()));
+        let got = data
+            .about_of_steam_app("15", Some("ru"), &|| false)
+            .unwrap();
+        assert!(got.about.is_some());
+        assert!(
+            !got.media.is_empty(),
+            "the pictures come from the same answer"
+        );
+        assert_eq!(
+            *store.urls.lock().unwrap(),
+            [
+                "https://store.steampowered.com/api/appdetails?appids=15&l=russian",
+                "https://store.steampowered.com/api/appdetails?appids=15&l=russian&cc=us",
+            ]
+        );
+        assert!(
+            dir.path()
+                .join("cache/steam-about/15-russian.json")
+                .is_file()
+        );
+        // From the cache now, the picture's URL too.
+        assert!(ask(&data, "15", Some("ru")).unwrap().is_some());
+        let shot = PictureId::parse("s0").unwrap();
+        assert!(
+            data.picture_urls("15", Some("ru"), shot, false, &|| false)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(store.asked.load(Ordering::Acquire), 2);
+    }
+
+    /// One second ask at most, only after `success: false`; it takes its own place in the
+    /// rate limit (none: `net.rate_limited`, nothing kept).
+    #[test]
+    fn the_second_text_ask_is_the_last_and_needs_its_own_place() {
+        let (dir, store, data) = setup();
+        set(&store, "16", Ok(answer_json(16)));
+        ask(&data, "16", None).unwrap();
+        assert_eq!(
+            store.asked.load(Ordering::Acquire),
+            1,
+            "a known app: one ask"
+        );
+        set(&store, "17", Ok(br#"{"17":{}}"#.to_vec()));
+        assert!(ask(&data, "17", None).is_err());
+        assert_eq!(
+            store.asked.load(Ordering::Acquire),
+            2,
+            "no word of the store's: one ask"
+        );
+        set(&store, "18", Ok(answer_json(18)));
+        ask(&data, "18", None).unwrap();
+        set(&store, "19", Ok(br#"{"19":{"success":false}}"#.to_vec()));
+        set_us(&store, "19", Ok(answer_json(19)));
+        assert_eq!(
+            ask(&data, "19", None).unwrap_err().kind,
+            codes::NET_RATE_LIMITED.kind
+        );
+        assert_eq!(store.asked.load(Ordering::Acquire), 4);
+        assert!(
+            !dir.path()
+                .join("cache/steam-about/19-english.json")
+                .exists()
+        );
+        assert!(
+            store
+                .urls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|u| !u.contains("cc=")),
+            "{:?}",
+            store.urls.lock().unwrap()
+        );
+    }
+
+    /// A file kept before the second ask existed reads as it did (same name, same shape, no
+    /// request); a switch turned off under the second ask leaves nothing behind.
+    #[test]
+    fn old_text_answers_still_read_and_a_refused_second_ask_is_not_kept() {
+        let (dir, store, data) = setup();
+        let folder = dir.path().join("cache/steam-about");
+        std::fs::create_dir_all(&folder).unwrap();
+        let now = unix_now();
+        std::fs::write(
+            folder.join("25-english.json"),
+            format!(
+                r#"{{"v":2,"fetched_at":{now},"kind":"text","about":{{"description":"Kept before","developers":["Maker"]}},"media":{{}}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("26-english.json"),
+            format!(r#"{{"v":2,"fetched_at":{now},"kind":"unknown"}}"#),
+        )
+        .unwrap();
+        let old = ask(&data, "25", None).unwrap().unwrap();
+        assert_eq!(old.description.as_deref(), Some("Kept before"));
+        assert_eq!(ask(&data, "26", None).unwrap(), None);
+        assert_eq!(store.asked.load(Ordering::Acquire), 0);
+        set(&store, "27", Ok(br#"{"27":{"success":false}}"#.to_vec()));
+        set_us(&store, "27", Err(NetError::SwitchedOff));
+        assert_eq!(
+            ask(&data, "27", None).unwrap_err().kind,
+            codes::NET_UNAVAILABLE.kind
+        );
+        assert!(!folder.join("27-english.json").exists());
     }
 
     #[test]

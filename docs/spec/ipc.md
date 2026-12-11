@@ -695,7 +695,8 @@ pinned hosts, certificates checked by the system, no redirect, no proxy)
 and hands the window a local file:
 
 1. **The movie list.** `https://store.steampowered.com/api/appdetails?appids=<id>&filters=movies`
-   (no key, no cookies), cached in `cache/steam-store/<appid>.json` for 7
+   (no key, no cookies; an answer `success: false` is asked once more with
+   `&cc=us`, see "A store that hides a game" below), cached in `cache/steam-store/<appid>.json` for 7
    days, a game without movies for 1 day, a failure for 10 minutes (then
    `net.unavailable` without asking again). One lookup per game at a time
    (two calls for one game make one request, a slow game holds up no
@@ -886,7 +887,8 @@ copy and no Steam copy it is the Epic store's page (**Epic store page**,
 below), in the same answer; any other game answers `{}` (no `about`).
 
 1. **The request.** `https://store.steampowered.com/api/appdetails?appids=<id>&l=<language>`
-   (no key, no cookies), through the same network module, pinned host,
+   (no key, no cookies; `success: false` is asked once more with `&cc=us`,
+   see "A store that hides a game" below), through the same network module, pinned host,
    size limit (2 MiB) and rate limit as the movie list of `game.trailer`
    (they draw on one allowance: a burst of 4, then one every 1.5 s;
    `net.rate_limited` beyond). One request per app and language at a time.
@@ -943,6 +945,26 @@ below), in the same answer; any other game answers `{}` (no `about`).
    a fresh cached text is given, anything else is `{}`.
 
 The log gets no app id, no URL and no text.
+
+**A store that hides a game** (both `appdetails` asks above: the movie
+list and the text with its pictures). The store reads a region from the
+address it is asked from and answers `{"<id>": {"success": false}}` for an
+app it does not show there (seen for big games in a region where the
+store hides them; with `cc=us` the same request gave the whole page, text
+still in the language asked, and its trailers). So an answer
+`success: false`, and only that (not an answer without `success`, not one
+that is no JSON, not a failure), is asked **once** more with `&cc=us`
+added to the same URL, and that second answer is the one kept, whatever it
+says: unknown in both regions is "unknown" as before, with no third ask.
+The second ask takes its own place in the rate limit; without one the
+call is `net.rate_limited` and nothing is kept (the next lookup asks both
+again), and a second ask the network switch refused is kept no more than a
+first one. The cache is keyed as before (`<appid>.json`,
+`<appid>-<language>.json`, the region is not in the name), so a file kept
+before this rule reads as it did, also an "unknown" until it ages out. The
+log says only "asked again as region us", no app id. Steam's own soft
+throttling can also answer `success: false` (`docs/research/game-metadata-sources.md`);
+such an answer then costs one more request, never more.
 
 **Pictures of a game** (1.8, feature `media`). The About tab shows the
 store's screenshots and trailers' stills. **The window opens no network
