@@ -194,18 +194,38 @@ impl Library {
         }
     }
 
-    /// Holds `wants` for a daemon owner (`StoreMedia::queue`: Steam's CDN) and starts its
-    /// pass. False, and nothing done, for an owner that is not a daemon owner or without
-    /// store media.
+    /// Holds `wants` for a daemon owner (`StoreMedia::queue`: Steam's CDN) and, when they
+    /// changed, starts its pass. False, and nothing done, for an owner that is not a daemon
+    /// owner or without store media. Queue what one scan found in one call: every pass looks
+    /// at all the owner's wants.
     pub fn queue_media(self: &Arc<Self>, owner: &str, wants: Vec<Want>) -> bool {
         let Some(media) = self.store_media() else {
             return false;
         };
-        if !media.queue(owner, wants) {
+        self.after_queue(owner, media.queue(owner, wants))
+    }
+
+    /// Lets go of what a daemon owner holds for `games` (`StoreMedia::forget`), and builds
+    /// the view again when it held anything. False for an owner that is not a daemon owner
+    /// or without store media.
+    pub fn forget_media(self: &Arc<Self>, owner: &str, games: &[&str]) -> bool {
+        let Some(media) = self.store_media() else {
             return false;
+        };
+        self.after_queue(owner, media.forget(owner, games))
+    }
+
+    /// A pass after a change of a daemon owner's queue (it builds the view again too).
+    fn after_queue(self: &Arc<Self>, owner: &str, changed: Option<bool>) -> bool {
+        match changed {
+            None => false,
+            Some(changed) => {
+                if changed {
+                    self.fetch_store_media(owner);
+                }
+                true
+            }
         }
-        self.fetch_store_media(owner);
-        true
     }
 
     /// Downloads, on a thread of its own, the pictures `owner` wants and the cache lacks: a
@@ -233,16 +253,19 @@ impl Library {
                 loop {
                     // A list of jobs that cannot be read is no list: nothing is fetched, and
                     // the pass is remembered for the next try.
+                    // A daemon owner's wants that changed since a pass last read them change
+                    // what the window may show too (a URL already in the cache, a game gone).
                     let wants = if StoreMedia::is_daemon_owner(&named) {
-                        Ok(media.queued(&named))
+                        Ok(media.queued_for_pass(&named))
                     } else {
-                        library.store_media_wants(&named)
+                        library.store_media_wants(&named).map(|w| (w, false))
                     };
                     match wants {
                         // Pictures kept, and files the trim took away, both change what the
                         // window may show: the view is built again from what is in the cache.
-                        Ok(wants) => {
-                            if media.fetch(&named, &wants) > 0 && library.refresh().is_ok() {
+                        Ok((wants, unread)) => {
+                            let changed = media.fetch(&named, &wants) > 0;
+                            if (changed || unread) && library.refresh().is_ok() {
                                 media.announce();
                             }
                         }

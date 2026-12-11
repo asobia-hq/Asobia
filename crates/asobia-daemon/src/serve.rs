@@ -541,8 +541,11 @@ pub(crate) fn scan_store(
         }
         Ok(s) => {
             library.set_provider_active(&name, true);
-            // The pictures the store lists, in the background (`store_media.rs`).
-            library.fetch_store_media(&name);
+            // The pictures the store lists, in the background (`store_media.rs`). A
+            // provider with a daemon owner's name has no pictures of its own to fetch.
+            if !crate::store_media::StoreMedia::is_daemon_owner(&name) {
+                library.fetch_store_media(&name);
+            }
             log.line(&format!(
                 "{name} scan: {} games, {} skipped, {} removed, {} issues, health {:?}, {} ms",
                 s.games,

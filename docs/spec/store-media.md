@@ -49,15 +49,33 @@ the owner's hosts are ever asked, and each owner has its own folder,
 | a provider (`epic`) | the provider, in its copies' `remote_assets` (a proposal) | the plugin manifest's `media_hosts`, nothing else |
 | `steam-store` (daemon owner) | the daemon itself | `shared.akamai.steamstatic.com`, `cdn.cloudflare.steamstatic.com` |
 
+Valve serves the same store art from more hosts
+(`shared.cloudflare.steamstatic.com`, `shared.fastly.steamstatic.com`,
+`cdn.akamai.steamstatic.com` and others). The daemon builds `steam-store`'s
+URLs itself on the two hosts above; a URL copied from a store answer on any
+other host is dropped. Widening the list is a change of this spec.
+
 - A provider's wants are read again from its **installed** copies at every
-  pass (at most 8 per game), so they need no list of their own.
+  pass (at most 8 per copy), so they need no list of their own.
 - A daemon owner's hosts are fixed in the daemon (`DAEMON_OWNERS`). A
   plugin whose id is a daemon owner's name gets no hosts: no manifest can
-  name hosts for a daemon owner or widen them.
+  name hosts for a daemon owner or widen them. Its scan starts no pass, and
+  its copies never show the daemon owner's pictures.
 - A daemon owner's wants are held in memory, by game: naming a game again
-  replaces what it had, the others stay. At most 8 wants of a game and 4096
-  games per owner; past that the game queued longest ago goes. They do not
-  outlive the daemon: whoever finds them (a scan) queues them again.
+  replaces what it had (also when every want naming it is dropped), the
+  others stay; the daemon can also let go of a game's wants. A want is
+  dropped when its game is not a game key of the library, its URL is too
+  long, or it repeats one of its game's. At most 8 wants of a game and 4096
+  games per owner; past that the game named longest ago (by the last time
+  it was named) goes. They do not outlive the daemon: whoever finds them (a
+  scan) queues them again.
+- Every pass of a daemon owner looks at all its wants in the cache, so a
+  producer queues what one scan found in one call, not game by game. A call
+  that changes nothing starts no pass.
+- When a daemon owner's wants change, the window's view is built again
+  after the next pass even if it downloads nothing (the new URL may already
+  be in the cache, a game may be gone). A pass running when they change ends
+  at its next picture, and one more pass runs with the new wants.
 - An owner with no hosts gets no request and no folder. An owner's name
   must be a plain folder name (lower case letters, digits, `-`, `_`, at
   most 32).
@@ -85,7 +103,11 @@ it).
   settled to the file's real size. A picture that does not fit only because
   other requests are still out goes back in the line, without a place held,
   until they give their reservations back; the pass is over when what has
-  already come leaves no room.
+  already come leaves no room. The check and the reservation are one step,
+  so the limits hold with three downloads at once.
+- **Budget spent.** A pass that spent its requests or bytes with pictures
+  left is remembered like an interrupted one and goes on at the next poll of
+  the library watch (every 5 seconds), not at the next scan or queue.
 - **The switch.** The setting "pictures and trailers from stores"
   (`trailers.download`) is the one switch of every owner. Off, no request
   goes out (the stored value is read before the first scan), and the
@@ -108,7 +130,9 @@ it).
 - **Pins.** Covers and icons are pinned: the trim never takes them (the
   library's list shows them). Logos, then heroes, are pinned only while they
   fit beside them (the pinned pictures still to come counted at the largest
-  size); the others can be evicted, so a new game's cover always finds room.
+  size, except one that waits out a failure: it is not asked in that pass);
+  the others can be evicted, so a new game's cover finds room as long as the
+  covers and icons themselves fit the cache.
   The picture about to be asked for is pinned before the request.
 - **Half the cache.** Past half the cache no logo or hero is downloaded;
   past all of it nothing is (pictures already in flight may pass it by at

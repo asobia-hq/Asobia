@@ -845,6 +845,13 @@ impl Pictures {
         result
     }
 
+    /// Whether the picture waits out a failure now (of the URL, or of its size at `role`'s
+    /// limit): asked for now without a retry, it would not go out.
+    pub fn is_failing(&self, appid: u32, url: &HttpsUrl, role: MediaSize) -> bool {
+        let key = Self::stem(appid, url);
+        self.recently_failed(&key) || self.recently_failed(&format!("{key}@{}", self.cap_of(role)))
+    }
+
     fn recently_failed(&self, key: &str) -> bool {
         let failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
         failed

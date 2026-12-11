@@ -20,13 +20,21 @@
 //! are ever asked. A provider is the owner of its copies' `remote_assets`, with the hosts its
 //! plugin manifest names (`media_hosts`, given by [`StoreMedia::set_hosts`]). A daemon owner
 //! is one whose pictures the daemon itself finds (not a provider's word): its hosts are fixed
-//! in [`DAEMON_OWNERS`], and no manifest can name hosts for it or take its name. The policy of
-//! the cache, owner by owner, is written in `docs/spec/store-media.md`.
+//! in [`DAEMON_OWNERS`], and no manifest can name hosts for it or take its name: a provider of
+//! that name gets no hosts, no pass after its scan and none of the daemon's pictures
+//! ([`StoreMedia::picture`]). The policy of the cache, owner by owner, is written in
+//! `docs/spec/store-media.md`.
+//!
+//! **A daemon owner's queue.** Its wants are held by game ([`StoreMedia::queue`]): naming a
+//! game again replaces what it had, [`StoreMedia::forget`] lets go of it. A change of the
+//! wants ends a running pass at its next picture and runs one more with the new ones, and
+//! that pass builds the window's view again even when it downloads nothing (a URL already
+//! in the cache, a game gone).
 //!
 //! **What may be asked.** A URL is requested only when it is `https:` on a
 //! host of its owner (`asobia_net::HttpsUrl` makes nothing else, and refuses a port, a user
-//! part and an address whatever the list holds), at most [`MAX_WANTS_PER_GAME`] per game and
-//! owner, and only the kinds the media plan downloads (`media_plan.rs`: cover, icon, logo,
+//! part and an address whatever the list holds), at most [`MAX_WANTS_PER_GAME`] per game in a
+//! daemon owner's queue and per copy of a provider, and only the kinds the media plan downloads (`media_plan.rs`: cover, icon, logo,
 //! hero; never the header). An owner with no hosts gets no request. The network switch is the
 //! one of the trailers and store pictures (`trailers.download`): the fetcher is the gated
 //! one, and nothing starts while it is off. Pictures already in the cache show either way.
@@ -55,17 +63,21 @@
 //! given back, down to the file's real size, when it ends. A request that does not fit only
 //! because other requests are still out is not refused for good: it goes back in the line
 //! (without a place held) until they have given their reservations back; the pass is over
-//! only when what has already come leaves no room.
+//! only when what has already come leaves no room. The verdict and the reservation are one
+//! step under one lock, so the limits are never passed. A pass that spent its budget with
+//! pictures left goes on like an interrupted one (below), not at the next scan.
 //!
 //! **A set that does not fit the cache.** One URL named as two kinds is the kind the media
 //! plan asks for first (a cover before a hero). Covers and icons are pinned (the cache's trim
-//! never takes them); logos and then heroes are pinned only while they fit beside them, the
-//! others can be evicted, so a new game's cover always has room. Past half the cache no logo
+//! never takes them); logos and then heroes are pinned only while they fit beside them (those
+//! still to come counted at the largest size, but not one that waits out a failure: it will
+//! not be asked in this pass), the others can be evicted, so a new game's cover has room as
+//! long as the covers and icons themselves fit. Past half the cache no logo
 //! or hero is downloaded, past all of it nothing is. The trim runs whenever the pinned set
 //! changes, also when there is nothing to fetch.
 //!
-//! **Interrupted.** A pass that stops because the switch went off or a game started is
-//! remembered; [`StoreMedia::take_resumable`] gives its owner back once pictures may be asked
+//! **Interrupted.** A pass that stops because the switch went off, a game started or its
+//! budget ran out is remembered; [`StoreMedia::take_resumable`] gives its owner back once pictures may be asked
 //! for again (the live watch asks at every poll), so it does not wait for the next scan. A
 //! daemon owner's wants are still held then; a provider's are read again from its copies.
 //!
@@ -84,6 +96,7 @@ use std::time::Duration;
 use asobia_api::{AssetKind, RemoteAsset};
 use asobia_net::{Fetch, HttpsUrl};
 use asobia_rpc::methods::tabs::MediaSize;
+use asobia_saves::GameKey;
 
 use crate::log::Log;
 use crate::media_plan::{self, Download, Pin};
@@ -108,8 +121,8 @@ pub const FAIL_STEPS: [Duration; 3] = [
 pub const MAX_SIDE: u32 = 4096;
 pub const MAX_PIXELS: u64 = 16_000_000;
 
-/// The most pictures taken of one game for one owner (a provider's own cap per copy is the
-/// same).
+/// The most pictures a daemon owner holds of one game, and the most the library takes of one
+/// copy of a provider (two copies of a game may name twice as many).
 pub const MAX_WANTS_PER_GAME: usize = 8;
 
 /// The most games a daemon owner holds wants for: past it, the game queued longest ago goes.
@@ -169,9 +182,30 @@ impl Want {
 /// What a daemon owner was last asked to download, by game.
 #[derive(Default)]
 struct Queue {
-    /// The games in the order they were first queued (the order of a pass).
-    games: Vec<String>,
-    wants: HashMap<String, Vec<Want>>,
+    /// Each game's wants, and the turn it was last named at: a pass goes by the turns, and
+    /// past [`MAX_QUEUED_GAMES`] the game named longest ago goes first.
+    games: HashMap<String, (u64, Vec<Want>)>,
+    /// The turn the next game named gets.
+    turn: u64,
+    /// One more at every change of the wants: a pass that sees it move ends at its next
+    /// picture, and the pass after it reads the new wants.
+    generation: u64,
+    /// The wants changed since a pass last read them: what the window shows may have
+    /// changed (a URL already in the cache, a game gone), so that pass builds the view again
+    /// even when it downloads nothing.
+    unread: bool,
+}
+
+impl Queue {
+    /// The wants, game by game in the order of their turns.
+    fn wants(&self) -> Vec<Want> {
+        let mut games: Vec<&(u64, Vec<Want>)> = self.games.values().collect();
+        games.sort_by_key(|(turn, _)| *turn);
+        games
+            .into_iter()
+            .flat_map(|(_, wants)| wants.iter().cloned())
+            .collect()
+    }
 }
 
 /// The store media of one daemon run.
@@ -200,6 +234,8 @@ pub struct StoreMedia {
     /// The limits of one pass (tests make them small).
     pass_requests: usize,
     pass_bytes: u64,
+    /// The workers one pass starts (tests make it one, for a fixed order).
+    pass_workers: usize,
     /// The network switch the fetcher is behind: a picture is put in place only under its
     /// download's token (`trailers/switch.rs`).
     switch: Option<Arc<Switch>>,
@@ -246,6 +282,7 @@ impl StoreMedia {
             interrupted: Mutex::new(HashSet::new()),
             pass_requests: PASS_REQUESTS,
             pass_bytes: PASS_BYTES,
+            pass_workers: WORKERS,
             switch: None,
         }
     }
@@ -260,6 +297,13 @@ impl StoreMedia {
     pub fn with_pass_limits(mut self, requests: usize, bytes: u64) -> Self {
         self.pass_requests = requests;
         self.pass_bytes = bytes;
+        self
+    }
+
+    /// One worker per pass (tests: the requests go out in the order they are handed out).
+    #[cfg(test)]
+    pub fn with_one_worker(mut self) -> Self {
+        self.pass_workers = 1;
         self
     }
 
@@ -285,60 +329,139 @@ impl StoreMedia {
     }
 
     /// Holds `wants` for a daemon owner: each game they name replaces what that game had
-    /// before, the others stay. At most [`MAX_WANTS_PER_GAME`] of a game are kept (none with an
-    /// address over [`MAX_URL_CHARS`]), and at most
-    /// [`MAX_QUEUED_GAMES`] games (the game queued longest ago goes first). False, and nothing
-    /// held, for an owner that is not a daemon owner: a provider's wants are its copies'.
-    pub fn queue(&self, owner: &str, wants: Vec<Want>) -> bool {
-        if daemon_owner_hosts(owner).is_none() {
-            return false;
-        }
+    /// before (a game named only by wants that are dropped here is no longer held), the
+    /// others stay. A want is dropped when its game is no game key of the library
+    /// (`GameKey`), when its address is over [`MAX_URL_CHARS`], or when it repeats one of its
+    /// game's; at most [`MAX_WANTS_PER_GAME`] of a game are kept, and at most
+    /// [`MAX_QUEUED_GAMES`] games (the game named longest ago goes first).
+    ///
+    /// `None`, and nothing held, for an owner that is not a daemon owner (a provider's wants
+    /// are its copies'); else whether the wants changed. A change while the owner's pass
+    /// runs ends that pass at its next picture and runs one more with the new wants.
+    ///
+    /// Every pass looks at all the owner's wants in the cache, so a producer queues what one
+    /// scan found in one call, not game by game.
+    pub fn queue(&self, owner: &str, wants: Vec<Want>) -> Option<bool> {
+        daemon_owner_hosts(owner)?;
         let mut by_game: Vec<(String, Vec<Want>)> = Vec::new();
         let mut at_game: HashMap<String, usize> = HashMap::new();
-        // An address longer than a request may carry is never asked: it is not held either.
-        for want in wants.into_iter().filter(|w| w.url.len() <= MAX_URL_CHARS) {
-            match at_game.get(&want.game) {
-                Some(&i) => {
-                    if by_game[i].1.len() < MAX_WANTS_PER_GAME {
-                        by_game[i].1.push(want);
-                    }
-                }
+        for want in wants {
+            // A key the library could not have names no game.
+            if GameKey::new(want.game.as_str()).is_err() {
+                continue;
+            }
+            let at = match at_game.get(&want.game) {
+                Some(&at) => at,
                 None => {
                     at_game.insert(want.game.clone(), by_game.len());
-                    by_game.push((want.game.clone(), vec![want]));
+                    by_game.push((want.game.clone(), Vec::new()));
+                    by_game.len() - 1
                 }
+            };
+            let list = &mut by_game[at].1;
+            // An address longer than a request may carry is never asked: it is not held
+            // either (its game is still named, so what it had before goes). A repeat takes
+            // no place of another picture.
+            if want.url.len() <= MAX_URL_CHARS
+                && list.len() < MAX_WANTS_PER_GAME
+                && !list.contains(&want)
+            {
+                list.push(want);
             }
         }
-        let mut queues = lock(&self.queues);
-        let queue = queues.entry(owner.to_owned()).or_default();
-        for (game, list) in by_game {
-            if queue.wants.insert(game.clone(), list).is_none() {
-                queue.games.push(game);
-            }
-        }
-        if queue.games.len() > MAX_QUEUED_GAMES {
-            let over = queue.games.len() - MAX_QUEUED_GAMES;
-            for oldest in queue.games.drain(..over) {
-                queue.wants.remove(&oldest);
-            }
-        }
-        true
+        Some(self.change_queue(owner, by_game))
     }
 
-    /// What a daemon owner holds, game by game in the order they were first queued; empty for
+    /// Lets go of what a daemon owner holds for `games`: `None` for an owner that is not a
+    /// daemon owner, else whether anything was held (see [`StoreMedia::queue`]).
+    pub fn forget(&self, owner: &str, games: &[&str]) -> Option<bool> {
+        daemon_owner_hosts(owner)?;
+        let by_game = games
+            .iter()
+            .map(|g| ((*g).to_owned(), Vec::new()))
+            .collect();
+        Some(self.change_queue(owner, by_game))
+    }
+
+    /// Puts each game's new wants in place of its old ones (none: the game goes); whether
+    /// anything changed.
+    fn change_queue(&self, owner: &str, by_game: Vec<(String, Vec<Want>)>) -> bool {
+        let changed = {
+            let mut queues = lock(&self.queues);
+            let queue = queues.entry(owner.to_owned()).or_default();
+            let mut changed = false;
+            for (game, list) in by_game {
+                queue.turn += 1;
+                let turn = queue.turn;
+                if list.is_empty() {
+                    changed |= queue.games.remove(&game).is_some();
+                    continue;
+                }
+                match queue.games.get_mut(&game) {
+                    // Named again: its turn is now, whether or not its wants changed.
+                    Some(held) => {
+                        held.0 = turn;
+                        if held.1 != list {
+                            held.1 = list;
+                            changed = true;
+                        }
+                    }
+                    None => {
+                        queue.games.insert(game, (turn, list));
+                        changed = true;
+                    }
+                }
+            }
+            if queue.games.len() > MAX_QUEUED_GAMES {
+                let mut by_turn: Vec<(u64, String)> = queue
+                    .games
+                    .iter()
+                    .map(|(game, (turn, _))| (*turn, game.clone()))
+                    .collect();
+                by_turn.sort_unstable();
+                let over = queue.games.len() - MAX_QUEUED_GAMES;
+                for (_, oldest) in by_turn.into_iter().take(over) {
+                    queue.games.remove(&oldest);
+                }
+                changed = true;
+            }
+            if changed {
+                queue.generation = queue.generation.wrapping_add(1);
+                queue.unread = true;
+            }
+            changed
+        };
+        // Outside the queues' lock: a running pass ends at its next picture (the generation
+        // moved) and runs once more, with the new wants.
+        if changed && let Some(again) = lock(&self.passes).get_mut(owner) {
+            *again = true;
+        }
+        changed
+    }
+
+    /// What a daemon owner holds, game by game in the order they were last named; empty for
     /// any other owner.
     pub fn queued(&self, owner: &str) -> Vec<Want> {
-        let queues = lock(&self.queues);
-        let Some(queue) = queues.get(owner) else {
-            return Vec::new();
+        lock(&self.queues)
+            .get(owner)
+            .map(Queue::wants)
+            .unwrap_or_default()
+    }
+
+    /// [`StoreMedia::queued`] for a pass, and whether the wants changed since a pass last
+    /// read them (the pass builds the view again then, also with nothing downloaded).
+    pub fn queued_for_pass(&self, owner: &str) -> (Vec<Want>, bool) {
+        let mut queues = lock(&self.queues);
+        let Some(queue) = queues.get_mut(owner) else {
+            return (Vec::new(), false);
         };
-        queue
-            .games
-            .iter()
-            .filter_map(|game| queue.wants.get(game))
-            .flatten()
-            .cloned()
-            .collect()
+        let unread = std::mem::take(&mut queue.unread);
+        (queue.wants(), unread)
+    }
+
+    /// How many times a daemon owner's wants changed; `None` for an owner with no queue.
+    fn queue_generation(&self, owner: &str) -> Option<u64> {
+        lock(&self.queues).get(owner).map(|q| q.generation)
     }
 
     /// Whether `owner` is one whose wants are held here ([`StoreMedia::queue`]) rather than
@@ -396,13 +519,17 @@ impl StoreMedia {
 
     /// The local file of the first of `assets` of `kind` (one copy's pictures, owned by its
     /// provider), when it is in the cache now: a plain file that begins and ends as its
-    /// format does (`Pictures::cached`). Never touches the network.
+    /// format does (`Pictures::cached`). Never touches the network. Nothing for a provider
+    /// with a daemon owner's name: that owner's cache is the daemon's, not a copy's.
     pub fn picture(
         &self,
         provider: &str,
         assets: &[RemoteAsset],
         kind: AssetKind,
     ) -> Option<String> {
+        if Self::is_daemon_owner(provider) {
+            return None;
+        }
         let urls = assets
             .iter()
             .take(MAX_WANTS_PER_GAME)
@@ -418,7 +545,7 @@ impl StoreMedia {
         DAEMON_OWNERS.iter().find_map(|(owner, _)| {
             let urls: Vec<String> = {
                 let queues = lock(&self.queues);
-                let wants = queues.get(*owner)?.wants.get(game)?;
+                let (_, wants) = queues.get(*owner)?.games.get(game)?;
                 wants
                     .iter()
                     .filter(|w| w.kind == kind)
@@ -445,6 +572,11 @@ impl StoreMedia {
     /// to the cache, the pictures newly kept and the files the trim took away (not 0: what
     /// the window shows may have changed). Blocks until done: run it on a thread of
     /// its own ([`StoreMedia::begin`]).
+    ///
+    /// `wants` come capped by whoever made them: [`MAX_WANTS_PER_GAME`] per game in a daemon
+    /// owner's queue ([`StoreMedia::queue`]), as many per copy of a provider (the library's
+    /// list, and the database's own cut of `remote_assets`), so two copies of one game both
+    /// have theirs looked at.
     pub fn fetch(&self, owner: &str, wants: &[Want]) -> usize {
         if !self.allowed() {
             if !wants.is_empty() {
@@ -464,14 +596,7 @@ impl StoreMedia {
         // before a hero). Kinds the media plan does not download are left out.
         let mut roles: Vec<(HttpsUrl, Download)> = Vec::new();
         let mut at_url: HashMap<String, usize> = HashMap::new();
-        // How many of each game's wants were looked at.
-        let mut per_game: HashMap<&str, usize> = HashMap::new();
         for want in wants {
-            let seen = per_game.entry(want.game.as_str()).or_insert(0);
-            if *seen >= MAX_WANTS_PER_GAME {
-                continue;
-            }
-            *seen += 1;
             let Some(download) = media_plan::download_of(want.kind) else {
                 continue;
             };
@@ -493,7 +618,8 @@ impl StoreMedia {
         // What is there, what is missing, and what the trim must leave alone.
         let mut pinned = HashSet::new();
         let mut set_bytes = 0u64;
-        // Missing pictures, and how many of them are pinned always.
+        // Missing pictures, and how many of them are pinned always and may be asked for
+        // in this pass (one that waits out a failure is not: it holds no room).
         let mut missing: Vec<(HttpsUrl, Download)> = Vec::new();
         let mut missing_always = 0u64;
         let mut cached_while_fits: Vec<(String, u64, u8)> = Vec::new();
@@ -507,7 +633,9 @@ impl StoreMedia {
                 }
                 (Pin::Always, None) => {
                     pinned.insert(stem);
-                    missing_always += 1;
+                    if !loader.is_failing(FILE_NUMBER, &url, MediaSize::Full) {
+                        missing_always += 1;
+                    }
                     missing.push((url, download));
                 }
                 (Pin::WhileFits, Some(len)) => cached_while_fits.push((stem, len, download.rank)),
@@ -541,37 +669,38 @@ impl StoreMedia {
             return changed(&loader);
         }
 
-        let reserve = self.caps.full_bytes;
+        let limits = Limits {
+            requests: self.pass_requests,
+            bytes: self.pass_bytes,
+            reserve: self.caps.full_bytes,
+            cache,
+        };
         let budget = Mutex::new(Budget {
             requests: 0,
             taken: 0,
             in_flight: 0,
             set_bytes,
         });
-        let verdict = |download: Download| {
-            let used = lock(&budget);
-            if used.requests >= self.pass_requests
-                || used.taken.saturating_add(reserve) > self.pass_bytes
-                || used.set_bytes >= cache
-            {
-                // What has come already leaves no room: over for everyone.
-                Verdict::Done
-            } else if !download.past_half_cache && used.set_bytes >= cache / 2 {
-                Verdict::Skip
-            } else if used
-                .taken
-                .saturating_add(used.in_flight)
-                .saturating_add(reserve)
-                > self.pass_bytes
-            {
-                // Room only if the requests still out give theirs back.
-                Verdict::Wait
-            } else {
-                Verdict::Go
-            }
-        };
+        // A daemon owner's wants that change meanwhile end the pass: the next one has them.
+        let generation = self.queue_generation(owner);
+        let stale = || self.queue_generation(owner) != generation;
         // A budget that ran out, or a switch or a game, ends the pass for every worker.
         let over = AtomicBool::new(false);
+        // The budget ran out with pictures left: the pass goes on later (`take_resumable`).
+        let spent = AtomicBool::new(false);
+        // Whether a verdict ends the pass; it is marked so for every worker.
+        let ends = |verdict: Verdict| match verdict {
+            Verdict::Spent => {
+                spent.store(true, Ordering::Release);
+                over.store(true, Ordering::Release);
+                true
+            }
+            Verdict::Full | Verdict::Stopped => {
+                over.store(true, Ordering::Release);
+                true
+            }
+            Verdict::Go | Verdict::Wait | Verdict::Skip => false,
+        };
         let next = AtomicUsize::new(0);
         // Pictures that had to wait for room: they go back in the line.
         let again: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -579,6 +708,10 @@ impl StoreMedia {
         let worker = || {
             loop {
                 if over.load(Ordering::Acquire) {
+                    break;
+                }
+                if stale() {
+                    over.store(true, Ordering::Release);
                     break;
                 }
                 let at = lock(&again)
@@ -593,18 +726,18 @@ impl StoreMedia {
                     break;
                 }
                 // A look before a place is taken (the gate below decides for good).
-                match verdict(*download) {
-                    Verdict::Done => {
-                        over.store(true, Ordering::Release);
-                        break;
-                    }
+                let verdict = lock(&budget).verdict(*download, &limits);
+                if ends(verdict) {
+                    break;
+                }
+                match verdict {
                     Verdict::Skip => continue,
                     Verdict::Wait => {
                         lock(&again).push(at);
                         std::thread::sleep(Duration::from_millis(20));
                         continue;
                     }
-                    Verdict::Go => {}
+                    _ => {}
                 }
                 // Three at once across owners, not three per owner.
                 let Some(place) = self.take_place() else {
@@ -616,19 +749,21 @@ impl StoreMedia {
                 let reserved = std::cell::Cell::new(false);
                 let refused = std::cell::Cell::new(None);
                 // Asked right before the request, with the place ours and the file ready:
-                // the switch and the games once more, then the budget, for good.
+                // the switch and the games once more, then the budget, for good. The verdict
+                // and the reservation are one step under the budget's lock, so two workers
+                // cannot both take the last request or the last bytes.
                 let gate = || {
                     if !self.allowed() {
                         self.mark_interrupted(owner);
-                        refused.set(Some(Verdict::Done));
+                        refused.set(Some(Verdict::Stopped));
                         over.store(true, Ordering::Release);
                         return false;
                     }
-                    match verdict(*download) {
+                    let mut used = lock(&budget);
+                    match used.verdict(*download, &limits) {
                         Verdict::Go => {
-                            let mut used = lock(&budget);
                             used.requests += 1;
-                            used.in_flight = used.in_flight.saturating_add(reserve);
+                            used.in_flight = used.in_flight.saturating_add(limits.reserve);
                             reserved.set(true);
                             true
                         }
@@ -656,7 +791,7 @@ impl StoreMedia {
                 if reserved.get() {
                     // The reservation is given back, and what really came is counted.
                     let mut used = lock(&budget);
-                    used.in_flight = used.in_flight.saturating_sub(reserve);
+                    used.in_flight = used.in_flight.saturating_sub(limits.reserve);
                     used.taken = used.taken.saturating_add(len);
                     used.set_bytes = used.set_bytes.saturating_add(len);
                 }
@@ -666,10 +801,7 @@ impl StoreMedia {
                 // The place goes back before anything waits.
                 drop(place);
                 match refused.get() {
-                    Some(Verdict::Done) => {
-                        over.store(true, Ordering::Release);
-                        break;
-                    }
+                    Some(verdict) if ends(verdict) => break,
                     Some(Verdict::Wait) => {
                         lock(&again).push(at);
                         std::thread::sleep(Duration::from_millis(20));
@@ -680,7 +812,7 @@ impl StoreMedia {
         };
         std::thread::scope(|scope| {
             let mut started = 0;
-            for _ in 0..WORKERS.min(work.len()) {
+            for _ in 0..self.pass_workers.min(work.len()) {
                 // A thread that cannot start is not a panic: the others (or this one) do the work.
                 let spawned = std::thread::Builder::new()
                     .name("store media download".into())
@@ -694,6 +826,11 @@ impl StoreMedia {
             }
         });
         let kept = kept.load(Ordering::Acquire);
+        // Spent with pictures left: the pass goes on at the next poll, not at the next scan
+        // or queue (a pass that asked nothing has nothing to go on with).
+        if spent.load(Ordering::Acquire) && lock(&budget).requests > 0 {
+            self.mark_interrupted(owner);
+        }
         self.log.line(&format!(
             "store media ({owner}): {kept} of {} pictures kept",
             work.len()
@@ -786,6 +923,16 @@ impl StoreMedia {
     }
 }
 
+/// The limits of one pass.
+struct Limits {
+    requests: usize,
+    bytes: u64,
+    /// What a request reserves of the bytes: the largest a picture may be.
+    reserve: u64,
+    /// The owner's cache.
+    cache: u64,
+}
+
 /// What a pass has used so far, shared by its workers.
 struct Budget {
     /// Requests that went out.
@@ -796,6 +943,31 @@ struct Budget {
     in_flight: u64,
     /// The bytes of the pass's pinned set in the cache: what was there, and what came.
     set_bytes: u64,
+}
+
+impl Budget {
+    /// What the budget says of one more request of `download`.
+    fn verdict(&self, download: Download, limits: &Limits) -> Verdict {
+        if self.requests >= limits.requests
+            || self.taken.saturating_add(limits.reserve) > limits.bytes
+        {
+            Verdict::Spent
+        } else if self.set_bytes >= limits.cache {
+            Verdict::Full
+        } else if !download.past_half_cache && self.set_bytes >= limits.cache / 2 {
+            Verdict::Skip
+        } else if self
+            .taken
+            .saturating_add(self.in_flight)
+            .saturating_add(limits.reserve)
+            > limits.bytes
+        {
+            // Room only if the requests still out give theirs back.
+            Verdict::Wait
+        } else {
+            Verdict::Go
+        }
+    }
 }
 
 /// Whether a thing held by a weak hand is busy: when the thing is gone (the daemon is
@@ -813,9 +985,12 @@ enum Verdict {
     Wait,
     /// Not this one (a kind the media plan stops at half the cache, past it).
     Skip,
-    /// The pass is over: what has come leaves no room, or the requests are spent, or the
-    /// switch or a game stopped it.
-    Done,
+    /// The pass is over: its requests or bytes are spent (it goes on later).
+    Spent,
+    /// The pass is over: what has come fills the cache.
+    Full,
+    /// The pass is over: the switch or a game stopped it (remembered to be resumed).
+    Stopped,
 }
 
 /// One of the [`WORKERS`] places, given back when dropped.
