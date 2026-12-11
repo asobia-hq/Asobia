@@ -336,7 +336,6 @@ QtObject {
     readonly property real heroSpotReach: 1.2
     readonly property real heroSpotEdge: 1.7
     readonly property real heroSpotBlurLod: 3.5
-    readonly property real fallbackTitleMinSize: 18    // title on a generated cover
     readonly property real pageTitleTracking: -0.4
     readonly property real gameTitleTracking: -0.5
     // Weights (wght axis of Roboto Flex) of the expressive headlines.
@@ -537,6 +536,7 @@ QtObject {
     readonly property int loadingMorphInterval: 650
     readonly property int loadingSpinPeriod: 4666      // one full turn of the loading indicator
     readonly property int loadingGrace: 300            // before a loading indicator shows at all
+    readonly property int previewTypingDelay: 250      // the add dialog's card follows a typed title this much later
     readonly property int trailerDelay: 500            // a card lit this long plays its trailer
     readonly property int videoRestartDelay: 300       // a stream that ended starts again after this, times the quick ends so far
     readonly property int videoQuickEnd: 2000          // a stream that ends this soon after it started ended "at once"

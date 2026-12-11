@@ -230,6 +230,7 @@ fn fake_steam(root: &Path) -> PathBuf {
         );
     }
     write(&steam.join("appcache/librarycache/80/header.jpg"), b"x");
+    write(&steam.join("appcache/librarycache/20/header.jpg"), b"x");
     // The page's pictures of Fake Ten (game.get); Fake Seventy has a cover only.
     write(
         &steam.join("appcache/librarycache/10/library_hero.jpg"),
@@ -1124,8 +1125,14 @@ fn a_scan_fills_the_store_and_the_library_shows_only_games() {
     assert_eq!(view.games[1].sort_title, "fake twenty");
     assert_eq!(
         view.games[1].cover, None,
-        "no picture: the window draws one"
+        "no portrait: the window draws one"
     );
+    let wide = view.games[1].header.as_deref().unwrap();
+    assert!(
+        Path::new(wide).starts_with(&s.steam) && wide.ends_with("header.jpg"),
+        "around Steam's wide picture"
+    );
+    assert_eq!(ten.header, None);
     assert!(!view.games[2].installed, "played, not installed");
     let first_version = view.version;
 

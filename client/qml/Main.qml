@@ -668,7 +668,7 @@ Window {
         if (detailOpen || !card)
             return
         const g = {
-            gameId: card.gameId, name: card.name, cover: card.cover, hue: card.hue,
+            gameId: card.gameId, name: card.name, cover: card.cover,
             playtime: card.playtime, lastPlayed: card.lastPlayed, installed: card.installed,
             protection: card.protection, provider: card.provider, providerName: card.providerName,
             trailer: card.trailer
@@ -679,7 +679,6 @@ Window {
         detail.coverRect = r
         detail.coverRadius = cover.radius * r.width / Math.max(1, cover.width)
         detail.cardCoverDecode = card.coverDecodeWidth
-        detail.coverBaseWidth = card.coverBaseWidth
         detail.landsOnCard = true
         detail.plain = Theme.reducedMotion || instant === true
         selected = g
@@ -1018,8 +1017,6 @@ Window {
             continueShown: lastId !== "" && appBackend.gameName(lastId) !== ""
             continueTitle: appBackend.startName
             continueCover: lastId !== "" ? appBackend.gameCover(lastId) : ""
-            continueIcon: lastId !== "" ? appBackend.gameIcon(lastId) : ""
-            continueHue: Math.max(0, appBackend.gameHue(lastId))
             //% "Continue"
             continueLabel: qsTrId("nav.continue")
             continueTip: lastPlaytime > 0

@@ -201,6 +201,7 @@ fn add(params: &AddParams) -> Result<AddResult, RpcError> {
         trailer: None,
         accounts: Vec::new(),
         icon: found.icon,
+        header: None,
         state: PlayState::Idle,
         hidden: false,
     };

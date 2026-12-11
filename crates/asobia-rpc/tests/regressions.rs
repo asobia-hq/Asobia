@@ -167,6 +167,7 @@ fn f3_an_answer_over_the_limit_becomes_result_too_large() {
             trailer: None,
             accounts: Vec::new(),
             icon: None,
+            header: None,
             state: Default::default(),
             hidden: false,
         };
