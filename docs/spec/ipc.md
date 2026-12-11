@@ -249,7 +249,7 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `trailers.quality` setting (feature `trailer_quality`); 1.11 the
   `library.changed` event (feature `live_library`); 1.12 `game.trailer`'s
   `from_ms` and `release` and the answer's `start_ms` (feature
-  `trailer_switch`).
+  `trailer_switch`); 1.13 `GameSummary.header`.
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -533,6 +533,7 @@ type GameSummary = {
   accounts?: GameAccount[],    // 1.1: the store accounts of this computer that have it, see below
   state?: PlayState,           // 1.4: what Asobia does with it now; missing: "idle"
   icon?: string,               // 1.5: a game added by hand: its program's icon, see "Adding games"
+  header?: string,             // 1.13: the store's wide picture (cover rules), see "Covers"
   hidden?: bool,               // 1.6: the user hid it from the library (see "Hiding and removing games");
                                // sent only when true, and only to a listing that asked for hidden games
 }
@@ -1277,6 +1278,16 @@ point on the way); the Steam provider takes picture folders only when they
 are real folders, never links (red team H2). Like
 `trailer`, this field carries a path on purpose: the window needs it to
 load the picture. It never goes into a log or an error.
+
+`GameSummary.header` (1.13) is the store's wide picture (Steam's
+`header.jpg`, 460 x 215) under the same rules. The window needs it for
+games without a real portrait: for many older games Steam's "portrait" is
+this very picture over its own blur, which the window tells by comparing
+the two. It draws such a game, and any game without a cover, a card of its
+own: the wide picture, the program's icon or the title inside one of ten
+patterns (`client/src/card_art/`). Which pattern and colours a game got
+the first time is kept in `card-looks.json` in the data folder and never
+changes. The file is the window's own; the daemon does not read it.
 
 **The game page's pictures** (1.3, feature `details`). `game.get` is
 asked when a game's page opens. `GameDetails.hero` is the wide art the

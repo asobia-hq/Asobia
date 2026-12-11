@@ -65,7 +65,7 @@ pub mod tabs;
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion = handshake::ProtocolVersion {
     major: 1,
-    minor: 12,
+    minor: 13,
 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`

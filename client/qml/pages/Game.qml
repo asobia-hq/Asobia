@@ -29,7 +29,7 @@ import Asobia.App
 FocusScope {
     id: detail
 
-    // { gameId, name, cover, hue, playtime, lastPlayed, installed, protection, provider,
+    // { gameId, name, cover, playtime, lastPlayed, installed, protection, provider,
     //   providerName, trailer }
     property var game: null
     property bool open: false
@@ -167,7 +167,6 @@ FocusScope {
     property rect coverRect: Qt.rect(width / 2 - 90, height / 2 - 135, 180, 270)
     property real coverRadius: Theme.cornerLarge
     property real cardCoverDecode: 220
-    property real coverBaseWidth: 220
     // The point the hero art zooms from and the library recedes to: the cover's centre.
     readonly property point origin: Qt.point(coverRect.x + coverRect.width / 2, coverRect.y + coverRect.height / 2)
 
@@ -718,12 +717,13 @@ FocusScope {
                                         }
                                     }
                                     // No hero but a cover: the cover, blown up and blurred into a field of
-                                    // its colours.
+                                    // its colours. Not a card drawn for a game without one: the colours
+                                    // under it are its palette's already.
                                     Image {
                                         id: coverField
                                         anchors.fill: parent
                                         readonly property bool wanted: detail.detailsKnown && detail.game !== null
-                                                                       && detail.game.cover !== ""
+                                                                       && detail.game.cover.startsWith("file:")
                                                                        && (detail.hero === "" || heroImage.status === Image.Error)
                                         source: wanted ? detail.game.cover : ""
                                         sourceSize.width: 300
@@ -1553,19 +1553,6 @@ FocusScope {
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 scale: flyer.zoom
-            }
-            // A generated cover: laid out at the card's size, scaled to fill the window.
-            FallbackCover {
-                readonly property real fill: Math.max(flyer.width / width, flyer.height / height) * flyer.zoom
-                visible: detail.game !== null && detail.game.cover === ""
-                width: detail.coverBaseWidth
-                height: Math.round(detail.coverBaseWidth * 1.5)
-                x: (flyer.width - width) / 2
-                y: (flyer.height - height) / 2
-                scale: fill
-                name: detail.game ? detail.game.name : ""
-                hue: detail.game ? detail.game.hue : 0.6
-                radius: 0
             }
         }
     }

@@ -18,7 +18,7 @@ Menu {
     required property var shell
     required property var backend
     // The game the menu is about: { gameId, name, provider, providerName, protection,
-    // hidden, cover, hue, icon }.
+    // hidden, cover }.
     property var game: null
     // The id of the game whose menu is open, "" when it is closed (its card stays lit).
     readonly property string openId: open && game ? game.gameId : ""
@@ -111,21 +111,6 @@ Menu {
                     radius: Theme.cornerSmall
                     decodeWidth: Math.round(head.coverW * 2)
                 }
-                // A game without art: its generated cover, laid out at the card's size and
-                // scaled down (as the game page does), so it is the same picture.
-                FallbackCover {
-                    readonly property real fit: head.coverW / width
-                    visible: menu.game !== null && menu.game.cover === ""
-                    width: 220
-                    height: 330
-                    scale: fit
-                    transformOrigin: Item.TopLeft
-                    name: menu.game ? menu.game.name : ""
-                    hue: menu.game ? menu.game.hue : 0.6
-                    icon: menu.game ? menu.game.icon : ""
-                    radius: Theme.cornerSmall / fit
-                    Accessible.ignored: true
-                }
             }
             Column {
                 x: thumb.x + thumb.width + head.gap
@@ -164,9 +149,7 @@ Menu {
             providerName: card.providerName,
             protection: card.protection,
             hidden: card.hidden,
-            cover: card.cover,
-            hue: card.hue,
-            icon: card.icon
+            cover: card.cover
         }
         const at = card.mapToItem(menu, x === undefined ? 0 : x, y === undefined ? 0 : y)
         menu.show(at.x, at.y)

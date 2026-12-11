@@ -18,6 +18,7 @@
 //! - `ASOBIA_RESIZE_TRACE=1`: one log line per presented frame while a live resize runs (the
 //!   milliseconds since the last line, the window's size).
 //! - `ASOBIA_LOOK_CACHE=<file>`: where the window keeps its last appearance (`look_cache.rs`).
+//! - `ASOBIA_CARD_LOOKS=<file>`: where it keeps the looks of drawn cards (`card_art/looks.rs`).
 //! - `ASOBIA_FEATHER=1`: the Feather mode (no trailers); not a setting before release.
 //! - `ASOBIA_DAEMON=fake|real`, `ASOBIA_CHANNEL=<name>`: which daemon, on which channel (see
 //!   `daemon_link.rs`).
@@ -26,6 +27,7 @@
 
 mod add_game;
 mod backend;
+mod card_art;
 mod cover_seed;
 mod daemon_link;
 mod fake_add;
@@ -248,7 +250,8 @@ fn main() {
     // SAFETY: a plain Qt call on the GUI thread, after the application exists.
     unsafe { asobia_set_window_icon() };
     let mut engine = QQmlApplicationEngine::new();
-    if let Some(engine) = engine.as_mut() {
+    if let Some(mut engine) = engine.as_mut() {
+        card_art::install(engine.as_mut());
         load_window(engine);
     }
     // SAFETY: a plain Qt query on the GUI thread, after the application exists.

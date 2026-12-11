@@ -508,11 +508,24 @@ pub mod qobject {
         #[cxx_name = "gameName"]
         fn game_name(self: &Backend, id: &QString) -> QString;
 
-        /// The game's cover as the card shows it (a `file:` URL, "" for none or a game the
-        /// library does not have): the rail's Continue shows it small.
+        /// The game's cover as the card shows it (a `file:` URL, or the address of the card
+        /// drawn for a game without one; "" for a game the library does not have): the rail's
+        /// Continue shows it small.
         #[qinvokable]
         #[cxx_name = "gameCover"]
         fn game_cover(self: &Backend, id: &QString) -> QString;
+
+        /// The card a game will get when it is added from `path` with this title: the address
+        /// of a picture. `icon` and `seed` (`#rrggbb`) as `fileInspected` gave them.
+        #[qinvokable]
+        #[cxx_name = "previewCard"]
+        fn preview_card(
+            self: &Backend,
+            path: &QString,
+            title: &QString,
+            icon: &QString,
+            seed: &QString,
+        ) -> QString;
 
         /// The program's icon of a game added by hand as the card shows it (a `file:` URL, ""
         /// for none or a game the library does not have): the rail's Continue shows it when
@@ -521,7 +534,7 @@ pub mod qobject {
         #[cxx_name = "gameIcon"]
         fn game_icon(self: &Backend, id: &QString) -> QString;
 
-        /// The hue (0..1) of the game's generated cover, -1 for a game the library does not have.
+        /// The hue (0..1) of the game's own colour, -1 for a game the library does not have.
         #[qinvokable]
         #[cxx_name = "gameHue"]
         fn game_hue(self: &Backend, id: &QString) -> f64;
@@ -984,6 +997,7 @@ use material_colors::color::Argb;
 use serde_json::{Map, Value};
 
 use crate::add_game;
+use crate::card_art;
 use crate::cover_seed::{self, SeedWorker};
 use crate::daemon_link::{self, Link, TrailerState};
 use crate::hero_shade;
@@ -1017,7 +1031,6 @@ const ROLE_COVER: i32 = 0x0103;
 const ROLE_INSTALLED: i32 = 0x0104;
 const ROLE_PLAYTIME: i32 = 0x0105;
 const ROLE_LAST_PLAYED: i32 = 0x0106;
-const ROLE_HUE: i32 = 0x0107;
 const ROLE_PROTECTION: i32 = 0x0108;
 const ROLE_PROVIDER: i32 = 0x0109;
 const ROLE_PROVIDER_NAME: i32 = 0x010A;
@@ -1338,7 +1351,8 @@ impl qobject::Backend {
                 };
                 let rows = listing
                     .map(|list| {
-                        let (rows, duplicates) = library_rows::rows(&list.games);
+                        let (mut rows, duplicates) = library_rows::rows(&list.games);
+                        card_art::dress(&mut rows);
                         // Events newer than this seq will update the rows (next step).
                         crate::log(&format!(
                             "library: {} games at state_seq {}",
@@ -2414,6 +2428,22 @@ impl qobject::Backend {
             .unwrap_or_default()
     }
 
+    pub fn preview_card(
+        &self,
+        path: &QString,
+        title: &QString,
+        icon: &QString,
+        seed: &QString,
+    ) -> QString {
+        let title = crate::plain_text(&title.to_string(), library_rows::MAX_TITLE_CHARS);
+        QString::from(&card_art::preview(
+            &path.to_string(),
+            &title,
+            &icon.to_string(),
+            scheme::parse_hex(&seed.to_string()),
+        ))
+    }
+
     pub fn game_icon(&self, id: &QString) -> QString {
         let id = id.to_string();
         self.rows
@@ -2507,7 +2537,8 @@ impl qobject::Backend {
             .name("library refresh".into())
             .spawn(move || match daemon_link::library(&link) {
                 Ok(list) => {
-                    let (rows, _) = library_rows::rows(&list.games);
+                    let (mut rows, _) = library_rows::rows(&list.games);
+                    card_art::dress(&mut rows);
                     let seq = list.state_seq;
                     let _ = qt.queue(move |this| this.apply_refresh(rows, seq));
                 }
@@ -3292,12 +3323,20 @@ impl qobject::Backend {
         let spawned = std::thread::Builder::new()
             .name("add game".into())
             .spawn(move || {
-                let added = add_game::add(&link, &path, &title, guess);
+                // The new game gets the card the question showed, also when the library lists
+                // it before this answer comes.
+                card_art::expect(&path);
+                let added = add_game::add(&link, &path, &title, guess).map(|game| {
+                    let mut row = Row::new(&game);
+                    card_art::dress(std::slice::from_mut(&mut row));
+                    row
+                });
+                card_art::expect_nothing();
                 let _ = qt.queue(move |mut this| match added {
-                    Ok(game) => {
-                        let id = QString::from(&game.id.0);
+                    Ok(row) => {
+                        let id = QString::from(&row.id);
                         crate::log("add game: added");
-                        this.as_mut().insert_game(&game);
+                        this.as_mut().insert_game(row);
                         this.game_added(qpath, id, QString::default(), QString::default());
                     }
                     Err(r) => {
@@ -3318,8 +3357,7 @@ impl qobject::Backend {
 
     /// A game the daemon just added, as a new row: the grid shows it with the change's
     /// motion (no reset), under the search, filters and sort in force.
-    fn insert_game(mut self: Pin<&mut Self>, game: &asobia_rpc::methods::library::GameSummary) {
-        let row = Row::new(game);
+    fn insert_game(mut self: Pin<&mut Self>, row: Row) {
         {
             let mut r = self.as_mut().rust_mut();
             match r.rows.iter().position(|old| old.id == row.id) {
@@ -3613,12 +3651,11 @@ impl qobject::Backend {
         match role {
             ROLE_ID => QVariant::from(&QString::from(&row.id)),
             ROLE_NAME => QVariant::from(&QString::from(&row.name)),
-            // A local picture as a `file:` URL, or "" for the generated cover.
+            // A local picture as a `file:` URL, or the address of a drawn card (`card_art`).
             ROLE_COVER => QVariant::from(&QString::from(&row.cover)),
             ROLE_INSTALLED => QVariant::from(&row.installed),
             ROLE_PLAYTIME => QVariant::from(&(row.playtime_s as f64)),
             ROLE_LAST_PLAYED => QVariant::from(&row.last_played),
-            ROLE_HUE => QVariant::from(&row.hue),
             ROLE_PROTECTION => QVariant::from(&QString::from(row.protection)),
             ROLE_PROVIDER => QVariant::from(&QString::from(&row.provider)),
             ROLE_PROVIDER_NAME => QVariant::from(&QString::from(&row.provider_name)),
@@ -3639,7 +3676,6 @@ impl qobject::Backend {
             (ROLE_INSTALLED, "installed"),
             (ROLE_PLAYTIME, "playtime"),
             (ROLE_LAST_PLAYED, "lastPlayed"),
-            (ROLE_HUE, "hue"),
             (ROLE_PROTECTION, "protection"),
             (ROLE_PROVIDER, "provider"),
             (ROLE_PROVIDER_NAME, "providerName"),

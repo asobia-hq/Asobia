@@ -34,10 +34,18 @@ client/
     scheme.rs               Material colour schemes from a source colour
     cover_seed.rs           the source colour from a cover picture, on a background thread
     look_cache.rs           the window's copy of its last appearance, for the first frame
+    card_art/               the cards drawn for games without a cover (see "Drawn cards")
+      mod.rs                which games, the choice of a look, the addresses of cards
+      looks.rs              the kept looks (card-looks.json)
+      portrait.rs           tells a real portrait cover from Steam's made-up one
+      palette.rs, scene.rs  the ten palettes, the ten patterns
+      pixels.rs, sprites.rs the pixel pictures and how they are coloured
+      path.rs, painter.rs   outlines, and Qt's painter behind them
     live.rs                 the live mode's entry (feature qml-live, scripts/live.ps1)
   cpp/translations.cpp      loads the .qm translation
   cpp/app_support.cpp       window count, window icon, keys, mouse, wheel and pixels for the smoke test
   cpp/cover_pixels.cpp      a cover decoded small (QImageReader) for its colour
+  cpp/card_painter.cpp      the image provider of drawn cards and the painting calls for them
   cpp/window_frame.*        WindowFrame: no system title bar, the system's window behaviour kept
   cpp/render_bench.*        RenderBench: offscreen GPU rendering for the smoke test's probes
   cpp/live_reload.cpp       the live mode: QML from the sources, the window made anew on an edit
@@ -59,7 +67,6 @@ client/
     parts/SettingsEntry.qml one row of the settings page, made from its data
     parts/GameCard.qml      one card of the grid
     parts/GridScrollBar.qml the grid's scrollbar
-    parts/FallbackCover.qml generated cover for games without art
     parts/FilterSheet.qml   the library's filters in a modal bottom sheet
     parts/LaunchSheet.qml   Play's questions and failures (launch without a copy, ...), a dialog
     parts/AddGame.qml       a game of your own: drop anywhere (the overlay), the Add button, the dialog
@@ -168,7 +175,7 @@ window the fake daemon instead; the smoke test always uses it (`ASOBIA_SMOKE` an
 imply it, `ASOBIA_DAEMON=real` overrides that for a look at a real library). Covers: the
 daemon sends the path of the picture Steam keeps on disk, the window shows it as a `file:`
 URL and accepts nothing else (no URLs, no network shares, no device names); a game without one
-gets the generated cover.
+gets a drawn card ("Drawn cards").
 
 Settings by environment: `ASOBIA_LANG=<code>` (a language of the list under "Translations", or
 `pseudo`; default: the system language; also what the language setting's "System" means), `ASOBIA_THEME=light|dark` (what the theme setting's
@@ -211,8 +218,8 @@ library's Add game button (`parts/AddGame.qml`, `src/add_game.rs`). While a file
 over the window an overlay says what will happen, judged by the file's name alone: "Let go, and
 I'll add the game" for a program, a shortcut or a `.url`, a calm refusal for anything else or
 for several files. The drop (or the pick) goes to the daemon (`library.inspect`, protocol 1.5,
-`docs/spec/ipc.md`, "Adding games"), and a dialog shows the card it will be (the generated cover
-with the program's icon, in the icon's colour), the suggested title in a field with the focus,
+`docs/spec/ipc.md`, "Adding games"), and a dialog shows the card it will be (a drawn card
+with the program's icon, the very one it then gets), the suggested title in a field with the focus,
 the program's name, and Add / Cancel; a file that is already in the library (the same program,
 a Steam game's own) offers Open instead, a Steam link says Steam's games come by themselves.
 For a program the dialog also asks "Is it “X”?" (`library.identify`, protocol 1.6, feature
@@ -374,7 +381,7 @@ runs. The smoke test and the probes are muted (`ASOBIA_SMOKE`), and check it.
 window appears, nothing takes focus) and `ASOBIA_SMOKE=1`, which loads `qml/Smoke.qml`. It
 checks that the backend answered over the protocol, the grid has a card per game, fonts and
 translations loaded, titles are plain text, the window took the start game's colours, the
-window's resize background follows a theme change, generated covers measured their title, the
+window's resize background follows a theme change, games without a cover wear a drawn card, the
 arrow, Home, End and Tab keys work, a filter and its reset work (and the Filters button's
 badge counts it), and the game page opens and closes. Then a synthetic mouse (`Backend.smokePointer`, real mouse events sent to the window)
 walks over a card: on the cover, onto the play button, along its edges, straight from outside
@@ -423,11 +430,8 @@ glides `wheelStep` px with no flick of Qt's, four quick notches add up, a touchp
 move the grid 1:1 at once, Ctrl+wheel is left to Qt, the thumb shows while gliding and on the
 strip (wider there), follows a drag 1:1 and reaches the grid's end, a press on the track pages
 towards it, and the strip lies right of the cards (the fail scenario: no scrollbar while
-nothing scrolls); at three card widths (164, 192 and
-220 px) every card in view with a generated cover is lit in turn: a title that runs under the
-play button shrinks from its bottom left corner until its lines beside the button end left of
-it (its lines mapped onto the card), or stays full size only when that would take less than
-`minTitleScale`, and every title is full size again when the cards go dark; a sort change moves the rows
+nothing scrolls);
+a sort change moves the rows
 (no model reset; the big library is reset instead and must take at most 300 ms), every card in
 view starts its flight from where it was and lands in the new order, and the current card keeps
 its game and the focus where it was (on the card, or on the sort buttons), with every frame of
@@ -841,6 +845,34 @@ At 16 to 24 px the spiral turns into a pink blot; a simpler small variant would 
 `asobia-icon-small.svg` (made by `generate.py`), which `build-ico.py` already picks up for
 those sizes. None exists until the author picks one.
 
+## Drawn cards
+
+A game without a real portrait cover gets a card drawn by the window (`src/card_art/`): no
+picture at all, or Steam's made-up portrait, which for many older games is the store's wide
+picture over its own blur (`portrait.rs` holds the two against each other; 1.13's `header`
+carries the wide one). In the cover's place the card has the wide picture, always whole and
+straight; or the program's icon on a plate; or a paper label with just the title. Around it
+stands one of ten patterns in one of ten palettes mixed by hand; the palette is the one nearest
+to the picture's colours.
+
+**One game, one look.** The pattern, the palette and the dice for the details are picked when
+the card is drawn for the first time and kept in `card-looks.json` in the Asobia data folder
+(with the fake daemon only when `ASOBIA_CARD_LOOKS` names a file). New pictures, other patterns
+or a rebuilt database change nothing. Without the file a store's game gets the same pattern
+again: it is worked out from the game's id, and a pattern added later takes only its own share of
+games. A game added by hand gets its look from its program file, as the dialog showed it. Two
+windows share the file: it is read again before each choice, and a look already in it wins.
+Never rename a pattern's or a palette's code, and never reorder `sprites::ITEMS`: both are part
+of what players already have.
+
+The rows are dressed on the thread that reads the library, so no card changes after it is
+shown. A card is then a picture like any other: `image://asobia-card/<key>` in the cover's role,
+drawn by Qt's painter on Qt's picture loading thread and kept by its pixmap cache. Nothing is
+drawn per frame. Measured 11.12.2026 on a library of 128 games: the first start compared 124
+covers in 218 ms on four threads, every later one took 17 ms (the answers are kept with the
+files' sizes and times). The library waits for this at most 1.5 s; the rest is compared with the
+next listing.
+
 ## Colour
 
 The window wears the Material scheme of a game (`scheme.rs`, blended on a spring in
@@ -852,9 +884,9 @@ cover, the Material way (`cover_seed.rs`): Qt decodes the picture at most 128 px
 (`cpp/cover_pixels.cpp`, `QImageReader` with a scaled size, so a JPEG decodes straight at a
 fraction of its size), `material-colors` quantizes it to 128 colours (`QuantizerCelebi`) and
 scores them for a theme (`Score`); a cover with no colour that suits a theme (grey, black and
-white) gives its best colour unfiltered instead of Material's Google blue. A game without a
-cover, or whose cover gave nothing, wears a colour of its own hue (from its id, as its
-generated cover). The cover is read lazily, the first time its scheme is wanted, on one
+white) gives its best colour unfiltered instead of Material's Google blue. A game with a drawn
+card wears its palette's main colour; one whose cover gave nothing wears a colour of its own hue
+(from its id). The cover is read lazily, the first time its scheme is wanted, on one
 background thread (newest request first, at most 8 waiting), and cached per game id with the
 cover it came from; `Backend.requestScheme` answers "" meanwhile and `schemeReady` follows, and
 the window keeps the colours it has until then (no flash of the hue). Bounds: only a `file:`

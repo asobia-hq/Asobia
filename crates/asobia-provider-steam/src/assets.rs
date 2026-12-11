@@ -8,7 +8,7 @@
 //! | `library_600x900.jpg`, `library_capsule.jpg` | cover (`_2x`: double size) |
 //! | `library_hero.jpg` | hero |
 //! | `logo.png` | logo |
-//! | `header.jpg` | header |
+//! | `header.jpg`, `library_header.jpg` | header |
 //! | `<40 hex digits>.jpg` | icon |
 //!
 //! A `_<language>` suffix (`library_600x900_russian.jpg`) marks a localized
@@ -136,7 +136,8 @@ fn base_kind(stem: &str) -> Option<AssetKind> {
         "library_600x900" | "library_capsule" => AssetKind::Cover,
         "library_hero" => AssetKind::Hero,
         "logo" => AssetKind::Logo,
-        "header" => AssetKind::Header,
+        // The second name is the newer one, beside `library_capsule`.
+        "header" | "library_header" => AssetKind::Header,
         _ => return None,
     })
 }
@@ -166,6 +167,14 @@ mod tests {
         );
         assert_eq!(c("library_hero.jpg"), Some((AssetKind::Hero, None, false)));
         assert_eq!(c("header.jpg"), Some((AssetKind::Header, None, false)));
+        assert_eq!(
+            c("library_header.jpg"),
+            Some((AssetKind::Header, None, false))
+        );
+        assert_eq!(
+            c("library_header_russian.jpg"),
+            Some((AssetKind::Header, Some("russian".into()), false))
+        );
         assert_eq!(
             c("6b0312cda02f5f777efa2f3318c307ff9acafbb5.jpg"),
             Some((AssetKind::Icon, None, false))

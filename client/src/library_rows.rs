@@ -44,7 +44,7 @@ pub struct Row {
     pub playtime_s: u64,
     /// Unix seconds, 0 when never played (QML gets a number).
     pub last_played: f64,
-    /// 0..1, the hue of the generated cover (stable per game id).
+    /// 0..1, the hue of a game without a colour of its own (stable per game id).
     pub hue: f64,
     /// The daemon's source colour for the game's scheme, if it sent one. Without it the window
     /// takes one from the cover (`cover_seed.rs`), or from `hue` when there is no cover.
@@ -58,8 +58,12 @@ pub struct Row {
     /// sent something else ([`cover_url`]): the card then draws one from the title.
     pub cover: String,
     /// The program's icon of a game added by hand (protocol 1.5) as a `file:` URL, under the
-    /// cover's rules ([`cover_url`]); empty for none. The generated cover shows it.
+    /// cover's rules ([`cover_url`]); empty for none. A card drawn for the game shows it (`card_art`).
     pub icon: String,
+    /// The store's wide picture as a `file:` URL, under the cover's rules; empty for none. A
+    /// game without a real cover is drawn a card around it (`card_art`), whose address then
+    /// takes the place of [`Row::cover`].
+    pub header: String,
     /// The store accounts of this computer that have the game, as the daemon ordered them
     /// (played first), at most [`MAX_GAME_ACCOUNTS`] with distinct keys.
     pub accounts: Vec<AccountRow>,
@@ -203,7 +207,7 @@ impl Row {
     pub fn new(game: &GameSummary) -> Self {
         let seed = game.seed_color.as_deref().and_then(scheme::parse_hex);
         let icon = game.icon.as_deref().and_then(cover_url).unwrap_or_default();
-        // A generated cover with the program's icon on it wears the icon's colour.
+        // A game with the program's icon wears the icon's colour.
         let hue = match seed {
             Some(seed) if !icon.is_empty() => scheme::hue_of(seed),
             _ => hue_of(&game.id.0),
@@ -240,6 +244,11 @@ impl Row {
                 .and_then(cover_url)
                 .unwrap_or_default(),
             icon,
+            header: game
+                .header
+                .as_deref()
+                .and_then(cover_url)
+                .unwrap_or_default(),
             accounts: account_rows(game),
             play_state: play_state_name(game.state),
             hidden: game.hidden,
@@ -698,7 +707,7 @@ pub fn protection_name(p: Protection) -> &'static str {
 }
 
 /// A hue in 0..1 from the game id (FNV-1a, spread by the golden ratio), so neighbours in the
-/// grid get clearly different generated covers.
+/// grid get clearly different colours.
 fn hue_of(id: &str) -> f64 {
     let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
@@ -814,6 +823,7 @@ mod tests {
             trailer: None,
             accounts: Vec::new(),
             icon: None,
+            header: None,
             state: PlayState::Idle,
             hidden: false,
         }

@@ -172,6 +172,13 @@ pub struct GameSummary {
     /// `None` (or missing, from older daemons): none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// The store's wide picture (1.13; Steam's `header`, 460 x 215): an absolute
+    /// local path under the rules of [`GameSummary::cover`]. The window draws
+    /// its own card around it for a game without a real portrait cover (see
+    /// `docs/spec/ipc.md`, "Covers"). `None` (or missing, from older
+    /// daemons): none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
     /// Whether Asobia is launching or following the game now (protocol 1.4). Missing
     /// (from older daemons, and for every game nothing runs of): `idle`.
     #[serde(default, skip_serializing_if = "PlayState::is_idle")]

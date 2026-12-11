@@ -28,14 +28,12 @@ Item {
     required property string playState
     required property real playtime
     required property real lastPlayed
-    required property real hue
     required property string protection
     required property string provider
     required property string providerName
     // The trailer's URL, "" for none (the backend keeps only locations the window may play).
     required property string trailer
-    // The program's icon of a game added by hand (a `file:` URL, "" for none): the generated
-    // cover shows it.
+    // The program's icon of a game added by hand (a `file:` URL, "" for none).
     required property string icon
 
     property var shell
@@ -52,8 +50,8 @@ Item {
     readonly property Item titleItem: titleMarquee.label
     readonly property alias titleMarquee: titleMarquee
     readonly property alias quickItem: quick
-    // The size on screen over the laid-out size (1 at rest), and the cover art (an image or a
-    // generated cover).
+    // The size on screen over the laid-out size (1 at rest), and the cover art (the store's
+    // picture, or the card drawn for a game without one: src/card_art/).
     readonly property real shownScale: resize.value * fluidScale
     readonly property Item coverArt: coverLoader.item
     readonly property alias previewItem: preview
@@ -410,7 +408,7 @@ Item {
             }
             Loader {
                 id: coverLoader
-                sourceComponent: card.cover !== "" ? coverComp : fallbackComp
+                sourceComponent: coverComp
             }
             // The trailer over the cover, which stays underneath as its poster: the video
             // fades in on its first frame, clipped to the cover's springing corner, and scales
@@ -567,27 +565,6 @@ Item {
             source: card.cover
             radius: corner.value / scale
             decodeWidth: card.coverDecodeWidth
-        }
-    }
-    // A generated cover is no Shape, but it is laid out and scaled the same way: its title is
-    // then not set again at a new size on every layout step. Its margins and the play button's
-    // corner are given in its own units. While the card is lit, a title that would run under
-    // the play button shrinks out of its way (FallbackCover).
-    Component {
-        id: fallbackComp
-        FallbackCover {
-            width: card.coverBaseWidth
-            height: Math.round(card.coverBaseWidth * 1.5)
-            scale: card.cardWidth / card.coverBaseWidth
-            transformOrigin: Item.TopLeft
-            name: card.name
-            hue: card.hue
-            icon: card.icon
-            radius: corner.value / scale
-            titleMargin: 14 / scale
-            lit: card.active
-            buttonBox: (quick.width + quick.anchors.margins) / scale
-            buttonGap: 6 / scale
         }
     }
 }
