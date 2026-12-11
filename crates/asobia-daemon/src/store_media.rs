@@ -21,7 +21,8 @@
 //!
 //! **How a picture is kept.** By the loader of `game.media`
 //! (`trailers/pictures.rs`, in the folder `cache/store-media/<provider>/`):
-//! only JPEG, PNG or WebP by their bytes and their end, at most 8 MiB, one
+//! only JPEG or PNG by their bytes and their end (a WebP is refused: the
+//! window's Qt has no WebP plugin, so it would draw nothing), at most 8 MiB, one
 //! file per URL, no link in the folder, the oldest files go past 256 MiB, a
 //! failed picture is not asked again for a minute. The window never sees
 //! a URL and never goes to the network.

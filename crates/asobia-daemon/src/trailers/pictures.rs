@@ -4,16 +4,18 @@
 //! the URL in the game's stored `appdetails` answer (`store/media_list.rs`).
 //!
 //! ```text
-//! cache/steam-media/<appid>-<16 hex of the URL's BLAKE3>.<jpg|png|webp>
+//! cache/steam-media/<appid>-<16 hex of the URL's BLAKE3>.<jpg|png>
 //!   the URL comes from the stored answer by id (https, Steam's picture
 //!   hosts: PICTURE_HOSTS), so a picture the store changed under the same id
 //!   is another file, and one URL is one file whatever size was asked for
 //!   hit  -> the path, no network
 //!   miss -> streamed into <name>.draft (at most 300 KB for a thumb URL, 8 MB
 //!           for a full one), never through a link
-//!        -> the first bytes must be JPEG, PNG or WebP and the last ones the
+//!        -> the first bytes must be JPEG or PNG and the last ones the
 //!           format's own ending (a cut picture is thrown away): the
-//!           extension comes from the bytes, not from the URL
+//!           extension comes from the bytes, not from the URL. A WebP is
+//!           refused too: the window's Qt has no WebP plugin, so it could
+//!           not draw one (`packaging/qt-allowlist.txt`)
 //!        -> renamed into place, the oldest files go past 256 MiB
 //! ```
 //!
@@ -141,14 +143,12 @@ impl Default for PictureCaps {
 
 /// The width and height a picture's own header gives: JPEG's first start-of-frame
 /// segment (found by walking the segments; its declared length must fit its components),
-/// PNG's `IHDR` (length 13 and its CRC), WebP's first image chunk (`VP8 `, `VP8L` or
-/// `VP8X`, walked chunk by chunk inside the file; a `VP8X` needs a frame after it).
+/// PNG's `IHDR` (length 13 and its CRC).
 /// `None` when the header does not say, or says something that does not hold together:
 /// such a picture is not taken where a size is checked.
 fn image_size<R: Read + Seek>(kind: Kind, file: &mut R, len: u64) -> Option<(u32, u32)> {
     match kind {
         Kind::Png => png_size(file, len),
-        Kind::Webp => webp_size(file, len),
         Kind::Jpeg => jpeg_size(file, len),
     }
 }
@@ -272,81 +272,6 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// The most chunks of a WebP walked.
-const MAX_WEBP_CHUNKS: usize = 32;
-
-fn webp_size<R: Read + Seek>(file: &mut R, len: u64) -> Option<(u32, u32)> {
-    // A chunk at `at`: its name and its size, inside the file.
-    let chunk = |file: &mut R, at: u64| -> Option<([u8; 4], u64)> {
-        let mut head = [0u8; 8];
-        if at + 8 > len {
-            return None;
-        }
-        file.seek(SeekFrom::Start(at)).ok()?;
-        file.read_exact(&mut head).ok()?;
-        let size = u64::from(u32::from_le_bytes(head[4..8].try_into().ok()?));
-        if at + 8 + size > len {
-            return None;
-        }
-        Some((head[..4].try_into().ok()?, size))
-    };
-    let data = |file: &mut R, at: u64, n: usize| -> Option<Vec<u8>> {
-        let mut buffer = vec![0u8; n];
-        file.seek(SeekFrom::Start(at + 8)).ok()?;
-        file.read_exact(&mut buffer).ok()?;
-        Some(buffer)
-    };
-    // The size of the frame a chunk holds: a lossy or lossless image, or an animation's frame.
-    let frame_size = |file: &mut R, at: u64, name: &[u8; 4], size: u64| -> Option<(u32, u32)> {
-        match name {
-            b"VP8 " if size >= 10 => {
-                let d = data(file, at, 10)?;
-                // Frame tag (3 bytes), start code 9D 01 2A, then 14 bits each.
-                (d[3..6] == [0x9D, 0x01, 0x2A]).then_some(())?;
-                Some((
-                    u32::from(u16::from_le_bytes([d[6], d[7]]) & 0x3FFF),
-                    u32::from(u16::from_le_bytes([d[8], d[9]]) & 0x3FFF),
-                ))
-            }
-            b"VP8L" if size >= 5 => {
-                let d = data(file, at, 5)?;
-                (d[0] == 0x2F).then_some(())?;
-                let bits = u32::from_le_bytes(d[1..5].try_into().ok()?);
-                Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
-            }
-            b"ANMF" if size >= 16 => {
-                let d = data(file, at, 12)?;
-                let le24 = |i: usize| {
-                    u32::from(d[i]) | u32::from(d[i + 1]) << 8 | u32::from(d[i + 2]) << 16
-                };
-                Some((le24(6) + 1, le24(9) + 1))
-            }
-            _ => None,
-        }
-    };
-    let (name, size) = chunk(file, 12)?;
-    if &name != b"VP8X" {
-        return frame_size(file, 12, &name, size);
-    }
-    if size < 10 {
-        return None;
-    }
-    let d = data(file, 12, 10)?;
-    let le24 = |i: usize| u32::from(d[i]) | u32::from(d[i + 1]) << 8 | u32::from(d[i + 2]) << 16;
-    let canvas = (le24(4) + 1, le24(7) + 1);
-    // The canvas is nothing without a frame after it, and the frame fits in the canvas.
-    let mut at = 12 + 8 + size + (size & 1);
-    for _ in 0..MAX_WEBP_CHUNKS {
-        let (next, next_size) = chunk(file, at)?;
-        if matches!(&next, b"VP8 " | b"VP8L" | b"ANMF") {
-            let (w, h) = frame_size(file, at, &next, next_size)?;
-            return (w <= canvas.0 && h <= canvas.1).then_some(canvas);
-        }
-        at += 8 + next_size + (next_size & 1);
-    }
-    None
-}
-
 /// Whether a size is within the caps (0 caps: anything goes; a size of 0: never).
 fn size_ok(caps: &PictureCaps, size: Option<(u32, u32)>) -> bool {
     if caps.max_side == 0 && caps.max_pixels == 0 {
@@ -375,10 +300,20 @@ enum Look {
 enum Kind {
     Jpeg,
     Png,
-    Webp,
 }
 
-const KINDS: [Kind; 3] = [Kind::Jpeg, Kind::Png, Kind::Webp];
+/// The formats kept: the ones the window's Qt draws (its image plugins are `qjpeg`, PNG
+/// built in, `qgif`, `qico` and `qsvg`; there is no WebP plugin).
+const KINDS: [Kind; 2] = [Kind::Jpeg, Kind::Png];
+
+/// The extension a WebP had in the cache of an older daemon, which kept them: such a file
+/// is never served (the window cannot draw it) and the trim takes it away.
+const OLD_WEBP: &str = "webp";
+
+/// Whether the first bytes are a WebP's: `RIFF` .. `WEBP`.
+fn is_webp(head: &[u8]) -> bool {
+    head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP"
+}
 
 /// PNG's last chunk: length 0, `IEND`, its CRC.
 const PNG_END: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
@@ -388,28 +323,24 @@ impl Kind {
         match self {
             Self::Jpeg => "jpg",
             Self::Png => "png",
-            Self::Webp => "webp",
         }
     }
 
-    /// By magic bytes: JPEG `FF D8 FF`, PNG's eight bytes, WebP `RIFF` ..
-    /// `WEBP`.
+    /// By magic bytes: JPEG `FF D8 FF`, PNG's eight bytes. Anything else (a WebP
+    /// too, see [`is_webp`]) is no picture the window can draw.
     fn of(head: &[u8]) -> Option<Self> {
         if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
             Some(Self::Jpeg)
         } else if head.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
             Some(Self::Png)
-        } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
-            Some(Self::Webp)
         } else {
             None
         }
     }
 
     /// Whether the picture ends the way its format does: JPEG with `FF D9`
-    /// (zero padding after it allowed), PNG with its `IEND` chunk, WebP when
-    /// its RIFF size is the file's size less the 8 bytes of the header.
-    fn complete(self, head: &[u8], tail: &[u8], written: u64) -> bool {
+    /// (zero padding after it allowed), PNG with its `IEND` chunk.
+    fn complete(self, tail: &[u8], written: u64) -> bool {
         if written < MIN_BYTES {
             return false;
         }
@@ -419,13 +350,6 @@ impl Kind {
                 tail[..end].ends_with(&[0xFF, 0xD9])
             }
             Self::Png => tail.ends_with(&PNG_END),
-            Self::Webp => {
-                let size = head
-                    .get(4..8)
-                    .and_then(|b| <[u8; 4]>::try_from(b).ok())
-                    .map(u32::from_le_bytes);
-                size.is_some_and(|s| u64::from(s) + 8 == written)
-            }
         }
     }
 }
@@ -736,7 +660,7 @@ impl Pictures {
         file.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
         let mut tail = vec![0u8; tail_len as usize];
         file.read_exact(&mut tail).ok()?;
-        if !kind.complete(&head[..read], &tail, len) {
+        if !kind.complete(&tail, len) {
             return None;
         }
         if kind == Kind::Jpeg && !jpeg_structure_ok(&mut file, len) {
@@ -979,8 +903,14 @@ impl Pictures {
                 other => NotKept::source(other.key()),
             })
             .and_then(|written| {
-                let kind = Kind::of(&sink.head).ok_or(NotKept::source("media.not_a_picture"))?;
-                if !kind.complete(&sink.head, &sink.tail, written) {
+                let kind = Kind::of(&sink.head).ok_or(if is_webp(&sink.head) {
+                    // A picture, but none the window can draw: the same address would give
+                    // the same again, so it is remembered as the source's failure.
+                    NotKept::source("media.not_drawable")
+                } else {
+                    NotKept::source("media.not_a_picture")
+                })?;
+                if !kind.complete(&sink.tail, written) {
                     return Err(NotKept::source("media.cut_short"));
                 }
                 sink.inner
@@ -1069,6 +999,9 @@ impl Pictures {
                 if old {
                     let _ = dir.remove_file(&entry.name);
                 }
+            } else if is_old_webp_name(&entry.name) {
+                // Kept by an older daemon, never served now: it only takes room.
+                let _ = dir.remove_file(&entry.name);
             } else if is_picture_name(&entry.name) {
                 files.push(entry);
             }
@@ -1166,6 +1099,12 @@ fn hold<'a>(
 
 fn is_draft_name(name: &str) -> bool {
     name.strip_suffix(".draft").is_some_and(is_stem)
+}
+
+fn is_old_webp_name(name: &str) -> bool {
+    name.strip_suffix(OLD_WEBP)
+        .and_then(|rest| rest.strip_suffix('.'))
+        .is_some_and(is_stem)
 }
 
 fn is_picture_name(name: &str) -> bool {
@@ -1321,14 +1260,103 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_png_and_webp_are_known_by_their_bytes_not_the_url() {
+    fn a_jpeg_is_known_by_its_bytes_not_the_url() {
         let (_dir, cdn, p) = setup(PictureCaps::default());
-        for (n, body, ext) in [(1, jpeg(40), "jpg"), (2, png(), "png"), (3, webp(), "webp")] {
-            let raw = format!("https://shared.akamai.steamstatic.com/a/{n}.bin");
+        let raw = "https://shared.akamai.steamstatic.com/a/1.png";
+        put(&cdn, raw, &jpeg(40));
+        let path = get(&p, MediaSize::Thumb, raw).unwrap();
+        assert!(path.to_str().unwrap().ends_with(".jpg"), "{path:?}");
+    }
+
+    #[test]
+    fn a_png_is_known_by_its_bytes_not_the_url() {
+        let (_dir, cdn, p) = setup(PictureCaps::default());
+        let raw = "https://shared.akamai.steamstatic.com/a/2.jpg";
+        put(&cdn, raw, &png());
+        let path = get(&p, MediaSize::Thumb, raw).unwrap();
+        assert!(path.to_str().unwrap().ends_with(".png"), "{path:?}");
+    }
+
+    /// The window's Qt has no WebP plugin (`packaging/qt-allowlist.txt`): a WebP, however
+    /// whole, would be a blank where a picture should be. It is not kept, the log says why,
+    /// and the address is remembered as failing (it would send the same again).
+    #[test]
+    fn a_webp_is_not_kept_because_the_window_cannot_draw_it() {
+        let (dir, cdn, p) = setup(sized_caps());
+        for (n, body) in [
+            (1, webp()),
+            (2, webp_sized("vp8", 1200, 800)),
+            (3, webp_sized("vp8l", 1200, 800)),
+            (4, webp_sized("vp8x", 1200, 800)),
+        ] {
+            let raw = format!("https://shared.akamai.steamstatic.com/a/{n}.webp");
             put(&cdn, &raw, &body);
-            let path = get(&p, MediaSize::Thumb, &raw).unwrap();
-            assert!(path.to_str().unwrap().ends_with(ext), "{path:?}");
+            let err = get(&p, MediaSize::Full, &raw).unwrap_err();
+            assert_eq!(err.kind, codes::NET_UNAVAILABLE.kind, "{n}");
         }
+        assert_eq!(names(dir.path()), Vec::<String>::new(), "not even a draft");
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        assert!(
+            log.contains("picture: not kept: media.not_drawable"),
+            "{log}"
+        );
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 4);
+        assert!(
+            get(
+                &p,
+                MediaSize::Full,
+                "https://shared.akamai.steamstatic.com/a/1.webp"
+            )
+            .is_err()
+        );
+        assert_eq!(
+            cdn.asked.load(Ordering::Acquire),
+            4,
+            "remembered as failing"
+        );
+    }
+
+    /// A WebP an older daemon kept in the cache is not served (the window would show
+    /// nothing): the picture is asked again and kept as what the store sends now, and the
+    /// trim takes the old file away. A file of another name is left alone.
+    #[test]
+    fn an_old_webp_in_the_cache_is_not_served_and_the_trim_takes_it_away() {
+        let (dir, cdn, p) = setup(PictureCaps::default());
+        let folder = dir.path().join("cache/steam-media");
+        std::fs::create_dir_all(&folder).unwrap();
+        let stem = Pictures::stem(7, &url(U1));
+        let old = folder.join(format!("{stem}.webp"));
+        std::fs::write(&old, webp()).unwrap();
+        std::fs::write(folder.join("notes.webp"), webp()).unwrap();
+        assert_eq!(p.cached(7, &url(U1), MediaSize::Thumb), None);
+        assert_eq!(p.cached_size(7, &url(U1), MediaSize::Thumb), None);
+        put(&cdn, U1, &jpeg(40));
+        let path = get(&p, MediaSize::Thumb, U1).unwrap();
+        assert!(path.to_str().unwrap().ends_with(".jpg"), "{path:?}");
+        assert_eq!(cdn.asked.load(Ordering::Acquire), 1);
+        assert!(!old.exists(), "the download's trim took the old WebP away");
+        assert_eq!(
+            names(dir.path()),
+            [format!("{stem}.jpg"), "notes.webp".to_owned()]
+        );
+        assert_eq!(
+            p.evicted(),
+            0,
+            "it was never shown, so nothing shown is gone"
+        );
+    }
+
+    #[test]
+    fn something_that_is_no_picture_is_not_kept_and_says_so() {
+        let (dir, cdn, p) = setup(PictureCaps::default());
+        put(&cdn, U1, b"GIF89a.....................................");
+        assert!(get(&p, MediaSize::Thumb, U1).is_err());
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+        let log = std::fs::read_to_string(dir.path().join("logs/daemon.log")).unwrap();
+        assert!(
+            log.contains("picture: not kept: media.not_a_picture"),
+            "{log}"
+        );
     }
 
     #[test]
@@ -1862,19 +1890,14 @@ mod tests {
         assert_eq!(get(&p, MediaSize::Thumb, U1).unwrap(), path);
         assert_eq!(std::fs::read(&path).unwrap(), whole);
         assert_eq!(cdn.asked.load(Ordering::Acquire), 2);
-        // The other formats too: a PNG without its end, a WebP of the wrong size.
+        // A PNG too: without its end it is not served, whole it is.
         let other = url(&numbered(4));
         let stem = Pictures::stem(7, &other);
         let folder = path.parent().unwrap().to_path_buf();
         let cut_png = folder.join(format!("{stem}.png"));
         std::fs::write(&cut_png, &png()[..20]).unwrap();
         assert_eq!(p.cached(7, &other, MediaSize::Thumb), None);
-        std::fs::remove_file(&cut_png).unwrap();
-        let mut long_webp = webp();
-        long_webp.extend_from_slice(&[0; 8]);
-        std::fs::write(folder.join(format!("{stem}.webp")), &long_webp).unwrap();
-        assert_eq!(p.cached(7, &other, MediaSize::Thumb), None);
-        std::fs::write(folder.join(format!("{stem}.webp")), webp()).unwrap();
+        std::fs::write(&cut_png, png()).unwrap();
         assert!(p.cached(7, &other, MediaSize::Thumb).is_some());
     }
 
@@ -2039,11 +2062,6 @@ mod tests {
             ("g", png_sized(1200, 1600), true),
             ("h", png_sized(5000, 10), false),
             ("i", png_sized(u32::MAX, u32::MAX), false),
-            ("j", webp_sized("vp8", 1200, 800), true),
-            ("k", webp_sized("vp8l", 1200, 800), true),
-            ("l", webp_sized("vp8x", 1200, 800), true),
-            ("m", webp_sized("vp8l", 16384, 16384), false),
-            ("n", webp_sized("vp8x", 4097, 10), false),
             // No header that says: the old test JPEG has no frame, so it is not taken.
             ("o", jpeg(80), false),
         ];
@@ -2167,22 +2185,6 @@ mod tests {
             "the CRC says the size was changed"
         );
         assert_eq!(size(Kind::Png, &png_sized(10, 20)[..30]), None);
-        // WebP: a chunk that runs past the file, a canvas with no frame, a chunk too short.
-        assert_eq!(
-            size(Kind::Webp, &webp_sized("vp8l", 30, 40)),
-            Some((30, 40))
-        );
-        assert_eq!(
-            size(Kind::Webp, &webp_sized("vp8x", 30, 40)),
-            Some((30, 40))
-        );
-        assert_eq!(size(Kind::Webp, &webp_sized("canvas-only", 30, 40)), None);
-        let mut bad = webp_sized("vp8l", 30, 40);
-        bad[16] = 0xFF;
-        assert_eq!(size(Kind::Webp, &bad), None, "a chunk past the end");
-        let mut short = webp_sized("vp8l", 30, 40);
-        short[16..20].copy_from_slice(&3u32.to_le_bytes());
-        assert_eq!(size(Kind::Webp, &short), None);
     }
 
     #[test]
@@ -2294,19 +2296,6 @@ mod tests {
             size(Kind::Jpeg, &too_many),
             None,
             "three components named, one in the frame"
-        );
-        // WebP: the frame of a canvas is no larger than the canvas.
-        assert_eq!(
-            size(Kind::Webp, &webp_x_with(100, 100, Some((100, 100)))),
-            Some((100, 100))
-        );
-        assert_eq!(
-            size(Kind::Webp, &webp_x_with(100, 100, Some((101, 100)))),
-            None
-        );
-        assert_eq!(
-            size(Kind::Webp, &webp_x_with(100, 100, Some((16000, 16000)))),
-            None
         );
     }
 
@@ -2420,10 +2409,21 @@ mod tests {
     fn names_are_exactly_the_daemons_own() {
         for ok in [
             format!("7-{H1}.jpg"),
-            format!("4294967295-{H1}.webp"),
+            format!("4294967295-{H1}.jpg"),
             format!("1-{H1}.png"),
         ] {
             assert!(is_picture_name(&ok), "{ok}");
+        }
+        // A WebP of an older daemon is its own name too, but no picture it keeps.
+        assert!(!is_picture_name(&format!("7-{H1}.webp")));
+        assert!(is_old_webp_name(&format!("4294967295-{H1}.webp")));
+        for bad in [
+            format!("07-{H1}.webp"),
+            format!("7-{H1}webp"),
+            format!("7-{H1}.jpg"),
+            "notes.webp".to_owned(),
+        ] {
+            assert!(!is_old_webp_name(&bad), "{bad}");
         }
         for bad in [
             format!("07-{H1}.jpg"),

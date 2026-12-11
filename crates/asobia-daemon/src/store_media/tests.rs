@@ -298,6 +298,62 @@ fn what_the_server_sends_is_judged_by_its_bytes() {
     }
 }
 
+/// Only what the window can draw is kept: a PNG cover is, a WebP hero (whole, under a
+/// `.jpg` address, as some stores send them) is not, and the game shows no hero rather
+/// than a blank one.
+#[test]
+fn a_png_is_kept_and_a_webp_is_not() {
+    let s = setup();
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+    let ihdr_at = png.len() - 4;
+    png.extend_from_slice(&100u32.to_be_bytes());
+    png.extend_from_slice(&100u32.to_be_bytes());
+    png.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let crc = crc32(&png[ihdr_at..]);
+    png.extend_from_slice(&crc.to_be_bytes());
+    png.extend_from_slice(&[0, 0, 0, 4, b'I', b'D', b'A', b'T', 1, 2, 3, 4, 0, 0, 0, 0]);
+    png.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+    let mut webp = b"RIFF    WEBPVP8L".to_vec();
+    let payload = [0x2F, 99, 0xC0, 0x18, 0, 0, 0, 0, 0];
+    webp.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    webp.extend_from_slice(&payload);
+    webp.push(0);
+    let riff = (webp.len() - 8) as u32;
+    webp[4..8].copy_from_slice(&riff.to_le_bytes());
+    s.cdn.put(COVER, png);
+    s.cdn.put(HERO, webp);
+    let assets = standard_assets();
+    assert_eq!(s.media.fetch("epic", &[("a".into(), assets.clone())]), 1);
+    let cover = s.media.picture("epic", &assets, AssetKind::Cover).unwrap();
+    assert!(cover.ends_with(".png"), "{cover}");
+    assert_eq!(s.media.picture("epic", &assets, AssetKind::Hero), None);
+    assert!(
+        files_under(s.dir.path(), "epic")
+            .iter()
+            .all(|n| n.ends_with(".png")),
+        "{:?}",
+        files_under(s.dir.path(), "epic")
+    );
+    assert_eq!(s.cdn.asked().len(), 2, "both were asked for once");
+}
+
+/// CRC-32 as PNG uses it.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
 #[test]
 fn a_failed_picture_is_not_asked_again_at_once_and_a_missing_one_is_no_failure_of_others() {
     let s = setup();

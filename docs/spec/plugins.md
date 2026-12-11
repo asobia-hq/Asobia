@@ -607,8 +607,8 @@ A plugin describes; the daemon decides what it believes.
   (`docs/spec/save-paths.md`), never from the plugin.
 - **Pictures by address** (`remote_assets`). The daemon downloads one only
   when its URL is `https:` on a host of the manifest's `media_hosts`; the
-  provider never gets the network. What is downloaded must be a JPEG, PNG
-  or WebP by its bytes. The window gets the local file, never the URL.
+  provider never gets the network. What is downloaded must be a JPEG or a
+  PNG by its bytes (the window's Qt draws no WebP). The window gets the local file, never the URL.
 - **What the plugin says it is followed by.** The plan's `tracking` (for
   Steam and Epic, the install folder) is still the plugin's: the daemon
   does not check it against its own reading yet. A wrong folder can only

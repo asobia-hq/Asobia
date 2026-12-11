@@ -229,8 +229,12 @@ daemon does, and the provider's word is only a proposal:
   library, so their covers and heroes still show;
 - at most 8 per copy, each URL at most 2048 characters (the daemon keeps
   only that much of an answer);
-- only a picture whose first bytes are JPEG, PNG or WebP and whose end is
-  the format's own is kept; the type the server says does not count;
+- only a picture whose first bytes are JPEG or PNG and whose end is
+  the format's own is kept; the type the server says does not count. A WebP
+  is refused (logged as `media.not_drawable`, remembered as the URL's
+  failure): the window's Qt has no WebP plugin and would draw nothing. A
+  WebP file an older daemon kept is not shown and the cache's trim takes it
+  away;
 - the window never sees the URL. It gets the local file of a picture that
   is already in the cache, in the same `cover` and `hero` fields a store's
   own local pictures fill (a local file wins when both exist: it needs no
@@ -245,11 +249,10 @@ daemon does, and the provider's word is only a proposal:
 - only copies that are `installed` are looked at: a copy that is not there
   gets no download;
 - a picture is kept only when its own header says at most 4096 pixels a side
-  and 16 million in all (JPEG start of frame, PNG `IHDR`, WebP `VP8 `, `VP8L`
-  or `VP8X`); the sizes a store lists are not believed. The header must hold
+  and 16 million in all (JPEG start of frame, PNG `IHDR`); the sizes a store
+  lists are not believed. The header must hold
   together: a JPEG frame's declared length fits its components, a PNG's `IHDR`
-  is 13 bytes with a right CRC, a WebP's chunks lie inside the file and a
-  `VP8X` canvas has a frame after it that fits in the canvas, a PNG has image
+  is 13 bytes with a right CRC, a PNG has image
   data, a JPEG's scan names no more components than its frame has; a picture whose header does not is not
   kept (and a file found in the cache that fails the same rule is taken
   away). A body whose `Content-Length` (as the HTTP library reads it) is over

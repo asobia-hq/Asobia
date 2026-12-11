@@ -491,7 +491,7 @@ client does not know read as `unknown`.
 | `game.sessions` (1.7, feature `history`) | `{game: GameId, limit?: u32}` (default 200, at most 1000: more is clamped) | `{sessions: PlaySession[], count: u32, total_s: u64, longest_s: u64}` (newest first) | `library.unknown_game` |
 | `game.open_folder` (1.7, feature `open_folder`) | `{game: GameId}` | `{}` | `library.unknown_game`, `library.not_installed`, `library.folder_missing`, `library.folder_refused`, `library.folder_not_opened` |
 | `game.about` (1.7, feature `about`) | `{game: GameId, lang?: string}` | `{about?: GameAbout, pending?: bool, screenshots?: ScreenshotRef[], movies?: MovieRef[]}` (1.8: the two lists, feature `media`; missing when empty) | `library.unknown_game`, `net.unavailable`, `net.rate_limited` |
-| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG, PNG or WebP file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no store page: neither a Steam copy nor an Epic copy whose page is known), `net.unavailable`, `net.rate_limited` |
+| `game.media` (1.8, feature `media`) | `{game: GameId, id: string, size: "thumb" \| "full", lang?: string, retry?: bool}` (1.9: `retry`, feature `movies`) | `{path: string}` (an absolute path of a JPEG or PNG file in the daemon's cache) | `library.unknown_game`, `rpc.invalid_params` (an id that is not one of the game's pictures, or a game with no store page: neither a Steam copy nor an Epic copy whose page is known), `net.unavailable`, `net.rate_limited` |
 | `game.launch` (1.4, feature `launch`) | `{game: GameId, pre_snapshot?: "required" \| "allow_incomplete" \| "skip"}` | `{job: JobId}` | at once: `library.unknown_game`, `launch.already_running`, `launch.not_launchable`, `launch.unknown_save_paths`, `launch.busy`; the job's: every `launch.*` (see "Launching") |
 | `saves.list` | `{game: GameId}` | `{snapshots: SnapshotSummary[], state_seq: u64}` (newest first) | `library.unknown_game` |
 | `saves.snapshot` (the daemon answers it from 1.6, feature `saves`) | `{game: GameId, label?: string}` (a label of at most 200 characters, no control characters) | `{job: JobId}` (the job's result: a copy of kind `manual`, or `null` when the files equal the newest copy) | `library.unknown_game`, `saves.game_running`, `saves.game_busy`, `saves.unknown_paths`, `rpc.invalid_params`; the job fails with (1.7) `saves.no_saves_found` when no save file is there, or `saves.scan_incomplete` when none was found but not every place could be looked at |
@@ -984,10 +984,13 @@ turns an id into a local file the window only reads.
    part, no other host), through the same network module and switch as
    the rest. It is streamed into a draft (at most 300 KB for a URL that is
    the thumbnail, 8 MB for the full one; more is dropped) and its first bytes
-   must be JPEG (`FF D8 FF`), PNG or WebP (`RIFF`..`WEBP`) and its end the
-   format's own (JPEG `FF D9`, PNG's `IEND` chunk, WebP's RIFF size equal to
-   the file's), and at least 24 bytes, else it is thrown away: the file's
-   extension comes from the bytes, not the URL. Then it is renamed into
+   must be JPEG (`FF D8 FF`) or PNG and its end the
+   format's own (JPEG `FF D9`, PNG's `IEND` chunk), and at least 24 bytes,
+   else it is thrown away: the file's
+   extension comes from the bytes, not the URL. A WebP (`RIFF`..`WEBP`) is
+   thrown away too (the log says `media.not_drawable`, and it counts as the
+   picture's failure): the window's Qt has no WebP plugin, so it could not
+   draw it. Then it is renamed into
    place. If the store lists only one size, the other is answered with it,
    under the cap of the URL actually fetched; a movie's still has one URL,
    so `thumb` and `full` give one file. Every ask that misses the cache is
@@ -1011,12 +1014,13 @@ turns an id into a local file the window only reads.
    numbers only: its size (thumb or full), kilobytes, how long it took and
    how long it waited for a place. Any failure of the source (offline, a status, a
    wrong type, too large, cut short) is `net.unavailable`.
-4. **The cache.** `cache/steam-media/<appid>-<16 hex>.<jpg|png|webp>` in the
+4. **The cache.** `cache/steam-media/<appid>-<16 hex>.<jpg|png>` in the
    data folder, where the hex is the start of the BLAKE3 of the picture's
    URL: one URL is one file whatever size or id asked, and a picture the
    store changed (its URL carries a new `t=`) is a new file. 256 MiB at most:
    past it the oldest files go (one clean-up at a time, never the file just
-   written), and drafts of a download that died. A picture in the cache is
+   written), and drafts of a download that died; a `.webp` an older daemon
+   kept there is taken away by the same clean-up and never served. A picture in the cache is
    served with no network, also while the network is switched off, as long as
    the stored answer that names its URL is still fresh (anything else is then
    `net.unavailable`, nothing asked); it is looked at again each time (a
