@@ -52,7 +52,8 @@
 //!
 //! Covers: with `ASOBIA_FAKE_COVERS` set to a folder (`scripts/smoke.ps1` makes two pictures
 //! there), the two games without a colour of their own get a cover from it, so the window
-//! takes their colours from the pictures. Unset, every game gets the generated cover.
+//! takes their colours from the pictures. Saltwind Harbor gets a wide picture and the portrait
+//! Steam makes of one, so the window draws it a card. Unset, every game gets a drawn card.
 //!
 //! The game page's pictures (`game.get`, protocol 1.3): from the same folder, where
 //! `scripts/smoke.ps1` also draws heroes and logos of its own (never store art). Lantern Tide
@@ -839,12 +840,22 @@ const COVERS: &[(&str, &str)] = &[
     // Epic's tall picture (3:4, as the daemon's store media gives it); this game has a colour
     // of its own, so the cover is only shown.
     ("epic-willowpass-5c0f3a9d1e2b4c67", "epic-tall.png"),
+    // Steam's made-up portrait: the wide picture below over a plain ground. The window draws
+    // this game a card around the wide one instead.
+    ("steam-900005", "harbor-made-up.png"),
 ];
+
+/// The games with a wide picture (1.13) in `ASOBIA_FAKE_COVERS`.
+const HEADERS: &[(&str, &str)] = &[("steam-900005", "harbor-wide.png")];
 
 /// The cover of a made-up game: a path in the `ASOBIA_FAKE_COVERS` folder, if set.
 fn cover_for(id: &str) -> Option<String> {
+    picture_for(COVERS, id)
+}
+
+fn picture_for(pictures: &[(&str, &str)], id: &str) -> Option<String> {
     let folder = std::env::var_os("ASOBIA_FAKE_COVERS").filter(|f| !f.is_empty())?;
-    let (_, picture) = COVERS.iter().find(|(game, _)| *game == id)?;
+    let (_, picture) = pictures.iter().find(|(game, _)| *game == id)?;
     Some(
         std::path::Path::new(&folder)
             .join(picture)
@@ -939,6 +950,7 @@ fn games(mode: Mode, now: Timestamp) -> Vec<GameSummary> {
                 trailer: trailer_for(id),
                 accounts: Vec::new(),
                 icon: None,
+                header: picture_for(HEADERS, id),
                 state: PlayState::Idle,
                 hidden: false,
             },
@@ -1021,7 +1033,7 @@ fn hostile(base: &[GameSummary]) -> Vec<GameSummary> {
 /// a playtime and a last time played of their own (up to an hour off the original's), so a
 /// sort by either scatters the games as in a real library instead of keeping the copies of
 /// one game together. Every other copy has no cover: the first screen (copies of one game)
-/// then shows pictures and generated covers side by side.
+/// then shows pictures and drawn cards side by side.
 fn big(base: &[GameSummary], n: usize) -> Vec<GameSummary> {
     (0..n)
         .map(|i| {

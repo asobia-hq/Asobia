@@ -46,6 +46,7 @@ Item {
     readonly property alias sheet: sheet
     readonly property alias overlay: overlay
     readonly property alias titleField: titleInput
+    readonly property alias preview: preview
     readonly property alias confirmButton: confirm
     readonly property alias cancelButton: cancel
     readonly property alias guessCard: guessCard
@@ -466,21 +467,36 @@ Item {
         Row {
             width: parent ? parent.width : 0
             spacing: 24
-            // The card it will be in the grid: the generated cover with the program's icon,
-            // in the icon's colour; it follows the title as it is typed.
-            FallbackCover {
+            // The card it will be in the grid: the drawn card it gets with the program's icon (it
+            // follows the title as it is typed, a moment later), or the one it has there already.
+            RoundedImage {
                 id: preview
                 width: 136
                 height: 204
-                name: root.inLibrary !== "" ? root.inLibraryName
-                      : root.view === "steam" ? "Steam" : (titleInput.text.trim() || root.found.title || "")
-                hue: {
-                    const seed = root.found.seedColor || ""
-                    const h = seed !== "" ? Qt.color(seed).hslHue : -1
-                    return h >= 0 ? h : 0.6
+                decodeWidth: 220
+                radius: Theme.cornerLarge
+                readonly property string typed: root.view === "steam" ? "Steam"
+                                                : titleInput.text.trim() || root.found.title || ""
+                function draw() {
+                    source = !sheet.open ? ""
+                           : root.inLibrary !== "" ? root.backend.gameCover(root.inLibrary)
+                           : root.backend.previewCard(root.path, typed, root.found.icon || "",
+                                                      root.found.seedColor || "")
                 }
-                icon: root.found.icon || ""
-                titleMargin: 12
+                onTypedChanged: redraw.restart()
+                Timer {
+                    id: redraw
+                    interval: Theme.previewTypingDelay
+                    onTriggered: preview.draw()
+                }
+                Connections {
+                    target: root
+                    function onFoundChanged() { preview.draw() }
+                }
+                Connections {
+                    target: sheet
+                    function onOpenChanged() { preview.draw() }
+                }
                 Accessible.ignored: true
             }
             Column {

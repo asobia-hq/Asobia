@@ -31,7 +31,6 @@ const QML_FILES: &[&str] = &[
     "qml/SmokeOverlay.qml",
     "qml/parts/GameCard.qml",
     "qml/parts/GridScrollBar.qml",
-    "qml/parts/FallbackCover.qml",
     "qml/parts/FilterSheet.qml",
     "qml/parts/LaunchSheet.qml",
     "qml/parts/GameMenu.qml",
@@ -86,6 +85,8 @@ fn main() {
         .cpp_file("cpp/app_support.cpp")
         // Covers decoded small for their colour, on the cover-seed thread (src/cover_seed.rs).
         .cpp_file("cpp/cover_pixels.cpp")
+        // The cards of games without a cover, on Qt's loading thread (src/card_art/).
+        .cpp_file("cpp/card_painter.cpp")
         // A QObject in C++: moc runs on the header, QML_ELEMENT puts it into Asobia.App.
         .cpp_file("cpp/window_frame.h")
         .cpp_file("cpp/window_frame.cpp")

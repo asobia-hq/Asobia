@@ -48,6 +48,7 @@ function New-SmokeCovers {
     New-SmokePictures $dir
     New-SmokeEpicArt $dir
     New-SmokeIcon $dir
+    New-SmokeWide $dir
     return $dir
 }
 
@@ -75,6 +76,36 @@ function New-SmokeEpicArt([string]$dir) {
             $g.Dispose()
             $bmp.Dispose()
         }
+    }
+}
+
+# The wide picture of one fake game (Saltwind Harbor) and the portrait Steam makes of such a
+# picture: it over a ground of its own. The window must not take that for a cover
+# (src/card_art/portrait.rs) and draws the game a card. Made once per build folder.
+function New-SmokeWide([string]$dir) {
+    $widePath = Join-Path $dir 'harbor-wide.png'
+    $tallPath = Join-Path $dir 'harbor-made-up.png'
+    if ((Test-Path $widePath) -and (Test-Path $tallPath)) { return }
+    $hex = { param($c) [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml($c)) }
+    $wide = [System.Drawing.Bitmap]::new(460, 215)
+    $tall = [System.Drawing.Bitmap]::new(600, 900)
+    $g = [System.Drawing.Graphics]::FromImage($wide)
+    $t = [System.Drawing.Graphics]::FromImage($tall)
+    try {
+        # Sky, sun, sea and a pier.
+        $g.FillRectangle((& $hex '#1d5f6e'), 0, 0, 460, 215)
+        $g.FillEllipse((& $hex '#ffd88f'), 300, 40, 90, 90)
+        $g.FillRectangle((& $hex '#0f3a48'), 0, 130, 460, 85)
+        $g.FillRectangle((& $hex '#e8b04a'), 0, 150, 190, 12)
+        foreach ($x in 20, 70, 120, 170) { $g.FillRectangle((& $hex '#b5762e'), $x, 162, 8, 53) }
+        $t.Clear([System.Drawing.ColorTranslator]::FromHtml('#12303a'))
+        $t.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        # Where Steam puts it: 33 of 150 parts of the width down.
+        $t.DrawImage($wide, 0, 132, 600, 280)
+        $wide.Save($widePath, [System.Drawing.Imaging.ImageFormat]::Png)
+        $tall.Save($tallPath, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $g.Dispose(); $t.Dispose(); $wide.Dispose(); $tall.Dispose()
     }
 }
 

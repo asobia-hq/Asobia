@@ -969,6 +969,9 @@ fn build_games(
             icon: live
                 .iter()
                 .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Icon, host)),
+            header: live
+                .iter()
+                .find_map(|c| picture_of(&c.record.local_assets, AssetKind::Header, host)),
             // The launcher sets it for the games it follows (`launch::Launcher::mark`).
             state: PlayState::Idle,
             // Out of every listing that does not ask for hidden games (`page`).

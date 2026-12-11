@@ -15,7 +15,7 @@ import Asobia.App
 // the overlay shows while a file is over the window and says the right thing; a drop opens the
 // sheet with the suggested title in the field (focused), the icon and the program's name; the
 // title can be changed, and Add puts a new card into the grid (no reset), current, with the
-// icon on its generated cover, and says so; the same file again says it is in the library and
+// icon on its drawn card, and says so; the same file again says it is in the library and
 // Open opens its page; a Steam link says it comes from Steam; refusals come in words; Esc
 // closes the sheet; the Add button with no file picked opens nothing.
 //
@@ -34,6 +34,7 @@ Item {
     property int countBefore: 0
     property int resets: 0
     property string addedId: ""
+    property string previewed: ""
     property string theme: ""
 
     // Made-up files the fake daemon pretends to see. The drive letter is put on at run time:
@@ -157,6 +158,8 @@ Item {
                 smoke.check("add game: the sheet shows the program's name and icon",
                             (adder.found.fileName || "") === "Starfall-Win64-Shipping.exe"
                             && (backend.env("ASOBIA_FAKE_COVERS") === "" || (adder.found.icon || "") !== ""))
+                smoke.check("add game: the sheet shows the card the game will get",
+                            adder.preview.source.toString().startsWith("image://asobia-card/"))
                 smoke.check("add game: Add is ready, Cancel is there",
                             adder.confirmButton.enabled && adder.cancelButton.visible)
                 return waitUntil(() => adder.guesses.length > 0, 5000)
@@ -183,6 +186,10 @@ Item {
                 smoke.check("add game: No hides the question and keeps the title",
                             !adder.guessCard.visible && adder.guessAnswer === "no" && adder.titleField.text === "Starfall")
                 adder.titleField.text = "Starfall Odyssey"
+            },
+            Theme.previewTypingDelay + 100,
+            () => {
+                s.previewed = adder.preview.source.toString()
                 click(adder.confirmButton)
             },
             900,
@@ -203,6 +210,8 @@ Item {
                 smoke.check("add game: the new game is the current card, with its icon on its cover",
                             current !== null && current.name === "Starfall Odyssey" && current.provider === "manual"
                             && (backend.env("ASOBIA_FAKE_COVERS") === "" || current.icon !== ""))
+                smoke.check("add game: it wears the very card the sheet showed",
+                            current !== null && s.previewed !== "" && current.cover === s.previewed)
                 smoke.check("add game: the window says it was added", shell.snackbar.shown && shell.snackbar.message.indexOf("Starfall Odyssey") >= 0)
                 s.shot("added")
             },
