@@ -425,10 +425,12 @@ FocusScope {
             readonly property real logoW: Math.round(Math.min(440, width * 0.32))
             // A lower hero (a short window, Theme.heroBelowRoom) has a smaller logo: it stays a
             // spacer clear of the back button above it (the buttons and the meta line stand under
-            // it, with their spacers of 28 and 22 px). The title in words keeps to the same box
-            // (titleText), so it never runs under the button either.
+            // it, after Theme.gameLogoGap and Theme.gameMetaGap). The title in words keeps to the
+            // same box (titleText), so it never runs under the button either.
             readonly property real logoH: Math.round(Math.max(64, Math.min(180, height * 0.19,
-                heroH * 0.92 - (Theme.gameLogoGap + actions.height + 22 + meta.height) - logoFreeTop)))
+                infoBottom - (Theme.gameLogoGap + actions.height + Theme.gameMetaGap + meta.height) - logoFreeTop)))
+            // Where the column of the logo, the buttons and the meta line ends on the art.
+            readonly property real infoBottom: Math.round(heroH * Theme.gameInfoBottom)
             // The top of the room a logo has on the art: a spacer below the back button.
             readonly property real logoFreeTop: topBar.backButton.y + topBar.backButton.height + Theme.space200
             // A logo the store sets somewhere else than the page's own place (bottom left, above
@@ -439,7 +441,7 @@ FocusScope {
             // Above Play by the logo's gap: where the column without the logo starts (worked out
             // as the column stacks, not read from it, so it holds before the column's next
             // layout too).
-            readonly property real logoFreeBottom: Math.round(heroH * 0.92) - (actions.height + 22 + meta.height) - Theme.gameLogoGap
+            readonly property real logoFreeBottom: infoBottom - (actions.height + Theme.gameMetaGap + meta.height) - Theme.gameLogoGap
             readonly property point logoFreeAt: Qt.point(
                 Math.round((width - logoBox.width) / 2),
                 Math.round(detail.logoPin === "upper_center" ? logoFreeTop
@@ -464,7 +466,7 @@ FocusScope {
             // The tabs: clear of the meta line, and low enough that the art has faded out behind
             // the ledger beside them (text over the art's last details read badly); on the
             // island, below the art.
-            readonly property real tabsTop: Math.round(Math.max(heroH * 0.92 + 36,
+            readonly property real tabsTop: Math.round(Math.max(heroH * Theme.gameInfoBottom + 36,
                                                                 detail.lerp(heroH * 0.95, heroH + 28, islandT) - 9))
             // The ledger on the tabs' line: its first row's words level with the tabs' labels
             // (the tab row is 48 high, a ledger row 30). It started higher in the dark theme,
@@ -551,7 +553,8 @@ FocusScope {
                 let w = Math.sqrt(Theme.gameLogoArea * ratio), h = w / ratio
                 // No taller than the hero leaves room for (page.logoH: a low hero, a small logo),
                 // and no larger than the box the store gives it, if it gives one (its share of
-                // the art; 100 % is the whole art).
+                // the hero's box, the area the art is cropped to fill, as Steam measures it;
+                // 100 % is the whole box).
                 const boxW = detail.logoWidthPct > 0 ? width * detail.logoWidthPct / 100 : Infinity
                 const boxH = detail.logoHeightPct > 0 ? heroH * detail.logoHeightPct / 100 : Infinity
                 const k = Math.min(1, Math.min(Theme.gameLogoMaxWidth, width * 0.45, boxW) / w,
@@ -1029,93 +1032,11 @@ FocusScope {
                         }
                     }
 
-                    // ---- on the art, at the left: logo, actions, meta line. Bottom-aligned at the
-                    // lower part of the header.
-                    Column {
-                        id: info
-                        x: panes.contentX
-                        y: Math.round(page.heroH * 0.92) - height
-                        width: page.infoW
-                        spacing: 0
-
-                        // The logo's place in the column. The logo itself (logoBox, below) stands
-                        // here unless the store sets it elsewhere on the art (page.logoFree).
-                        Item {
-                            id: logoSlot
-                            width: page.logoFree ? 0 : logoBox.width
-                            height: page.logoFree ? 0 : logoBox.height
-                        }
-
-                        Item { width: 1; height: page.logoFree ? 0 : Theme.gameLogoGap }
-
-                        // Play (or Download), then the folder.
-                        Row {
-                            id: actions
-                            spacing: 12
-                            opacity: riseActions.value
-                            transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
-
-                            Button {
-                                id: playButton
-                                size: "medium"
-                                variant: "filled"
-                                icon: Format.playIcon(detail.playState, detail.installed)
-                                label: Format.playLabel(detail.playState, detail.installed)
-                                onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
-                            }
-                            // No saves or mods button here (the author, 03.12.2026): the saves have
-                            // their own tab under the hero, mods come later. The folder stays, for a
-                            // game that is installed: a game that is not has no folder to show.
-                            IconButton {
-                                id: folderButton
-                                visible: detail.shell.installedNow(detail.game)
-                                size: 56
-                                variant: "tonal"
-                                icon: "folder_open"
-                                //% "Game folder"
-                                tip: qsTrId("game.folder")
-                                onClicked: detail.shell.openFolder(detail.game)
-                            }
-                        }
-
-                        Item { width: 1; height: 22 }
-
-                        // Time played and when.
-                        Row {
-                            id: meta
-                            spacing: 10
-                            opacity: riseActions.value
-                            transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
-                            M3Text {
-                                role: "bodyLarge"
-                                emphasized: true
-                                color: page.onArt
-                                text: detail.playtime > 0
-                                      //% "%1 played"
-                                      ? qsTrId("card.played").arg(Format.playtime(detail.playtime))
-                                      //% "Not launched yet"
-                                      : qsTrId("card.never_launched")
-                            }
-                            M3Text {
-                                visible: lastPlayedText.visible
-                                role: "bodyLarge"
-                                color: page.onArtQuiet
-                                text: "·"
-                                Accessible.ignored: true
-                            }
-                            M3Text {
-                                id: lastPlayedText
-                                visible: detail.lastPlayed > 0
-                                role: "bodyLarge"
-                                color: page.onArtQuiet
-                                text: Format.lastPlayedLine(detail.lastPlayed)
-                            }
-                        }
-                    }
-
                     // The logo, or the title in words. Nothing until `game.get` answered, so the
                     // title never flashes before the logo. In its slot of the column above Play,
                     // or where the store sets it on the art (page.logoFree, page.logoFreeAt).
+                    // Declared before the column: it is the page's heading, and a screen reader
+                    // reads the page's items in this order (Play came first when it was after).
                     Item {
                         id: logoBox
                         x: page.logoFree ? page.logoFreeAt.x : info.x + logoSlot.x
@@ -1184,6 +1105,90 @@ FocusScope {
                             font.letterSpacing: Theme.gameTitleTracking
                             Accessible.role: Accessible.Heading
                             Accessible.name: text
+                        }
+                    }
+
+                    // ---- on the art, at the left: logo, actions, meta line. Bottom-aligned at the
+                    // lower part of the header.
+                    Column {
+                        id: info
+                        x: panes.contentX
+                        y: page.infoBottom - height
+                        width: page.infoW
+                        spacing: 0
+
+                        // The logo's place in the column. The logo itself (logoBox, above) stands
+                        // here unless the store sets it elsewhere on the art (page.logoFree).
+                        Item {
+                            id: logoSlot
+                            width: page.logoFree ? 0 : logoBox.width
+                            height: page.logoFree ? 0 : logoBox.height
+                        }
+
+                        Item { width: 1; height: page.logoFree ? 0 : Theme.gameLogoGap }
+
+                        // Play (or Download), then the folder.
+                        Row {
+                            id: actions
+                            spacing: 12
+                            opacity: riseActions.value
+                            transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
+
+                            Button {
+                                id: playButton
+                                size: "medium"
+                                variant: "filled"
+                                icon: Format.playIcon(detail.playState, detail.installed)
+                                label: Format.playLabel(detail.playState, detail.installed)
+                                onClicked: detail.installed ? detail.shell.play(detail.game) : detail.shell.install(detail.game)
+                            }
+                            // No saves or mods button here (the author, 03.12.2026): the saves have
+                            // their own tab under the hero, mods come later. The folder stays, for a
+                            // game that is installed: a game that is not has no folder to show.
+                            IconButton {
+                                id: folderButton
+                                visible: detail.shell.installedNow(detail.game)
+                                size: 56
+                                variant: "tonal"
+                                icon: "folder_open"
+                                //% "Game folder"
+                                tip: qsTrId("game.folder")
+                                onClicked: detail.shell.openFolder(detail.game)
+                            }
+                        }
+
+                        Item { width: 1; height: Theme.gameMetaGap }
+
+                        // Time played and when.
+                        Row {
+                            id: meta
+                            spacing: 10
+                            opacity: riseActions.value
+                            transform: Translate { y: (detail.plain ? 0 : Theme.openRiseActions) * (1 - riseActions.value) }
+                            M3Text {
+                                role: "bodyLarge"
+                                emphasized: true
+                                color: page.onArt
+                                text: detail.playtime > 0
+                                      //% "%1 played"
+                                      ? qsTrId("card.played").arg(Format.playtime(detail.playtime))
+                                      //% "Not launched yet"
+                                      : qsTrId("card.never_launched")
+                            }
+                            M3Text {
+                                visible: lastPlayedText.visible
+                                role: "bodyLarge"
+                                color: page.onArtQuiet
+                                text: "·"
+                                Accessible.ignored: true
+                            }
+                            M3Text {
+                                id: lastPlayedText
+                                visible: detail.lastPlayed > 0
+                                role: "bodyLarge"
+                                color: page.onArtQuiet
+                                text: Format.lastPlayedLine(detail.lastPlayed)
+                            }
                         }
                     }
 

@@ -1278,6 +1278,13 @@ fn logo_place(place: Option<LogoPosition>) -> QString {
     QString::from(&logo_place_text(place))
 }
 
+/// The place of the logo the page shows (`logo`, its URL): none when the window shows no
+/// logo (none given, or one at a location it must not load), so the title in words keeps
+/// the page's own place.
+fn shown_logo_place(logo: &str, place: Option<LogoPosition>) -> String {
+    logo_place_text(place.filter(|_| !logo.is_empty()))
+}
+
 fn logo_place_text(place: Option<LogoPosition>) -> String {
     let Some(place) = place else {
         return String::new();
@@ -2777,12 +2784,11 @@ impl qobject::Backend {
                 let (hero, logo, place, snapshots, last) = match daemon_link::details(&link, &id) {
                     Ok(d) => {
                         let logo = url(d.logo.as_deref());
-                        // A place only for a logo the page shows.
-                        let place = d.logo_position.filter(|_| !logo.is_empty());
+                        let place = shown_logo_place(&logo.to_string(), d.logo_position);
                         (
                             url(d.hero.as_deref()),
                             logo,
-                            logo_place(place),
+                            QString::from(&place),
                             i32::try_from(d.snapshot_count).unwrap_or(i32::MAX),
                             d.last_snapshot
                                 .map_or(0.0, |s| s.created_at.as_second() as f64),
@@ -3784,5 +3790,23 @@ mod logo_place_tests {
             "",
             "a pin this window does not know"
         );
+    }
+
+    #[test]
+    fn a_logo_the_window_refuses_takes_its_place_with_it() {
+        let centre = Some(LogoPosition {
+            pin: LogoPin::CenterCenter,
+            width_pct: Some(40),
+            height_pct: None,
+        });
+        assert_eq!(
+            shown_logo_place("file:///C:/S/logo.png", centre),
+            "center_center:40:0"
+        );
+        // No logo, or one at a location the window must not load (its URL is then empty):
+        // the title in words stands in the page's own place.
+        assert_eq!(shown_logo_place("", centre), "");
+        let refused = library_rows::cover_url(r"\\server\share\logo.png").unwrap_or_default();
+        assert_eq!(shown_logo_place(&refused, centre), "");
     }
 }
