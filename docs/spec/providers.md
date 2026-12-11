@@ -203,6 +203,10 @@ At most 256 issues are listed; one more says how many were left out.
 - `store_page` (optional, absent from an older plugin's answer): where the
   store's public page of the game is found, `{namespace, item_id?,
   app_name?}`. See "Store page" below.
+- `store_art` (optional, absent from an older plugin's answer): the files
+  the store names for the game's pictures on its own servers and where it
+  sets the logo, `{cover?, hero?, logo?, icon?, client_icon?,
+  logo_position?: {pin, width_pct?, height_pct?}}`. See "Store art" below.
 - `cloud`: whether the store syncs saves (`true`, `false`, unknown), and
   which files it syncs, as the store writes them (Steam: `ufs.savefiles`
   and `ufs.rootoverrides`; see "The Steam provider"). The database does not
@@ -304,6 +308,35 @@ installed copy that has them, not when a card is shown).
 addresses are kept in the database (`game_copy.remote_assets_json`,
 `store.md`, schema 5), so a start shows the covers of the last run before
 the first scan ends.
+
+### Store art
+
+A provider whose store names its pictures by file on its own servers
+(Steam: appinfo's `common.library_assets_full`, `icon` and `clienticon`)
+says so in `store_art`: **names, never addresses**. Only the Steam
+provider's are used, and the daemon builds the addresses on Steam's hosts
+itself (`store-media.md`, "Steam's art for the gaps"):
+
+- `cover`, `hero`, `logo`: one file each, as appinfo writes it under the
+  app's folder (`library_600x900.jpg`, `<40 hex>/library_hero.jpg`): the
+  English normal size, else the English double size, else the first other
+  language's normal size, else its double size;
+- `icon`: the community icon's hash (a JPEG); `client_icon`: the program's
+  icon's hash (an ICO, not downloaded);
+- `logo_position`: `pin` one of `bottom_left`, `upper_center`,
+  `center_center`, `bottom_center` (Steam's `BottomLeft`, `UpperCenter`,
+  `CenterCenter`, `BottomCenter`; another word gives no position), and the
+  logo's box in whole percent of the art (`width_pct`, `height_pct`; Steam
+  writes them as text or as numbers, both are read and rounded; 0 and less,
+  and over 1000, are left out). A pin a newer plugin names that this side
+  does not know reads as no position, not as a broken answer;
+- the provider keeps a name of at most 128 bytes; the daemon takes only the
+  shapes Steam writes (`store-media.md`) and drops the rest.
+
+The database does not keep it: the daemon holds the last scan's (the
+wants are in memory anyway, and a scan runs at every start). A plugin of
+before this field sends none; no protocol version was needed (an optional
+field, as `remote_assets` and `store_page`).
 
 ### Store page
 
@@ -407,7 +440,7 @@ way: `unavailable` and error 4002.
 | `steamapps/libraryfolders.vdf` | library folders and the apps each lists | 4 MiB |
 | `<library>/steamapps/appmanifest_<id>.acf` | `appid`, name, `installdir`, `StateFlags`, `SizeOnDisk`, `buildid` | 4 MiB each |
 | `<library>/steamapps/common/<installdir>` | whether it is there (one `stat`) | |
-| `appcache/appinfo/appinfo_XX.vdf` (binary v42 shards), else `appcache/appinfo.vdf` (binary v40 or v41) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count, `ufs.savefiles`, `ufs.rootoverrides` | 512 MiB (shards: 64 MiB each, 512 MiB together) |
+| `appcache/appinfo/appinfo_XX.vdf` (binary v42 shards), else `appcache/appinfo.vdf` (binary v40 or v41) | `common.name`, `common.type`, `common.parent`, `ufs` quota and file count, `ufs.savefiles`, `ufs.rootoverrides`, `common.library_assets_full` (the cover's, hero's and logo's files, the logo's place), `common.icon`, `common.clienticon` (see "Store art") | 512 MiB (shards: 64 MiB each, 512 MiB together) |
 | `userdata/` (folder names) | accounts with local data | 200 000 entries |
 | `config/loginusers.vdf` | SteamID64, `PersonaName`, `MostRecent`, `Timestamp` | 4 MiB |
 | `config/avatarcache/<SteamID64>.png` | the account's avatar picture, one listing of the folder per scan | 4 MiB each |

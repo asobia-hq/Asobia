@@ -102,6 +102,24 @@ pub fn with_parent(mut record: Record, parent: Node) -> Record {
     record
 }
 
+/// Adds these pairs to `common`.
+pub fn with_common(mut record: Record, pairs: Vec<(&str, Node)>) -> Record {
+    if let Some(children) = appinfo_children(&mut record)
+        && let Some((_, Node::Obj(common))) = children.iter_mut().find(|(k, _)| k == "common")
+    {
+        common.extend(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)));
+    }
+    record
+}
+
+/// Adds a section beside `common` (`config`, `extended`).
+pub fn with_section(mut record: Record, name: &str, section: Node) -> Record {
+    if let Some(children) = appinfo_children(&mut record) {
+        children.push((name.to_owned(), section));
+    }
+    record
+}
+
 /// Adds `common.category` with these `category_<n>` ids set (as Steam
 /// writes them: the text "1").
 pub fn with_categories(mut record: Record, ids: &[u32]) -> Record {

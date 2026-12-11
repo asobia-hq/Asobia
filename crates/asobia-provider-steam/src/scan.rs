@@ -10,6 +10,10 @@
 //! - on request, games that are not installed but were played on at least
 //!   one account of this computer (`localconfig.vdf`): `NotInstalled`.
 //!
+//! Appinfo also names the store's art (`store_art`: file names on Steam's
+//! servers and where the logo sits); the daemon downloads what the picture
+//! cache lacks.
+//!
 //! The picture cache (`appcache/librarycache`) gives pictures only. It once
 //! stood for "owned" too, but Steam keeps pictures of everything it showed
 //! (store pages, friends' games), so it listed games the user never had.
@@ -22,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use asobia_api::{
     AppKind, CloudInfo, CopyFlags, CopyRecord, EntryKind, ExternalId, HostApi, HostError, HostPath,
     InstallState, Installation, Issue, IssueKind, ProviderHealth, SaveRoots, ScanReport,
-    ScanRequest,
+    ScanRequest, StoreArt,
 };
 
 use crate::accounts::{placeholder_values, read_accounts};
@@ -301,6 +305,10 @@ fn other_copy(
         local_assets,
         remote_assets: Vec::new(),
         store_page: None,
+        // Names only: the daemon builds the addresses on Steam's hosts itself.
+        store_art: info
+            .map(|i| i.art.clone())
+            .filter(|art| *art != StoreArt::default()),
         cloud: CloudInfo {
             store_cloud: info.and_then(|i| i.cloud),
             save_files: info.map(|i| i.save_files.clone()).unwrap_or_default(),

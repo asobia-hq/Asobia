@@ -1,8 +1,33 @@
 //! Steam's binary appinfo: what Steam knows about every app it has seen.
 //! We take only the name, the type (game, tool, DLC...), the parent of a
-//! DLC, whether Steam Cloud is set up, and which files Steam Cloud syncs
+//! DLC, whether Steam Cloud is set up, which files Steam Cloud syncs
 //! (`ufs.savefiles` and `ufs.rootoverrides`, kept as plain text; what they
-//! mean is decided in `asobia_saves::steam_cloud`).
+//! mean is decided in `asobia_saves::steam_cloud`), and the store's art
+//! (next section).
+//!
+//! # Art
+//!
+//! `common.library_assets_full` names the files of the library's pictures
+//! on Steam's servers, under the app's folder, each in `image` (normal
+//! size) and `image2x` (double), by language:
+//!
+//! ```text
+//! common
+//!   library_assets_full
+//!     library_capsule  image { english "library_600x900.jpg", russian ... }  image2x { ... }
+//!     library_hero     image { english "<40 hex>/library_hero.jpg" }          (newer apps: a hash)
+//!     library_logo     image { ... }  logo_position { pinned_position "BottomLeft"
+//!                                                     width_pct "36.06" height_pct 100 }
+//!   icon        "<40 hex>"   the community icon (a JPEG)
+//!   clienticon  "<40 hex>"   the program's icon (an ICO)
+//! ```
+//!
+//! One name per picture is kept: the English normal size, else the English
+//! double size, else the first other language's normal size, else its
+//! double size. A percent is text or a number (both are seen) and is kept
+//! rounded. The names are kept as written, within [`MAX_ART_NAME_BYTES`]:
+//! what they may be is checked where an address is built (the daemon).
+//! `library_assets` (without `_full`) repeats the position and is not read.
 //!
 //! # Versions
 //!
@@ -67,9 +92,11 @@
 
 use std::collections::BTreeMap;
 
-use asobia_api::{CloudRootOverride, CloudSaveFile};
+use asobia_api::{CloudRootOverride, CloudSaveFile, LogoPin, LogoPosition, StoreArt};
 
-use crate::limits::{MAX_APPINFO_DEPTH, MAX_CLOUD_ENTRIES, MAX_CLOUD_LIST, MAX_CLOUD_TEXT_BYTES};
+use crate::limits::{
+    MAX_APPINFO_DEPTH, MAX_ART_NAME_BYTES, MAX_CLOUD_ENTRIES, MAX_CLOUD_LIST, MAX_CLOUD_TEXT_BYTES,
+};
 use crate::numbers::{parse_id, parse_u64};
 
 mod crc32;
@@ -107,6 +134,8 @@ pub(crate) struct AppInfo {
     /// `common.category`: the store lists multiplayer and no single-player
     /// mode (an online game, which usually keeps nothing on the computer).
     pub(crate) online_only: bool,
+    /// The store's art: `common.library_assets_full`, `icon`, `clienticon`.
+    pub(crate) art: StoreArt,
 }
 
 /// Steam's store categories that say a game is played with others
@@ -227,11 +256,25 @@ enum Key {
     SinglePlayer,
     /// A `category_<n>` of [`PLAYED_WITH_OTHERS`].
     WithOthers,
+    LibraryAssetsFull,
+    LibraryCapsule,
+    LibraryHero,
+    LibraryLogo,
+    Image,
+    Image2x,
+    LogoPosition,
+    PinnedPosition,
+    WidthPct,
+    HeightPct,
+    Icon,
+    ClientIcon,
+    /// The language key `english` inside `image`.
+    English,
     Other,
 }
 
 fn classify(name: &[u8]) -> Key {
-    const NAMES: [(&[u8], Key); 21] = [
+    const NAMES: [(&[u8], Key); 34] = [
         (b"common", Key::Common),
         (b"ufs", Key::Ufs),
         (b"name", Key::Name),
@@ -253,6 +296,19 @@ fn classify(name: &[u8]) -> Key {
         (b"pathtransforms", Key::PathTransforms),
         (b"find", Key::Find),
         (b"replace", Key::Replace),
+        (b"library_assets_full", Key::LibraryAssetsFull),
+        (b"library_capsule", Key::LibraryCapsule),
+        (b"library_hero", Key::LibraryHero),
+        (b"library_logo", Key::LibraryLogo),
+        (b"image", Key::Image),
+        (b"image2x", Key::Image2x),
+        (b"logo_position", Key::LogoPosition),
+        (b"pinned_position", Key::PinnedPosition),
+        (b"width_pct", Key::WidthPct),
+        (b"height_pct", Key::HeightPct),
+        (b"icon", Key::Icon),
+        (b"clienticon", Key::ClientIcon),
+        (b"english", Key::English),
     ];
     if name.eq_ignore_ascii_case(b"category") {
         return Key::Category;
@@ -330,9 +386,40 @@ enum Section {
     Transform,
     /// `appinfo.common.category`: `category_<n>` keys.
     Categories,
+    /// `appinfo.common.library_assets_full`.
+    Assets,
+    /// One picture of it.
+    Asset(ArtKind),
+    /// Its `image` (normal size, `false`) or `image2x` (`true`): one file
+    /// name per language.
+    Image(ArtKind, bool),
+    /// The logo's `logo_position`.
+    LogoPosition,
     /// Anywhere else: values are skipped.
     Skip,
 }
+
+/// The pictures of `library_assets_full` we keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArtKind {
+    Cover,
+    Hero,
+    Logo,
+}
+
+impl ArtKind {
+    fn index(self) -> usize {
+        match self {
+            ArtKind::Cover => 0,
+            ArtKind::Hero => 1,
+            ArtKind::Logo => 2,
+        }
+    }
+}
+
+/// The names one picture was found under: `[normal, double]`, each
+/// `(English, the first other language)`.
+type Names = [(Option<String>, Option<String>); 2];
 
 /// What one record says, collected during the walk.
 #[derive(Default)]
@@ -348,6 +435,12 @@ struct Found {
     /// `common.category` lists single-player / a way to play with others.
     single_player: bool,
     with_others: bool,
+    /// The names of the cover, the hero and the logo ([`ArtKind::index`]).
+    art_names: [Names; 3],
+    /// `logo_position`: the pin's word, and the box in percent.
+    pin: Option<LogoPin>,
+    width_pct: Option<u16>,
+    height_pct: Option<u16>,
 }
 
 /// The binary KeyValues of one app. `None` if they are broken.
@@ -364,7 +457,57 @@ fn read_record(data: &[u8], keys: &Keys) -> Option<AppInfo> {
         info.save_files.clear();
         info.root_overrides.clear();
     }
+    let [cover, hero, logo] = found.art_names;
+    info.art.cover = one_name(cover);
+    info.art.hero = one_name(hero);
+    info.art.logo = one_name(logo);
+    info.art.logo_position =
+        found
+            .pin
+            .filter(|pin| *pin != LogoPin::Unknown)
+            .map(|pin| LogoPosition {
+                pin,
+                width_pct: found.width_pct,
+                height_pct: found.height_pct,
+            });
     Some(info)
+}
+
+/// The one name a picture keeps (see "Art" in the module docs).
+fn one_name([normal, double]: Names) -> Option<String> {
+    normal.0.or(double.0).or(normal.1).or(double.1)
+}
+
+/// `pinned_position` as a pin; one we do not know is [`LogoPin::Unknown`].
+fn pin_of(value: &[u8]) -> LogoPin {
+    const PINS: [(&[u8], LogoPin); 4] = [
+        (b"BottomLeft", LogoPin::BottomLeft),
+        (b"UpperCenter", LogoPin::UpperCenter),
+        (b"CenterCenter", LogoPin::CenterCenter),
+        (b"BottomCenter", LogoPin::BottomCenter),
+    ];
+    PINS.iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(value))
+        .map_or(LogoPin::Unknown, |&(_, pin)| pin)
+}
+
+/// The most a percent of the logo's box is kept at (real: up to about 150).
+const MAX_PCT: f64 = 1000.0;
+
+/// A percent written as text (`"36.06"`, `"100"`), rounded; `None` for
+/// anything else, for 0 and below, and past [`MAX_PCT`].
+fn pct_of_text(value: &[u8]) -> Option<u16> {
+    let number: f64 = std::str::from_utf8(value).ok()?.trim().parse().ok()?;
+    pct_of(number)
+}
+
+fn pct_of(number: f64) -> Option<u16> {
+    if !number.is_finite() || number <= 0.0 || number > MAX_PCT {
+        return None;
+    }
+    // Within 0..=1000 after the check, so the cast cannot wrap.
+    let rounded = number.round() as u16;
+    (rounded > 0).then_some(rounded)
 }
 
 /// Reads pairs until the end byte of the current object.
@@ -399,6 +542,13 @@ fn walk(
                     (Section::Overrides, _) => Section::Override,
                     (Section::Override, Key::PathTransforms) => Section::Transforms,
                     (Section::Transforms, _) => Section::Transform,
+                    (Section::Common, Key::LibraryAssetsFull) => Section::Assets,
+                    (Section::Assets, Key::LibraryCapsule) => Section::Asset(ArtKind::Cover),
+                    (Section::Assets, Key::LibraryHero) => Section::Asset(ArtKind::Hero),
+                    (Section::Assets, Key::LibraryLogo) => Section::Asset(ArtKind::Logo),
+                    (Section::Asset(kind), Key::Image) => Section::Image(kind, false),
+                    (Section::Asset(kind), Key::Image2x) => Section::Image(kind, true),
+                    (Section::Asset(ArtKind::Logo), Key::LogoPosition) => Section::LogoPosition,
                     _ => Section::Skip,
                 };
                 app_seen |= section == Section::Root;
@@ -486,6 +636,12 @@ impl Found {
             self.category(key, value != b"0");
             return;
         }
+        if matches!(section, Section::Image(..) | Section::LogoPosition)
+            || (section == Section::Common && matches!(key, Key::Icon | Key::ClientIcon))
+        {
+            self.art_text(section, key, value);
+            return;
+        }
         let text = || String::from_utf8_lossy(value).into_owned();
         match (section, key) {
             (Section::Common, Key::Name) if self.info.name.is_none() => {
@@ -554,6 +710,40 @@ impl Found {
         }
     }
 
+    /// A text value of the art: a picture's name, the logo's place, an icon.
+    fn art_text(&mut self, section: Section, key: Key, value: &[u8]) {
+        let name = || {
+            (!value.is_empty() && value.len() <= MAX_ART_NAME_BYTES)
+                .then(|| String::from_utf8_lossy(value).into_owned())
+        };
+        match (section, key) {
+            (Section::Image(kind, double), _) => {
+                let slot = &mut self.art_names[kind.index()][usize::from(double)];
+                if key == Key::English {
+                    slot.0 = slot.0.take().or_else(name);
+                } else {
+                    slot.1 = slot.1.take().or_else(name);
+                }
+            }
+            (Section::LogoPosition, Key::PinnedPosition) => {
+                self.pin = self.pin.or(Some(pin_of(value)));
+            }
+            (Section::LogoPosition, Key::WidthPct) => {
+                self.width_pct = self.width_pct.or_else(|| pct_of_text(value));
+            }
+            (Section::LogoPosition, Key::HeightPct) => {
+                self.height_pct = self.height_pct.or_else(|| pct_of_text(value));
+            }
+            (Section::Common, Key::Icon) => {
+                self.info.art.icon = self.info.art.icon.take().or_else(name);
+            }
+            (Section::Common, Key::ClientIcon) => {
+                self.info.art.client_icon = self.info.art.client_icon.take().or_else(name);
+            }
+            _ => {}
+        }
+    }
+
     /// A number value. Negative numbers come in as `None`.
     /// One `category_<n>` that is set.
     fn category(&mut self, key: Key, set: bool) {
@@ -574,6 +764,12 @@ impl Found {
             (Section::Common, Key::Parent) => {
                 let parent = u32::try_from(value).ok().filter(|&p| p != 0);
                 self.info.parent = self.info.parent.or(parent);
+            }
+            (Section::LogoPosition, Key::WidthPct) => {
+                self.width_pct = self.width_pct.or_else(|| pct_of(value as f64));
+            }
+            (Section::LogoPosition, Key::HeightPct) => {
+                self.height_pct = self.height_pct.or_else(|| pct_of(value as f64));
             }
             (Section::Ufs, Key::Quota) => self.quota = self.quota.max(value),
             (Section::Ufs, Key::MaxNumFiles) => self.max_files = self.max_files.max(value),
@@ -641,3 +837,6 @@ pub(crate) mod writer;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod art_tests;

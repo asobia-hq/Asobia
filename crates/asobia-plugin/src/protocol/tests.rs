@@ -24,6 +24,7 @@ fn copy() -> CopyRecord {
         local_assets: Vec::new(),
         remote_assets: Vec::new(),
         store_page: None,
+        store_art: None,
         cloud: CloudInfo::default(),
         flags: CopyFlags::default(),
     }

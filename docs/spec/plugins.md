@@ -613,6 +613,12 @@ A plugin describes; the daemon decides what it believes.
   when its URL is `https:` on a host of the manifest's `media_hosts`; the
   provider never gets the network. What is downloaded must be a JPEG or a
   PNG by its bytes (the window's Qt draws no WebP). The window gets the local file, never the URL.
+- **Pictures by name** (`store_art`). Only the Steam plugin's are used, and
+  only as names in the shapes Steam writes (a file of the app's folder, a
+  hash): the daemon builds the addresses itself, on Steam's two hosts that
+  are fixed in the daemon (`store-media.md`). A wrong name can only make the
+  daemon download another Steam picture of that app, or none; where the
+  logo sits only moves it on the game page.
 - **What the plugin says it is followed by.** The plan's `tracking` (for
   Steam and Epic, the install folder) is still the plugin's: the daemon
   does not check it against its own reading yet. A wrong folder can only

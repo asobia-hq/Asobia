@@ -52,6 +52,11 @@ pub(crate) const MAX_CLOUD_LIST: usize = 16;
 /// One text of a Steam Cloud entry (a root, a path, a pattern).
 pub(crate) const MAX_CLOUD_TEXT_BYTES: usize = 1024;
 
+/// One name of a picture in appinfo (a file under the app's folder on
+/// Steam's servers, or a hash; real: at most about 60 bytes). A longer one
+/// is not kept.
+pub(crate) const MAX_ART_NAME_BYTES: usize = 128;
+
 /// Nesting inside one binary appinfo record (real: about 6).
 pub(crate) const MAX_APPINFO_DEPTH: usize = 32;
 

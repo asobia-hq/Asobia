@@ -1723,6 +1723,7 @@ fn what_the_database_keeps_of_remote_assets_is_cut_to_size() {
         local_assets: Vec::new(),
         remote_assets: assets,
         store_page: None,
+        store_art: None,
         cloud: CloudInfo::default(),
         flags: CopyFlags::default(),
     };
