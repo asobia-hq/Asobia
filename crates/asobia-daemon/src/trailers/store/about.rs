@@ -183,9 +183,9 @@ impl StoreData {
                 return Err(RpcError::new(codes::NET_RATE_LIMITED));
             }
             let token = self.token();
-            // Refused by the switch, before or after the answer came, or a second ask held
-            // back by the rate limit: nothing remembered.
-            let entry = self.ask_about(appid, language)?;
+            // Refused by the switch, before or after the answer came, a second ask held back
+            // by the rate limit or given up: nothing remembered.
+            let entry = self.ask_about(appid, language, token, cancelled)?;
             if !self.keep_about(token, appid, language, &entry) {
                 return Err(RpcError::new(codes::NET_UNAVAILABLE));
             }
@@ -244,21 +244,29 @@ impl StoreData {
         Ok(answer.media.movie_hls(n))
     }
 
-    /// The store's answer as an entry (a `success: false` asked once more in another region,
-    /// `StoreData::get_appdetails`). `net.unavailable` when the network switch refused it
-    /// (`net.switched_off`), `net.rate_limited` when the second ask did not fit the limit:
-    /// neither is remembered.
-    fn ask_about(&self, appid: u32, language: &str) -> Result<Entry, RpcError> {
+    /// The store's answer as an entry, asked under `token` (a `success: false` asked once
+    /// more in another region, `StoreData::get_appdetails`). `net.unavailable` when the
+    /// network switch refused it (`net.switched_off`), `net.rate_limited` when the second ask
+    /// did not fit the limit, `rpc.cancelled` when `cancelled` said so before it: none is
+    /// remembered.
+    fn ask_about(
+        &self,
+        appid: u32,
+        language: &str,
+        token: Option<Option<Token>>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Entry, RpcError> {
         let raw = format!("https://{STORE_HOST}/api/appdetails?appids={appid}&l={language}");
         let failed = |log: &crate::log::Log, key: &str| {
             log.line(&format!("store data: text request failed: {key}"));
             Entry::new(Kind::Failed, None, StoredMedia::default())
         };
-        let body = match self.get_appdetails(&raw, appid, MAX_ANSWER_BYTES) {
+        let body = match self.get_appdetails(&raw, appid, MAX_ANSWER_BYTES, token, cancelled) {
             Asked::Body(body) => body,
             Asked::Failed(key) => return Ok(failed(&self.log, key)),
             Asked::SwitchedOff => return Err(RpcError::new(codes::NET_UNAVAILABLE)),
             Asked::RateLimited => return Err(RpcError::new(codes::NET_RATE_LIMITED)),
+            Asked::Cancelled => return Err(RpcError::cancelled()),
         };
         Ok(match about_of(&body, appid) {
             Some(Some((about, media))) => {
@@ -507,7 +515,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(FakeStore::default());
         let log = Arc::new(Log::open(dir.path(), false));
-        let data = StoreData::new(store.clone(), Some(dir.path()), log);
+        // No place in the rate limit comes back while a test runs, however slow the machine.
+        let data = StoreData::new(store.clone(), Some(dir.path()), log)
+            .with_rate_limit(super::super::RATE_BURST, Duration::from_secs(3600));
         (dir, store, data)
     }
 
@@ -676,6 +686,21 @@ mod tests {
                 .is_some()
         );
         assert_eq!(store.asked.load(Ordering::Acquire), 2);
+    }
+
+    /// Opening a hidden game's page asks its movies and its text: once the one learned that
+    /// the store hides the app here, the other asks only as region us (one request, not two).
+    #[test]
+    fn the_text_of_an_app_known_hidden_here_is_asked_as_region_us_at_once() {
+        let (_dir, store, data) = setup();
+        set(&store, "28", Ok(br#"{"28":{"success":false}}"#.to_vec()));
+        set_us(&store, "28", Ok(answer_json(28)));
+        assert_eq!(data.of_steam_app("28").unwrap(), None);
+        assert!(ask(&data, "28", None).unwrap().is_some());
+        assert_eq!(
+            store.urls.lock().unwrap()[2..],
+            ["https://store.steampowered.com/api/appdetails?appids=28&l=english&cc=us"]
+        );
     }
 
     /// One second ask at most, only after `success: false`; it takes its own place in the

@@ -699,7 +699,8 @@ and hands the window a local file:
    `&cc=us`, see "A store that hides a game" below), cached in `cache/steam-store/<appid>.json` for 7
    days, a game without movies for 1 day, a failure for 10 minutes (then
    `net.unavailable` without asking again). One lookup per game at a time
-   (two calls for one game make one request, a slow game holds up no
+   (two calls for one game make one lookup, which is one request, or two for
+   a game the store hides here; a slow game holds up no
    other); Steam is asked at most once every 1.5 s with bursts of 4
    (`net.rate_limited` beyond). Steam dropped its `mp4` and `webm` fields
    in 2025: the movies come as `dash_av1`, `dash_h264` and `hls_h264`, and
@@ -888,8 +889,9 @@ below), in the same answer; any other game answers `{}` (no `about`).
 
 1. **The request.** `https://store.steampowered.com/api/appdetails?appids=<id>&l=<language>`
    (no key, no cookies; `success: false` is asked once more with `&cc=us`,
-   see "A store that hides a game" below), through the same network module, pinned host,
-   size limit (2 MiB) and rate limit as the movie list of `game.trailer`
+   see "A store that hides a game" below), through the same network module, pinned host
+   and rate limit as the movie list of `game.trailer`, with a size limit of its own
+   (2 MiB; the movie list's is 1 MiB)
    (they draw on one allowance: a burst of 4, then one every 1.5 s;
    `net.rate_limited` beyond). One request per app and language at a time.
    `lang` is a BCP 47 tag; its primary part picks the store's language:
@@ -957,14 +959,21 @@ that is no JSON, not a failure), is asked **once** more with `&cc=us`
 added to the same URL, and that second answer is the one kept, whatever it
 says: unknown in both regions is "unknown" as before, with no third ask.
 The second ask takes its own place in the rate limit; without one the
-call is `net.rate_limited` and nothing is kept (the next lookup asks both
-again), and a second ask the network switch refused is kept no more than a
-first one. The cache is keyed as before (`<appid>.json`,
+call is `net.rate_limited` and nothing is kept. A call given up after the
+first answer (`rpc.cancel`) makes no second ask. Either way the first
+answer is not lost: the app is remembered as hidden here while the daemon
+runs (at most 4096 apps), and its next ask, of the movies or of a text, goes
+with `&cc=us` straight away, one request. Both asks belong to one operation
+of the network switch (`trailers.download`): after a turn (off, or off and on
+again) the second ask does not go out, and an answer the switch refused is
+kept no more than a first one. The cache is keyed as before (`<appid>.json`,
 `<appid>-<language>.json`, the region is not in the name), so a file kept
 before this rule reads as it did, also an "unknown" until it ages out. The
 log says only "asked again as region us", no app id. Steam's own soft
 throttling can also answer `success: false` (`docs/research/game-metadata-sources.md`);
-such an answer then costs one more request, never more.
+such an answer then costs one more request, never more, and that one takes
+its own place in the same rate limit, so the daemon never asks faster than
+the limit allows.
 
 **Pictures of a game** (1.8, feature `media`). The About tab shows the
 store's screenshots and trailers' stills. **The window opens no network
