@@ -869,7 +869,7 @@ The rows are dressed on the thread that reads the library, so no card changes af
 shown. A card is then a picture like any other: `image://asobia-card/<key>` in the cover's role,
 drawn by Qt's painter on Qt's picture loading thread and kept by its pixmap cache. Nothing is
 drawn per frame. Measured 11.12.2026 on a library of 128 games: the first start compared 124
-covers in 109 ms on four threads, every later one took 12 ms (the answers are kept with the
+covers in 218 ms on four threads, every later one took 17 ms (the answers are kept with the
 files' sizes and times). The library waits for this at most 1.5 s; the rest is compared with the
 next listing.
 
