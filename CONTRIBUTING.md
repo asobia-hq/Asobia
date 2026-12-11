@@ -27,11 +27,18 @@ The core (all crates except the window):
 ```text
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo nextest run --workspace --locked
+cargo test --workspace --locked --doc
 cargo xtask check-deps
 cargo xtask hygiene
 ```
 
+- The tests run in [cargo-nextest](https://nexte.st) (`cargo install cargo-nextest --locked`, or a ready-made binary from its site): it runs the tests of all crates side by side and takes about two thirds of the time of `cargo test`. It does not run the examples in doc comments, so the `--doc` line is needed too. Without nextest, `cargo test --workspace --locked` runs everything, and CI does that.
+- While you work on one crate, test only it: `cargo nextest run -p asobia-core`.
+- nextest runs every test in its own process, several at a time. A name that must be unique on the computer (a pipe, a file outside the test's own temporary folder) needs the process id in it, a counter alone is not enough.
+- Low on memory, or a game is running: add `--build-jobs 4` (`-j 4` for `cargo test` and `cargo build`).
+- Some tests measure real time. On a very busy computer, or started with a lowered priority, a few of them can fail: run those alone (`cargo nextest run <name>`) before looking for a bug.
+- Dev builds keep only files and lines for backtraces, not variables. For a debugger: `cargo build --config profile.dev.debug=true`.
 - `cargo xtask check-deps` checks which crate may depend on which. A new crate needs a rule in `xtask/src/deps.rs`.
 - `cargo xtask hygiene` checks what must never reach the repository: absolute paths, long dashes in Markdown, forbidden words, the identity and the time zone of commits. Run it before every commit.
 - Licenses of dependencies are checked by `cargo deny` (config in `deny.toml`), and CI runs it.

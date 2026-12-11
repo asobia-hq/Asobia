@@ -4,7 +4,7 @@
 
 ## Checks
 
-- [ ] `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
+- [ ] `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` and the tests (`cargo nextest run --workspace` and `cargo test --workspace --doc`, or `cargo test --workspace`) pass
 - [ ] `cargo xtask check-deps` and `cargo xtask hygiene` pass
 - [ ] Window changes: the smoke test passes (`client/scripts/smoke.ps1`)
 - [ ] New dependency: its license is named below and `cargo deny` passes
