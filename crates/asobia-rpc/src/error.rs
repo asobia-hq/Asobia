@@ -167,7 +167,7 @@ pub mod codes {
     pub const INSTALL_FILES_LEFT: Code = code(1612, "install.files_left", false);
     pub const INSTALL_NOT_INSTALLED: Code = code(1613, "install.not_installed", false);
     pub const INSTALL_FILES_UNFINISHED: Code = code(1614, "install.files_unfinished", false);
-    // ----- 17xx: Epic accounts (protocol 1.17) ----------------------------------
+    // ----- 17xx: Epic accounts (protocol 1.17; 1.18: the ways to sign in) --------
     /// No legendary is pinned for this system: Epic games are not downloaded here yet.
     pub const EPIC_UNSUPPORTED: Code = code(1701, "epic.unsupported", false);
     /// legendary is not downloaded: the window asks the user, then calls again with
@@ -182,7 +182,7 @@ pub mod codes {
     pub const EPIC_NETWORK_OFF: Code = code(1706, "epic.network_off", false);
     /// No room for another account (8).
     pub const EPIC_TOO_MANY: Code = code(1707, "epic.too_many", false);
-    /// A sign-in did not work (legendary's window closed without one, or it ran out of time).
+    /// A sign-in did not work (legendary refused the code, or it ran out of time).
     pub const EPIC_SIGN_IN_FAILED: Code = code(1708, "epic.sign_in_failed", true);
     /// Epic's servers did not answer during a sign-in.
     pub const EPIC_UNREACHABLE: Code = code(1709, "epic.unreachable", true);
@@ -194,6 +194,15 @@ pub mod codes {
     /// signed in: refused (that account's games would pass to it), the sign-in forgotten.
     pub const EPIC_OTHER_ACCOUNT: Code = code(1712, "epic.other_account", true);
     pub const EPIC_ALREADY_SIGNED_IN: Code = code(1713, "epic.already_signed_in", false);
+    /// (1.18) `epic.sign_in_code`: no code in the pasted text (or it is too long). The
+    /// sign-in keeps waiting; the same text never works, another paste may.
+    pub const EPIC_CODE_BAD: Code = code(1714, "epic.code_bad", false);
+    /// (1.18) Asobia's sign-in window could not open (no WebView2 runtime, the helper
+    /// missing): the window offers the browser way instead.
+    pub const EPIC_WINDOW_UNAVAILABLE: Code = code(1715, "epic.window_unavailable", false);
+    /// (1.18) `epic.sign_in_code`: no sign-in waits for a code (none runs, it is in another
+    /// phase, or it goes the window way).
+    pub const EPIC_NOT_WAITING: Code = code(1716, "epic.not_waiting", false);
     // ----- 2xxx: saves --------------------------------------------------------
     pub const UNKNOWN_SNAPSHOT: Code = code(2001, "saves.unknown_snapshot", false);
     /// The files changed since `saves.restore.plan`; plan again.
@@ -328,6 +337,9 @@ pub mod codes {
         EPIC_TOOL_DOWNLOAD_FAILED,
         EPIC_OTHER_ACCOUNT,
         EPIC_ALREADY_SIGNED_IN,
+        EPIC_CODE_BAD,
+        EPIC_WINDOW_UNAVAILABLE,
+        EPIC_NOT_WAITING,
         UNKNOWN_SNAPSHOT,
         PLAN_CHANGED,
         NOTHING_TO_UNDO,

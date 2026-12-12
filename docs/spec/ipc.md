@@ -259,7 +259,11 @@ JSON-RPC 2.0 (<https://www.jsonrpc.org/specification>) with these rules:
   `epic.sign_in_cancel`, `epic.sign_out`, the `epic.changed` event,
   `install_block: sign_in`, the jobs' `install.signed_out`, `install.not_owned`
   and `install.network_off`, `InstallJob.files_unfinished`; feature
-  `epic_accounts`, see `legendary.md`).
+  `epic_accounts`, see `legendary.md`); 1.18 two ways to sign in to Epic:
+  Asobia's own sign-in window or the system browser with a pasted code
+  (`epic.sign_in`'s `way`, the `waiting_code` phase with `browser_url`,
+  `epic.sign_in_code`, `epic.code_bad`, `epic.window_unavailable`,
+  `epic.not_waiting`; feature `epic_sign_in_ways`).
 - A second hello on the same connection is `protocol.hello_repeated`.
 - Events start flowing only after the hello (earlier ones are not sent and
   not kept). An event may arrive before the hello's own answer.
@@ -433,12 +437,15 @@ Every failed call answers with this error object:
 | 1705 | `epic.account_busy` | yes | (1.17) `epic.sign_out`, `epic.sign_in {account}` (at once, or in `epic.changed`): a run of the account (a download, an update) is on its way |
 | 1706 | `epic.network_off` | no | (1.17) `epic.sign_in`: the network switch is off; in `epic.changed`: it was turned off during the sign-in, which ended |
 | 1707 | `epic.too_many` | no | (1.17) `epic.sign_in`: 8 accounts already |
-| 1708 | `epic.sign_in_failed` | yes | (1.17) in `epic.changed`: the sign-in did not work (legendary said why not, or it ran out of time). legendary's window closed by the user without a sign-in is `cancelled`, not this |
+| 1708 | `epic.sign_in_failed` | yes | (1.17) in `epic.changed`: the sign-in did not work (legendary said why not, or it ran out of time). The sign-in window (1.18: Asobia's) closed by the user without a sign-in is `cancelled`, not this |
 | 1709 | `epic.unreachable` | yes | (1.17) in `epic.changed`: Epic's servers did not answer during the sign-in |
 | 1710 | `epic.tool_bad` | yes | (1.17) in `epic.changed`: the legendary downloaded or on the disk is not the pinned one; it never runs |
 | 1711 | `epic.tool_download_failed` | yes | (1.17) in `epic.changed`: legendary could not be downloaded |
 | 1712 | `epic.other_account` | yes | (1.17) in `epic.changed`: `epic.sign_in {account}` signed in as another Epic account than that row's (its games would pass to it): refused, that sign-in forgotten. The row's account is the one with its name, or, under another name, one that owns every game the row installed (renamed) |
 | 1713 | `epic.already_signed_in` | no | (1.17) `epic.sign_in {account}`: that row is signed in; sign it out first |
+| 1714 | `epic.code_bad` | no | (1.18) `epic.sign_in_code`: no code in the pasted text, or it is longer than 4 KiB. The sign-in keeps waiting; another paste may work |
+| 1715 | `epic.window_unavailable` | no | (1.18) `epic.sign_in {way: "window"}` (at once, or in `epic.changed`): Asobia's sign-in window could not open (no WebView2 runtime, the helper missing); the window offers the browser way |
+| 1716 | `epic.not_waiting` | no | (1.18) `epic.sign_in_code`: no sign-in waits for a code (none runs, it is in another phase, or it goes the window way) |
 | 2001 | `saves.unknown_snapshot` | no | no such snapshot of this game |
 | 2002 | `saves.plan_changed` | no | the files changed since the plan; plan again |
 | 2003 | `saves.nothing_to_undo` | no | no restore of this game that ran and can be taken back |
@@ -537,7 +544,8 @@ client does not know read as `unknown`.
 | `installs.plan` (draft, feature `install_plan`; without `disk`, a game with a download left by its last job is planned on that job's disk and folder; `pick_folder` waits for the user's choice inside the call, so the window waits longer for it) | `{game: GameId, disk?: string, pick_folder?: bool}` | `InstallPlan`: `{plan, download_bytes?, disk_bytes?, disks: [{id, name, free_bytes, total_bytes}], disk, folder, folder_refused?, can_pick_folder, saves: "known" \| "later", windows_parts, accounts?}` (`asobia_rpc::methods::install_plan`; only the window's fake daemon answers it so far) | `library.unknown_game`, `library.not_installable`, `install.game_busy` |
 | `installs.start` (draft, feature `install_plan`) | `{game: GameId, plan: string}` | `{job: JobId}` | those of `game.install`, and `rpc.invalid_params` for a plan the daemon no longer holds |
 | `epic.accounts` (1.17, feature `epic_accounts`) | `{}` | `EpicState` | |
-| `epic.sign_in` (1.17, feature `epic_accounts`) | `{get_tool?: bool, account?: string}` | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account`, `epic.account_busy`, `epic.already_signed_in` |
+| `epic.sign_in` (1.17, feature `epic_accounts`; 1.18: `way`, feature `epic_sign_in_ways`) | `{get_tool?: bool, account?: string, way?: "window" \| "browser"}` (default `window`) | `{}` (the steps come as `epic.changed`) | `epic.unsupported`, `epic.tool_missing`, `epic.network_off`, `epic.busy`, `epic.too_many`, `epic.unknown_account`, `epic.account_busy`, `epic.already_signed_in`, (1.18) `rpc.invalid_params` (an unknown `way`), `epic.window_unavailable` |
+| `epic.sign_in_code` (1.18, feature `epic_sign_in_ways`) | `{text: string}` (at most 4 KiB: the code, the URL it is in or Epic's whole JSON page) | `{}` (a code was found and handed to legendary; the rest comes as `epic.changed`) | `epic.not_waiting`, `epic.code_bad` |
 | `epic.sign_in_cancel` (1.17, feature `epic_accounts`) | `{}` | `{}` | |
 | `epic.sign_out` (1.17, feature `epic_accounts`) | `{account: string}` | `{}` | `epic.unsupported`, `epic.unknown_account`, `epic.account_busy` |
 | `game.trailer` (1.1, feature `trailers`) | `{game: GameId, playing?: bool, movie?: string, lang?: string, quality?: "480" \| "720" \| "1080", from_ms?: u32, release?: bool}` (1.9: `movie`, `lang`, feature `movies`; 1.10: `quality`, feature `trailer_quality`; 1.12: `from_ms`, `release`, feature `trailer_switch`) | `{trailer?: string, pending?: bool, complete?: bool, progress?: u8, length_ms?: u32, quality?: string, start_ms?: u32}` (1.9: `length_ms`; 1.10: `quality`; 1.12: `start_ms`) | `library.unknown_game`, `net.unavailable`, `net.rate_limited`; with `movie` also `rpc.invalid_params` (an id that is not one of the game's movies, or a game with no Steam copy) |
@@ -1559,9 +1567,17 @@ Windows x64 sends `sign_in` for Epic games until an Epic account is signed
 in, then nothing (Download). A daemon with Epic off keeps `later`.
 
 **Epic accounts** (1.17, feature `epic_accounts`; the rules in
-`legendary.md`). Asobia signs Epic accounts in through legendary's own
-sign-in window (Epic's page in it): no code or token passes through Asobia or
-the window. Every account is signed in at once (one legendary folder each).
+`legendary.md`). In 1.17 Asobia signed Epic accounts in through legendary's
+own sign-in window. From 1.18 (feature `epic_sign_in_ways`) Asobia gets the
+sign-in code itself, one of two ways, and hands it to legendary
+(`auth --code`): `window` (the default), Asobia's own sign-in window
+(`asobia-signin`, one window for any store whose program signs in with a code
+from a web page) shows Epic's page and catches the code; `browser`, the
+window opens `browser_url` in the system browser and the player pastes the
+code Epic shows (or the whole page) with `epic.sign_in_code`. The code passes
+through the daemon's memory only: never a log, a file, the window's state or
+an error. Tokens never pass through Asobia or the window. Every account is
+signed in at once (one legendary folder each).
 
 - `epic.accounts` gives the state: legendary (`tool`: its state, version,
   licence, source and size, for the question before its download and for
@@ -1572,15 +1588,20 @@ the window. Every account is signed in at once (one legendary folder each).
   `get_tool` says the user agreed: the window first shows legendary's name,
   version, licence (`GPL-3.0-or-later`), the link to the source of exactly that
   version and that Epic will see it as its own launcher. The steps come as
-  `epic.changed`: `downloading` (with `done_bytes`), `waiting` (legendary's
-  window is open), `reading`, then `done` (`account`, `already` when that
+  `epic.changed`: `downloading` (with `done_bytes`), `waiting` (the sign-in
+  window is open; 1.18: Asobia's) or (1.18, `way: "browser"`) `waiting_code`
+  (with `browser_url`: the window opens it when the player presses its
+  button, then sends the pasted text with `epic.sign_in_code`; `epic.code_bad`
+  keeps the sign-in waiting), `reading`, then `done` (`account`, `already` when that
   account was there), `failed` (`error`: `epic.sign_in_failed`,
   `epic.unreachable`, `epic.tool_bad`, `epic.tool_download_failed`,
   `epic.tool_missing` (legendary went or cannot be read: the window asks
   again), `epic.network_off` (also when the switch turns off on the way),
   `epic.unsupported`, `epic.too_many`, `epic.account_busy`,
-  `epic.other_account`, `epic.already_signed_in`) or `cancelled` (`epic.sign_in_cancel`, or the user
-  closed legendary's window). After `done` the library changes
+  `epic.other_account`, `epic.already_signed_in`, (1.18)
+  `epic.window_unavailable`: the window offers the browser way) or
+  `cancelled` (`epic.sign_in_cancel`, or the user closed the sign-in window).
+  To switch ways the window cancels and starts the other one. After `done` the library changes
   (`library.changed`): Epic games get Download.
 - A new sign-in of an account that is listed already: signed in, `done` with
   `already` and nothing changes; signed out (it kept its games), the new
@@ -1951,8 +1972,9 @@ type EpicState = {              // 1.17
   accounts: {account: string,  // Asobia's own key, never Epic's id
              name?: string,    // personal: shown, kept nowhere else
              signed_in: bool, games?: u32, installed: u32}[],
-  sign_in?: {state: "downloading" | "waiting" | "reading" | "done" | "failed" | "cancelled",
-             account?: string, already?: true, error?: Error, done_bytes?: u64},
+  sign_in?: {state: "downloading" | "waiting" | "waiting_code" | "reading" | "done" | "failed" | "cancelled",
+             account?: string, already?: true, error?: Error, done_bytes?: u64,
+             browser_url?: string},  // 1.18: waiting_code and browser_url (the browser way)
 }
 ```
 

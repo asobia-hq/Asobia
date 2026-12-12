@@ -51,7 +51,8 @@
 //! | `game.open_folder` (1.7) | [`GameRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `game.media` (1.8; 1.9: `retry`) | [`tabs::GameMediaParams`] | [`tabs::GameMediaResult`] |
 //! | `epic.accounts` (1.17) | [`NoParams`](crate::method::NoParams) | [`epic::EpicState`] |
-//! | `epic.sign_in` (1.17) | [`epic::EpicSignInParams`] | [`NoResult`](crate::method::NoResult) |
+//! | `epic.sign_in` (1.17; 1.18: `way`) | [`epic::EpicSignInParams`] | [`NoResult`](crate::method::NoResult) |
+//! | `epic.sign_in_code` (1.18) | [`epic::EpicSignInCodeParams`] | [`NoResult`](crate::method::NoResult) |
 //! | `epic.sign_in_cancel` (1.17) | [`NoParams`](crate::method::NoParams) | [`NoResult`](crate::method::NoResult) |
 //! | `epic.sign_out` (1.17) | [`epic::EpicAccountRef`] | [`NoResult`](crate::method::NoResult) |
 //! | `saves.pin` (1.6) | [`saves::PinParams`] | [`NoResult`](crate::method::NoResult) |
@@ -83,7 +84,7 @@ pub mod tabs;
 /// The protocol version this crate speaks. See `core.hello`.
 pub const PROTOCOL_VERSION: handshake::ProtocolVersion = handshake::ProtocolVersion {
     major: 1,
-    minor: 17,
+    minor: 18,
 };
 
 /// A game of the library: the vault's game key, such as `steam-1245620`

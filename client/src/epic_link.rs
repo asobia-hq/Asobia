@@ -53,6 +53,7 @@ pub fn sign_in(link: &Link, get_tool: bool, account: &str) -> Result<(), LinkErr
     let params = EpicSignInParams {
         get_tool,
         account: (!account.is_empty()).then(|| account.to_owned()),
+        way: None,
     };
     link.client
         .call::<EpicSignIn>(&params)
@@ -141,6 +142,7 @@ pub fn to_json(state: &EpicState) -> String {
         let phase = match s.state {
             EpicSignInPhase::Downloading => "downloading",
             EpicSignInPhase::Waiting => "waiting",
+            EpicSignInPhase::WaitingCode => "waiting_code",
             EpicSignInPhase::Reading => "reading",
             EpicSignInPhase::Done => "done",
             EpicSignInPhase::Failed => "failed",
@@ -231,6 +233,7 @@ mod tests {
                 already: false,
                 error: Some(RpcError::new(codes::EPIC_TOOL_BAD)),
                 done_bytes: None,
+                browser_url: None,
             }),
         }
     }

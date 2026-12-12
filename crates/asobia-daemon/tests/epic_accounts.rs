@@ -424,6 +424,7 @@ fn legendary_is_downloaded_only_after_a_yes_and_only_when_it_is_the_pinned_one()
         .call::<EpicSignIn>(&EpicSignInParams {
             get_tool: true,
             account: None,
+            way: None,
         })
         .unwrap();
     let end = sign_in_end(&events);
@@ -442,6 +443,7 @@ fn legendary_is_downloaded_only_after_a_yes_and_only_when_it_is_the_pinned_one()
         .call::<EpicSignIn>(&EpicSignInParams {
             get_tool: true,
             account: None,
+            way: None,
         })
         .unwrap();
     let end = sign_in_end(&events);

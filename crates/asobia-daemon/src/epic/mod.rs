@@ -382,7 +382,7 @@ impl Epic {
     fn run_sign_in(&self, again: Option<AccountKey>, needs_tool: bool, cancel: &AtomicBool) {
         if needs_tool {
             if let Err(error) = self.download_tool(cancel) {
-                self.end(error);
+                self.end(*error);
                 return;
             }
             self.slot().downloading = false;
@@ -414,6 +414,7 @@ impl Epic {
                     already: signed.already,
                     error: None,
                     done_bytes: None,
+                    browser_url: None,
                 }
             }
             Err(e) => {
@@ -452,13 +453,14 @@ impl Epic {
     }
 
     /// Downloads legendary through the network switch: GitHub, one redirect to its file
-    /// host, the pinned size and SHA-256.
-    fn download_tool(&self, cancel: &AtomicBool) -> Result<(), EpicSignInState> {
+    /// host, the pinned size and SHA-256. The error is the sign-in's end, boxed (a state is
+    /// large next to `()`).
+    fn download_tool(&self, cancel: &AtomicBool) -> Result<(), Box<EpicSignInState>> {
         let Some(pin) = self.legendary.tool().pin().cloned() else {
-            return Err(failed(&codes::EPIC_UNSUPPORTED));
+            return Err(Box::new(failed(&codes::EPIC_UNSUPPORTED)));
         };
         let Some(url) = HttpsUrl::new(&pin.url, &[DOWNLOAD_HOST]) else {
-            return Err(failed(&codes::EPIC_TOOL_DOWNLOAD_FAILED));
+            return Err(Box::new(failed(&codes::EPIC_TOOL_DOWNLOAD_FAILED)));
         };
         self.log.line("epic: downloading legendary");
         let mut last = Instant::now();
@@ -487,14 +489,14 @@ impl Epic {
             Err(e) => {
                 self.log
                     .line(&format!("epic: legendary not downloaded: {}", e.key()));
-                Err(match e {
+                Err(Box::new(match e {
                     _ if cancel.load(Ordering::Acquire) => phase(EpicSignInPhase::Cancelled),
                     ToolError::Bad => failed(&codes::EPIC_TOOL_BAD),
                     ToolError::Download(key) if key == "net.switched_off" => {
                         failed(&codes::EPIC_NETWORK_OFF)
                     }
                     _ => failed(&codes::EPIC_TOOL_DOWNLOAD_FAILED),
-                })
+                }))
             }
         }
     }
@@ -586,6 +588,7 @@ fn phase(state: EpicSignInPhase) -> EpicSignInState {
         already: false,
         error: None,
         done_bytes: None,
+        browser_url: None,
     }
 }
 

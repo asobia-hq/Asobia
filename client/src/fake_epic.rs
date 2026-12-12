@@ -271,6 +271,7 @@ fn view(state: EpicSignInPhase, done: Option<u64>) -> EpicSignInState {
         already: false,
         error: None,
         done_bytes: done,
+        browser_url: None,
     }
 }
 
@@ -353,6 +354,7 @@ mod tests {
             .call::<EpicSignIn>(&EpicSignInParams {
                 get_tool: true,
                 account: None,
+                way: None,
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         let state = end(&events);
