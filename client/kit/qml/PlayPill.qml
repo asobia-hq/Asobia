@@ -16,8 +16,10 @@ import QtQuick.Shapes
 // inside tells the value. The label is drawn twice: once cut to the fill in the fill's
 // content colour, once cut to the rest in the track's, so it reads across both.
 //
-// - Never narrower than Theme.playPillMinWidth, never wider than Theme.playPillMaxWidth (a
-//   longer label ends in an ellipsis); its width follows the label on a spatial
+// - As wide as its label, like the kit Button, never wider than Theme.playPillMaxWidth (a
+//   longer label ends in an ellipsis). In "job" never narrower than `minWidth`, so the
+//   percentages do not make it twitch; outside a job that floor left an empty stretch after a
+//   short label ("Play", the author, 12.12.2026). Its width follows the label on a spatial
 //   spring, its colours on effects springs, the fill on progressGlide (kit ProgressMotion:
 //   only toward a new number). Digits are tabular, so a percentage does not shift.
 // - After every change of mode it takes no press for Theme.pillTapGuard ms: a double click
@@ -57,7 +59,7 @@ Item {
     // playing, saving a copy).
     property string playIcon: "play_arrow"
     property string actionIcon: ""
-    // Never narrower than this (a smaller copy, as the top bar's, takes the label's width).
+    // In "job" never narrower than this (a smaller copy, as the top bar's, sets 0).
     property real minWidth: Theme.playPillMinWidth
     readonly property bool hovered: hover.hovered
     readonly property bool pressed: tap.pressed
@@ -81,7 +83,7 @@ Item {
     readonly property real trailing: Theme.space300
     readonly property real iconSize: Theme.iconMedium
     readonly property real iconRoom: icon !== "" ? iconSize + Theme.space100 : 0
-    readonly property real needed: Math.min(Theme.playPillMaxWidth, Math.max(pill.minWidth,
+    readonly property real needed: Math.min(Theme.playPillMaxWidth, Math.max(pill.job ? pill.minWidth : 0,
                                             Math.ceil(leading + iconRoom + measure.implicitWidth + trailing)))
     // The room the label has at the width the pill is heading to (the drawn copies elide to it).
     readonly property real labelRoom: Math.max(0, needed - leading - iconRoom - trailing)

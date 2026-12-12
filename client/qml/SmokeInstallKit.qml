@@ -496,8 +496,9 @@ Item {
                 smoke.check("ring: inside a button it only draws", s.ring.Accessible.ignored)
                 // ---- PlayPill
                 const p = s.pill
-                smoke.check("play: never narrower than playPillMinWidth (" + Math.round(p.width) + ")",
-                            p.width >= Theme.playPillMinWidth - 0.5)
+                smoke.check("play: Download is as wide as its label, no empty stretch after it (" + Math.round(p.width) + ")",
+                            close(p.width, Math.ceil(p.leading + p.iconRoom + p.labelRoom + p.trailing), 1)
+                            && p.width < Theme.playPillMinWidth)
                 smoke.check("play: Download is filled primary with its icon",
                             p.icon === "download" && sameColour(p.containerColour, Theme.primary))
                 smoke.check("play: a button for screen readers named by its label",
@@ -529,10 +530,13 @@ Item {
                             p.progressItem.visible && p.progressItem.Accessible.role === Accessible.ProgressBar
                             && p.progressItem.value === 40 && p.Accessible.name.indexOf(qsTrId("downloads.title")) === 0)
                 p.tone = "art"
-                return waitUntil(() => sameColour(p.fillColour, p.contentArt) && sameColour(p.fillContentColour, p.artSurface), 3000)
+                return waitUntil(() => sameColour(p.fillColour, p.contentArt) && sameColour(p.fillContentColour, p.artSurface)
+                                       && p.width >= Theme.playPillMinWidth - 0.5, 3000)
             },
             () => {
                 const p = s.pill
+                smoke.check("play: the job is never narrower than playPillMinWidth (" + Math.round(p.width) + ")",
+                            p.width >= Theme.playPillMinWidth - 0.5)
                 smoke.check("play: tone art fills with the art's content colour, the label on it in the art's own",
                             sameColour(p.fillColour, p.contentArt) && sameColour(p.fillContentColour, p.artSurface)
                             && sameColour(p.artSurface, Theme.darkSurface))
