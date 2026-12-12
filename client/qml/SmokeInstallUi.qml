@@ -44,6 +44,12 @@ Item {
                                eta: state === "running" && total > 0 ? 24 * 60 : -1, error: "", going: false }, extra || {})
     }
     function setJobs(list) {
+        // Known to the window already: a made-up end is not told in the snackbar (these
+        // pictures are of the card and the page; SmokeDownloads.qml has the snackbar's).
+        const seen = Object.assign({}, shell.jobsSeen)
+        for (const j of list)
+            seen[j.job] = j.state
+        shell.jobsSeen = seen
         backend.smokeSetJobs(JSON.stringify(list))
     }
     // Every state at once, on cards of the fake library.
@@ -115,8 +121,11 @@ Item {
             600, () => grab("page-job-time-" + theme), 400,
             () => setJobs([job(moss, "install", "paused", 13.2 * gb, 38.1 * gb)]),
             600, () => grab("page-paused-" + theme), 400,
-            () => setJobs([job(moss, "install", "failed", 13.2 * gb, 38.1 * gb, { error: "install.no_space" })]),
+            () => setJobs([job(moss, "install", "failed", 13.2 * gb, 38.1 * gb, { error: "install.failed" })]),
             600, () => grab("page-failed-" + theme), 400,
+            // The disk filled up midway: a waiting with its fix (Pick another drive).
+            () => setJobs([job(moss, "install", "failed", 13.5 * gb, 38.1 * gb, { job: "probe-full", error: "install.no_space" })]),
+            600, () => grab("page-disk-full-" + theme), 400,
             () => setJobs([job(moss, "install", "running", -1, 0, { done: 0.4 * gb })]),
             600, () => grab("page-unknown-" + theme), 400,
             () => setJobs([]),
@@ -165,8 +174,12 @@ Item {
             400,
             // The fake engine downloads Zinnia Falls for real first (a few seconds).
             () => shell.install({ gameId: zinnia, name: backend.gameName(zinnia) }),
+            // The fake daemon plans: "Download “X”?" asks first, and Download answers it.
+            () => waitUntil(() => shell.installDialog.open && shell.installDialog.plan !== null && !shell.installDialog.planning, 10000),
+            () => shell.installDialog.start(),
             () => waitUntil(() => shell.installedBy(zinnia) === "fake" && shell.jobOf(zinnia) === null, 30000),
-            1500
+            1500,
+            () => shell.snackbar.hide()
         ].concat(library("dark"))
          .concat([
             // A download that ends: its line runs to the end and holds (Theme.jobDoneHold).

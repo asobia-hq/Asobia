@@ -157,6 +157,7 @@ FocusScope {
     // The pill's mode (kit PlayPill): "job", "failed", "connect" (an Epic game before Epic is
     // signed in), "download" or "play".
     readonly property string pillMode: job !== null ? "job"
+                                     : jobFailed && Format.jobWaitsForFix(lastJob) ? "fix"
                                      : jobFailed ? "failed"
                                      : !installed && installBlock === "sign_in" ? "connect"
                                      : !installed ? "download" : "play"
@@ -200,6 +201,7 @@ FocusScope {
         case "job":
             shell.openDownloads()
             break
+        case "fix":
         case "failed":
             shell.retryJob(lastJob, playButton)
             break
@@ -222,6 +224,7 @@ FocusScope {
         switch (pillMode) {
         case "job": return Format.jobState(job)
         // Try again, or the fix the failure asks for (Format.jobFix: "Turn on", "Sign in again").
+        case "fix":
         case "failed": return shell.failActionLabel(lastJob)
         //% "Connect Epic"
         case "connect": return qsTrId("epic.connect")
@@ -230,6 +233,7 @@ FocusScope {
     }
     // The line under the pill: the bytes, the speed and the time left; after a failure why.
     readonly property string jobNote: job !== null ? Format.jobDetail(job, etaSettled)
+                                        : jobFailed && Format.jobWaitsForFix(lastJob) ? Format.jobState(lastJob)
                                         : jobFailed ? Format.installError(lastJob.error || "", game ? game.name : "")
                                         : ""
     // What the daemon does with the game now ("idle", "launching", "running", "exiting"),
@@ -1201,7 +1205,9 @@ FocusScope {
                             // it, so a second click after Download breaks nothing.
                             PlayPill {
                                 id: playButton
-                                mode: detail.pillMode
+                                // A failure that only waits for the player (the games' switch off,
+                                // the disk full midway) offers its fix as a plain filled pill.
+                                mode: detail.pillMode === "fix" ? "download" : detail.pillMode
                                 label: detail.pillLabel
                                 playIcon: Format.playIcon(detail.playState, true)
                                 progress: Format.jobProgress(detail.job)

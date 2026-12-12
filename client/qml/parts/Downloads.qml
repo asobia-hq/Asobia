@@ -350,6 +350,10 @@ SidePane {
             readonly property string stateText: {
                 if (active)
                     return Format.jobState(job)
+                // A failure that only waits for the player says so in the words of waiting
+                // ("Waiting: game downloads are off"), as the card and the game page do.
+                if (failed && Format.jobWaitsForFix(job))
+                    return Format.jobState(job)
                 if (failed)
                     return Format.installError(job.error || "", name)
                 if (job.state === "cancelled")

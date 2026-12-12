@@ -1580,7 +1580,10 @@ Window {
             //% "Downloads"
             jobsTitle: qsTrId("downloads.title")
             // A failure not seen yet speaks first (the ring still shows how far the rest is).
-            jobsLabel: app.unseenFailed > 0 ? qsTrId("install.state.failed")
+            // One failure not seen: its own word (a waiting says "Paused: the disk is full").
+            jobsLabel: app.unseenFailed === 1 ? Format.jobState(app.installJobs.find(j => app.jobsUnseen[j.job] === "failed") || null)
+                                                || qsTrId("install.state.failed")
+                       : app.unseenFailed > 0 ? qsTrId("install.state.failed")
                        : app.activeJobs.length > 0 ? app.jobsSummary
                        //% "Done"
                        : qsTrId("downloads.finished")
