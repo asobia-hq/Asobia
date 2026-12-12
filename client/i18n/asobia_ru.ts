@@ -2699,5 +2699,41 @@
             <source>Dismiss “%1”</source>
             <translation>Убрать «%1»</translation>
         </message>
+        <message id="game.install_start_later">
+            <source>I downloaded this game, but I can't start it myself yet. That's coming soon.</source>
+            <translation>Эту игру я скачал, но запускать её сам пока не умею. Скоро научусь.</translation>
+        </message>
+        <message id="install.cancelled_update">
+            <source>I stopped updating “%1”. Its files are half done: check them before you play.</source>
+            <translation>Я остановил обновление «%1». Файлы обновлены наполовину: проверь их перед игрой.</translation>
+        </message>
+        <message id="install.cancelled_repair">
+            <source>I stopped checking the files of “%1”. Check them again before you play.</source>
+            <translation>Я остановил проверку файлов «%1». Проверь их ещё раз перед игрой.</translation>
+        </message>
+        <message id="install.error.files_left_in">
+            <source>Some of the files of “%1” stayed in “%2”. Delete them by hand.</source>
+            <translation>Часть файлов «%1» осталась в «%2». Удали их вручную.</translation>
+        </message>
+        <message id="install.done.start_later">
+            <source>“%1” is downloaded. I can't start it myself yet: that's coming soon.</source>
+            <translation>Игра «%1» скачана. Запускать её сам я пока не умею: скоро научусь.</translation>
+        </message>
+        <message id="install.error.not_installed">
+            <source>I can't find “%1” among the games I downloaded any more, so there's nothing to update. Download it again.</source>
+            <translation>Я больше не нахожу «%1» среди скачанных мной игр, так что обновлять нечего. Скачай игру заново.</translation>
+        </message>
+        <message id="install.error.files_unfinished">
+            <source>An update or a check of this game's files stopped half way. Check its files first, then play.</source>
+            <translation>Обновление или проверка файлов этой игры остановились на полпути. Сначала проверь файлы, потом играй.</translation>
+        </message>
+        <message id="epic.error.already_signed_in">
+            <source>This account is signed in already. To sign in again, sign it out first.</source>
+            <translation>В этот аккаунт уже выполнен вход. Чтобы войти заново, сначала выйди из него.</translation>
+        </message>
+        <message id="shell.start_later">
+            <source>I can't start “%1” myself yet. That's coming soon.</source>
+            <translation>Запускать «%1» сам я пока не умею. Скоро научусь.</translation>
+        </message>
     </context>
 </TS>

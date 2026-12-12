@@ -616,6 +616,12 @@ pub struct Link {
     events: Arc<Mutex<Option<EventStream>>>,
 }
 
+/// A number that differs between two connections (and is the same for every copy of one
+/// link): what the window keeps per connection starts over on a new one.
+pub fn connection_key(link: &Link) -> usize {
+    Arc::as_ptr(&link.events) as usize
+}
+
 /// The connection's events, once: the first caller gets them, every later one `None`.
 pub fn take_events(link: &Link) -> Option<EventStream> {
     link.events.lock().ok().and_then(|mut slot| slot.take())

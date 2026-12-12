@@ -175,10 +175,12 @@ impl Command {
         }
     }
 
-    /// Whether its standard output holds a secret it needs (the one-time code of a launch
-    /// plan): then it is not scrubbed, goes only to its parser and never to a log.
-    pub fn stdout_is_secret(&self) -> bool {
-        matches!(self, Self::LaunchPlan { .. })
+    /// Whether its standard output goes to its parser only, not scrubbed as text: the
+    /// launch plan (its one-time code is needed), the list of games (the scrubber would
+    /// hide app names of 32 hex digits, which many Epic games have; only the count and the
+    /// app names are taken from it). It never reaches a log.
+    pub fn stdout_parsed_only(&self) -> bool {
+        matches!(self, Self::LaunchPlan { .. } | Self::List)
     }
 }
 
@@ -304,8 +306,8 @@ mod tests {
                 }
             }
         }
-        // Only the launch plan keeps its output from the scrubber.
-        assert_eq!(all.iter().filter(|c| c.stdout_is_secret()).count(), 1);
+        // Only the launch plan and the list keep their output from the scrubber (parsed only).
+        assert_eq!(all.iter().filter(|c| c.stdout_parsed_only()).count(), 2);
     }
 
     #[test]

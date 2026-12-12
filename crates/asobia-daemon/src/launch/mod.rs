@@ -202,6 +202,38 @@ pub trait LaunchGate: Send + Sync {
     fn check(&self, game: &GameId) -> Result<(), RpcError>;
     /// Right before the launch takes its slot: the same check again, and the hold.
     fn starts(&self, game: &GameId) -> Result<(), RpcError>;
+    /// Where the files of a game an install engine of Asobia installed are. Not one by
+    /// default.
+    fn files_of(&self, _game: &GameId) -> EngineFiles {
+        EngineFiles::NotOurs
+    }
+}
+
+/// What the downloads know of where a game's files are (`install/`): the copies of its
+/// saves take `<base>` from it, and the check that no program runs from the game's folder
+/// looks there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineFiles {
+    /// No install engine of Asobia installed it: its store's own files say where it is.
+    NotOurs,
+    /// An engine installed it in this folder (checked: local, absolute, not a root).
+    At(HostPath),
+    /// An engine installed it, but does not say where (or not in a folder that passes the
+    /// checks): only the store's own folder is left, and with none, what needs the folder
+    /// is refused (nobody can tell whether a program runs from it).
+    Unknown,
+}
+
+/// What the engine of a job that changes a game's files still keeps of the game
+/// ([`Launcher::lock_for_files`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineKeeps {
+    /// Its files: no program may run from their folder, and a folder nobody knows is
+    /// refused.
+    Files,
+    /// Nothing, for sure (`InstallEngine::forgot`: a run whose end the daemon never
+    /// heard). Its run changes no file; it only says how the job ends.
+    Nothing,
 }
 
 /// The daemon's launches; see the module docs.
@@ -252,6 +284,13 @@ impl Launcher {
     /// See [`LaunchGate`]; set once.
     pub fn set_gate(&self, gate: Arc<dyn LaunchGate>) {
         let _ = self.gate.set(gate);
+    }
+
+    /// See [`EngineFiles`]: what the downloads know of the game's folder.
+    fn engine_files(&self, game: &GameId) -> EngineFiles {
+        self.gate
+            .get()
+            .map_or(EngineFiles::NotOurs, |gate| gate.files_of(game))
     }
 
     /// `game.launch`: the checks that answer at once, then the launch on its own thread.

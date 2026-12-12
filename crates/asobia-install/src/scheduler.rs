@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use crate::engine::{Control, InstallEngine, RunEnd, Work};
 use crate::kinds;
 use crate::queue::{
-    Added, End, Failure, Installation, Job, JobId, NotStoppable, Phase, Queue, Refused, Request,
-    Saved, Stop, Target, Verb,
+    Added, End, Failure, Installation, Job, JobId, LaunchRefused, NotStoppable, Phase, Queue,
+    Refused, Request, Saved, Stop, Target, Verb,
 };
 
 /// Whatever a hook must hold until the job's engine returned (the daemon: the game's
@@ -24,24 +24,26 @@ pub type Guard = Box<dyn Send>;
 
 /// What the caller does around a job, on the job's thread.
 pub trait Hooks: Send + Sync {
-    /// Before the engine runs. The daemon copies the saves before an uninstall here. An
-    /// error ends the job failed, and the engine never runs.
-    fn before(&self, job: &Job) -> Result<Option<Guard>, Failure>;
+    /// Before the engine runs; `owner` is the game's owner as the queue keeps it (with the
+    /// last folder its engine named), if any. The daemon copies the saves before an
+    /// uninstall here. An error ends the job failed, and the engine never runs.
+    fn before(&self, job: &Job, owner: Option<&Installation>) -> Result<Option<Guard>, Failure>;
 }
 
 /// Hooks that do nothing.
 pub struct NoHooks;
 
 impl Hooks for NoHooks {
-    fn before(&self, _job: &Job) -> Result<Option<Guard>, Failure> {
+    fn before(&self, _job: &Job, _owner: Option<&Installation>) -> Result<Option<Guard>, Failure> {
         Ok(None)
     }
 }
 
 /// Where the news goes.
 pub trait Sink: Send + Sync {
-    /// A job changed (its phase, its stage, its progress).
-    fn changed(&self, job: &Job);
+    /// A job changed (its phase, its stage, its progress). `files_unfinished`: its game's
+    /// files may be half done now (Q9, [`Queue::is_unfinished`]).
+    fn changed(&self, job: &Job, files_unfinished: bool);
     /// What to keep for the next run, after every change that matters (progress at most
     /// every [`Timing::save_every`]).
     fn save(&self, saved: &Saved);
@@ -160,6 +162,15 @@ impl Scheduler {
             .map(|e| (e.id().to_owned(), e.disk(target)))
     }
 
+    /// The folder the engine `id` says the game's files are in (`InstallEngine::folder`).
+    pub fn engine_folder(&self, id: &str, target: &Target) -> Option<std::path::PathBuf> {
+        self.inner
+            .engines
+            .iter()
+            .find(|e| e.id() == id)
+            .and_then(|e| e.folder(target))
+    }
+
     /// The engine `id`'s disk for this game, if it can do `verb` for it.
     pub fn engine_disk(&self, id: &str, target: &Target, verb: Verb) -> Option<String> {
         self.inner
@@ -195,10 +206,15 @@ impl Scheduler {
         self.change(id, Queue::cancel)
     }
 
-    /// A launch of `game` starts ([`Queue::launch_starts`]): refused with the job in the
-    /// way while the game has an update, a repair or an uninstall on its way, else every
-    /// job is held at once (not half a second later, when a watch would look).
-    pub fn launch_starts(&self, game: &str) -> Result<(), JobId> {
+    /// Whether a launch of `game` may start ([`Queue::launch_check`]).
+    pub fn launch_check(&self, game: &str) -> Result<(), LaunchRefused> {
+        self.inner.lock().launch_check(game)
+    }
+
+    /// A launch of `game` starts ([`Queue::launch_starts`]): refused while the game has an
+    /// update, a repair or an uninstall on its way or left unfinished, else every job is
+    /// held at once (not half a second later, when a watch would look).
+    pub fn launch_starts(&self, game: &str) -> Result<(), LaunchRefused> {
         let mut queue = self.inner.lock();
         let changed = queue.launch_starts(game)?;
         if !changed.is_empty() {
@@ -226,6 +242,17 @@ impl Scheduler {
         self.inner.lock().jobs().to_vec()
     }
 
+    /// Every job listed, each with whether its game's files may be half done now (Q9), in
+    /// one look at the queue.
+    pub fn jobs_and_marks(&self) -> Vec<(Job, bool)> {
+        let queue = self.inner.lock();
+        queue
+            .jobs()
+            .iter()
+            .map(|j| (j.clone(), queue.is_unfinished(&j.game)))
+            .collect()
+    }
+
     pub fn job(&self, id: &JobId) -> Option<Job> {
         self.inner.lock().get(id).cloned()
     }
@@ -243,9 +270,10 @@ impl Scheduler {
         self.inner.lock().owners().to_vec()
     }
 
-    /// Whether any job runs now: the daemon then stays.
+    /// Whether a job goes on without the user (queued, running or held): the daemon then
+    /// stays, so a job held for a game is not left in the file when the game ends.
     pub fn busy(&self) -> bool {
-        self.inner.lock().running() > 0
+        self.inner.lock().goes_on()
     }
 
     /// Starts every job whose turn it is.
@@ -266,7 +294,7 @@ impl Scheduler {
                 .spawn(move || run_job(&inner, &thread_id));
             if spawned.is_err() {
                 self.inner
-                    .finish(&id, End::Failed(Failure::new(kinds::FAILED, true)));
+                    .finish(&id, End::Failed(Failure::new(kinds::FAILED, true)), None);
             }
         }
     }
@@ -319,7 +347,7 @@ impl Inner {
     fn announce(&self, queue: &Queue, ids: &[JobId], save: bool) {
         for id in ids {
             if let Some(job) = queue.get(id) {
-                self.sink.changed(job);
+                self.sink.changed(job, queue.is_unfinished(&job.game));
             }
         }
         if save {
@@ -338,11 +366,16 @@ impl Inner {
         begun
     }
 
-    fn finish(&self, id: &JobId, end: End) {
+    /// The job's engine returned (or never ran). `folder`: the folder the engine names for
+    /// the game after a finished install, update or repair, kept with its owner.
+    fn finish(&self, id: &JobId, end: End, folder: Option<&str>) {
         self.meters().remove(id);
         {
             let mut queue = self.lock();
             queue.finished(id, end);
+            if let Some((game, folder)) = queue.get(id).map(|j| j.game.clone()).zip(folder) {
+                queue.remember_folder(&game, folder);
+            }
             self.announce(&queue, std::slice::from_ref(id), true);
         }
         self.ended.notify_all();
@@ -351,6 +384,14 @@ impl Inner {
     fn engine(&self, id: &str) -> Option<Arc<dyn InstallEngine>> {
         self.engines.iter().find(|e| e.id() == id).cloned()
     }
+
+    /// The folder the job's engine names for the game now, as text (`None`: it names none,
+    /// or not as text).
+    fn folder_now(&self, job: &Job) -> Option<String> {
+        self.engine(&job.engine)?
+            .folder(&job.target)
+            .and_then(|p| p.to_str().map(str::to_owned))
+    }
 }
 
 /// One job on its thread: the hook, the engine, the end. A panic on the way ends the job
@@ -358,10 +399,15 @@ impl Inner {
 fn run_job(inner: &Arc<Inner>, id: &JobId) {
     let ran = panic::catch_unwind(AssertUnwindSafe(|| run_steps(inner, id)));
     let end = ran.unwrap_or_else(|_| End::Failed(Failure::new(kinds::FAILED, true)));
+    // Where a finished install, update or repair left the game: kept with its owner.
+    let job = inner.lock().get(id).cloned();
+    let folder = job
+        .filter(|j| end == End::Finished && j.verb != Verb::Uninstall)
+        .and_then(|j| inner.folder_now(&j));
     let scheduler = Scheduler {
         inner: Arc::clone(inner),
     };
-    inner.finish(id, end);
+    inner.finish(id, end, folder.as_deref());
     scheduler.pump();
 }
 
@@ -372,8 +418,18 @@ fn run_steps(inner: &Arc<Inner>, id: &JobId) -> End {
     let Some(engine) = inner.engine(&job.engine) else {
         return End::Failed(Failure::new(kinds::FAILED, false));
     };
+    // The folder the engine names now is kept with the owner before anything changes the
+    // files: an uninstall after the engine forgot the game still knows where it was.
+    let folder = inner.folder_now(&job);
+    let owner = {
+        let mut queue = inner.lock();
+        if let Some(folder) = &folder {
+            queue.remember_folder(&job.game, folder);
+        }
+        queue.owner_of(&job.game).cloned()
+    };
     // The stage is `saves` from the start when the job copies them (`Queue::take_starts`).
-    let guard = match inner.hooks.before(&job) {
+    let guard = match inner.hooks.before(&job, owner.as_ref()) {
         Ok(guard) => guard,
         Err(failure) => return End::Failed(failure),
     };

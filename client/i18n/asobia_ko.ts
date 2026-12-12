@@ -2654,5 +2654,41 @@
             <source>Dismiss “%1”</source>
             <translation>‘%1’ 지우기</translation>
         </message>
+        <message id="game.install_start_later">
+            <source>I downloaded this game, but I can't start it myself yet. That's coming soon.</source>
+            <translation>이 게임은 다운로드했지만 아직 제가 직접 실행할 수는 없어요. 곧 할 수 있게 될 거예요.</translation>
+        </message>
+        <message id="install.cancelled_update">
+            <source>I stopped updating “%1”. Its files are half done: check them before you play.</source>
+            <translation>“%1” 업데이트를 멈췄어요. 파일이 반쯤만 됐으니 플레이하기 전에 확인해 주세요.</translation>
+        </message>
+        <message id="install.cancelled_repair">
+            <source>I stopped checking the files of “%1”. Check them again before you play.</source>
+            <translation>“%1”의 파일 확인을 멈췄어요. 플레이하기 전에 다시 확인해 주세요.</translation>
+        </message>
+        <message id="install.error.files_left_in">
+            <source>Some of the files of “%1” stayed in “%2”. Delete them by hand.</source>
+            <translation>“%1”의 파일 일부가 “%2”에 남았어요. 직접 지워 주세요.</translation>
+        </message>
+        <message id="install.done.start_later">
+            <source>“%1” is downloaded. I can't start it myself yet: that's coming soon.</source>
+            <translation>“%1” 다운로드가 끝났어요. 아직 제가 직접 실행할 수는 없어요. 곧 할 수 있게 될 거예요.</translation>
+        </message>
+        <message id="install.error.not_installed">
+            <source>I can't find “%1” among the games I downloaded any more, so there's nothing to update. Download it again.</source>
+            <translation>다운로드한 게임 중에서 “%1”을(를) 더 이상 찾을 수 없어서 업데이트할 게 없어요. 다시 다운로드해 주세요.</translation>
+        </message>
+        <message id="install.error.files_unfinished">
+            <source>An update or a check of this game's files stopped half way. Check its files first, then play.</source>
+            <translation>이 게임 파일의 업데이트나 확인이 중간에 멈췄어요. 먼저 파일을 확인한 다음 플레이해 주세요.</translation>
+        </message>
+        <message id="epic.error.already_signed_in">
+            <source>This account is signed in already. To sign in again, sign it out first.</source>
+            <translation>이 계정은 이미 로그인되어 있어요. 다시 로그인하려면 먼저 로그아웃해 주세요.</translation>
+        </message>
+        <message id="shell.start_later">
+            <source>I can't start “%1” myself yet. That's coming soon.</source>
+            <translation>“%1”은(는) 아직 제가 직접 실행할 수 없어요. 곧 할 수 있게 될 거예요.</translation>
+        </message>
     </context>
 </TS>

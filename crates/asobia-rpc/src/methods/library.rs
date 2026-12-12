@@ -224,6 +224,11 @@ pub enum InstallBlock {
     /// (1.16) Asobia downloads this store's games itself, once an account of the store is
     /// signed in (Epic: in the settings, "Epic accounts").
     SignIn,
+    /// (1.16) With `installed`: an install engine of Asobia downloaded the game, but Asobia
+    /// cannot start it yet (the launch through that engine is not built). The window keeps
+    /// Play off and says why. Older windows read it as [`InstallBlock::Other`], which they
+    /// show only for games that are not installed.
+    StartLater,
     /// A reason of a newer daemon: still no Download.
     #[serde(other)]
     Other,

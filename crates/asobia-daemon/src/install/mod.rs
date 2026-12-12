@@ -14,8 +14,11 @@
 //! news: install.changed for every change (the whole job), library.changed when one ends
 //!       done (its owner changed); the queue in `installs.json` of the data folder
 //! a launch: refused while the game has an update, a repair or an uninstall on its way
-//!       (install.game_busy); else every job is held at once (the launch's gate)
+//!       (install.game_busy) or one left its files unfinished (install.files_unfinished);
+//!       else every job is held at once (the launch's gate)
 //! a watch thread: a launch runs -> the queue holds every job; none -> they go on
+//! the gate also tells the launcher where an engine installed a game (`EngineFiles`): its
+//!       saves' `<base>`, and the folder no program may run from while its files change
 //! ```
 //!
 //! The engines: legendary for Epic games once an Epic account is signed in (`epic/`,
@@ -37,9 +40,11 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use asobia_api::HostPath;
 use asobia_install::{
-    Added, Failure, Guard, Hooks, InstallEngine, Job, NotStoppable, Phase, Queue, Refused, Request,
-    Saved, SavesCopy, Scheduler, Sink, Stage, Target, Timing, Verb,
+    Added, Failure, Guard, Hooks, InstallEngine, Installation, Job, LaunchRefused, NotStoppable,
+    Phase, Queue, Refused, Request, Saved, SavesCopy, Scheduler, Sink, Stage, Target, Timing, Verb,
+    kinds,
 };
 use asobia_platform::opener::Opener;
 use asobia_rpc::error::codes;
@@ -51,11 +56,11 @@ use asobia_rpc::methods::installs::{
 };
 use asobia_rpc::methods::jobs::JobId;
 use asobia_rpc::methods::launch::PreSnapshotPolicy;
-use asobia_rpc::methods::library::{GameSummary, PlayState};
+use asobia_rpc::methods::library::{GameSummary, InstallBlock, PlayState};
 use asobia_rpc::{EventBus, RpcError};
 use uuid::Uuid;
 
-use crate::launch::{LaunchGate, Launcher, UninstallCopy};
+use crate::launch::{EngineFiles, EngineKeeps, LaunchGate, Launcher, UninstallCopy};
 use crate::library::{EngineCopyState, Library};
 use crate::log::Log;
 
@@ -99,7 +104,7 @@ impl Installs {
     pub fn new(setup: InstallSetup) -> Arc<Self> {
         let events = Arc::new(OnceLock::new());
         let mut keep_file = false;
-        let queue = match file::read(&setup.data_dir) {
+        let mut queue = match file::read(&setup.data_dir) {
             file::Read::Saved(saved) => {
                 let n = saved.jobs.len();
                 if n > 0 {
@@ -132,7 +137,17 @@ impl Installs {
                 Queue::new(JOBS_PER_DISK)
             }
         };
+        // Jobs of an engine that is not there this run (turned off, or none at all) fail
+        // now: they would wait "in the queue" for ever and keep the daemon from stopping.
+        let engine_ids: Vec<String> = setup.engines.iter().map(|e| e.id().to_owned()).collect();
+        let orphans = queue.fail_orphans(&engine_ids).len();
+        if orphans > 0 {
+            setup.log.line(&format!(
+                "install: {orphans} jobs of the last run have no engine this run; they failed"
+            ));
+        }
         let sink = Arc::new(BusSink {
+            library: Arc::clone(&setup.library),
             events: Arc::clone(&events),
             data_dir: setup.data_dir.clone(),
             log: Arc::clone(&setup.log),
@@ -141,6 +156,7 @@ impl Installs {
         });
         let hooks = Arc::new(DaemonHooks {
             launcher: Arc::clone(&setup.launcher),
+            engines: setup.engines.clone(),
         });
         let scheduler = Scheduler::new(queue, setup.engines, hooks, sink, Timing::default());
         setup
@@ -190,12 +206,9 @@ impl Installs {
         if self.scheduler.engines().is_empty() {
             return;
         }
-        self.launcher.set_gate(Arc::new(Gate(Arc::downgrade(self))));
-        // With the launches' slots held, so no launch slips in between (its gate holds
-        // the jobs itself; a stale "nobody plays" must not undo that).
-        self.launcher
-            .with_busy(|busy| self.scheduler.set_playing(busy));
-        self.scheduler.pump();
+        // The watch first: the launch gate holds every job when a game starts, and only
+        // the watch lets them go on when it ended. Without it, the gate is not set either
+        // (else the first launch would hold every job until the daemon restarts).
         let me = Arc::downgrade(self);
         let stopping = Arc::clone(&self.stopping);
         let spawned = thread::Builder::new()
@@ -211,18 +224,40 @@ impl Installs {
                         .with_busy(|busy| installs.scheduler.set_playing(busy));
                 }
             });
-        match spawned {
-            Ok(handle) => *self.watch.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle),
-            Err(_) => self
-                .log
-                .line("install: the watch could not start; downloads do not wait for games"),
+        let watching = match spawned {
+            Ok(handle) => {
+                *self.watch.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+                true
+            }
+            Err(_) => {
+                self.log
+                    .line("install: the watch could not start; downloads do not wait for games");
+                false
+            }
+        };
+        self.launcher.set_gate(Arc::new(Gate {
+            installs: Arc::downgrade(self),
+            holds: watching,
+        }));
+        // With the launches' slots held, so no launch slips in between (its gate holds
+        // the jobs itself; a stale "nobody plays" must not undo that).
+        if watching {
+            self.launcher
+                .with_busy(|busy| self.scheduler.set_playing(busy));
         }
+        self.scheduler.pump();
     }
 
     /// `game.install`: Steam's own dialog for a Steam game, else a job of the queue.
     pub fn install(&self, game: &GameId) -> Result<InstallStarted, RpcError> {
         if steam::install(&self.library, self.opener.as_ref(), &self.log, game)? {
             return Ok(InstallStarted { job: None });
+        }
+        // A game an engine of Asobia installed and still has: no second download over it
+        // (a stale window, a second one, the CLI). Installed again only once its engine no
+        // longer has it.
+        if self.engine_has(game) {
+            return Err(RpcError::new(codes::NOT_INSTALLABLE));
         }
         let copies = self
             .library
@@ -298,9 +333,23 @@ impl Installs {
     pub fn list(&self, bus: &EventBus) -> InstallsListResult {
         let state_seq = bus.state_seq();
         InstallsListResult {
-            jobs: self.scheduler.jobs().iter().map(wire).collect(),
+            jobs: self
+                .scheduler
+                .jobs_and_marks()
+                .iter()
+                .map(|(job, unfinished)| wire(job, start_later(&self.library, job), *unfinished))
+                .collect(),
             state_seq,
         }
+    }
+
+    /// Whether a job of `kind` (any verb when `None`) of the store `provider` is on its way
+    /// (not ended): a sign-out keeps the account's folder meanwhile (a download's resume
+    /// data is there).
+    pub fn has_active(&self, provider: &str, verb: Option<Verb>) -> bool {
+        self.scheduler.jobs().iter().any(|j| {
+            j.is_active() && j.target.provider == provider && verb.is_none_or(|v| j.verb == v)
+        })
     }
 
     pub fn pause(&self, job: &JobId) -> Result<(), RpcError> {
@@ -324,7 +373,9 @@ impl Installs {
     /// Sets who installed each game (a listing page). A game its engine still has is
     /// installed, whatever its store's own files say: legendary keeps its own list, not
     /// Epic's launcher's (which the library reads), so the window offers "Check files" and
-    /// "Delete from disk" for it, and no second Download.
+    /// "Delete from disk" for it, and no second Download. One its store does not list as
+    /// installed cannot be started yet (the launch through its engine is not built):
+    /// `start_later`, so the window does not promise Play.
     pub fn mark(&self, games: &mut [GameSummary]) {
         let owners = self.scheduler.owners();
         if owners.is_empty() {
@@ -339,8 +390,9 @@ impl Installs {
                     .is_some()
             });
             if still_there {
+                let startable = game.installed;
                 game.installed = true;
-                game.install_block = None;
+                game.install_block = (!startable).then_some(InstallBlock::StartLater);
             }
         }
     }
@@ -361,6 +413,15 @@ impl Installs {
     }
 
     // ----- inside -------------------------------------------------------------
+
+    /// Whether an engine of Asobia installed the game and still has it (`mark`'s test).
+    fn engine_has(&self, game: &GameId) -> bool {
+        self.scheduler.owner_of(&game.0).is_some_and(|o| {
+            self.scheduler
+                .engine_disk(&o.engine, &o.target, Verb::Uninstall)
+                .is_some()
+        })
+    }
 
     /// The owner of a game for `verb`, and the disk its engine works on.
     fn owned(
@@ -435,34 +496,82 @@ impl Installs {
     }
 }
 
-/// The launches' gate: the queue refuses a game whose files change, and holds the rest
-/// once a launch starts. Weak: the launcher outlives nothing it should keep alive.
-struct Gate(Weak<Installs>);
+/// The launches' gate: the queue refuses a game whose files change or were left
+/// unfinished, and holds the rest once a launch starts (only while the watch runs, which
+/// lets them go on again). Weak: the launcher outlives nothing it should keep alive.
+struct Gate {
+    installs: Weak<Installs>,
+    /// The watch runs: a launch may hold the jobs.
+    holds: bool,
+}
 
 impl LaunchGate for Gate {
     fn check(&self, game: &GameId) -> Result<(), RpcError> {
-        let Some(installs) = self.0.upgrade() else {
-            return Ok(());
-        };
-        match installs.scheduler.active_of(&game.0) {
-            Some(job) if job.verb != Verb::Install => Err(busy(&job.id)),
-            _ => Ok(()),
-        }
-    }
-
-    fn starts(&self, game: &GameId) -> Result<(), RpcError> {
-        let Some(installs) = self.0.upgrade() else {
+        let Some(installs) = self.installs.upgrade() else {
             return Ok(());
         };
         installs
             .scheduler
+            .launch_check(&game.0)
+            .map_err(|refused| launch_refused(&refused))
+    }
+
+    fn starts(&self, game: &GameId) -> Result<(), RpcError> {
+        let Some(installs) = self.installs.upgrade() else {
+            return Ok(());
+        };
+        if !self.holds {
+            return self.check(game);
+        }
+        installs
+            .scheduler
             .launch_starts(&game.0)
-            .map_err(|job| busy(&job))
+            .map_err(|refused| launch_refused(&refused))
+    }
+
+    /// Where an engine of Asobia installed the game: the folder it keeps, when that is a
+    /// local absolute folder that is not a root (`trust.rs`).
+    fn files_of(&self, game: &GameId) -> EngineFiles {
+        let Some(installs) = self.installs.upgrade() else {
+            return EngineFiles::NotOurs;
+        };
+        let Some(owner) = installs.scheduler.owner_of(&game.0) else {
+            return EngineFiles::NotOurs;
+        };
+        let folder = installs
+            .scheduler
+            .engine_folder(&owner.engine, &owner.target)
+            .and_then(|p| p.to_str().map(HostPath::new))
+            .filter(|dir| asobia_core::launch::usable_dir(dir, asobia_platform::host_os()));
+        match folder {
+            Some(dir) => EngineFiles::At(dir),
+            None => EngineFiles::Unknown,
+        }
     }
 }
 
 fn busy(job: &asobia_install::JobId) -> RpcError {
     RpcError::new(codes::INSTALL_GAME_BUSY).with("job", job.0.clone())
+}
+
+fn launch_refused(refused: &LaunchRefused) -> RpcError {
+    match refused {
+        LaunchRefused::Busy(job) => busy(job),
+        LaunchRefused::Unfinished => RpcError::new(codes::INSTALL_FILES_UNFINISHED),
+    }
+}
+
+/// A finished install of a game its store does not list as installed: Asobia cannot start
+/// it yet (`InstallJob::start_later`).
+fn start_later(library: &Library, job: &Job) -> bool {
+    job.verb == Verb::Install
+        && job.phase == Phase::Done
+        && library
+            .view()
+            .games
+            .iter()
+            .find(|g| g.id.0 == job.game)
+            .is_some_and(|g| !g.installed)
 }
 
 fn control_error(e: NotStoppable) -> RpcError {
@@ -489,8 +598,9 @@ fn verb_word(verb: Verb) -> &'static str {
     }
 }
 
-/// A job as the protocol shows it.
-pub fn wire(job: &Job) -> InstallJob {
+/// A job as the protocol shows it; `start_later` as [`start_later`] says,
+/// `files_unfinished` as the queue says of its game (Q9).
+pub fn wire(job: &Job, start_later: bool, files_unfinished: bool) -> InstallJob {
     InstallJob {
         job: JobId(job.id.0.clone()),
         game: GameId(job.game.clone()),
@@ -519,16 +629,22 @@ pub fn wire(job: &Job) -> InstallJob {
         eta_s: job.eta_s().filter(|_| job.phase == Phase::Running),
         error: job.failure.as_ref().map(failure_error),
         files_going: job.files_going && job.is_active(),
+        start_later,
+        files_unfinished,
     }
 }
 
 /// A job's failure as the protocol's error: the code of its kind (an engine's `install.*`,
-/// the copy's `saves.*` or `launch.*`), else `install.failed`.
+/// the copy's `saves.*` or `launch.*`), else `install.failed`. Files left in a folder name
+/// it (`params.folder`, for the window only).
 pub fn failure_error(failure: &Failure) -> RpcError {
     match codes::ALL.iter().find(|c| c.kind == failure.kind) {
         Some(code) => {
             let mut error = RpcError::new(*code);
             error.retryable = failure.retryable;
+            if let Some(folder) = &failure.folder {
+                error = error.with("folder", folder.clone());
+            }
             error
         }
         None => RpcError::new(codes::INSTALL_FAILED),
@@ -540,20 +656,56 @@ pub fn failure_error(failure: &Failure) -> RpcError {
 /// uninstall (`Launcher::copy_before_uninstall`), unless its files already go.
 struct DaemonHooks {
     launcher: Arc<Launcher>,
+    /// The scheduler's engines: whether the job's engine still keeps files of the game.
+    engines: Vec<Arc<dyn InstallEngine>>,
+}
+
+impl DaemonHooks {
+    /// What the job's engine keeps of the game: files, unless it surely forgot the game
+    /// (`InstallEngine::forgot`: a run whose end the daemon never heard). Then its run
+    /// changes no file, so its folder, gone with it, is not asked for: the engine runs and
+    /// says how the job ends (an uninstall finished, an update `install.not_installed`).
+    /// "Cannot tell" is files.
+    fn keeps(&self, job: &Job) -> EngineKeeps {
+        let forgot = self
+            .engines
+            .iter()
+            .any(|e| e.id() == job.engine && e.forgot(&job.target));
+        if forgot {
+            EngineKeeps::Nothing
+        } else {
+            EngineKeeps::Files
+        }
+    }
 }
 
 impl Hooks for DaemonHooks {
-    fn before(&self, job: &Job) -> Result<Option<Guard>, Failure> {
+    fn before(&self, job: &Job, owner: Option<&Installation>) -> Result<Option<Guard>, Failure> {
         let game = GameId(job.game.clone());
         let lock = match job.verb {
             // Files of a game that is not installed: nothing to start meanwhile.
             Verb::Install => return Ok(None),
-            Verb::Update | Verb::Repair => self.launcher.lock_for_files(&game),
-            // Q8: a restart goes on deleting, with no copy of a half-deleted folder.
-            Verb::Uninstall if job.files_going => self.launcher.lock_for_files(&game),
-            Verb::Uninstall => self
-                .launcher
-                .copy_before_uninstall(&game, uninstall_copy(job.saves_copy)),
+            Verb::Update | Verb::Repair => self.launcher.lock_for_files(&game, self.keeps(job)),
+            Verb::Uninstall => {
+                let keeps = self.keeps(job);
+                // The engine forgot the game, but the folder it last named is still there:
+                // its files (and any saves in it) stayed. The engine has nothing to delete
+                // and Asobia deletes nothing itself: the job says what stayed, and where,
+                // and the owner goes.
+                if keeps == EngineKeeps::Nothing
+                    && let Some(folder) = owner.and_then(left_behind)
+                {
+                    return Err(Failure::gone(kinds::FILES_LEFT, Some(folder)));
+                }
+                // Q8: a restart goes on deleting, with no copy of a half-deleted folder. An
+                // engine that keeps nothing of the game deletes nothing: no copy either.
+                if job.files_going || keeps == EngineKeeps::Nothing {
+                    self.launcher.lock_for_files(&game, keeps)
+                } else {
+                    self.launcher
+                        .copy_before_uninstall(&game, uninstall_copy(job.saves_copy))
+                }
+            }
         };
         match lock {
             Ok(lock) => Ok(Some(Box::new(lock))),
@@ -562,9 +714,19 @@ impl Hooks for DaemonHooks {
     }
 }
 
-/// The queue's news: `install.changed`, `library.changed` when a job ended done, and the
-/// queue's file.
+/// The folder the owner's engine last named, when it is a local absolute folder that is
+/// not a root and something is still there (never followed: a link there counts too).
+fn left_behind(owner: &Installation) -> Option<String> {
+    let folder = owner.folder.as_deref()?;
+    let usable =
+        asobia_core::launch::usable_dir(&HostPath::new(folder), asobia_platform::host_os());
+    (usable && std::fs::symlink_metadata(folder).is_ok()).then(|| folder.to_owned())
+}
+
+/// The queue's news: `install.changed`, `library.changed` when a job ended done (or its
+/// engine let the game go), and the queue's file.
 struct BusSink {
+    library: Arc<Library>,
     events: Arc<OnceLock<EventBus>>,
     data_dir: PathBuf,
     log: Arc<Log>,
@@ -575,11 +737,15 @@ struct BusSink {
 }
 
 impl Sink for BusSink {
-    fn changed(&self, job: &Job) {
+    fn changed(&self, job: &Job, files_unfinished: bool) {
         let Some(bus) = self.events.get() else {
             return;
         };
-        let _ = bus.emit::<InstallChangedEvent>(wire(job));
+        let _ = bus.emit::<InstallChangedEvent>(wire(
+            job,
+            start_later(&self.library, job),
+            files_unfinished,
+        ));
         match job.phase {
             // Who installed the game changed: the window lists again.
             Phase::Done => {
@@ -587,11 +753,17 @@ impl Sink for BusSink {
                     .line(&format!("install: a job done ({})", verb_word(job.verb)));
                 let _ = bus.emit::<LibraryChangedEvent>(LibraryChanged {});
             }
-            Phase::Failed => self.log.line(&format!(
-                "install: a job failed ({}): {}",
-                verb_word(job.verb),
-                job.failure.as_ref().map_or("?", |f| f.kind.as_str())
-            )),
+            Phase::Failed => {
+                self.log.line(&format!(
+                    "install: a job failed ({}): {}",
+                    verb_word(job.verb),
+                    job.failure.as_ref().map_or("?", |f| f.kind.as_str())
+                ));
+                // Its engine let the game go all the same (files left): its owner went.
+                if job.failure.as_ref().is_some_and(|f| f.gone) {
+                    let _ = bus.emit::<LibraryChangedEvent>(LibraryChanged {});
+                }
+            }
             _ => {}
         }
     }
@@ -629,6 +801,7 @@ mod tests {
             asobia_install::kinds::NOT_OWNED,
             asobia_install::kinds::NETWORK_OFF,
             asobia_install::kinds::FILES_LEFT,
+            asobia_install::kinds::NOT_INSTALLED,
         ] {
             assert_eq!(failure_error(&Failure::new(kind, false)).kind, kind);
         }

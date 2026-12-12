@@ -2858,7 +2858,8 @@ impl qobject::Backend {
     /// that fails is tried again a few times; if it never works, the news go through over
     /// what was known instead of waiting forever.
     fn list_jobs(mut self: Pin<&mut Self>, link: &Link) {
-        let asked = self.as_mut().rust_mut().jobs.ask();
+        let connection = daemon_link::connection_key(link);
+        let asked = self.as_mut().rust_mut().jobs.ask_on(connection);
         let link = link.clone();
         let qt = self.qt_thread();
         let spawned = std::thread::Builder::new()
@@ -3109,8 +3110,15 @@ impl qobject::Backend {
                     }
                     if events.missed() > 0 {
                         crate::log("daemon events: some were dropped; the states may lag");
-                        // The downloads' end may be among them: their list is read again.
-                        if qt.queue(|this| this.relist_jobs()).is_err() {
+                        // The downloads' end may be among them: their list is read again,
+                        // and so are Epic's accounts (their news may be among them too).
+                        let relisted = qt.queue(|mut this| {
+                            this.as_mut().relist_jobs();
+                            if this.can_epic {
+                                this.epic_refresh();
+                            }
+                        });
+                        if relisted.is_err() {
                             return;
                         }
                     }

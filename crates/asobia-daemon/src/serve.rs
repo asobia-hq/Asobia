@@ -365,7 +365,15 @@ pub fn run_with_parts(
         Arc::new(move || switch.load(std::sync::atomic::Ordering::Acquire))
     };
     let epic = legendary.as_ref().map(|legendary| {
-        let games = crate::epic::games_folder(config.epic_games_dir.as_deref());
+        let vault = config
+            .vault_dir
+            .clone()
+            .unwrap_or_else(|| default_vault_dir(&config.data_dir));
+        let games = crate::epic::games_folder(config.epic_games_dir.as_deref())
+            .filter(|games| crate::epic::games_folder_allowed(games, &[&config.data_dir, &vault]));
+        if games.is_none() {
+            log.line("epic: no folder for new games (none, or inside Asobia's own folders)");
+        }
         engines.push(Arc::new(crate::epic::engine(
             legendary,
             games,

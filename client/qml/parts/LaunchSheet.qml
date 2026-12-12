@@ -166,6 +166,8 @@ ModalDialog {
         case "launch.tracking_lost.no_copy": return qsTrId("launch.error.tracking_lost_no_copy")
         //% "The game closed, but the copy of its saves after it didn't work. Your saves are as the game left them."
         case "launch.post_snapshot_failed": return qsTrId("launch.error.post_snapshot_failed")
+        case "install.files_unfinished": return qsTrId("install.error.files_unfinished")
+        case "install.game_busy": return qsTrId("install.error.game_busy")
         //% "The game's store gave me no way to start it."
         case "launch.no_plan":
         case "launch.unsupported_plan":

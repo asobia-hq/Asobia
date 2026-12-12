@@ -11,6 +11,7 @@
 //! | `<base>` of a Steam copy | never: the daemon puts the app's install folder as Steam's own files say it (the library `libraryfolders.vdf` lists it in, the app's `appmanifest_<id>.acf` and its `installdir`), read by the provider inside the daemon |
 //! | `<root>`, `<base>` of a game added by hand | always (built in: the user's own data) |
 //! | `<base>` of an Epic copy | never: the daemon puts the install folder the game's manifest names now (`Manifests/*.item`), read by the Epic provider inside the daemon through the daemon's host, when that folder is there. Epic has no `<root>` and no `<storeGameId>` |
+//! | `<base>` of a game an install engine of Asobia installed | never from the scan: the launcher puts the folder the engine keeps for it (legendary's `install_path`), when it is local, absolute and not a root (`launch::EngineFiles`, `install/`); with none, the store's own folder, else what needs it is refused |
 //! | `<root>`, `<base>` of any other provider | never, for now |
 //! | Steam Cloud entries (`CloudInfo`) | within the provider's own caps: at most 64 entries of each kind, 16 platforms or transforms each, 1 KiB a text; over a cap, no entries at all (`too_many_entries`, as the provider says it itself) |
 //! | `<storeUserId>` values | digits only, at most 20 |

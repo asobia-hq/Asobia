@@ -118,7 +118,7 @@ fn the_program_signs_in_installs_and_uninstalls() {
         engine.run(&work(Verb::Uninstall), &Ctl::default()),
         Ok(RunEnd::Finished)
     );
-    core.sign_out(&signed.key)
+    core.sign_out(&signed.key, false)
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert!(core.accounts().list().is_empty());
 }

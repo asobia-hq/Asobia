@@ -11,8 +11,9 @@
 //! | `XDG_CONFIG_HOME` | removed | legendary takes it when the first is missing |
 //! | `PYTHONIOENCODING` | `utf-8` | names of games in any language |
 //! | `PYTHONUNBUFFERED` | `1` | progress lines as they come |
-//! | `TEMP`, `TMP` | `tools/legendary/tmp` | where PyInstaller unpacks itself, cleared at start |
+//! | `TEMP`, `TMP` | `tools/legendary/tmp/run-<random>` | a folder of the run's own, where PyInstaller unpacks itself (and anything else of the run's goes): deleted when the run ends, however it ends |
 //! | `PYTHONHOME`, `PYTHONPATH`, `PYTHONSTARTUP`, `LGDRY_WRAPPER`, `LGDRY_WINE_BINARY`, `LGDRY_WINE_PREFIX`, `LGDRY_NO_WINE` | removed | nothing of the user's own Python or launch wrappers reaches it |
+//! | `_MEIPASS2`, `_PYI_APPLICATION_HOME_DIR`, `_PYI_ARCHIVE_FILE`, `_PYI_PARENT_PROCESS_LEVEL`, `_PYI_SPLASH_IPC`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | removed | another PyInstaller program's state, or someone else's certificates, never reach it |
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -80,6 +81,9 @@ pub enum SignInError {
     Cancelled,
     /// Nobody signed in within the time a sign-in has.
     TimedOut,
+    /// A sign-in again of a row that is signed in: sign it out first. legendary's `auth`
+    /// would test the sign-in there and, finding it stale, let any account in over it.
+    AlreadySignedIn,
     /// Epic's servers did not answer.
     Unreachable,
     /// It did not work for another reason.
@@ -91,7 +95,9 @@ pub enum SignInError {
     /// A download, an update or another run of this account is on its way.
     Busy,
     /// Signed in again as another Epic account than the one of this row (its games would
-    /// pass to it): refused, and that sign-in forgotten.
+    /// pass to it): refused, and that sign-in forgotten. An account counts as the row's
+    /// when it has the row's name, or, under another name (renamed, or a row without a
+    /// name), when it owns every game the row installed.
     OtherAccount,
 }
 
@@ -240,8 +246,13 @@ impl Legendary {
                 probe
             }
         };
-        let temp = self.tool.temp_dir();
+        // A TEMP of the run's own: what it unpacks or leaves there goes with it.
+        let temp = self
+            .tool
+            .temp_dir()
+            .join(format!("run-{}", AccountKey::random().as_str()));
         let _ = std::fs::create_dir_all(&temp);
+        let _temp = RunTemp(&temp);
         let profile = command.profile();
         let call = Call {
             program,
@@ -255,7 +266,7 @@ impl Legendary {
             self.spawner.as_ref(),
             &call,
             &profile,
-            command.stdout_is_secret(),
+            command.stdout_parsed_only(),
             on_line,
             stop,
         );
@@ -299,13 +310,24 @@ impl Legendary {
         if !new && before.is_none() {
             return Err(SignInError::Failed);
         }
-        // A sign-in again of an account that is signed in keeps its sign-in on failure.
-        let had_sign_in = self.accounts.signed_in(&key);
-        self.accounts.prepare(&key).map_err(|_| SignInError::Io)?;
+        // A sign-in again is for a row that is signed out: over a sign-in that is there,
+        // legendary would test it and, finding it stale, let any account in.
+        if !new && self.accounts.signed_in(&key) {
+            return Err(SignInError::AlreadySignedIn);
+        }
+        // A new account's folder carries the mark that its missing list is "no games".
+        let prepared = if new {
+            self.accounts.prepare_new(&key)
+        } else {
+            self.accounts.prepare(&key)
+        };
+        prepared.map_err(|_| SignInError::Io)?;
+        // What is not kept goes: a new folder whole; in a row (signed out before), the
+        // sign-in legendary left there, whoever it is.
         let undo = |e: SignInError| {
             if new {
                 self.remove_new_folder(&key);
-            } else if !had_sign_in {
+            } else {
                 let _ = self.accounts.forget_credentials(&key);
             }
             Err(e)
@@ -351,35 +373,52 @@ impl Legendary {
         if stop() {
             return undo(SignInError::Cancelled);
         }
-        // Signed in again as another Epic account: that account's games would pass to it.
-        if let (Some(before), Some(name)) = (&before, &name)
-            && before.name.as_ref().is_some_and(|old| old != name)
+        // Without the name nobody can tell which account signed in: not kept.
+        let Some(name) = name else {
+            return undo(SignInError::Failed);
+        };
+        let mut listing = None;
+        // A row signed in again under another name (or a row without one): the row's
+        // games would pass to this account. The same account renamed still owns every
+        // game the row installed; any other is refused.
+        if let Some(before) = &before
+            && before.name.as_deref() != Some(name.as_str())
         {
-            return undo(SignInError::OtherAccount);
+            let listed = self.list_games(&key, stop);
+            if stop() {
+                return undo(SignInError::Cancelled);
+            }
+            let Some(listed) = listed else {
+                return undo(SignInError::Failed);
+            };
+            let same = self.accounts.installed(&key).is_some_and(|games| {
+                !games.is_empty() && games.iter().all(|g| listed.apps.contains(g))
+            });
+            if !same {
+                return undo(SignInError::OtherAccount);
+            }
+            listing = Some(listed);
         }
         if new
-            && let Some(name) = &name
             && let Some(old) = self
                 .accounts
                 .list()
                 .into_iter()
-                .find(|a| a.key != key && a.name.as_ref() == Some(name))
+                .find(|a| a.key != key && a.name.as_deref() == Some(name.as_str()))
         {
-            return self.found_again(&key, old, name);
+            return self.found_again(&key, old, &name);
         }
-        let games = self
-            .run_held(Some(&key), &Command::List, &mut |_| {}, stop)
-            .ok()
-            .filter(|ran| ran.code == 0)
-            .and_then(|ran| output::games_listed(&ran.stdout));
+        let listing = match listing {
+            Some(listing) => Some(listing),
+            None => self.list_games(&key, stop),
+        };
         if stop() {
             return undo(SignInError::Cancelled);
         }
+        let games = listing.map(|l| l.games);
         let account = Account {
             key: key.clone(),
-            name: name
-                .clone()
-                .or_else(|| before.as_ref().and_then(|a| a.name.clone())),
+            name: Some(name),
             games: games.or_else(|| before.as_ref().and_then(|a| a.games)),
             added: before.as_ref().map_or_else(now, |a| a.added),
         };
@@ -395,6 +434,14 @@ impl Legendary {
             games: kept_games,
             already: false,
         })
+    }
+
+    /// `list --json` of an account the caller holds: how many games it owns, and which.
+    fn list_games(&self, key: &AccountKey, stop: &dyn Fn() -> bool) -> Option<output::Listing> {
+        self.run_held(Some(key), &Command::List, &mut |_| {}, stop)
+            .ok()
+            .filter(|ran| ran.code == 0)
+            .and_then(|ran| output::listing(&ran.stdout))
     }
 
     /// A new sign-in of an account that is in the list already (`old`): signed in, the
@@ -441,8 +488,10 @@ impl Legendary {
     /// Signs an account out: legendary forgets its tokens (`auth --delete`), and Asobia
     /// deletes the token file if it stayed. An account with games legendary installed
     /// stays in the list, signed out (its games keep their owner), and so does one whose
-    /// list of installed games cannot be read; any other goes with its folder.
-    pub fn sign_out(&self, key: &AccountKey) -> Result<(), SignOutError> {
+    /// list of installed games cannot be read, and any account while `keep` (a download
+    /// of the store is on its way: legendary's data to go on with may be in the folder);
+    /// any other goes with its folder.
+    pub fn sign_out(&self, key: &AccountKey, keep: bool) -> Result<(), SignOutError> {
         if self.accounts.get(key).is_none() {
             return Err(SignOutError::Unknown);
         }
@@ -453,10 +502,11 @@ impl Legendary {
         self.accounts
             .forget_credentials(key)
             .map_err(|_| SignOutError::Io)?;
-        if self
-            .accounts
-            .installed(key)
-            .is_some_and(|games| games.is_empty())
+        if !keep
+            && self
+                .accounts
+                .installed(key)
+                .is_some_and(|games| games.is_empty())
         {
             self.accounts.remove(key).map_err(|_| SignOutError::Io)?;
         }
@@ -565,6 +615,23 @@ impl Drop for Hold<'_> {
     }
 }
 
+/// The run's own TEMP folder; deleted when the run ended. legendary's processes were just
+/// ended and may still hold files there for a moment: tried for up to two seconds.
+struct RunTemp<'a>(&'a Path);
+
+impl Drop for RunTemp<'_> {
+    fn drop(&mut self) {
+        for _ in 0..20 {
+            match std::fs::remove_dir_all(self.0) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                _ => return,
+            }
+        }
+    }
+}
+
 /// The environment changes of a run; see the module docs.
 pub fn environment(folder: &Path, temp: &Path) -> Vec<(OsString, Option<OsString>)> {
     let set = |k: &str, v: OsString| (OsString::from(k), Some(v));
@@ -583,6 +650,15 @@ pub fn environment(folder: &Path, temp: &Path) -> Vec<(OsString, Option<OsString
         drop("LGDRY_WINE_BINARY"),
         drop("LGDRY_WINE_PREFIX"),
         drop("LGDRY_NO_WINE"),
+        drop("_MEIPASS2"),
+        drop("_PYI_APPLICATION_HOME_DIR"),
+        drop("_PYI_ARCHIVE_FILE"),
+        drop("_PYI_PARENT_PROCESS_LEVEL"),
+        drop("_PYI_SPLASH_IPC"),
+        drop("SSL_CERT_FILE"),
+        drop("SSL_CERT_DIR"),
+        drop("REQUESTS_CA_BUNDLE"),
+        drop("CURL_CA_BUNDLE"),
     ]
 }
 

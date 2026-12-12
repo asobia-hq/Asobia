@@ -15,7 +15,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use asobia_api::CopyRecord;
+use asobia_api::{CopyRecord, HostPath};
 use asobia_launch_host::{GameSaves, LastRestore, SaveHome};
 use asobia_provider_manual::games_file::{GAMES_FILE, GamesFile};
 use asobia_saves::{Anchor, Exclusion, GameInfo, GameKey, Placeholders, SaveRule, Var};
@@ -81,6 +81,38 @@ impl DaemonHome {
             vault_dir: vault_dir.to_path_buf(),
             places,
         }
+    }
+}
+
+impl DaemonHome {
+    /// For a game an install engine of Asobia installed: `<base>` is the engine's folder
+    /// (`folder`, when it is a local absolute one), whatever copy the store's files have.
+    /// With that folder known, a `<root>` the store's files do not give stays "not on this
+    /// computer", as for a game the store's own launcher installed (Epic has none: a
+    /// `<root>` rule of an Epic game is never a save there). With the folder unknown, a
+    /// `<base>` or `<root>` without a folder is "cannot be found right now" (its rules are
+    /// a failure: the copy says it is incomplete), never "not on this computer", which
+    /// would let a copy without them pass for complete.
+    pub fn engine_installed(mut self, folder: Option<&HostPath>) -> Self {
+        let os = asobia_platform::host_os();
+        let base_set = folder
+            .filter(|d| d.is_local_absolute(os))
+            .is_some_and(|dir| {
+                self.places
+                    .set_folder(Anchor::Base, PathBuf::from(dir.as_str()))
+                    .is_ok()
+            });
+        let gaps: &[Anchor] = if base_set {
+            &[]
+        } else {
+            &[Anchor::Base, Anchor::Root]
+        };
+        for &anchor in gaps {
+            if self.places.folder(anchor).is_none() {
+                self.places.set_unavailable(anchor);
+            }
+        }
+        self
     }
 }
 
@@ -349,5 +381,88 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         fs::write(dir.path().join(DEVICE_FILE), "{").unwrap();
         assert!(device_id(dir.path()).unwrap_err().contains("damaged"));
+    }
+
+    /// A game an engine of Asobia installed: `<base>` is the engine's folder even when the
+    /// store's files have no copy of it; with no folder, a `<base>` or `<root>` rule is a
+    /// gap (the copy says it is incomplete). Before, with no copy, `<base>` was "not on
+    /// this computer": a copy with none of those saves looked complete.
+    #[test]
+    fn rt2_an_engines_game_has_its_base_or_a_gap() {
+        use asobia_saves::StdFs;
+        use asobia_saves::scan::{ScanOptions, scan};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap();
+        let game_dir = dir.path().join("Game");
+        fs::create_dir_all(game_dir.join("Saved")).unwrap();
+        fs::write(game_dir.join("Saved/slot1.sav"), "forty hours").unwrap();
+        let rules = [
+            SaveRule::parse("<base>/Saved").unwrap(),
+            SaveRule::parse("<home>/asobia-rt2-no-such-folder-5c1e").unwrap(),
+        ];
+        let home = || {
+            DaemonHome::new(
+                store.clone(),
+                dir.path(),
+                &dir.path().join("vault"),
+                None,
+                &PlaceholderValues::default(),
+            )
+        };
+        let options = ScanOptions::default();
+        let folder = HostPath::new(game_dir.to_str().unwrap());
+        let at = scan(
+            &StdFs,
+            home().engine_installed(Some(&folder)).places(),
+            &rules,
+            &options,
+        );
+        assert_eq!(at.files.len(), 1);
+        assert!(at.looks_complete());
+        let unknown = scan(
+            &StdFs,
+            home().engine_installed(None).places(),
+            &rules,
+            &options,
+        );
+        assert!(unknown.files.is_empty());
+        assert!(!unknown.looks_complete(), "a gap, never \"no saves\"");
+        store.close().unwrap();
+    }
+
+    /// With the engine's folder known, a `<root>` rule (Epic games have no `<root>`) is
+    /// "not on this computer", as for the same game installed by Epic's own launcher: the
+    /// copy is complete. Before, every `<root>` rule made every copy incomplete for ever
+    /// (and a required copy before an uninstall failed every time).
+    #[test]
+    fn rt3_a_root_rule_is_no_gap_when_the_engines_folder_is_known() {
+        use asobia_saves::StdFs;
+        use asobia_saves::scan::{ScanOptions, scan};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("asobia.db")).unwrap();
+        let game_dir = dir.path().join("Game");
+        fs::create_dir_all(game_dir.join("Saved")).unwrap();
+        fs::write(game_dir.join("Saved/slot1.sav"), "forty hours").unwrap();
+        let rules = [
+            SaveRule::parse("<base>/Saved").unwrap(),
+            SaveRule::parse("<root>/userdata/remote").unwrap(),
+        ];
+        let home = DaemonHome::new(
+            store.clone(),
+            dir.path(),
+            &dir.path().join("vault"),
+            None,
+            &PlaceholderValues::default(),
+        );
+        let folder = HostPath::new(game_dir.to_str().unwrap());
+        let found = scan(
+            &StdFs,
+            home.engine_installed(Some(&folder)).places(),
+            &rules,
+            &ScanOptions::default(),
+        );
+        assert_eq!(found.files.len(), 1);
+        assert!(found.looks_complete(), "{:?}", found.skipped);
+        store.close().unwrap();
     }
 }

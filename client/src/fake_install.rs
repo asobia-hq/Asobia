@@ -25,8 +25,9 @@ use std::thread;
 use std::time::Duration;
 
 use asobia_install::{
-    Added, Failure, FakeEngine, FakeGame, Guard, Hooks, InstallEngine, Job, NotStoppable, Phase,
-    Queue, Refused, Request, Saved, SavesCopy, Scheduler, Sink, Stage, Target, Timing, Verb, kinds,
+    Added, Failure, FakeEngine, FakeGame, Guard, Hooks, InstallEngine, Installation, Job,
+    NotStoppable, Phase, Queue, Refused, Request, Saved, SavesCopy, Scheduler, Sink, Stage, Target,
+    Timing, Verb, kinds,
 };
 use asobia_rpc::error::codes;
 use asobia_rpc::methods::GameId;
@@ -275,7 +276,12 @@ impl FakeInstalls {
     pub fn list(&self, bus: &EventBus) -> InstallsListResult {
         let state_seq = bus.state_seq();
         InstallsListResult {
-            jobs: self.scheduler.jobs().iter().map(wire).collect(),
+            jobs: self
+                .scheduler
+                .jobs_and_marks()
+                .iter()
+                .map(|(job, unfinished)| wire(job, *unfinished))
+                .collect(),
             state_seq,
         }
     }
@@ -345,7 +351,7 @@ struct FakeHooks {
 }
 
 impl Hooks for FakeHooks {
-    fn before(&self, job: &Job) -> Result<Option<Guard>, Failure> {
+    fn before(&self, job: &Job, _owner: Option<&Installation>) -> Result<Option<Guard>, Failure> {
         if job.verb != Verb::Uninstall && !(self.downloads_on)() {
             return Err(Failure::new(kinds::NETWORK_OFF, true));
         }
@@ -366,7 +372,7 @@ struct BusSink {
 }
 
 impl Sink for BusSink {
-    fn changed(&self, job: &Job) {
+    fn changed(&self, job: &Job, files_unfinished: bool) {
         // Counted before the news goes out: a window that lists on it sees the new version.
         if job.phase == Phase::Done && matches!(job.verb, Verb::Install | Verb::Uninstall) {
             self.changes.fetch_add(1, Ordering::AcqRel);
@@ -374,7 +380,7 @@ impl Sink for BusSink {
         let Some(bus) = self.events.get() else {
             return;
         };
-        let _ = bus.emit::<InstallChangedEvent>(wire(job));
+        let _ = bus.emit::<InstallChangedEvent>(wire(job, files_unfinished));
         if job.phase == Phase::Done {
             let _ = bus.emit::<LibraryChangedEvent>(LibraryChanged {});
         }
@@ -383,7 +389,7 @@ impl Sink for BusSink {
     fn save(&self, _saved: &Saved) {}
 }
 
-fn wire(job: &Job) -> InstallJob {
+fn wire(job: &Job, files_unfinished: bool) -> InstallJob {
     InstallJob {
         job: JobId(job.id.0.clone()),
         game: GameId(job.game.clone()),
@@ -419,6 +425,8 @@ fn wire(job: &Job) -> InstallJob {
             RpcError::new(code)
         }),
         files_going: job.files_going && job.is_active(),
+        start_later: false,
+        files_unfinished,
     }
 }
 
@@ -457,7 +465,7 @@ mod tests {
         let failed = installs
             .scheduler
             .job(&asobia_install::JobId(repair.0))
-            .map(|j| wire(&j));
+            .map(|j| wire(&j, false));
         assert_eq!(
             failed.and_then(|j| j.error).map(|e| e.kind),
             Some("install.unreachable".to_owned())

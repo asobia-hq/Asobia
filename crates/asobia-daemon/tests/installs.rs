@@ -22,7 +22,7 @@ use asobia_core::launch::{Clock, PortError, Processes, Sample, Timings, Tracker,
 use asobia_daemon::{
     Config, EpicRuns, LaunchWorld, NoQuiet, Outcome, Outside, SteamRuns, run_with_installs,
 };
-use asobia_install::{FakeEngine, InstallEngine, Verb};
+use asobia_install::{Failure, FakeEngine, FakeGame, InstallEngine, Verb};
 use asobia_net::{Fetch, HttpsUrl, NetError};
 use asobia_platform::channel::{ChannelName, Stream};
 use asobia_platform::opener::{Opener, StoreLink};
@@ -239,10 +239,12 @@ impl Clock for FastClock {
 }
 
 /// A game that runs from its "start" until `exit`; records the step, starts nothing.
+/// `outside`: a program runs from the folder of every game (one the player started).
 #[derive(Clone, Default)]
 struct FakePlay {
     running: Arc<AtomicBool>,
     steps: Arc<Mutex<Vec<LaunchStep>>>,
+    outside: Arc<AtomicBool>,
 }
 
 impl FakePlay {
@@ -266,7 +268,7 @@ impl FakePlay {
 
 impl Processes for FakePlay {
     fn running_in(&mut self, _watch: &Watch) -> Result<bool, PortError> {
-        Ok(false)
+        Ok(self.outside.load(Ordering::SeqCst))
     }
 
     fn start(&mut self, step: &LaunchStep, _watch: &Watch) -> Result<Box<dyn Tracker>, PortError> {
@@ -314,8 +316,17 @@ fn stop(daemon: Daemon) {
     assert_eq!(daemon.1.join().unwrap(), Outcome::Stopped);
 }
 
-fn fake_engine() -> Arc<FakeEngine> {
-    Arc::new(FakeEngine::new("fake", &["epic"]).with_tick(Duration::from_millis(1)))
+/// Where the fake engine says the games it installed are (`<root>/Games/<external id>`).
+fn games_dir(s: &Setup) -> PathBuf {
+    s.data.parent().unwrap().join("Games")
+}
+
+fn fake_engine(s: &Setup) -> Arc<FakeEngine> {
+    Arc::new(
+        FakeEngine::new("fake", &["epic"])
+            .with_tick(Duration::from_millis(1))
+            .with_games_dir(&games_dir(s)),
+    )
 }
 
 fn connect(s: &Setup) -> (Client, EventStream) {
@@ -445,7 +456,7 @@ impl Heard {
 #[test]
 fn download_of_an_epic_game_is_a_job_of_the_queue_that_ends_with_its_owner() {
     let s = setup("download");
-    let engine = fake_engine();
+    let engine = fake_engine(&s);
     engine.hold(EPIC_APP, 3);
     let daemon = start(&s, &engine);
     let (client, events) = connect(&s);
@@ -508,7 +519,7 @@ fn download_of_an_epic_game_is_a_job_of_the_queue_that_ends_with_its_owner() {
 #[test]
 fn steam_games_still_open_steams_own_download() {
     let s = setup("steam");
-    let engine = fake_engine();
+    let engine = fake_engine(&s);
     let daemon = start(&s, &engine);
     let (client, _events) = connect(&s);
     assert_eq!(install(&client, "steam-70").unwrap(), None, "no job");
@@ -532,7 +543,7 @@ fn steam_games_still_open_steams_own_download() {
 #[test]
 fn only_what_an_engine_of_asobia_installed_is_updated_repaired_or_removed() {
     let s = setup("owner");
-    let engine = fake_engine();
+    let engine = fake_engine(&s);
     let daemon = start(&s, &engine);
     let (client, events) = connect(&s);
     for result in [
@@ -647,7 +658,7 @@ fn an_uninstall_makes_a_copy_of_the_saves_before_the_files_go() {
 #[test]
 fn a_running_game_holds_every_download_and_its_end_lets_them_go_on() {
     let s = setup("play");
-    let engine = fake_engine();
+    let engine = fake_engine(&s);
     let daemon = start(&s, &engine);
     let (client, events) = connect(&s);
     let mut heard = Heard::default();
@@ -679,7 +690,7 @@ fn a_running_game_holds_every_download_and_its_end_lets_them_go_on() {
 #[test]
 fn pause_resume_and_cancel_and_a_restart_goes_on_from_the_bytes() {
     let s = setup("pause");
-    let engine = fake_engine();
+    let engine = fake_engine(&s);
     engine.hold(EPIC_APP, 4);
     let daemon = start(&s, &engine);
     let (client, events) = connect(&s);
@@ -714,7 +725,7 @@ fn pause_resume_and_cancel_and_a_restart_goes_on_from_the_bytes() {
         "{file}"
     );
 
-    let next = fake_engine();
+    let next = fake_engine(&s);
     let daemon = start(&s, &next);
     let (client, _events) = connect(&s);
     // It may end before the window connects: the queue says how it ended.
@@ -761,6 +772,69 @@ fn launch(client: &Client, id: &str) -> Result<JobId, CallError> {
         .map(|t| t.job)
 }
 
+/// Q9: an update whose engine failed before it touched a file (here the network switch
+/// off) leaves the game playable; one that failed on the way does not.
+#[test]
+fn rt2_an_update_that_fails_at_once_leaves_the_game_playable() {
+    let s = setup("untouched");
+    let fails = |failure: Failure| FakeGame {
+        fail: Some((0, failure)),
+        ..FakeGame::default()
+    };
+    let engine = Arc::new(
+        FakeEngine::new("fake", &["epic", "steam"])
+            .with_tick(Duration::from_millis(1))
+            .with_game("10", fails(Failure::untouched("install.network_off", true))),
+    );
+    own_steam_ten(&s);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    let mut heard = Heard::default();
+    let update = client
+        .call::<GameUpdate>(&game("steam-10"))
+        .unwrap()
+        .job
+        .unwrap();
+    heard.wait_state(&events, &update, InstallPhase::Failed);
+    launch(&client, "steam-10").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listed(&client, "steam-10").state != PlayState::Running {
+        assert!(Instant::now() < deadline, "the game never ran");
+        thread::sleep(Duration::from_millis(20));
+    }
+    s.game.exit();
+    while listed(&client, "steam-10").state != PlayState::Idle {
+        assert!(Instant::now() < deadline, "the game never ended");
+        thread::sleep(Duration::from_millis(20));
+    }
+    client.close();
+    stop(daemon);
+
+    // A failure on the way may have changed files: no launch until a check of them.
+    let s = setup("touched");
+    let engine = Arc::new(
+        FakeEngine::new("fake", &["epic", "steam"])
+            .with_tick(Duration::from_millis(1))
+            .with_game("10", fails(Failure::new("install.unreachable", true))),
+    );
+    own_steam_ten(&s);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    let mut heard = Heard::default();
+    let update = client
+        .call::<GameUpdate>(&game("steam-10"))
+        .unwrap()
+        .job
+        .unwrap();
+    heard.wait_state(&events, &update, InstallPhase::Failed);
+    assert_eq!(
+        error_kind(launch(&client, "steam-10")),
+        "install.files_unfinished"
+    );
+    client.close();
+    stop(daemon);
+}
+
 #[test]
 fn a_game_is_not_launched_while_asobia_changes_its_files_and_others_hold_at_once() {
     let s = setup("busy");
@@ -798,6 +872,18 @@ fn a_game_is_not_launched_while_asobia_changes_its_files_and_others_hold_at_once
     assert!(asobia_launch_host::take_game_lock(&s.data, &key).is_err());
     client.call::<InstallsCancel>(&job_ref(&repair)).unwrap();
     heard.wait_state(&events, &repair, InstallPhase::Cancelled);
+    // Cancelled half way, its files are not to be trusted until a check of them finishes.
+    assert_eq!(
+        error_kind(launch(&client, "steam-10")),
+        "install.files_unfinished"
+    );
+    engine.release("10");
+    let again = client
+        .call::<GameRepair>(&game("steam-10"))
+        .unwrap()
+        .job
+        .unwrap();
+    heard.wait_state(&events, &again, InstallPhase::Done);
 
     // A running download of another game is held the moment a launch starts.
     let download = install(&client, &s.epic).unwrap().unwrap();
@@ -890,7 +976,7 @@ fn a_queue_file_of_a_newer_asobia_is_kept_and_no_job_is_taken() {
     let s = setup("newer");
     let newer = r#"{"version":7,"owners":"not this version's shape"}"#;
     write(&s.data.join("installs.json"), newer);
-    let engine = fake_engine();
+    let engine = fake_engine(&s);
     let daemon = start(&s, &engine);
     let (client, _events) = connect(&s);
     assert_eq!(
@@ -903,4 +989,244 @@ fn a_queue_file_of_a_newer_asobia_is_kept_and_no_job_is_taken() {
         newer
     );
     assert!(engine.calls().is_empty());
+}
+
+// ----- after the red team of the Epic library (12.12.2026) ------------------------------
+
+/// "Fake Epic" as if the fake engine had installed it (to `<root>/Games/FakeEpicApp`).
+fn own_epic(s: &Setup) -> Arc<FakeEngine> {
+    write(
+        &s.data.join("installs.json"),
+        format!(
+            r#"{{"version":1,"jobs":[],"owners":[{{"game":"{}",
+            "target":{{"provider":"epic","external_id":"{EPIC_APP}"}},"engine":"fake"}}]}}"#,
+            s.epic
+        ),
+    );
+    fake_engine(s)
+}
+
+fn wait_end(heard: &mut Heard, events: &EventStream, job: &JobId) -> InstallPhase {
+    heard.until(events, "the end", |h| {
+        matches!(
+            h.state_of(job),
+            Some(InstallPhase::Done | InstallPhase::Failed)
+        )
+    });
+    heard.state_of(job).unwrap()
+}
+
+/// A `required` uninstall of a game an engine installed copies the saves in the folder
+/// the engine installed it to (`<base>`). Before, Epic's `<base>` came only from Epic's
+/// own launcher, a game legendary installed had none, the rule counted as "no saves", and
+/// the files went with no copy.
+#[test]
+fn rt_a_required_uninstall_copies_the_saves_in_the_folder_the_engine_installed_to() {
+    let s = setup("rtbase");
+    let folder = games_dir(&s).join(EPIC_APP);
+    write(&folder.join("Saved/SaveGames/slot1.sav"), "forty hours");
+    add_rules(
+        &s,
+        &s.epic,
+        "Fake Epic",
+        &[
+            "<base>/Saved/SaveGames",
+            "<home>/asobia-rt-no-such-folder-7f3a91",
+        ],
+    );
+    let engine = own_epic(&s);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    assert_eq!(
+        listed(&client, &s.epic).installed_by.as_deref(),
+        Some("fake")
+    );
+    let mut heard = Heard::default();
+    let job = uninstall(&client, &s.epic, PreSnapshotPolicy::Required)
+        .unwrap()
+        .unwrap();
+    let end = wait_end(&mut heard, &events, &job);
+    let copies = client
+        .call::<SavesList>(&game(&s.epic))
+        .unwrap()
+        .snapshots
+        .len();
+    let removed = engine.calls().iter().any(|c| c.verb == Verb::Uninstall);
+    assert!(
+        copies == 1 || !removed,
+        "required: a complete copy, or no uninstall; ended {end:?}, copies {copies}, the engine removed the files: {removed}"
+    );
+    assert_eq!((end, copies), (InstallPhase::Done, 1));
+    stop(daemon);
+}
+
+/// An engine that does not say where a game it installed is: nobody can tell whether a
+/// program runs from it, so what would change its files is refused, never done blind.
+#[test]
+fn a_game_whose_folder_nobody_knows_is_not_touched() {
+    let s = setup("nofolder");
+    write(
+        &s.data.join("installs.json"),
+        format!(
+            r#"{{"version":1,"jobs":[],"owners":[{{"game":"{}",
+            "target":{{"provider":"epic","external_id":"{EPIC_APP}"}},"engine":"fake"}}]}}"#,
+            s.epic
+        ),
+    );
+    let engine = Arc::new(FakeEngine::new("fake", &["epic"]).with_tick(Duration::from_millis(1)));
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    assert_eq!(
+        error_kind(uninstall(&client, &s.epic, PreSnapshotPolicy::Skip)),
+        "saves.game_busy"
+    );
+    // An update's job fails at its start: the game's folder is not known.
+    let mut heard = Heard::default();
+    let update = client
+        .call::<GameUpdate>(&game(&s.epic))
+        .unwrap()
+        .job
+        .unwrap();
+    assert_eq!(wait_end(&mut heard, &events, &update), InstallPhase::Failed);
+    assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    stop(daemon);
+}
+
+/// An uninstall, an update or a repair is refused while a program runs from the game's
+/// folder, also for a game an engine installed (its folder as the engine says it). Before,
+/// an Epic game legendary installed had no folder, so nothing was checked.
+#[test]
+fn rt_an_uninstall_is_refused_while_a_program_runs_from_the_games_folder() {
+    let s = setup("rtrun");
+    add_rules(&s, "steam-10", "Fake Ten", &["<base>/saves"]);
+    write(
+        &s.data.join("installs.json"),
+        format!(
+            r#"{{"version":1,"jobs":[],"owners":[{{"game":"steam-10","target":{{"provider":"steam","external_id":"10"}},"engine":"fake"}},
+        {{"game":"{}","target":{{"provider":"epic","external_id":"{EPIC_APP}"}},"engine":"fake"}}]}}"#,
+            s.epic
+        ),
+    );
+    let engine = Arc::new(
+        FakeEngine::new("fake", &["epic", "steam"])
+            .with_tick(Duration::from_millis(1))
+            .with_games_dir(&games_dir(&s)),
+    );
+    s.game.outside.store(true, Ordering::SeqCst);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    assert_eq!(
+        error_kind(uninstall(&client, "steam-10", PreSnapshotPolicy::Required)),
+        "saves.game_running"
+    );
+    let result = uninstall(&client, &s.epic, PreSnapshotPolicy::Skip);
+    if let Ok(Some(job)) = &result {
+        let mut heard = Heard::default();
+        let end = wait_end(&mut heard, &events, job);
+        let removed = engine.calls().iter().any(|c| c.verb == Verb::Uninstall);
+        panic!(
+            "the uninstall was taken under a running game: ended {end:?}, engine removed the files: {removed}"
+        );
+    }
+    assert_eq!(error_kind(result), "saves.game_running");
+    // An update's job checks it too, before the engine starts.
+    let mut heard = Heard::default();
+    let update = client
+        .call::<GameUpdate>(&game(&s.epic))
+        .unwrap()
+        .job
+        .unwrap();
+    assert_eq!(wait_end(&mut heard, &events, &update), InstallPhase::Failed);
+    let failed = heard.jobs.iter().rev().find(|j| j.job == update).unwrap();
+    assert_eq!(
+        failed.error.as_ref().map(|e| e.kind.as_str()),
+        Some("saves.game_running")
+    );
+    assert!(engine.calls().is_empty(), "{:?}", engine.calls());
+    stop(daemon);
+}
+
+/// A game an engine of Asobia installed and still has is not downloaded again, by a
+/// stale window, a second one or the CLI. Before, the call was taken and the installed
+/// game's files rewritten with neither the launch lock nor the launch gate.
+#[test]
+fn rt_a_game_asobia_installed_is_not_downloaded_again() {
+    let s = setup("rt-again");
+    let engine = fake_engine(&s);
+    let daemon = start(&s, &engine);
+    let (client, events) = connect(&s);
+    let mut heard = Heard::default();
+    let job = install(&client, &s.epic).unwrap().unwrap();
+    heard.wait_state(&events, &job, InstallPhase::Done);
+    let shown = listed(&client, &s.epic);
+    assert!(shown.installed, "the window shows it installed");
+    assert_eq!(shown.installed_by.as_deref(), Some("fake"));
+    engine.hold(EPIC_APP, 3);
+    let again = install(&client, &s.epic);
+    let calls = engine.calls().len();
+    assert!(
+        matches!(&again, Err(CallError::Rpc(e)) if e.kind == "library.not_installable"),
+        "an installed game was queued for download again: {again:?}, engine runs: {calls}"
+    );
+    stop(daemon);
+}
+
+/// A download held for a game keeps the daemon after the game ended until it ran, with no
+/// window and a short linger. Before, nothing counted as busy in the half second before
+/// the watch let the job go on, and the daemon could stop with the job held in its file.
+#[test]
+fn rt_a_held_download_keeps_the_daemon_after_the_game_ends() {
+    for round in 0..3 {
+        let mut s = setup(&format!("rt-idle{round}"));
+        s.config.linger = Duration::from_millis(100);
+        let engine = fake_engine(&s);
+        let daemon = start(&s, &engine);
+        let (client, events) = connect(&s);
+        let mut heard = Heard::default();
+        launch(&client, "steam-10").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while listed(&client, "steam-10").state != PlayState::Running {
+            assert!(Instant::now() < deadline, "the game never ran");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let job = install(&client, &s.epic).unwrap().unwrap();
+        heard.wait_state(&events, &job, InstallPhase::Held);
+        client.close();
+        drop(events);
+        thread::sleep(Duration::from_millis(300 + 70 * round));
+        s.game.exit();
+        let outcome = daemon.1.join().unwrap();
+        assert_eq!(outcome, Outcome::Stopped);
+        assert!(
+            !engine.calls().is_empty(),
+            "round {round}: the daemon stopped with the download still held"
+        );
+    }
+}
+
+/// Jobs of the last run whose engine is not there this run fail at the start: they
+/// neither wait "in the queue" for ever nor keep the daemon from stopping.
+#[test]
+fn jobs_of_an_engine_that_is_not_there_fail_at_the_start() {
+    let mut s = setup("orphan");
+    s.config.linger = Duration::from_millis(200);
+    write(
+        &s.data.join("installs.json"),
+        format!(
+            r#"{{"version":1,"jobs":[{{"id":"j","game":"{}","target":{{"provider":"epic","external_id":"{EPIC_APP}"}},
+            "verb":"install","engine":"gone","disk":"D","phase":"queued","order":0}}],"owners":[]}}"#,
+            s.epic
+        ),
+    );
+    let engine = fake_engine(&s);
+    let daemon = start(&s, &engine);
+    let (client, _events) = connect(&s);
+    let queue = client.call::<InstallsList>(&NoParams {}).unwrap();
+    assert_eq!(queue.jobs.len(), 1);
+    assert_eq!(queue.jobs[0].state, InstallPhase::Failed);
+    client.close();
+    // Nothing goes on: the daemon stops by itself once the window went.
+    assert_eq!(daemon.1.join().unwrap(), Outcome::Stopped);
+    let file = std::fs::read_to_string(s.data.join("installs.json")).unwrap();
+    assert!(!file.contains("\"j\""), "{file}");
 }

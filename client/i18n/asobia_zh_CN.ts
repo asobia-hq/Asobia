@@ -2654,5 +2654,41 @@
             <source>Dismiss “%1”</source>
             <translation>移除“%1”</translation>
         </message>
+        <message id="game.install_start_later">
+            <source>I downloaded this game, but I can't start it myself yet. That's coming soon.</source>
+            <translation>这个游戏我已经下载好了，但还不能自己启动它。很快就可以了。</translation>
+        </message>
+        <message id="install.cancelled_update">
+            <source>I stopped updating “%1”. Its files are half done: check them before you play.</source>
+            <translation>我停止了“%1”的更新。它的文件只更新了一半：玩之前请先检查文件。</translation>
+        </message>
+        <message id="install.cancelled_repair">
+            <source>I stopped checking the files of “%1”. Check them again before you play.</source>
+            <translation>我停止了对“%1”文件的检查。玩之前请再检查一次。</translation>
+        </message>
+        <message id="install.error.files_left_in">
+            <source>Some of the files of “%1” stayed in “%2”. Delete them by hand.</source>
+            <translation>“%1”的部分文件留在了“%2”里。请手动删除。</translation>
+        </message>
+        <message id="install.done.start_later">
+            <source>“%1” is downloaded. I can't start it myself yet: that's coming soon.</source>
+            <translation>“%1”下载好了。我还不能自己启动它：很快就可以了。</translation>
+        </message>
+        <message id="install.error.not_installed">
+            <source>I can't find “%1” among the games I downloaded any more, so there's nothing to update. Download it again.</source>
+            <translation>在我下载过的游戏里已经找不到“%1”了，所以没有可更新的。请重新下载。</translation>
+        </message>
+        <message id="install.error.files_unfinished">
+            <source>An update or a check of this game's files stopped half way. Check its files first, then play.</source>
+            <translation>这个游戏文件的更新或检查中途停止了。请先检查它的文件，再开始玩。</translation>
+        </message>
+        <message id="epic.error.already_signed_in">
+            <source>This account is signed in already. To sign in again, sign it out first.</source>
+            <translation>这个账户已经登录了。要重新登录，请先退出它。</translation>
+        </message>
+        <message id="shell.start_later">
+            <source>I can't start “%1” myself yet. That's coming soon.</source>
+            <translation>我还不能自己启动“%1”。很快就可以了。</translation>
+        </message>
     </context>
 </TS>
