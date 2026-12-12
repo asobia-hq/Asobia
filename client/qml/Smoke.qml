@@ -1106,6 +1106,10 @@ Item {
                 overlayWalk.pictures()
             if (smoke.probe === "overlaywalk")
                 overlayWalk.begin(() => smoke.finish())
+            // ASOBIA_PROBE=settingswalk: only the settings page's walk (SmokeSettings.qml, Epic's
+            // sign-in included), for working on it; it finishes the test itself.
+            if (smoke.probe === "settingswalk")
+                settingsWalk.begin()
             if (smoke.probe !== "")
                 return
             if (smoke.fake === "fail" && !smoke.retried) {

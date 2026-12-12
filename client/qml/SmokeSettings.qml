@@ -18,7 +18,9 @@ import Asobia.App
 // row) and switches the words live and back; the keyboard: the list of sections moves with
 // the arrows and scrolls the page, Tab reaches a switch and Space toggles it; the trailer
 // cache: its size, Clear asks first, Esc keeps it, Delete clears it; Epic: the card's Connect,
-// the consent, the card's wait and greeting, Sign out, Cancel and Esc; the narrow layout (one
+// the consent, the card's wait and greeting, Sign out, Cancel and Esc, and the two ways to sign
+// in (Asobia's window, or the browser and a pasted code; a window that cannot open offers the
+// browser way); the narrow layout (one
 // column); Esc and the rail leave the page (the sheet over the screen: SmokeOverlay.qml);
 // twenty openings leave memory flat and the open page renders nothing while it rests.
 //
@@ -26,7 +28,8 @@ import Asobia.App
 // still applies but is not kept); `hostile` sends values of the wrong types (read as the
 // defaults); Epic accounts: `fail` fails the first sign-in (Try again works), `hostile` has an
 // account with a name full of markup. Screenshots (ASOBIA_SMOKE_SHOT): "-settings",
-// "-epic-ask", "-epic-waiting", "-epic-failed", "-epic-connected", "-settings-search",
+// "-epic-ask", "-epic-waiting", "-epic-failed", "-epic-connected", "-epic-code",
+// "-epic-code-bad", "-epic-unavailable", "-settings-search",
 // "-settings-light", "-colour-invalid", "-colour-picker", "-colour-picker-light",
 // "-colour-picker-narrow", "-settings-confirm", "-settings-narrow".
 Item {
@@ -52,6 +55,13 @@ Item {
     property string monthBefore: ""
     // Epic accounts before the walk's own (the hostile daemon has one already).
     property int epicBefore: 0
+    // The only code the fake daemon takes (src/fake_epic.rs, FAKE_CODE).
+    readonly property string fakeCode: "fa4ec0defa4ec0defa4ec0defa4ec0de"
+    // The page the dialog asked to open (its opener is replaced: no browser ever opens), the
+    // opener kept meanwhile, and the account the browser way signed in.
+    property string openedUrl: ""
+    property var keptOpener: null
+    property string browserAccount: ""
 
     Connections {
         target: s.prefs
@@ -122,6 +132,14 @@ Item {
         if (y >= view.contentY + 80 && y + item.height <= view.contentY + view.height - 80)
             return
         view.contentY = Math.max(0, Math.min(y - view.height / 2, view.contentHeight - view.height))
+    }
+    // Presses Tab until `reached()` holds, at most `most` times (the keys are sent at once).
+    function tabTo(reached, most) {
+        for (let i = 0; i < most && !reached(); i++)
+            backend.smokeKey(Qt.Key_Tab, 0)
+    }
+    function epicRows() {
+        return entries().filter(e => e.kind === "epic_account").length
     }
     function railButton(name) {
         const part = shell.navRail.shownParts().find(p => p.name === name)
@@ -390,6 +408,189 @@ Item {
                 smoke.check("epic: the card's Cancel ends its sign-in and adds no account",
                             shell.epicAccounts.phase === "cancelled" && card !== null && card.look !== "waiting"
                             && entries().filter(e => e.kind === "epic_account").length === s.epicBefore)
+                smoke.check("epic: the daemon has both ways to sign in", backend.canEpicWays)
+                shell.epicAccounts.add(null, false, false)
+            },
+            // ---- the two ways to sign in (protocol 1.18; the fake daemon's, src/fake_epic.rs):
+            // the window way's words name Asobia's window, never Epic's or legendary's; "Sign in
+            // with the browser" (by the keyboard) cancels it and starts the browser way; the page
+            // button opens the daemon's page (recorded: no browser opens); a paste without the
+            // code is said under the field, the field is cleared and the sign-in waits on; Epic's
+            // whole page with the code signs in. A window that cannot open offers the browser way,
+            // from the dialog and from the card; the card's own "Sign in with the browser" goes
+            // on in the dialog.
+            300,
+            () => click(shell.epicAccounts.mainButton),
+            () => waitUntil(() => shell.epicAccounts.phase === "waiting", 4000),
+            150,
+            () => {
+                const d = shell.epicAccounts
+                const words = d.progressText.text
+                smoke.check("epic: the window way says to sign in in Asobia's window (" + words + ")",
+                            d.mode === "progress" && words === qsTrId("epic.progress.waiting.body")
+                            && words.indexOf("legendary") < 0)
+                smoke.check("epic: while the window waits, the browser way is offered, with a name",
+                            d.browserButton.visible && d.browserButton.activeFocusOnTab
+                            && d.browserButton.Accessible.name === qsTrId("epic.browser"))
+                // The keyboard's way to it: Tab until it has the focus, then Space.
+                tabTo(() => d.browserButton.activeFocus, 6)
+                smoke.check("epic: Tab reaches Sign in with the browser", d.browserButton.activeFocus)
+                backend.smokeKey(Qt.Key_Space, 0)
+            },
+            () => waitUntil(() => shell.epicAccounts.phase === "waiting_code" && shell.epicAccounts.mode === "code", 6000),
+            150,
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: the browser way waits for the code, with the page to open ("
+                            + d.phase + ", " + d.mode + ")",
+                            d.open && d.mode === "code" && d.phase === "waiting_code"
+                            && d.browserUrl === "https://example.invalid/sign-in")
+                smoke.check("epic: the page button is on and named, the field is named and on the Tab path",
+                            d.pageButton.visible && d.pageButton.enabled
+                            && d.pageButton.Accessible.name === qsTrId("epic.code.open_page")
+                            && d.codeInput.activeFocusOnTab && d.codeInput.Accessible.name === qsTrId("epic.code.label"))
+                smoke.check("epic: Sign in waits for a paste", d.mainButton.visible && !d.mainButton.enabled)
+                tabTo(() => d.codeInput.activeFocus, 6)
+                smoke.check("epic: Tab reaches the field", d.codeInput.activeFocus)
+                smoke.shot("-epic-code")
+                s.openedUrl = ""
+                s.keptOpener = d.openExternally
+                d.openExternally = url => { s.openedUrl = url; return true }
+                click(d.pageButton)
+            },
+            100,
+            () => {
+                const d = shell.epicAccounts
+                d.openExternally = s.keptOpener
+                smoke.check("epic: the page button opens the daemon's page (" + s.openedUrl + ")",
+                            s.openedUrl === "https://example.invalid/sign-in")
+                // A paste without the code, sent by Enter in the field.
+                d.codeInput.forceActiveFocus(Qt.TabFocusReason)
+                d.codeInput.insert(0, "hello, this is not a code")
+                smoke.check("epic: Sign in is on once something is pasted", d.mainButton.enabled)
+                backend.smokeKey(Qt.Key_Return, 0)
+            },
+            () => waitUntil(() => shell.epicAccounts.codeError !== "", 3000),
+            100,
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: a paste without the code is said under the field in the error colour, the sign-in waits on ("
+                            + d.codeError + ")",
+                            d.codeError === "epic.code_bad" && d.codeErrorText.visible
+                            && Qt.colorEqual(d.codeErrorText.color, Theme.error)
+                            && d.codeErrorText.text === qsTrId("epic.error.code_bad")
+                            && d.phase === "waiting_code" && d.mode === "code" && d.open)
+                smoke.check("epic: the field is cleared once sent", d.codeInput.text === "")
+                smoke.shot("-epic-code-bad")
+            },
+            // The picture is taken at the next frame: the next paste waits for it.
+            200,
+            () => {
+                const d = shell.epicAccounts
+                // Epic's whole page, with the fake daemon's code in it.
+                d.codeInput.insert(0, '{"warning":"Do not share this code","authorizationCode":"' + s.fakeCode + '","sid":null}')
+                click(d.mainButton)
+            },
+            () => waitUntil(() => shell.epicAccounts.mode === "connected", 6000),
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: the pasted page signs in (" + d.mode + ")",
+                            d.mode === "connected" && d.codeInput.text === "" && d.codeError === ""
+                            && epicRows() === s.epicBefore + 1)
+                s.browserAccount = d.signIn ? d.signIn.account : ""
+                click(d.mainButton)
+            },
+            200,
+            // Back to the accounts before (the dialogs of a sign-out were walked above).
+            () => {
+                if (s.browserAccount !== "")
+                    backend.epicSignOut(s.browserAccount)
+            },
+            () => waitUntil(() => epicRows() === s.epicBefore, 4000),
+            // The window that cannot open: from the dialog...
+            () => {
+                backend.smokeEpicWindow(false)
+                shell.epicAccounts.add(null, false, false)
+            },
+            300,
+            () => click(shell.epicAccounts.mainButton),
+            () => waitUntil(() => shell.epicAccounts.mode === "unavailable", 3000),
+            150,
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: a window that cannot open says so and offers the browser way (" + d.mode + ")",
+                            d.open && d.mode === "unavailable" && d.title === qsTrId("epic.unavailable.title")
+                            && d.mainButton.visible && d.mainButton.enabled
+                            && d.mainButton.Accessible.name === qsTrId("epic.browser"))
+                smoke.shot("-epic-unavailable")
+            },
+            200,
+            () => {
+                const d = shell.epicAccounts
+                tabTo(() => d.mainButton.activeFocus, 6)
+                smoke.check("epic: Tab reaches it", d.mainButton.activeFocus)
+                backend.smokeKey(Qt.Key_Return, 0)
+            },
+            () => waitUntil(() => shell.epicAccounts.mode === "code", 4000),
+            () => {
+                smoke.check("epic: the browser way starts from there",
+                            shell.epicAccounts.mode === "code" && shell.epicAccounts.phase === "waiting_code")
+                backend.smokeKey(Qt.Key_Escape, 0)
+            },
+            () => waitUntil(() => !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled", 4000),
+            () => {
+                smoke.check("epic: Esc ends the wait for the code",
+                            !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled")
+                // ...and from the card, which waits in place of the dialog.
+                shell.epicAccounts.add(null, true, false)
+            },
+            300,
+            () => click(shell.epicAccounts.mainButton),
+            () => waitUntil(() => shell.epicAccounts.open && shell.epicAccounts.mode === "unavailable", 3000),
+            150,
+            () => {
+                const d = shell.epicAccounts
+                smoke.check("epic: from the card, a window that cannot open brings the dialog back with the browser way",
+                            d.open && d.mode === "unavailable")
+                backend.smokeEpicWindow(true)
+                click(d.secondButton)
+            },
+            300,
+            // The card's own "Sign in with the browser".
+            () => {
+                smoke.check("epic: Close leaves it", !shell.epicAccounts.open)
+                shell.epicAccounts.add(null, true, false)
+            },
+            300,
+            () => click(shell.epicAccounts.mainButton),
+            () => waitUntil(() => epicCard() !== null && epicCard().look === "waiting"
+                                  && shell.epicAccounts.phase === "waiting", 4000),
+            150,
+            () => {
+                const card = epicCard()
+                smoke.check("epic: the card offers the browser way while the window waits",
+                            card !== null && card.browserButton.visible
+                            && card.browserButton.Accessible.name === qsTrId("epic.browser"))
+                if (card)
+                    reveal(card.browserButton)
+            },
+            150,
+            () => {
+                const card = epicCard()
+                if (card)
+                    click(card.browserButton)
+            },
+            () => waitUntil(() => shell.epicAccounts.open && shell.epicAccounts.mode === "code", 6000),
+            () => {
+                smoke.check("epic: the card's browser way goes on in the dialog",
+                            shell.epicAccounts.open && shell.epicAccounts.mode === "code")
+                click(shell.epicAccounts.secondButton)
+            },
+            () => waitUntil(() => !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled", 4000),
+            () => {
+                smoke.check("epic: its Cancel ends it and adds no account",
+                            !shell.epicAccounts.open && shell.epicAccounts.phase === "cancelled"
+                            && epicRows() === s.epicBefore)
                 page.view.contentY = 0
             },
             300,
