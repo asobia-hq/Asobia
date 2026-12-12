@@ -3,6 +3,10 @@
 
 [graph]
 all-features = true
+# The systems Asobia is built for. Without this list every target's dependencies count, such
+# as the Android and Linux crates of the sign-in window's web view (wry, tao), which is a
+# Windows-only dependency and never built anywhere else.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 [advisories]
 version = 2
@@ -35,6 +39,11 @@ exceptions = [
     # certificate store decides. CDLA-Permissive-2.0 allows use and sharing without conditions
     # on the program that uses the data.
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+    # A Linux-only dependency of wry (through dirs and dirs-sys). Asobia uses wry for the sign-in
+    # window on Windows only, so it is never built; cargo-deny counts it because it reads each
+    # target's edges apart from the path that reached them. MPL-2.0 is copyleft per file only:
+    # an unchanged dependency puts no conditions on the program that uses it.
+    { crate = "option-ext", allow = ["MPL-2.0"] },
 ]
 
 [bans]

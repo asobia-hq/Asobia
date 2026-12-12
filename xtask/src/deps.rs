@@ -62,7 +62,14 @@ fn rule_for(krate: &str) -> Option<Allowed> {
         // legendary behind the install engine: the queue's contract, no OS (the daemon
         // hands it a way to start programs), no protocol, no store. The platform is for
         // its tests only (a dev-dependency: they run the fake legendary as a process).
-        "asobia-legendary" => Allowed::Only(&["asobia-install", PLATFORM]),
+        // It also takes the checked sign-in code from the sign-in window's library
+        // (`asobia-signin`, built without its window): `auth --code` takes nothing else.
+        "asobia-legendary" => Allowed::Only(&["asobia-install", SIGNIN, PLATFORM]),
+        // The sign-in window: a pure library (recipes, the code, its catches) and the
+        // window program on WebView2. No protocol, no store, no Asobia OS code: the window
+        // is its own program. The platform is for its tests only (a dev-dependency: they
+        // start the fake window as a process the way the daemon does).
+        "asobia-signin" => Allowed::Only(&[PLATFORM]),
         "asobia-cli" => Allowed::Any,
         // The daemon wires the pieces together: the store, the providers
         // (through the OS host), the protocol and the channel. It names
@@ -80,6 +87,9 @@ fn rule_for(krate: &str) -> Option<Allowed> {
             "asobia-install",
             // legendary behind the install engine, and Epic's accounts.
             "asobia-legendary",
+            // The sign-in window's library: its recipes, the code read from the window
+            // program's line or a paste. The window program is started, never linked.
+            SIGNIN,
             "asobia-provider-steam",
             // Epic, layer A: the daemon reads Epic's files itself (with its
             // own host) to check what the Epic plugin's plans run and where
@@ -134,6 +144,7 @@ fn rule_for(krate: &str) -> Option<Allowed> {
 }
 
 const NET: &str = "asobia-net";
+const SIGNIN: &str = "asobia-signin";
 const PLUGIN: &str = "asobia-plugin";
 
 /// External crates that only one workspace crate may use.
@@ -188,6 +199,11 @@ const OS_CFG_TEST_FILES: &[(&str, &str)] = &[
     ("asobia-daemon", "src/trailers/media/unix_tests.rs"),
     ("asobia-daemon", "src/trailers/pictures/unix_tests.rs"),
 ];
+
+/// Product files outside `asobia-platform` that may use OS `cfg`: the sign-in window
+/// program is a Windows program by nature (WebView2), so its entry picks the window on
+/// Windows and "unavailable" elsewhere. Its library stays free of OS code.
+const OS_CFG_PROGRAM_FILES: &[(&str, &str)] = &[(SIGNIN, "src/bin/asobia-signin/main.rs")];
 
 const SAVES: &str = "asobia-saves";
 
@@ -329,7 +345,8 @@ fn check_os_cfg(krate: &Crate) -> Result<Vec<Violation>, String> {
 /// Finds OS-specific `cfg` uses in one file. Pure, unit-tested below.
 pub fn find_os_cfg(krate: &str, file: &str, text: &str) -> Vec<Violation> {
     let mut out = Vec::new();
-    if OS_CFG_TEST_FILES.contains(&(krate, file)) {
+    if OS_CFG_TEST_FILES.contains(&(krate, file)) || OS_CFG_PROGRAM_FILES.contains(&(krate, file))
+    {
         return out;
     }
     for (i, line) in text.lines().enumerate() {

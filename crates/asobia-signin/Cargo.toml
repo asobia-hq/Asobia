@@ -1,0 +1,46 @@
+[package]
+name = "asobia-signin"
+description = "Asobia's own sign-in window for stores whose program signs in with a code from a web page (legendary today): the closed table of recipes, the checked code, how a code is caught from an address, a page or a paste, and the small window program on WebView2."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The window program (`asobia-signin.exe`). The daemon and legendary's crate use the library
+# only (`default-features = false`), so a build of the daemon alone never compiles the web view.
+default = ["window"]
+window = ["dep:wry", "dep:tao"]
+
+[dependencies]
+serde_json.workspace = true
+url.workspace = true
+
+# The window: WebView2 through Tauri's crates, Windows only (`src/window.rs`).
+[target.'cfg(windows)'.dependencies]
+wry = { workspace = true, optional = true }
+tao = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The real process runner, for the test that runs the fake window program as a process
+# through the daemon's own way of starting tools (a Windows job, piped outputs).
+asobia-platform.workspace = true
+tempfile.workspace = true
+
+[[bin]]
+# The sign-in window. Shipped next to the daemon.
+name = "asobia-signin"
+path = "src/bin/asobia-signin/main.rs"
+required-features = ["window"]
+test = false
+
+[[bin]]
+# A stand-in for the window in tests (src/fake.rs): it prints what the window prints and
+# exits as it exits, and never opens a window or goes online. Never shipped.
+name = "fake-signin"
+path = "src/bin/fake-signin.rs"
+test = false

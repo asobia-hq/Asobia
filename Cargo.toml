@@ -13,6 +13,7 @@ members = [
     "crates/asobia-launch-host",
     "crates/asobia-install",
     "crates/asobia-legendary",
+    "crates/asobia-signin",
     "crates/asobia-cli",
     "crates/asobia-daemon",
     "crates/asobia-net",
@@ -43,6 +44,8 @@ asobia-net = { path = "crates/asobia-net" }
 asobia-launch-host = { path = "crates/asobia-launch-host" }
 asobia-install = { path = "crates/asobia-install" }
 asobia-legendary = { path = "crates/asobia-legendary" }
+# The library only: the window program's web view is the crate's own feature `window`.
+asobia-signin = { path = "crates/asobia-signin", default-features = false }
 asobia-plugin = { path = "crates/asobia-plugin" }
 asobia-daemon = { path = "crates/asobia-daemon" }
 
@@ -75,6 +78,14 @@ libc = "0.2.191"                                                          # MIT 
 # run (asobia-legendary). Pure Rust; pulls digest, block-buffer, crypto-common, hybrid-array,
 # cpufeatures (all MIT OR Apache-2.0).
 sha2 = { version = "0.11.3", default-features = false }                  # MIT OR Apache-2.0
+# Addresses read as a browser reads them, for the sign-in window's exact host checks
+# (asobia-signin). Pulls idna, percent-encoding, form_urlencoded (MIT OR Apache-2.0) and ICU4X's
+# normalizer data (Unicode-3.0).
+url = "2.5.9"                                                             # MIT OR Apache-2.0
+# The sign-in window program (asobia-signin, Windows only): Tauri's web view on WebView2 and its
+# window library. Pull webview2-com and Microsoft's windows crates (MIT OR Apache-2.0).
+wry = { version = "0.58.2", default-features = false }                    # Apache-2.0 OR MIT
+tao = { version = "0.38.0", default-features = false, features = ["rwh_06"] }  # Apache-2.0
 
 # Test-only crates.
 proptest = "1.12.0"                                                       # MIT OR Apache-2.0
