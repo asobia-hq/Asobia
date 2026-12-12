@@ -8,16 +8,21 @@ engine may take legendary's place without a change to the window's protocol.
 
 Code: `crates/asobia-legendary` (no OS, no protocol), the daemon's
 `crates/asobia-daemon/src/epic/`, the platform's tool process
-(`crates/asobia-platform/src/processes/tool.rs`). Protocol: `ipc.md`, 1.17,
-feature `epic_accounts`.
+(`crates/asobia-platform/src/processes/tool.rs`), Asobia's sign-in window
+(`crates/asobia-signin`, `sign-in-window.md`). Protocol: `ipc.md`, 1.17,
+feature `epic_accounts`; 1.18, feature `epic_sign_in_ways`.
 
 ```text
 the window: Settings, "Epic accounts" -> Add
   epic.sign_in -> legendary there and the pinned one? else the question first (get_tool)
     downloading: github.com, one redirect to release-assets.githubusercontent.com,
                  behind the network switch, size and SHA-256 checked, then renamed in
-    waiting:     `legendary auth`: legendary's own sign-in window (Epic's page in it)
-    reading:     `status --offline --json` (the name), `list --json` (the games)
+    the code, one of two ways (`way`):
+      window:    waiting: Asobia's sign-in window (Epic's page in it) catches the code
+      browser:   waiting_code: the system browser at Epic's page, the player pastes
+                 the code (or the whole page) into Asobia (`epic.sign_in_code`)
+    reading:     `auth --code <code>` (legendary makes and keeps the tokens),
+                 `status --offline --json` (the name), `list --json` (the games)
     done:        "Epic connected" in the window; Epic games get Download
   Download -> a job of the queue -> LegendaryEngine -> `-y install <app> ...`
 ```
@@ -67,7 +72,7 @@ from the window's text.
 | version | `-V` | no | 1 min, 8 processes, 1 GiB |
 | status | `status --offline --json` | no | as above |
 | list | `list --json` | yes | as above |
-| sign-in | `auth` | yes | 10 min, 48 processes (its browser window), 3 GiB |
+| sign-in | `auth --code <code>` | yes | 2 min, 8 processes, 1 GiB |
 | sign-out | `auth --delete` | no | 1 min |
 | install | `-y install <app> --base-path=<folder> --skip-dlcs --disable-sdl` | yes | no end, but 10 min without a line end it; 96 processes (its download workers), 6 GiB |
 | update | `-y install <app> --update-only --skip-dlcs --disable-sdl` | yes | as install |
@@ -76,8 +81,8 @@ from the window's text.
 | launch plan | `launch <app> --json [--offline]` | without `--offline` | 1 min |
 
 - `status` always with `--offline`: without it legendary asks its own server
-  (`api.legendary.gl`) for news, whatever its configuration says. `auth` asks
-  that server once all the same; the question before the download says that
+  (`api.legendary.gl`) for news, whatever its configuration says. `auth --code`
+  asks that server once all the same; the question before the download says that
   Epic sees legendary as its own launcher.
 - `--disable-sdl`, not `--skip-sdl`: the second still asks legendary's server
   for the lists of optional parts. Games come whole.
@@ -91,7 +96,42 @@ from the window's text.
 - Never: `-v` (its debug output holds tokens), `launch` without `--json`,
   `auth --import` (it signs the user out of Epic's own launcher, and Epic's
   new launcher keeps its sign-in where legendary cannot read it; Asobia never
-  reads Epic's `auth` folder), `--code`, `--token`, `egl-sync`.
+  reads Epic's `auth` folder), `--token`, `--sid`, `egl-sync`, and plain
+  `auth` (below).
+
+### The sign-in: a code from Asobia's window or from the browser
+
+legendary 0.21.1 (the pinned exe) cannot open its own sign-in window: it is
+built with Python 3.14 and pythonnet 3.0.5, which supports Python up to 3.13,
+so `auth` silently falls back to the system browser and waits for the code on
+its standard input, which Asobia never gives (found on the author's first
+live try, 12.12.2026). So Asobia gets the code itself, the way Heroic does,
+and hands it to `legendary auth --code <code>` (the author, 13.12.2026):
+
+| Way | How the code comes | Where it is caught |
+|---|---|---|
+| `window` (default) | Asobia's own sign-in window (`asobia-signin.exe`, `sign-in-window.md`) shows Epic's sign-in page | the redirect to `https://localhost/launcher/authorized?code=<code>` (never loaded), or Epic's JSON page `https://www.epicgames.com/id/api/redirect` |
+| `browser` | the window opens Epic's page in the system browser (`browser_url`); after the sign-in Epic shows the JSON page | the player pastes the code, the JSON page or the redirect address into Asobia (`epic.sign_in_code`, at most 4 KiB) |
+
+- **The code is checked** (32 hex digits, `asobia_signin::Code`) before it is
+  an argument: nothing else can reach the command line, and it can never
+  read as an option.
+- **Where the code goes:** the window program's one line on its pipe (or the
+  pasted text), the daemon's memory, legendary's argument list. Never a log,
+  a file, an error or the window's state; a pasted text is dropped once read.
+  Tokens never pass through Asobia: legendary makes them from the code and
+  keeps them in `user.json`, which Asobia never opens.
+- **The risk, said plainly:** while `auth --code` runs (about a second) the
+  same user's processes can read its argument list, and with it the code
+  (good once, for a few minutes). The same user can read `user.json` anyway
+  (accepted risk #13), so this adds nothing a program of the same user could
+  not already do. On the browser way the code also passes through the
+  player's clipboard and browser, as with legendary's own browser fallback.
+- **The window way cannot work** (no WebView2, the program missing): the
+  sign-in is `epic.window_unavailable` (at once when the program is missing)
+  and the dialog offers the browser way.
+- legendary ends `auth --code` with 0 when Epic refused the code too (it logs
+  "Login attempt failed"): only its token file says the sign-in worked.
 
 **Launching** (the plan's launch step, not built): legendary's `launch` starts
 a game through `cmd.exe` and exits at once, which a job with a process limit
@@ -256,7 +296,7 @@ the list of components (standard output, after its announcement),
 `Finished installation process in ...`, `Game has been uninstalled.`, and a
 few failures (not enough space, no write access, the sign-in gone, not in the
 account's list, no network, not installed, files an uninstall could not
-delete, the user closing the sign-in window). Bytes done are the download size
+delete). Bytes done are the download size
 times the share; a line it does not know changes nothing (a bar without a
 percentage, never a guess). Going on from an earlier run, legendary counts
 only what is left (its sizes, share and bytes start from nothing): after its
@@ -273,8 +313,8 @@ legendary's own resume file.
 **The network switch** (`trailers.download`, D11): while it is off nothing
 that goes online starts (sign-in, list, install, update, repair: the job
 ends `install.network_off`, retryable; a sign-in is `epic.network_off`), and
-a run online is ended when the switch turns off (a sign-in's window and its
-listing too: the sign-in ends `epic.network_off`). Offline commands (`status
+a run online is ended when the switch turns off (a sign-in's window, its wait
+for a paste and its listing too: the sign-in ends `epic.network_off`). Offline commands (`status
 --offline`, `auth --delete`, `uninstall`) still run. legendary's own
 download goes through the same switch.
 
@@ -314,12 +354,17 @@ have changed files.
   the scrubber against the fake legendary run inside the test
   (`fake::FakeSpawner`), each failure kind, stop, the network switch, a busy
   account, a program that is not the pinned one, and a check that no code
-  opens the token file.
+  opens the token file. The sign-in: `auth --code` with the fake window's
+  code (any other is refused, as Epic refuses a stale one), no code (no run
+  at all), the code hidden in the output, the log and the command's `Debug`.
 - `crates/asobia-legendary/tests/program.rs`: the fake as a real program
   (`fake-legendary`, never shipped) through the platform's tool process.
 - `crates/asobia-daemon/tests/epic_accounts.rs`: the protocol over the real
   channel: sign-in, Download through legendary, sign-out, the download of
-  legendary only after a yes and only when it is the pinned one, the switch.
+  legendary only after a yes and only when it is the pinned one, the switch;
+  both ways to the code with a fake sign-in window run inside the test
+  (caught, closed, unavailable, the program missing, cancel, a paste without
+  a code, a paste with nothing waiting, the switch while waiting for a paste).
 - `crates/asobia-platform/src/processes/tool.rs`: the environment, both
   outputs, the exit code, kill, the process limit.
 
@@ -328,17 +373,14 @@ have changed files.
 - **The real legendary was never run** (not downloaded either). Every line
   the parser knows, the JSON of `status`, `list` and `launch --json`, and the
   effect of `-y` on the components, come from reading its source at the tag.
-- Whether its sign-in window (pywebview with WebView2) works inside the job
-  (48 processes, 3 GiB), and whether downloads fit 96 processes and 6 GiB.
-- Whether its sign-in window closes by itself once the code is caught (its
-  source loads a goodbye page and then closes it).
+- Whether downloads fit 96 processes and 6 GiB.
+- That `auth --code` of the real 0.21.1 signs in with a code Asobia caught or
+  the player pasted (read from its source; Heroic signs in this way), and
+  what it prints when Epic refuses one. Asobia's sign-in window itself was
+  never opened (`sign-in-window.md`, "Not verified").
 - The redirect host of the download (`release-assets.githubusercontent.com`)
   was seen once; GitHub may change it.
 - PyInstaller's unpacking (`_MEI*`) on every run: its time and size.
-- Whether legendary's sign-in window (pywebview with WebView2) keeps a browser
-  profile (Epic's web cookies), and where: under the run's TEMP it goes with
-  the run; under the user's own app data folders it would outlive a
-  sign-out. Needs one live look with the author's yes.
 - Whether the frozen program reads `PYTHONIOENCODING` and `PYTHONUNBUFFERED`
   at all (PyInstaller builds may ignore `PYTHON*` variables): nothing depends
   on them (lines are decoded leniently, any bytes are a sign of life); the

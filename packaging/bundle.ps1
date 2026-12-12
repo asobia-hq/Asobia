@@ -1,7 +1,8 @@
 # Builds the release folder (and, with -Zip, the archive) from already built programs:
 #   asobia-ui.exe (the window), asobia-daemon.exe, asobia-plugin-steam.exe and
 #   asobia-plugin-epic.exe (the Steam and Epic providers in their own process,
-#   docs/spec/plugins.md), asobia.exe (the command line).
+#   docs/spec/plugins.md), asobia-signin.exe (the sign-in window the daemon starts,
+#   docs/spec/sign-in-window.md), asobia.exe (the command line).
 #
 # What it does, in order, and stops at the first problem:
 #   1. copies the programs and runs windeployqt (Qt DLLs and plugins, the QML modules the
@@ -18,8 +19,8 @@
 #
 # Usage (from the repository root, after building; see docs/packaging.md):
 #   .\packaging\bundle.ps1 [-Out <folder>] [-Zip]
-#   .\packaging\bundle.ps1 -UiExe <..\asobia-ui.exe> -DaemonExe <..> -SteamPluginExe <..> -EpicPluginExe <..> -CliExe <..>
-# By default the five programs are looked up next to the window's exe (the folder
+#   .\packaging\bundle.ps1 -UiExe <..\asobia-ui.exe> -DaemonExe <..> -SteamPluginExe <..> -EpicPluginExe <..> -SignInExe <..> -CliExe <..>
+# By default the six programs are looked up next to the window's exe (the folder
 # client/scripts/env.ps1 builds into), and the result goes to <ASOBIA_LAB>\pack\<name>.
 #
 # A bundle made on a developer's PC is for looking at, never for handing out: releases come
@@ -29,6 +30,7 @@ param(
     [string]$DaemonExe,
     [string]$SteamPluginExe,
     [string]$EpicPluginExe,
+    [string]$SignInExe,
     [string]$CliExe,
     [string]$Out,
     [switch]$Zip
@@ -47,8 +49,10 @@ if (-not $DaemonExe) { $DaemonExe = Join-Path $binDir 'asobia-daemon.exe' }
 if (-not $SteamPluginExe) { $SteamPluginExe = Join-Path $binDir 'asobia-plugin-steam.exe' }
 # The same for its Epic plugin (without it, Epic runs inside the daemon).
 if (-not $EpicPluginExe) { $EpicPluginExe = Join-Path $binDir 'asobia-plugin-epic.exe' }
+# The daemon looks for its sign-in window next to itself (without it, only the browser way).
+if (-not $SignInExe) { $SignInExe = Join-Path $binDir 'asobia-signin.exe' }
 if (-not $CliExe) { $CliExe = Join-Path $binDir 'asobia.exe' }
-foreach ($exe in $UiExe, $DaemonExe, $SteamPluginExe, $EpicPluginExe, $CliExe) {
+foreach ($exe in $UiExe, $DaemonExe, $SteamPluginExe, $EpicPluginExe, $SignInExe, $CliExe) {
     if (-not (Test-Path $exe)) { throw "Not built: $exe (see docs/packaging.md)" }
 }
 
@@ -75,7 +79,7 @@ function Fail([string]$text) { Write-Host "FAILED: $text" -ForegroundColor Red; 
 Step "bundle $name (Qt $qtVersion) -> $Out"
 if (Test-Path $Out) { Remove-Item $Out -Recurse -Force }
 New-Item $Out -ItemType Directory | Out-Null
-Copy-Item $UiExe, $DaemonExe, $SteamPluginExe, $EpicPluginExe, $CliExe $Out
+Copy-Item $UiExe, $DaemonExe, $SteamPluginExe, $EpicPluginExe, $SignInExe, $CliExe $Out
 
 # The window's QML is compiled into the exe, so windeployqt cannot find its imports by looking
 # at the binary: it scans the QML sources instead. Choices (each keeps the bundle to what the
@@ -270,7 +274,7 @@ Test-AllowList -Final
 
 Step 'check-binary (our programs)'
 $dirty = $false
-foreach ($exe in 'asobia-ui.exe', 'asobia-daemon.exe', 'asobia-plugin-steam.exe', 'asobia-plugin-epic.exe', 'asobia.exe') {
+foreach ($exe in 'asobia-ui.exe', 'asobia-daemon.exe', 'asobia-plugin-steam.exe', 'asobia-plugin-epic.exe', 'asobia-signin.exe', 'asobia.exe') {
     & (Join-Path $repo 'client\scripts\check-binary.ps1') -Path (Join-Path $Out $exe)
     if ($LASTEXITCODE -ne 0) { $dirty = $true }
 }

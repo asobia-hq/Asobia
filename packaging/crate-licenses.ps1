@@ -4,7 +4,7 @@
 #
 # Usage: .\packaging\crate-licenses.ps1 -Out <file>
 #
-# Which crates: what `cargo tree -e normal` reports for the four shipped programs on the
+# Which crates: what `cargo tree -e normal` reports for the shipped programs on the
 # Windows target, so build scripts and dev-only crates are left out. The repository's own
 # crates are left out too (their license is the LICENSE-MIT and LICENSE-APACHE shipped next
 # to the binaries). Only the cargo command line and the crates' own files are read: no
@@ -18,7 +18,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 
 # The programs and the workspace each one belongs to: the window has a workspace of its own.
 $groups = @(
-    @{ Dir = $repo; Packages = @('asobia-daemon', 'asobia-plugin-steam', 'asobia-plugin-epic', 'asobia-cli') },
+    @{ Dir = $repo; Packages = @('asobia-daemon', 'asobia-plugin-steam', 'asobia-plugin-epic', 'asobia-signin', 'asobia-cli') },
     @{ Dir = (Join-Path $repo 'client'); Packages = @('asobia-ui') }
 )
 

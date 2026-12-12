@@ -13,6 +13,8 @@ asobia-<version>-win64/
                          (docs/spec/plugins.md); without it Steam runs inside the daemon
   asobia-plugin-epic.exe   the Epic provider in its own process, started by the daemon when
                          Epic's data folder is there; without it Epic runs inside the daemon
+  asobia-signin.exe      the sign-in window (WebView2) the daemon starts for a store's sign-in
+                         (docs/spec/sign-in-window.md); without it only the browser way works
   asobia.exe             the command line
   Qt6*.dll               Qt libraries, next to the exe
   avcodec/avformat/avutil/swresample/swscale-*.dll   FFmpeg, shipped by Qt Multimedia
@@ -88,7 +90,7 @@ cd client
 . .\scripts\env.ps1                      # Qt, path remapping, target folder
 cargo build --release --locked           # the window
 cd ..
-cargo build --release --locked -p asobia-daemon -p asobia-plugin-steam -p asobia-plugin-epic -p asobia-cli   # same target folder
+cargo build --release --locked -p asobia-daemon -p asobia-plugin-steam -p asobia-plugin-epic -p asobia-signin -p asobia-cli   # same target folder
 .\packaging\bundle.ps1 -Zip              # folder and zip under <ASOBIA_LAB>\pack
 ```
 

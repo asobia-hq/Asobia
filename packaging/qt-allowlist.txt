@@ -19,6 +19,7 @@ asobia-ui.exe
 asobia-daemon.exe
 asobia-plugin-steam.exe  # the Steam provider in its own process, next to the daemon
 asobia-plugin-epic.exe   # the Epic provider in its own process, next to the daemon
+asobia-signin.exe        # the sign-in window the daemon starts, next to it (WebView2)
 asobia.exe
 
 # ---- Qt libraries (LGPL-3.0), next to the exe ----

@@ -76,7 +76,9 @@ pub enum Failure {
     Unreachable,
     /// legendary knows no such installed game.
     NotInstalled,
-    /// The user closed legendary's sign-in window without signing in.
+    /// legendary's own sign-in window was closed without a sign-in ("Login aborted by
+    /// user"). Asobia no longer runs that window (plain `auth`): the line is still read, as
+    /// a failure like any other.
     Aborted,
     /// An uninstall could not delete all of the game's files (legendary forgot the game
     /// all the same, and says to delete them by hand).
