@@ -1088,8 +1088,8 @@ fn pictures_for(mode: Mode, id: &str) -> (Option<String>, Option<String>) {
 
 /// Where the store sets the logo of the games that have one (protocol 1.14): Paper Comet's at
 /// the centre in a box of 40 % x 60 % of the art, Saltwind Harbor's at the bottom centre
-/// without a box; Lantern Tide and Willow Pass name none (the page's own place). The smoke
-/// test moves Lantern Tide's through all four itself.
+/// without a box; Lantern Tide and Willow Pass name none. The window does not use them (its
+/// logo always stands above Play): the smoke test checks that both stay there.
 fn logo_position_for(id: &str) -> Option<LogoPosition> {
     match id {
         "steam-900002" => Some(LogoPosition {

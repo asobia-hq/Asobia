@@ -348,8 +348,7 @@ QtObject {
     readonly property real gameLogoArea: 286 * 145
     readonly property real gameLogoMaxWidth: 560
     readonly property real gameLogoMaxHeight: 180
-    // The room between the logo and Play under it; a logo the store sets elsewhere on the art
-    // (game.get's logo_position) keeps it above the buttons too.
+    // The room between the logo and Play under it.
     readonly property real gameLogoGap: 28
     // The room between Play and the meta line under it.
     readonly property real gameMetaGap: 22

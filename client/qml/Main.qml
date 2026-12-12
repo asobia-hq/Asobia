@@ -309,18 +309,7 @@ Window {
                 detail.onlineTrailer = url
         }
         // What the open page shows besides the listing (game.get): the hero art, the logo
-        // and where the store sets it, and the snapshots. Late answers for another page are
-        // dropped.
-        // Where the store sets the logo (game.get 1.14), just before detailsReady:
-        // "<pin>:<width %>:<height %>", or "" for the page's own place.
-        onLogoPlaceReady: (id, logoPlace) => {
-            if (!app.selected || app.selected.gameId !== id)
-                return
-            const place = logoPlace.split(":")
-            detail.logoPin = place.length === 3 ? place[0] : ""
-            detail.logoWidthPct = place.length === 3 ? (parseInt(place[1]) || 0) : 0
-            detail.logoHeightPct = place.length === 3 ? (parseInt(place[2]) || 0) : 0
-        }
+        // and the snapshots. Late answers for another page are dropped.
         onDetailsReady: (id, hero, logo, snapshots, lastSnapshot) => {
             if (!app.selected || app.selected.gameId !== id)
                 return
@@ -854,9 +843,6 @@ Window {
         detail.detailsKnown = false
         detail.hero = ""
         detail.logo = ""
-        detail.logoPin = ""
-        detail.logoWidthPct = 0
-        detail.logoHeightPct = 0
         detail.snapshots = -1
         detail.lastSnapshot = 0
         // A trailer from the store's data online, when the listing has none: asked once the
