@@ -133,6 +133,13 @@ cargo build --release
 & $AsobiaUiExe               # the real window from the build (needs the daemon next to it)
 ```
 
+To use Asobia as it is on `main`, apart from any branch work, run `scripts/run-main.ps1` (from
+anywhere; `-Shortcut` puts an "Asobia (main)" icon on the desktop that runs it). It builds the
+newest `main` commit in a checkout and build folders of its own under the lab folder, keeps a
+copy of the last build that worked and starts it with its own daemon. Only one daemon runs at
+a time: while a `try.ps1` daemon is still up, the main window finds the channel taken until
+that daemon stops (30 s after its last window).
+
 `env.ps1` changes only the current PowerShell session. Builds go to
 `%LOCALAPPDATA%\asobia-lab\target\client\<Qt version>`, one folder per Qt version (cxx-qt
 caches code generated for one Qt); a `CARGO_TARGET_DIR` set before keeps its value. The first
